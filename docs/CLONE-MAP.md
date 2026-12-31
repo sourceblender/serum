@@ -539,12 +539,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - The VM never waits. It says what it waits for, and the calls that wait sleep until the next timer and look
     after all programs. None belongs to a call, so a tool that is done never waits for another's.
   - Something that waits for nothing that can still come is given up at once and reported. pi waits for it.
+  - Commands (pi `runner.ts` `resolveRegisteredCommands`, `agent-session.ts` `_tryExecuteExtensionCommand`): the
+    names, the arguments, errors and exit codes are those of pi 1.12.0, side by side.
+  - Different: `getCommands` also lists `llama` and `mcp` in pi, its two built-in extensions.
+  - Different: what a command asks with `pi.sendUserMessage` is sent when the command is done, one after another, and
+    `serum run` waits for the answers. `pi -p` ends at once: pi 1.12.0 never sent the request, and dropped a second.
   - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. When the run is stopped,
     the programs it started have one second to end, pi gives them five, because Serum itself ends after two. What an
     extension starts after that, to clean up, isn't hurried. Timers only run during a call, so one can't tick
     between two prompts.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
-    handler after loading, everything of `pi` but `registerTool`, `on` and `exec`, everything of `ctx` but `cwd`, `mode`,
+    handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
+    `registerCommand`, `getCommands` and `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`,
     `hasUI`, `signal` and a silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and

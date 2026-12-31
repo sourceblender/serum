@@ -200,6 +200,18 @@ to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `c
 const { stdout } = await pi.exec("git", ["status", "--short"], { timeout: 5000 });
 ```
 
+and this gives you a command. type `serum run "/review main" -e review.ts`:
+
+```ts
+pi.registerCommand("review", {
+  description: "Review what changed since a branch",
+  handler: async (args) => {
+    const { stdout } = await pi.exec("git", ["diff", args || "main"]);
+    pi.sendUserMessage(`Review these changes:\n\n${stdout}`);
+  },
+});
+```
+
 `setTimeout`, `AbortController` and `console.log` work too. what you log goes to stderr, so it never ends up in
 the answer. so far extensions can't import node's modules, and `serum chat` doesn't load them.
 
