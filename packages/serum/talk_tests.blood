@@ -8,9 +8,10 @@ layer Show.Noted(lines: std.sync.Shared<std.sync.Mutex<Vec<str>>>, stop: std.tas
             TalkEvent.Started { .. } => "started",
             TalkEvent.RetryStart { .. } => "asks again",
             TalkEvent.RetryEnd { error, .. } => if error is .Some(why) { why.clone() } else { "came" },
-            TalkEvent.ShorteningEnd { aborted, .. } => if aborted { "summary stopped" } else { "shorter" },
-            TalkEvent.SummaryRetry { .. } => "asks again",
             TalkEvent.Settled { aborted } => if aborted { "stopped" } else { "settled" },
+            TalkEvent.ShorteningStart { reason } => "shortens, $reason",
+            TalkEvent.ShorteningEnd { result, error, aborted, .. } => if aborted { "summary stopped" } else if result.is_some() { "shorter" } else if error is .Some(why) { why.clone() } else { "cancelled" },
+            TalkEvent.SummaryRetry { .. } => "asks again",
             _ => return,
         }
         if line == "asks again" {
@@ -21,14 +22,14 @@ layer Show.Noted(lines: std.sync.Shared<std.sync.Mutex<Vec<str>>>, stop: std.tas
 }
 
 /// Sends the prompts one after another. With `stops` the user cancels the first one while it waits.
-fn talk_through(prompts: Vec<str>, stops: bool, retry: serum.ai.RetryPolicy, stop: std.tasks.CancelSource, other: std.tasks.CancelSource) -> bool needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, serum.ai.Wire, Show, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+fn talk_through(prompts: Vec<str>, stops: bool, retry: serum.ai.RetryPolicy, stop: std.tasks.CancelSource, other: std.tasks.CancelSource, goes_on: bool) -> bool needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, serum.ai.Wire, Show, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
     try {
-        let talk = open_talk(RunOptions { overrides: small_config(), retry: retry.clone(), keep_tokens: 1, reserve_tokens: 1000 })?
+        let talk = open_talk(RunOptions { overrides: small_config(), retry: retry.clone(), keep_tokens: 1, reserve_tokens: 1000, session: SessionAsk { continue_last: goes_on } })?
         talk.start()
         for i in 0..prompts.len() {
             let token = if stops && i == 0 { stop.token() } else { other.token() }
             let interrupt = Interrupt.watch(StopOn.Token { token })?
-            let _ = talk.say(prompts[i], mut interrupt)
+            talk.submit(prompts[i], mut interrupt)
             let _ = interrupt.close()?
         }
         true
@@ -39,13 +40,13 @@ fn talk_through(prompts: Vec<str>, stops: bool, retry: serum.ai.RetryPolicy, sto
 }
 
 /// What was shown, and the conversation each request carried.
-fn talked(prompts: Vec<str>, stops: bool, retry: serum.ai.RetryPolicy, turns: Vec<Vec<str>>) -> (Vec<str>, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+fn talked(prompts: Vec<str>, stops: bool, retry: serum.ai.RetryPolicy, turns: Vec<Vec<str>>, goes_on: bool = false) -> (Vec<str>, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let script = serum.ai.wire_script_turns(turns.clone())
     let lines = std.sync.Shared.new_mutex<Vec<str>>([])
     let stop = std.tasks.CancelSource.new()
     let other = std.tasks.CancelSource.new()
     let ran = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()), Fetch.SmallModel, Config.Fixed(small_config()), Show.Noted(lines, stop) } {
-        talk_through(prompts, stops, retry, stop, other)
+        talk_through(prompts, stops, retry, stop, other, goes_on)
     }
     let shown = lines.with_mutex { all => all.clone() }
     if !ran {
@@ -81,12 +82,40 @@ test "stopping one answer leaves the conversation open for the next prompt" {
     } }
 }
 
+test "/compact sums up the conversation when the user says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let (shown, sent) = talked(["/compact", "first", "/compact the plan ", "/compact", "second", "/compactly"], false, QUICK, [
+            reply_turn("one", 100), reply_turn("summed up", 100), reply_turn("two", 100), reply_turn("three", 100),
+        ])
+        let nothing = "Compaction failed: Nothing to compact (session too small)"
+        assert shown == [
+            "started", "shortens, manual", nothing, "settled", "settled", "shortens, manual", "shorter", "settled",
+            "shortens, manual", "Compaction failed: Already compacted", "settled", "settled", "settled",
+        ]
+        assert sent[1].ends_with("Additional focus: the plan")
+        assert sent[2].contains("summed up") && sent[2].contains("user: second") && !sent[2].contains("user: first")
+        // Only the command itself is one.
+        assert sent[3].ends_with("user: /compactly")
+    } }
+}
+
+test "a summary the user asked for can be stopped" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let patient = serum.ai.RetryPolicy { base_delay_ms: 60_000 }
+        let (before, _) = talked(["first"], false, QUICK, [reply_turn("one", 100)])
+        assert before == ["started", "settled"]
+        let (shown, sent) = talked(["/compact", "second"], true, patient, [[BUSY], reply_turn("two", 100)], true)
+        assert shown == ["started", "shortens, manual", "asks again", "summary stopped", "stopped", "settled"]
+        assert sent[1] == "user: first | assistant: one | user: second"
+    } }
+}
+
 test "stopping a summary settles as stopped, and the next prompt still goes" {
     provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
         let patient = serum.ai.RetryPolicy { base_delay_ms: 60_000 }
         // The first answer nearly fills the model, so a summary follows it.
         let (shown, _) = talked(["first", "second"], true, patient, [reply_turn("one", 9500), [BUSY], reply_turn("summed up", 100), reply_turn("two", 200)])
-        assert shown[0..4].to_vec() == ["started", "asks again", "summary stopped", "stopped"]
+        assert shown.filter({ line => !line.starts_with("shortens, ") })[0..4].to_vec() == ["started", "asks again", "summary stopped", "stopped"]
         assert shown[shown.len() - 1] == "settled"
     } }
 }
