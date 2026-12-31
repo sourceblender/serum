@@ -341,8 +341,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An empty `--name` is refused before a copy is made. pi leaves the copy behind.
   - When an entry can't be saved, the run goes on and says so once. pi stops.
   - Without a home folder nothing is saved.
-  - A level given while resuming is saved, so the next resume keeps it. As pi's source reads, it holds for
-    that run only.
   - Not here yet: `--resume`, the `sessionDir` setting, and sessions in `serum chat` and RPC.
 - 2026-12-31 — `serum.ai` (`retry.blood`) and `serum` (`retries.blood`): **asking again** when a reply fails
   in a way that may pass (pi `utils/retry.ts`, `core/agent-session.ts`). Three more tries, after 2, 4 and
