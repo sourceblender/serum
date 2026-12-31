@@ -8,12 +8,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W1 | todo | The read tool takes `path` plus optional 1-indexed `offset` and `limit` lines and returns file text | - | ca/tools | src/core/tools/read.ts; no docs page for built-in tools |
-| W2 | todo | Read output is cut from the head at 2000 lines or 50KB, whichever comes first, and ends with `[Showing lines A-B of N. Use offset=X to continue.]` | extensions.md:2482 | ca/tools | byte cuts add `(50.0KB limit)` |
-| W3 | todo | When the caller's own `limit` stops the read early, the result ends with `[N more lines in file. Use offset=X to continue.]` | - | ca/tools | - |
-| W4 | todo | If the first selected line alone is over 50KB, read returns no text but a notice with its size and a bash `sed \| head -c` command to use instead | - | ca/tools | - |
-| W5 | todo | An `offset` past the end fails with `Offset N is beyond end of file (T lines total)` | - | ca/tools | - |
-| W6 | todo | Read streams large text files with bounded memory instead of loading the whole file | - | ca/read-streaming | - |
+| W1 | different | The read tool takes `path` plus optional 1-indexed `offset` and `limit` lines and returns file text | - | ca/tools | `limit` must not be negative; pi slices with it. Serum: `offset and limit pick lines and say how to continue` |
+| W2 | matched | Read output is cut from the head at 2000 lines or 50KB, whichever comes first, and ends with `[Showing lines A-B of N. Use offset=X to continue.]` | extensions.md:2482 | ca/tools | byte cuts add `(50.0KB limit)`. Serum: `tools/read_tests.blood`, and 3,000 random reads against pi |
+| W3 | matched | When the caller's own `limit` stops the read early, the result ends with `[N more lines in file. Use offset=X to continue.]` | - | ca/tools | Serum: `offset and limit pick lines and say how to continue` |
+| W4 | matched | If the first selected line alone is over 50KB, read returns no text but a notice with its size and a bash `sed \| head -c` command to use instead | - | ca/tools | Serum: `tools/read_tests.blood` |
+| W5 | matched | An `offset` past the end fails with `Offset N is beyond end of file (T lines total)` | - | ca/tools | Serum: `tools/read_tests.blood` |
+| W6 | matched | Read streams large text files with bounded memory instead of loading the whole file | - | ca/read-streaming | Serum: `tools/read_tests.blood`; a 200MB file reads in under 3MB |
 | W7 | todo | Read detects jpg, png, gif, webp and bmp by file content, not extension, and returns the image as an attachment | - | ca/tools | bmp is converted to png |
 | W8 | todo | Read resizes images to the current model's inline limits (2000x2000 by default) unless `images.autoResize` is off | - | ca/image-resize-callers, ca/image-process, ca/image-processing, ca/tools, ca/image-resize-worker-teardown | image codec is a runtime dependency |
 | W9 | todo | Read returns a text note instead of an image when the image cannot be processed | - | ca/tools, ca/image-process | - |

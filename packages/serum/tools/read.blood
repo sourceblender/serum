@@ -1,0 +1,181 @@
+/// serum.tools — the `read` tool for text files (pi `core/tools/read.ts`).
+///
+/// The file is read in chunks and only what can be shown is kept, so memory does not grow with it.
+namespace serum.tools
+
+const READ_CHUNK: u64 = 65536
+
+/// The declaration the model sees.
+pub fn read_tool() -> serum.agent.AgentTool {
+    serum.agent.AgentTool {
+        name: "read",
+        label: "read",
+        description: "Read the contents of a file. For text files, output is truncated to $DEFAULT_MAX_LINES lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+        parameters: schema(r#"{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"Path to the file to read (relative or absolute)"},"offset":{"type":"number","description":"Line number to start reading from (1-indexed)"},"limit":{"type":"number","description":"Maximum number of lines to read"}}}"#),
+        output_schema: .Some(schema(r#"{"type":"string"}"#)),
+    }
+}
+
+/// A tool's own schema text; tests parse every one, so the fallback never shows.
+fn schema(text: str) -> std.json.Value {
+    std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+/// The part of a file a call asks for, collected chunk by chunk.
+struct LineSelection {
+    /// Selected lines, 0-based; `end` is exclusive.
+    start: u64,
+    end: u64,
+    /// The line being read; at the end, one less than the file's line count.
+    line: u64 = 0,
+    /// The selected text, until it is sure to be cut by the byte limit: a newline and one more
+    /// byte past it. Nothing after that can be shown.
+    shown: str = "",
+    /// Size of all the selected text, and what its line count needs.
+    bytes: u64 = 0,
+    newlines: u64 = 0,
+    ends_with_newline: bool = false,
+    first_line_bytes: u64 = 0,
+}
+
+fn LineSelection.add(mut s: LineSelection, text: str) {
+    let from: u64 = 0
+    while from < text.len() {
+        let newline = text.find_from("\n", from) catch { NotFound => text.len() }
+        let has_newline = newline < text.len()
+        if s.line >= s.start && s.line < s.end {
+            if s.line == s.start {
+                s.first_line_bytes += newline - from
+            }
+            // The newline after the last selected line is not part of the selection.
+            let keeps_newline = has_newline && s.line + 1 < s.end
+            let to = if keeps_newline { newline + 1 } else { newline }
+            if s.shown.len() < DEFAULT_MAX_BYTES + 2 {
+                s.shown.push(text[from..to])
+            }
+            s.bytes += to - from
+            if keeps_newline {
+                s.newlines += 1
+            }
+            if to > from {
+                s.ends_with_newline = keeps_newline
+            }
+        }
+        if has_newline {
+            s.line += 1
+        }
+        from = newline + 1
+    }
+}
+
+/// `truncate_head` of the whole selection, computed from the part that was kept.
+fn LineSelection.truncated(s: LineSelection) -> TruncationResult {
+    let total_lines = if s.bytes == 0 {
+        0
+    } else if s.ends_with_newline {
+        s.newlines
+    } else {
+        s.newlines + 1
+    }
+    TruncationResult { total_lines, total_bytes: s.bytes, ..truncate_head(s.shown, TruncationOptions {}) }
+}
+
+/// Reads one text file (pi `createReadToolDefinition().execute`).
+pub fn read_file(args: std.json.Value, place: Place) -> serum.agent.AgentToolResult needs { std.sys.Fs } fails { serum.agent.ToolError } {
+    let path = args.get_first_view("path")
+    let written = if path is .Some(v) { v.as_str() ?? "" } else { "" }
+    let offset = whole_number(args, "offset")?
+    let limit = whole_number(args, "limit")?
+    if limit is .Some(n) && n < 0 {
+        fail serum.agent.ToolError { message: "limit must not be negative" }
+    }
+    let first = offset ?? 1
+    let start: u64 = if first > 1 { (first - 1).to_u64() } else { 0 }
+    let end: u64 = if limit is .Some(n) { start.saturating_add(n.to_u64()) } else { std.u64.MAX }
+
+    let file = find_file(written, place)?
+    let selection = LineSelection { start, end }
+    select_lines(file.absolute, mut selection)?
+
+    let total = selection.line + 1
+    if start >= total {
+        fail serum.agent.ToolError { message: "Offset $first is beyond end of file ($total lines total)" }
+    }
+    let truncation = selection.truncated()
+    let from = start + 1
+    let text = if truncation.first_line_exceeds_limit {
+        let max = format_size(DEFAULT_MAX_BYTES)
+        let size = format_size(selection.first_line_bytes)
+        "[Line $from is $size, exceeds $max limit. Use bash: sed -n '${from}p' ${file.spelling} | head -c $DEFAULT_MAX_BYTES]"
+    } else if truncation.truncated {
+        let last = start + truncation.output_lines
+        let why = if truncation.truncated_by == .Some(TruncatedBy.Bytes) {
+            " (${format_size(DEFAULT_MAX_BYTES)} limit)"
+        } else {
+            ""
+        }
+        "${truncation.content}\n\n[Showing lines $from-$last of $total$why. Use offset=${last + 1} to continue.]"
+    } else if end < total {
+        "${truncation.content}\n\n[${total - end} more lines in file. Use offset=${end + 1} to continue.]"
+    } else {
+        truncation.content.clone()
+    }
+    serum.agent.AgentToolResult {
+        content: [serum.ai.UserBlock.Text { text: text.clone() }],
+        details: if truncation.truncated {
+            schema("{\"truncation\":${std.json.encode(truncation)}}")
+        } else {
+            std.json.Value.Null
+        },
+        structured_content: .Some(std.json.Value.Str { value: text }),
+    }
+}
+
+/// An optional whole-number argument. The declared type is `number`, as in pi.
+fn whole_number(args: std.json.Value, name: str) -> Option<i64> fails { serum.agent.ToolError } {
+    let .Some(value) = args.get_first_view(name) else { return .None }
+    let .Some(n) = value.as_i64() else {
+        fail serum.agent.ToolError { message: "$name must be a whole number" }
+    }
+    .Some(n)
+}
+
+/// Feeds the file to `selection` as text, invalid UTF-8 replaced. A regular file is read up to its
+/// size when opened, so one that keeps growing still ends.
+fn select_lines(path: str, mut selection: LineSelection) needs { std.sys.Fs } fails { serum.agent.ToolError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { e => fail io_failure(e, "open '$path'") }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let stat = std.sys.Fs.stat_fd(fd) catch { e => fail io_failure(e, "fstat") }
+    let left = if stat.kind == std.sys.FileKind.File && stat.len > 0 { stat.len } else { std.u64.MAX }
+    let chunk = std.bytes.Bytes.with_capacity(READ_CHUNK)
+    loop () {
+        let read = std.sys.Fs.read_some(fd, mut chunk) catch { e => fail io_failure(e, "read") }
+        let wanted = std.num.min(read, left)
+        chunk.truncate(chunk.len() - (read - wanted))
+        left -= wanted
+        let last = wanted == 0 || left == 0
+        // A character split between chunks waits for its other half.
+        let whole = if last { chunk.len() } else { complete_utf8(chunk) }
+        selection.add(std.text.from_utf8_lossy(chunk.view_of()[0..whole]))
+        let rest = chunk.view_of()[whole..].to_vec()
+        chunk.clear()
+        chunk.push_bytes(rest)
+        if last {
+            return
+        }
+        continue()
+    }
+}
+
+/// How many of `bytes` come before a character that is cut off at the end.
+fn complete_utf8(bytes: [u8]) -> u64 {
+    for back in 1..=std.num.min(3, bytes.len()) {
+        let at = bytes.len() - back
+        let b = bytes[at]
+        if b >= 0xC0 {
+            let need: u64 = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else { 2 }
+            return if need > back { at } else { bytes.len() }
+        }
+    }
+    bytes.len()
+}

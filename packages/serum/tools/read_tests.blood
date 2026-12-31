@@ -1,0 +1,124 @@
+/// Mirrors the read cases of pi `test/tools.test.ts` and `test/read-streaming.test.ts`.
+namespace serum.tools
+
+struct ReadCall {
+    path: str = "a.txt",
+    offset: str = "",
+    limit: str = "",
+}
+
+/// Writes `text` to `a.txt` in a fresh folder, reads it, and returns the result or the error text.
+fn read_text_file(text: [u8], call: ReadCall) -> std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = std.test.TempDir.with_prefix("serum-read")?
+    let place = Place { cwd: dir.path(), home: "/nowhere" }
+    let args = "{\"path\":\"${call.path}\""
+    if call.offset.len() > 0 {
+        args.push(",\"offset\":${call.offset}")
+    }
+    if call.limit.len() > 0 {
+        args.push(",\"limit\":${call.limit}")
+    }
+    args.push("}")
+    let written: std.Result<(), std.sys.IoError> = try std.sys.Fs.write(std.path.join(dir.path(), "a.txt"), text.to_vec())
+    let result: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try read_file(schema(args), place)
+    dir.close_quiet()
+    match written {
+        .Ok(_) => result,
+        .Err(e) => fail e,
+    }
+}
+
+fn shown(result: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError>) -> str {
+    match result {
+        .Ok(r) => serum.ai.user_block_text(r.content),
+        .Err(e) => "error: ${e.message}",
+    }
+}
+
+/// `Line 1` to `Line n`, without a newline at the end.
+fn numbered(n: u64) -> str {
+    let lines: Vec<str> = []
+    for i in 1..=n {
+        lines.push("Line $i")
+    }
+    std.text.join(lines, "\n")
+}
+
+test "a file that fits is returned whole, without details" {
+    provide { std.sys.Host } {
+        let r = (read_text_file(std.bytes.of_str("Hello\nLine 2\n"), ReadCall {})?)?
+        assert serum.ai.user_block_text(r.content) == "Hello\nLine 2\n"
+        assert r.details is std.json.Value.Null
+        assert r.structured_content is .Some(v) && v.as_str() == .Some("Hello\nLine 2\n")
+    }
+}
+
+test "offset and limit pick lines and say how to continue" {
+    provide { std.sys.Host } {
+        let text = std.bytes.of_str(numbered(100))
+        let rows = [
+            (ReadCall { offset: "99" }, "Line 99\nLine 100"),
+            (ReadCall { limit: "2" }, "Line 1\nLine 2\n\n[98 more lines in file. Use offset=3 to continue.]"),
+            (ReadCall { offset: "41", limit: "1" }, "Line 41\n\n[59 more lines in file. Use offset=42 to continue.]"),
+            (ReadCall { offset: "100", limit: "5" }, "Line 100"),
+            (ReadCall { offset: "101" }, "error: Offset 101 is beyond end of file (100 lines total)"),
+            (ReadCall { limit: "-1" }, "error: limit must not be negative"),
+            (ReadCall { offset: "1.5" }, "error: offset must be a whole number"),
+        ]
+        for (call, want) in rows {
+            std.test.assert_eq_str("read", shown(read_text_file(text, call)?), want)
+        }
+    }
+}
+
+test "a file over the line limit is cut, with pi's details" {
+    provide { std.sys.Host } {
+        let r = (read_text_file(std.bytes.of_str(numbered(2500)), ReadCall {})?)?
+        let text = serum.ai.user_block_text(r.content)
+        assert text.ends_with("\nLine 2000\n\n[Showing lines 1-2000 of 2500. Use offset=2001 to continue.]")
+        let details = r.details.encode()
+        assert details.starts_with("{\"truncation\":{\"content\":\"Line 1\\n")
+        assert details.ends_with("\"truncated\":true,\"truncatedBy\":\"lines\",\"totalLines\":2500,\"totalBytes\":23892,\"outputLines\":2000,\"outputBytes\":18892,\"lastLinePartial\":false,\"firstLineExceedsLimit\":false,\"maxLines\":2000,\"maxBytes\":51200}}")
+    }
+}
+
+test "a first line over the byte limit points at bash" {
+    provide { std.sys.Host } {
+        let r = read_text_file(std.bytes.of_str(std.text.repeat("x", 200000)), ReadCall {})?
+        assert shown(r) == "[Line 1 is 195.3KB, exceeds 50.0KB limit. Use bash: sed -n '1p' a.txt | head -c 51200]"
+    }
+}
+
+test "lines that fill the byte limit exactly are still cut by bytes when more follows" {
+    provide { std.sys.Host } {
+        let r = read_text_file(std.bytes.of_str("${std.text.repeat("x", 51200)}\ny\nz"), ReadCall {})?
+        assert shown(r).ends_with("x\n\n[Showing lines 1-1 of 3 (50.0KB limit). Use offset=2 to continue.]")
+    }
+}
+
+test "characters split between chunks and invalid bytes decode as in one piece" {
+    provide { std.sys.Host } {
+        // 65535 bytes in short lines, so the next character straddles the first chunk.
+        let bytes = std.bytes.of_str(std.text.repeat("abcd\n", 13107))
+        bytes.append_cloned(std.bytes.of_str("😀 end\n"))
+        bytes.push(0xE2)
+        bytes.push(0x82)
+        let r = read_text_file(bytes, ReadCall { offset: "13108" })?
+        assert shown(r) == "😀 end\n\u{FFFD}"
+    }
+}
+
+test "missing files and folders fail with Node's wording" {
+    provide { std.sys.Host } {
+        let missing = shown(read_text_file([], ReadCall { path: "/nowhere/b.txt" })?)
+        assert missing == "error: ENOENT: no such file or directory, access '/nowhere/b.txt'"
+        let folder = shown(read_text_file([], ReadCall { path: "." })?)
+        assert folder == "error: EISDIR: illegal operation on a directory, read"
+    }
+}
+
+test "the declarations parse" {
+    let tool = read_tool()
+    assert tool.parameters is std.json.Value.Object
+    assert tool.output_schema is .Some(v) && v is std.json.Value.Object
+}

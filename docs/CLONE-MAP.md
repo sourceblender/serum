@@ -163,3 +163,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   no `sections` (preamble/tools/rules/docs/model/cwd) — and `convert_messages` skips an empty
   system message, so the provider request is unchanged. Visible as content drift, plus pi's larger
   `usage.input` (455 vs serum's 44 for PROMPT_1: pi sends its preamble, serum sends nothing).
+- 2026-12-31 — `serum.tools`: **`read` for text files is live in `serum run`** (pi
+  `core/tools/{read,truncate,path-utils}.ts`), through the `Tools.Builtin(place)` layer. Images are
+  the next slice: until then an image is read as text, and the description doesn't offer them.
+  - `offset` and `limit` must be whole numbers and `limit` must not be negative. pi slices with
+    whatever it gets (`limit: -1` drops the last line and then suggests `offset=0`); here the model
+    gets an error it can act on.
+  - File errors keep Node's wording (`ENOENT: no such file or directory, access '…'`).
+  - `Tools.execute` has no abort signal yet, so a read can't be cancelled midway.
+  - POSIX paths only: pi's Git Bash and WSL drive paths are not ported.
