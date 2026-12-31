@@ -1,0 +1,497 @@
+# Terminal UI
+
+Owner: Yua. Editor, transcript, pickers, themes, key bindings and slash-command screens.
+
+See [README.md](README.md) for how to read and update a row.
+
+## Slash commands
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T1 | todo | Typing `/` in the editor opens a searchable menu of every command available in the session: built-ins, extension commands, prompt templates and skills. | slash-commands.md:55 | tui/autocomplete-skill-slash, tui/autocomplete | matching is fuzzy; leading whitespace is allowed and preserved |
+| T2 | todo | `/settings` opens the settings screen. | slash-commands.md:7 | ca/settings-selector | - |
+| T3 | todo | `/model [provider/model]` opens the model selector, or selects directly on an exact match from cached models; other text becomes the initial search term. | slash-commands.md:7 | ca/model-selector, ca/suite/regressions/7443-model-command-cached-match, ca/suite/regressions/6999-models-json-hot-reload | models.json is re-read when it opens |
+| T4 | todo | `/thinking [level]` sets the thinking level, or opens a selector without an argument. | slash-commands.md:7 | ca/thinking-selector | - |
+| T5 | todo | `/scoped-models` opens the screen that enables, disables and orders the models used by the cycle keys. | slash-commands.md:7 | ca/scoped-models-selector, ca/suite/regressions/3217-scoped-model-order, ca/suite/regressions/6949-unavailable-scoped-model, ca/suite/regressions/7153-scoped-models-refresh | - |
+| T6 | todo | `/login [provider]` adds provider authentication, with a provider picker when no provider is given. | slash-commands.md:7 | ca/oauth-selector, ca/suite/regressions/7027-credential-refresh-hang, ca/login-dialog-device-code | needs a provider account |
+| T7 | todo | `/logout` opens a picker to remove stored provider authentication. | slash-commands.md:7 | - | no test found for the interactive picker (auth-logout.test.ts covers the CLI) |
+| T8 | todo | `/llama` manages models on the configured llama.cpp router: list, search Hugging Face, download, load. | slash-commands.md:7 | ca/llama-extension, ca/llama-ui | provided by a bundled extension, not the built-in command table; needs a llama.cpp router |
+| T9 | todo | `/new` starts a new session. | slash-commands.md:19 | - | tests cover session replacement, not the command |
+| T10 | todo | `/resume` opens the session picker to resume another session. | slash-commands.md:19 | ca/session-selector-selection, ca/session-selector-rename, ca/interactive-mode-resume-missing-cwd | - |
+| T11 | todo | `/name [name]` sets the session display name, or shows the current one when omitted. | slash-commands.md:19 | ca/suite/regressions/5996-session-name-newlines | newlines are stripped from names |
+| T12 | todo | `/session` shows current session information and statistics (tokens, cost, context use). | slash-commands.md:19 | ca/agent-session-stats | test covers the statistics, not the screen |
+| T13 | todo | `/tree` opens the session tree navigator. | slash-commands.md:19 | ca/tree-selector, ca/interactive-mode-tree-navigation | - |
+| T14 | todo | `/fork` lists earlier user messages and creates a new session from the chosen one. | slash-commands.md:19 | ca/agent-session-branching | test covers the fork, not the picker |
+| T15 | todo | `/clone` duplicates the current session at its current position; with nothing to clone it shows "Nothing to clone yet". | slash-commands.md:19 | ca/interactive-mode-clone-command | - |
+| T16 | todo | `/compact [instructions]` compacts the context, optionally with custom instructions; during a response it aborts and saves the response first. | slash-commands.md:19 | ca/suite/regressions/7253-manual-compact-during-response, ca/interactive-mode-compaction | - |
+| T17 | todo | `/import <path>` imports a JSONL session and keeps its ID and working directory; quoted paths are accepted and a missing file is a non-fatal error. | slash-commands.md:19 | ca/interactive-mode-import-command | - |
+| T18 | todo | `/copy` copies the last assistant message to the clipboard, skipping an aborted or failed reply. | slash-commands.md:33 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | - |
+| T19 | todo | `/export [path]` exports the session as HTML (default) or JSONL, chosen by the file extension. | slash-commands.md:33 | ca/suite/regressions/5596-missing-theme-export, ca/interactive-mode-import-command | second test covers only the path parsing |
+| T20 | todo | `/share` uploads the session and returns a viewer link. | slash-commands.md:33 | ca/session-share | destination is Radius or a GitHub gist; needs an account |
+| T21 | todo | `/bug [description]` prepares a private bug report for the Pi developers, with secrets redacted. | slash-commands.md:33 | ca/bug-report | - |
+| T22 | todo | `/trust` opens a selector to save a project trust decision for future Pi processes. | slash-commands.md:44 | ca/trust-selector | marks the saved decision, labels inherited ones, offers trusting the parent folder |
+| T23 | todo | `/mcp` manages MCP servers: sign in, reconnect, enable or disable, change exposure. | slash-commands.md:44 | ca/mcp-manager-view, ca/suite/agent-session-mcp-oauth, ca/config-schemas | provided by a bundled extension, not the built-in command table |
+| T24 | todo | `/reload` reloads keybindings, extensions, skills, templates, themes and context files; it is refused while a tool or other session operation is active. | slash-commands.md:44, slash-commands.md:55, keybindings.md:7, themes.md:59 | ca/suite/regressions/9221-reload-during-tool, ca/suite/regressions/5943-session-start-notify, ca/suite/regressions/2753-reload-stale-resource-settings | editor input is blocked until the reload ends |
+| T25 | todo | `/hotkeys` prints the active shortcuts, including shortcuts registered by extensions. | slash-commands.md:44, terminal-setup.md:7 | - | - |
+| T26 | todo | `/changelog` shows changelog entries. | slash-commands.md:44 | ca/changelog | test covers parsing and link rewriting, not the command |
+| T27 | todo | `/quit` quits Pi. | slash-commands.md:44 | ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
+| T28 | todo | Extensions register commands with their own arguments and argument completion. | slash-commands.md:55 | tui/editor, ca/interactive-mode-status | invalid completion results are ignored |
+| T29 | todo | Each prompt template is a command under its template name. | slash-commands.md:55 | - | loading is covered by prompt-templates.test.ts in another lane |
+| T30 | todo | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | - |
+| T31 | todo | Undocumented `/debug` (also Shift+Ctrl+D anywhere) writes every rendered line with its width plus the agent messages to a debug log file. | - | - | source only: interactive-mode.ts handleDebugCommand |
+| T32 | todo | Undocumented easter-egg commands `/arminsayshi` and `/dementedelves` play an animation or print an announcement. | - | ca/easter-egg-radius | source only; the test covers the related Radius animation, whose `/radius` command is switched off |
+| T33 | todo | `/model` and `/login` complete their arguments: models match in either provider/model order, providers match by id or name. | - | ca/interactive-mode-status, tui/editor | - |
+
+## Keybindings
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T34 | todo | `<agent-dir>/keybindings.json` maps each action id to one key or a list of keys; a value replaces that action's defaults. | keybindings.md:7 | tui/keybindings, ca/keybindings, ca/config-schemas | agent dir defaults to ~/.pi/agent; `$schema` is accepted |
+| T35 | todo | An empty list disables an action's keybindings. | keybindings.md:7 | - | - |
+| T36 | todo | `/reload` applies an edited keybindings.json to the active session. | keybindings.md:7 | ca/keybindings | test covers the manager's reload |
+| T37 | todo | An invalid keybindings.json is reported with its path and the defaults are used. | - | ca/keybindings | - |
+| T38 | todo | Keys are written `modifier+key` with `ctrl`, `shift`, `alt` and `super`, freely combined, over letters, digits, named keys, F1-F12 and symbols. | keybindings.md:31 | tui/keys, ca/config-schemas | - |
+| T39 | todo | `super` bindings work only in terminals that report that modifier (Kitty keyboard protocol). | keybindings.md:31 | tui/keys | - |
+| T40 | todo | One key may serve several actions in different contexts; rebinding one action never removes another action's defaults, and direct conflicts between user bindings are detectable. | - | tui/keybindings | - |
+| T41 | todo | Old un-namespaced action names in keybindings.json (e.g. `expandTools`) are accepted and rewritten to the new ids; the new id wins when both exist. | - | ca/keybindings-migration | - |
+| T42 | todo | Native Windows and WSL get their own default shortcuts; WT_SESSION alone does not trigger them. | keybindings.md:45, keybindings.md:120, terminal-setup.md:168, windows.md:96 | ca/keybindings, ca/wsl | - |
+| T43 | todo | The `pi config` selector also honours the user's keybindings.json. | - | ca/config-selector-keybindings | - |
+| T44 | todo | On-screen hints (dialogs, tool output, settings, bash) name the user's configured keys, and extension renderers receive the same key text. | - | ca/extension-keybinding-hints, ca/extension-editor, ca/settings-submenu, tui/settings-list, ca/bash-execution-width, ca/session-selector-rename | - |
+| T45 | todo | Extension shortcuts that collide with a reserved built-in action are blocked with a warning; collisions with other built-ins are allowed with a warning. | - | ca/extensions-runner | reserved keys follow the user's rebinding |
+
+## Keybinding actions
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T46 | todo | `tui.editor.cursorUp` (`up`) moves the cursor up, and browses older prompt history from the top. | keybindings.md:47 | tui/editor | - |
+| T47 | todo | `tui.editor.cursorDown` (`down`) moves the cursor down, and browses newer prompt history from the bottom. | keybindings.md:47 | tui/editor | - |
+| T48 | todo | `tui.editor.historyPrevious` (unbound) selects the previous prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | - |
+| T49 | todo | `tui.editor.historyNext` (unbound) selects the next prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | - |
+| T50 | todo | `tui.editor.cursorLeft` (`left`, `ctrl+b`) moves the cursor left. | keybindings.md:47 | tui/editor, tui/keybindings | - |
+| T51 | todo | `tui.editor.cursorRight` (`right`, `ctrl+f`) moves the cursor right. | keybindings.md:47 | tui/editor | tests press the arrow only |
+| T52 | todo | `tui.editor.cursorWordLeft` (`alt+left`, `ctrl+left`, `alt+b`) moves one word left. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
+| T53 | todo | `tui.editor.cursorWordRight` (`alt+right`, `ctrl+right`, `alt+f`) moves one word right. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
+| T54 | todo | `tui.editor.cursorLineStart` (`home`, `ctrl+a`) moves to the line start. | keybindings.md:47 | tui/editor, tui/keybindings | - |
+| T55 | todo | `tui.editor.cursorLineEnd` (`end`, `ctrl+e`) moves to the line end. | keybindings.md:47 | tui/editor, tui/keybindings | - |
+| T56 | todo | `tui.editor.jumpForward` (`ctrl+]`) waits for a character and jumps forward to it, across lines, case-sensitively; pressing it again or Escape cancels. | keybindings.md:47 | tui/editor | - |
+| T57 | todo | `tui.editor.jumpBackward` (`ctrl+alt+]`) waits for a character and jumps backward to it. | keybindings.md:47 | tui/editor | - |
+| T58 | todo | `tui.editor.pageUp` (`pageUp`, `ctrl+pageUp`) scrolls the editor up by a page. | keybindings.md:47 | tui/keybindings | test covers the default keys only; fullscreen takes plain pageUp |
+| T59 | todo | `tui.editor.pageDown` (`pageDown`, `ctrl+pageDown`) scrolls the editor down by a page. | keybindings.md:47 | tui/keybindings | test covers the default keys only; fullscreen takes plain pageDown |
+| T60 | todo | `tui.editor.deleteCharBackward` (`backspace`, `shift+backspace`) deletes the character before the cursor. | keybindings.md:47 | tui/editor, tui/input | - |
+| T61 | todo | `tui.editor.deleteCharForward` (`delete`, `shift+delete`, `ctrl+d`) deletes the character after the cursor. | keybindings.md:47 | tui/editor, tui/input | `ctrl+d` exits when the editor is empty |
+| T62 | todo | `tui.editor.deleteWordBackward` (`ctrl+w`, `alt+backspace`) deletes the word before the cursor. | keybindings.md:47 | tui/editor, tui/input | - |
+| T63 | todo | `tui.editor.deleteWordForward` (`alt+d`, `alt+delete`) deletes the word after the cursor; at a line end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | - |
+| T64 | todo | `tui.editor.deleteToLineStart` (`ctrl+u`) deletes to the line start. | keybindings.md:47 | tui/editor, tui/input | - |
+| T65 | todo | `tui.editor.deleteToLineEnd` (`ctrl+k`) deletes to the line end; at the end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | - |
+| T66 | todo | `tui.editor.yank` (`ctrl+y`) pastes the most recently deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
+| T67 | todo | `tui.editor.yankPop` (`alt+y`) right after a yank cycles through older deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
+| T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | - |
+| T69 | todo | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
+| T70 | todo | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
+| T71 | todo | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | in the session picker it switches between current folder and all sessions |
+| T72 | todo | `tui.input.copy` (`ctrl+c`) is the copy-selection key. | keybindings.md:47 | - | in source the editor only passes this key on to the app (clear or exit); no copy was found behind it |
+| T73 | todo | `tui.select.up` (`up`) moves a list selection up. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | - |
+| T74 | todo | `tui.select.down` (`down`) moves a list selection down. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | - |
+| T75 | todo | `tui.select.pageUp` (`pageUp`) moves a list selection up by one visible page. | keybindings.md:47 | tui/select-list, tui/settings-list, ca/model-selector, ca/settings-selector | - |
+| T76 | todo | `tui.select.pageDown` (`pageDown`) moves a list selection down by one visible page. | keybindings.md:47 | tui/select-list, tui/settings-list, ca/model-selector, ca/settings-selector, ca/custom-editor-keybindings | wins over an app action on the same key while a list is open |
+| T77 | todo | `tui.select.confirm` (`enter`) confirms the selection. | keybindings.md:47 | tui/keybindings, tui/settings-list, ca/trust-selector | - |
+| T78 | todo | `tui.select.cancel` (`escape`, `ctrl+c`) cancels the selection. | keybindings.md:47 | tui/settings-list, ca/settings-submenu | tests check the shown key |
+| T79 | todo | `tui.altScreen.pageUp` (`pageUp`) scrolls the transcript up one page, keeping four rows of overlap. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
+| T80 | todo | `tui.altScreen.pageDown` (`pageDown`) scrolls the transcript down one page, keeping four rows of overlap. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
+| T81 | todo | `tui.altScreen.halfPageUp` (unbound) scrolls the transcript up half a page. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
+| T82 | todo | `tui.altScreen.halfPageDown` (unbound) scrolls the transcript down half a page. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
+| T83 | todo | `tui.altScreen.lineUp` (unbound) scrolls the transcript up one line. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
+| T84 | todo | `tui.altScreen.lineDown` (unbound) scrolls the transcript down one line. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
+| T85 | todo | `tui.altScreen.previousPrompt` (`ctrl+shift+up`, `ctrl+up`; only `ctrl+up` on Windows and WSL) jumps to the previous marked message. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/keybindings | messages are marked with OSC 133 zones |
+| T86 | todo | `tui.altScreen.nextPrompt` (`ctrl+shift+down`, `ctrl+down`; only `ctrl+down` on Windows and WSL) jumps to the next marked message. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/keybindings | messages are marked with OSC 133 zones |
+| T87 | todo | `tui.altScreen.search` (`ctrl+shift+f`; `ctrl+f` on Windows and WSL) opens or closes search over the rendered transcript. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/keybindings | fullscreen only |
+| T88 | todo | `tui.altScreen.searchNext` (`enter`, `ctrl+g`) selects the next match while searching. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
+| T89 | todo | `tui.altScreen.searchPrevious` (`shift+enter`, `ctrl+shift+g`) selects the previous match while searching. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
+| T90 | todo | `tui.altScreen.searchClose` (`escape`) closes transcript search and returns focus to the editor. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
+| T91 | todo | `tui.altScreen.top` (`ctrl+home`) scrolls to the start of the transcript. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | plain Home stays with the editor |
+| T92 | todo | `tui.altScreen.bottom` (`ctrl+end`) scrolls to the end and follows new output again. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/interactive-tui | plain End stays with the editor |
+| T93 | todo | `app.interrupt` (`escape`) aborts the response or running bash command; queued messages return to the editor. | keybindings.md:120 | ca/interactive-mode-compaction, ca/bash-execution-width | - |
+| T94 | todo | `app.clear` (`ctrl+c`) clears the editor, and exits when pressed again within 500 ms. | keybindings.md:120 | - | 500 ms comes from source |
+| T95 | todo | `app.exit` (`ctrl+d`) exits when the editor is empty. | keybindings.md:120 | ca/keybindings | test covers the default key only |
+| T96 | todo | `app.suspend` (`ctrl+z`) suspends Pi to the background and restores the screen on `fg`. | keybindings.md:120 | ca/interactive-mode-suspend, tui/suspend-signal | Unix job control; also reacts to an external SIGTSTP |
+| T97 | todo | On native Windows `app.suspend` has no default key and only shows a status message when bound. | keybindings.md:120 | ca/interactive-mode-suspend | Windows only |
+| T98 | todo | `app.editor.external` (`ctrl+g`) opens the prompt in `externalEditor`, `$VISUAL`, `$EDITOR`, then Notepad on Windows or `nano` elsewhere, and loads the result back. | keybindings.md:120 | ca/external-editor, ca/settings-manager, ca/interactive-tui | a failing editor keeps the original text |
+| T99 | todo | `app.clipboard.pasteImage` (`ctrl+v`; `alt+v` or `ctrl+v` on Windows and WSL) pastes copied files on macOS, else an image, else text. | keybindings.md:120 | ca/clipboard-paste-file-paths, ca/clipboard-image-native-errors, ca/keybindings | an image is saved to a temp file and its path is inserted |
+| T100 | todo | `app.session.new` (unbound) starts a new session. | keybindings.md:133 | - | - |
+| T101 | todo | `app.session.tree` (unbound) opens the session tree. | keybindings.md:133 | - | - |
+| T102 | todo | `app.session.fork` (unbound) opens the fork picker. | keybindings.md:133 | - | - |
+| T103 | todo | `app.session.resume` (unbound) opens the resume picker. | keybindings.md:133 | - | - |
+| T104 | todo | `app.session.togglePath` (`ctrl+p`) toggles path display in the session picker. | keybindings.md:133 | - | - |
+| T105 | todo | `app.session.toggleSort` (`ctrl+s`) switches the sort mode in the session picker. | keybindings.md:133 | ca/session-selector-search | test covers the sort modes, not the key |
+| T106 | todo | `app.session.toggleNamedFilter` (`ctrl+n`) shows only named sessions in the picker. | keybindings.md:133 | ca/session-selector-search | test covers the filter, not the key |
+| T107 | todo | `app.session.rename` (`ctrl+r`) renames the selected session. | keybindings.md:133 | ca/session-selector-rename | hint is hidden in the `pi --resume` picker |
+| T108 | todo | `app.session.delete` (`ctrl+d`) asks for confirmation, then deletes the selected session. | keybindings.md:133 | ca/session-selector-path-delete | - |
+| T109 | todo | `app.session.deleteNoninvasive` (`ctrl+backspace`) deletes the selected session only when the search box is empty. | keybindings.md:133 | ca/session-selector-path-delete | - |
+| T110 | todo | `app.model.select` (`ctrl+l`) opens the model selector. | keybindings.md:148 | - | - |
+| T111 | todo | `app.model.cycleForward` (`ctrl+p`) switches to the next model, within the scoped models when set. | keybindings.md:148 | ca/suite/agent-session-model-extension | test covers the cycle, not the key; session-only |
+| T112 | todo | `app.model.cycleBackward` (`shift+ctrl+p`; `alt+p` on Windows and WSL) switches to the previous model. | keybindings.md:148 | ca/suite/agent-session-model-extension, ca/keybindings | session-only |
+| T113 | todo | `app.models.save` (`ctrl+s`) saves the selected default model or the scoped-model set to settings. | keybindings.md:148 | ca/model-selector, ca/suite/regressions/6949-unavailable-scoped-model | - |
+| T114 | todo | `app.thinking.cycle` (`shift+tab`) cycles the thinking levels the model supports. | keybindings.md:148 | ca/suite/agent-session-model-extension | test covers the cycle, not the key; session-only |
+| T115 | todo | `app.thinking.save` (`ctrl+s`) saves the chosen thinking level to settings. | keybindings.md:148 | ca/thinking-selector | - |
+| T116 | todo | `app.thinking.toggle` (`ctrl+t`) collapses or expands thinking blocks without losing running tool output. | keybindings.md:148 | ca/suite/regressions/8611-thinking-toggle-pending-bash-output, ca/suite/regressions/4167-thinking-toggle-pending-tool-render | - |
+| T117 | todo | `app.tools.expand` (`ctrl+o`) collapses or expands tool output, bash output, header and resource listing together. | keybindings.md:160 | ca/interactive-mode-status | - |
+| T118 | todo | `app.message.copy` (`ctrl+x`) copies the last assistant message. | keybindings.md:160 | ca/interactive-tui | - |
+| T119 | todo | `ctrl+x` in `/tree` copies the full selected message. | keybindings.md:160 | ca/tree-selector | - |
+| T120 | todo | `ctrl+x` in fullscreen copies the active selection when `fullscreenCopyOnSelect` is false. | keybindings.md:160 | ca/interactive-tui, tui/tui-alt-screen | - |
+| T121 | todo | `ctrl+x` on an OAuth sign-in screen copies the sign-in URL. | keybindings.md:160 | ca/auth-url-copy | also on the MCP sign-in screen |
+| T122 | todo | `app.message.followUp` (`alt+enter`; `ctrl+q` on Windows and WSL) queues the message as a follow-up. | keybindings.md:160, tmux.md:35, terminal-setup.md:187 | ca/custom-editor-keybindings, ca/keybindings | accepts an open slash-command suggestion first |
+| T123 | todo | `app.message.dequeue` (`alt+up`; `alt+q` on Windows and WSL) moves queued messages back to the editor, above the draft. | keybindings.md:160 | ca/interactive-mode-paste, ca/keybindings | - |
+| T124 | todo | `app.tree.foldOrUp` (`ctrl+left`, `alt+left`) folds the branch segment or jumps to the previous segment start. | keybindings.md:169 | ca/tree-selector | - |
+| T125 | todo | `app.tree.unfoldOrDown` (`ctrl+right`, `alt+right`) unfolds the segment or jumps to the next segment start or branch end. | keybindings.md:169 | ca/tree-selector | - |
+| T126 | todo | `app.tree.editLabel` (`shift+l`) edits the selected node's label. | keybindings.md:169 | ca/tree-selector | - |
+| T127 | todo | `app.tree.toggleLabelTimestamp` (`shift+t`) toggles label timestamps. | keybindings.md:169 | ca/tree-selector | - |
+| T128 | todo | `app.tree.filter.default` (`ctrl+d`) returns to the default view. | keybindings.md:169 | ca/tree-selector | - |
+| T129 | todo | `app.tree.filter.noTools` (`ctrl+t`) toggles hiding tool results. | keybindings.md:169 | - | - |
+| T130 | todo | `app.tree.filter.userOnly` (`ctrl+u`) toggles showing only user messages. | keybindings.md:169 | ca/tree-selector | - |
+| T131 | todo | `app.tree.filter.labeledOnly` (`ctrl+l`) toggles showing only labelled entries. | keybindings.md:169 | ca/tree-selector | - |
+| T132 | todo | `app.tree.filter.all` (`ctrl+a`) toggles showing all entries, including context edits. | keybindings.md:169 | ca/tree-selector | test covers the view, not the key |
+| T133 | todo | `app.tree.filter.cycleForward` (`ctrl+o`) cycles the tree filters forward. | keybindings.md:169 | - | - |
+| T134 | todo | `app.tree.filter.cycleBackward` (`shift+ctrl+o`) cycles the tree filters backward. | keybindings.md:169 | - | - |
+| T135 | todo | `app.models.enableAll` (`ctrl+a`) enables all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | - |
+| T136 | todo | `app.models.clearAll` (`ctrl+x`) clears all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | - |
+| T137 | todo | `app.models.toggleProvider` (`ctrl+p`) toggles every model of the current provider. | keybindings.md:185 | - | - |
+| T138 | todo | `app.models.reorderUp` (`alt+up`) moves the selected model up in the cycle order. | keybindings.md:185 | - | - |
+| T139 | todo | `app.models.reorderDown` (`alt+down`) moves the selected model down in the cycle order. | keybindings.md:185 | ca/suite/regressions/3217-scoped-model-order, ca/suite/regressions/6949-unavailable-scoped-model | - |
+
+## Fullscreen
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T140 | todo | While an overlay, open autocomplete or a scrollable list has focus, scroll and prompt-jump keys go to it instead of the transcript; search keys keep working. | keybindings.md:47 | tui/tui-alt-screen, ca/mcp-manager-view | - |
+| T141 | todo | Fullscreen is the default screen mode; `tuiMode` "regular" (or `--tui-mode regular`) uses the terminal's own scrollback. | windows.md:100 | ca/settings-manager, ca/interactive-tui, ca/args | unsupported values fall back to fullscreen |
+| T142 | todo | The screen mode can be switched while Pi runs without losing content or focus. | - | ca/interactive-tui | - |
+| T143 | todo | The transcript scrolls while the editor and footer stay fixed; it follows new output only while at the end. | - | tui/tui-alt-screen, tui/layout | README: packages/tui/README.md Rendering modes |
+| T144 | todo | The wheel scrolls the view under the pointer; Alt moves five times as far. | tui.md:58 | tui/tui-alt-screen | factor 5 from source |
+| T145 | todo | Automatic wheel speed moves one line per event on local macOS and up to six on fast spins elsewhere; a fixed line count can be set. | - | tui/wheel-scroll, tui/tui-alt-screen | - |
+| T146 | todo | Dragging selects text, double-click a word, triple-click a line, and holding a drag at the edge scrolls. | tui.md:58 | tui/tui-alt-screen, tui/mouse-components | snaps to whole CJK and emoji characters |
+| T147 | todo | A selection is copied automatically unless copy on select is off, with a flash message for success or failure. | - | tui/tui-alt-screen, ca/interactive-tui | library default is OSC 52; Pi injects its own clipboard writer |
+| T148 | todo | Clicking an OSC 8 link opens it, ahead of an enclosing click region, but dragging over it does not. | tui.md:58, terminal-setup.md:66 | tui/tui-alt-screen | - |
+| T149 | todo | Clicking places the cursor in inputs and the editor, and activates list, settings and autocomplete rows. | tui.md:58 | tui/mouse-components | - |
+| T150 | todo | Clicking a tool result, thinking run, compaction summary, branch summary or skill invocation expands or collapses it. | - | ca/tool-execution-component, ca/assistant-message, ca/collapsible-message-components | - |
+| T151 | todo | Regular mode leaves the mouse to the terminal, so every mouse action also has a keyboard path. | tui.md:58 | ca/interactive-tui | test covers the mode split only |
+| T152 | todo | A scrollbar can be auto-hidden, always shown or hidden; it can be dragged and its track clicked. | - | tui/tui-alt-screen, tui/layout, ca/chat-viewport | - |
+| T153 | todo | While scrolled up, a clickable "Jump to latest message" label shows with its shortcut. | - | tui/tui-alt-screen, ca/interactive-tui | - |
+| T154 | todo | Transcript search finds text across wrapped rows, shows a match count, highlights matches and has clickable arrows. | - | tui/tui-alt-screen | - |
+| T155 | todo | Resizing keeps the message at the top of the view in place. | - | tui/layout | - |
+| T156 | todo | Leaving fullscreen prints the full transcript to the normal screen, or only a resume hint, by setting. | - | tui/tui-alt-screen, ca/interactive-tui | - |
+| T157 | todo | Right-click pastes clipboard text on Windows, except in terminals that already paste on right-click. | - | tui/tui-alt-screen, ca/interactive-tui | Windows only; VS Code and Tabby excluded |
+
+## Themes
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T158 | todo | Three themes are built in: `system` (default), `dark` and `light`. | themes.md:5, themes.md:26 | ca/system-theme, ca/theme-controller | - |
+| T159 | todo | `system` builds Pi's colors from the terminal's reported foreground, background and 16 ANSI colors, taking hues from the palette. | themes.md:5 | ca/system-theme, tui/terminal-colors | queried with OSC 10, 11 and 4 |
+| T160 | todo | `system` keeps body text at 4.5:1 WCAG contrast or better on the background and every panel. | themes.md:5 | ca/system-theme | - |
+| T161 | todo | When only the background is reported, `system` uses Pi's own hues placed for that background. | themes.md:5 | - | - |
+| T162 | todo | When the terminal reports no colors, `system` uses ANSI color indices, faint secondary text and no panel backgrounds. | themes.md:5 | ca/system-theme, ca/theme-controller | - |
+| T163 | todo | Startup waits at most 100 ms for terminal colors; late replies are still applied and never typed into the editor. | themes.md:5 | ca/theme-controller, tui/terminal-colors | - |
+| T164 | todo | Colors are queried again and the theme rebuilt when the terminal switches between light and dark. | themes.md:5, themes.md:26 | ca/theme-controller, tui/terminal-colors | - |
+| T165 | todo | `system` is a reserved name: a custom theme called that is ignored. | themes.md:5, themes.md:70 | - | - |
+| T166 | todo | The theme is chosen in `/settings` > Theme, with live preview while browsing, and saved as the `theme` setting. | themes.md:26 | ca/settings-selector, ca/settings-manager, ca/theme-controller | - |
+| T167 | todo | `"theme": "light/dark"` follows the terminal appearance, light theme first, dark theme second. | themes.md:26 | ca/theme-detection, ca/theme-controller, ca/settings-manager | - |
+| T168 | todo | Terminal appearance is decided from the reported background and foreground, then the light/dark notification, then `COLORFGBG`, then dark. | themes.md:26 | ca/theme-detection, ca/theme-controller | - |
+| T169 | todo | `--use-theme <name>` or `<light>/<dark>` sets the theme for one run without saving it. | themes.md:26 | ca/args, ca/theme-controller | - |
+| T170 | todo | A custom theme is a JSON file at `<agent-dir>/themes/<name>.json`, listed by its `name` field rather than the filename. | themes.md:59 | ca/theme-picker, ca/config-schemas | - |
+| T171 | todo | The active user theme hot-reloads when its file changes, and a file-watcher error does not crash Pi. | themes.md:59 | ca/suite/regressions/2791-fswatch-error-crash | only from `<agent-dir>/themes/<name>.json`; others need `/reload`; test covers the watcher error only |
+| T172 | todo | Theme files are strict: `name` and `colors` are required, and unknown top-level fields or color tokens are rejected. | themes.md:70 | ca/resource-loader-theme, ca/config-schemas, ca/theme-style | - |
+| T173 | todo | `appearance` may declare `dark` or `light`; otherwise it is detected from the theme colors. | themes.md:70 | ca/theme-style | - |
+| T174 | todo | `vars` defines reusable colors that may reference other vars; a missing or circular reference makes the theme invalid. | themes.md:70 | ca/theme-export, ca/theme-style | tests cover resolution, not the error cases |
+| T175 | todo | Colors may be `#rgb`/`#rrggbb`, `oklch()`, `okhsl()`, a 0-255 index, a var name, or `""` for the terminal default. | themes.md:70 | tui/colors, ca/theme-style | - |
+| T176 | todo | Colors render as truecolor when available, otherwise as the nearest of 256 colors; OKLCH is gamut-mapped to sRGB. | themes.md:70 | ca/theme-detection, tui/colors | - |
+| T177 | todo | `export` overrides page and panel backgrounds in HTML exports, with OKHSL converted to hex; when omitted they derive from `userMessageBg`. | themes.md:70, themes.md:102 | ca/theme-export | fallback not tested |
+| T178 | todo | Invalid theme files are reported at startup and on `/reload`. | themes.md:70 | ca/resource-loader-theme | - |
+| T179 | todo | Color tokens cover interface, selection and fullscreen, messages, tools, Markdown, diffs, syntax, editor modes and HTML export. | themes.md:102 | ca/config-schemas, ca/syntax-highlight, ca/scrollbar-theme | - |
+| T180 | todo | `scrollbarTrack` falls back to `muted` and `scrollbarThumb` to `text`. | themes.md:102 | ca/scrollbar-theme | - |
+| T181 | todo | `searchMatchBg` falls back to `selectedBg` and `searchMatchText` to `text`. | themes.md:102 | ca/scrollbar-theme | - |
+| T182 | todo | `thinkingMax` falls back to `thinkingXhigh`. | themes.md:102 | ca/max-thinking | - |
+| T183 | todo | Project themes load from `.pi/themes/` only after the project is trusted. | themes.md:132 | ca/resource-loader | - |
+| T184 | todo | Themes also load from the `themes` setting and from Pi packages. | themes.md:132 | ca/resource-loader, ca/package-manager | - |
+| T185 | todo | Duplicate theme names are reported as collisions; the project theme wins over the user theme. | themes.md:132 | ca/resource-loader | precedence shown by the test |
+| T186 | todo | A missing configured theme falls back to the active default when exporting HTML. | - | ca/suite/regressions/5596-missing-theme-export | - |
+| T187 | todo | Extensions can switch the theme; a valid change is saved and an unknown name fails without saving. | - | ca/interactive-mode-status | - |
+
+## Tui components
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T188 | todo | Extensions can use built-in select, confirm, input and multi-line editor dialogs. | tui.md:7 | ca/interactive-mode-extension-dialogs, ca/extension-selector, ca/extension-editor | extension API relies on running TypeScript |
+| T189 | todo | Extensions can show notifications, footer status text and persistent widgets around the editor. | tui.md:7, tui.md:188 | ca/suite/regressions/5943-session-start-notify | test covers notify only |
+| T190 | todo | Extensions can replace the header, footer or editor and restore the default later. | tui.md:7, tui.md:46, tui.md:188 | ca/interactive-mode-paste, ca/interactive-mode-extension-dialogs | tests cover the editor only |
+| T191 | todo | Extensions can render their own tool calls, tool results, messages and session entries. | tui.md:7, tui.md:180 | ca/tool-execution-component, ca/extension-keybinding-hints, ca/custom-message, ca/tool-renderer-examples | - |
+| T192 | todo | Several open extension dialogs stack: answering the newest shows the earlier one again, and an aborted dialog is removed. | - | ca/interactive-mode-extension-dialogs | - |
+| T193 | todo | A component renders an array of lines for a width, and unchanged arrays are reused without re-rendering. | tui.md:20, tui.md:180 | tui/container, tui/text, tui/tui-render, ca/themed-text | - |
+| T194 | todo | A rendered line wider than the terminal is an error; Pi writes a crash dump and names the width problem. | tui.md:20 | tui/tui-render | - |
+| T195 | todo | Styles and hyperlinks are reset after every rendered line. | tui.md:20 | tui/tui-render | - |
+| T196 | todo | Render requests are coalesced, keyboard input renders at once, and expensive frames are spaced out. | tui.md:20 | tui/tui-render | - |
+| T197 | todo | `Text` shows wrapped multi-line text with padding and an optional background. | tui.md:32 | tui/text, tui/wrap-ansi | - |
+| T198 | todo | `TruncatedText` shows only the first line, cut and padded to the width. | tui.md:32 | tui/truncated-text | - |
+| T199 | todo | `Container`, `Box` and `Spacer` group, pad and space child components. | tui.md:32 | tui/container | - |
+| T200 | todo | `VStack` and `HStack` split a fixed-height screen using basis, grow, shrink, minimum and maximum sizes, gaps and visibility. | tui.md:32 | tui/layout | fullscreen only |
+| T201 | todo | `ScrollView` gives a bounded scrollable area that can follow the end and passes unused scroll to its parent. | tui.md:32 | tui/layout, tui/tui-alt-screen | fullscreen only |
+| T202 | todo | `Input` is a single-line field with horizontal scrolling, placeholder, kill ring and undo. | tui.md:32 | tui/input | - |
+| T203 | todo | `SelectList` is a filterable list with aligned descriptions and paging. | tui.md:32 | tui/select-list, ca/extension-selector | - |
+| T204 | todo | `SettingsList` cycles values or opens submenus with Enter or Space, and filters by typing. | tui.md:32 | tui/settings-list | Space edits the query once a search is active |
+| T205 | todo | `Loader` shows an animated spinner; `CancellableLoader` adds Escape and an abort signal. | tui.md:32, tui.md:188 | - | - |
+| T206 | todo | `MouseRegion` adds click behaviour to any component. | tui.md:32 | tui/tui-alt-screen | - |
+| T207 | todo | `matchesKey()` and `Key` recognise legacy, xterm modifyOtherKeys and Kitty key sequences. | tui.md:46 | tui/keys | - |
+| T208 | todo | A focused component marks its text cursor so the terminal cursor and IME window land there; `renderFakeCursor()` draws it in reverse video. | tui.md:46 | tui/tui-render, ca/tree-selector | containers must pass focus to nested inputs |
+| T209 | todo | A custom editor extends `CustomEditor` and keeps application shortcuts and agent controls. | tui.md:46, tui.md:188 | ca/custom-editor-keybindings | - |
+| T210 | todo | Mouse handlers can mark an event handled, capture a drag, take focus or request a render. | tui.md:58 | tui/tui-alt-screen, tui/mouse-components, tui/container | fullscreen only |
+| T211 | todo | `ctx.ui.custom()` gives one component control of the interactive area and resolves when it calls `done()`. | tui.md:66, tui.md:70 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs, ca/interactive-mode-paste | - |
+| T212 | todo | A custom component can report Pi as waiting with `blocked: {kind, message}`, kind being question, permission or auth. | tui.md:70 | ca/interactive-mode-extension-dialogs | - |
+| T213 | todo | `overlay: true` draws above existing content with size, anchor, offset, margin, percentage and responsive options. | tui.md:70 | tui/overlay-options, tui/overlay-short-content | README default: centred, at most 80 columns |
+| T214 | todo | An overlay handle can hide, show, focus and unfocus; a focused overlay keeps input across renders. | tui.md:70 | tui/overlay-non-capturing, ca/interactive-mode-status | - |
+| T215 | todo | Overlays can be shown without taking focus (`nonCapturing`), and focusing one brings it to the front. | - | tui/overlay-non-capturing | README: packages/tui/README.md Overlays |
+| T216 | todo | Overlays cut wide characters and styles cleanly at their edges. | - | tui/regression-overlay-cjk-boundary, tui/tui-overlay-style-leak, tui/overlay-options, tui/tab-width | - |
+| T217 | todo | `theme.fg()`, `theme.bg()` and `theme.style()` apply semantic tokens or concrete colors plus text attributes. | tui.md:152 | ca/theme-style | wrong-slot or unknown tokens are rejected |
+| T218 | todo | `theme.colors`, `theme.appearance` and `mixColors()` give concrete colors for color math. | tui.md:152 | ca/theme-style, tui/colors | mixColors itself not seen in the tests |
+| T219 | todo | Themed content rebuilds with the new colors after a theme change. | tui.md:152 | ca/themed-text, ca/assistant-message | - |
+| T220 | todo | `PI_TUI_WRITE_LOG=<file>` captures the raw ANSI output stream. | tui.md:180 | - | - |
+| T221 | todo | Redraw debug logs can be written to the configured log directory. | - | tui/tui-render | source variable PI_TUI_DEBUG_REDRAW |
+| T222 | todo | Extensions may wrap methods of the TUI object and the wrappers survive a switch between regular and fullscreen. | - | ca/suite/regressions/7731-tui-method-wrapping | - |
+| T223 | todo | Extensions can stack autocomplete providers over the built-in one and add trigger characters. | - | ca/interactive-mode-status, tui/editor | - |
+
+## Editor
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T224 | todo | Prompt history keeps the last 100 prompts, skips empty ones and moves repeats to the newest place. | - | tui/editor | - |
+| T225 | todo | Typing `\` then Enter inserts a new line, for terminals without Shift+Enter. | - | tui/editor | - |
+| T226 | todo | A paste of more than 10 lines or 1000 characters collapses to a marker like `[paste #1 +50 lines]` and is sent in full. | - | tui/editor | README: packages/tui/README.md Editor; 1000 characters is from source |
+| T227 | todo | Paste markers move, delete and undo as one unit, and their content survives an editor swap, a custom screen or restored queued messages. | - | tui/editor, ca/interactive-mode-paste, tui/word-navigation | - |
+| T228 | todo | Undo groups consecutive typing by word and restores deletions, pastes and accepted completions; at most 1000 steps are kept. | - | tui/editor, tui/undo-stack | - |
+| T229 | todo | Deleted text goes to a kill ring; consecutive deletions join into one entry. | - | tui/editor, tui/input | - |
+| T230 | todo | Vertical movement remembers the column through shorter and wrapped lines. | - | tui/editor | - |
+| T231 | todo | Editing, wrapping and word movement treat emoji, combining marks and CJK as whole characters and stop at CJK punctuation. | - | tui/editor, tui/input, tui/word-navigation | - |
+| T232 | todo | Long prompts scroll inside the editor with indicators in the border. | - | tui/editor | - |
+| T233 | todo | Bracketed paste arrives as one paste, even split across reads, without triggering autocomplete. | - | tui/stdin-buffer, tui/editor | - |
+| T234 | todo | A prompt starting with `!` runs a bash command and `!!` runs it without adding it to the context. | windows.md:35 | ca/suite/regressions/9068-user-bash-fail-closed | another lane owns bash details |
+| T235 | todo | A prompt submitted during startup is kept: restored to the editor with a notice, or queued. | - | ca/interactive-mode-startup-input | - |
+| T236 | todo | Double Escape in an empty editor opens `/tree`, `/fork` or nothing, by the `doubleEscapeAction` setting. | - | - | documented in settings.md; within 500 ms per source |
+
+## Autocomplete
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T237 | todo | `@` starts a fuzzy file search that respects regex characters literally, includes hidden paths but not `.git`, follows symlinks and ranks directories first. | - | tui/autocomplete | needs `fd`; README: packages/tui/README.md CombinedAutocompleteProvider |
+| T238 | todo | Accepting an `@` item inserts the plain path without `@`, quoting paths with spaces, and keeps searching inside a chosen directory. | - | tui/editor, tui/autocomplete | - |
+| T239 | todo | Tab completes file paths, including `./`, absolute, quoted and wrapped ones; a single match is applied at once. | - | tui/autocomplete, tui/editor | - |
+| T240 | todo | Autocomplete works after CJK punctuation and ignores email addresses. | - | tui/autocomplete, tui/editor | - |
+| T241 | todo | Suggestions are debounced and an outdated lookup is aborted when typing continues. | - | tui/editor | - |
+| T242 | todo | Fuzzy matching prefers exact, contiguous and word-start matches and accepts swapped letters and digits. | - | tui/fuzzy | - |
+
+## Pickers
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T243 | todo | Every searchable picker selects the best match when the query changes and keeps the selection when only the cursor moves. | - | ca/model-selector, ca/scoped-models-selector, ca/session-selector-selection, ca/oauth-selector, ca/config-selector, ca/settings-submenu, ca/suite/regressions/7209-model-selector-filter-resets-selection | - |
+| T244 | todo | Selectors keep a check mark on the current value while another row is highlighted. | - | ca/model-selector, ca/thinking-selector, ca/settings-selector, ca/trust-selector | - |
+| T245 | todo | The model selector shows labels and differing names, ranks results, and has All and Scoped tabs. | - | ca/model-selector, ca/model-search, ca/suite/regressions/7209-model-selector-filter-resets-selection, ca/suite/regressions/3217-scoped-model-order | - |
+| T246 | todo | The model selector shows cached models at once, keeps the selection when the refresh lands, and lists catalogs that failed. | - | ca/model-selector, ca/model-catalog-refresh | - |
+| T247 | todo | The scoped-models screen shows unavailable enabled models so they can be removed. | - | ca/suite/regressions/6949-unavailable-scoped-model, ca/scoped-models-selector | - |
+| T248 | todo | Session search supports plain fuzzy words, `"exact phrase"` and `re:<regex>`; an invalid regex returns nothing. | - | ca/session-selector-search | - |
+| T249 | todo | The session picker threads forked sessions under their parents and sorts threads by latest activity. | - | ca/session-selector-path-delete | - |
+| T250 | todo | Resuming a session whose folder is gone offers to fork it into, or continue it from, the current folder. | - | ca/interactive-mode-resume-missing-cwd | - |
+| T251 | todo | The tree screen starts at the nearest visible ancestor of the current point, searches by typing, and resets folds on search or filter change. | - | ca/tree-selector | - |
+| T252 | todo | Navigating the tree to a user message puts its text back in the editor; navigation is refused during compaction and aborts an active response first. | - | ca/interactive-mode-tree-navigation, ca/agent-session-tree-navigation, ca/suite/regressions/9178-tree-during-compaction | - |
+| T253 | todo | The provider sign-in picker shows whether each provider is configured by stored key, environment, models.json or OAuth, with preferred partners first. | - | ca/oauth-selector | - |
+| T254 | todo | Device-code sign-in opens the verification page and copies the code after confirmation, and still works by hand if both fail. | - | ca/login-dialog-device-code | needs a provider account |
+| T255 | todo | Sign-in dialogs keep earlier answers and instructions visible when a later prompt appears. | - | ca/suite/regressions/5433-extension-oauth-prompt-input | - |
+| T256 | todo | The Hugging Face search in `/llama` keeps the browsed model selected and accepts a typed owner/repository. | - | ca/llama-ui | - |
+| T257 | todo | First-run setup asks for the analytics opt-in and can be cancelled with Escape. | - | ca/first-time-setup, ca/first-time-setup-fork | only with experimental features, default agent dir and no settings.json |
+
+## Settings screen
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T258 | todo | `/settings` changes fullscreen exit output, scrollbar, copy on select and wheel lines. | - | ca/settings-selector, ca/settings-manager, ca/chat-viewport | defaults: transcript, auto, true, auto |
+| T259 | todo | `/settings` cycles the share destination between auto, gist and radius. | - | ca/settings-selector | - |
+| T260 | todo | `/settings` toggles individual notices: cache misses, cache warming, compaction costs and reasoning drops. | - | ca/settings-selector, ca/settings-manager | - |
+
+## Rendering
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T261 | todo | Only changed rows are rewritten, and large updates are split without changing the output. | - | tui/tui-render, ca/edit-tool-no-full-redraw | README: updates are wrapped in synchronized output (CSI 2026) |
+| T262 | todo | Content that shrinks or empties leaves no stale rows. | - | tui/tui-render, tui/tui-shrink | - |
+| T263 | todo | A changed terminal width or height triggers a full redraw; in Termux height changes do not. | - | tui/tui-render | - |
+| T264 | todo | Width measuring handles ANSI, tabs (3 columns), emoji, flags, CJK, Thai, Lao, Indic and Myanmar text. | tui.md:20 | tui/visible-width, tui/truncate-to-width, tui/tab-width, tui/regression-regional-indicator-width, tui/slice-graphemes | - |
+| T265 | todo | Truncating and slicing keep styles, close links and never split a character. | tui.md:20 | tui/truncate-to-width, ca/truncate-to-width, tui/slice-graphemes, tui/regression-slice-by-column-ansi-order, ca/truncate-surrogates | - |
+| T266 | todo | Wrapping keeps colors, backgrounds and OSC 8 links across line breaks. | tui.md:20 | tui/wrap-ansi | - |
+| T267 | todo | Terminal size falls back to `COLUMNS` and `LINES`, and refreshing it after resume tolerates refused signals. | - | tui/terminal, tui/regression-sigwinch-kill-eacces | - |
+| T268 | todo | Tool output is stripped of ANSI control sequences, including ones split across chunks. | - | ca/ansi-utils | - |
+
+## Markdown
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T269 | todo | Replies render headings, emphasis, strikethrough (`~~` only), quotes, nested and task lists, code and dividers. | - | tui/markdown | - |
+| T270 | todo | Tables render with borders and alignment and wrap cells to fit the width. | - | tui/markdown | - |
+| T271 | todo | LaTeX math renders as Unicode, inline and display; unsupported or too-wide math stays as source. | - | tui/latex, tui/markdown | currency and shell `$` are not treated as math |
+| T272 | todo | Fenced code is syntax highlighted by language in theme colors, with common languages loaded at startup and the rest on demand. | - | ca/syntax-highlight, ca/code-highlighter, tui/markdown | relies on highlight.js |
+| T273 | todo | Mermaid blocks render as Unicode diagrams, also while streaming; unsupported or oversized ones stay as code with a warning. | - | ca/mermaid, ca/settings-manager | rendering mode is a setting, default streaming |
+| T274 | todo | Links are clickable where the terminal supports it, otherwise the URL is printed; `showLinkUrls` prints it always. | - | tui/markdown, ca/paths | existing file paths resolve against the working folder |
+| T275 | todo | HTML comments are hidden and other HTML tags show as text. | - | tui/markdown | - |
+| T276 | todo | Emphasis and bare URLs next to CJK punctuation render correctly. | - | tui/markdown | - |
+| T277 | todo | Streaming Markdown re-renders only changed blocks and matches a fresh render at every step. | - | tui/markdown, ca/assistant-message | - |
+| T278 | todo | Extensions can transform Markdown for user, assistant, custom, summary, skill and changelog text; a failing transformer is skipped. | - | ca/assistant-message, ca/user-message, ca/custom-message, ca/collapsible-message-components, ca/interactive-mode-extension-changelog | - |
+
+## Transcript
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T279 | todo | Thinking shows inline or as one hidden label, and single runs can be collapsed. | - | ca/assistant-message | - |
+| T280 | todo | User messages and assistant replies without tool calls carry OSC 133 zone markers for prompt jumping. | - | ca/assistant-message, ca/user-message, tui/tui-render, tui/tui-alt-screen | markers are not written to the terminal itself by the renderer |
+| T281 | todo | `outputPad` sets 0 or 1 column of horizontal padding on all transcript blocks. | - | ca/output-pad, ca/assistant-message, ca/settings-manager | default 1 |
+| T282 | todo | A reply cut off by the output limit shows a neutral truncation note. | - | ca/assistant-message | - |
+| T283 | todo | Tool results are collapsed to a preview until expanded; tools without a renderer show arguments and text. | tui.md:180 | ca/tool-execution-component | - |
+| T284 | todo | Tool calls render while their arguments are still streaming. | tui.md:180 | ca/tool-execution-component, ca/code-highlighter | - |
+| T285 | todo | The bash tool shows live output, running time and final duration. | - | ca/tool-execution-component | - |
+| T286 | todo | The read tool shows its line range, and reads of skills, AGENTS.md and Pi docs are compact. | - | ca/tool-execution-component, ca/read-line-range-display | - |
+| T287 | todo | The edit tool previews the diff before the result, with changed words marked and no false highlight on indentation. | - | ca/edit-tool-no-full-redraw, ca/diff | - |
+| T288 | todo | Codemode calls show the script, output, elapsed time and model-call cost. | - | ca/codemode-renderer | - |
+| T289 | todo | MCP tool calls keep their rendering even when the tool is no longer registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
+| T290 | todo | Extensions can override a built-in tool's renderer and inherit the parts they leave out. | - | ca/tool-execution-component, ca/tool-renderer-examples | - |
+| T291 | todo | User bash output shows a preview that expands, wraps to the width and names the cancel key; when run during a response it moves into the chat afterwards. | - | ca/bash-execution-width, ca/interactive-mode-status | preview is 20 lines per source |
+| T292 | todo | Compaction and branch summaries appear in the transcript with an optional cost line. | - | ca/interactive-mode-compaction, ca/collapsible-message-components | - |
+| T293 | todo | Notices tell when a provider dropped thinking or reasoning blocks. | - | ca/interactive-mode-assistant-diagnostics | can be switched off |
+| T294 | todo | Unexpected errors and crashes suggest `/bug` and name the extension at fault; retryable errors and cancellations do not. | - | ca/interactive-mode-bug-report-hint, ca/crash-log | - |
+| T295 | todo | Pi warns once when Anthropic subscription sign-in is used, unless the warning is off. | - | ca/interactive-mode-anthropic-warning | - |
+| T296 | todo | Resumed or reloaded sessions redraw without duplicate or stale entries, and running tools stay live. | - | ca/suite/regressions/5943-session-start-notify, ca/suite/regressions/4167-thinking-toggle-pending-tool-render, ca/suite/regressions/startup-session-rebind-duplicate-subscription | - |
+
+## Startup screen
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T297 | todo | Startup lists loaded context files, skills, prompts, extensions and themes compactly, expandable, with short unique names. | - | ca/interactive-mode-status | - |
+| T298 | todo | `quietStartup` hides the header and listing, or with "header" only the listing; diagnostics still show. | - | ca/interactive-mode-status, ca/interactive-mode-model-scope | - |
+| T299 | todo | The header shows the active model scope and the cycle key. | - | ca/interactive-mode-model-scope | - |
+| T300 | todo | Startup warnings such as invalid settings appear inside the transcript. | - | ca/suite/regressions/7829-invalid-settings-warning, ca/settings-diagnostics | - |
+| T301 | todo | After an update, new changelog entries for Pi and extension packages are shown once; first launch and resumed sessions skip them. | - | ca/interactive-mode-extension-changelog, ca/changelog | - |
+| T302 | todo | Starting in a deleted folder prints an actionable error and exits 1. | - | ca/deleted-cwd | - |
+
+## Footer and status
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T303 | todo | The footer shows the folder (home as `~`), git branch and session name, cut to the width. | - | ca/footer-width, ca/footer-data-provider | - |
+| T304 | todo | The git branch updates live, including reftable repositories and worktrees, and survives watcher errors. | windows.md:60 | ca/footer-data-provider | WSL polls extra under /mnt/<drive>; polling not seen in tests |
+| T305 | todo | The footer shows token totals, cache hit rate, cost, context use, model and thinking level. | - | ca/footer-width | cost includes summaries and tool results |
+| T306 | todo | The footer marks subscription, pay-as-you-go or estimated billing, and the physical model behind a virtual model. | - | ca/footer-width | - |
+| T307 | todo | Consecutive status messages replace each other instead of piling up. | - | ca/interactive-mode-status | - |
+| T308 | todo | Working, compaction, summary and retry indicators show in the editor border or on their own row without moving the layout. | - | ca/status-indicator, ca/interactive-tui, ca/interactive-mode-compaction | - |
+| T309 | todo | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | off by default; test covers the clear sequence |
+| T310 | todo | The terminal title is set with control characters removed. | - | tui/terminal | - |
+| T311 | todo | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | - |
+
+## Images
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T312 | todo | Images render inline with the Kitty protocol or iTerm2 protocol, and as a text placeholder with a file link elsewhere. | terminal-setup.md:210, tui.md:32 | tui/terminal-image, tui/bug-regression-isimageline-startswith-bug | - |
+| T313 | todo | Images keep their proportions within the width and height limits. | - | tui/terminal-image | - |
+| T314 | todo | Non-PNG images are converted to PNG for Kitty terminals. | - | tui/terminal-image, ca/tool-execution-component, ca/image-processing | - |
+| T315 | todo | In fullscreen, Kitty images are cropped at the view edge and reused while scrolling; iTerm2 shows a placeholder. | - | tui/tui-alt-screen, tui/layout | README: packages/tui/README.md Alternate-screen image compatibility |
+| T316 | todo | Images under an overlay are hidden and drawn again when it closes. | - | tui/overlay-terminal-image, tui/tui-render | - |
+| T317 | todo | Moved, changed or removed images are cleaned up without leftovers. | - | tui/tui-render, tui/tui-alt-screen | - |
+
+## Clipboard
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T318 | todo | Copy uses the native clipboard, then command-line tools (pbcopy, wl-copy, xclip, xsel), and OSC 52 over SSH or without a display. | - | ca/clipboard, ca/clipboard-command, tui/native-platform | `PI_CLIPBOARD_OSC52=1` always adds OSC 52 |
+| T319 | todo | Oversized OSC 52 copies are not sent, and an unverified copy on local Linux is reported as failed. | - | ca/clipboard | - |
+| T320 | todo | Paste reads text, images and copied files; copied macOS files insert their original paths, shell-quoted in bash mode. | - | ca/clipboard-paste-file-paths, ca/clipboard-image, ca/clipboard | paths with control characters are refused |
+| T321 | todo | Pasted BMP images are converted to PNG. | - | ca/clipboard-image-bmp-conversion, ca/image-process | - |
+| T322 | todo | A clipboard read error is shown and leaves the editor unchanged. | - | ca/clipboard-image-native-errors, ca/clipboard-paste-file-paths | - |
+| T323 | todo | On X11, large and slow clipboard transfers are bounded and time out without freezing Pi. | - | tui/native-clipboard-linux, tui/native-platform | Linux native helper written in C |
+| T324 | todo | On WSL the clipboard goes through Windows (PowerShell or OSC 52) when no Linux display is available. | - | ca/clipboard, ca/clipboard-image | - |
+| T325 | todo | Native helpers are found both in an npm install and in a standalone binary. | - | tui/native-module-path | - |
+
+## Terminal setup
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T326 | todo | Pi asks the terminal for the Kitty keyboard protocol and falls back to xterm modifyOtherKeys. | terminal-setup.md:22, terminal-setup.md:7, tmux.md:13, tmux.md:45 | tui/terminal, tui/keys, tui/stdin-buffer | Kitty needs no configuration |
+| T327 | todo | In Apple Terminal, Return with Shift held counts as `Shift+Enter`, read from the local macOS modifier state. | terminal-setup.md:42 | tui/terminal | macOS native helper; not over SSH |
+| T328 | todo | Ghostty: `Alt+Backspace` works once forwarded as ESC DEL; a `shift+enter=text:\n` mapping looks like `Ctrl+J`. | terminal-setup.md:48 | tui/editor, tui/keybindings | user configuration |
+| T329 | todo | iTerm2 regular mode works without configuration; slow fullscreen trackpad scrolling is fixed by an iTerm2 setting. | terminal-setup.md:26, terminal-setup.md:30 | - | user configuration |
+| T330 | todo | WezTerm: `Shift+Enter` works through xterm extended keys, or the Kitty protocol when enabled. | terminal-setup.md:70 | tui/keys | user configuration |
+| T331 | todo | WezTerm and Alacritty on macOS: `Option+Enter` queues a follow-up once forwarded as `\x1b[13;3u`. | terminal-setup.md:81, terminal-setup.md:119 | - | user configuration |
+| T332 | todo | `PI_HARDWARE_CURSOR=1` or `showHardwareCursor: true` shows the terminal cursor so IME windows follow it. | terminal-setup.md:108, terminal-setup.md:199 | tui/tui-render | test covers the option, not the variable |
+| T333 | todo | VS Code 1.109.5+ works by default; older versions and Zed need `\x1b[13;2u` forwarded for `Shift+Enter`. | terminal-setup.md:132, terminal-setup.md:153 | - | user configuration |
+| T334 | todo | On native Windows, Return with Shift held counts as `Shift+Enter`; not in WSL or over SSH. | terminal-setup.md:172 | tui/terminal | Windows only |
+| T335 | todo | `Alt+Enter` can replace `Ctrl+Q` for follow-ups on Windows by forwarding it and rebinding `app.message.followUp`. | terminal-setup.md:187 | - | user configuration |
+| T336 | todo | xfce4-terminal, Terminator and IntelliJ cannot report modified Enter; `Ctrl+J` still inserts a new line. | terminal-setup.md:193, terminal-setup.md:199 | tui/keybindings | terminal limits |
+| T337 | todo | Shortcuts work on non-Latin keyboard layouts and on keypads. | - | tui/keys, tui/stdin-buffer | needs the Kitty protocol |
+| T338 | todo | Split or delayed escape sequences and terminal replies are never typed as text. | - | tui/stdin-buffer, tui/tui-cell-size-input, tui/terminal-colors, tui/terminal | - |
+| T339 | todo | A lone Escape is recognised after 10 ms, or 100 ms over SSH; `PI_TUI_ESC_TIMEOUT` changes it. | - | tui/terminal, tui/stdin-buffer | - |
+| T340 | todo | Hyperlink, image and truecolor support is detected per terminal, including through tmux. | terminal-setup.md:210 | tui/terminal-image, ca/theme-detection | images are off inside tmux for Warp |
+| T341 | todo | `PI_HYPERLINKS=1\|0\|auto` or `terminal.hyperlinks` overrides hyperlink detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager | the setting wins over the variable |
+| T342 | todo | `PI_IMAGE_PROTOCOL=kitty\|iterm2\|none\|auto` or `terminal.images` overrides image detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager | the setting wins over the variable |
+| T343 | todo | `PI_TRUE_COLOR=1\|0\|auto` or `terminal.trueColor` overrides truecolor detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager, ca/resource-loader-theme | the setting wins over the variable |
+| T344 | todo | Under GNU screen (`TERM` starts with `screen`) Pi uses 256 colors and no hyperlinks. | terminal-setup.md:210 | tui/terminal-image | - |
+| T345 | todo | Pi restores terminal modes on exit, even when the process exits without a clean stop. | terminal-setup.md:226 | tui/exit-restore, tui/tui-alt-screen | not after `kill -9`; docs give a reset sequence |
+| T346 | todo | Losing the terminal or getting SIGTERM/SIGHUP runs session cleanup with a time limit; a lost terminal exits 129. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit | - |
+
+## Program status
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T347 | todo | Pi reports `working`, `blocked`, `done`, `error` and `idle` to the terminal with OSC 7501, with the session name, dialog title or first error line as message. | terminal-setup.md:250 | tui/program-status, ca/program-status-reporter, ca/startup-ui-program-status, ca/interactive-mode-extension-dialogs | - |
+| T348 | todo | Status is sent only after the terminal answers the support query; `PI_PROGRAM_STATUS=1` forces it and `0` turns it off. | terminal-setup.md:250 | tui/terminal, tui/program-status | not forwarded by tmux or screen |
+
+## Program resume
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T349 | todo | When `OSC7577_TOKEN` is set, Pi tells the terminal the command that brings the session back. | terminal-setup.md:264 | tui/program-resume, ca/program-resume-reporter | terminal must support OSC 7577 |
+| T350 | todo | The reported command holds the session ID or path, non-default folders, and the restriction and resource flags as typed. | terminal-setup.md:264 | ca/format-resume-command, ca/args | - |
+| T351 | todo | The command is updated on start, resume, fork and first message, and cleared for an empty session or on quit. | terminal-setup.md:264 | ca/program-resume-reporter | - |
+| T352 | todo | With flags typed, no command is reported for a session from another folder. | terminal-setup.md:264 | ca/format-resume-command | - |
+| T353 | todo | `OSC7577_TOKEN` is removed from Pi's environment so child processes cannot use it. | terminal-setup.md:264 | tui/program-resume | - |
+| T354 | todo | Quitting prints a resume command for saved sessions, without the repeated flags; not when stopped by a signal. | terminal-setup.md:264 | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
+
+## Tmux
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T355 | todo | In tmux 3.5+ with `extended-keys on` and `csi-u`, `Shift+Enter`, `Enter` and `Alt+Enter` are told apart. | tmux.md:5, tmux.md:13, tmux.md:35 | tui/keys | user configuration; restart the tmux server |
+| T356 | todo | In tmux 3.2-3.4 with `extended-keys on`, Pi reads the xterm modifyOtherKeys format. | tmux.md:45 | tui/keys | user configuration |
+| T357 | todo | Inside tmux, Zellij or screen, fullscreen asks only for button-motion mouse reports. | - | tui/tui-alt-screen | - |
+| T358 | todo | tmux 3.6 can type text such as `c0c/0c0c/0c0c` into the editor at startup; the remedy is upgrading tmux. | tmux.md:57 | - | tmux bug |
+
+## Termux
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T359 | todo | Pi installs on Android in Termux through npm (`nodejs`, `git`, `--ignore-scripts`) and runs with text input, file tools and shell. | termux.md:5, termux.md:11 | - | Android only; relies on Node |
+| T360 | todo | Copy uses `termux-clipboard-set` and paste uses `termux-clipboard-get`, text only. | termux.md:58, termux.md:5 | ca/clipboard, ca/clipboard-image | needs the Termux:API app and package |
+| T361 | todo | A failed Termux copy names the Termux:API requirement. | termux.md:95 | ca/clipboard | - |
+| T362 | todo | Pi detects that it runs in Termux; Android instructions go in `~/.pi/agent/AGENTS.md`. | termux.md:77 | tui/tui-render, ca/clipboard | - |
+| T363 | todo | After `termux-setup-storage`, Pi's tools can use shared storage under `/storage/emulated/0`. | termux.md:46, termux.md:104 | - | Android permission, not Pi code |
+
+## Windows
+
+| Id | State | Pi can | Docs | Tests | Notes |
+|---|---|---|---|---|---|
+| T364 | todo | Native Windows runs the `bash` tool and `!` commands in Git Bash; WSL uses Linux Bash. | windows.md:7, windows.md:15 | ca/windows-shell-config | - |
+| T365 | todo | Bash is looked up in order: `shellPath`, Git Bash in Program Files, Program Files (x86), the Git on `PATH`, then `bash.exe` on `PATH`. | windows.md:15 | ca/windows-shell-config, ca/shell-path-exists | Git on PATH needs Git 2.47+ |
+| T366 | todo | When no Bash is found, Pi reports the locations it checked. | windows.md:15 | - | - |
+| T367 | todo | `shellPath` selects a custom Bash executable, and a path that does not exist is rejected. | windows.md:66 | ca/shell-path-exists, ca/settings-manager | `~` is expanded |
+| T368 | todo | The optional `powershell` tool runs model commands with `-NoProfile -NonInteractive -ExecutionPolicy Bypass`. | windows.md:35 | ca/powershell-tool | native Windows only |
+| T369 | todo | PowerShell is looked up as `pwsh.exe` on `PATH`, PowerShell 7 in Program Files, `powershell.exe` on `PATH`, then the System32 copy. | windows.md:35 | ca/powershell-config | - |
+| T370 | todo | `defaultTools` with `["-bash", "+powershell"]` or a full list replaces `bash` with `powershell` for the model. | windows.md:35 | ca/settings-manager, ca/default-tools-setting | restart needed; `!` keeps using Bash |
+| T371 | todo | `/mnt/<drive>` paths are converted on Windows; custom mount roots are not. | windows.md:60 | ca/paths | - |
+| T372 | todo | The legacy WSL `bash.exe` launcher gets commands over stdin. | windows.md:60 | ca/windows-shell-config, ca/tools | - |
+| T373 | todo | The found shell is remembered until it disappears, and Microsoft Store shell aliases are accepted. | - | ca/shell-config-cache, ca/shell-path-exists | - |
+| T374 | todo | A command finishes when its shell exits even if background processes hold its output open. | - | ca/bash-close-hang-windows | - |
+| T375 | todo | Ctrl+Break shuts Pi down cleanly. | - | ca/suite/regressions/12133-sigbreak-shutdown | Windows only |
+| T376 | todo | Windows Terminal is recommended; terminals on the old built-in conhost have known problems. | windows.md:80, windows.md:96 | - | terminal choice, not Pi code |
+| T377 | todo | Known conhost problems: crash on leaving fullscreen or `Ctrl+G`, stray color text in the prompt, and a new row per keystroke in regular mode. | windows.md:100 | - | `--tui-mode regular` or fullscreen avoids some of them |

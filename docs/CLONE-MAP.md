@@ -19,7 +19,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 | `durable` | ~38k | — | Deferred. If wanted later, maps to Blood `sql`/`bsqlite` + a commit log; big divergence candidate. |
 | `env` | ~3.9k | — | Deferred; remote-exec is a harness decision we haven't made. |
 | `chord` | ~87k | — | **Not implementing.** Distributed-object framework; our harness needs are served by `std.tasks` + channels. Revisit only if multi-process UI appears. |
-| `codemode` | ~4.3k | — | Deferred. Blood compiles to wasm itself; model-written-code-in-sandbox may be a native Blood design, not a port. |
+| `codemode` | ~4.3k | — | **In scope since 2026-12-31** (rows in `docs/parity/work.md`); not started. Blood compiles to wasm itself; model-written-code-in-sandbox may be a native Blood design, not a port. |
 | `evals` | ~1.4k | — | Port as `packages/serum` tests + property tests (`blood test --fuzz`) rather than a framework. |
 | `apps/roam*` | — | — | Out of scope. |
 
@@ -35,6 +35,8 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
    skills are already the same idea — reuse the `~/.config/opencode/skills` format).
 4. **Divergence pass.** Where the harness should differ from pi: sub-agents? plan mode?
    durable sessions? (pi ships without the first two by design.)
+
+What is left, row by row: [docs/parity/](parity/README.md).
 
 ## Divergence log
 

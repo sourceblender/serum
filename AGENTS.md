@@ -37,6 +37,7 @@ decide per-package in docs/CLONE-MAP.md; Blood packages or deliberate omission m
 2. The user-visible behavior was **run side by side with pi** (or its output compared) at least once.
 3. First demo milestone (Phase 1): `serum run "prompt"` streams tokens end-to-end through the
    LiteLLM gateway — the same prompt given to pi produces the same streamed transcript.
+4. Its rows in the [Pi capability checklist](docs/parity/README.md) say `matched` or `different`.
 
 ## Rules of the house
 
