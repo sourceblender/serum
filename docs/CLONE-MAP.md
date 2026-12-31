@@ -151,9 +151,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `crypto.awslc` + `tls.awslc`, but nothing on the HTTPS path requests `crypto.Crypto` (the locked
   `http` package has zero `crypto.Crypto` references and `tls.awslc` depends only on `tls`), so
   adding it would be an unused FFI link. Revisit when a `crypto.Crypto` consumer appears.
-- 2026-12-31 — **live demo needs `--allow-private`.** `litellm.sourceblender.network` resolves to
-  `10.0.20.10`, so `http`'s fail-closed egress policy refuses it unless `--allow-private` is
-  passed; the demo command is
+- 2026-12-31 — **a gateway on a private address needs `--allow-private`.** `http`'s fail-closed
+  egress policy refuses private addresses unless it is passed; the demo command is
   `serum run --allow-private [--mode json] "<PROMPT_1>"` with `LITELLM_API_BASE/_API_KEY/_MODEL`.
 - 2026-12-31 — **`serum` JSONL now carries pi's `session` header and `agent_settled` tail**
   (`stream_lines` in `packages/serum/jsonl.blood`): `session` is `{type, version: 3, id, timestamp,
@@ -294,3 +293,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Not here yet: fetching the lists, looking up the keys, the copy for working offline, image size
     limits, session-affinity headers, long cache retention, and system messages or tools added
     mid-conversation.
+- 2026-12-31 — `serum.tools`: **`find`** and **`ls`** (pi `core/tools/{find,ls}.ts`), also off unless asked
+  for. `find` runs fd as pi does. 1,000 random calls in random folders gave pi's result, details and
+  error. Different on purpose:
+  - `fd` (or Debian's `fdfind`) comes from the PATH. Without it the tool says "fd is not installed".
+  - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
+  - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
+    their code points, and `…` and `·` come after the ASCII signs, where pi puts them before `(`.
