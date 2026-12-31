@@ -18,15 +18,25 @@ export LITELLM_MODEL="<model-id>"            # the demo model
 ## Artifacts to capture
 
 1. **`gateway.md`** — the raw curl probe output (see PROBE below). Redact the key.
-2. **`pi-baseline/poem.txt`** — output of PROMPT_1 run through pi against the gateway.
-3. **`pi-baseline/tool-use.txt`** — output of PROMPT_2 run through pi (must show a tool call,
+2. **`probe.sh`** — reproducible gateway regression check. Prints the same Result
+   table as `gateway.md` and exits non-zero on drift.
+3. **`pi-baseline/poem.txt`** — output of PROMPT_1 run through pi against the gateway.
+4. **`pi-baseline/tool-use.txt`** — output of PROMPT_2 run through pi (must show a tool call,
    e.g. a bash/read round-trip, and its final answer).
-4. Note pi's version + the exact command line used at the top of each file.
+5. **`pi-baseline/<model-slug>/`** — the same two prompts against behaviorally
+   different gateway models.
+6. Note pi's version + the exact command line used at the top of each file.
 
 ## PROBE (task 1)
 
 ```sh
-# LITELLM_API_BASE is preferred; LITELLM_BASE_URL is an alias. Host root, no /v1.
+# LITELLM_API_BASE is preferred; LITELLM_BASE_URL is an alias. Host root or /v1 root.
+parity/probe.sh
+```
+
+Manual equivalent:
+
+```sh
 BASE="${LITELLM_API_BASE:-$LITELLM_BASE_URL}"
 curl -N "$BASE/v1/chat/completions" \
   -H "Authorization: Bearer $LITELLM_API_KEY" -H 'content-type: application/json' \
@@ -57,6 +67,11 @@ PROMPT_2 (tool use):
   chunk, `choices: []`, before `data: [DONE]`. Cost tracking on the streaming path depends on it.
 - **Reasoning channel:** the demo model streams `delta.reasoning_content` before `delta.content`;
   pi maps it to a `thinking` block with `thinkingSignature: "reasoning_content"`. Serum mirrors.
+  `google/gemma-4-E4B-it` and `gpt-6-luna` have no reasoning channel.
+- **Non-stream usage:** `"stream": false` returns `usage` on the body. This capture omitted
+  `completion_tokens_details` and `cost`, which the streaming `include_usage` chunk included.
+- **Tool-call argument chunking:** Qwen often emits the whole arguments object in one delta.
+  Gemma and GPT-6 Luna split the same JSON across many small deltas.
 - **Demo diff is structured:** serum's `--mode json` adopts pi's JSONL event schema
   (`agent_start`/`turn_*`/`message_update{assistantMessageEvent}`/`tool_execution_*`/`agent_end`)
   as a compatibility surface — parity acceptance = diff of two JSONL streams, not prose.
