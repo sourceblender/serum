@@ -1,8 +1,14 @@
-# Pi → Serum feature-parity map
+<p align="center">
+  <img src="assets/clone-map.png" alt="Clone map: what we took from Pi, what we left, and what we changed on purpose." width="100%">
+</p>
 
-Serum is an independent implementation in the Blood language. It uses Pi
-(https://pi.dev) as a behavioral reference. The goal is feature parity, not a
-line-for-line clone.
+# Clone map
+
+serum does what [Pi](https://pi.dev) does, written again in Blood. we copy the behavior, not the lines.
+
+this page is how we keep that honest: the plan for each Pi package, the phases, and
+[a dated log](#divergence-log) of every place we differ on purpose. if serum does something Pi doesn't and
+it isn't in the log, it's a bug.
 
 Pi source: `~/Projects/pi` (TypeScript monorepo, read-only reference).
 LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
@@ -317,6 +323,31 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When a model can't be found and a provider's list couldn't be fetched, the error says so.
   - `--allow-http` and `--allow-private` only apply to the gateway.
   - Not here yet: `--models`, saved defaults, and `--api-key` for a provider other than the gateway.
+- 2026-12-31 — `serum.sessions`: **saved sessions** (pi `core/session-manager.ts`): the file format, the
+  tree, labels, names, context edits, compaction and summary entries, migration, forks, and what the
+  model sees of a branch. 2,100 random histories with 34,000 steps, on new, old and damaged files, gave
+  pi's files, trees, contexts and refusals. Pi's and Serum's files are interchangeable. Different on purpose:
+  - The refusal of a file that isn't a session says "serum session".
+  - Bringing an old file up to date replaces it in one step. Pi writes over it, so a crash there can lose it.
+    `fork` brings its copy up to date before writing it.
+  - A failed write can leave part of a line. The next entry then starts on a line of its own, where pi's
+    runs on and both are lost. A new file that can't be written is removed.
+  - Entries without an ID, or that aren't objects, are left out of the tree. Parents that form a circle end
+    the branch, where pi never returns.
+  - A line nested deeper than 256 levels counts as damaged.
+- 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
+  **`serum run` saves and resumes** (pi `core/session-manager.ts` `list`, `listAll` and `findById`,
+  `core/messages.ts` `convertToLlm`, `main.ts` `createSessionManager`). Adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `session.blood`, `message.blood` and
+  `open_session` in `main.blood`. 10,000 random sets of messages came out as pi's. So did the lists and
+  lookups of 3,000 random folders, except between two files with one ID. Different on purpose:
+  - Of two files with one ID in a folder, Serum opens the newest. pi opens the one the disk names first.
+  - Files are under `~/.serum/agent/sessions`, and the variable is `SERUM_CODING_AGENT_SESSION_DIR`.
+  - The question whether to copy another folder's session goes to stderr, so stdout only has replies.
+  - An empty `--name` is refused before a copy is made. pi leaves the copy behind.
+  - When an entry can't be saved, the run goes on and says so once. pi stops.
+  - Without a home folder nothing is saved.
+  - Not here yet: `--resume`, the `sessionDir` setting, and sessions in `serum chat` and RPC.
 - 2026-12-31 — `serum.ai` (`retry.blood`) and `serum` (`retries.blood`): **asking again** when a reply fails
   in a way that may pass (pi `utils/retry.ts`, `core/agent-session.ts`). Three more tries, after 2, 4 and
   8 seconds. 1,500 error texts, pi's own cases among them, got pi's answer. Different on purpose:

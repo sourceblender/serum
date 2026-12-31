@@ -1,0 +1,155 @@
+<p align="center">
+  <img src="assets/using.png" alt="Using Serum: you type a sentence. It does things. Watch it the first few times." width="100%">
+</p>
+
+# Using Serum
+
+you've done the [install](../README.md#try-it) and serum can [reach a model](PROVIDERS.md). now what?
+
+in the examples, `serum` is the binary that `blood build serum.main` writes to `./serum`.
+`blood run serum.main --` works in its place.
+
+## before you point it at anything
+
+Serum runs as you. The model can read, change and delete whatever you can, and Serum doesn't ask before
+it acts. There is no built-in sandbox.
+
+- Start in a folder that's under version control, with your work committed.
+- The folder you start in is where commands run. It is not a fence: the tools can reach outside it.
+- Text in files and command output can steer the model. Use a container or a separate user for code you
+  don't trust.
+- To let it look and not touch, take away the tools that change things:
+
+```sh
+serum run --tools read,grep,find,ls "how does the login flow work?"
+```
+
+[SECURITY.md](../SECURITY.md) has the full trust model.
+
+## ask for something
+
+```sh
+serum run "find the failing test and fix it"
+```
+
+the reply streams to your terminal. if the model reaches for a tool, serum runs it, hands back the result
+and lets it carry on until it's done talking.
+
+two things that surprise people:
+
+- **the tools work quietly.** plain text mode shows what the model says, not what it runs. use
+  `serum chat` or `--mode json` when you want to see its hands.
+- **every run starts from nothing.** it won't remember the last one. put what matters in the prompt.
+
+say it like you'd say it to someone who just walked in: what you want, where it is, and how to tell when
+it's finished. "fix the bug" is a wish.
+
+## watch it work
+
+```sh
+serum chat "find the failing test and fix it"
+```
+
+same agent, in a full-screen view you can scroll, with each command's output in it.
+
+| Key | What it does |
+|---|---|
+| `PgUp`, `PgDn` | scroll |
+| `Home`, `End` | first line, last line |
+| `q` | cancel while it's running, close when it's done |
+
+you get one prompt per visit. it uses the model from `LITELLM_MODEL`, or your provider's usual one.
+`--model` and the tool flags are for `serum run` only.
+
+## choose its tools
+
+| Tool | What it does | On by default |
+|---|---|---|
+| `read` | reads text files and images | yes |
+| `bash` | runs a command | yes |
+| `edit` | replaces exact text in a file | yes |
+| `write` | creates a file or overwrites it | yes |
+| `grep` | searches inside files, needs `ripgrep` | no |
+| `find` | finds files by name, needs `fd` | no |
+| `ls` | lists a folder | no |
+
+| Flag | What's left |
+|---|---|
+| `--tools read,grep` | exactly these |
+| `--tools +grep,-write` | the defaults, plus `grep`, minus `write` |
+| `--exclude-tools 'w*'` | everything it had, minus what matches |
+| `--no-tools` | nothing. it can only talk |
+
+a plain list and the `+`/`-` kind don't mix. serum tells you so and stops.
+
+taking away `write` and `edit` doesn't make it harmless. `bash` can write files too.
+
+## choose how hard it thinks
+
+```sh
+serum run --thinking high "why does this deadlock?"
+```
+
+the levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. what it was thinking goes to
+stderr, so it never ends up in your output. [providers](PROVIDERS.md#naming-a-model) covers picking the
+model itself.
+
+## put it in a script
+
+the reply is on stdout. thinking, warnings and errors are on stderr. so this does what you'd hope:
+
+```sh
+serum run --tools read "write release notes from CHANGELOG.md" > notes.md
+```
+
+the prompt has to be an argument. serum doesn't read one from stdin.
+
+| Exit code | What happened |
+|---|---|
+| `0` | it finished |
+| `1` | the provider failed, or the reply was cut off at the model's limit |
+| `2` | a flag, key or model name is wrong. nothing was sent to the model |
+| `130` | you pressed Ctrl-C. other signals give 128 plus their number |
+
+`0` means the model stopped talking. it doesn't mean the model was right. check the work.
+
+### every event, as JSON
+
+```sh
+serum run --mode json "how many files are here?"
+```
+
+one JSON object per line, in Pi's format, so tools written for Pi's stream have a head start. here's the
+part text mode doesn't show you:
+
+```json
+{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"ls | wc -l"}}
+```
+
+with [`jq`](https://jqlang.org), that's a log of every tool it used:
+
+```sh
+serum run --mode json "tidy up the imports" |
+  jq -c 'select(.type == "tool_execution_start") | [.toolName, .args]'
+```
+
+## when it goes wrong
+
+| It says | Do this |
+|---|---|
+| `LITELLM_API_BASE (or LITELLM_BASE_URL) is not set, and neither is a provider's key` | export a gateway or a key. serum doesn't read `.env` files. [providers](PROVIDERS.md) has the names |
+| `http is not allowed` | your gateway is plain `http://`. add `--allow-http`, and `--allow-private` if it's on your own network |
+| `No model given` | add `--model`. `serum --list-models` shows the names |
+| `HTTP 401 from the provider` | the key is wrong or expired |
+| `trying again in 2 s (1 of 3)` | nothing. the provider is having a moment, and serum asks up to three more times |
+| `Response was truncated` | the model hit its output limit. ask for less at once |
+| `ripgrep (rg) is not installed`, `fd is not installed` | install it, or leave `grep` and `find` off |
+
+to stop a run, press Ctrl-C. the command it was running stops too.
+
+still stuck? [SUPPORT.md](../SUPPORT.md) says what to put in an issue. leave your keys out of it.
+
+## what it can't do yet
+
+the README keeps [the list](../README.md#what-doesnt-yet). the [checklist](parity/README.md) keeps the
+long one.

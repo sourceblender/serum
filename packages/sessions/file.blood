@@ -1,0 +1,207 @@
+/// serum.sessions — session files on disk: where they go, reading them, finding the newest.
+namespace serum.sessions
+
+const READ_CHUNK: u64 = 1024 * 1024
+
+/// How far into a file to look for its first line when only looking around. A corrupt file can have
+/// a line of any length.
+const HEADER_SCAN: u64 = 1024 * 1024
+
+const HEADER_CHUNK: u64 = 4096
+
+/// Where sessions are kept. Relative paths start at `cwd`; `~` means nothing special here.
+pub struct Folders {
+    /// The working folder.
+    pub cwd: str,
+    /// Serum's own folder.
+    pub agent: str,
+    /// A folder chosen with `--session-dir`, the environment or the settings. It holds the sessions of
+    /// every working folder side by side.
+    pub custom: Option<str> = Option.None,
+}
+
+/// A failed file operation, in words.
+fn file_error(error: std.sys.IoError, action: str) -> SessionError {
+    SessionError { message: "Couldn't $action: ${std.text.show(error.kind)}" }
+}
+
+fn absolute(path: str, cwd: str) -> str {
+    std.path.normalize(std.path.join(cwd, path))
+}
+
+/// The folder for the sessions of `cwd`: `<agent>/sessions/--Users-me-project--`.
+pub fn default_folder(cwd: str, agent: str) -> str {
+    let name = if cwd.starts_with("/") { cwd[1..].clone() } else { cwd.clone() }
+    let safe = name.replace("/", "-").replace("\\", "-").replace(":", "-")
+    std.path.join(std.path.join(agent, "sessions"), "--$safe--")
+}
+
+/// Reads every line of a session file as JSON, skipping blank and damaged ones. The result is empty
+/// when the file is missing, empty, or no session. A session whose last line has no newline gets one,
+/// so the next entry starts on a line of its own.
+pub fn load_lines(path: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { SessionError } {
+    let lines: Vec<std.json.Value> = Vec.new()
+    let present = std.sys.Fs.exists(path) catch { e => fail file_error(e, "open '$path'") }
+    if !present {
+        return lines
+    }
+    let unfinished = read_lines(path, mut lines)?
+    if lines.is_empty() || !is_header(lines[0]) {
+        return Vec.new()
+    }
+    if unfinished {
+        append(path, "\n")?
+    }
+    // Anything but an object is no entry. As the first line it means the file isn't a session.
+    lines.filter { line => line.is_object() }
+}
+
+/// Adds the lines of `path` to `lines`. True when the file ends in the middle of a line.
+fn read_lines(path: str, mut lines: Vec<std.json.Value>) -> bool needs { std.sys.Fs } fails { SessionError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { e => fail file_error(e, "open '$path'") }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let pending = std.bytes.Bytes.with_capacity(READ_CHUNK)
+    loop {
+        // Only new bytes are searched, so a line longer than a chunk isn't searched again for each one.
+        let searched = pending.len()
+        let read = std.sys.Fs.read_some(fd, mut pending) catch { e => fail file_error(e, "read '$path'") }
+        if read == 0 {
+            break
+        }
+        let start: u64 = 0
+        let from = searched
+        loop {
+            let end = std.bytes.find_byte(pending.view_of(), from, pending.len(), '\n')
+            if end == pending.len() {
+                break
+            }
+            if read_line(pending.view_of()[start..end]) is .Some(value) {
+                lines.push(value)
+            }
+            start = end + 1
+            from = start
+        }
+        pending.consume(start)
+    }
+    if read_line(pending) is .Some(value) {
+        lines.push(value)
+    }
+    !pending.is_empty()
+}
+
+/// Writes `text` at the end of an existing file.
+fn append(path: str, text: str) needs { std.sys.Fs } fails { SessionError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append) catch { e => fail file_error(e, "open '$path'") }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text)) catch { e => fail file_error(e, "write '$path'") }
+}
+
+/// Makes a new file holding `text`. An existing one is never touched, and a failed write leaves none.
+fn create(path: str, text: str) needs { std.sys.Fs } fails { SessionError } {
+    make_folder_of(path)?
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.CreateNew) catch { e => fail file_error(e, "open '$path'") }
+    let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move fd)
+    if written is .Err(e) {
+        let _ = try std.sys.Fs.remove(path)
+        fail file_error(e, "write '$path'")
+    }
+}
+
+/// Puts `text` in place of the whole file. The old file stays until the new one is complete.
+fn replace(path: str, text: str) needs { std.sys.Fs } fails { SessionError } {
+    make_folder_of(path)?
+    // Through a link, so the link itself stays.
+    let target = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
+    std.sys.Fs.write_atomic(target, std.bytes.of_str(text)) catch { e => fail file_error(e, "write '$path'") }
+}
+
+fn make_folder_of(path: str) needs { std.sys.Fs } fails { SessionError } {
+    let folder = std.path.parent(path) catch { NotFound => return }
+    std.sys.Fs.make_dir_all(folder) catch { e => fail file_error(e, "mkdir '$folder'") }
+}
+
+/// What a look at the start of a file found.
+enum Header {
+    Found { value: std.json.Value },
+    /// The file starts with something else, or has no JSON in its first [[HEADER_SCAN]] bytes.
+    NotSession,
+}
+
+/// The first JSON line of `path`, reading no more of the file than that needs.
+fn read_header(path: str) -> Header needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let pending = std.bytes.Bytes.new()
+    let scanned: u64 = 0
+    loop {
+        let searched = pending.len()
+        // One byte past the limit tells a file that ends there from one that goes on.
+        let wanted = if scanned < HEADER_SCAN { std.num.min(HEADER_CHUNK, HEADER_SCAN - scanned) } else { 1 }
+        let read = std.sys.Fs.read_at(fd, scanned, wanted, mut pending)?
+        if read == 0 {
+            return header_in(pending) ?? Header.NotSession
+        }
+        if scanned >= HEADER_SCAN {
+            return Header.NotSession
+        }
+        scanned += read
+        let start: u64 = 0
+        let from = searched
+        loop {
+            let end = std.bytes.find_byte(pending.view_of(), from, pending.len(), '\n')
+            if end == pending.len() {
+                break
+            }
+            if header_in(pending.view_of()[start..end]) is .Some(found) {
+                return found
+            }
+            start = end + 1
+            from = start
+        }
+        pending.consume(start)
+    }
+}
+
+/// What `line` says about the file. `None` for a blank or damaged one: the next line decides.
+fn header_in(line: [u8]) -> Option<Header> {
+    let .Some(value) = read_line(line) else { return .None }
+    .Some(if is_header(value) { Header.Found { value } } else { Header.NotSession })
+}
+
+/// The header of `path`, or `None` for anything that isn't a readable session. One bad file must not
+/// hide the others.
+fn header_or_none(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let header = read_header(path) catch { std.sys.IoError { .. } => return .None }
+    if header is Header.Found { value } { .Some(value) } else { .None }
+}
+
+/// The session in `folder` that was written to last, or `None`. With `cwd`, only one started there.
+pub fn most_recent(folder: str, cwd: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return .None }
+    let found: Vec<(str, i64)> = Vec.new()
+    for entry in entries {
+        if !entry.name.ends_with(".jsonl") {
+            continue
+        }
+        let path = std.path.join(folder, entry.name)
+        // A file that goes away meanwhile is no candidate.
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => continue }
+        found.push((path, stat.modified.ns))
+    }
+    found.sort_by() { a, b => std.Ord.cmp(b.1, a.1) }
+    for (path, _) in found {
+        let .Some(header) = header_or_none(path) else { continue }
+        if cwd is .Some(wanted) && !started_in(header, wanted) {
+            continue
+        }
+        return .Some(path.clone())
+    }
+    .None
+}
+
+/// Whether the session with this header was started in `cwd`.
+fn started_in(header: std.json.Value, cwd: str) -> bool {
+    let stored = text_at(header, "cwd") ?? ""
+    !stored.is_empty() && std.path.normalize(stored) == std.path.normalize(cwd)
+}

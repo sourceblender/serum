@@ -1,0 +1,218 @@
+/// serum — saving a run and going on with it: the flags, what the model gets back, and what's left on disk.
+namespace serum
+
+const HOME_SESSIONS: str = "/home/me/.serum/agent/sessions"
+
+const BASE: str = "https://litellm.example.com"
+
+const KEY: str = "sk-test"
+
+/// Runs `asks` one after another in one home folder. Turn N of `turns` answers request N.
+fn run_sessions(asks: Vec<RunOptions>, turns: Vec<Vec<str>>, gateway_model: str = "test-model") -> Vec<Shown> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let out: Vec<Shown> = []
+    let script = serum.ai.wire_script_turns(turns.clone())
+    for ask in asks {
+        let before = script.with_mutex { state => state.requests.len() }
+        let shown = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, Wire.Breaking(script.share()), serum.ai.Fetch.Offline, Config.Fixed(LiteLLMConfig { api_base: BASE, api_key: KEY, model: gateway_model.clone() }), std.sys.Process.Test } {
+            let overrides = LiteLLMConfig { api_base: BASE, api_key: KEY, model: ask.overrides.model.clone() }
+            let code = run(RunOptions { overrides, retry: QUICK, ..ask.clone() }) catch { std.sys.IoError { .. } => 99u8 }
+            Shown { code, out: std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), err: std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), requests: [] }
+        }
+        let requests = script.with_mutex { state => state.requests.slice(before, state.requests.len()) }
+        out.push(Shown { requests, ..shown })
+    }
+    std.sync.Shared.release_mutex(move script)
+    out
+}
+
+fn asking(prompt: str, session: SessionAsk) -> RunOptions {
+    RunOptions { prompt: prompt.clone(), mode: "text", session: session.clone() }
+}
+
+/// Everything saved under `HOME_SESSIONS`, one list of entries for each file.
+fn saved_files() -> Vec<Vec<std.json.Value>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<Vec<std.json.Value>> = []
+    let folders = std.sys.Fs.list(HOME_SESSIONS)?
+    for folder in folders {
+        let files = std.sys.Fs.list("$HOME_SESSIONS/${folder.name}")?
+        for file in files {
+            let text = std.sys.Fs.read_text("$HOME_SESSIONS/${folder.name}/${file.name}")?
+            out.push(text.lines().filter({ line => !line.is_empty() }).map({ line => json(line) }))
+        }
+    }
+    out
+}
+
+/// The kinds of the entries of a file; a message shows its role.
+fn kinds(entries: Vec<std.json.Value>) -> Vec<str> {
+    entries.map { entry =>
+        let kind = field_str(entry, "type")
+        if kind == "message" { field_str(field_value(entry, "message"), "role") } else { kind }
+    }
+}
+
+/// The roles and texts a request carried.
+fn conversation(request: serum.ai.WireRequest) -> str {
+    let parts: Vec<str> = []
+    for message in list_items(field_value(json(request.body), "messages")) {
+        let content = field_value(message, "content")
+        let text = content.as_str() ?? std.text.join(list_items(content).map({ block => field_str(block, "text") }), "")
+        parts.push("${field_str(message, "role")}: ${text}")
+    }
+    std.text.join(parts, " | ")
+}
+
+fn in_home() -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([("HOME", "/home/me")])?
+}
+
+test "a run is saved, and --continue sends it back with the new prompt" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+        let runs = run_sessions([asking("one", SessionAsk { name: .Some(" my  talk ") }), asking("two", SessionAsk { continue_last: true })], [canned_text_turn(), canned_text_turn()])
+        assert runs.map({ one => one.code }) == [0u8, 0]
+        assert conversation(runs[0].requests[0]) == "user: one"
+        assert conversation(runs[1].requests[0]) == "user: one | assistant: Hi there! | user: two"
+        let files = saved_files()?
+        assert files.len() == 1
+        assert kinds(files[0]) == ["session", "session_info", "model_change", "thinking_level_change", "system", "user", "assistant", "user", "assistant"]
+        assert field_str(files[0][1], "name") == "my  talk"
+        assert field_str(files[0][2], "modelId") == "test-model"
+    }
+}
+
+test "--no-session saves nothing" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+        let runs = run_sessions([asking("one", SessionAsk { unsaved: true }), asking("two", SessionAsk { continue_last: true })], [canned_text_turn(), canned_text_turn()])
+        assert conversation(runs[1].requests[0]) == "user: two"
+        assert saved_files()?.len() == 1
+    }
+}
+
+test "a session is opened by the start of its ID, and a fork leaves the first one alone" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+        let runs = run_sessions([
+            asking("one", SessionAsk { id: .Some("first-talk") }),
+            asking("two", SessionAsk { open: .Some("first") }),
+            asking("three", SessionAsk { fork: .Some("first-talk"), id: .Some("second") }),
+            asking("four", SessionAsk { fork: .Some("first-talk"), id: .Some("second") }),
+            asking("five", SessionAsk { id: .Some("first-talk") }),
+            asking("six", SessionAsk { open: .Some("missing") }),
+        ], [canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn()])
+        assert runs.map({ one => one.code }) == [0u8, 0, 0, 1, 0, 1]
+        assert runs[0].err.contains("Warning: No project session found with id 'first-talk'; creating a new session with that id.")
+        assert conversation(runs[2].requests[0]) == "user: one | assistant: Hi there! | user: two | assistant: Hi there! | user: three"
+        assert runs[3].err == "serum: Session already exists with id 'second'\n"
+        // Not told about "three", which went to the copy.
+        assert conversation(runs[4].requests[0]) == "user: one | assistant: Hi there! | user: two | assistant: Hi there! | user: five"
+        assert runs[5].err == "serum: No session found matching 'missing'\n"
+        assert saved_files()?.len() == 2
+    }
+}
+
+test "flags that contradict each other are refused before anything runs" {
+    for (ask, message) in [
+        (SessionAsk { fork: .Some("a"), open: .Some("b"), continue_last: true, unsaved: true }, "--fork cannot be combined with --session, --continue, --no-session"),
+        (SessionAsk { id: .Some("a"), continue_last: true }, "--session-id cannot be combined with --continue"),
+        (SessionAsk { name: .Some("  ") }, "--name requires a non-empty value"),
+    ] {
+        provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+            let runs = run_sessions([asking("one", ask)], [])
+            assert runs[0].code == 2
+            assert runs[0].err == "serum: ${message}\n"
+            assert runs[0].requests.is_empty()
+        }
+    }
+}
+
+test "a reply that was asked for again stays in the file, and out of the resumed conversation" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+            let json_mode = RunOptions { mode: "json", ..asking("one", SessionAsk {}) }
+            let runs = run_sessions([json_mode, asking("two", SessionAsk { continue_last: true })], [["fail: Connection error: reset"], canned_text_turn(), canned_text_turn()])
+            assert lines_after_first_try(runs[0].out).slice(0, 3) == ["agent_end", "auto_retry_start", "entry_appended"]
+            assert conversation(runs[1].requests[0]) == "user: one | assistant: Hi there! | user: two"
+            let entries = kinds(saved_files()?[0])
+            assert entries.slice(4, 8) == ["user", "assistant", "context_edit", "assistant"]
+        }
+    }
+}
+
+test "a resumed conversation keeps its model and level unless told otherwise" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+        let first = RunOptions { thinking: "high", overrides: LiteLLMConfig { model: "chosen" }, ..asking("one", SessionAsk {}) }
+        let runs = run_sessions([first, asking("two", SessionAsk { continue_last: true }), RunOptions { overrides: LiteLLMConfig { model: "other" }, ..asking("three", SessionAsk { continue_last: true }) }], [canned_text_turn(), canned_text_turn(), canned_text_turn()])
+        assert runs.map({ one => field_str(json(one.requests[0].body), "model") }) == ["chosen", "chosen", "other"]
+        assert runs.map({ one => field_str(json(one.requests[0].body), "reasoning_effort") }) == ["high", "high", "high"]
+    }
+}
+
+test "a level given with a resumed conversation wins, and stays" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+        let again = asking("more", SessionAsk { continue_last: true })
+        let runs = run_sessions([
+            RunOptions { thinking: "high", ..asking("one", SessionAsk {}) },
+            RunOptions { overrides: LiteLLMConfig { model: "other:low" }, ..again.clone() },
+            again.clone(),
+            RunOptions { thinking: "medium", ..again.clone() },
+            again.clone(),
+        ], [canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn()])
+        assert runs.map({ one => field_str(json(one.requests[0].body), "reasoning_effort") }) == ["high", "low", "low", "medium", "medium"]
+        assert field_str(json(runs[1].requests[0].body), "model") == "other"
+        assert kinds(saved_files()?[0]).filter({ kind => kind == "thinking_level_change" }).len() == 3
+    }
+}
+
+test "a saved model id is not read as a name and a level" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+        let runs = run_sessions([
+            asking("one", SessionAsk {}),
+            asking("two", SessionAsk { continue_last: true }),
+        ], [canned_text_turn(), canned_text_turn()], "org/custom:high")
+        assert runs.map({ one => field_str(json(one.requests[0].body), "model") }) == ["org/custom:high", "org/custom:high"]
+    }
+}
+
+test "messages come back from their saved form as they were" {
+    let call = serum.ai.AssistantContent.ToolCall { id: "c1", name: "read", arguments: json("{\"path\":\"a\"}"), arguments_error: .None }
+    let messages = [
+        serum.ai.Message.System(serum.ai.SystemMessage {
+            content: "be kind",
+            sections: [serum.ai.PromptSection { name: "rules", text: .Some("r") }, serum.ai.PromptSection { name: "old", text: .None }],
+            tools_added: [serum.ai.Tool { name: "read", description: "d", parameters: json("{\"type\":\"object\"}") }],
+            tools_removed: [serum.ai.ToolReference { name: "bash" }],
+            timestamp: 1,
+        }),
+        serum.ai.Message.User(serum.ai.UserMessage { content: serum.ai.UserContent.Plain { text: "hi" }, timestamp: 2 }),
+        serum.ai.Message.User(serum.ai.UserMessage { content: serum.ai.UserContent.Blocks { blocks: [serum.ai.UserBlock.Text { text: "look" }, serum.ai.UserBlock.Image { data: "AA==", mime_type: "image/png" }] }, timestamp: 3 }),
+        serum.ai.Message.Assistant(serum.ai.AssistantMessage {
+            content: [serum.ai.AssistantContent.Thinking { thinking: "hm", signature: .Some("reasoning_content") }, serum.ai.AssistantContent.Text { text: "ok" }, call],
+            api: "openai-completions", provider: "litellm", model: "m", response_model: .Some("m2"), response_id: .Some("r1"),
+            usage: serum.ai.Usage { input: 5, output: 6, reasoning: .Some(2), total_tokens: 11, cost: serum.ai.UsageCost { input: 0.25, total: 0.5, total_from_provider: true } },
+            stop_reason: serum.ai.StopReason.ToolUse, raw_stop_reason: .Some("tool_calls"), error_message: .Some("e"), timestamp: 4,
+        }),
+        serum.ai.Message.ToolResult(serum.ai.ToolResultMessage {
+            tool_call_id: "c1", tool_name: "read", content: [serum.ai.UserBlock.Text { text: "x" }], details: json("{\"diff\":\"+a\"}"),
+            is_error: true, duration_ms: .Some(12), timestamp: 5,
+        }),
+    ]
+    for message in messages {
+        let back = model_message(json(message_json(message)))
+        assert back is .Some(_)
+        if back is .Some(found) {
+            assert message_json(found) == message_json(message)
+        }
+    }
+}
+
+test "summaries, commands and extension messages reach the model in pi's words" {
+    for (saved, text) in [
+        (r#"{"role":"branchSummary","summary":"s"}"#, "The following is a summary of a branch that this conversation came back from:\n\n<summary>\ns</summary>"),
+        (r#"{"role":"compactionSummary","summary":"s"}"#, "The conversation history before this point was compacted into the following summary:\n\n<summary>\ns\n</summary>"),
+        (r#"{"role":"bashExecution","command":"ls","output":"a","exitCode":2,"truncated":true,"fullOutputPath":"/o"}"#, "Ran `ls`\n```\na\n```\n\nCommand exited with code 2\n\n[Output truncated. Full output: /o]"),
+        (r#"{"role":"bashExecution","command":"ls","output":"","cancelled":true}"#, "Ran `ls`\n(no output)\n\n(command cancelled)"),
+        (r#"{"role":"custom","customType":"x","content":"c"}"#, "c"),
+    ] {
+        assert model_messages([json(saved)]).map({ message => message_json(message) }) == ["{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${json_string(text)}}],\"timestamp\":0}"]
+    }
+    assert model_messages([json(r#"{"role":"bashExecution","command":"ls","output":"","excludeFromContext":true}"#), json(r#"{"role":"later"}"#)]).is_empty()
+}

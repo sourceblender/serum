@@ -1,0 +1,670 @@
+/// serum.sessions — a conversation kept as a tree (pi `SessionManager`).
+///
+/// Entries are only ever added. Each one follows the leaf, the place the conversation is at; going back
+/// to an earlier entry moves the leaf, and the next entry starts a branch there. Every entry is written
+/// to the session's file as it is added.
+namespace serum.sessions
+
+/// How a new session starts.
+pub struct NewSession {
+    /// A chosen ID ([[serum.sessions.check_session_id]]). Without one a UUID is made.
+    pub id: Option<str> = Option.None,
+    /// The file of the session this one came from.
+    pub parent_session: Option<str> = Option.None,
+}
+
+/// A bookmark on an entry.
+pub struct Label {
+    pub text: str,
+    /// When it was set.
+    pub timestamp: str,
+}
+
+pub struct Session {
+    pub id: str = "",
+    /// The working folder the conversation is about.
+    pub cwd: str,
+    /// Where the session is saved. `None` for one kept only in memory. The file itself appears with the
+    /// first message.
+    pub file: Option<str> = Option.None,
+    /// The folder for new sessions that come from this one. `None` in memory.
+    pub folder: Option<str> = Option.None,
+    /// The entry the next one follows. `None` before the first.
+    pub leaf: Option<str> = Option.None,
+    /// The display name, when it has one.
+    pub name: Option<str> = Option.None,
+    header: std.json.Value = std.json.Value.Null,
+    entries: Vec<Entry> = [],
+    /// Where in `entries` each ID is.
+    places: Map<str, u64> = Map.new(),
+    labels: std.OrderedMap<str, Label> = std.OrderedMap.new(),
+    /// Whether the file is there and holds every entry.
+    saved: bool = false,
+    /// A write failed partway, so the file may end in the middle of a line.
+    torn: bool = false,
+}
+
+/// A summary that stands in for the older part of a conversation.
+pub struct Compaction {
+    pub summary: str,
+    /// The first entry that stays as it was. `None` keeps none of them.
+    pub first_kept: Option<str>,
+    pub tokens_before: u64,
+    pub details: Option<std.json.Value> = Option.None,
+    pub usage: Option<std.json.Value> = Option.None,
+    /// Whether an extension wrote it.
+    pub from_extension: Option<bool> = Option.None,
+}
+
+/// A summary of a branch the conversation left.
+pub struct BranchSummary {
+    pub summary: str,
+    pub details: Option<std.json.Value> = Option.None,
+    pub usage: Option<std.json.Value> = Option.None,
+    pub from_extension: Option<bool> = Option.None,
+}
+
+/// One entry in [[serum.sessions.Session.tree]].
+pub struct TreeNode {
+    pub entry: Entry,
+    /// Positions of the entries that follow this one, oldest first.
+    pub children: Vec<u64>,
+    pub label: Option<Label>,
+}
+
+/// The whole conversation as a tree. Usually it has one root; going back to before the first message
+/// starts another, and an entry whose parent is missing counts as one.
+pub struct Tree {
+    pub nodes: Vec<TreeNode>,
+    pub roots: Vec<u64>,
+}
+
+// ---------------------------------------------------------------------------
+// Opening
+// ---------------------------------------------------------------------------
+
+/// A session with nothing in it, set up to be saved where `folders` says.
+fn empty_session(folders: Folders, cwd: str) -> Session fails { SessionError } {
+    let standard = default_folder(cwd, absolute(folders.agent, folders.cwd))
+    let folder = if folders.custom is .Some(custom) { absolute(custom, folders.cwd) } else { standard }
+    Session { cwd: cwd.clone(), folder: .Some(folder) }
+}
+
+/// Starts a session in the working folder. No file is made before the first message.
+pub fn create_session(folders: Folders, options: NewSession) -> Session needs { std.sys.Clock, std.sys.Random } fails { SessionError } {
+    let session = empty_session(folders, folders.cwd)?
+    session.restart(options)?
+    session
+}
+
+/// A session that is never saved, starting with `lines` from elsewhere when there are any.
+pub fn memory_session(cwd: str, options: NewSession, lines: Vec<std.json.Value>) -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let session = Session { cwd: cwd.clone() }
+    if !lines.is_empty() && is_header(lines[0]) {
+        session.adopt(lines.clone())?
+    } else {
+        session.restart(options)?
+        for line in lines {
+            if entry_of(line) is .Some(entry) {
+                session.keep(entry)
+            }
+        }
+    }
+    session
+}
+
+/// Opens the session saved at `path`. A missing or empty file becomes a new session there; any other file
+/// that isn't a session is refused and left as it is. It works in the folder it was started in unless
+/// `cwd` names another.
+pub fn open_session(path: str, folders: Folders, cwd: Option<str>) -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let file = absolute(path, folders.cwd)
+    let lines = load_lines(file)?
+    let stored: Option<str> = if lines.is_empty() { .None } else { text_at(lines[0], "cwd") }
+    let folder = cwd ?? (stored ?? folders.cwd)
+    let session = empty_session(folders, absolute(folder, folders.cwd))?
+    session.load(file, lines)?
+    session
+}
+
+/// Opens the session of the working folder that was written to last, or starts one.
+pub fn continue_session(folders: Folders) -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let cwd = folders.cwd
+    let session = empty_session(folders, cwd)?
+    let folder = session.folder ?? ""
+    // A folder of one's own holds only this working folder's sessions; a shared one holds everyone's.
+    let shared = folder != default_folder(cwd, absolute(folders.agent, folders.cwd))
+    let wanted: Option<str> = if shared { .Some(cwd.clone()) } else { .None }
+    if most_recent(folder, wanted) is .Some(file) {
+        session.load(file, load_lines(file)?)?
+    } else {
+        session.restart(NewSession {})?
+    }
+    session
+}
+
+/// Copies the session at `source` into a new one in the working folder, with its whole history.
+pub fn fork_session(source: str, folders: Folders, options: NewSession) -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let from = absolute(source, folders.cwd)
+    let lines = load_lines(from)?
+    if lines.is_empty() {
+        fail SessionError { message: "Cannot fork: source session file is empty or invalid: $from" }
+    }
+    let _ = migrate(mut lines)?
+    let session = empty_session(folders, folders.cwd)?
+    session.restart(NewSession { id: options.id.clone(), parent_session: .Some(from) })?
+    for line in lines {
+        if text_at(line, "type") != .Some("session") && entry_of(line) is .Some(entry) {
+            session.keep(entry)
+        }
+    }
+    create(session.file ?? "", session.text())?
+    session.saved = true
+    session
+}
+
+/// Moves on to the session saved at `path`, staying in the same working folder.
+pub fn Session.load_file(mut s: Session, path: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    s.load(path, load_lines(path)?)?
+}
+
+fn Session.load(mut s: Session, file: str, lines: Vec<std.json.Value>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    if !lines.is_empty() {
+        let previous = s.file.clone()
+        s.file = .Some(file.clone())
+        let adopted = try s.adopt(lines.clone())
+        if adopted is .Err(e) {
+            s.file = previous
+            fail e
+        }
+        return
+    }
+    let present = std.sys.Fs.exists(file) catch { e => fail file_error(e, "open '$file'") }
+    if present {
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch { e => fail file_error(e, "stat '$file'") }
+        if stat.len > 0 {
+            fail SessionError { message: "Session file is not a valid serum session: $file" }
+        }
+    }
+    s.restart(NewSession {})?
+    s.file = .Some(file.clone())
+    if present {
+        replace(file, s.text())?
+        s.saved = true
+    }
+}
+
+/// Leaves this conversation and starts an empty one.
+pub fn Session.restart(mut s: Session, options: NewSession) needs { std.sys.Clock, std.sys.Random } fails { SessionError } {
+    if options.id is .Some(id) {
+        check_session_id(id)?
+    }
+    let id = if options.id is .Some(chosen) { chosen.clone() } else { new_session_id()? }
+    let now = iso_time(now_ms())
+    s.clear()
+    s.header = new_header(id, now, s.cwd, options.parent_session)
+    s.file = session_file(s.folder, id, now)
+    s.id = id
+}
+
+fn new_header(id: str, now: str, cwd: str, parent_session: Option<str>) -> std.json.Value {
+    let header = Fields {}
+    header.text("type", "session")
+    header.set("version", std.json.Value.from_u64(VERSION))
+    header.text("id", id)
+    header.text("timestamp", now)
+    header.text("cwd", cwd)
+    header.maybe("parentSession", parent_session.clone().map { move path => text_value(path) })
+    (move header).object()
+}
+
+/// The file for a new session, named after when it started so a listing sorts by time.
+fn session_file(folder: Option<str>, id: str, now: str) -> Option<str> {
+    let .Some(place) = folder else { return .None }
+    let stamp = now.replace(":", "-").replace(".", "-")
+    .Some(std.path.join(place, "${stamp}_$id.jsonl"))
+}
+
+fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns().div_floor(1_000_000)
+}
+
+/// Takes over the lines of a session file, bringing an older format up to date in the file too.
+fn Session.adopt(mut s: Session, move lines: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let moved = migrate(mut lines)?
+    if moved && s.folder.is_some() && s.file is .Some(file) {
+        replace(file, lines_text(lines))?
+    }
+    s.clear()
+    s.header = lines[0].clone()
+    s.id = text_at(s.header, "id") ?? ""
+    for line in lines {
+        if text_at(line, "type") != .Some("session") && entry_of(line) is .Some(entry) {
+            s.keep(entry)
+        }
+    }
+    s.saved = true
+}
+
+fn Session.clear(mut s: Session) {
+    s.entries = []
+    s.places = Map.new()
+    s.labels = std.OrderedMap.new()
+    s.leaf = .None
+    s.name = .None
+    s.saved = false
+    s.torn = false
+}
+
+/// Takes `entry` in as the newest one, without writing it anywhere.
+fn Session.keep(mut s: Session, entry: Entry) {
+    match entry.kind {
+        "label" => {
+            let target = text_at(entry.value, "targetId") ?? ""
+            let text = text_at(entry.value, "label") ?? ""
+            if text.is_empty() {
+                let _ = s.labels.remove(target)
+            } else {
+                s.labels.insert(target, Label { text, timestamp: entry.timestamp.clone() })
+            }
+        }
+        "session_info" => {
+            let name = serum.schema.js_trimmed(text_at(entry.value, "name") ?? "")
+            s.name = if name.is_empty() { .None } else { .Some(name) }
+        }
+        _ => (),
+    }
+    s.leaf = .Some(entry.id.clone())
+    s.places.insert(entry.id.clone(), s.entries.len())
+    s.entries.push(entry.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Saving
+// ---------------------------------------------------------------------------
+
+fn lines_text(lines: Vec<std.json.Value>) -> str {
+    let out = ""
+    for line in lines {
+        out.push(line.encode())
+        out.push("\n")
+    }
+    out
+}
+
+/// The whole session as its file holds it.
+pub fn Session.text(s: Session) -> str {
+    let out = s.header.encode()
+    out.push("\n")
+    for entry in s.entries {
+        out.push(entry.value.encode())
+        out.push("\n")
+    }
+    out
+}
+
+/// Whether `entry` is something the user or the model said.
+fn is_conversation(entry: Entry) -> bool {
+    let role = message_role(entry) ?? ""
+    role == "user" || role == "assistant"
+}
+
+/// Writes `entry` to the file. Until someone has said something there is no file, so opening Serum and
+/// leaving again keeps the folder clean; the first message writes everything so far.
+fn Session.save(mut s: Session, entry: Entry) needs { std.sys.Fs } fails { SessionError } {
+    if s.folder.is_none() {
+        return
+    }
+    let .Some(file) = s.file.clone() else { return }
+    let line = entry.value.encode()
+    line.push("\n")
+    if !s.saved {
+        if is_conversation(entry) || s.entries.any({ one => is_conversation(one) }) {
+            let text = s.text()
+            text.push(line)
+            create(file, text)?
+            s.saved = true
+        }
+        return
+    }
+    let added = try append(file, if s.torn { "\n$line" } else { line })
+    s.torn = added.is_err()
+    if added is .Err(e) {
+        fail e
+    }
+}
+
+/// Adds an entry after the leaf and returns its ID. When it can't be written the session stays as it was:
+/// a later entry must not follow one the file doesn't have.
+fn Session.add(mut s: Session, kind: str, fields: Added) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let id = if fields.id is .Some(known) { known.clone() } else { new_entry_id(s.places)? }
+    let now = if fields.timestamp is .Some(known) { known.clone() } else { iso_time(now_ms()) }
+    let value = Fields {}
+    value.text("type", kind)
+    for (key, field) in fields.before {
+        value.maybe(key, field)
+    }
+    value.text("id", id)
+    value.set("parentId", parent_value(s.leaf))
+    value.text("timestamp", now)
+    for (key, field) in fields.after {
+        value.maybe(key, field)
+    }
+    let entry = Entry { id, parent: s.leaf.clone(), kind: kind.clone(), timestamp: now, value: (move value).object() }
+    s.save(entry)?
+    s.keep(entry)
+    entry.id
+}
+
+/// The fields of a new entry besides the ones every entry has, in pi's order around those.
+struct Added {
+    before: Vec<(str, Option<std.json.Value>)> = [],
+    after: Vec<(str, Option<std.json.Value>)> = [],
+    /// Chosen by the caller when the fields mention them.
+    id: Option<str> = Option.None,
+    timestamp: Option<str> = Option.None,
+}
+
+/// A field that is always there.
+fn some_text(text: str) -> Option<std.json.Value> {
+    .Some(text_value(text))
+}
+
+fn some_bool(value: Option<bool>) -> Option<std.json.Value> {
+    value.map { move known => std.json.Value.Bool { value: known } }
+}
+
+// ---------------------------------------------------------------------------
+// Adding entries
+// ---------------------------------------------------------------------------
+
+/// Adds a message in pi's JSON shape. Summaries have entries of their own.
+pub fn Session.add_message(mut s: Session, message: std.json.Value) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    s.add("message", Added { after: [("message", .Some(message.clone()))] })?
+}
+
+pub fn Session.add_thinking_level(mut s: Session, level: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    s.add("thinking_level_change", Added { after: [("thinkingLevel", some_text(level))] })?
+}
+
+pub fn Session.add_model(mut s: Session, provider: str, model: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    s.add("model_change", Added { after: [("provider", some_text(provider)), ("modelId", some_text(model))] })?
+}
+
+/// Adds the cost of a request that isn't part of the conversation. `kind` says what it was for.
+pub fn Session.add_usage(
+    mut s: Session,
+    kind: str,
+    model: ModelName,
+    usage: std.json.Value,
+    note: Option<str>,
+) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let shown = note.clone().filter { text => !text.is_empty() }
+    s.add("usage", Added { after: [
+        ("kind", some_text(kind)),
+        ("provider", some_text(model.provider)),
+        ("model", some_text(model.id)),
+        ("usage", .Some(usage.clone())),
+        ("note", shown.map { move text => text_value(text) }),
+    ] })?
+}
+
+/// Adds a compaction, with the system prompt and tools as they are at this point.
+pub fn Session.add_compaction(mut s: Session, compaction: Compaction) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let now = now_ms()
+    let id = new_entry_id(s.places)?
+    let system = current_system(s.context().messages).map { move state => with_field(state, "timestamp", std.json.Value.from_i64(now)) }
+    s.add("compaction", Added {
+        id: .Some(id.clone())
+        timestamp: .Some(iso_time(now))
+        after: [
+            ("summary", some_text(compaction.summary)),
+            ("firstKeptEntryId", some_text(compaction.first_kept ?? id)),
+            ("tokensBefore", .Some(std.json.Value.from_u64(compaction.tokens_before))),
+            ("details", compaction.details.clone()),
+            ("usage", compaction.usage.clone()),
+            ("fromHook", some_bool(compaction.from_extension)),
+            ("systemMessage", system),
+        ]
+    })?
+}
+
+/// Adds data an extension keeps for itself. The model never sees it.
+pub fn Session.add_custom(mut s: Session, custom_type: str, data: Option<std.json.Value>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    s.add("custom", Added { before: [("customType", some_text(custom_type)), ("data", data.clone())] })?
+}
+
+/// Adds a message from an extension, which the model does see. `display` says whether the user does.
+pub fn Session.add_custom_message(
+    mut s: Session,
+    custom_type: str,
+    content: std.json.Value,
+    display: bool,
+    details: Option<std.json.Value>,
+) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    s.add("custom_message", Added { before: [
+        ("customType", some_text(custom_type)),
+        ("content", .Some(content.clone())),
+        ("display", some_bool(.Some(display))),
+        ("details", details.clone()),
+    ] })?
+}
+
+/// Names the session. Line breaks become spaces, and an empty name takes the name away.
+pub fn Session.rename(mut s: Session, name: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let line = ""
+    let broken = false
+    for part in name.replace("\r", "\n").split("\n") {
+        // A run of line breaks is one space.
+        if part.is_empty() {
+            broken = true
+            continue
+        }
+        if broken || !line.is_empty() {
+            line.push(" ")
+        }
+        broken = false
+        line.push(part)
+    }
+    s.add("session_info", Added { after: [("name", some_text(serum.schema.js_trimmed(line)))] })?
+}
+
+/// Sets the bookmark on an entry, or takes it away.
+pub fn Session.set_label(mut s: Session, target: str, label: Option<str>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    s.require(target)?
+    s.add("label", Added { after: [("targetId", some_text(target)), ("label", label.clone().map { move text => text_value(text) })] })?
+}
+
+/// Changes what the model sees of an earlier entry on this branch, or hides the entry from it when `content`
+/// is `None`. The entry itself stays as it was.
+pub fn Session.edit_context(mut s: Session, target: str, content: Option<std.json.Value>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    if content is .Some(new) && !new.is_str() && !new.is_array() {
+        fail SessionError { message: "Context edit replacement must be null or contain string/array content" }
+    }
+    let entry = s.require(target)?
+    if !s.branch_of(s.leaf).any({ one => one.id == target }) {
+        fail SessionError { message: "Entry $target is not on the active branch" }
+    }
+    let role = if entry.kind == "custom_message" { "custom" } else { message_role(entry) ?? "" }
+    match role {
+        "custom" if entry.kind == "custom_message" => (),
+        "user" | "assistant" | "toolResult" => (),
+        _ => fail SessionError { message: "Entry $target does not contribute editable model content" },
+    }
+    let replacement = Fields {}
+    if content is .Some(new) {
+        replacement.set("content", content_for(role, new))
+    }
+    let value = if content.is_some() { (move replacement).object() } else { std.json.Value.Null }
+    s.add("context_edit", Added { after: [("targetId", some_text(target)), ("replacement", .Some(value))] })?
+}
+
+/// `content` as a message of this role holds it: replies and tool results have blocks, never plain text.
+fn content_for(role: str, content: std.json.Value) -> std.json.Value {
+    if content.as_str() is .Some(text) && (role == "assistant" || role == "toolResult") {
+        text_blocks(text)
+    } else {
+        content.clone()
+    }
+}
+
+fn text_blocks(text: str) -> std.json.Value {
+    let block = Fields {}
+    block.text("type", "text")
+    block.text("text", text)
+    list_value([(move block).object()])
+}
+
+// ---------------------------------------------------------------------------
+// The tree
+// ---------------------------------------------------------------------------
+
+/// The first line of the file.
+pub fn Session.header(s: Session) -> std.json.Value {
+    s.header.clone()
+}
+
+/// Every entry, in the order they were added.
+pub fn Session.all(s: Session) -> Vec<Entry> {
+    s.entries.clone()
+}
+
+pub fn Session.entry(s: Session, id: str) -> Option<Entry> {
+    let .Some(place) = s.places.lookup(id) else { return .None }
+    .Some(s.entries[place].clone())
+}
+
+fn Session.require(s: Session, id: str) -> Entry fails { SessionError } {
+    let .Some(entry) = s.entry(id) else { fail SessionError { message: "Entry $id not found" } }
+    entry
+}
+
+pub fn Session.label(s: Session, id: str) -> Option<Label> {
+    s.labels.get_cloned(id)
+}
+
+/// The entries that follow `id` directly.
+pub fn Session.children(s: Session, id: str) -> Vec<Entry> {
+    s.entries.filter { entry => (entry.parent ?? "") == id }
+}
+
+/// The entries from the root down to `from`.
+pub fn Session.branch_of(s: Session, from: Option<str>) -> Vec<Entry> {
+    let path: Vec<Entry> = Vec.new()
+    // A damaged file can have entries that follow each other in a circle.
+    let seen: Vec<bool> = Vec.filled(s.entries.len(), false)
+    let next = from.clone()
+    loop {
+        let .Some(id) = next else { break }
+        let .Some(place) = s.places.lookup(id) else { break }
+        if seen[place] {
+            break
+        }
+        seen[place] = true
+        path.push(s.entries[place].clone())
+        next = s.entries[place].parent.clone()
+    }
+    path.reverse()
+    path
+}
+
+pub fn Session.tree(s: Session) -> Tree {
+    let nodes: Vec<TreeNode> = Vec.new()
+    for entry in s.entries {
+        nodes.push(TreeNode { entry: entry.clone(), children: [], label: s.labels.get_cloned(entry.id) })
+    }
+    let roots: Vec<u64> = Vec.new()
+    for i in 0..s.entries.len() {
+        let parent = (s.entries[i].parent ?? "").clone()
+        if parent != s.entries[i].id && s.places.lookup(parent) is .Some(place) {
+            nodes[place].children.push(i)
+        } else {
+            roots.push(i)
+        }
+    }
+    let times: Vec<i64> = Vec.new()
+    for entry in s.entries {
+        times.push(time_ms(entry.timestamp) ?? 0)
+    }
+    for i in 0..nodes.len() {
+        nodes[i].children.sort_by() { a, b => std.Ord.cmp(times[a], times[b]) }
+    }
+    Tree { nodes, roots }
+}
+
+/// Goes back to an earlier entry. The next one starts a branch there. `None` goes back to before the first.
+pub fn Session.go_to(mut s: Session, id: Option<str>) fails { SessionError } {
+    if id is .Some(target) {
+        let _ = s.require(target)?
+    }
+    s.leaf = id.clone()
+}
+
+/// Goes back to an earlier entry and adds a summary of the branch being left.
+pub fn Session.go_to_with_summary(mut s: Session, id: Option<str>, left: BranchSummary) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let from = s.leaf.clone()
+    s.go_to(id)?
+    let added = try s.add("branch_summary", Added { after: [
+        ("fromId", some_text(from ?? "root")),
+        ("summary", some_text(left.summary)),
+        ("details", left.details.clone()),
+        ("usage", left.usage.clone()),
+        ("fromHook", some_bool(left.from_extension)),
+    ] })
+    match added {
+        .Ok(entry) => entry,
+        .Err(e) => {
+            s.leaf = from
+            fail e
+        }
+    }
+}
+
+/// Carries on in a new session that holds only the branch ending at `id`, with its labels. The old session's
+/// file stays as it is.
+pub fn Session.split_off(mut s: Session, id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    let _ = s.require(id)?
+    let next = Session { cwd: s.cwd.clone(), folder: s.folder.clone() }
+    next.restart(NewSession { parent_session: s.file.clone() })?
+    // Labels are entries too. They are left out here and set again at the end, so what followed a label
+    // follows the entry before it, and a compaction that kept everything from a label on keeps
+    // everything from the entry after it.
+    let after_label: Map<str, str> = Map.new()
+    let waiting: Vec<str> = Vec.new()
+    for entry in s.branch_of(.Some(id.clone())) {
+        if entry.kind == "label" {
+            waiting.push(entry.id.clone())
+            continue
+        }
+        for label in waiting {
+            after_label.insert(label.clone(), entry.id.clone())
+        }
+        waiting.clear()
+        let moved = under(entry, next.leaf)
+        let kept = text_at(entry.value, "firstKeptEntryId") ?? ""
+        if entry.kind == "compaction" && after_label.lookup(kept) is .Some(first) {
+            moved.value = with_field(moved.value, "firstKeptEntryId", text_value(first))
+        }
+        next.keep(moved)
+    }
+    for (target, label) in s.labels.entries() {
+        if !next.places.contains(target) {
+            continue
+        }
+        let value = Fields {}
+        let label_id = new_entry_id(next.places)?
+        value.text("type", "label")
+        value.text("id", label_id)
+        value.set("parentId", parent_value(next.leaf))
+        value.text("timestamp", label.timestamp)
+        value.text("targetId", target)
+        value.text("label", label.text)
+        if entry_of((move value).object()) is .Some(entry) {
+            next.keep(entry)
+        }
+    }
+    if next.folder.is_some() && next.entries.any({ entry => is_conversation(entry) }) {
+        create(next.file ?? "", next.text())?
+        next.saved = true
+    }
+    s = next
+}

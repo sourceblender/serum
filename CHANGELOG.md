@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will use [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it leaves pre-alpha.
 
+nothing has been released yet, so everything is under "Unreleased", including us.
+
 ## [Unreleased]
 
 ### Added
@@ -18,6 +20,8 @@ once it leaves pre-alpha.
 - `--model` and `--provider` pick a model by name, from the gateway or from any of 21
   providers whose key is set.
 - `serum run` asks again, up to three times, when a reply fails in a way that may pass.
+- `serum run` saves each conversation. `--continue`, `--session`, `--session-id` and `--fork`
+  go on with one; `--name`, `--session-dir` and `--no-session` say how it's kept.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
 - Built-in tools: `read`, `bash`, `edit` and `write` by default, plus `grep`, `find`
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.

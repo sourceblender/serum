@@ -1,10 +1,17 @@
-# Blood-first inventory (gatekeeper checklist)
+<p align="center">
+  <img src="assets/blood-first.png" alt="Blood first: before you write it, check if Blood has it. It usually does." width="100%">
+</p>
 
-Every reusable helper must survive `blood pkg search <kw>` + `blood map --sig 'std.*<kw>*'`
-before it gets written. This is the standing map of what Blood already ships for the Pi port.
+# Blood first
+
+Pi had to build a lot of its own furniture. Blood comes furnished.
+
+so there's one rule, and it is not a joke: every reusable helper must survive
+`blood pkg search <kw>` + `blood map --sig 'std.*<kw>*'` before it gets written. this is the map of
+what's already on the shelf.
 Verified against the v0.0.28 registry on 2026-12-31.
 
-## Pi concern → what Blood already gives us
+## what's on the shelf
 
 | Pi hand-rolls | Blood already ships | Slice |
 |---|---|---|
@@ -23,7 +30,9 @@ Verified against the v0.0.28 registry on 2026-12-31.
 | Retries / backoff / rate limits | `schedule` (retry/backoff/jitter/cron), `ratelimit` (GCRA), `cache` (LRU/TTL/single-flight) | ai |
 | Crypto/TLS backends | `crypto.awslc` + `tls.awslc` in `main` (allow_ffi); `crypto.Unaudited`/`tls.Unaudited` tests only | ai |
 
-## Gate rules (acceptance criteria)
+## the rules
+
+these decide whether a port gets in.
 
 1. **No hand-rolled SSE parsing, diffing, JSON-schema, terminal emulation, or retry loops**
    in Serum code unless the registry check came up empty and the report says so.
@@ -36,9 +45,9 @@ Verified against the v0.0.28 registry on 2026-12-31.
 5. Subagent reports must state, per package: which registry packages were used, which were
    checked and rejected (with reason), and what was hand-rolled anyway.
 
-## Harvested ownership notes (agent port, 2026-12-31)
+## things we learned the hard way
 
-Hard-won from 47 scratch experiments — don't re-explore these:
+47 scratch experiments died for this list (agent port, 2026-12-31). don't repeat them:
 
 - A `fork` may borrow an outer `Sink`/`Channel` but must call `.share()` **inside** the fork.
 - Linear state in a layer needs a `move` param + `defer` to release.
