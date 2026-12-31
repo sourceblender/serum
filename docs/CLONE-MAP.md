@@ -291,6 +291,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   out as pi's do. Different on purpose:
   - A price or limit models.dev doesn't give stays unknown. Pi writes 0 and 4096.
   - Audio, video and PDF input and spoken output are kept. Pi only keeps images.
-  - Not here yet: fetching the lists, looking up the keys, the copy for working offline, image size
+  - Not here yet: the copy for working offline before the first fetch, image size
     limits, session-affinity headers, long cache retention, and system messages or tools added
     mid-conversation.
+- 2026-12-31 — `serum` (`packages/serum/provider_catalog.blood`): **fetching those lists** (pi
+  `core/remote-catalog-provider.ts`), for each provider whose key is in the environment. The key itself is
+  never sent to models.dev or saved. As in pi, a list is good for four hours, is then checked with its
+  ETag, and outlives a host in trouble. Different on purpose:
+  - Serum saves what models.dev sent, in `lists/`, and applies its corrections on each read. So a
+    corrected rule also reaches a list that hasn't changed.
+  - A host that can't be reached is tried for one provider, not for each. Serum still waits for the lists,
+    where pi fetches in the background.
+  - A separate limit on what a model reads is kept as `max_input_tokens`. Pi drops it.
+  - `--list-models` shows control characters and marks that turn text around as `?`.
