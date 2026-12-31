@@ -184,7 +184,7 @@ test "events: each handler sees what the one before it changed, and one that thr
 }
 
 test "extensions: what a failed exchange had sent doesn't reach the next caller" {
-    provide { JsSys, Engine.QuickJs } {
+    provide { std.sys.Host, JsSys, Engine.QuickJs } {
         let vm = Engine.start([("t.js", "globalThis.__recv = (text) => { __send(text); if (text === 'fails') throw new Error('no'); }")])?
         let why = Engine.exchange(vm, "fails") catch { Threw { text, .. } => [text].to_vec() }
         assert why == ["Error: no"].to_vec()
@@ -205,8 +205,9 @@ test "exec: runs a program as pi does, and says how it ended" {
             ("return pi.exec('no-such-program', [])", r#"{"stdout":"","stderr":"spawn no-such-program ENOENT","code":1,"killed":false,"truncated":false}"#),
             ("return pi.exec('sleep', ['30'], { timeout: 50 })", r#"{"stdout":"","stderr":"","code":143,"killed":true,"truncated":false}"#),
             ("return pi.exec('sh', ['-c', 'kill -9 $$$$'])", r#"{"stdout":"","stderr":"","code":137,"killed":false,"truncated":false}"#),
+            ("const r = await pi.exec('printf', ['abcd'], { maxBuffer: 3 }); return [r.stdout, r.killed, r.truncated, r.code > 0]", r#"["abc",true,true,true]"#),
             // The cut falls inside the second character.
-            ("return pi.exec('printf', ['éé'], { maxBuffer: 3 })", r#"{"stdout":"é","stderr":"","code":1,"killed":true,"truncated":true}"#),
+            ("return pi.exec('sh', ['-c', 'printf éé; exec sleep 30'], { maxBuffer: 3 })", r#"{"stdout":"é","stderr":"","code":143,"killed":true,"truncated":true}"#),
             ("const c = new AbortController(); setTimeout(() => c.abort(), 50); return pi.exec('sleep', ['30'], { signal: c.signal })", r#"{"stdout":"","stderr":"","code":143,"killed":true,"truncated":false}"#),
             ("return pi.exec('sh', ['-c', 'sleep 30 & echo started'])", r#"{"stdout":"started\n","stderr":"","code":0,"killed":false,"truncated":false}"#),
             ("try { await pi.exec('ls', [], { maxBuffer: -1 }); } catch (e) { return e.name; }", r#""RangeError""#),
@@ -222,7 +223,7 @@ test "exec: runs a program as pi does, and says how it ended" {
 test "exec: two programs run at the same time, and the clock runs on beside them" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
         // Each waits for a file that the other makes, so one after the other they'd never end.
-        let all = loaded([("t.ts", tool_of("const d = (await pi.exec('mktemp', ['-d'])).stdout.trim(); const one = (a, b) => pi.exec('sh', ['-c', 'touch ' + a + '; while [ ! -e ' + b + ' ]; do sleep 0.01; done'], { cwd: d, timeout: 8000 }); const ticks = []; const t = setInterval(() => ticks.push(1), 5); const r = await Promise.all([one('a', 'b'), one('b', 'a')]); clearInterval(t); await pi.exec('rm', ['-r', d]); return [r.map((x) => x.code), ticks.length > 0]"))])?
+        let all = loaded([("t.ts", tool_of("const d = (await pi.exec('mktemp', ['-d'])).stdout.trim(); const one = (a, b) => pi.exec('sh', ['-c', 'touch ' + a + '; while [ ! -e ' + b + ' ]; do sleep 0.01; done; sleep 0.1'], { cwd: d, timeout: 8000 }); const ticks = []; const t = setInterval(() => ticks.push(1), 5); const r = await Promise.all([one('a', 'b'), one('b', 'a')]); clearInterval(t); await pi.exec('rm', ['-r', d]); return [r.map((x) => x.code), ticks.length > 0]"))])?
         std.test.assert_eq_str("codes", answered(all, "t", "{}"), "[[0,0],true]")
     }
 }
@@ -250,5 +251,72 @@ test "a tool hears that the run was stopped" {
         let answer = vm.ask("execute", ["\"t\"", "\"c\"", "{}"], .Some(source.token())) catch { Threw { .. } => Answer { value: std.json.Value.Null } }
         std.tasks.CancelSource.close(move source)
         assert serum.ai.user_block_text(result_from(answer.value).content) == "[true,true]"
+    }
+}
+
+/// Calls the tool `t` with `args` and stops the run after `stop_ms`. Its text, and how many ms it took.
+fn stopped_after(all: Loaded, args: str, stop_ms: i64) -> (str, u64) needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(vm) = all.extensions.vm else { return ("no VM", 0) }
+    let source = std.tasks.CancelSource.new()
+    let token = source.token()
+    let started = std.sys.Clock.now()
+    let answer: std.Result<Answer, Threw> = scope {
+        let stopping = fork {
+            std.sys.Clock.sleep(std.time.Duration { ns: stop_ms * 1_000_000 })
+            token.cancel()
+            0u64
+        }
+        let answer: std.Result<Answer, Threw> = try vm.ask("execute", ["\"t\"", "\"c\"", args.clone()], .Some(token))
+        let _ = std.tasks.Task.join_ok(move stopping)
+        answer
+    }
+    let took = (std.sys.Clock.now() - started) / 1_000_000
+    std.tasks.CancelSource.close(move source)
+    match answer {
+        .Ok(given) => (serum.ai.user_block_text(result_from(given.value).content), took),
+        .Err(threw) => (threw.text.clone(), took),
+    }
+}
+
+test "exec: a stopped run leaves no program behind, and there is time to clean up" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        // It ignores SIGTERM.
+        let stubborn = "pi.exec('sh', ['-c', 'trap \"\" TERM; while :; do sleep 0.05; done']"
+        for (body, wanted) in [
+            ("const r = await $stubborn, { signal }); return [r.code, r.killed]", "[137,true]"),
+            // This one was never told of the signal.
+            ("const r = await $stubborn); return [r.code, r.killed]", "[137,true]"),
+            // Longer than a program has that ran before.
+            ("await pi.exec('sleep', ['30'], { signal }); const r = await pi.exec('sh', ['-c', 'sleep 1.2; echo cleaned']); return r.stdout", r#""cleaned\n""#),
+        ] {
+            let all = loaded([("t.ts", tool_of(body))])?
+            let (said, took) = stopped_after(all, "{}", 200)
+            std.test.assert_eq_str(body, said, wanted)
+            // Serum ends two seconds after Ctrl+C.
+            std.test.assert_msg(took < 2000, "$took ms: $body")
+        }
+    }
+}
+
+test "exec: a tool that is done doesn't wait for the program of another" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        // The quick call wakes the slow one, so the slow one's request is made during the quick call.
+        let all = loaded([("t.ts", """
+            export default (pi: any) => {
+                let go: any, waits = false;
+                const gate = new Promise((r) => { go = r; });
+                pi.registerTool({ name: "slow", parameters: {}, execute: async () => { waits = true; await gate; await pi.exec("sleep", ["3"]); return { content: [] }; } });
+                pi.registerTool({ name: "quick", parameters: {}, execute: async () => { while (!waits) await new Promise((r) => setTimeout(r, 1)); go(); return { content: [] }; } });
+            };
+            """)])?
+        let took = scope {
+            let slow = fork { answered(all, "slow", "{}") }
+            let started = std.sys.Clock.now()
+            let _ = answered(all, "quick", "{}")
+            let took = (std.sys.Clock.now() - started) / 1_000_000
+            let _ = std.tasks.Task.join_ok(move slow)
+            took
+        }
+        std.test.assert_msg(took < 1500, "$took ms")
     }
 }

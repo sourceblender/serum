@@ -155,7 +155,7 @@ fn text_json(text: str) -> str {
 }
 
 /// How long to sleep at most before looking again.
-const NAP_MS: u64 = 10
+const NAP_MS: u64 = 5
 
 /// Calls into the VM with `rest`, each of them JSON, and stays until it has answered: runs its timers, and does
 /// what its extensions ask for. Fails when nothing it waits for can ever come. `signal` is passed
@@ -168,56 +168,55 @@ fn Vm.ask_with(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.Cance
     let call = first_number(Engine.exchange(vm, "[${std.text.join(parts, ",")}]")?)
     let troubles: Vec<str> = []
     let told = false
-    let jobs: std.sync.Channel<(u64, std.json.Value)> = std.sync.Channel.unbounded()
-    let end: std.Result<std.json.Value, Threw> = scope {
-        let running = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
-        let end: Option<std.Result<std.json.Value, Threw>> = .None
-        while end.is_none() {
-            if !told && cancelled(signal) {
-                told = true
-                let _ = try Engine.exchange(vm, "[\"stop\",$call]")
-            }
-            let said = Engine.exchange(vm, "[\"collect\",$call]") catch {
-                Threw { text, stack } => {
-                    end = .Some(.Err(Threw { text, stack }))
-                    []
+    loop {
+        let stopped = cancelled(signal)
+        if stopped && !told {
+            told = true
+            let _ = Engine.exchange(vm, "[\"stop\",$call]")?
+        }
+        for (id, result) in Engine.look_at_programs(vm, stopped) {
+            vm.answer(id, result)
+        }
+        for text in Engine.exchange(vm, "[\"collect\",$call]")? {
+            let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
+            let value = if message.len() > 1 { message[1].clone() } else { std.json.Value.Null }
+            let id = value.as_u64() ?? 0
+            match message[0].as_str() ?? "" {
+                "done" => return Answer { value, troubles },
+                "failed" => fail Threw { text: value.as_str() ?? "" },
+                "trouble" => troubles.push(value.as_str() ?? ""),
+                "log" => std.sys.Stdio.eprintln(value.as_str() ?? ""),
+                "ask" => {
+                    if Engine.start_program(vm, id, message[3], stopped) is .Some(result) {
+                        vm.answer(id, result)
+                    }
                 }
-            }
-            for text in said {
-                let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
-                let value = if message.len() > 1 { message[1].clone() } else { std.json.Value.Null }
-                match message[0].as_str() ?? "" {
-                    "done" => end = .Some(.Ok(value.clone())),
-                    "failed" => end = .Some(.Err(Threw { text: value.as_str() ?? "" })),
-                    "trouble" => troubles.push(value.as_str() ?? ""),
-                    "log" => std.sys.Stdio.eprintln(value.as_str() ?? ""),
-                    "ask" => {
-                        let _ = jobs.try_send((value.as_u64() ?? 0, message[3].clone()))
-                        running.push_linear(fork { vm.answer(jobs) })
+                "unwanted" => Engine.stop_program(vm, id),
+                "wait" => {
+                    if !(message[2].as_bool() ?? false) {
+                        fail Threw { text: "It waits for something Serum doesn't have yet" }
                     }
-                    "wait" => {
-                        if !(message[2].as_bool() ?? false) {
-                            end = .Some(.Err(Threw { text: "It waits for something Serum doesn't have yet" }))
-                        } else if (value.as_u64() ?? 0u64) > 0 {
-                            std.sys.Clock.sleep(std.time.Duration { ns: (std.num.min(value.as_u64() ?? 0, NAP_MS) * 1_000_000).to_i64() })
-                        }
+                    if id > 0 {
+                        std.sys.Clock.sleep(std.time.Duration { ns: (std.num.min(id, NAP_MS) * 1_000_000).to_i64() })
                     }
-                    _ => {
-                        let _ = updates.try_send(value.clone())
-                    }
+                }
+                _ => {
+                    let _ = updates.try_send(value.clone())
                 }
             }
         }
-        // pi lets a program run on that nobody waits for. Here it is waited for.
-        running.drain_with { move task =>
-            let _ = std.tasks.Task.join_ok(move task)
-        }
-        end ?? .Err(Threw { text: "" })
     }
-    std.sync.Channel.release(move jobs)
-    match end {
-        .Ok(value) => Answer { value, troubles },
-        .Err(threw) => fail threw.clone(),
+}
+
+/// Hands the VM the answer to its request `id`.
+fn Vm.answer(vm: Vm, id: u64, result: str) needs { Engine } {
+    let _ = Engine.exchange(vm, "[\"answer\",$id,$result]") catch {
+        // There was no room for it. Whoever waits must still hear something.
+        Threw { .. } => {
+            let instead = exec_result("", "its output doesn't fit", 1, false, true)
+            let _ = try Engine.exchange(vm, "[\"answer\",$id,$instead]")
+            return
+        }
     }
 }
 
@@ -232,24 +231,6 @@ fn Vm.ask(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.CancelToke
         .Ok(given) => given.clone(),
         .Err(threw) => fail threw.clone(),
     }
-}
-
-/// Runs the program that the next of `jobs` describes and hands the VM how it went.
-fn Vm.answer(vm: Vm, jobs: std.sync.Channel<(u64, std.json.Value)>) -> u64 needs { Engine, std.sys.Clock, std.sys.Process } {
-    let (id, ask) = jobs.recv() catch { std.sync.ChannelClosed => return 0 }
-    let result = run_exec(ask) {
-        let said = Engine.exchange(vm, "[\"unwanted\",$id]") catch { Threw { .. } => return true }
-        said == ["[true]"].to_vec()
-    }
-    let _ = Engine.exchange(vm, "[\"answer\",$id,$result]") catch {
-        // There was no room for it. Whoever waits must still hear something.
-        Threw { .. } => {
-            let instead = exec_result("", "its output doesn't fit", 1, false, true)
-            let _ = try Engine.exchange(vm, "[\"answer\",$id,$instead]")
-            return id
-        }
-    }
-    id
 }
 
 /// The number in `["call", 3]`.

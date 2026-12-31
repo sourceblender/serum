@@ -536,11 +536,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `pi.exec` (pi `core/exec.ts`), timers, `AbortController`, `console` and the `signal` of a tool and of `ctx`. Twelve
     calls in pi 1.12.0 and Serum gave the same answers, but for a missing program: Node says `EACCES` when a folder
     of `PATH` can't be read, and Serum always `ENOENT`.
-  - The VM never waits. It says what it waits for, and the task that made the call does it: sleeps until the next
-    timer, and runs each program in a task of its own.
+  - The VM never waits. It says what it waits for, and the calls that wait sleep until the next timer and look
+    after all programs. None belongs to a call, so a tool that is done never waits for another's.
   - Something that waits for nothing that can still come is given up at once and reported. pi waits for it.
-  - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. A program that nobody waits for is still waited for
-    before the call ends. Timers only run during a call, so one can't tick between two prompts.
+  - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. When the run is stopped,
+    the programs it started have one second to end, pi gives them five, because Serum itself ends after two. What an
+    extension starts after that, to clean up, isn't hurried. Timers only run during a call, so one can't tick
+    between two prompts.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on` and `exec`, everything of `ctx` but `cwd`, `mode`,
     `hasUI`, `signal` and a silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
