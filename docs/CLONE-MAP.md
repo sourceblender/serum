@@ -348,6 +348,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When an entry can't be saved, the run goes on and says so once. pi stops.
   - Without a home folder nothing is saved.
   - Not here yet: `--resume`, the `sessionDir` setting, and sessions in `serum chat` and RPC.
+- 2026-12-31 — `serum.resources`: **skills and prompt files** (pi `core/skills.ts`, `core/prompt-templates.ts`,
+  `utils/frontmatter.ts`, and the finders in `core/package-manager.ts`). Adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `skills.blood`, `prompts.blood` and
+  `frontmatter.blood`. 6,000 random folder trees gave pi's skills, prompts, warnings and filled-in prompts.
+  Different on purpose:
+  - The folders are `~/.serum/agent/skills` and `prompts`. `~/.agents/skills` is the same as in pi.
+  - A link back to a folder above is followed once. pi goes round until the system stops it.
+  - `\!name` in an ignore file is a file called `!name`, as in git. pi takes it for `!name`, the opposite.
+  - A YAML error is in Serum's words. `serum run` warns on stderr about paths that were named; pi says nothing
+    outside its own screen, and nothing at all about a named prompt that isn't a `.md` file.
+  - A description cut at 60 characters loses a halved emoji instead of keeping half.
+  - Not here yet: the project's own files, which wait for the trust question; settings, packages, `/reload`,
+    completion, `serum chat` and RPC. A session that is gone on with keeps the skills it started with.
 - 2026-12-31 — `serum.sessions` (`compaction.blood`), `serum.ai` (`overflow.blood`) and `serum`
   (`shortening.blood`): **shortening a long conversation** (pi `core/compaction`, `utils/overflow.ts`,
   `core/agent-session.ts`). Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`:
@@ -422,3 +435,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `utils/estimate.ts`, `clampMaxTokensToContext`), for the Responses API and for Claude. The requests of
   the other providers are not limited yet. Pi lets the answer be one token when the prompt fills the
   window, and so do we.
+
+- 2026-12-31 — `serum chat` without a prompt opens a terminal editor for the first message.
+  Submission trims the draft and backslash followed by Enter inserts a newline, adapted from
+  [pi-blood's editor.blood at `29ad5c4`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/editor.blood).
+  Serum uses Blood's text input widget and retains the single-prompt chat view.
