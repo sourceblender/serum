@@ -47,7 +47,7 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 ## what works
 
 - **one prompt, streamed.** `serum run "prompt"`, through any LiteLLM or OpenAI-compatible gateway.
-- **or skip the gateway.** 37 providers, Claude, GPT and Gemini among them, each with its own key. nobody has
+- **or skip the gateway.** 38 providers, Claude, GPT and Gemini among them, each with its own key. nobody has
   tried those with a real account yet. you could be first.
 - **second chances.** a dropped connection or a busy provider gets asked again, up to three times. an
   empty wallet doesn't.
@@ -158,6 +158,7 @@ life. (the small helpers are in [`test_support.blood`](packages/agent/test_suppo
 | [`packages/serum`](packages/serum) | CLI entry point, run loop wiring, tools, and RPC |
 | [`packages/agent`](packages/agent) | Agent loop, tools, and events |
 | [`packages/ai`](packages/ai) | Providers, auth, and token/cost tracking |
+| [`packages/signer`](packages/signer) | RS256 signatures for sign-ins, by AWS-LC |
 | [`packages/schema`](packages/schema) | JSON Schema validation used by tools and providers |
 | [`packages/tui`](packages/tui) | Terminal UI adapter over Blood `tui` / `terminal` |
 | [`packages/mcp`](packages/mcp) | MCP adapter over Blood's `mcp` packages |
