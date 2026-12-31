@@ -399,6 +399,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   at `29ad5c4`. 36,000 random conversations and answers gave pi's URL, headers, body, events, reply and
   cost, byte for byte, and the 49 models of the three pi's prices, limits and levels. Different on purpose:
   - An HTTP error is worded as it is for the other providers.
+  - A tool call that ends with another call's id or name is an error. pi gives the first call the
+    second one's arguments and runs it. A server that leaves out `output_index`, as llama.cpp has, can
+    cause that.
   - Not here yet: signing in with ChatGPT, SuperGrok or Meta, a service tier, `tool_choice`, long caching,
     changes of effort, prompt or tools in the middle of a conversation, grammar tools, tool namespaces,
     the notice that a provider dropped reasoning, and the gateways that speak this API.
