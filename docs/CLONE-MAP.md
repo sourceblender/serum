@@ -117,12 +117,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   (`as_f64() == None` on overflow mirrors JS `Infinity == Infinity`).
 - 2026-12-31 — `ai` transport: OpenAI-SDK + fetch override → **`Wire` service**
   (`Wire.Live` over `http` SSE / `Wire.Canned` fake replaying raw SSE); no hand-rolled framing.
-- 2026-12-31 — `ai`: tool arguments accumulate as whole text, parse once at `toolcall_end`;
-  partial snapshots are a **seam with TODO** to swap in `StreamingJsonParser`.
+- 2026-12-31 — `ai`/`agent`: events carry **only what changed**. Pi puts the whole message on every
+  event (`partial`, and `message` on `message_update`) as one shared object; Blood would copy it per
+  event. `serum.ai.AssistantFold` rebuilds the message for whoever needs it, tool arguments included.
+  The running usage is its own provider event (`UsageUpdate`) and rides on `MessageUpdate.usage`.
+  A tool call's id or name that arrives after the call opened rides on its `ToolcallDelta`.
+  `--mode json` keeps pi's lines, which drop the cumulative message too. A mid-stream `responseId` /
+  `responseModel` shows only on the final message.
+- 2026-12-31 — `agent`: `Stream.stream` pushes events into a sink and returns the final message; the
+  loop runs it in a fork and forwards while the response arrives (pi's `for await`).
 - 2026-12-31 — `ai` not ported (phase 2): retries/`schedule`, payload/response hooks,
   prompt-cache, `sanitizeSurrogates`, context clamping, OpenRouter extras, opaque reasoning replay.
-- 2026-12-31 — `serum`: env → `Config` service; `serum run` forks the loop, drains a live
-  provider-event sink to stdout (thinking on stderr).
+- 2026-12-31 — `serum`: env → `Config` service; `serum run` forks the loop and prints its events
+  as they arrive, in both modes (thinking on stderr).
 - 2026-12-31 — `serum` JSONL: no `session`/`agent_settled` events; system message carries
   `content`+`tools` (not `sections`/`toolsAdded`); no `durationMs`/`thinkingLevel`;
   `totalFromProvider` only post-usage-chunk. Diff harness masks these classes.

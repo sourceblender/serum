@@ -800,7 +800,8 @@ pub struct ToolCallOutcome {
 // ---------------------------------------------------------------------------
 
 /// Stream one assistant response (pi `streamAssistantResponse`): transform the transcript, hand it
-/// to the provider, replay the stream as `message_start`/`message_update`/`message_end`.
+/// to the provider, and pass its events on as `message_start`/`message_update`/`message_end` while the
+/// response is still arriving. The provider runs in a fork; this task forwards.
 fn stream_assistant_response(
     context: AgentContext,
     config: LoopConfig,
@@ -819,95 +820,57 @@ fn stream_assistant_response(
         api_key: config.api_key.clone(),
         signal,
     }
-    let response = Stream.stream(config.model.clone(), llm_context, options)
-
+    let model = config.model.clone()
+    let incoming: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+    let sink = incoming.sink()
     let added_partial = false
-    for event in response.events {
-        let owned = event.clone()
-        match owned {
-            serum.ai.AssistantEvent.Start { partial } => {
-                added_partial = true
-                emit_event(emit, AgentEvent.MessageStart { message: serum.ai.Message.Assistant(partial.clone()) })
-            }
-            serum.ai.AssistantEvent.TextStart { content_index, partial } => {
-                if added_partial {
-                    emit_event(emit, AgentEvent.MessageUpdate {
-                        message: serum.ai.Message.Assistant(partial.clone()),
-                        assistant_event: serum.ai.AssistantEvent.TextStart { content_index, partial },
-                    })
-                }
-            }
-            serum.ai.AssistantEvent.TextDelta { content_index, delta, partial } => {
-                if added_partial {
-                    emit_event(emit, AgentEvent.MessageUpdate {
-                        message: serum.ai.Message.Assistant(partial.clone()),
-                        assistant_event: serum.ai.AssistantEvent.TextDelta { content_index, delta, partial },
-                    })
-                }
-            }
-            serum.ai.AssistantEvent.TextEnd { content_index, content, partial } => {
-                if added_partial {
-                    emit_event(emit, AgentEvent.MessageUpdate {
-                        message: serum.ai.Message.Assistant(partial.clone()),
-                        assistant_event: serum.ai.AssistantEvent.TextEnd { content_index, content, partial },
-                    })
-                }
-            }
-            serum.ai.AssistantEvent.ThinkingStart { content_index, partial } => {
-                if added_partial {
-                    emit_event(emit, AgentEvent.MessageUpdate {
-                        message: serum.ai.Message.Assistant(partial.clone()),
-                        assistant_event: serum.ai.AssistantEvent.ThinkingStart { content_index, partial },
-                    })
-                }
-            }
-            serum.ai.AssistantEvent.ThinkingDelta { content_index, delta, partial } => {
-                if added_partial {
-                    emit_event(emit, AgentEvent.MessageUpdate {
-                        message: serum.ai.Message.Assistant(partial.clone()),
-                        assistant_event: serum.ai.AssistantEvent.ThinkingDelta { content_index, delta, partial },
-                    })
-                }
-            }
-            serum.ai.AssistantEvent.ThinkingEnd { content_index, content, partial } => {
-                if added_partial {
-                    emit_event(emit, AgentEvent.MessageUpdate {
-                        message: serum.ai.Message.Assistant(partial.clone()),
-                        assistant_event: serum.ai.AssistantEvent.ThinkingEnd { content_index, content, partial },
-                    })
-                }
-            }
-            serum.ai.AssistantEvent.ToolcallStart { content_index, partial } => {
-                if added_partial {
-                    emit_event(emit, AgentEvent.MessageUpdate {
-                        message: serum.ai.Message.Assistant(partial.clone()),
-                        assistant_event: serum.ai.AssistantEvent.ToolcallStart { content_index, partial },
-                    })
-                }
-            }
-            serum.ai.AssistantEvent.ToolcallDelta { content_index, delta, partial } => {
-                if added_partial {
-                    emit_event(emit, AgentEvent.MessageUpdate {
-                        message: serum.ai.Message.Assistant(partial.clone()),
-                        assistant_event: serum.ai.AssistantEvent.ToolcallDelta { content_index, delta, partial },
-                    })
-                }
-            }
-            serum.ai.AssistantEvent.ToolcallEnd { content_index, tool_call, partial } => {
-                if added_partial {
-                    emit_event(emit, AgentEvent.MessageUpdate {
-                        message: serum.ai.Message.Assistant(partial.clone()),
-                        assistant_event: serum.ai.AssistantEvent.ToolcallEnd { content_index, tool_call, partial },
-                    })
-                }
-            }
-            serum.ai.AssistantEvent.Done { .. } => break,
-            serum.ai.AssistantEvent.Error { .. } => break,
-        }
-    }
-
+    let usage: serum.ai.Usage = serum.ai.Usage {}
     // pi's `stream.result()`; a stream that ended without a terminal event still resolves here.
-    let final_message = response.message.clone()
+    let final_message = scope {
+        let response: std.tasks.Task<serum.ai.AssistantMessage, std.tasks.NoError> = fork {
+            let out = sink.share()
+            let message = Stream.stream(model, llm_context, options, out)
+            // Closing the channel ends the forwarding loop below.
+            std.sync.Sink.close(out)
+            std.sync.Sink.release(move out)
+            message
+        }
+        let open = true
+        while open {
+            let event = incoming.recv() catch {
+                std.sync.ChannelClosed => {
+                    open = false
+                    // Skipped below, like every terminal event: the final message speaks for it.
+                    serum.ai.AssistantEvent.Done {
+                        reason: serum.ai.StopReason.Pending,
+                        message: serum.ai.AssistantMessage {},
+                    }
+                }
+            }
+            match event {
+                serum.ai.AssistantEvent.Start { partial } => {
+                    added_partial = true
+                    usage = partial.usage.clone()
+                    emit_event(emit, AgentEvent.MessageStart { message: serum.ai.Message.Assistant(partial.clone()) })
+                }
+                serum.ai.AssistantEvent.UsageUpdate { usage: latest } => usage = latest.clone(),
+                serum.ai.AssistantEvent.Done { .. } => (),
+                serum.ai.AssistantEvent.Error { .. } => (),
+                update => {
+                    if added_partial {
+                        emit_event(emit, AgentEvent.MessageUpdate {
+                            usage: usage.clone(),
+                            assistant_event: update.clone(),
+                        })
+                    }
+                }
+            }
+        }
+        std.tasks.Task.join_ok(move response)
+    }
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move incoming)
+
     if !added_partial {
         emit_event(emit, AgentEvent.MessageStart { message: serum.ai.Message.Assistant(final_message.clone()) })
     }

@@ -1,0 +1,130 @@
+/// Rebuilds the message so far from a stream's events.
+///
+/// Pi puts the whole message on every event (`event.partial`), which costs nothing there because all
+/// events share one live object. Blood would copy it each time, so events carry only what changed and
+/// whoever needs the message keeps an [`AssistantFold`]. Tool-call arguments go through
+/// [`ToolCallArgumentsStream`], so a half-streamed call already shows the arguments read so far.
+namespace serum.ai
+
+/// One content block being rebuilt.
+struct serum.ai.FoldBlock {
+    kind: FoldKind = FoldKind.Text,
+    /// Text, or thinking.
+    text: str = "",
+    signature: Option<str> = Option.None,
+    id: str = "",
+    name: str = "",
+    arguments: ToolCallArgumentsStream = ToolCallArgumentsStream {},
+    /// The finished call: its arguments come from one full parse, not from the stream.
+    finished: Option<AssistantContent> = Option.None,
+}
+
+@derive(std.Eq, std.Show)
+enum serum.ai.FoldKind {
+    Text,
+    Thinking,
+    ToolCall,
+}
+
+/// The message so far of one streaming response.
+pub struct serum.ai.AssistantFold {
+    /// Everything except the content: what the stream started with, plus the running usage.
+    base: AssistantMessage = AssistantMessage {},
+    blocks: Vec<FoldBlock> = [],
+    /// The final message, once the stream ended.
+    ended: Option<AssistantMessage> = Option.None,
+}
+
+/// Starts from the message a `Start` event (or the loop's `message_start`) carries.
+pub fn serum.ai.AssistantFold.new(start: AssistantMessage) -> serum.ai.AssistantFold {
+    AssistantFold { base: start.clone() }
+}
+
+/// Adds one event. Costs the size of the event, not of the message.
+pub fn serum.ai.AssistantFold.apply(mut fold: serum.ai.AssistantFold, event: AssistantEvent) {
+    match event {
+        AssistantEvent.Start { partial } => fold.base = partial.clone(),
+        AssistantEvent.UsageUpdate { usage } => fold.base.usage = usage.clone(),
+        AssistantEvent.TextStart { .. } => fold.blocks.push(FoldBlock { kind: FoldKind.Text }),
+        AssistantEvent.ThinkingStart { signature, .. } => {
+            fold.blocks.push(FoldBlock { kind: FoldKind.Thinking, signature: signature.clone() })
+        }
+        AssistantEvent.ToolcallStart { id, name, .. } => {
+            fold.blocks.push(FoldBlock { kind: FoldKind.ToolCall, id: id.clone(), name: name.clone() })
+        }
+        AssistantEvent.TextDelta { content_index, delta } => {
+            if content_index < fold.blocks.len() {
+                fold.blocks[content_index].text.push(delta)
+            }
+        }
+        AssistantEvent.ThinkingDelta { content_index, delta } => {
+            if content_index < fold.blocks.len() {
+                fold.blocks[content_index].text.push(delta)
+            }
+        }
+        AssistantEvent.ToolcallDelta { content_index, delta, identity } => {
+            if content_index < fold.blocks.len() {
+                if identity is .Some(learned) {
+                    fold.blocks[content_index].id = learned.id.clone()
+                    fold.blocks[content_index].name = learned.name.clone()
+                }
+                // Unreadable text leaves the preview where it was; `ToolcallEnd` reports the error.
+                let _read = try {
+                    let _ = fold.blocks[content_index].arguments.append(delta)?
+                    true
+                } catch {
+                    std.Malformed { .. } => false,
+                }
+            }
+        }
+        AssistantEvent.TextEnd { content_index, content } => {
+            if content_index < fold.blocks.len() {
+                fold.blocks[content_index].text = content.clone()
+            }
+        }
+        AssistantEvent.ThinkingEnd { content_index, content } => {
+            if content_index < fold.blocks.len() {
+                fold.blocks[content_index].text = content.clone()
+            }
+        }
+        AssistantEvent.ToolcallEnd { content_index, tool_call } => {
+            if content_index < fold.blocks.len() {
+                fold.blocks[content_index].finished = Option.Some(tool_call.clone())
+            }
+        }
+        AssistantEvent.Done { message, .. } => fold.ended = Option.Some(message.clone()),
+        AssistantEvent.Error { error, .. } => fold.ended = Option.Some(error.clone()),
+    }
+}
+
+/// The message so far, as an owned value. Costs the size of the message: ask when showing or sending
+/// it, not on every event.
+pub fn serum.ai.AssistantFold.message(mut fold: serum.ai.AssistantFold) -> AssistantMessage {
+    if fold.ended is .Some(message) {
+        return message.clone()
+    }
+    let content: Vec<AssistantContent> = Vec.new()
+    for i in 0..fold.blocks.len() {
+        content.push(fold.blocks[i].content())
+    }
+    AssistantMessage { content, ..fold.base.clone() }
+}
+
+fn serum.ai.FoldBlock.content(mut block: serum.ai.FoldBlock) -> AssistantContent {
+    if block.finished is .Some(call) {
+        return call.clone()
+    }
+    match block.kind {
+        FoldKind.Text => AssistantContent.Text { text: block.text.clone() },
+        FoldKind.Thinking => AssistantContent.Thinking {
+            thinking: block.text.clone(),
+            signature: block.signature.clone(),
+        },
+        FoldKind.ToolCall => AssistantContent.ToolCall {
+            id: block.id.clone(),
+            name: block.name.clone(),
+            arguments: block.arguments.partial().to_owned(),
+            arguments_error: Option.None,
+        },
+    }
+}
