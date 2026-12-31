@@ -1,0 +1,168 @@
+/// Which model a run uses, and that each provider gets its own address and its own key.
+namespace serum
+
+/// A list that does for every provider, and for NVIDIA's own. The individual Qwen plans only have
+/// models pi names, so one of those is in it too.
+const ANY_LIST: str = r#"{"data":[{"id":"b"}],"models":{"b":{"id":"b","type":"chat","modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}}},"qwen3.8-max":{"id":"qwen3.8-max","type":"chat","modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}}}}}"#
+
+fn own_gateway(model: str) -> LiteLLMConfig {
+    LiteLLMConfig { api_base: "https://gateway.example.com", api_key: "gateway-key", model: model.clone(), allow_private_ips: true }
+}
+
+/// The run's model with `keys` in the environment, on one line, or why there is none.
+fn picked(config: LiteLLMConfig, keys: Vec<str>, ask: ModelAsk, answers: Vec<serum.ai.Fetched>) -> str needs { std.sys.Clock } fails { std.Malformed } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(key_for(keys)?) } {
+        let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+        let line = provide { serum.ai.Fetch.Canned(answers.clone(), asked.share()) } {
+            try {
+                let got = choose_run_model(config, ask)?
+                let level = if got.thinking.is_empty() { "" } else { ", ${got.thinking}" }
+                let warned = if got.warning.is_some() { ", warned" } else { "" }
+                "${got.model.provider}: ${got.model.id}${level}${warned} at ${got.config.api_base} with ${got.config.api_key}"
+            } catch {
+                NoSuchModel { message } => message,
+            }
+        }
+        std.sync.Shared.release_mutex(move asked)
+        line
+    }
+}
+
+fn any_list() -> Vec<serum.ai.Fetched> {
+    [serum.ai.Fetched { status: 200, body: ANY_LIST }]
+}
+
+fn gateway_list() -> serum.ai.Fetched {
+    serum.ai.Fetched { status: 200, body: r#"{"data":[{"model_name":"b","model_info":{}},{"model_name":"night-shift","model_info":{}}]}"# }
+}
+
+test "run model: LITELLM_MODEL is the gateway's, whatever else has that name" {
+    provide { std.sys.Clock.Test } {
+        let own = "litellm: b at https://gateway.example.com with gateway-key"
+        assert picked(own_gateway("b"), ["GROQ_API_KEY"], ModelAsk { model: "" }, [gateway_list()])? == own
+        assert picked(own_gateway("b"), [], ModelAsk { model: "" }, [down()])? == own
+        assert picked(own_gateway("b"), [], ModelAsk { model: "", thinking: "low" }, [down()])? == "litellm: b, low at https://gateway.example.com with gateway-key"
+    }
+}
+
+test "run model: with only a gateway, any name is the gateway's" {
+    provide { std.sys.Clock.Test } {
+        let at = "at https://gateway.example.com with gateway-key"
+        assert picked(own_gateway("b"), [], ModelAsk { model: "shift:high" }, [gateway_list()])? == "litellm: night-shift, high ${at}"
+        assert picked(own_gateway("b"), [], ModelAsk { model: "mine" }, [gateway_list()])? == "litellm: mine ${at}"
+        // The list can't be had, so the name is taken at its word.
+        assert picked(own_gateway("b"), [], ModelAsk { model: "org/mine" }, [down()])? == "litellm: org/mine ${at}"
+    }
+}
+
+test "run model: a gateway that was asked for but has no key is an error, not another provider" {
+    provide { std.sys.Clock.Test } {
+        let no_key = LiteLLMConfig { api_key: "", ..own_gateway("b") }
+        let no_base = LiteLLMConfig { model: "b" }
+        let keys: Vec<str> = ["GROQ_API_KEY", "DEEPSEEK_API_KEY"]
+        assert picked(no_key, keys, ModelAsk { model: "" }, any_list())? == "LITELLM_API_KEY is not set"
+        assert picked(no_base, keys, ModelAsk { model: "" }, any_list())? == "LITELLM_API_BASE (or LITELLM_BASE_URL) is not set"
+        assert picked(no_key, keys, ModelAsk { model: "litellm/b" }, any_list())? == "LITELLM_API_KEY is not set"
+        assert picked(no_key, keys, ModelAsk { model: "b", provider: "LiteLLM" }, any_list())? == "LITELLM_API_KEY is not set"
+        // Naming another provider is asking for it.
+        assert picked(no_key, keys, ModelAsk { model: "groq/b" }, any_list())? == "groq: b at https://api.groq.com/openai/v1 with sk-secret"
+    }
+}
+
+test "run model: a name means the same whether or not the gateway's list can be had" {
+    provide { std.sys.Clock.Test } {
+        let at = "at https://gateway.example.com with gateway-key"
+        let rows: Vec<(ModelAsk, str)> = [
+            (ModelAsk { model: "litellm/private:high" }, "litellm: private, high ${at}"),
+            (ModelAsk { model: "LiteLLM/org/private:odd" }, "litellm: org/private:odd ${at}"),
+            (ModelAsk { model: "private:high", provider: "litellm" }, "litellm: private, high ${at}"),
+            // As in pi, `--thinking` makes a level part of an unlisted id.
+            (ModelAsk { model: "litellm/private:high", thinking: "low" }, "litellm: private:high, low ${at}"),
+        ]
+        let key_sets: Vec<Vec<str>> = [[], ["GROQ_API_KEY"]]
+        for keys in key_sets {
+            for (ask, expected) in rows {
+                for gateway in [gateway_list(), serum.ai.Fetched { status: 503 }, down()] {
+                    // The gateway is asked up to three times before the provider.
+                    let answers: Vec<serum.ai.Fetched> = if gateway.status == 200 { [gateway.clone(), any_list()[0].clone()] } else { [gateway.clone(), gateway.clone(), gateway.clone(), any_list()[0].clone()] }
+                    std.test.assert_eq_str("${ask.model} after ${gateway.status}", picked(own_gateway("b"), keys, ask, answers)?, expected)
+                }
+            }
+        }
+    }
+}
+
+test "run model: a bare name that only a provider has says so when the gateway can't be asked" {
+    provide { std.sys.Clock.Test } {
+        let answers: Vec<serum.ai.Fetched> = [down(), down(), down(), any_list()[0].clone()]
+        let groq = "at https://api.groq.com/openai/v1 with sk-secret"
+        assert picked(own_gateway(""), ["GROQ_API_KEY"], ModelAsk { model: "b" }, answers)? == "groq: b, warned ${groq}"
+        assert picked(own_gateway(""), ["GROQ_API_KEY"], ModelAsk { model: "groq/b" }, answers)? == "groq: b ${groq}"
+        assert picked(own_gateway(""), ["GROQ_API_KEY"], ModelAsk { model: "nowhere" }, answers)?.starts_with("Model \"nowhere\" not found.")
+        // A level without a name names nothing.
+        assert picked(own_gateway(""), ["GROQ_API_KEY"], ModelAsk { model: ":high" }, answers)?.starts_with("Model \":high\" not found.")
+        assert picked(own_gateway(""), [], ModelAsk { model: ":high" }, answers)?.starts_with("Model \":high\" not found.")
+    }
+}
+
+test "run model: two providers with the same id need a choice" {
+    provide { std.sys.Clock.Test } {
+        let answers = [gateway_list(), any_list()[0].clone()].to_vec()
+        assert picked(own_gateway(""), ["GROQ_API_KEY"], ModelAsk { model: "b" }, answers)?.contains("ambiguous across providers: groq/b, litellm/b")
+        let groq = "groq: b at https://api.groq.com/openai/v1 with sk-secret"
+        assert picked(own_gateway("b"), ["GROQ_API_KEY"], ModelAsk { model: "groq/b" }, answers)? == groq
+        assert picked(own_gateway("b"), ["GROQ_API_KEY"], ModelAsk { model: "b", provider: "groq" }, answers)? == groq
+        assert picked(own_gateway("b"), ["GROQ_API_KEY"], ModelAsk { model: "b", provider: "litellm" }, answers)? == "litellm: b at https://gateway.example.com with gateway-key"
+    }
+}
+
+test "run model: --thinking beats the level after a name" {
+    provide { std.sys.Clock.Test } {
+        let at = "at https://api.groq.com/openai/v1 with sk-secret"
+        assert picked(LiteLLMConfig {}, ["GROQ_API_KEY"], ModelAsk { model: "b:high" }, any_list())? == "groq: b, high ${at}"
+        assert picked(LiteLLMConfig {}, ["GROQ_API_KEY"], ModelAsk { model: "b:high", thinking: "low" }, any_list())? == "groq: b, low ${at}"
+        assert picked(LiteLLMConfig {}, ["GROQ_API_KEY"], ModelAsk { model: "groq/new" }, any_list())? == "groq: new, warned ${at}"
+    }
+}
+
+test "run model: without one it's the usual model of the first provider in pi's order" {
+    provide { std.sys.Clock.Test } {
+        // DeepSeek comes before Groq, and its list is part of Serum.
+        assert picked(LiteLLMConfig {}, ["GROQ_API_KEY", "DEEPSEEK_API_KEY"], ModelAsk { model: "" }, any_list())? == "deepseek: deepseek-v4-pro at https://api.deepseek.com with sk-secret"
+        assert picked(LiteLLMConfig {}, ["GROQ_API_KEY"], ModelAsk { model: "" }, any_list())? == "groq: b at https://api.groq.com/openai/v1 with sk-secret"
+        // Which of a gateway's models to pay for isn't Serum's call.
+        assert picked(own_gateway(""), [], ModelAsk { model: "" }, [gateway_list()])? == "No model given. Use --model, or --list-models to see available models."
+    }
+}
+
+test "run model: an error says what to do, and why a list is missing" {
+    provide { std.sys.Clock.Test } {
+        assert picked(LiteLLMConfig {}, [], ModelAsk { model: "b" }, any_list())? == "LITELLM_API_BASE (or LITELLM_BASE_URL) is not set, and neither is a provider's key such as GROQ_API_KEY"
+        assert picked(LiteLLMConfig {}, ["GROQ_API_KEY"], ModelAsk { model: "groq/b" }, [down()])?.ends_with(" (groq: models.dev: connection refused)")
+        assert picked(LiteLLMConfig {}, ["GROQ_API_KEY"], ModelAsk { model: "", provider: "groq" }, any_list())? == "--provider requires --model (for example: --provider groq --model <pattern>)"
+    }
+}
+
+test "run: each provider gets the prompt at its own address, with its own key" {
+    for provider in serum.ai.completions_providers() {
+        provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), (provider.key_vars[0].clone(), "key-for-${provider.id}")])?) } {
+            let script = serum.ai.wire_script(canned_text_turn())
+            let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+            let model = if provider.id == "deepseek" || provider.id.starts_with("qwen-token-plan-individual") { usual_model(provider.id) } else { "b" }
+            let code = provide { serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned(any_list(), asked.share()), Config.Fixed(own_gateway("b")), std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Signals.Test } {
+                run(RunOptions { prompt: "say hi", provider: provider.id.clone(), overrides: LiteLLMConfig { model: model.clone(), allow_private_ips: true } }) catch { std.sys.IoError { .. } => 99u8 }
+            }
+            let sent = script.with_mutex { state => state.requests.clone() }
+            std.sync.Shared.release_mutex(move script)
+            std.sync.Shared.release_mutex(move asked)
+            std.test.assert_eq_str(provider.id, std.sys.Stdio.Capture.stderr_text()?, "thinking \n")
+            assert code == 0
+            assert sent.len() == 1
+            assert sent[0].url == "${provider.base_url}/chat/completions"
+            assert sent[0].api_key == "key-for-${provider.id}"
+            // `--allow-private` was for the gateway.
+            assert !sent[0].allow_private_ips
+            assert sent[0].body.contains("\"model\":\"${model}\"")
+        }
+    }
+}

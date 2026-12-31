@@ -47,10 +47,12 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 ## what works
 
 - **one prompt, streamed.** `serum run "prompt"`, through any LiteLLM or OpenAI-compatible gateway.
+- **or skip the gateway.** 21 providers, each with its own key. nobody has tried those with a real
+  account yet. you could be first.
 - **hands.** `read`, `bash`, `edit` and `write`, available to the model during a run.
 - **Pi's JSONL events.** `--mode json`, for when your program wants to watch.
 - **a terminal view.** `serum chat "prompt"` shows one reply you can scroll.
-- **a model list.** `--list-models` asks your gateway what it has.
+- **a model list.** `--list-models` shows what your keys can reach.
 - **picking the tools.** `grep`, `find` and `ls` stay off until you ask. `--tools +grep,-write` changes
   the defaults, `--tools read,grep,find,ls` replaces them, `--exclude-tools 'w*'` filters what's left,
   and `--no-tools` takes everything away. for `serum run` only.
@@ -103,6 +105,14 @@ blood run serum.main -- run "prompt"
 Add `--allow-private` when the gateway is on a private network, and `--allow-http` for a cleartext
 `http://` gateway. Serum asks the gateway what each model can do and saves the answer in
 `~/.serum/agent`. Set `SERUM_CODING_AGENT_DIR` to keep it elsewhere.
+
+To use a provider directly, set its key and name a model. Part of a name is enough, and `:high` after
+it sets the thinking level:
+
+```sh
+export GROQ_API_KEY="..."
+blood run serum.main -- run --model groq/gpt-oss "prompt"
+```
 
 There is no package registry release. This repository is the distribution: clone it and follow `main`.
 
