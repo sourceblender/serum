@@ -1,0 +1,131 @@
+/// serum — what extensions hear of a conversation, and what they change in it (pi `core/agent-session.ts`).
+namespace serum
+
+/// What the loop asks of whoever saves and shows what it says.
+enum LoopAsk {
+    /// A turn is over: shorten the conversation if it's time, and answer with the messages to go on with.
+    BetweenTurns,
+    /// Answer when everything the loop said so far has been dealt with.
+    CaughtUp,
+    /// Something went wrong in an extension. No answer.
+    Trouble { message: str },
+}
+
+/// Tells the extensions that something happened. Their mistakes are shown and don't stop anything.
+fn tell(extensions: serum.extensions.Extensions, name: str, event: str) needs { serum.extensions.Engine, Show } {
+    for trouble in troubles(extensions.emit(name, event), name) {
+        Show.show(TalkEvent.Trouble { message: trouble.clone() })
+    }
+}
+
+fn troubles(heard: serum.extensions.Heard, name: str) -> Vec<str> {
+    let all = heard.troubles.clone()
+    if heard.failed is .Some(why) {
+        all.push("Extension error ($name): $why")
+    }
+    all
+}
+
+/// Tells the extensions what the loop said.
+fn tell_loop_event(extensions: serum.extensions.Extensions, event: serum.agent.AgentEvent) needs { serum.extensions.Engine, Show } {
+    let name = serum.agent.event_name(event)
+    if extensions.hears(name) {
+        tell(extensions, name, event_line(event))
+    }
+}
+
+/// Lets extensions look at tool calls, their results and what is sent to the model. In pi every handler of an
+/// earlier event is done by then, so this waits until the loop's events have been told.
+layer Hooks.Extended(extensions: serum.extensions.Extensions, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks, serum.extensions.Engine } {
+    fn before_tool_call(call: serum.agent.BeforeToolCall) -> serum.agent.BeforeToolCallResult {
+        if !extensions.hears("tool_call") {
+            return serum.agent.Hooks.before_tool_call(call)
+        }
+        catch_up(asks, answers)
+        let event = call_event("tool_call", call.tool_call, call.args)
+        let heard = extensions.emit("tool_call", event.text())
+        if heard.failed is .Some(why) {
+            return serum.agent.BeforeToolCallResult { block: true, reason: .Some(why) }
+        }
+        serum.agent.BeforeToolCallResult {
+            block: saved_flag(heard.value, "block"),
+            reason: if saved_field(heard.value, "reason") is .Some(reason) { reason.as_str() } else { .None },
+            terminate: saved_flag(heard.value, "terminate"),
+            args: saved_field(heard.value, "input"),
+        }
+    }
+
+    fn after_tool_call(call: serum.agent.AfterToolCall) -> serum.agent.AfterToolCallResult {
+        if !extensions.hears("tool_result") {
+            return serum.agent.Hooks.after_tool_call(call)
+        }
+        catch_up(asks, answers)
+        let event = call_event("tool_result", call.tool_call, call.args)
+        event.set("content", user_blocks_json(call.result.content))
+        event.set("details", value_json(call.result.details))
+        if call.result.structured_content is .Some(value) {
+            event.set("structuredContent", value_json(value))
+        }
+        event.set("isError", if call.is_error { "true" } else { "false" })
+        if call.result.usage is .Some(usage) {
+            event.set("usage", usage_json(usage))
+        }
+        let heard = extensions.emit("tool_result", event.text())
+        for message in troubles(heard, "tool_result") {
+            let _ = asks.try_send(LoopAsk.Trouble { message: message.clone() })
+        }
+        if heard.value.is_null() {
+            return serum.agent.AfterToolCallResult {}
+        }
+        serum.agent.AfterToolCallResult {
+            content: .Some(saved_blocks(heard.value)),
+            details: saved_field(heard.value, "details"),
+            replace_structured: true,
+            structured_content: saved_field(heard.value, "structuredContent"),
+            is_error: .Some(saved_flag(heard.value, "isError")),
+            usage: if heard.value.get_view("usage") is .Some(usage) { .Some(saved_usage(usage)) } else { .None },
+        }
+    }
+
+    fn transform_context(messages: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> {
+        if !extensions.hears("context") {
+            return serum.agent.Hooks.transform_context(messages)
+        }
+        catch_up(asks, answers)
+        // The system messages are Serum's. Handlers don't see them, and they stay in front.
+        let ours: Vec<serum.ai.Message> = []
+        let seen: Vec<serum.ai.Message> = []
+        for message in messages {
+            if message is serum.ai.Message.System(_) { ours.push(message.clone()) } else { seen.push(message.clone()) }
+        }
+        let heard = extensions.emit("context", "{\"type\":\"context\",\"messages\":${json_array(seen.map { message => message_json(message) })}}")
+        for message in troubles(heard, "context") {
+            let _ = asks.try_send(LoopAsk.Trouble { message: message.clone() })
+        }
+        let std.json.Value.List { items } = heard.value else { return messages.clone() }
+        for item in items.view_of() {
+            if item.as_u64() is .Some(at) {
+                ours.push(seen[at].clone())
+            } else if model_message(item) is .Some(message) {
+                ours.push(message)
+            }
+        }
+        ours
+    }
+
+    ..
+}
+
+fn catch_up(asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>) {
+    let _ = asks.try_send(LoopAsk.CaughtUp)
+    let _ = answers.recv() catch { std.sync.ChannelClosed => return }
+}
+
+fn call_event(name: str, call: serum.agent.ToolCall, args: std.json.Value) -> Obj {
+    let event = Obj {}
+    event.set("type", json_string(name))
+    event.set("toolName", json_string(call.name))
+    event.set("toolCallId", json_string(call.id))
+    event.set("input", value_json(args))
+    event
+}
