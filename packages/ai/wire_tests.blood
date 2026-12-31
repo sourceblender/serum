@@ -1,0 +1,104 @@
+/// Wire-seam tests: the canned transport replays raw SSE text through Blood's `http.SseParser`,
+/// so framing (chunk boundaries, CRLF, comments, multi-line data) is covered without a network.
+namespace serum.ai
+
+fn collect_data(move chunks: Vec<str>) -> Vec<str> {
+    let script = wire_script(chunks)
+    let channel: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let sink = channel.sink()
+    provide { Wire.Canned(script.share()) } {
+        let _ = Wire.send(WireRequest { url: "https://example/v1/chat/completions" }, |event: http.SseEvent| -> bool {
+            let _ = sink.try_send(event.data.clone())
+            true
+        })
+    }
+    std.sync.Sink.release(move sink)
+    let out = std.sync.Channel.into_vec(move channel)
+    std.sync.Shared.release_mutex(move script)
+    out
+}
+
+test "wire: a chunk boundary inside an event does not change what is dispatched" {
+    let whole: Vec<str> = Vec.new()
+    whole.push("data: {\"a\":1}\n\n")
+    assert collect_data(whole) == ["{\"a\":1}"]
+
+    let split: Vec<str> = Vec.new()
+    split.push("data: {\"a\"")
+    split.push(":1}\n\n")
+    assert collect_data(split) == ["{\"a\":1}"]
+
+    let byte_split: Vec<str> = Vec.new()
+    byte_split.push("da")
+    byte_split.push("ta: {\"a\":1}")
+    byte_split.push("\n")
+    byte_split.push("\n")
+    assert collect_data(byte_split) == ["{\"a\":1}"]
+}
+
+test "wire: several events in one chunk dispatch in order" {
+    let chunks: Vec<str> = Vec.new()
+    chunks.push("data: one\n\ndata: two\n\ndata: [DONE]\n\n")
+    assert collect_data(chunks) == ["one", "two", "[DONE]"]
+}
+
+test "wire: multi-line data joins with a newline (WHATWG 9.2.6)" {
+    let chunks: Vec<str> = Vec.new()
+    chunks.push("data: one\ndata: two\n\n")
+    assert collect_data(chunks) == ["one\ntwo"]
+}
+
+test "wire: CRLF framing, comments and keep-alives are handled" {
+    let chunks: Vec<str> = Vec.new()
+    chunks.push(": keep-alive\r\n\r\ndata: x\r\n\r\n")
+    assert collect_data(chunks) == ["x"]
+}
+
+test "wire: a named event still dispatches its data" {
+    let chunks: Vec<str> = Vec.new()
+    chunks.push("event: delta\ndata: payload\n\n")
+    assert collect_data(chunks) == ["payload"]
+}
+
+test "wire: the fake records every request it received" {
+    let script = wire_script(Vec.new<str>())
+    let channel: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let sink = channel.sink()
+    provide { Wire.Canned(script.share()) } {
+        let _ = Wire.send(WireRequest { url: "https://a/v1/chat/completions", api_key: "k" }, |_event: http.SseEvent| -> bool {
+            true
+        })
+        let _ = Wire.send(WireRequest { url: "https://b/v1/chat/completions" }, |_event: http.SseEvent| -> bool {
+            true
+        })
+    }
+    std.sync.Sink.release(move sink)
+    let _ = std.sync.Channel.into_vec(move channel)
+    let requests = script.with_mutex { state => state.requests.clone() }
+    std.sync.Shared.release_mutex(move script)
+    assert requests.len() == 2
+    assert (requests.get_cloned(0) ?? WireRequest {}).url == "https://a/v1/chat/completions"
+    assert (requests.get_cloned(0) ?? WireRequest {}).api_key == "k"
+    assert (requests.get_cloned(1) ?? WireRequest {}).url == "https://b/v1/chat/completions"
+}
+
+test "wire: a scripted failure short-circuits before any event" {
+    let chunks: Vec<str> = Vec.new()
+    chunks.push("data: x\n\n")
+    let script = wire_script(chunks)
+    script.with_mutex { state => WireScript.set_failure(mut state, "connection refused") }
+    let channel: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let sink = channel.sink()
+    let outcome = provide { Wire.Canned(script.share()) } {
+        Wire.send(WireRequest {}, |event: http.SseEvent| -> bool {
+            let _ = sink.try_send(event.data.clone())
+            true
+        })
+    }
+    std.sync.Sink.release(move sink)
+    let dispatched = std.sync.Channel.into_vec(move channel)
+    std.sync.Shared.release_mutex(move script)
+    assert dispatched.len() == 0
+    assert outcome.status == 0u16
+    assert outcome.failure == Option.Some("connection refused")
+}

@@ -1,0 +1,247 @@
+/// serum.ai — the SSE transport seam of the OpenAI-compatible provider.
+///
+/// pi hands its provider an OpenAI SDK client whose `fetch` the tests replace; Blood has no stored
+/// capturing closures, so the wire is a service: the provider declares `needs { Wire }` and a host
+/// wires either [`Wire.Live`] (Blood's `http` streaming client + WHATWG SSE parser) or
+/// [`Wire.Canned`] (a fake that replays captured SSE text through the *same* parser, so tests
+/// exercise real wire data without a network).
+///
+/// No SSE framing is hand-rolled here: `http.SseParser` / `HttpStream.next_sse` own it
+/// (docs/BLOOD-FIRST.md gate rule 1).
+namespace serum.ai
+
+// ---------------------------------------------------------------------------
+// The seam
+// ---------------------------------------------------------------------------
+
+/// One `/chat/completions` request, as the wire needs it.
+pub struct WireRequest {
+    /// Absolute request URL (already normalized to the `/v1` root).
+    pub url: str = "",
+    /// The JSON request body.
+    pub body: str = "",
+    /// Bearer token; empty sends no `Authorization` header.
+    pub api_key: str = "",
+    /// Extra headers from `Model.headers`.
+    pub headers: Vec<(str, str)> = [],
+    /// Permit cleartext `http://` (fail-closed by default).
+    pub allow_http: bool = false,
+    /// Permit dialing non-global addresses, e.g. a local gateway (fail-closed by default).
+    pub allow_private_ips: bool = false,
+}
+
+/// What the wire saw. `failure` is a transport/protocol error; a non-2xx status is reported in
+/// `status` (and mirrored into `failure` by the provider).
+pub struct WireOutcome {
+    pub status: u16 = 0,
+    pub failure: Option<str> = Option.None,
+}
+
+/// The provider's transport. `send` streams every dispatched SSE event to `on_event`; returning
+/// `false` stops the stream early (pi's `signal` / the provider's own parse failure).
+pub service Wire {
+    fn send(request: WireRequest, on_event: |http.SseEvent| -> bool) -> WireOutcome;
+}
+
+// ---------------------------------------------------------------------------
+// Live transport (Blood's `http` streaming client)
+// ---------------------------------------------------------------------------
+
+/// The request the live wire sends: POST + JSON body + bearer + `Accept: text/event-stream` and
+/// streaming phase timeouts (no total ceiling, so a long completion is not cut off).
+fn build_client_request(request: WireRequest) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = http.ClientRequest.post(request.url.clone())
+    let req = req.with_json_body(request.body.clone())
+    let req = req.with_timeout(http.ClientTimeout.streaming())
+    let req = req.with_header("accept", "text/event-stream")?
+    let req = if request.api_key.len() > 0 {
+        req.with_bearer(request.api_key.clone())?
+    } else {
+        req
+    }
+    let out = req
+    for pair in request.headers {
+        out = out.with_added_header(pair.0.clone(), pair.1.clone())?
+    }
+    out
+}
+
+/// The most error-body bytes kept for a failure message.
+const ERROR_BODY_MAX: u64 = 8192u64
+
+/// Read a non-2xx response body (bounded) so a provider error message carries the gateway's JSON.
+/// A transport failure while reading the error body propagates; the caller reports it.
+fn read_error_body(mut stream: http.HttpStream) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let .Some(chunk) = stream.next_chunk()? else { break () }
+        out.push_bytes(chunk.view_of())
+        if out.len() >= ERROR_BODY_MAX {
+            break ()
+        }
+    }
+    out.to_str() catch {
+        std.Malformed { at } => "(the error body is not valid UTF-8 at byte ${at})",
+    }
+}
+
+/// The real gateway: one streaming HTTP exchange, parsed by `http.SseParser`.
+///
+/// A non-2xx response is reported as `status` plus a `failure` carrying the body; transport and
+/// protocol errors (DNS, TLS, timeouts, malformed SSE) come back as `failure` with status 0.
+pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+    fn send(request: WireRequest, on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        let config = http.StreamConfig {
+            allow_http: request.allow_http,
+            allow_private_ips: request.allow_private_ips,
+        }
+        let built = try {
+            build_client_request(request.clone())?
+        } catch {
+            http.InvalidHeader.EmptyName
+                | http.InvalidHeader.BadNameByte { .. }
+                | http.InvalidHeader.BadValueByte { .. }
+                | http.InvalidHeader.EmptyBearerToken => {
+                return WireOutcome { failure: Option.Some("invalid header in the provider request") }
+            }
+        }
+        let opened = try {
+            http.HttpStream.open(built, config)?
+        } catch {
+            err => {
+                return WireOutcome { failure: Option.Some(http.ClientError.describe(err)) }
+            }
+        }
+        defer http.HttpStream.close(move opened)
+        let head = opened.reply_head()
+        if head.status < 200u16 || head.status >= 300u16 {
+            let body = try {
+                read_error_body(mut opened)?
+            } catch {
+                err => {
+                    return WireOutcome {
+                        status: head.status,
+                        failure: Option.Some("HTTP ${head.status} from the provider (${http.ClientError.describe(err)})"),
+                    }
+                }
+            }
+            return WireOutcome {
+                status: head.status,
+                failure: Option.Some("HTTP ${head.status} from the provider: ${body}"),
+            }
+        }
+        let parser: http.SseParser = http.SseParser.new()
+        loop {
+            let next: Option<http.SseEvent> = try {
+                opened.next_sse(mut parser)?
+            } catch {
+                err => {
+                    return WireOutcome {
+                        status: head.status,
+                        failure: Option.Some(http.ClientError.describe(err)),
+                    }
+                }
+            }
+            let .Some(event) = next else { break () }
+            if !on_event(event) {
+                break ()
+            }
+        }
+        WireOutcome { status: head.status }
+    }
+}
+
+/// `Wire.Live` over a cleartext host: the machine layers plus DNS lookup and `http.TlsNone`, which
+/// refuses TLS. Enough for a local `http://` gateway; an HTTPS gateway needs a real `http.Tls`
+/// layer (see the report: `http.tls` / `tls.awslc` are not in the workspace yet).
+pub bundle Wire.CleartextHost = { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.TlsNone, Wire.Live }
+
+// ---------------------------------------------------------------------------
+// Canned transport (tests, offline replay)
+// ---------------------------------------------------------------------------
+
+/// A scripted exchange: raw SSE text chunks (exactly as captured off the wire), the status the
+/// fake reports, an optional transport failure, and every request it received.
+pub struct WireScript {
+    /// Raw SSE text, fed to `http.SseParser` in order (chunk boundaries are arbitrary).
+    pub chunks: Vec<str> = [],
+    /// Per-request responses for a multi-turn run; when set, request N replays `turns[N]` and the
+    /// last entry answers any further request. Empty means every request replays `chunks`.
+    pub turns: Vec<Vec<str>> = [],
+    /// How many requests the fake answered.
+    pub calls: u64 = 0,
+    pub status: u16 = 200,
+    pub failure: Option<str> = Option.None,
+    /// Every request the fake received, in order.
+    pub requests: Vec<WireRequest> = [],
+}
+
+pub fn wire_script(move chunks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<WireScript>> {
+    std.sync.Shared.new_mutex(WireScript { chunks })
+}
+
+pub fn WireScript.record(mut state: WireScript, request: WireRequest) {
+    state.requests.push(request.clone())
+}
+
+pub fn WireScript.set_status(mut state: WireScript, status: u16) {
+    state.status = status
+}
+
+pub fn WireScript.set_failure(mut state: WireScript, text: str) {
+    state.failure = Option.Some(text.clone())
+}
+
+pub fn WireScript.chunks(state: WireScript) -> Vec<str> {
+    state.chunks.clone()
+}
+
+/// The chunks the next request replays (pi's scripted `streamFn` hands out one response per call).
+pub fn WireScript.next_chunks(mut state: WireScript) -> Vec<str> {
+    state.calls += 1
+    if state.turns.len() == 0 {
+        return state.chunks.clone()
+    }
+    let index = if state.calls - 1 < state.turns.len() {
+        state.calls - 1
+    } else {
+        state.turns.len() - 1
+    }
+    state.turns.get_cloned(index) ?? Vec.new<str>()
+}
+
+/// A multi-turn script: one raw-SSE response per request.
+pub fn wire_script_turns(move turns: Vec<Vec<str>>) -> std.sync.Shared<std.sync.Mutex<WireScript>> {
+    std.sync.Shared.new_mutex(WireScript { turns })
+}
+
+/// Replays `script` through the real SSE parser, so tests cover framing as well as the provider.
+pub layer Wire.Canned(move script: std.sync.Shared<std.sync.Mutex<WireScript>>): Wire {
+    fn send(request: WireRequest, on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        script.with_mutex { state => state.record(request.clone()) }
+        let failure = script.with_mutex { state => state.failure.clone() }
+        match failure {
+            .Some(text) => return WireOutcome { status: 0, failure: Option.Some(text) },
+            .None => (),
+        }
+        let status = script.with_mutex { state => state.status }
+        let chunks = script.with_mutex { state => state.next_chunks() }
+        let parser: http.SseParser = http.SseParser.new()
+        for chunk in chunks {
+            let bytes: Vec<u8> = std.bytes.of_str(chunk)
+            let at: u64 = 0
+            loop {
+                let next: Option<http.SseEvent> = try {
+                    parser.step(bytes.view_of(), mut at)?
+                } catch {
+                    http.BadReply { .. } => Option.None,
+                }
+                let .Some(event) = next else { break () }
+                if !on_event(event) {
+                    return WireOutcome { status }
+                }
+            }
+        }
+        WireOutcome { status }
+    }
+}
