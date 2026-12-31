@@ -26,7 +26,8 @@ capability checklist.
 - Stream one prompt with `serum run "prompt"`
 - Read one reply in a scrollable terminal view with `serum chat "prompt"`
 - Emit Pi's JSONL event stream with `--mode json`
-- Use a LiteLLM gateway, or any of 21 providers directly with its own key
+- Use a LiteLLM gateway, or any of 21 providers directly with its own key (the
+  direct ones have not been tried with a real account yet)
 - List the models your keys can reach with `--list-models`
 - Run the built-in tools during a prompt: `read`, `bash`, `edit`, `write`
 - Start the first stdio RPC slice with `--mode rpc` (`get_messages` on an idle
