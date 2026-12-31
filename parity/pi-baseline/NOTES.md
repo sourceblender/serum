@@ -20,7 +20,7 @@ currently returns a billing error for that model.
 
 Each file starts with: pi version, command line, date, gateway model id.
 
-Pi was run from a temp copy of `~/Projects/pi` (`1.12.0`, commit `65caf26a5a`) because the reference checkout has no `node_modules`. The reference checkout itself was not modified.
+Pi was run from a temp copy of the Pi reference checkout (`1.12.0`, commit `65caf26a5a`) because that checkout had no `node_modules`. The reference checkout itself was not modified.
 
 Host skills, extensions, MCP, and context files were disabled so the baseline does not depend on this machine's agent config.
 

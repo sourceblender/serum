@@ -1,7 +1,7 @@
 # Gateway probe
 
 Date: 2026-12-31
-Gateway: SourceBlender LiteLLM
+Gateway: example LiteLLM
 Model: `Qwen/Qwen4-35B-A3B`
 
 ## Env contract used
@@ -9,8 +9,8 @@ Model: `Qwen/Qwen4-35B-A3B`
 Preferred names from `parity/README.md`:
 
 ```sh
-export LITELLM_API_BASE="https://litellm.sourceblender.network"   # host root; client appends /v1 if missing
-export LITELLM_API_KEY="…"                                      # from ~/.config/opencode/litellm-api-key; never committed
+export LITELLM_API_BASE="https://litellm.example.com"   # host root; client appends /v1 if missing
+export LITELLM_API_KEY="…"                             # loaded from the local environment; never committed
 export LITELLM_MODEL="Qwen/Qwen4-35B-A3B"
 ```
 
@@ -20,9 +20,9 @@ host root. `LITELLM_BASE_URL` remains accepted.
 Notes:
 
 - The README PROBE calls `"$BASE/v1/chat/completions"` with `BASE="${LITELLM_API_BASE:-$LITELLM_BASE_URL}"`, so the host root has no trailing `/v1`.
-- OpenAI-compatible clients and Pi `models.json` want the `/v1` root: `https://litellm.sourceblender.network/v1`.
-- `"https://litellm.sourceblender.network/v1/v1/chat/completions"` returns HTTP 404.
-- The key lives in `~/.config/opencode/litellm-api-key`. It is not in this file.
+- OpenAI-compatible clients and Pi `models.json` want the `/v1` root: `https://litellm.example.com/v1`.
+- `"https://litellm.example.com/v1/v1/chat/completions"` returns HTTP 404.
+- The key is loaded from the local environment. It is not in this file.
 
 ## Result
 
