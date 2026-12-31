@@ -15,14 +15,16 @@ the distribution point: clone it, build with the pinned Blood toolchain, and fol
 **Status: pre-alpha.** APIs, CLI flags, and on-disk formats will change without
 notice until the first alpha. `serum run "prompt"` streams tokens through a
 LiteLLM gateway, and the default tools are `read`, `bash`, `edit`, and `write`.
-The interactive terminal UI, MCP tool wiring, and most of Pi's remaining CLI
-surface are still in progress. See [docs/CLONE-MAP.md](docs/CLONE-MAP.md) for the
-port plan and the divergence log, and [docs/parity/](docs/parity/README.md) for
-the capability checklist.
+`serum chat "prompt"` shows one reply in a scrollable terminal view. Typing the
+next prompt there, MCP tool wiring, and most of Pi's remaining CLI surface are
+still in progress. See [docs/CLONE-MAP.md](docs/CLONE-MAP.md) for the port plan
+and the divergence log, and [docs/parity/](docs/parity/README.md) for the
+capability checklist.
 
 ## What you can do today
 
 - Stream one prompt with `serum run "prompt"`
+- Read one reply in a scrollable terminal view with `serum chat "prompt"`
 - Emit Pi's JSONL event stream with `--mode json`
 - List gateway models with `--list-models`
 - Run the built-in tools during a prompt: `read`, `bash`, `edit`, `write`
@@ -47,7 +49,7 @@ tool list a run advertises to the model.
 
 - Blood **0.0.28** (pinned in [`workspace.blood`](workspace.blood))
 - macOS 15+ on Apple Silicon, or a [Blood-supported Linux host](https://github.com/anomalyco/blood#get-started)
-- `ripgrep` on `PATH` if you exercise the `grep` tool
+- `ripgrep` and `fd` on `PATH` if you use the `grep` and `find` tools
 
 Install Blood:
 
@@ -67,8 +69,9 @@ blood check
 blood run serum.main -- --help
 ```
 
-To stream one prompt through an OpenAI-compatible gateway, copy
-[`.env.example`](.env.example) to `.env` or export the same names:
+To stream one prompt through an OpenAI-compatible gateway, export these three
+names, which [`.env.example`](.env.example) explains. Serum does not read a
+`.env` file.
 
 ```sh
 export LITELLM_API_BASE="https://<gateway>"
@@ -93,7 +96,7 @@ blood run serum.main -- --mode rpc
 blood test     # inner loop
 blood check    # type and capability check
 blood lint     # lint
-blood build    # binary
+blood build serum.main    # binary, written to ./serum
 ```
 
 Contributor workflow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Support
@@ -108,6 +111,6 @@ and do not open a public issue for security reports.
 
 ## License
 
-[MIT](LICENSE). Serum is an independent Blood implementation of Pi's behavior
-and is not affiliated with Pi or Earendil Inc. Pi is copyright Earendil Inc.
+[MIT](LICENSE). Serum is a port of Pi's behavior to Blood and is not affiliated
+with Pi or Earendil Inc. Pi is copyright Earendil Inc.
 and [MIT-licensed](LICENSE-Pi). See [NOTICE](NOTICE).
