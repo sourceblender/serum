@@ -1,0 +1,188 @@
+/// serum.resources — skills: instructions the model reads when a task calls for them (pi `core/skills.ts`).
+///
+/// Adapted from pi-blood's `skills.blood`; see docs/CLONE-MAP.md.
+namespace serum.resources
+
+const MAX_NAME: u64 = 64
+const MAX_DESCRIPTION: u64 = 1024
+
+pub struct Skill {
+    pub name: str,
+    pub description: str,
+    pub path: str,
+    /// The model isn't told about it. Only `/skill:name` reaches it.
+    pub hidden: bool = false,
+}
+
+pub struct Skills {
+    pub skills: Vec<Skill> = [],
+    pub problems: Vec<Problem> = [],
+}
+
+/// Reads the skills at `paths`, files or folders (pi `loadSkills`). The first of a name wins.
+pub fn load_skills(paths: Vec<str>) -> Skills needs { std.sys.Fs } {
+    let out = Skills {}
+    let clashes: Vec<Problem> = []
+    let seen: Set<str> = Set.new()
+    for path in paths {
+        let kind = kind_of(path) ?? {
+            out.problems.push(Problem { message: "skill path does not exist", path: path.clone() })
+            continue
+        }
+        let files: Vec<str> = if kind is .Dir {
+            skill_files(path, Loose.Top)
+        } else if path.ends_with(".md") {
+            [path.clone()].to_vec()
+        } else {
+            out.problems.push(Problem { message: "skill path is not a markdown file", path: path.clone() })
+            continue
+        }
+        for file in files {
+            let .Some(skill) = read_skill(file, mut out.problems) else { continue }
+            let real = std.sys.Fs.resolve(file) ?? file.clone()
+            if seen.contains(real) {
+                continue
+            }
+            if out.skills.find_index({ other => other.name == skill.name }) is .Some(at) {
+                clashes.push(Problem {
+                    message: "name \"${skill.name}\" collision",
+                    path: file.clone(),
+                    winner: out.skills[at].path.clone(),
+                })
+                continue
+            }
+            let _ = seen.insert(real)
+            out.skills.push(skill)
+        }
+    }
+    for clash in clashes {
+        out.problems.push(clash.clone())
+    }
+    out
+}
+
+fn read_skill(path: str, mut problems: Vec<Problem>) -> Option<Skill> needs { std.sys.Fs } {
+    let declared = file_name(path) == "SKILL.md"
+    let bytes = std.sys.Fs.read(path) ?? {
+        problems.push(Problem { message: "failed to read skill file", path: path.clone() })
+        return .None
+    }
+    let front = parse_frontmatter(std.text.from_utf8_lossy(bytes)) catch {
+        BadFrontmatter { message } => {
+            if declared {
+                problems.push(Problem { message, path: path.clone() })
+            }
+            return .None
+        }
+    }
+    let description = front.text("description") ?? ""
+    let described = !serum.schema.js_trimmed(description).is_empty()
+    if !declared && !described {
+        return .None
+    }
+    let length = serum.sessions.js_length(description)
+    if !described {
+        problems.push(Problem { message: "description is required", path: path.clone() })
+    } else if length > MAX_DESCRIPTION {
+        problems.push(Problem { message: "description exceeds $MAX_DESCRIPTION characters ($length)", path: path.clone() })
+    }
+    let name = front.text("name") ?? ""
+    if name.is_empty() {
+        name = file_name(skill_folder(path))
+    }
+    for message in name_problems(name) {
+        problems.push(Problem { message: message.clone(), path: path.clone() })
+    }
+    if !described {
+        return .None
+    }
+    .Some(Skill { name, description, path: path.clone(), hidden: front.is_on("disable-model-invocation") })
+}
+
+fn skill_folder(path: str) -> str {
+    std.path.parent(path) ?? "/"
+}
+
+fn name_problems(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let length = serum.sessions.js_length(name)
+    if length > MAX_NAME {
+        out.push("name exceeds $MAX_NAME characters ($length)")
+    }
+    let fits = !name.is_empty()
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 'a' && b <= 'z' || is_digit(b) || b == '-') {
+            fits = false
+        }
+    }
+    if !fits {
+        out.push("name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)")
+    }
+    if name.starts_with("-") || name.ends_with("-") {
+        out.push("name must not start or end with a hyphen")
+    }
+    if name.contains("--") {
+        out.push("name must not contain consecutive hyphens")
+    }
+    out
+}
+
+/// What the system prompt says about `skills`, for a model that has `tools`. `None` when there are none to
+/// tell of, or no tool to read them with (pi `formatSkillsForPrompt`).
+pub fn skills_section(skills: Vec<Skill>, tools: Vec<str>) -> Option<str> {
+    let how = if tools.contains("read") {
+        "Use the read tool to load a skill's file when the task matches its description."
+    } else if tools.contains("bash") {
+        "Use bash to load a skill's file when the task matches its description."
+    } else {
+        return .None
+    }
+    let lines: Vec<str> = [
+        "The following skills provide specialized instructions for specific tasks.",
+        how,
+        "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
+        "",
+        "<available_skills>",
+    ]
+    let start = lines.len()
+    for skill in skills {
+        if skill.hidden {
+            continue
+        }
+        lines.push("  <skill>")
+        lines.push("    <name>${in_xml(skill.name)}</name>")
+        lines.push("    <description>${in_xml(skill.description)}</description>")
+        lines.push("    <location>${in_xml(skill.path)}</location>")
+        lines.push("  </skill>")
+    }
+    if lines.len() == start {
+        return .None
+    }
+    lines.push("</available_skills>")
+    .Some(std.text.join(lines, "\n"))
+}
+
+fn in_xml(text: str) -> str {
+    let out = std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+    std.text.replace(std.text.replace(out, "\"", "&quot;"), "'", "&apos;")
+}
+
+/// `/skill:name` with the skill's instructions in its place, and what came after it below them (pi
+/// `_expandSkillCommand`). Any other text comes back as it was.
+pub fn with_skill(text: str, skills: Vec<Skill>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !text.starts_with("/skill:") {
+        return text.clone()
+    }
+    let space = text.find(" ") ?? text.len()
+    let name = text[7..space].clone()
+    let wanted = serum.schema.js_trimmed(text[space..].clone())
+    let .Some(at) = skills.find_index({ skill => skill.name == name }) else { return text.clone() }
+    let skill = skills[at].clone()
+    let front = parse_frontmatter(std.text.from_utf8_lossy(std.sys.Fs.read(skill.path)?)) catch {
+        BadFrontmatter { .. } => return text.clone(),
+        error => fail error,
+    }
+    let block = "<skill name=\"${skill.name}\" location=\"${skill.path}\">\nReferences are relative to ${skill_folder(skill.path)}.\n\n${serum.schema.js_trimmed(front.body)}\n</skill>"
+    if wanted.is_empty() { block } else { "$block\n\n$wanted" }
+}

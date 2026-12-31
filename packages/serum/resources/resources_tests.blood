@@ -1,0 +1,150 @@
+/// Tests for skills and prompt files (pi `test/skills.test.ts`, `test/prompt-templates.test.ts`).
+namespace serum.resources
+
+const HOME: str = "/home/me"
+const WORK: str = "/home/me/code/app"
+
+fn keep(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+fn skill(name: str, more: str = "") -> str {
+    "---\nname: $name\ndescription: about $name\n$more---\nDo it.\n"
+}
+
+fn loaded(ask: ResourceAsk) -> Resources needs { std.sys.Fs } {
+    load_resources(ask, serum.tools.Place { cwd: WORK, home: HOME }, WORK, .Some("$HOME/.serum/agent"))
+}
+
+fn names(r: Resources) -> str {
+    std.text.join(r.skills.skills.map({ one => one.name.clone() }), " ")
+}
+
+fn messages(problems: Vec<Problem>) -> str {
+    std.text.join(problems.map({ one => one.message.clone() }), "; ")
+}
+
+test "skills come from the user's folders, and from the project's once it's trusted" {
+    provide { std.sys.MemFs } {
+        keep("$HOME/.serum/agent/skills/own/SKILL.md", skill("own"))?
+        keep("$HOME/.serum/agent/skills/loose.md", skill("loose"))?
+        keep("$HOME/.serum/agent/skills/own/deeper/SKILL.md", skill("deeper"))?
+        keep("$HOME/.agents/skills/README.md", skill("readme"))?
+        keep("$HOME/.agents/skills/tools/shared.md", skill("shared"))?
+        keep("$WORK/.serum/skills/mine/SKILL.md", skill("project"))?
+        keep("$HOME/code/.agents/skills/up/SKILL.md", skill("parent"))?
+        assert names(loaded(ResourceAsk {})) == "loose own shared"
+        assert names(loaded(ResourceAsk { trusted: true })) == "project parent loose own shared"
+        // The repository is where the search ends.
+        keep("$WORK/.git/HEAD", "")?
+        assert names(loaded(ResourceAsk { trusted: true })) == "project loose own shared"
+        keep("$WORK/extra/SKILL.md", skill("extra"))?
+        assert names(loaded(ResourceAsk { no_skills: true, skills: ["extra", "~/.agents/skills"] })) == "extra readme"
+    }
+}
+
+test "ignored, hidden and installed folders have no skills" {
+    provide { std.sys.MemFs } {
+        let top = "$HOME/.serum/agent/skills"
+        keep("$top/.gitignore", "# no\nout/\n*.tmp.md\n!keep.tmp.md\n")?
+        for path in ["out/SKILL.md", ".hidden/SKILL.md", "node_modules/x/SKILL.md", "a.tmp.md", "keep.tmp.md", "in/out/SKILL.md", "in/.ignore"] {
+            let name = std.text.replace(std.text.replace(path, "/", "-"), ".", "-")
+            keep("$top/$path", if path == "in/.ignore" { "sub\n" } else { skill(std.text.ascii_lower_str(name)) })?
+        }
+        keep("$top/in/sub/SKILL.md", skill("in-sub"))?
+        keep("$top/sub/SKILL.md", skill("sub"))?
+        assert names(loaded(ResourceAsk {})) == "keep-tmp-md sub"
+    }
+}
+
+test "the first skill of a name wins, and the user's own comes before a named one" {
+    provide { std.sys.MemFs } {
+        keep("$HOME/.serum/agent/skills/one/SKILL.md", skill("same"))?
+        keep("$WORK/two/SKILL.md", skill("same"))?
+        let got = loaded(ResourceAsk { skills: ["two", "gone"] })
+        assert got.skills.skills.len() == 1 && got.skills.skills[0].path == "$HOME/.serum/agent/skills/one/SKILL.md"
+        assert got.warnings == ["$WORK/gone: skill path does not exist", "$WORK/two/SKILL.md: name \"same\" collision, $HOME/.serum/agent/skills/one/SKILL.md is used"]
+    }
+}
+
+/// The one skill whose file is `text`.
+fn read_one(text: str) -> Skills needs { std.sys.Fs } fails { std.sys.IoError } {
+    keep("/s/folder/SKILL.md", text)?
+    load_skills(["/s/folder/SKILL.md"])
+}
+
+test "a skill needs a description, and an odd name is only a warning" {
+    provide { std.sys.MemFs } {
+        let fine = read_one("---\r\ndescription: d\r\nlicense: MIT\r\nmetadata:\r\n  a: b\r\nallowed-tools: read\r\n---\r\nx")?
+        assert fine.skills[0].name == "folder" && fine.problems.is_empty()
+        assert read_one("\u{feff}---\nname: b\ndescription: d\n---\n")?.skills[0].name == "b"
+        assert messages(read_one("---\nname: a\n---\n")?.problems) == "description is required"
+        assert read_one("---\nname: a\ndescription: 12\n---\n")?.skills.is_empty()
+        assert read_one("no settings")?.skills.is_empty()
+        let broken = read_one("---\ndescription: a: b\n---\n")?
+        assert broken.skills.is_empty() && broken.problems.len() == 1
+        let odd = read_one("---\nname: -My--Skill\ndescription: d\n---\n")?
+        assert odd.skills.len() == 1
+        assert messages(odd.problems) == "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only); name must not start or end with a hyphen; name must not contain consecutive hyphens"
+        assert messages(read_one("---\nname: ${std.text.repeat("a", 65)}\ndescription: ${std.text.repeat("b", 1025)}\n---\n")?.problems) == "description exceeds 1024 characters (1025); name exceeds 64 characters (65)"
+    }
+}
+
+test "the model is told of skills it can read, and not of hidden ones" {
+    let shown = Skill { name: "a", description: "x < y & \"z\"", path: "/s/a.md" }
+    let hidden = Skill { name: "b", description: "d", path: "/s/b.md", hidden: true }
+    let .Some(text) = skills_section([shown.clone(), hidden.clone()], ["bash", "read"]) else { assert false; return }
+    assert text.contains("Use the read tool to load") && !text.contains("/s/b.md")
+    assert text.ends_with("<available_skills>\n  <skill>\n    <name>a</name>\n    <description>x &lt; y &amp; &quot;z&quot;</description>\n    <location>/s/a.md</location>\n  </skill>\n</available_skills>")
+    assert skills_section([shown.clone()], ["bash"]) is .Some(other) && other.contains("Use bash to load")
+    assert skills_section([shown], ["edit"]).is_none() && skills_section([hidden], ["read"]).is_none()
+}
+
+test "/skill:name puts the skill in the prompt" {
+    provide { std.sys.MemFs } {
+        keep("$HOME/.serum/agent/skills/tidy/SKILL.md", skill("tidy", "disable-model-invocation: true\n"))?
+        let skills = loaded(ResourceAsk {}).skills.skills
+        let folder = "$HOME/.serum/agent/skills/tidy"
+        let block = "<skill name=\"tidy\" location=\"$folder/SKILL.md\">\nReferences are relative to $folder.\n\nDo it.\n</skill>"
+        assert with_skill("/skill:tidy", skills)? == block
+        assert with_skill("/skill:tidy  the shed ", skills)? == "$block\n\nthe shed"
+        assert with_skill("/skill:other x", skills)? == "/skill:other x" && with_skill("tidy", skills)? == "tidy"
+    }
+}
+
+test "a prompt file is a command with its arguments filled in" {
+    provide { std.sys.MemFs } {
+        let top = "$HOME/.serum/agent/prompts"
+        keep("$top/review.md", "---\ndescription: Look at it\nargument-hint: <file>\n---\nLook at $$1.\n")?
+        keep("$top/plain.md", "\n${std.text.repeat("w", 70)}\nmore")?
+        keep("$top/broken.md", "---\ndescription: a: b\n---\n")?
+        keep("$top/deeper/no.md", "no")?
+        keep("$WORK/.serum/prompts/review.md", "The project's.")?
+        let got = loaded(ResourceAsk {})
+        assert got.prompts.prompts.map({ one => one.name.clone() }) == ["plain", "review"]
+        assert got.prompts.problems.len() == 1
+        assert got.prompts.prompts[0].description == "${std.text.repeat("w", 60)}..."
+        assert got.prompts.prompts[1].description == "Look at it" && got.prompts.prompts[1].hint == Option.Some("<file>")
+        assert with_prompt_file("/review a.txt b", got.prompts.prompts) == "Look at a.txt."
+        assert with_prompt_file("/nothing a", got.prompts.prompts) == "/nothing a"
+        assert with_prompt_file("/review", loaded(ResourceAsk { trusted: true }).prompts.prompts) == "The project's."
+        assert loaded(ResourceAsk { no_prompts: true }).prompts.prompts.is_empty()
+    }
+}
+
+test "arguments split like a shell's, and a lone quote is text" {
+    assert split_arguments(" a  \"b c\" 'd \"e' \"\" ") == ["a", "b c", "d \"e", ""]
+    assert split_arguments("it's \"say \\\"hi\\\"\" \"open end") == ["it's", "say \"hi\"", "\"open", "end"]
+}
+
+test "placeholders take arguments, defaults and slices" {
+    let args: Vec<str> = ["one", "$$2", ""]
+    for (text, filled) in [
+        ("$$1 $$2 $$3 $$9", "one $$2  "), ("$$@|$$ARGUMENTS", "one $$2 |one $$2 "), ("$${1:-x} $${3:-x} $${9:-$$1}", "one x $$1"),
+        ("$${@:2}", "$$2 "), ("$${@:1:1}", "one"), ("$${@:0:2}", "one $$2"), ("$${x} $${1} $$", "$${x} $${1} $$"),
+    ] {
+        assert fill_in(text, args) == filled
+    }
+    assert fill_in("$${@:-all} $${ARGUMENTS:-none}", []) == "all none"
+}
