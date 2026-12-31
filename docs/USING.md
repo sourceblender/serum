@@ -39,7 +39,16 @@ two things that surprise people:
 
 - **the tools work quietly.** plain text mode shows what the model says, not what it runs. use
   `serum chat` or `--mode json` when you want to see its hands.
-- **every run starts from nothing.** it won't remember the last one. put what matters in the prompt.
+- **a run doesn't know about the last one unless you ask.** each is saved, but a plain `serum run` starts
+  fresh. add `-c` to go on where you left off in this folder:
+
+```sh
+serum run -c "now do the same for the other file"
+```
+
+a conversation can go on for as long as you like. when it's nearly too long for the model, serum sums up the
+older part and keeps the latest part word for word. it tells you when it does. details get lost that way, so
+repeat the ones that matter.
 
 say it like you'd say it to someone who just walked in: what you want, where it is, and how to tell when
 it's finished. "fix the bug" is a wish.
