@@ -169,7 +169,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     whatever it gets (`limit: -1` drops the last line and then suggests `offset=0`); here the model
     gets an error it can act on.
   - File errors keep Node's wording (`ENOENT: no such file or directory, access '…'`).
-  - `Tools.execute` has no abort signal yet, so a read can't be cancelled midway.
+  - `read`, `write` and `edit` don't watch the abort signal, so they finish what they started.
   - POSIX paths only: pi's Git Bash and WSL drive paths are not ported.
 - 2026-12-31 — `serum.tools`: **`read` attaches images** (pi `utils/{mime,image-process,image-resize-core,exif-orientation}.ts`),
   on Blood's `image` package. `image.normalize` looked ready-made, but its size rules differ from

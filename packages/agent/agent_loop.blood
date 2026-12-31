@@ -269,12 +269,11 @@ enum Preparation {
     Immediate { result: AgentToolResult, is_error: bool },
 }
 
-/// pi's `ExecutedToolCallOutcome`, plus the partial results the tool streamed.
+/// pi's `ExecutedToolCallOutcome`.
 struct Executed {
     result: AgentToolResult,
     is_error: bool,
     duration_ms: u64,
-    updates: Vec<AgentToolResult>,
 }
 
 /// Prepare one call: abort check, tool lookup, argument preparation, validation, `before_tool_call`
@@ -326,34 +325,23 @@ fn prepare_tool_call(
     Preparation.Prepared { tool_call: call.clone(), args: final_args }
 }
 
-/// Run one prepared call (pi `executePreparedToolCall`). The update channel is closed as soon as
-/// `execute` returns, so partial results sent during the run are drained in order and later ones
-/// are dropped (pi's `acceptingUpdates`).
-fn run_tool(call: ToolCall, args: std.json.Value) -> Executed needs { std.tasks.Tasks, Tools, std.sys.Clock } {
-    let updates: std.sync.Channel<AgentToolResult> = std.sync.Channel.unbounded()
-    let sink = updates.sink()
+/// Run one prepared call (pi `executePreparedToolCall`). Its partial results go into `emit` as they
+/// come.
+fn run_tool(
+    call: ToolCall,
+    args: std.json.Value,
+    signal: Option<std.tasks.CancelToken>,
+    emit: std.sync.Sink<AgentEvent>,
+) -> Executed needs { std.tasks.Tasks, Tools, std.sys.Clock } {
+    let updates = ToolUpdates.new(call, emit)
     let timer = std.time.Timer.start()
-    let result = try {
-        Tools.execute(call.clone(), args.clone(), sink)?
-    } catch {
-        ToolError { message } => error_tool_result(message),
-    }
+    let outcome: std.Result<AgentToolResult, ToolError> = try Tools.execute(call.clone(), args.clone(), signal, updates)
     let duration_ms = timer.elapsed_ms()
-    std.sync.Sink.release(move sink)
-    std.sync.Channel.close(updates)
-    let drained = std.sync.Channel.into_vec(move updates)
-    Executed { result: result.clone(), is_error: result.is_error, duration_ms, updates: drained }
-}
-
-/// `tool_execution_update` for every partial result, in send order (pi `emitToolExecutionUpdate`).
-fn emit_tool_updates(call: ToolCall, executed: Executed, emit: std.sync.Sink<AgentEvent>) {
-    for partial in executed.updates {
-        emit_event(emit, AgentEvent.ToolExecutionUpdate {
-            tool_call_id: call.id.clone(),
-            tool_name: call.name.clone(),
-            args: call.arguments.clone(),
-            partial_result: partial.clone(),
-        })
+    ToolUpdates.release(move updates)
+    match outcome {
+        .Ok(result) => Executed { result: result.clone(), is_error: result.is_error, duration_ms },
+        // A tool that fails is an error even though its result has no flag of its own.
+        .Err(error) => Executed { result: error_tool_result(error.message), is_error: true, duration_ms },
     }
 }
 
@@ -597,8 +585,7 @@ fn execute_tool_calls_sequential(
                 duration_ms: Option.None,
             },
             Preparation.Prepared { tool_call, args } => {
-                let executed = run_tool(tool_call.clone(), args.clone())
-                emit_tool_updates(tool_call.clone(), executed.clone(), emit)
+                let executed = run_tool(tool_call, args, signal, emit)
                 finalize_executed(context, assistant, tool_call, args, executed, index)
             }
         }
@@ -676,8 +663,7 @@ fn execute_tool_calls_parallel(
                             duration_ms: Option.None,
                         }
                     } else {
-                        let executed = run_tool(call.clone(), args.clone())
-                        emit_tool_updates(call.clone(), executed.clone(), events)
+                        let executed = run_tool(call, args, signal, events)
                         finalize_executed(context, assistant, call, args, executed, entry.index)
                     }
                     emit_tool_execution_end(finalized.clone(), events)
@@ -725,7 +711,16 @@ pub fn run_tool_call(call: ToolCall, options: RunToolCallOptions) -> ToolCallOut
             updates: Vec.new<AgentToolResult>(),
         },
         Preparation.Prepared { tool_call, args } => {
-            let executed = run_tool(tool_call.clone(), args.clone())
+            let events: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+            let emit = events.sink()
+            let executed = run_tool(tool_call, args, options.signal, emit)
+            std.sync.Sink.release(move emit)
+            let updates: Vec<AgentToolResult> = []
+            for event in std.sync.Channel.into_vec(move events) {
+                if event is AgentEvent.ToolExecutionUpdate { partial_result, .. } {
+                    updates.push(partial_result.clone())
+                }
+            }
             let finalized = finalize_executed(
                 context,
                 options.assistant_message,
@@ -739,7 +734,7 @@ pub fn run_tool_call(call: ToolCall, options: RunToolCallOptions) -> ToolCallOut
                 result: finalized.result,
                 is_error: finalized.is_error,
                 duration_ms: finalized.duration_ms,
-                updates: executed.updates,
+                updates,
             }
         }
     }
