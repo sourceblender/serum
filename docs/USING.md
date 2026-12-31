@@ -77,6 +77,19 @@ chat without saving. Send `/compact` to summarize the older part of the conversa
 The model comes from `LITELLM_MODEL` or the provider default. The model and tool
 selection flags are available in `serum run`.
 
+### branch a conversation
+
+Send `/tree` between responses to browse the saved conversation. Type to search,
+use the arrow keys to move, and press Enter to select a point. Alt+Left and
+Alt+Right fold and unfold branches, and Ctrl+O cycles the filters. Shift+L edits
+the selected entry’s label. Ctrl+X copies the entry in terminals with clipboard
+support.
+
+Choose whether to summarize the branch you are leaving. Selecting an earlier
+user message brings its prompt back into the editor, where you can edit it
+before sending. Esc cancels a running branch summary and returns you to the
+tree without moving the conversation.
+
 ## choose its tools
 
 | Tool | What it does | On by default |

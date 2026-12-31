@@ -1,0 +1,720 @@
+/// serum.sessions — the session tree as a list to move through, with filters, search and folding (pi `TreeList`
+/// in `modes/interactive/components/tree-selector.ts`). It has no keys and no colours: a screen brings those.
+/// Adapted from pi-blood, see NOTICE.
+namespace serum.sessions
+
+@derive(Copy, Eq)
+pub enum TreeFilter {
+    /// Without what only keeps the books: labels, model changes and so on.
+    Default,
+    /// The same, without tool results.
+    NoTools,
+    UserOnly,
+    LabeledOnly,
+    All,
+}
+
+/// How a piece of a row should look.
+@derive(Copy, Eq, Show)
+pub enum TreeTone {
+    Plain,
+    User,
+    Assistant,
+    Muted,
+    Dim,
+    Error,
+    Compaction,
+    BranchSummary,
+    Custom,
+}
+
+@derive(Eq)
+pub struct TreePiece {
+    pub tone: TreeTone,
+    pub text: str,
+}
+
+/// A row, ready to draw: the lines of its branch, then what it says.
+pub struct TreeRow {
+    pub id: str,
+    /// `├⊟ ` and the like, three columns for each level.
+    pub lines: str,
+    /// Folded, where `lines` has no place to say so.
+    pub folded: bool,
+    /// On the way to where the conversation is.
+    pub current: bool,
+    pub label: Option<Label>,
+    pub pieces: Vec<TreePiece>,
+    pub selected: bool,
+}
+
+/// What an entry has to say, worked out once.
+struct TreeFacts {
+    role: str = "",
+    /// Only keeps the books.
+    settings: bool = false,
+    /// A reply with nothing but tool calls.
+    silent: bool = false,
+    /// What a search looks through, in lower case.
+    words: str = "",
+    pieces: Vec<TreePiece> = [],
+}
+
+/// An entry that is shown, and where its branch lines go.
+struct TreeSpot {
+    node: u64,
+    indent: u64 = 0,
+    connector: bool = false,
+    last: bool = true,
+    /// The levels where a line of an entry above runs, and whether it goes on.
+    gutters: Vec<(u64, bool)> = [],
+}
+
+pub struct TreeView {
+    nodes: Vec<TreeNode>,
+    facts: Vec<TreeFacts>,
+    parents: Vec<Option<u64>>,
+    /// Every entry in the order it's drawn, the branch the conversation is on first.
+    order: Vec<u64> = [],
+    leaf: Option<u64> = Option.None,
+    current: Vec<bool> = [],
+    folded: Vec<bool> = [],
+    spots: Vec<TreeSpot> = [],
+    /// Where in `spots` an entry is.
+    shown_at: Vec<Option<u64>> = [],
+    /// For each entry shown, the nearest one shown above it, and those it is that for.
+    above: Vec<Option<u64>> = [],
+    below: Vec<Vec<u64>> = [],
+    many_roots: bool = false,
+    pub filter: TreeFilter = TreeFilter.Default,
+    pub query: str = "",
+    /// The position of the selected row.
+    pub at: u64 = 0,
+    /// The entry to keep selected, also through a filter that shows nothing.
+    kept: Option<u64> = Option.None,
+}
+
+/// The tree of `session`. Starts at `start`, or where the conversation is, or at the nearest entry above that is
+/// shown. `home` is the user's folder, which paths are shortened by.
+pub fn tree_view(session: Session, filter: TreeFilter, start: Option<str>, home: str) -> TreeView {
+    let tree = session.tree()
+    let count = tree.nodes.len()
+    let parents = Vec.filled<Option<u64>>(count, .None)
+    let places: std.Map<str, u64> = std.Map.new()
+    for i in 0..count {
+        places.insert(tree.nodes[i].entry.id.clone(), i)
+        for child in tree.nodes[i].children {
+            parents[child] = .Some(i)
+        }
+    }
+    let view = TreeView {
+        nodes: tree.nodes.clone(),
+        facts: [],
+        parents,
+        filter,
+        current: Vec.filled<bool>(count, false),
+        folded: Vec.filled<bool>(count, false),
+    }
+    if session.leaf is .Some(id) {
+        view.leaf = places.lookup(id)
+    }
+    let next = view.leaf
+    while next is .Some(node) {
+        view.current[node] = true
+        next = view.parents[node]
+    }
+    view.lay_out(tree.roots)
+    view.say_all(home)
+    view.apply()
+    let target = if start is .Some(id) { places.lookup(id) } else { view.leaf }
+    view.at = view.nearest(target)
+    view.kept = view.node_at(view.at)
+    view
+}
+
+/// `nodes` with the one on the current branch first.
+fn TreeView.current_first(t: TreeView, nodes: Vec<u64>) -> Vec<u64> {
+    let out = nodes.filter { node => t.current[node] }
+    for node in nodes {
+        if !t.current[node] {
+            out.push(node)
+        }
+    }
+    out
+}
+
+fn push_reversed(mut stack: Vec<u64>, nodes: Vec<u64>) {
+    for i in 0..nodes.len() {
+        stack.push(nodes[nodes.len() - 1 - i])
+    }
+}
+
+fn TreeView.lay_out(mut t: TreeView, roots: Vec<u64>) {
+    let stack: Vec<u64> = []
+    push_reversed(mut stack, t.current_first(roots))
+    loop {
+        let node = stack.pop() catch { NotFound => break }
+        t.order.push(node)
+        push_reversed(mut stack, t.current_first(t.nodes[node].children))
+    }
+}
+
+/// Works out what each entry says. A tool result shows its call, which comes earlier in `order`.
+fn TreeView.say_all(mut t: TreeView, home: str) {
+    let calls: std.Map<str, str> = std.Map.new()
+    for node in t.order {
+        let message = field_at(t.nodes[node].entry.value, "message") ?? std.json.Value.Null
+        if text_at(message, "role") != .Some("assistant") {
+            continue
+        }
+        let content = field_at(message, "content") ?? std.json.Value.Null
+        for i in 0..content.len() {
+            if content.at_view(i) is .Some(block) && (text_at(block, "type") ?? "") == "toolCall" {
+                let input = field_at(block, "arguments") ?? std.json.Value.Null
+                calls.insert(text_at(block, "id") ?? "", shown_call(text_at(block, "name") ?? "", input, home))
+            }
+        }
+    }
+    for node in t.nodes {
+        t.facts.push(tree_facts(node.entry, calls))
+    }
+}
+
+fn is_settings(kind: str) -> bool {
+    match kind {
+        "label" | "context_edit" | "custom" | "model_change" | "thinking_level_change" | "session_info" => true,
+        _ => false,
+    }
+}
+
+fn piece(tone: TreeTone, text: str) -> TreePiece {
+    TreePiece { tone, text: text.clone() }
+}
+
+fn tree_facts(entry: Entry, calls: std.Map<str, str>) -> TreeFacts {
+    let value = entry.value.clone()
+    let facts = TreeFacts { settings: is_settings(entry.kind) }
+    let words: Vec<str> = []
+    match entry.kind {
+        "message" => {
+            let message = field_at(value, "message") ?? std.json.Value.Null
+            facts.role = text_at(message, "role") ?? ""
+            let full = joined_text(message)
+            let start = first_units(full, 200)
+            words.push(facts.role.clone())
+            words.push(start.clone())
+            let said = on_one_line(start)
+            match facts.role {
+                "user" => facts.pieces = [piece(TreeTone.User, "user: "), piece(TreeTone.Plain, said)],
+                "assistant" => {
+                    let stop = text_at(message, "stopReason") ?? ""
+                    let why = text_at(message, "errorMessage") ?? ""
+                    facts.silent = full.trim().is_empty() && (stop.is_empty() || stop == "stop" || stop == "toolUse")
+                    let rest = if !said.is_empty() {
+                        piece(TreeTone.Plain, said)
+                    } else if stop == "aborted" {
+                        piece(TreeTone.Muted, "(aborted)")
+                    } else if !why.is_empty() {
+                        piece(TreeTone.Error, first_units(on_one_line(why), 80))
+                    } else {
+                        piece(TreeTone.Muted, "(no content)")
+                    }
+                    facts.pieces = [piece(TreeTone.Assistant, "assistant: "), rest]
+                }
+                "toolResult" => {
+                    let call = calls.lookup(text_at(message, "toolCallId") ?? "")
+                    facts.pieces = [piece(TreeTone.Muted, call ?? "[${text_at(message, "toolName") ?? "tool"}]")]
+                }
+                "bashExecution" => {
+                    let command = text_at(message, "command") ?? ""
+                    words.push(command.clone())
+                    facts.pieces = [piece(TreeTone.Dim, "[bash]: ${on_one_line(command)}")]
+                }
+                _ => facts.pieces = [piece(TreeTone.Dim, "[${facts.role}]")],
+            }
+        }
+        "custom_message" => {
+            let kind = text_at(value, "customType") ?? ""
+            let full = joined_text(value)
+            words.push(kind.clone())
+            // Pi searches all of it when it's plain text.
+            words.push(if text_at(value, "content").is_some() { full.clone() } else { first_units(full, 200) })
+            facts.pieces = [piece(TreeTone.Custom, "[$kind]: "), piece(TreeTone.Plain, on_one_line(full))]
+        }
+        "compaction" => {
+            let tokens: f64 = (field_at(value, "tokensBefore") ?? std.json.Value.Null).as_f64() ?? 0.0
+            words.push("compaction")
+            facts.pieces = [piece(TreeTone.Compaction, "[compaction: ${(tokens / 1000.0 + 0.5).to_u64()}k tokens]")]
+        }
+        "branch_summary" => {
+            let summary = text_at(value, "summary") ?? ""
+            words.push("branch summary")
+            words.push(summary.clone())
+            facts.pieces = [piece(TreeTone.BranchSummary, "[branch summary]: "), piece(TreeTone.Plain, on_one_line(summary))]
+        }
+        "session_info" => {
+            let name = text_at(value, "name") ?? ""
+            words.push("title")
+            words.push(name.clone())
+            facts.pieces = [piece(TreeTone.Dim, "[title: ${if name.is_empty() { "empty" } else { name.clone() }}]")]
+        }
+        "model_change" => {
+            let model = text_at(value, "modelId") ?? ""
+            words.push("model $model")
+            facts.pieces = [piece(TreeTone.Dim, "[model: $model]")]
+        }
+        "thinking_level_change" => {
+            let level = text_at(value, "thinkingLevel") ?? ""
+            words.push("thinking $level")
+            facts.pieces = [piece(TreeTone.Dim, "[thinking: $level]")]
+        }
+        "custom" => {
+            let kind = text_at(value, "customType") ?? ""
+            words.push("custom $kind")
+            facts.pieces = [piece(TreeTone.Dim, "[custom: $kind]")]
+        }
+        "context_edit" => {
+            let does = if (field_at(value, "replacement") ?? std.json.Value.Null).is_null() { "omit" } else { "replace" }
+            let target = text_at(value, "targetId") ?? ""
+            words.push("context edit $does $target")
+            facts.pieces = [piece(TreeTone.Dim, "[context $does: $target]")]
+        }
+        "label" => {
+            let label = text_at(value, "label")
+            words.push("label ${label ?? ""}")
+            facts.pieces = [piece(TreeTone.Dim, "[label: ${label ?? "(cleared)"}]")]
+        }
+        _ => (),
+    }
+    facts.words = std.text.lower(std.text.join(words, " "))
+    facts
+}
+
+// ---------------------------------------------------------------------------
+// Which entries are shown
+// ---------------------------------------------------------------------------
+
+fn TreeView.passes(t: TreeView, node: u64, words: Vec<str>) -> bool {
+    let kind = t.nodes[node].entry.kind.clone()
+    // Where the conversation is always shows, even when it's a reply that says nothing.
+    if kind == "usage" || (t.facts[node].silent && t.leaf != .Some(node)) {
+        return false
+    }
+    let settings = t.facts[node].settings
+    let kept = match t.filter {
+        TreeFilter.Default => !settings,
+        TreeFilter.NoTools => !settings && t.facts[node].role != "toolResult",
+        TreeFilter.UserOnly => t.facts[node].role == "user",
+        TreeFilter.LabeledOnly => t.nodes[node].label.is_some(),
+        TreeFilter.All => true,
+    }
+    if !kept || words.is_empty() {
+        return kept
+    }
+    let label = if t.nodes[node].label is .Some(label) { std.text.lower(label.text) } else { "" }
+    words.all { word => label.contains(word) || t.facts[node].words.contains(word) }
+}
+
+/// Finds what to show, and keeps the selection on the same entry or the nearest one above it.
+fn TreeView.apply(mut t: TreeView) {
+    if t.node_at(t.at) is .Some(node) {
+        t.kept = .Some(node)
+    }
+    let count = t.nodes.len()
+    let words = search_words(t.query)
+    let hidden = Vec.filled<bool>(count, false)
+    let spots: Vec<TreeSpot> = []
+    t.shown_at = Vec.filled<Option<u64>>(count, .None)
+    for node in t.order {
+        if t.parents[node] is .Some(parent) {
+            hidden[node] = t.folded[parent] || hidden[parent]
+        }
+        if !hidden[node] && t.passes(node, words) {
+            t.shown_at[node] = .Some(spots.len())
+            spots.push(TreeSpot { node })
+        }
+    }
+    t.spots = spots
+    t.arrange()
+    if t.kept.is_some() {
+        t.at = t.nearest(t.kept)
+    } else if t.at >= t.spots.len() {
+        t.at = t.last()
+    }
+    if t.node_at(t.at) is .Some(node) {
+        t.kept = .Some(node)
+    }
+}
+
+fn search_words(query: str) -> Vec<str> {
+    let spaced = std.text.lower(query).replace("\t", " ").replace("\n", " ")
+    spaced.split(" ").filter { word => !word.is_empty() }
+}
+
+struct Hanging {
+    node: u64,
+    indent: u64,
+    /// The entry above has several below it.
+    branched: bool,
+    last: bool,
+    gutters: Vec<(u64, bool)>,
+}
+
+/// Indents what is shown: a step at a branch and one for what follows its first entry. A chain stays flat.
+fn TreeView.arrange(mut t: TreeView) {
+    let count = t.nodes.len()
+    t.above = Vec.filled<Option<u64>>(count, .None)
+    t.below = []
+    for _ in 0..count {
+        t.below.push([])
+    }
+    let roots: Vec<u64> = []
+    for spot in t.spots.clone() {
+        let next = t.parents[spot.node]
+        while next is .Some(parent) {
+            if t.shown_at[parent].is_some() {
+                break
+            }
+            next = t.parents[parent]
+        }
+        t.above[spot.node] = next
+        if next is .Some(parent) {
+            t.below[parent].push(spot.node)
+        } else {
+            roots.push(spot.node)
+        }
+    }
+    t.many_roots = roots.len() > 1
+    let many = t.many_roots
+    let stack: Vec<Hanging> = []
+    for i in 0..roots.len() {
+        let at = roots.len() - 1 - i
+        stack.push(Hanging { node: roots[at], indent: if many { 1 } else { 0 }, branched: many, last: i == 0, gutters: [] })
+    }
+    loop {
+        let here = stack.pop() catch { NotFound => break }
+        let Hanging { node, indent, branched, last, gutters } = here
+        let top = t.above[node].is_none()
+        let connector = branched && !top
+        let below = t.below[node].clone()
+        let several = below.len() > 1
+        let under = gutters.clone()
+        if connector {
+            let level = t.level(indent)
+            under.push((if level > 0 { level - 1 } else { 0 }, !last))
+        }
+        for i in 0..below.len() {
+            stack.push(Hanging {
+                node: below[below.len() - 1 - i],
+                indent: if several || (branched && indent > 0) { indent + 1 } else { indent },
+                branched: several,
+                last: i == 0,
+                gutters: under.clone(),
+            })
+        }
+        if t.shown_at[node] is .Some(at) {
+            t.spots[at] = TreeSpot { node, indent, connector, last, gutters: gutters.clone() }
+        }
+    }
+}
+
+/// Several roots hang from nothing, so they and all below move a step to the left.
+fn TreeView.level(t: TreeView, indent: u64) -> u64 {
+    if t.many_roots && indent > 0 { indent - 1 } else { indent }
+}
+
+fn TreeView.node_at(t: TreeView, at: u64) -> Option<u64> {
+    if at < t.spots.len() { .Some(t.spots[at].node) } else { .None }
+}
+
+fn TreeView.last(t: TreeView) -> u64 {
+    if t.spots.is_empty() { 0 } else { t.spots.len() - 1 }
+}
+
+/// The position of `node` or the nearest entry above it that is shown, or else the last one.
+fn TreeView.nearest(t: TreeView, node: Option<u64>) -> u64 {
+    let next = node
+    while next is .Some(here) {
+        if t.shown_at[here] is .Some(at) {
+            return at
+        }
+        next = t.parents[here]
+    }
+    t.last()
+}
+
+// ---------------------------------------------------------------------------
+// What the user does
+// ---------------------------------------------------------------------------
+
+/// How many entries are shown.
+pub fn TreeView.len(t: TreeView) -> u64 {
+    t.spots.len()
+}
+
+/// The id of the selected entry. `None` when nothing is shown.
+pub fn TreeView.selected(t: TreeView) -> Option<str> {
+    let .Some(node) = t.node_at(t.at) else { return .None }
+    .Some(t.nodes[node].entry.id.clone())
+}
+
+/// One up, and from the first to the last.
+pub fn TreeView.up(mut t: TreeView) {
+    t.at = if t.at == 0 { t.last() } else { t.at - 1 }
+}
+
+pub fn TreeView.down(mut t: TreeView) {
+    t.at = if t.at >= t.last() { 0 } else { t.at + 1 }
+}
+
+pub fn TreeView.page_up(mut t: TreeView, rows: u64) {
+    t.at = if t.at > rows { t.at - rows } else { 0 }
+}
+
+pub fn TreeView.page_down(mut t: TreeView, rows: u64) {
+    t.at = std.num.min<u64>(t.last(), t.at + rows)
+}
+
+/// Folds the selected entry, or goes to where its branch starts.
+pub fn TreeView.fold_or_up(mut t: TreeView) {
+    let .Some(node) = t.node_at(t.at) else { return }
+    if t.can_fold(node) && !t.folded[node] {
+        t.folded[node] = true
+        t.apply()
+        return
+    }
+    let here = node
+    while t.above[here] is .Some(above) {
+        let at = t.shown_at[here] ?? t.at
+        if t.below[above].len() > 1 && at < t.at {
+            t.at = at
+            return
+        }
+        here = above
+    }
+    t.at = t.shown_at[here] ?? t.at
+}
+
+/// Unfolds the selected entry, or goes to the next branch, or to the end of this one.
+pub fn TreeView.unfold_or_down(mut t: TreeView) {
+    let .Some(node) = t.node_at(t.at) else { return }
+    if t.folded[node] {
+        t.folded[node] = false
+        t.apply()
+        return
+    }
+    let here = node
+    while t.below[here].len() == 1 {
+        here = t.below[here][0]
+    }
+    if !t.below[here].is_empty() {
+        here = t.below[here][0]
+    }
+    t.at = t.shown_at[here] ?? t.at
+}
+
+/// Whether something hangs from `node` and it starts a branch.
+fn TreeView.can_fold(t: TreeView, node: u64) -> bool {
+    if t.below[node].is_empty() {
+        return false
+    }
+    let .Some(above) = t.above[node] else { return true }
+    t.below[above].len() > 1
+}
+
+/// Shows what `filter` lets through. Asking for the one in use goes back to the default.
+pub fn TreeView.toggle(mut t: TreeView, filter: TreeFilter) {
+    t.filter = if t.filter == filter { TreeFilter.Default } else { filter }
+    t.start_over()
+}
+
+/// The next filter, or with `back` the one before.
+pub fn TreeView.cycle(mut t: TreeView, back: bool) {
+    t.filter = match t.filter {
+        TreeFilter.Default => if back { TreeFilter.All } else { TreeFilter.NoTools },
+        TreeFilter.NoTools => if back { TreeFilter.Default } else { TreeFilter.UserOnly },
+        TreeFilter.UserOnly => if back { TreeFilter.NoTools } else { TreeFilter.LabeledOnly },
+        TreeFilter.LabeledOnly => if back { TreeFilter.UserOnly } else { TreeFilter.All },
+        TreeFilter.All => if back { TreeFilter.LabeledOnly } else { TreeFilter.Default },
+    }
+    t.start_over()
+}
+
+/// Shows the entries that have every word of `query`.
+pub fn TreeView.search(mut t: TreeView, query: str) {
+    t.query = query.clone()
+    t.start_over()
+}
+
+fn TreeView.start_over(mut t: TreeView) {
+    t.folded = Vec.filled<bool>(t.nodes.len(), false)
+    t.apply()
+}
+
+/// Shows a label that was just saved, or takes it away. As in pi, a filter for labels looks again only later.
+pub fn TreeView.relabel(mut t: TreeView, id: str, label: Option<Label>) {
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].entry.id == id {
+            t.nodes[i].label = label.clone()
+        }
+    }
+}
+
+/// All the text of the selected entry, to copy.
+pub fn TreeView.text(t: TreeView) -> Option<str> {
+    let .Some(node) = t.node_at(t.at) else { return .None }
+    let value = t.nodes[node].entry.value.clone()
+    let text: str = match t.nodes[node].entry.kind {
+        "message" => {
+            let message = field_at(value, "message") ?? std.json.Value.Null
+            let said = joined_text(message)
+            if t.facts[node].role == "bashExecution" {
+                text_at(message, "command") ?? ""
+            } else if said.is_empty() && t.facts[node].role == "assistant" {
+                text_at(message, "errorMessage") ?? ""
+            } else {
+                said
+            }
+        }
+        "custom_message" => joined_text(value),
+        "compaction" | "branch_summary" => text_at(value, "summary") ?? "",
+        _ => "",
+    }
+    if text.trim().is_empty() { .None } else { .Some(text) }
+}
+
+/// The rows to draw when there is room for `most`, with the selected one near the middle.
+pub fn TreeView.rows(t: TreeView, most: u64) -> Vec<TreeRow> {
+    let count = t.spots.len()
+    let first = if t.at > most / 2 { t.at - most / 2 } else { 0 }
+    first = std.num.min<u64>(first, if count > most { count - most } else { 0 })
+    let out: Vec<TreeRow> = []
+    for at in first..std.num.min<u64>(first + most, count) {
+        let spot = t.spots[at].clone()
+        out.push(TreeRow {
+            id: t.nodes[spot.node].entry.id.clone(),
+            lines: t.lines(spot),
+            folded: t.folded[spot.node] && !spot.connector,
+            current: t.current[spot.node],
+            label: t.nodes[spot.node].label.clone(),
+            pieces: t.facts[spot.node].pieces.clone(),
+            selected: at == t.at,
+        })
+    }
+    out
+}
+
+fn TreeView.lines(t: TreeView, spot: TreeSpot) -> str {
+    let levels = t.level(spot.indent)
+    let out = ""
+    for level in 0..levels {
+        let gutter: Option<bool> = .None
+        for (at, goes_on) in spot.gutters {
+            if at == level && gutter.is_none() {
+                gutter = .Some(goes_on)
+            }
+        }
+        if gutter is .Some(goes_on) {
+            out.push(if goes_on { "│  " } else { "   " })
+        } else if spot.connector && level + 1 == levels {
+            out.push(if spot.last { "└" } else { "├" })
+            out.push(if t.folded[spot.node] { "⊞ " } else if t.can_fold(spot.node) { "⊟ " } else { "─ " })
+        } else {
+            out.push("   ")
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+/// The text of a message, its blocks run together.
+fn joined_text(message: std.json.Value) -> str {
+    if text_at(message, "content") is .Some(text) {
+        return text
+    }
+    let out = ""
+    for block in items_at(message, "content") {
+        if text_at(block, "type") == .Some("text") {
+            out.push(text_at(block, "text") ?? "")
+        }
+    }
+    out
+}
+
+fn on_one_line(text: str) -> str {
+    text.replace("\n", " ").replace("\t", " ").trim().clone()
+}
+
+/// The start of `text`, at most `most` UTF-16 units of it, as JavaScript counts.
+fn first_units(text: str, most: u64) -> str {
+    let out = ""
+    let units: u64 = 0
+    for char in text.chars() {
+        let code: u32 = char
+        units += if code > 0xFFFF { 2 } else { 1 }
+        if units > most {
+            break
+        }
+        std.text.push_char(mut out, char)
+    }
+    out
+}
+
+/// A tool call in a few words.
+fn shown_call(name: str, input: std.json.Value, home: str) -> str {
+    let path = filled_text(input, "path")
+    let place = under_home(path ?? ".", home)
+    match name {
+        "read" | "write" | "edit" => {
+            let file = under_home(path ?? filled_text(input, "file_path") ?? "", home)
+            "[$name: $file${if name == "read" { line_range(input) } else { "" }}]"
+        }
+        "bash" => {
+            let command = text_at(input, "command") ?? ""
+            let more = if first_units(command, 50) != command { "..." } else { "" }
+            "[bash: ${first_units(on_one_line(command), 50)}$more]"
+        }
+        "grep" => "[grep: /${text_at(input, "pattern") ?? ""}/ in $place]",
+        "find" => "[find: ${text_at(input, "pattern") ?? ""} in $place]",
+        "ls" => "[ls: $place]",
+        _ => {
+            let all = input.encode()
+            let start = first_units(all, 40)
+            "[$name: $start${if start != all { "..." } else { "" }}]"
+        }
+    }
+}
+
+fn filled_text(value: std.json.Value, key: str) -> Option<str> {
+    let text = text_at(value, key) ?? ""
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+fn under_home(path: str, home: str) -> str {
+    if home.is_empty() || !path.starts_with(home) {
+        return path.clone()
+    }
+    let rest = path[home.len()..path.len()]
+    if rest.is_empty() || rest.starts_with("/") { "~$rest" } else { path.clone() }
+}
+
+/// `:10-29`, the lines a read asked for.
+fn line_range(input: std.json.Value) -> str {
+    let from = number_at(input, "offset")
+    let count = number_at(input, "limit")
+    if from.is_none() && count.is_none() {
+        return ""
+    }
+    let first = from ?? 1
+    let .Some(lines) = count else { return ":$first" }
+    let past = first + lines
+    if past <= 1 { ":$first" } else { ":$first-${past - 1}" }
+}
+
+fn number_at(value: std.json.Value, key: str) -> Option<u64> {
+    let .Some(found) = value.get_view(key) else { return .None }
+    found.as_u64()
+}

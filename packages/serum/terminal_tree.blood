@@ -1,0 +1,214 @@
+/// Keyboard and drawing for the session tree. Navigation and persistence run on the Talk worker.
+namespace serum
+
+@derive(Copy)
+enum TreeMode {
+    Rows,
+    Summary,
+    Instructions,
+    Label,
+}
+
+struct TreeScreen {
+    view: serum.sessions.TreeView,
+    mode: TreeMode = .Rows,
+    query: tui.TextInputState = tui.TextInputState.multiline(),
+    input: tui.TextInputState = tui.TextInputState.multiline(),
+    choice: u64 = 0,
+    rows_per_page: u64 = 1,
+    timestamps: bool = false,
+}
+
+enum TreeAction {
+    Stay,
+    Close,
+    Navigate { id: str, leaving: Leaving },
+    Label { id: str, text: Option<str> },
+    Copy(str),
+}
+
+const TREE_SUMMARIES: [str; 3] = ["No summary", "Summarize", "Summarize with custom prompt"]
+
+fn tree_filter_name(filter: serum.sessions.TreeFilter) -> str {
+    match filter {
+        .Default => "Default",
+        .NoTools => "No tools",
+        .UserOnly => "User only",
+        .LabeledOnly => "Labeled only",
+        .All => "All entries",
+    }
+}
+
+fn draw_tree(mut tree: TreeScreen, notice: str, mut view: tui.View<ChatEvent>) {
+    let height = view.height().to_u64()
+    tree.rows_per_page = if height > 7 { height - 7 } else { 1 }
+    let filter = tree_filter_name(tree.view.filter)
+    view.col(tui.Box { padding: .all(1) }) { mut body =>
+        body.text("Session tree", .{ bold: true })
+        match tree.mode {
+            .Rows => {
+                body.text_untrusted("${filter} · Search: ${tree.query.text()}")
+                if tree.view.len() == 0 {
+                    body.text("No matching entries", .{ dim: true })
+                }
+                for entry in tree.view.rows(tree.rows_per_page) {
+                    body.rich(.{}) { mut line =>
+                        let cursor = if entry.selected { "› " } else { "  " }
+                        let branch = if entry.current { "• " } else if entry.folded { "⊞ " } else { "  " }
+                        line.span("${cursor}${entry.lines}${branch}", .{ bold: entry.selected, dim: !entry.current })
+                        if entry.label is .Some(label) {
+                            let stamp = if tree.timestamps { " ${label.timestamp}" } else { "" }
+                            line.span(terminal.sanitize("[${label.text}${stamp}] "), .{ bold: true, reverse: entry.selected })
+                        }
+                        for part in entry.pieces {
+                            let subdued = part.tone == serum.sessions.TreeTone.Muted || part.tone == serum.sessions.TreeTone.Dim
+                            line.span(terminal.sanitize(part.text), .{ bold: part.tone == serum.sessions.TreeTone.User || part.tone == serum.sessions.TreeTone.Error, dim: subdued, reverse: entry.selected })
+                        }
+                    }
+                }
+                body.text("↑↓ move · Alt+←/→ fold · Ctrl+O filter · Enter select · Esc back", .{ dim: true })
+                body.text("Shift+L label · Shift+T timestamps · Ctrl+X copy", .{ dim: true })
+            },
+            .Summary => {
+                body.text("Summarize branch?", .{ bold: true })
+                for index in 0..TREE_SUMMARIES.len() {
+                    body.text(TREE_SUMMARIES[index], .{ reverse: index == tree.choice })
+                }
+                body.text("↑↓ choose · Enter confirm · Esc back", .{ dim: true })
+            },
+            .Instructions | .Label => {
+                let heading = if tree.mode is .Label { "Branch label" } else { "Custom summarization instructions" }
+                body.text(heading, .{ bold: true })
+                let rows = if tree.mode is .Label { 1u16 } else { 3u16 }
+                tui.text_input_themed(mut body, "tree-input", mut tree.input, heading, tui.TextInputOptions { height: .Fixed(rows) })
+                body.text(if tree.mode is .Label { "Enter save · Empty clears the label · Esc back" } else { "Enter summarize · Esc back" }, .{ dim: true })
+            },
+        }
+        if !notice.is_empty() { body.text_untrusted(notice) }
+    }
+}
+
+fn tree_key(code: u32, mods: u8, event: terminal.Event) -> bool {
+    tui.matches_chord(tui.chord(code, mods), event)
+}
+
+fn tree_input(mut field: tui.TextInputState, event: terminal.Event, input: [u8]) -> tui.InputAction {
+    match event {
+        terminal.Event.Key { code, mods, kind, .. } => field.handle_key(tui.KeyEvent { code, mods, kind }),
+        terminal.Event.Paste { span } => {
+            let offset = span.off.to_u64()
+            let length = span.len.to_u64()
+            if offset <= input.len() && length <= input.len() - offset {
+                let _ = field.paste(std.text.from_utf8_lossy(input[offset..offset + length]))
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+fn edit_tree(mut tree: TreeScreen, event: terminal.Event, input: [u8]) -> TreeAction {
+    let escape = tree_key(terminal.KEY_ESCAPE, 0, event) || tree_key('c', terminal.MOD_CTRL, event)
+    let enter = tree_key(terminal.KEY_ENTER, 0, event)
+    let up = tree_key(terminal.KEY_UP, 0, event)
+    let down = tree_key(terminal.KEY_DOWN, 0, event)
+    let chosen = tree.view.selected()
+    match tree.mode {
+        .Summary => {
+            if escape { tree.mode = .Rows }
+            if up { tree.choice = (tree.choice + 2) % 3 }
+            if down { tree.choice = (tree.choice + 1) % 3 }
+            if enter && chosen is .Some(id) {
+                if tree.choice == 2 {
+                    tree.input.clear()
+                    tree.mode = .Instructions
+                } else {
+                    return .Navigate { id, leaving: Leaving { summarize: tree.choice == 1 } }
+                }
+            }
+            return .Stay
+        },
+        .Instructions | .Label => {
+            let action = if escape { tui.InputAction.Cancel } else { tree_input(mut tree.input, event, input) }
+            match action {
+                .Cancel => tree.mode = if tree.mode is .Label { .Rows } else { .Summary },
+                .Submit => {
+                    if chosen is .Some(id) {
+                        let text = filled(.Some(tree.input.text().trim().clone()))
+                        if tree.mode is .Instructions {
+                            return .Navigate { id, leaving: Leaving { summarize: true, focus: text } }
+                        }
+                        tree.mode = .Rows
+                        return .Label { id, text }
+                    }
+                },
+                _ => (),
+            }
+            return .Stay
+        },
+        .Rows => (),
+    }
+    if up {
+        tree.view.up()
+    } else if down {
+        tree.view.down()
+    } else if tree_key(terminal.KEY_LEFT, terminal.MOD_ALT, event) || tree_key(terminal.KEY_LEFT, terminal.MOD_CTRL, event) {
+        tree.view.fold_or_up()
+    } else if tree_key(terminal.KEY_RIGHT, terminal.MOD_ALT, event) || tree_key(terminal.KEY_RIGHT, terminal.MOD_CTRL, event) {
+        tree.view.unfold_or_down()
+    } else if tree_key(terminal.KEY_PAGE_UP, 0, event) || tree_key(terminal.KEY_LEFT, 0, event) {
+        tree.view.page_up(tree.rows_per_page)
+    } else if tree_key(terminal.KEY_PAGE_DOWN, 0, event) || tree_key(terminal.KEY_RIGHT, 0, event) {
+        tree.view.page_down(tree.rows_per_page)
+    } else if enter && chosen.is_some() {
+        tree.choice = 0
+        tree.mode = .Summary
+    } else if escape {
+        if tree.query.text().is_empty() { return .Close }
+        tree.query.clear()
+        tree.view.search("")
+    } else if tree_key('d', terminal.MOD_CTRL, event) {
+        tree.view.toggle(.Default)
+    } else if tree_key('t', terminal.MOD_CTRL, event) {
+        tree.view.toggle(.NoTools)
+    } else if tree_key('u', terminal.MOD_CTRL, event) {
+        tree.view.toggle(.UserOnly)
+    } else if tree_key('l', terminal.MOD_CTRL, event) {
+        tree.view.toggle(.LabeledOnly)
+    } else if tree_key('a', terminal.MOD_CTRL, event) {
+        tree.view.toggle(.All)
+    } else if tree_key('o', terminal.MOD_CTRL, event) {
+        tree.view.cycle(false)
+    } else if tree_key('o', terminal.MOD_CTRL | terminal.MOD_SHIFT, event) {
+        tree.view.cycle(true)
+    } else if tree_key('l', terminal.MOD_SHIFT, event) || tree_key('L', 0, event) {
+        for row in tree.view.rows(1) {
+            tree.input.set_text(if row.label is .Some(label) { label.text.clone() } else { "" })
+            tree.mode = .Label
+        }
+    } else if tree_key('t', terminal.MOD_SHIFT, event) || tree_key('T', 0, event) {
+        tree.timestamps = !tree.timestamps
+    } else if tree_key('x', terminal.MOD_CTRL, event) {
+        if tree.view.text() is .Some(text) { return .Copy(text) }
+    } else {
+        let _ = tree_input(mut tree.query, event, input)
+        let raw = tree.query.text()
+        let query = raw.replace("\n", " ")
+        if query != raw { tree.query.set_text(query.clone()) }
+        if query != tree.view.query { tree.view.search(query) }
+    }
+    .Stay
+}
+
+test "a narrow tree row keeps the cursor and role before clipping the message" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let session = serum.sessions.memory_session("/work", serum.sessions.NewSession {}, [])?
+        let message = std.json.Value.parse(r#"{"role":"user","content":"A very long prompt with enough words and 漢字 to run past the edge of the terminal"}"#)?
+        let _ = session.add_message(message)?
+        let tree = TreeScreen { view: serum.sessions.tree_view(session, .Default, .None, "") }
+        let app = tui.TestApp.new<ChatEvent>(24, 12)
+        app.draw { mut view => draw_tree(mut tree, "", mut view) }
+        assert app.contains("› • user:")
+        assert !app.contains("edge of the terminal")
+    }
+}
