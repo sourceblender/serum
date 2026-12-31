@@ -53,7 +53,8 @@ serum chat "find the failing test and fix it"
 ```
 
 in the editor, Enter sends the prompt, Alt+Enter or a trailing backslash and Enter adds a line, and
-Esc closes the view. after you send, you can scroll through the reply and tool output.
+Esc closes the view. Ctrl+C clears the draft. Press it twice within half a second to close.
+after you send, you can scroll through the reply and tool output.
 
 | Key | What it does |
 |---|---|

@@ -20,6 +20,7 @@ struct ChatScreen {
     transcript: ChatTranscript = ChatTranscript {},
     editing: bool = false,
     prompt: tui.TextInputState = tui.TextInputState.multiline(),
+    last_editor_interrupt: Option<u64> = .None,
     lines_back: u64 = 0,
     page_rows: u64 = 1,
     available_back: u64 = 0,
@@ -49,7 +50,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             body.text("Serum", .{ bold: true })
             screen.prompt.sync_scroll(width.to_u16(), 3)
             tui.text_input_themed(mut body, "prompt", mut screen.prompt, "Type a prompt", tui.TextInputOptions { height: .Fixed(3) })
-            body.text("Enter to send · Alt+Enter for newline · Esc to close", .{ dim: true })
+            body.text("Enter to send · Alt+Enter for newline · Ctrl+C to clear · Esc to close", .{ dim: true })
         }
         return
     }
@@ -102,7 +103,16 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
 }
 
 /// Submit and backslash-newline behavior adapted from pi-blood's editor.blood at 29ad5c4.
-fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<str>) -> tui.Action {
+fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<str>) -> tui.Action needs { std.sys.Clock } {
+    if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
+        let now = std.sys.Clock.now()
+        if screen.last_editor_interrupt is .Some(last) && now - last < 500_000_000 {
+            return .Quit
+        }
+        screen.last_editor_interrupt = .Some(now)
+        screen.prompt = tui.TextInputState.multiline()
+        return .Redraw
+    }
     match event {
         terminal.Event.Key { code, mods, kind, .. } => {
             if code == terminal.KEY_ENTER && mods == 0 && kind != terminal.KEY_RELEASE {
@@ -131,7 +141,7 @@ fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], promp
             let offset = span.off.to_u64()
             let length = span.len.to_u64()
             if offset <= input.len() && length <= input.len() - offset {
-                let _ = screen.prompt.paste(std.text.from_utf8_lossy(input[offset..offset + length]))
+                let _ = screen.prompt.paste(std.text.from_utf8_lossy(input[offset..offset + length]).replace("\t", "    "))
             }
             .Redraw
         },
@@ -331,24 +341,34 @@ test "terminal transcript follows the last line, keeps its status, and scrolls b
 }
 
 test "terminal prompt edits multiline text and only submits a nonblank draft" {
-    let screen = ChatScreen { editing: true }
-    let prompts = std.sync.Channel.unbounded<str>()
-    let sink = prompts.sink()
-    defer std.sync.Channel.release(move prompts)
-    defer std.sync.Sink.release(move sink)
-    let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
-    let _ = edit_prompt(mut screen, enter, [], sink)
-    assert screen.editing
-    let _ = screen.prompt.insert("  q\\")
-    let _ = edit_prompt(mut screen, enter, [], sink)
-    assert screen.editing
-    let _ = screen.prompt.insert("second")
-    let _ = edit_prompt(mut screen, terminal.Event.Key { code: terminal.KEY_ENTER, mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS }, [], sink)
-    let _ = screen.prompt.insert("third")
-    let _ = edit_prompt(mut screen, terminal.Event.Key { code: 'j', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }, [], sink)
-    let _ = screen.prompt.insert("fourth  ")
-    let _ = edit_prompt(mut screen, enter, [], sink)
-    assert !screen.editing && screen.transcript.running
-    std.sync.Channel.close(prompts)
-    assert prompts.recv()? == "q\nsecond\nthird\nfourth"
+    provide { std.sys.Clock.Test } {
+        let screen = ChatScreen { editing: true }
+        let prompts = std.sync.Channel.unbounded<str>()
+        let sink = prompts.sink()
+        defer std.sync.Channel.release(move prompts)
+        defer std.sync.Sink.release(move sink)
+        let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
+        let _ = edit_prompt(mut screen, enter, [], sink)
+        assert screen.editing
+        let _ = screen.prompt.insert("discard this draft")
+        let ctrl_c = terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+        let cleared = edit_prompt(mut screen, ctrl_c, [], sink)
+        assert cleared is .Redraw && screen.editing && screen.prompt.text().is_empty()
+        let closed = edit_prompt(mut screen, ctrl_c, [], sink)
+        assert closed is .Quit
+        let _ = screen.prompt.insert("  q\\")
+        let _ = edit_prompt(mut screen, enter, [], sink)
+        assert screen.editing
+        let pasted = std.bytes.of_str("second\n\tindented")
+        let paste = terminal.Event.Paste { span: .{ off: 0, len: pasted.len().to_u32() } }
+        let _ = edit_prompt(mut screen, paste, pasted.view_of(), sink)
+        let _ = edit_prompt(mut screen, terminal.Event.Key { code: terminal.KEY_ENTER, mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS }, [], sink)
+        let _ = screen.prompt.insert("third")
+        let _ = edit_prompt(mut screen, terminal.Event.Key { code: 'j', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }, [], sink)
+        let _ = screen.prompt.insert("fourth  ")
+        let _ = edit_prompt(mut screen, enter, [], sink)
+        assert !screen.editing && screen.transcript.running
+        std.sync.Channel.close(prompts)
+        assert prompts.recv()? == "q\nsecond\n    indented\nthird\nfourth"
+    }
 }
