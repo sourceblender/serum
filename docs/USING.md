@@ -177,8 +177,23 @@ export default function (pi) {
 serum run -e dice.ts "roll a d20 for me"
 ```
 
-there's nothing to install or build, not even node. so far an extension can only add tools, and it can't read
-files or run commands. use something we don't have yet and serum names it and stops.
+there's nothing to install or build, not even node. use something we don't have yet and serum names it.
+
+an extension can also watch what happens and step in. this one keeps your agent off production:
+
+```ts
+export default function (pi) {
+  pi.on("tool_call", (event) => {
+    if (event.toolName === "bash" && event.input.command.includes("prod")) {
+      return { block: true, reason: "not on new year's eve" };
+    }
+  });
+}
+```
+
+`tool_call` can also change the arguments, `tool_result` what the tool said, and `context` what the model is
+sent. if a `tool_call` handler breaks, the tool doesn't run. so far extensions can't read files, run commands
+or wait for a timer themselves, and `serum chat` doesn't load them.
 
 ## choose how hard it thinks
 

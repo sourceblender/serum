@@ -12,11 +12,10 @@ fn loaded(files: Vec<(str, str)>) -> Loaded needs { Engine, std.sys.Fs } fails {
 }
 
 /// What the tool `name` answers, its updates before it, or what it threw.
-fn answered(all: Loaded, name: str, args: str) -> str needs { Engine } fails { std.json.Bad } {
+fn answered(all: Loaded, name: str, args: str) -> str needs { Engine } {
     let .Some(vm) = all.extensions.vm else { return "no VM" }
-    let answer = try { vm.ask("execute", [text_value(name), text_value("c1"), std.json.Value.parse(args)?])? } catch {
+    let answer = try { vm.ask("execute", [text_json(name), text_json("c1"), args.clone()])? } catch {
         Threw { text, .. } => return "threw: $text",
-        error => fail error,
     }
     let said = answer.updates.map { partial => serum.ai.user_block_text(result_from(partial).content) }
     said.push(serum.ai.user_block_text(result_from(answer.value).content))
@@ -29,7 +28,7 @@ test "extensions: pi's hello.ts loads as it is, and its tool answers" {
         assert all.problems.is_empty() && all.tools.len() == 1
         std.test.assert_eq_str("name", all.tools[0].name, "hello")
         std.test.assert_eq_str("schema", all.tools[0].parameters.encode(), r#"{"type":"object","required":["name"],"properties":{"name":{"type":"string","description":"Name to greet"}}}"#)
-        std.test.assert_eq_str("text", answered(all, "hello", r#"{"name":"Mary"}"#)?, "Hello, Mary!")
+        std.test.assert_eq_str("text", answered(all, "hello", r#"{"name":"Mary"}"#), "Hello, Mary!")
     }
 }
 
@@ -74,13 +73,13 @@ test "extensions: a tool's updates, errors and endless recursion stay with that 
             """)])?
         assert all.problems.is_empty()
         let .Some(vm) = all.extensions.vm else { assert false; return }
-        let refused = result_from(vm.ask("execute", [text_value("refuses"), text_value("c1"), std.json.Value.Null])?.value)
+        let refused = result_from(vm.ask("execute", [text_json("refuses"), text_json("c1"), "null"])?.value)
         assert refused.is_error && serum.ai.user_block_text(refused.content) == "not today"
         for (name, wanted) in [
             ("steps", "one|two|done"), ("late", "/x/t.ts"), ("throws", "threw: broken"),
             ("deep", "threw: Maximum call stack size exceeded"), ("steps", "one|two|done"),
         ] {
-            std.test.assert_eq_str(name, answered(all, name, "{}")?, wanted)
+            std.test.assert_eq_str(name, answered(all, name, "{}"), wanted)
         }
     }
 }
@@ -96,8 +95,8 @@ test "extensions: calls from many threads take turns" {
                 handles.push_linear(fork {
                     let bad = 0u64
                     for _ in 0..25 {
-                        let said = answered(all, "hello", "{\"name\":\"$i\"}") catch { std.json.Bad { .. } => "bad JSON" }
-                        let threw = answered(deep, "deep", "{}") catch { std.json.Bad { .. } => "bad JSON" }
+                        let said = answered(all, "hello", "{\"name\":\"$i\"}")
+                        let threw = answered(deep, "deep", "{}")
                         if said != "Hello, $i!" || !threw.starts_with("threw: Maximum call stack") {
                             bad += 1
                         }
@@ -108,6 +107,74 @@ test "extensions: calls from many threads take turns" {
             handles.drain_with { move handle => wrong += std.tasks.Task.join_ok(move handle) }
         }
         assert wrong == 0
+    }
+}
+
+/// What `extensions` make of `event`, as JSON, after what went wrong.
+fn made(extensions: Extensions, name: str, event: str) -> str needs { Engine } {
+    let heard = extensions.emit(name, event)
+    if heard.failed is .Some(why) {
+        return "failed: $why"
+    }
+    let said = heard.troubles.map { trouble => trouble.clone() }
+    said.push(heard.value.encode())
+    std.text.join(said, "|")
+}
+
+test "events: pi's permission-gate.ts stops a dangerous command and lets others through" {
+    provide { std.sys.Host, JsSys, Engine.QuickJs } {
+        let all = load_extensions(["packages/extensions/fixtures/permission-gate.ts"])
+        assert all.problems.is_empty() && all.extensions.hears("tool_call") && !all.extensions.hears("tool_result")
+        for (command, wanted) in [
+            ("sudo ls", r#"{"block":true,"reason":"Dangerous command blocked (no UI for confirmation)","terminate":false,"input":{"command":"sudo ls"}}"#),
+            ("ls", r#"{"block":false,"terminate":false,"input":{"command":"ls"}}"#),
+        ] {
+            std.test.assert_eq_str(command, made(all.extensions, "tool_call", "{\"type\":\"tool_call\",\"toolName\":\"bash\",\"toolCallId\":\"c\",\"input\":{\"command\":\"$command\"}}"), wanted)
+        }
+    }
+}
+
+test "events: each handler sees what the one before it changed, and one that throws is only reported" {
+    provide { std.sys.MemFs, JsSys, Engine.QuickJs } {
+        let all = loaded([
+            ("a.ts", """
+                export default (pi: any) => {
+                    pi.on("tool_call", (e: any) => { e.input.n += 1; });
+                    pi.on("tool_result", () => { throw new Error("oops"); });
+                    pi.on("tool_result", (e: any) => ({ content: [...e.content, "a"] }));
+                    pi.on("context", (e: any) => { e.messages.pop(); });
+                    pi.on("turn_end", (e: any) => { throw new Error("turn " + e.turnIndex); });
+                    pi.on("turn_start", () => {});
+                    pi.on("message_end", () => new Promise(() => {}));
+                    pi.on("session_start", (_e: any, ctx: any) => { ctx.ui.notify("hi"); throw new Error(ctx.mode + " " + ctx.cwd + " " + ctx.hasUI); });
+                    pi.on("agent_start", (_e: any, ctx: any) => ctx.compact());
+                };
+                """),
+            ("b.ts", """
+                export default (pi: any) => {
+                    pi.on("tool_call", (e: any) => { if (e.input.n > 2) throw new Error("too many"); return { block: e.input.n === 2, reason: "two" }; });
+                    pi.on("tool_result", (e: any) => ({ content: [...e.content, "b"], isError: true }));
+                    pi.on("context", (e: any) => ({ messages: [{ role: "user", content: "new" }, ...e.messages] }));
+                };
+                """),
+        ])?
+        assert all.problems.is_empty()
+        all.extensions.session(r#"{"cwd":"/w","mode":"print"}"#)
+        for (name, event, wanted) in [
+            ("tool_call", r#""input":{"n":0}"#, r#"{"block":false,"reason":"two","terminate":false,"input":{"n":1}}"#),
+            ("tool_call", r#""input":{"n":1}"#, r#"{"block":true,"reason":"two","terminate":false,"input":{"n":2}}"#),
+            ("tool_call", r#""input":{"n":2}"#, "failed: too many"),
+            ("tool_result", r#""content":[],"structuredContent":1,"isError":false"#, r#"Extension error (/x/a.ts): oops|{"type":"tool_result","content":["a","b"],"isError":true}"#),
+            ("context", r#""messages":[{"role":"user","content":"1"},{"role":"user","content":"2"}]"#, r#"[{"role":"user","content":"new"},0]"#),
+            ("agent_start", r#""x":0"#, "Extension error (/x/a.ts): Serum doesn't have `compact` from \"ctx\" yet|null"),
+            ("turn_end", r#""x":0"#, "Extension error (/x/a.ts): turn 0|null"),
+            ("turn_end", r#""x":0"#, "Extension error (/x/a.ts): turn 1|null"),
+            ("message_end", r#""x":0"#, "failed: It waits for something Serum doesn't have yet"),
+            ("session_start", r#""reason":"startup""#, "Extension error (/x/a.ts): print /w false|null"),
+            ("agent_end", r#""x":0"#, "null"),
+        ] {
+            std.test.assert_eq_str(event, made(all.extensions, name, "{\"type\":\"$name\",$event}"), wanted)
+        }
     }
 }
 

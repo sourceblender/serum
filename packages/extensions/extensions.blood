@@ -5,9 +5,41 @@
 namespace serum.extensions
 
 /// The extensions that are running, or none. They run until the program ends.
-@derive(Copy)
 pub struct Extensions {
     priv vm: Option<Vm> = Option.None,
+    /// The events that something listens to.
+    priv events: Vec<str> = [],
+}
+
+/// What the handlers of an event made of it. `null` when they changed nothing.
+pub struct Heard {
+    pub value: std.json.Value = std.json.Value.Null,
+    /// What went wrong in a handler, one line each.
+    pub troubles: Vec<str> = [],
+    /// Why there is no answer.
+    pub failed: Option<str> = Option.None,
+}
+
+/// Whether anything listens to `event`.
+pub fn Extensions.hears(extensions: Extensions, event: str) -> bool {
+    extensions.events.contains(event)
+}
+
+/// Tells the extensions about the session: `facts` is JSON with its `cwd` and `mode`. Before any event.
+pub fn Extensions.session(extensions: Extensions, facts: str) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = vm.ask("session", [facts.clone()]) catch { Threw { .. } => return }
+    }
+}
+
+/// Gives `event`, pi's JSON for it, to all that listen to `name`, and waits for them.
+pub fn Extensions.emit(extensions: Extensions, name: str, event: str) -> Heard needs { Engine } {
+    let .Some(vm) = extensions.vm else { return Heard {} }
+    if !extensions.hears(name) {
+        return Heard {}
+    }
+    let answer = vm.ask("emit", [event.clone()]) catch { Threw { text, .. } => return Heard { failed: .Some(text) } }
+    Heard { value: answer.value, troubles: answer.troubles }
 }
 
 pub struct Loaded {
@@ -21,6 +53,7 @@ pub struct Loaded {
 struct Answer {
     value: std.json.Value,
     updates: Vec<std.json.Value> = [],
+    troubles: Vec<str> = [],
 }
 
 /// Loads `files` in order. One that fails is a problem, and the others still load.
@@ -33,11 +66,16 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Fs } {
     }
     let tools: Vec<serum.agent.AgentTool> = []
     let problems: Vec<str> = []
+    let events: Vec<str> = []
     for path in files {
         let why = try {
             let code = std.sys.Fs.read_text(path)?
-            for tool in elements(vm.ask("load", [text_value(path), text_value(code)])?.value) {
+            let added = vm.ask("load", [text_json(path), text_json(code)])?.value
+            for tool in elements(field(added, "tools")) {
                 tools.push(tool_from(tool))
+            }
+            for event in elements(field(added, "events")) {
+                events.push(event.as_str() ?? "")
             }
             ""
         } catch {
@@ -49,7 +87,7 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Fs } {
             problems.push("Failed to load extension \"$path\": $why")
         }
     }
-    Loaded { extensions: Extensions { vm: .Some(vm) }, tools, problems }
+    Loaded { extensions: Extensions { vm: .Some(vm), events }, tools, problems }
 }
 
 /// Runs the tools in `names` in their extension, and every other as before. A built-in one with the same
@@ -58,7 +96,7 @@ pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.T
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
         if extensions.vm is .Some(vm) && names.contains(tool_name) {
             // One that throws leaves them as they came, and the schema says what's wrong.
-            try { vm.ask("prepare", [text_value(tool_name), args.clone()])?.value } catch { Threw { .. } => args.clone() }
+            try { vm.ask("prepare", [text_json(tool_name), args.encode()])?.value } catch { Threw { .. } => args.clone() }
         } else {
             serum.agent.Tools.prepare_arguments(tool_name, args)
         }
@@ -75,7 +113,7 @@ pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.T
         updates: serum.agent.ToolUpdates,
     ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
         if extensions.vm is .Some(vm) && names.contains(call.name) {
-            let answer = vm.ask("execute", [text_value(call.name), text_value(call.id), args.clone()]) catch {
+            let answer = vm.ask("execute", [text_json(call.name), text_json(call.id), args.encode()]) catch {
                 Threw { text, .. } => fail serum.agent.ToolError { message: text },
             }
             for partial in answer.updates {
@@ -88,25 +126,27 @@ pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.T
     }
 }
 
-fn text_value(text: str) -> std.json.Value {
-    std.json.Value.Str { value: text.clone() }
+fn text_json(text: str) -> str {
+    std.json.Value.Str { value: text.clone() }.encode()
 }
 
-/// Calls into the VM and waits until it answers. Its promises have all run when `receive` returns, so one
+/// Calls into the VM with `rest`, each of them JSON, and waits until it answers. Its promises have all run when `receive` returns, so one
 /// that didn't answer waits for something nobody will give it.
-fn Vm.ask(vm: Vm, what: str, rest: Vec<std.json.Value>) -> Answer needs { Engine } fails { Threw } {
+fn Vm.ask(vm: Vm, what: str, rest: Vec<str>) -> Answer needs { Engine } fails { Threw } {
     let parts: Vec<str> = ["\"$what\""]
     for value in rest {
-        parts.push(value.encode())
+        parts.push(value.clone())
     }
     let updates: Vec<std.json.Value> = []
+    let troubles: Vec<str> = []
     for text in Engine.exchange(vm, "[${std.text.join(parts, ",")}]")? {
         let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
         let value = if message.len() > 1 { message[1].clone() } else { std.json.Value.Null }
         let kind = if message.is_empty() { "" } else { message[0].as_str() ?? "" }
         match kind {
-            "done" => return Answer { value, updates },
+            "done" => return Answer { value, updates, troubles },
             "failed" => fail Threw { text: value.as_str() ?? "" },
+            "trouble" => troubles.push(value.as_str() ?? ""),
             _ => updates.push(value),
         }
     }
