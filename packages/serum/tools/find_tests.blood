@@ -1,0 +1,121 @@
+/// Mirrors the find cases of pi `test/tools.test.ts`, `test/find-abort-before-spawn.test.ts` and
+/// `test/suite/regressions/{3302,3303,6104,12066}-*.test.ts`. They run the fd on `PATH`.
+namespace serum.tools
+
+fn find_in(folder: str, args: str) -> std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    try find_files(schema(args), Place { cwd: folder.clone(), home: "/" }, std.sys.Env.var("PATH") ?? "", .None)
+}
+
+/// What the model sees, or the error. The files are sorted, because fd finds them side by side.
+fn find_text(folder: str, args: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    match find_in(folder, args) {
+        .Ok(result) => {
+            let lines = serum.ai.user_block_text(result.content).lines()
+            lines.sort()
+            std.text.join(lines, " ")
+        }
+        .Err(e) => "error: ${e.message}",
+    }
+}
+
+test "find matches names at any depth, and paths from the searched folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-find", { folder =>
+            // The folder above has the name of one inside, and signs that mean something in a glob.
+            let root = "$folder/src/a[1]{x}*"
+            for file in ["package.json", "src/a.ts", "src/B.ts", "src/b.json", "pkg/src/c.ts", ".secret/hidden.txt"] {
+                put(root, file, "")?
+            }
+            for (args, want) in [
+                (r#"{"pattern":"*.txt"}"#, ".secret/hidden.txt"),
+                (r#"{"pattern":"*.json"}"#, "package.json src/b.json"),
+                (r#"{"pattern":"src"}"#, "pkg/src/ src/"),
+                (r#"{"pattern":"src/*.ts"}"#, "src/B.ts src/a.ts"),
+                (r#"{"pattern":"././src/*.ts"}"#, "src/B.ts src/a.ts"),
+                (r#"{"pattern":"**/src/*.ts"}"#, "pkg/src/c.ts src/B.ts src/a.ts"),
+                (r#"{"pattern":"src/b.*"}"#, "src/B.ts src/b.json"),
+                (r#"{"pattern":"src/B.*"}"#, "src/B.ts"),
+                (r#"{"pattern":"*.ts","path":"pkg"}"#, "src/c.ts"),
+                (r#"{"pattern":"*.ts","path":"pkg/"}"#, "src/c.ts"),
+                (r#"{"pattern":"--help"}"#, "No files found matching pattern"),
+            ] {
+                std.test.assert_eq_str(args, find_text(root, args), want)
+            }
+            assert find_text(root, "{\"pattern\":\"$folder/**/c.ts\"}") == "pkg/src/c.ts"
+        })?
+    }
+}
+
+test "find leaves out what a .gitignore names, each in its own folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-find", { folder =>
+            put(folder, "a/.gitignore", "ignored.txt\n")?
+            for file in ["a/ignored.txt", "a/kept.txt", "b/ignored.txt", "ignored.txt"] {
+                put(folder, file, "")?
+            }
+            assert find_text(folder, r#"{"pattern":"**/*.txt"}"#) == "a/kept.txt b/ignored.txt ignored.txt"
+
+            // A repository inside another doesn't follow the outer one's rules.
+            std.sys.Fs.make_dir_all("$folder/outer/.git")?
+            std.sys.Fs.make_dir_all("$folder/outer/inner/.git")?
+            put(folder, "outer/.gitignore", "*.log\n")?
+            put(folder, "outer/x.log", "")?
+            put(folder, "outer/inner/y.log", "")?
+            assert find_text("$folder/outer/inner", r#"{"pattern":"*.log"}"#) == "y.log"
+            assert find_text("$folder/outer", r#"{"pattern":"x.log"}"#) == "No files found matching pattern"
+        })?
+    }
+}
+
+test "find says when there is more" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-find", { folder =>
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                put(folder, name, "")?
+            }
+            assert find_text(folder, r#"{"pattern":"*.txt","limit":3}"#) == "a.txt b.txt c.txt"
+            for limit in ["0", "-5", "0.5", "1.9"] {
+                let result = find_in(folder, "{\"pattern\":\"*.txt\",\"limit\":$limit}")?
+                assert serum.ai.user_block_text(result.content).ends_with(".txt\n\n[1 results limit reached. Use limit=2 for more, or refine pattern]")
+                assert result.details.encode() == r#"{"resultLimitReached":1}"#
+            }
+            let long = std.text.repeat("n", 200)
+            for i in 0..300u64 {
+                put(folder, "many/$long$i", "")?
+            }
+            let cut = find_in(folder, r#"{"pattern":"n*","path":"many"}"#)?
+            assert serum.ai.user_block_text(cut.content).ends_with("\n\n[50.0KB limit reached]")
+            assert cut.details.encode().contains("\"totalLines\":300")
+        })?
+    }
+}
+
+test "find says why it can't search" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-find", { folder =>
+            assert find_text(folder, r#"{"pattern":"["}"#).contains("error parsing glob")
+            let gone = find_text(folder, r#"{"pattern":"a","path":"gone"}"#)
+            assert gone.contains("$folder/gone") && gone.contains("is not a directory")
+            let none: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try find_files(schema(r#"{"pattern":"a"}"#), Place { cwd: folder.clone(), home: "/" }, folder, .None)
+            assert none is .Err(e) && e.message == "fd is not installed"
+        })?
+    }
+}
+
+test "a cancelled find or ls doesn't start" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-find", { folder =>
+            put_program(folder, "bin/fd", "touch started")?
+            let source = std.tasks.CancelSource.new()
+            let token = source.token()
+            std.tasks.CancelSource.cancel(source)
+            let place = Place { cwd: folder.clone(), home: "/" }
+            let found: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try find_files(schema(r#"{"pattern":"a"}"#), place, "$folder/bin", .Some(token))
+            let listed: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try list_folder(schema("{}"), place, .Some(token))
+            std.tasks.CancelSource.close(move source)
+            assert found is .Err(e) && e.message == "Operation aborted"
+            assert listed is .Err(e) && e.message == "Operation aborted"
+            assert !std.sys.Fs.exists("$folder/started")?
+        })?
+    }
+}

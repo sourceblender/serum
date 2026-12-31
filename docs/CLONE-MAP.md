@@ -265,3 +265,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `rg` comes from the PATH. Without it the tool says "ripgrep (rg) is not installed"; pi downloads it
     (W67).
   - Like pi's, it is off unless asked for. `all_tools()` has every tool, `builtin_tools()` the default ones.
+- 2026-12-31 — `serum.tools`: **`find`** and **`ls`** (pi `core/tools/{find,ls}.ts`), also off unless asked
+  for. `find` runs fd as pi does. 1,000 random calls in random folders gave pi's result, details and
+  error. Different on purpose:
+  - `fd` (or Debian's `fdfind`) comes from the PATH. Without it the tool says "fd is not installed".
+  - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
+  - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
+    their code points.
