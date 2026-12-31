@@ -68,6 +68,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   record. Serum bounds a record to 16 MiB and closes the connection with a stderr diagnostic if
   it exceeds that limit. Parse errors use the same response envelope and report Blood's byte
   offset and expected token.
+- 2026-12-31 — `rpc` and `--mode rpc` can open a saved conversation with `--session` or `--continue`.
+  `get_messages` returns the active branch using the saved message schema, without requiring provider
+  credentials. Different on purpose: an ID found in another project fails with a stderr diagnostic
+  instead of reading a fork confirmation from the protocol input. Pass the explicit path to open it.
 - 2026-12-31 — `agent`: **callbacks → services.** pi's `StreamFn`, `AgentTool.execute` /
   `prepareArguments` and every `AgentLoopConfig` hook become Blood services (`Stream`, `Tools`,
   `Hooks`) that the loop declares in `needs` and hosts/tests wire with `provide`. Blood has no

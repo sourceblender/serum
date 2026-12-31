@@ -1,7 +1,32 @@
 /// Pi's stdio RPC transport. Protocol replies are the only output on stdout.
 namespace serum
 
-fn rpc() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+@derive(cli.Command)
+pub struct RpcArgs {
+    @cli.Command(long: "continue", short: "c", help: "Go on with the latest session of this folder")
+    pub continue_last: bool,
+    @cli.Command(long: "session", help: "Open a session by its path, ID or the start of its ID")
+    pub session: Option<str>,
+    @cli.Command(long: "session-dir", help: "Folder where sessions are kept")
+    pub session_dir: Option<str>,
+    @cli.Command(long: "no-session", help: "Don't open or save a session file")
+    pub no_session: bool,
+}
+
+fn run_rpc(args: RpcArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
+    let wanted = SessionAsk { continue_last: args.continue_last, open: args.session.clone(), folder: args.session_dir.clone(), unsaved: args.no_session }
+    let session = pick_session(wanted, place, false) catch {
+        NoSession { message, code } => {
+            std.sys.Stdio.eprintln("serum: ${message}")
+            return code
+        },
+        error => fail error,
+    }
+    rpc(session.context().messages)?
+}
+
+fn rpc(messages: Vec<std.json.Value> = []) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let input = std.io.StdinLineReader.new(std.io.Options {
         max_line_bytes: 16 * 1024 * 1024,
         buffer_bytes: 0,
@@ -15,13 +40,13 @@ fn rpc() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
             error => fail error,
         }
         let .Some(bytes) = line else { return 0 }
-        if rpc_reply(std.text.from_utf8_lossy(bytes.view_of())) is .Some(reply) {
+        if rpc_reply(std.text.from_utf8_lossy(bytes.view_of()), messages) is .Some(reply) {
             write_out("${reply}\n")?
         }
     }
 }
 
-fn rpc_reply(line: str) -> Option<str> {
+fn rpc_reply(line: str, messages: Vec<std.json.Value> = []) -> Option<str> {
     let request = std.json.Value.parse(line) catch {
         std.json.Bad { at, expected, .. } => {
             return .Some(rpc_error(.None, "parse", "Failed to parse command: expected ${expected} at byte ${at}"))
@@ -38,7 +63,7 @@ fn rpc_reply(line: str) -> Option<str> {
         "extension_ui_response" => .None,
         "get_messages" => {
             let reply = rpc_response(id, command, true)
-            reply.set("data", json_object([field("messages", "[]")]))
+            reply.set("data", json_object([field("messages", json_array(messages.map({ message => message.encode() })))]))
             .Some(reply.text())
         }
         _ => .Some(rpc_error(id, command, "Unknown command: ${command}")),
@@ -101,4 +126,21 @@ test "RPC echoes request IDs on both success and error" {
             assert response.get("success")?.as_bool() == .Some(success)
         }
     }
+}
+
+
+test "RPC resumes the active branch without sending a model request" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), std.sys.MemFs } {
+        let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: "/home/me" }
+        let session = pick_session(SessionAsk {}, place)?
+        let message = std.json.Value.parse(r#"{"role":"user","content":[{"type":"text","text":"saved question"}],"timestamp":42}"#)?
+        let _ = session.add_message(message.clone())?
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"get_messages\"}\n")
+            assert run_rpc(RpcArgs { continue_last: true, session: .None, session_dir: .None, no_session: false })? == 0
+            let response = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+            assert response.get("data")?.get("messages")?.encode() == json_array([message.encode()])
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+    } }
 }
