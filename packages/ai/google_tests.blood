@@ -1,0 +1,220 @@
+/// Google's Gemini API, against pi. `test_data/pi_google.jsonl` holds conversations, the requests pi's own
+/// code and Google's SDK made of them, answers, and what they read in those, at the pinned commit.
+namespace serum.ai
+
+fn gemini_case_model(m: std.json.Value) -> Model {
+    let headers: Vec<(str, str)> = []
+    for name in ["X-A", "X-Goog-Api-Key"] {
+        if inside(m, "headers").get_view(name) is .Some(value) {
+            headers.push((name.clone(), value.as_str() ?? ""))
+        }
+    }
+    let quirks = inside(m, "compat")
+    Model {
+        headers,
+        gemini_compat: GeminiCompat {
+            thinking_level: case_str(quirks, "thinkingConfig").map({ move word => word == "level" }),
+            call_ids: case_bool(quirks, "requiresToolCallId"),
+        },
+        ..messages_case_model(m)
+    }
+}
+
+/// The reply with the ids we made up named as the cases have them: they hold the time.
+fn without_made_ids(reply: AssistantMessage) -> AssistantMessage {
+    let content = reply.content.map { block =>
+        match block {
+            .ToolCall { id, name, arguments, arguments_error, signature } => AssistantContent.ToolCall {
+                id: if id.starts_with("${name}_${reply.timestamp}_") { "${name}_made" } else { id.clone() },
+                name: name.clone(),
+                arguments: arguments.clone(),
+                arguments_error: arguments_error.clone(),
+                signature: signature.clone(),
+            },
+            _ => block.clone(),
+        }
+    }
+    AssistantMessage { content, ..reply.clone() }
+}
+
+/// Pi keeps one text where Google sent a signed part beside another. We keep them apart, so this joins
+/// them the way pi does.
+fn joined(reply: AssistantMessage) -> AssistantMessage {
+    let content: Vec<AssistantContent> = []
+    for block in reply.content {
+        let last = content.get_cloned(if content.is_empty() { 0 } else { content.len() - 1 })
+        let both: Option<AssistantContent> = match (last, block) {
+            (.Some(.Text { text: before, signature: old }), .Text { text, signature }) => Option.Some(AssistantContent.Text {
+                text: "${before}${text}",
+                signature: if signature.is_some() { signature.clone() } else { old.clone() },
+            }),
+            (.Some(.Thinking { thinking: before, signature: old, .. }), .Thinking { thinking, signature, .. }) => Option.Some(AssistantContent.Thinking {
+                thinking: "${before}${thinking}",
+                signature: if signature.is_some() { signature.clone() } else { old.clone() },
+            }),
+            _ => Option.None,
+        }
+        match both {
+            .Some(one) => content[content.len() - 1] = one.clone(),
+            .None => content.push(block.clone()),
+        }
+    }
+    AssistantMessage { content, ..reply.clone() }
+}
+
+/// Signed words end their block at once, so the events around them aren't pi's.
+fn signs_words(reply: AssistantMessage) -> bool {
+    reply.content.any { block =>
+        match block {
+            .Text { signature, .. } => signature.is_some(),
+            .Thinking { signature, .. } => signature.is_some(),
+            _ => false,
+        }
+    }
+}
+
+/// Only what was said, in order.
+fn pieces(events: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for event in litellm_list_items(events) {
+        let parts = litellm_list_items(event)
+        if (parts[0].as_str() ?? "").ends_with("_delta") {
+            out.push("${parts[0].encode()} ${parts[2].encode()}")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+test "gemini: requests, events and replies are pi's" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let count: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_google.jsonl")?.lines() {
+            let case = std.json.Value.parse(line)?
+            let (pi, asked) = (inside(case, "pi"), inside(case, "options"))
+            let run = run_provider(
+                [case_text(case, "sse")],
+                gemini_case_model(inside(case, "model")),
+                TranscriptContext { messages: case_list(case, "messages").map { message => case_message(message) } },
+                RequestOptions {
+                    api_key: case_text(asked, "key"),
+                    reasoning_effort: case_str(asked, "reasoning"),
+                    temperature: inside(asked, "temperature").as_f64(),
+                    max_tokens: case_number(asked, "maxTokens") ?? 0,
+                },
+            )
+            assert run.requests.len() == 1
+            let request = run.requests[0].clone()
+            let headers = ObjBuilder {}
+            for name in ["x-goog-api-key", "x-a"] {
+                for header in request.headers {
+                    if header.0 == name {
+                        headers.set(name, litellm_json_string(header.1))
+                    }
+                }
+            }
+            assert request.api_key.is_empty()
+            let whole = joined(run.message)
+            for found in [
+                differs("url", request.url, case_text(pi, "url")),
+                differs("headers", headers.text(), inside(pi, "headers").encode()),
+                differs("body", request.body, case_text(pi, "body")),
+                if !signs_words(run.message) {
+                    differs("events", case_events(run.events), inside(pi, "events").encode())
+                } else {
+                    differs("pieces", pieces(std.json.Value.parse(case_events(run.events))?), pieces(inside(pi, "events")))
+                },
+                differs("reply", case_reply(without_made_ids(whole)), inside(pi, "reply").encode()),
+            ] {
+                if found is .Some(text) {
+                    std.sys.Stdio.eprintln("case ${count}: ${text}")
+                    wrong += 1
+                }
+            }
+            count += 1
+        }
+        assert count > 0 && wrong == 0
+    }
+}
+
+test "gemini: a signed part goes back as it came, beside the text around it" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let model = Model { id: "gemini-4-argon", api: "google-generative-ai", provider: "google", base_url: "https://g.test", abilities: Abilities { reasoning: Option.Some(true) } }
+        let stream = [
+            r#"{"candidates":[{"content":{"parts":[{"text":"hm","thought":true},{"text":"so","thought":true,"thoughtSignature":"AAAA"}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"Visible "},{"text":"reply"}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"YWJj"},{"text":"more","thoughtSignature":"ZGVm"},{"text":" words"}]},"finishReason":"STOP"}]}"#,
+        ].to_vec().map { line => "data: $line\n\n" }
+        let first = run_provider(stream, model, user_context("hi"), RequestOptions { api_key: "k" })
+        assert first.message.stop_reason == StopReason.Stop
+        let next = TranscriptContext { messages: [Message.Assistant(first.message.clone()), Message.User(UserMessage { content: UserContent.Plain { text: "and?" } })] }
+        let sent = inside(std.json.Value.parse(build_gemini_body(model, next, RequestOptions {}))?, "contents")
+        std.test.assert_eq_str("parts", inside(litellm_list_items(sent)[0], "parts").encode(), std.text.join([
+            r#"[{"text":"hm","thought":true}"#,
+            r#"{"text":"so","thought":true,"thoughtSignature":"AAAA"}"#,
+            r#"{"text":"Visible reply"}"#,
+            r#"{"text":"","thoughtSignature":"YWJj"}"#,
+            r#"{"text":"more","thoughtSignature":"ZGVm"}"#,
+            r#"{"text":" words"}]"#,
+        ].to_vec(), ","))
+    }
+}
+
+/// How pi's catalog code writes one of these models down, one line each.
+fn shown_gemini(model: Model) -> str {
+    let cost = shown_prices(model.cost.input, model.cost.output, model.cost.cache_read, model.cost.cache_write)
+    for tier in model.cost.tiers {
+        cost.push(" >${tier.input_tokens_above}: ${shown_prices(tier.input, tier.output, tier.cache_read, tier.cache_write)}")
+    }
+    std.text.join([
+        model.provider.clone(), model.id.clone(), model.name.clone(), yes_no(model.abilities.images), yes_no(model.abilities.reasoning), cost,
+        std.text.show(model.context_window ?? 4096), std.text.show(model.max_tokens ?? 4096),
+        std.text.join(model.thinking_level_map.map { entry => "${entry.level}=${entry.word ?? "!"}" }, " "),
+        if takes_levels(model) { "level" } else { "budget" }, std.text.show(takes_call_ids(model)),
+    ].to_vec(), " | ")
+}
+
+test "gemini: every model has pi's prices, limits, levels and settings" {
+    provide { std.sys.Host } {
+        let models = std.sys.Fs.read_text("packages/ai/test_data/google_models.json")?
+        let ours: Vec<str> = []
+        for provider in providers().filter({ provider => provider.id == "google" }) {
+            for model in provider_models(provider, ProviderLists { models: models.clone() })? {
+                assert model.api == "google-generative-ai" && model.base_url == provider.base_url
+                assert model.gemini_compat.thinking_level.is_some() && model.gemini_compat.call_ids.is_some()
+                ours.push(shown_gemini(model))
+            }
+        }
+        let pis = std.sys.Fs.read_text("packages/ai/test_data/pi_google_models.txt")?.lines()
+        assert ours.len() == pis.len() && ours.len() == 25
+        for i in 0..pis.len() {
+            std.test.assert_eq_str(pis[i], ours[i], pis[i])
+        }
+    }
+}
+
+test "gemini: nothing is sent without a key, and an HTTP error ends the reply" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let model = Model { id: "gemini-4-argon", api: "google-generative-ai", provider: "google", base_url: "https://generativelanguage.googleapis.com/v1beta" }
+        let none = run_provider([], model, user_context("hi"), RequestOptions {})
+        assert none.requests.is_empty() && none.message.error_message == Option.Some("No API key for provider: google")
+        let script = wire_script([])
+        script.with_mutex { state => state.status = 401 }
+        let refused = run_script(move script, model, user_context("hi"), RequestOptions { api_key: "k" })
+        assert (refused.message.error_message ?? "").contains("401")
+        assert provider_event_names(refused.events) == ["error"]
+    }
+}
+
+test "gemini: a const inside a tool's schema becomes an enum, but a parameter of that name stays" {
+    for (given, sent) in [
+        (r#"{"const":"a","type":"string"}"#, r#"{"type":"string","enum":["a"]}"#),
+        (r#"{"properties":{"const":{"const":1}}}"#, r#"{"properties":{"const":{"enum":[1]}}}"#),
+        (r#"{"anyOf":[{"const":"a"},{"const":null}]}"#, r#"{"anyOf":[{"enum":["a"]},{"const":null}]}"#),
+        (r#"{"const":"a","enum":["a","b"]}"#, r#"{"const":"a","enum":["a","b"]}"#),
+        (r#"{"default":{"const":"a"}}"#, r#"{"default":{"const":"a"}}"#),
+        ("{\"$$defs\":{\"const\":{\"items\":{\"const\":\"a\"}}}}", "{\"$$defs\":{\"const\":{\"items\":{\"enum\":[\"a\"]}}}}"),
+    ] {
+        std.test.assert_eq_str(given, const_as_enum(std.json.Value.parse(given)?, false), sent)
+    }
+}

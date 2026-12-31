@@ -1,0 +1,130 @@
+/// serum — what a conversation tells whoever shows it: a script that reads JSON lines, a terminal that gets
+/// plain text, or a screen.
+namespace serum
+
+/// Something happened in a conversation. The names in JSON are pi's (`core/agent-session.ts`).
+enum TalkEvent {
+    /// The conversation is open. `header` is the session's first line.
+    Started { header: std.json.Value },
+    Agent { event: serum.agent.AgentEvent },
+    /// The loop ended. With `will_retry` the last reply is asked for again.
+    AgentEnd { messages: Vec<serum.ai.Message>, will_retry: bool },
+    /// A failed reply is asked for again after a wait. `spoke` when it had already said something.
+    RetryStart { retry: Retry, spoke: bool },
+    /// The retries are over. Without an `error` the reply came.
+    RetryEnd { attempt: u64, error: Option<str> },
+    /// The session has a new entry that takes something back.
+    EntryAdded { entry: std.json.Value },
+    ShorteningStart { reason: str },
+    /// `result` is there when it worked. `error` isn't when the user stopped it.
+    ShorteningEnd { reason: str, result: Option<std.json.Value>, aborted: bool, will_retry: bool, error: Option<str> },
+    /// The same as for a reply, for a summary.
+    SummaryRetry { retry: Retry },
+    /// Without a `reason` it's a branch that is summed up.
+    SummaryAgain { reason: Option<str> },
+    SummaryRetryEnd,
+    /// The conversation goes on, but something is wrong with saving it.
+    Trouble { message: str },
+    /// The prompt is dealt with.
+    Settled { aborted: bool },
+}
+
+service Show {
+    fn show(event: TalkEvent);
+}
+
+/// JSON lines or plain text on stdout, with notices on stderr. A failed write doesn't end the conversation:
+/// the first one is kept in `lost`.
+layer Show.Printed(json: bool, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>): Show needs { std.sys.Stdio } {
+    fn show(event: TalkEvent) {
+        if event is TalkEvent.Trouble { message } {
+            std.sys.Stdio.eprintln("serum: $message")
+            return
+        }
+        let text = if json { "${json_line(event)}\n" } else { plain_text(event) }
+        if text.is_empty() {
+            return
+        }
+        let failed: Option<std.sys.IoError> = try {
+            write_out(text)?
+            .None
+        } catch {
+            error => .Some(error),
+        }
+        if failed is .Some(error) {
+            lost.with_mutex { first =>
+                if first.is_none() {
+                    first = .Some(error.clone())
+                }
+            }
+        }
+    }
+}
+
+/// `event` as text for stdout. What a person should know besides goes to stderr.
+fn plain_text(event: TalkEvent) -> str needs { std.sys.Stdio } {
+    match event {
+        TalkEvent.Agent { event: serum.agent.AgentEvent.MessageUpdate { assistant_event, .. } } => match assistant_event {
+            serum.ai.AssistantEvent.TextDelta { delta, .. } => return delta.clone(),
+            serum.ai.AssistantEvent.ThinkingEnd { content, .. } => std.sys.Stdio.eprintln(content),
+            _ => (),
+        },
+        TalkEvent.RetryStart { retry, spoke } => {
+            std.sys.Stdio.eprintln(retry_notice(retry))
+            // What it had already said stays on screen; the new reply starts on its own line.
+            return if spoke { "\n" } else { "" }
+        }
+        TalkEvent.SummaryRetry { retry } => std.sys.Stdio.eprintln(retry_notice(retry)),
+        TalkEvent.ShorteningStart { reason } => std.sys.Stdio.eprintln(if reason == "manual" { "serum: summing up the older part of this conversation." } else { "serum: this conversation is getting long. Summing up the older part." }),
+        TalkEvent.ShorteningEnd { error: .Some(why), .. } => std.sys.Stdio.eprintln("serum: $why"),
+        TalkEvent.Settled { .. } => return "\n",
+        _ => (),
+    }
+    ""
+}
+
+fn json_line(event: TalkEvent) -> str {
+    let out = Obj {}
+    match event {
+        TalkEvent.Started { header } => return header.encode(),
+        TalkEvent.Agent { event: said } => return event_line(said.clone()),
+        TalkEvent.AgentEnd { messages, will_retry } => return agent_end_line(messages, will_retry),
+        TalkEvent.RetryStart { retry, .. } => return retry_start_line(retry),
+        TalkEvent.RetryEnd { attempt, error } => return retry_end_line(attempt, error),
+        TalkEvent.EntryAdded { entry } => return entry_appended_line(entry),
+        TalkEvent.Settled { aborted } => return agent_settled_line(aborted),
+        TalkEvent.ShorteningStart { reason } => {
+            out.set("type", json_string("compaction_start"))
+            out.set("reason", json_string(reason))
+        }
+        TalkEvent.ShorteningEnd { reason, result, aborted, will_retry, error } => {
+            out.set("type", json_string("compaction_end"))
+            out.set("reason", json_string(reason))
+            if result is .Some(value) {
+                out.set("result", value.encode())
+            }
+            out.set("aborted", if aborted { "true" } else { "false" })
+            out.set("willRetry", if will_retry { "true" } else { "false" })
+            if error is .Some(why) {
+                out.set("errorMessage", json_string(why))
+            }
+        }
+        TalkEvent.SummaryRetry { retry } => {
+            out.set("type", json_string("summarization_retry_scheduled"))
+            out.set("attempt", json_number(retry.attempt))
+            out.set("maxAttempts", json_number(retry.max_attempts))
+            out.set("delayMs", json_number(retry.delay_ms))
+            out.set("errorMessage", json_string(retry.error))
+        }
+        TalkEvent.SummaryAgain { reason } => {
+            out.set("type", json_string("summarization_retry_attempt_start"))
+            out.set("source", json_string(if reason.is_some() { "compaction" } else { "branchSummary" }))
+            if reason is .Some(why) {
+                out.set("reason", json_string(why))
+            }
+        }
+        TalkEvent.SummaryRetryEnd => out.set("type", json_string("summarization_retry_finished")),
+        TalkEvent.Trouble { message } => return message.clone(),
+    }
+    out.text()
+}

@@ -371,6 +371,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   can't take part yet.
   - An input limit below the context window counts, as for compaction.
   - An earlier branch summary without text is skipped. pi puts an empty one in the request.
+- 2026-12-31 — `serum` (`talk.blood`, `show.blood`): **a conversation of many prompts, apart from what shows it**
+  (pi `AgentSession` in `core/agent-session.ts`). `serum run` is one prompt through it. What pi's sessions tell
+  their listeners goes through the `Show` service here, with a layer for JSON lines and plain text.
 - 2026-12-31 — `serum.sessions` (`compaction.blood`), `serum.ai` (`overflow.blood`) and `serum`
   (`shortening.blood`): **shortening a long conversation** (pi `core/compaction`, `utils/overflow.ts`,
   `core/agent-session.ts`). Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`:
@@ -445,6 +448,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `utils/estimate.ts`, `clampMaxTokensToContext`), for the Responses API and for Claude. The requests of
   the other providers are not limited yet. Pi lets the answer be one token when the prompt fills the
   window, and so do we.
+- 2026-12-31 — `serum.ai` (`packages/ai/google.blood`): **Google's Gemini API** (pi
+  `api/google-generative-ai.ts`, `google-shared.ts`, `google-model-id.ts`). The request, the rules for each
+  model and the reading of a stream are borrowed from pi-blood `29ad5c4` (`src/google.blood`, MIT) and
+  refitted to our types. pi sends through Google's SDK; we write the same request ourselves. Compared with
+  pi over 10,542 random conversations: address, key, body, events and reply were the same in all of them,
+  except that a made-up call id holds the time. 11,521 more after the change for signed parts below. The 25 models have pi's prices, limits and levels.
+  Different on purpose:
+  - A signed part of the answer stays a part of its own, as
+    [Google asks](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures).
+    pi adds it to the text before it and sends both back as one, and of two signatures it keeps the last.
+  - An HTTP error is worded as it is for the other providers.
+  - The SDK's own `user-agent` and `x-goog-api-client` headers aren't sent.
+  - A call the provider gave no id is named after its time and place in the reply; pi counts calls instead.
+  - Not here yet: Vertex, Google AI Ultra, strict tools (Gemini's validated calling), `tool_choice`, and
+    budgets of your own for thinking.
+  - A tool call keeps pi's `thoughtSignature`, also in saved chats. Gemini wants it back with the call.
 
 - 2026-12-31 — `serum chat` without a prompt opens a terminal editor for the first message.
   Submission trims the draft and backslash followed by Enter inserts a newline, adapted from
