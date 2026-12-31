@@ -3,9 +3,6 @@ namespace serum.tools
 
 const GREP_DEFAULT_LIMIT: f64 = 100.0
 
-/// JavaScript's largest exact whole number: pi's bound for numbers it passes on.
-const MAX_WHOLE: f64 = 9007199254740991.0
-
 pub fn grep_tool() -> serum.agent.AgentTool {
     serum.agent.AgentTool {
         name: "grep",
@@ -67,45 +64,22 @@ pub fn grep_files(
 
 /// The file or folder the `path` argument names, and whether it is a folder.
 fn find_searchable(args: std.json.Value, place: Place) -> (str, bool) needs { std.sys.Fs } fails { serum.agent.ToolError } {
-    let given = text_argument(args, "path")
-    let candidates = read_candidates(if given.is_empty() { "." } else { given }, place)?
-    let missing = "Path not found: ${candidates[0].absolute}"
-    let entry = if candidates.len() == 1 { candidates[0].clone() } else {
-        find_entry(candidates) catch {
-            Unreachable { candidate, error } => fail serum.agent.ToolError {
-                message: if error.kind == std.sys.IoKind.NotFound { missing } else { "Could not check ${candidate.absolute}: ${io_reason(error)}, lstat '${candidate.absolute}'" },
-            }
-        }
-    }
-    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(entry.absolute)) catch {
+    let path = searched_path(args, place)?
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         e => fail serum.agent.ToolError {
-            message: if e.kind == std.sys.IoKind.NotFound { "Path not found: ${entry.absolute}" } else { "Could not check ${entry.absolute}: ${io_reason(e)}, stat '${entry.absolute}'" },
+            message: if e.kind == std.sys.IoKind.NotFound { "Path not found: $path" } else { "Could not check $path: ${io_reason(e)}, stat '$path'" },
         }
     }
-    (entry.absolute.clone(), info.kind == std.sys.FileKind.Dir)
-}
-
-fn number_argument(args: std.json.Value, name: str) -> Option<f64> {
-    if args.get_first_view(name) is .Some(value) { value.as_f64() } else { .None }
+    (path, info.kind == std.sys.FileKind.Dir)
 }
 
 fn flag_argument(args: std.json.Value, name: str) -> bool {
     if args.get_first_view(name) is .Some(value) { value.as_bool() ?? false } else { false }
 }
 
-/// `n` rounded down, at least `least`.
-fn whole_part(n: f64, least: f64) -> u64 {
-    std.num.clamp(n, least, MAX_WHOLE).to_u64()
-}
-
 /// Ripgrep matches nothing for a glob that starts with `./`. A `!` before it negates the glob.
 fn without_dot_slash(glob: str) -> str {
-    let negated = glob.starts_with("!")
-    let from: u64 = if negated { 1 } else { 0 }
-    while glob[from..].starts_with("./") {
-        from += 2
-    }
-    if negated { "!${glob[from..]}" } else { glob[from..].clone() }
+    if glob.starts_with("!") { "!${after_dot_slash(glob[1..])}" } else { after_dot_slash(glob) }
 }
 
 /// The matches so far, as the model will see them.
@@ -114,11 +88,7 @@ struct Matches {
     context: u64,
     limit: u64,
     count: u64 = 0,
-    lines: Vec<str> = [],
-    /// Lines and bytes of everything found, with a newline after each line. `lines` stops growing
-    /// once it is over the limit; these don't.
-    all_lines: u64 = 0,
-    all_bytes: u64 = 0,
+    listing: Listing = Listing {},
     cut_a_line: bool = false,
     last_file: str = "",
     /// Set at the last match the limit allows. The context after it still belongs to it.
@@ -177,13 +147,7 @@ fn Matches.add(mut m: Matches, file: str, number: u64, text: str, is_match: bool
     let cut = truncate_line(text[0..end].clone(), GREP_MAX_LINE_LENGTH)
     m.cut_a_line = m.cut_a_line || cut.was_truncated
     let mark = if is_match { ":" } else { "-" }
-    let line = "${shown_path(file, m.is_folder)}$mark$number$mark ${cut.text}"
-    let bytes = line.len() + 1
-    if m.all_bytes <= DEFAULT_MAX_BYTES + 1 {
-        m.lines.push(line)
-    }
-    m.all_bytes += bytes
-    m.all_lines += 1
+    m.listing.add("${shown_path(file, m.is_folder)}$mark$number$mark ${cut.text}")
 }
 
 /// pi `GrepToolDetails`.
@@ -200,12 +164,9 @@ struct GrepDetails {
 
 fn Matches.result(m: Matches) -> serum.agent.AgentToolResult {
     if m.count == 0 {
-        return serum.agent.AgentToolResult { content: [serum.ai.UserBlock.Text { text: "No matches found" }] }
+        return listing_result("No matches found", [], "")
     }
-    // The match limit has already limited the lines.
-    let cut = truncate_head(std.text.join(m.lines, "\n"), TruncationOptions { max_lines: MAX_WHOLE.to_u64() })
-    cut.total_lines = m.all_lines
-    cut.total_bytes = m.all_bytes - 1
+    let cut = m.listing.cut()
     let notices: Vec<str> = []
     let details = GrepDetails {}
     if m.more {
@@ -213,20 +174,14 @@ fn Matches.result(m: Matches) -> serum.agent.AgentToolResult {
         details.match_limit_reached = .Some(m.limit)
     }
     if cut.truncated {
-        notices.push("${format_size(DEFAULT_MAX_BYTES)} limit reached")
+        notices.push(size_notice())
         details.truncation = .Some(cut.clone())
     }
     if m.cut_a_line {
         notices.push("Some lines truncated to $GREP_MAX_LINE_LENGTH chars. Use read tool to see full lines")
         details.lines_truncated = .Some(true)
     }
-    if notices.is_empty() {
-        return serum.agent.AgentToolResult { content: [serum.ai.UserBlock.Text { text: cut.content.clone() }] }
-    }
-    serum.agent.AgentToolResult {
-        content: [serum.ai.UserBlock.Text { text: "${cut.content}\n\n[${std.text.join(notices, ". ")}]" }],
-        details: schema(std.json.encode(details)),
-    }
+    listing_result(cut.content, notices, std.json.encode(details))
 }
 
 /// A path or line from ripgrep's JSON. What isn't UTF-8 comes as base64.

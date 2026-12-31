@@ -293,3 +293,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Not here yet: fetching the lists, looking up the keys, the copy for working offline, image size
     limits, session-affinity headers, long cache retention, and system messages or tools added
     mid-conversation.
+- 2026-12-31 — `serum.tools`: **`find`** and **`ls`** (pi `core/tools/{find,ls}.ts`), also off unless asked
+  for. `find` runs fd as pi does. 1,000 random calls in random folders gave pi's result, details and
+  error. Different on purpose:
+  - `fd` (or Debian's `fdfind`) comes from the PATH. Without it the tool says "fd is not installed".
+  - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
+  - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
+    their code points, and `…` and `·` come after the ASCII signs, where pi puts them before `(`.
