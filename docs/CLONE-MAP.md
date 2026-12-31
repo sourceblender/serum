@@ -90,11 +90,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2026-12-31 — `agent`: **`CustomAgentMessages`/`convertToLlm` dropped.** `AgentMessage` *is*
   `serum.ai.Message`, so conversion is the identity; `transformContext` survives as
   `Hooks.transform_context`. Reintroduce a wrapper type only if a custom message kind appears.
-- 2026-12-31 — `agent`: **tool-declaration deltas → full declaration list.** pi announces
-  `toolsAdded`/`toolsRemoved` on a system message; serum.ai's `SystemMessage` carries `tools`, so
-  `declare_tool_changes` keeps pi's invariant ("the transcript declares exactly `context.tools`")
-  by rewriting a pending system message's tool field (or clearing it when nothing changed) and
-  otherwise inserting a system message before the first non-system pending message.
 - 2026-12-31 — `agent`: **tool-result message fields.** serum.ai's `ToolResultMessage` has no
   `details`/`usage`/`durationMs`, so those stay on `tool_execution_end`; pi's
   `records how long execute() took` assertion is adapted to the event. Add the fields in the `ai`
@@ -139,8 +134,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   prompt-cache, `sanitizeSurrogates`, context clamping, OpenRouter extras, opaque reasoning replay.
 - 2026-12-31 — `serum`: env → `Config` service; `serum run` forks the loop and prints its events
   as they arrive, in both modes (thinking on stderr).
-- 2026-12-31 — `serum` JSONL: no `session`/`agent_settled` events; system message carries
-  `content`+`tools` (not `sections`/`toolsAdded`); no `durationMs`/`thinkingLevel`;
+- 2026-12-31 — `serum` JSONL: no `session`/`agent_settled` events; no `durationMs`/`thinkingLevel`;
   `totalFromProvider` only post-usage-chunk. Diff harness masks these classes.
   *(Superseded by the 2026-12-31 live-demo entries below for `session`/`agent_settled` and the
   system message event pair.)*
@@ -267,7 +261,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     and `--thinking off` says so to a model that has a word for it.
   - Only a LiteLLM address gets `/v1` added. Other providers' addresses are used as they are.
   - Not here yet: reading these settings from `models.json`, routing preferences, session-affinity
-    headers, prompt-cache settings, system messages and tools added mid-conversation, grammar tools.
+    headers, prompt-cache settings, grammar tools.
 
 - 2026-12-31 — `serum.tools` + `serum`: **`bash`** (pi `core/tools/{bash,output-accumulator}.ts`,
   `utils/{shell,child-process}.ts`) and stopping a run (`modes/print-mode.ts`). 1,600 random outputs in
@@ -329,3 +323,28 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When a model can't be found and a provider's list couldn't be fetched, the error says so.
   - `--allow-http` and `--allow-private` only apply to the gateway.
   - Not here yet: `--models`, saved defaults, and `--api-key` for a provider other than the gateway.
+- 2026-12-31 — `serum.ai` (`retry.blood`) and `serum` (`retries.blood`): **asking again** when a reply fails
+  in a way that may pass (pi `utils/retry.ts`, `core/agent-session.ts`). Three more tries, after 2, 4 and
+  8 seconds. 1,500 error texts, pi's own cases among them, got pi's answer. Different on purpose:
+  - Blood words network errors in its own way, so a lost connection is reported as `Connection error: …`.
+    A certificate that isn't trusted is final. pi asks again.
+  - In text mode the wait is told on stderr. What a broken reply had already said stays on stdout, since
+    Serum shows a reply as it arrives; the new one starts on its own line.
+  - Not here yet: the `retry` settings, `serum chat`, a request's own retries with `Retry-After`, and
+    leaving a full context to compaction.
+
+- RPC request IDs use the JSON value from the request, including explicit `null`; an absent ID
+  is omitted. Adapted from [pi-blood's RPC dispatcher](https://github.com/arhen/pi-blood/blob/29ad5c4/src/rpc.blood)
+  and its [`raw_at` helper](https://github.com/arhen/pi-blood/blob/29ad5c4/src/tool.blood)
+  at `29ad5c4`, with the unknown-command case from
+  [its RPC tests](https://github.com/arhen/pi-blood/blob/29ad5c4/src/parity/rpc_tests.blood).
+  The MIT license text is in `LICENSE-Pi`.
+- 2026-12-31 — `ai`, `agent`: **system messages that say what changed** (pi `utils/transcript.ts` and
+  `declareToolChanges`). `SystemMessage` has pi's `sections`, `toolsAdded` and `toolsRemoved`, and
+  `serum run --mode json` writes them under those names. Before, each message held the full list of
+  tools, so a change couldn't be told apart from a repeat, and a session without tools left couldn't
+  be told at all. A host takes later system messages, or tools inside them, only when its settings say
+  so; no provider's list of models sets that yet. pi's `"changes"` way of sending tools belongs to the
+  Anthropic and Responses APIs and comes with them. `content` is one string; pi also allows a list of
+  text blocks.
+  5,000 random transcripts gave pi's changes, messages and list of tools.

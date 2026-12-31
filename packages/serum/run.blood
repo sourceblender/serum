@@ -52,6 +52,8 @@ pub struct RunOptions {
     pub provider: str = "",
     pub overrides: LiteLLMConfig = LiteLLMConfig {},
     pub tool_selection: ToolSelection = ToolSelection {},
+    /// How often a reply that failed is asked for again.
+    pub retry: serum.ai.RetryPolicy = serum.ai.RetryPolicy {},
 }
 
 pub fn RunArgs.options(args: RunArgs) -> RunOptions {
@@ -196,6 +198,15 @@ fn print_event(event: serum.agent.AgentEvent, mut lost: Option<std.sys.IoError>)
     }
 }
 
+fn says_something(reply: serum.ai.AssistantMessage) -> bool {
+    for block in reply.content {
+        if block is serum.ai.AssistantContent.Text { text, .. } && !text.is_empty() {
+            return true
+        }
+    }
+    false
+}
+
 /// The first provider error of a run, if any.
 pub fn first_error(events: Vec<serum.agent.AgentEvent>) -> Option<str> {
     let found: Option<str> = Option.None
@@ -294,7 +305,7 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     // request is unchanged while the emitted stream keeps pi's event sequence.
     prompts.push(serum.ai.Message.System(serum.ai.SystemMessage {
         content: "",
-        tools: Vec.new<serum.ai.Tool>(),
+        tools_added: Vec.new<serum.ai.Tool>(),
         timestamp: serum.agent.now_ms(),
     }))
     prompts.push(serum.ai.Message.User(serum.ai.UserMessage {
@@ -316,8 +327,6 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     let interrupt = Interrupt.watch()?
     let cancel = interrupt.run.share()
     let token = cancel.token()
-    let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
-    let event_sink = events.sink()
     let lost: Option<std.sys.IoError> = Option.None
     if json_mode {
         write_line(session_line(new_session_id(), serum.agent.now_ms(), place.cwd), mut lost)
@@ -326,60 +335,120 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     // The finished messages: all that is left to look at once the run is over.
     let finished: Vec<serum.agent.AgentEvent> = Vec.new()
     let truncated = false
-    scope {
-        let handle: std.tasks.Task<Vec<serum.ai.Message>, std.tasks.NoError> = fork {
-            let event_out = event_sink.share()
-            let messages = provide {
-                Stream.Completions(chosen.config.clone()),
-                serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}, shell),
-                serum.agent.Hooks.None,
-            } {
-                serum.agent.run_agent_loop(
-                    prompts.clone(),
-                    serum.agent.AgentContext { tools: tools.clone() },
-                    loop_config.clone(),
-                    event_out,
-                    .Some(token),
-                )
+    let retries = Retries { policy: options.retry.clone() }
+    // What was said so far, without the replies that failed and were asked for again.
+    let transcript: Vec<serum.ai.Message> = []
+    let gave_up_waiting = false
+    loop {
+        let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
+        let event_sink = events.sink()
+        let retry: Option<Retry> = .None
+        let added: Vec<serum.ai.Message> = []
+        scope {
+            let handle: std.tasks.Task<Vec<serum.ai.Message>, std.tasks.NoError> = fork {
+                let event_out = event_sink.share()
+                let context = serum.agent.AgentContext { messages: transcript.clone(), tools: tools.clone() }
+                let messages = provide {
+                    Stream.Completions(chosen.config.clone()),
+                    serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}, shell),
+                    serum.agent.Hooks.None,
+                } {
+                    if transcript.is_empty() {
+                        serum.agent.run_agent_loop(prompts.clone(), context, loop_config.clone(), event_out, .Some(token))
+                    } else {
+                        serum.agent.run_agent_loop_continue(context, loop_config.clone(), event_out, .Some(token)) catch {
+                            serum.agent.LoopError { message } => {
+                                let failed = serum.ai.Message.Assistant(serum.ai.AssistantMessage {
+                                    stop_reason: serum.ai.StopReason.Error,
+                                    error_message: .Some(message),
+                                })
+                                let _ = event_out.try_send(serum.agent.AgentEvent.MessageEnd { message: failed.clone() })
+                                [failed].to_vec()
+                            }
+                        }
+                    }
+                }
+                // Closing the channel ends the drain loop below.
+                std.sync.Sink.close(event_out)
+                std.sync.Sink.release(move event_out)
+                messages
             }
-            // Closing the channel ends the drain loop below.
-            std.sync.Sink.close(event_out)
-            std.sync.Sink.release(move event_out)
-            messages
+
+            let open = true
+            while open {
+                let received = events.recv_timeout(LOOK_NS)
+                interrupt.look()
+                if received is .Err(std.sync.RecvTimeoutError.Closed) {
+                    open = false
+                }
+                if received is .Ok(event) {
+                    let line = if json_mode { event_line(event.clone()) } else { "" }
+                    if event is serum.agent.AgentEvent.AgentEnd { messages } {
+                        if interrupt.got.is_none() {
+                            retry = retries.after(messages)
+                        }
+                        line = agent_end_line(messages, retry.is_some())
+                    }
+                    if json_mode {
+                        write_line(line, mut lost)
+                    } else {
+                        print_event(event.clone(), mut lost)
+                    }
+                    if event is serum.agent.AgentEvent.MessageEnd { message } {
+                        if message is serum.ai.Message.Assistant(reply) && reply.stop_reason != serum.ai.StopReason.Error {
+                            if retries.end() is .Some(attempt) && json_mode {
+                                write_line(retry_end_line(attempt, .None), mut lost)
+                            }
+                        }
+                        finished.push(event)
+                    }
+                }
+            }
+            added = std.tasks.Task.join_ok(move handle)
+        }
+        std.sync.Sink.release(move event_sink)
+        std.sync.Channel.release(move events)
+        for message in added {
+            transcript.push(message.clone())
         }
 
-        let open = true
-        while open {
-            let received = events.recv_timeout(LOOK_NS)
-            interrupt.look()
-            if received is .Err(std.sync.RecvTimeoutError.Closed) {
-                open = false
+        let .Some(again) = retry else {
+            let why = first_error(finished)
+            if why.is_some() && retries.end() is .Some(attempt) && json_mode {
+                write_line(retry_end_line(attempt, why), mut lost)
             }
-            if received is .Ok(event) {
-                if json_mode {
-                    write_line(event_line(event.clone()), mut lost)
-                } else {
-                    print_event(event.clone(), mut lost)
-                }
-                if event is serum.agent.AgentEvent.MessageEnd { .. } {
-                    finished.push(event)
-                }
-            }
+            break
         }
-        let messages = std.tasks.Task.join_ok(move handle)
-        if !json_mode && !messages.is_empty() {
-            if messages[messages.len() - 1] is serum.ai.Message.Assistant(assistant) {
-                truncated = assistant.stop_reason == serum.ai.StopReason.Length
+        // The failed reply is the last message. The model isn't shown it.
+        let failed = transcript.pop() catch { NotFound => break }
+        finished.clear()
+        if json_mode {
+            write_line(retry_start_line(again), mut lost)
+        } else {
+            if failed is serum.ai.Message.Assistant(reply) && says_something(reply) {
+                // What it had already said stays on screen; the new reply starts on its own line.
+                write_live("\n", mut lost)
             }
+            std.sys.Stdio.eprintln(retry_notice(again))
+        }
+        if !interrupt.wait(again.delay_ms) {
+            gave_up_waiting = true
+            if retries.end() is .Some(attempt) && json_mode {
+                write_line(retry_end_line(attempt, .Some("Retry cancelled")), mut lost)
+            }
+            break
         }
     }
-    std.sync.Sink.release(move event_sink)
-    std.sync.Channel.release(move events)
+    if !json_mode && !transcript.is_empty() {
+        if transcript[transcript.len() - 1] is serum.ai.Message.Assistant(assistant) {
+            truncated = assistant.stop_reason == serum.ai.StopReason.Length
+        }
+    }
     std.tasks.CancelSource.close(move cancel)
     let stopped = interrupt.close()?
 
     if json_mode {
-        write_line(agent_settled_line(was_aborted(finished)), mut lost)
+        write_line(agent_settled_line(gave_up_waiting || was_aborted(finished)), mut lost)
     } else {
         write_live("\n", mut lost)
     }
