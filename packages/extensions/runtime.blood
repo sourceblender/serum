@@ -6,6 +6,12 @@ const RUNTIME: str = r##"(function (send) {
 	const tools = new Map();
 	// Event name to its handlers, in the order they were added.
 	const handlers = new Map();
+	// Path to the commands of that extension, by name.
+	const commands = new Map();
+	// The running command: the number of its call, and what it wants to be asked next. `null` while none runs.
+	let running = null;
+	// The calls that Serum gave up on and that may still wake up, by number, with a name for each.
+	const stuck = new Map();
 	// What the host says about the session.
 	let facts = {};
 	let turnIndex = 0;
@@ -136,7 +142,28 @@ const RUNTIME: str = r##"(function (send) {
 	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context"];
 
-	const api = (path, found, heard) => new Proxy({
+	// The commands under the names they are typed with: two of one name become `name:1` and `name:2`.
+	const named_commands = () => {
+		const all = [...commands.values()].flatMap((own) => [...own.values()]);
+		const seen = new Map(), taken = new Set();
+		return all.map((command) => {
+			const nth = (seen.get(command.name) ?? 0) + 1;
+			seen.set(command.name, nth);
+			let typed = all.filter((other) => other.name === command.name).length > 1 ? `${command.name}:${nth}` : command.name;
+			for (let suffix = nth + 1; taken.has(typed); suffix++) typed = `${command.name}:${suffix}`;
+			taken.add(typed);
+			return { ...command, typed };
+		});
+	};
+
+	const command_of = (text) => {
+		const space = text.indexOf(" "), name = space < 0 ? text.slice(1) : text.slice(1, space);
+		return { name, args: space < 0 ? "" : text.slice(space + 1), found: text.startsWith("/") ? named_commands().find(({ typed }) => typed === name) : undefined };
+	};
+	// Whether the model has something to answer. Another command isn't for the model.
+	const busy = ({ prompts }) => prompts.some(({ text, expand }) => !(expand && command_of(text).found));
+
+	const api = (path, found, heard, own) => new Proxy({
 		on(event, handler) {
 			if (!EVENTS.includes(event)) throw new Error(`Serum doesn't have the "${event}" event yet`);
 			if (loaded.has(path)) throw new Error("Serum can't add a handler after loading yet");
@@ -148,6 +175,29 @@ const RUNTIME: str = r##"(function (send) {
 			};
 		},
 		exec,
+		registerCommand(name, options) {
+			if (typeof name !== "string" || name.length === 0)
+				throw new Error(`Command registered by extension "${path}" must have a non-empty string name. Use pi.registerCommand("name", { description, handler }).`);
+			if (typeof options?.handler !== "function") throw new Error(`Command "/${name}" registered by extension "${path}" must define handler().`);
+			own.set(name, { name, path, ...options });
+		},
+		getCommands() {
+			if (!loaded.has(path)) throw new Error("Extension runtime not initialized. Action methods cannot be called during extension loading.");
+			return [
+				...named_commands().map(({ typed, description, path }) => ({ name: typed, description, source: "extension", sourceInfo: sourceOf(path, "cli") })),
+				...(facts.commands ?? []).map(({ name, description, source, path }) => ({ name, description, source, sourceInfo: sourceOf(path, "local") })),
+			];
+		},
+		sendUserMessage(content, options) {
+			if (!running) throw new Error("Serum can only use `pi.sendUserMessage` in a command so far");
+			const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
+			if (parts.some((part) => part.type !== "text")) throw new Error("Serum can't send images from an extension yet");
+			const text = parts.map((part) => part.text).join("\n"), expand = !!options?.expandPromptTemplates;
+			// In pi the first message is already being answered now, and a second one needs to say when it is meant.
+			if (busy(running) && options?.deliverAs !== "steer" && options?.deliverAs !== "followUp")
+				return running.post("trouble", "Extension error (<runtime>): Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
+			running.prompts.push({ text, expand });
+		},
 		registerTool(tool) {
 			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters))
 				throw new Error(`Tool "${tool.name}" registered by extension "${path}" must define an object parameter schema.`);
@@ -160,6 +210,7 @@ const RUNTIME: str = r##"(function (send) {
 		},
 	});
 
+	const sourceOf = (path, source) => ({ path, source, scope: "temporary", origin: "top-level", baseDir: path.slice(0, Math.max(0, path.lastIndexOf("/"))) });
 	const loaded = new Set();
 	const listen = (entry) => handlers.set(entry.event, [...(handlers.get(entry.event) ?? []), entry]);
 
@@ -170,19 +221,20 @@ const RUNTIME: str = r##"(function (send) {
 	});
 
 	const load = async (post, path, code) => {
-		const exports = {}, holder = { exports }, found = new Map(), heard = [];
+		const exports = {}, holder = { exports }, found = new Map(), heard = [], own = new Map();
 		const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
 		const script = __ts(code, path).replace(/\bimport\.meta\b/g, "__meta");
 		new Function("require", "module", "exports", "__filename", "__dirname", "__meta", script + "\n//# sourceURL=" + path)(
 			require, holder, exports, path, folder, { url: "file://" + encodeURI(path), filename: path, dirname: folder });
 		const factory = holder.exports?.default ?? holder.exports;
 		if (typeof factory !== "function") throw new Error("Extension does not export a valid factory function: " + path);
-		await factory(api(path, found, heard));
+		await factory(api(path, found, heard, own));
 		// Only now, so nothing is left of one that failed halfway.
 		for (const name of found.keys()) if (tools.has(name)) throw new Error(`Tool "${name}" conflicts with ${tools.get(name).path}`);
 		const added = [...found.values()].map(shown);
 		for (const [name, tool] of found) tools.set(name, { tool, path });
 		heard.forEach(listen);
+		commands.set(path, own);
 		loaded.add(path);
 		post("done", { tools: added, events: heard.map((entry) => entry.event) });
 	};
@@ -246,18 +298,40 @@ const RUNTIME: str = r##"(function (send) {
 		});
 		post("done", null);
 	};
+	// Answers `null` when no command is called that.
+	const command = async (post, text) => {
+		const { name, args, found } = command_of(text);
+		if (!found) return post("done", null);
+		// It could wake up now, and nothing would tell its messages from this command's.
+		for (const one of stuck.values()) {
+			post("trouble", `Extension error (command:${name}): Serum can't run it, because ${one} never finished`);
+			return post("done", []);
+		}
+		const own = running = { id: post.id, post, prompts: [] };
+		const ctx = Object.assign(contextOf(undefined), { isIdle: () => !busy(own), waitForIdle: async () => {
+			if (busy(own)) throw new Error("Serum can't wait for a prompt in a command yet");
+		} });
+		try { await found.handler(args, ctx); }
+		catch (error) { post("trouble", `Extension error (command:${name}): ${about(error)}`); }
+		// Serum may have given up on this one, and another may be running.
+		if (running === own) running = null;
+		post("done", own.prompts);
+	};
 	const session = async (post, about) => { facts = about; post("done", null); };
 
 	const say = (...message) => send(JSON.stringify(message));
 	const complain = (error) => { for (const { said } of calls.values()) return said.push(["trouble", `Extension error: ${about(error)}`]); };
 	const begin = (what, ...rest) => {
 		const id = ++lastCall, said = [], controller = new AbortController();
-		calls.set(id, { said, controller });
+		const call = { said, controller, over: false, name: what === "command" ? `/${command_of(rest[0]).name}` : "another handler" };
+		calls.set(id, call);
 		// What it says after its answer reaches nobody.
 		const post = (...message) => { said.push(message); };
 		post.signal = controller.signal;
+		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session })[what](post, ...rest).catch((error) => post("failed", about(error)));
+		({ load, execute, prepare, emit, session, command })[what](post, ...rest).catch((error) => post("failed", about(error)))
+			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {
 		// What the call `id` has said, what the host should do, and how long nothing will happen in here.
@@ -280,6 +354,13 @@ const RUNTIME: str = r##"(function (send) {
 			}
 			const alive = waiting.size > 0 || [...timers.values()].some((entry) => !entry.idle);
 			say("wait", fired ? 0 : next ? Math.max(0, next[1].at - now) : 1000, fired || alive);
+		},
+		// Nobody waits for the call `id` any more. What its code does later belongs to no call.
+		drop(id) {
+			const call = calls.get(id);
+			calls.delete(id);
+			if (call && !call.over) stuck.set(id, call.name);
+			if (running?.id === id) running = null;
 		},
 		stop(id) { calls.get(id)?.controller.abort(); },
 		answer(id, value) { const resolve = waiting.get(id); waiting.delete(id); resolve?.(value); },

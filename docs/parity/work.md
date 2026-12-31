@@ -485,9 +485,9 @@ See [README.md](README.md) for how to read and update a row.
 | W345 | todo | `pi.setSessionName()` names the session | extensions.md:1718 | ca/suite/regressions/3686-session-name-event, ca/suite/regressions/5996-session-name-newlines | - |
 | W346 | todo | `pi.getSessionName()` returns the session name | extensions.md:1726 | ca/session-manager/session-name | - |
 | W347 | todo | `pi.setLabel()` sets or clears an entry's label | extensions.md:1737 | ca/session-manager/labels | - |
-| W348 | todo | `pi.registerCommand()` adds a slash command with optional argument completion | extensions.md:1754 | ca/extensions-discovery, ca/extensions-runner | - |
+| W348 | different | `pi.registerCommand()` adds a slash command with optional argument completion | extensions.md:1754 | ca/extensions-discovery, ca/extensions-runner | Serum: `commands: the last of one extension counts, and those of two are numbered` and side by side with pi 1.12.0. `getArgumentCompletions` waits for `serum chat` |
 | W349 | todo | Extension commands with the same name all stay available with a number suffix such as `:1` | extensions.md:1754 | ca/extensions-runner, ca/resource-loader | - |
-| W350 | todo | `pi.getCommands()` lists extension commands, templates and skills with their source | extensions.md:1789 | - | built-in commands are not listed |
+| W350 | different | `pi.getCommands()` lists extension commands, templates and skills with their source | extensions.md:1789 | - | Serum: `commands: the last of one extension counts, and those of two are numbered`. For prompts and skills, `sourceInfo` always says `local` and `temporary` |
 | W351 | todo | `pi.registerMessageRenderer()` draws custom messages in the chat | extensions.md:1822, extensions.md:3209 | ca/extensions-runner, ca/custom-message | terminal only |
 | W352 | todo | `pi.registerMarkdownTransformer()` rewrites Markdown for display only, by message type | extensions.md:1826 | ca/extensions-runner, ca/assistant-message, ca/user-message, ca/collapsible-message-components, ca/custom-message | stored messages stay unchanged |
 | W353 | todo | `pi.registerEntryRenderer()` draws custom session entries in the chat | extensions.md:1862, extensions.md:3209 | ca/extensions-runner, ca/extensions-discovery | terminal only |
