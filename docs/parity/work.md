@@ -451,7 +451,7 @@ See [README.md](README.md) for how to read and update a row.
 | W321 | todo | `ctx.sessionManager` gives read-only access to entries, the branch, the leaf and the session file | extensions.md:1163, extensions.md:1203 | - | - |
 | W322 | todo | `ctx.modelRegistry` finds models, resolves their login, and makes text, classifier and image requests | extensions.md:1216 | ca/compaction-extensions-example | - |
 | W323 | todo | `ctx.model`, `ctx.thinkingLevel` and `ctx.scopedModels` report the current model choices | extensions.md:1216 | ca/extensions-runner | - |
-| W324 | todo | `ctx.signal` is the abort signal of the current run | extensions.md:1230 | ca/extensions-runner | undefined while idle |
+| W324 | matched | `ctx.signal` is the abort signal of the current run | extensions.md:1230 | ca/extensions-runner | Serum: `a tool hears that the run was stopped` |
 | W325 | todo | `ctx.isIdle()`, `ctx.abort()` and `ctx.hasPendingMessages()` report and stop activity | extensions.md:1255 | ca/suite/regressions/6363-agent-settled-event, ca/suite/agent-session-boundaries, ca/suite/regressions/8935-parallel-preflight-abort | - |
 | W326 | todo | `ctx.shutdown()` asks Pi to exit once it is idle; it does nothing in print mode | extensions.md:1259 | ca/rpc-prompt-response-semantics | - |
 | W327 | todo | `ctx.getContextUsage()` returns used tokens and share of the window | extensions.md:1277 | ca/agent-session-stats, ca/trigger-compact-extension | may be unknown after compaction |
@@ -493,7 +493,7 @@ See [README.md](README.md) for how to read and update a row.
 | W353 | todo | `pi.registerEntryRenderer()` draws custom session entries in the chat | extensions.md:1862, extensions.md:3209 | ca/extensions-runner, ca/extensions-discovery | terminal only |
 | W354 | todo | `pi.registerShortcut()` adds a keyboard shortcut; reserved keys are refused and other conflicts warn | extensions.md:1882 | ca/extensions-runner, ca/extensions-discovery | terminal only |
 | W355 | todo | `pi.registerFlag()` adds a boolean or text command-line flag with a default | extensions.md:1895 | ca/extensions-runner, ca/extensions-discovery | the first of two flags with one name wins |
-| W356 | todo | `pi.exec()` runs a program with timeout, abort, folder and an output cap of 256 MiB | extensions.md:1914 | ca/exec, ca/exec-runtime-limit, ca/exec-utf8-chunks | kills after 5 seconds; signals become exit code 128+n |
+| W356 | different | `pi.exec()` runs a program with timeout, abort, folder and an output cap of 256 MiB | extensions.md:1914 | ca/exec, ca/exec-runtime-limit, ca/exec-utf8-chunks | Serum keeps 32 MiB at most, because the output has to fit into the extensions' memory. The rest is as pi: `exec: runs a program as pi does, and says how it ended`, and side by side with pi 1.12.0 |
 | W357 | todo | `pi.getActiveTools()` and `pi.getAllTools()` list tools with their exposure and source | extensions.md:1925 | ca/agent-session-dynamic-tools, ca/suite/agent-session-tool-orchestration | - |
 | W358 | todo | `pi.setActiveTools()` changes the active tools from the next request, ignoring unknown names | extensions.md:1925 | ca/suite/regressions/6162-extension-active-tools-next-turn, ca/system-prompt-updates | - |
 | W359 | todo | `pi.registerPendingNamespace()` announces tools that are still connecting, and `getPendingNamespaces()` lists them | extensions.md:1957 | ca/suite/agent-session-codemode, ca/suite/agent-session-mcp | scripts wait up to a minute |

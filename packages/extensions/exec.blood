@@ -1,0 +1,262 @@
+/// serum.extensions — running a program for an extension (pi `core/exec.ts`).
+namespace serum.extensions
+
+/// How long a quiet pipe is waited for once the program is gone. Something it started may hold it open.
+const QUIET_NS: u64 = 100_000_000
+/// How long a program has to end by itself after SIGTERM.
+const KILL_NS: u64 = 5_000_000_000
+/// The same once the run was stopped. Serum itself ends two seconds after Ctrl+C.
+const HURRY_NS: u64 = 1_000_000_000
+/// More than this wouldn't fit into the VM. pi's limit is 256 MiB.
+const MOST_OUTPUT: u64 = 32 * 1024 * 1024
+
+/// A program that an extension started. No call owns it: whichever is waiting looks after all of them.
+linear struct Program {
+    vm: u64,
+    /// The number of the request in the VM.
+    id: u64,
+    child: std.sys.IoChild,
+    out: std.bytes.Bytes,
+    err: std.bytes.Bytes,
+    out_open: bool = true,
+    err_open: bool = true,
+    most: u64,
+    /// When it has run too long.
+    ends_at: Option<u64>,
+    /// Started after the run was stopped, to clean up. It gets its time.
+    cleans_up: bool,
+    exit: Option<std.sys.Exit> = Option.None,
+    killed_at: Option<u64> = Option.None,
+    /// When it was first seen after the run was stopped.
+    hurried_at: Option<u64> = Option.None,
+    quiet_since: u64,
+    truncated: bool = false,
+}
+
+/// Starts the program in `ask` (`command`, `args`, `cwd`, `timeout`, `maxBuffer`) and adds it to `running`. When it
+/// can't start, that is the result.
+fn start_program(mut running: Vec<Program>, vm: u64, id: u64, ask: std.json.Value, cleans_up: bool) -> Option<str> needs { std.sys.Clock, std.sys.Process } {
+    let args = elements(field(ask, "args")).map { arg => arg.as_str() ?? "" }
+    let program = field(ask, "command").as_str() ?? ""
+    let start = std.sys.Command { cwd: field(ask, "cwd").as_str() ?? "", args, ..std.sys.command(program) }
+    let child = std.sys.spawn_io(start, std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        ..std.sys.SpawnOptions.piped()
+    }) catch { e => return .Some(exec_result("", not_started(program, e), 1, false, false)) }
+    let now = std.sys.Clock.now()
+    let limit = field(ask, "timeout").as_u64() ?? 0
+    running.push_linear(Program {
+        vm,
+        id,
+        child: move child,
+        out: std.bytes.Bytes.new(),
+        err: std.bytes.Bytes.new(),
+        most: std.num.min(field(ask, "maxBuffer").as_u64() ?? MOST_OUTPUT, MOST_OUTPUT),
+        ends_at: if limit > 0 { .Some(now + limit * 1_000_000) } else { .None },
+        cleans_up,
+        quiet_since: now,
+    })
+    .None
+}
+
+/// Looks once at every program of `vm`: takes what it wrote, ends it when it has to, and gives back the results of
+/// those that are done. `hurry` when the run was stopped.
+fn look_at_programs(mut running: Vec<Program>, vm: u64, hurry: bool) -> Vec<(u64, str)> needs { std.sys.Clock, std.sys.Process } {
+    let done: Vec<(u64, str)> = []
+    let left = Vec.new_linear<Program>()
+    while !running.is_empty_linear() {
+        let program = running.pop_linear() catch { std.NotFound => break }
+        if program.vm == vm {
+            program.look(hurry)
+            if program.is_done() {
+                done.push((program.id, finish(move program)))
+                continue
+            }
+        }
+        left.push_linear(move program)
+    }
+    std.mem.swap(mut running, mut left)
+    left.drain_with { move none => forget(move none) }
+    done
+}
+
+/// Sends SIGTERM at once: the call that asked may be over before anyone looks at the programs again.
+fn stop_program(mut running: Vec<Program>, vm: u64, id: u64) needs { std.sys.Clock, std.sys.Process } {
+    for i in 0..running.len_linear() {
+        if running.items[i].vm == vm && running.items[i].id == id {
+            running.items[i].terminate(std.sys.Clock.now())
+        }
+    }
+}
+
+fn Program.terminate(mut p: Program, now: u64) needs { std.sys.Process } {
+    if p.exit.is_none() && p.killed_at.is_none() {
+        p.send(15)
+        p.killed_at = .Some(now)
+    }
+}
+
+fn Program.look(mut p: Program, hurry: bool) needs { std.sys.Clock, std.sys.Process } {
+    let now = std.sys.Clock.now()
+    if hurry && !p.cleans_up && p.hurried_at.is_none() {
+        p.hurried_at = .Some(now)
+    }
+    if p.exit.is_none() {
+        p.exit = p.child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+        p.quiet_since = now
+    }
+    if p.exit.is_none() {
+        let late = if p.ends_at is .Some(at) { now >= at } else { false }
+        if p.truncated || late {
+            p.terminate(now)
+        }
+        let too_slow = if p.killed_at is .Some(at) { now - at >= KILL_NS } else { false }
+        let last_call = if p.hurried_at is .Some(at) { now - at >= HURRY_NS } else { false }
+        if too_slow || last_call {
+            p.send(9)
+            p.killed_at = .Some(p.killed_at ?? now)
+        }
+    }
+    let before = p.out.len() + p.err.len()
+    if p.out_open {
+        let read: std.Result<u64, std.sys.IoError> = try p.child.read_stdout_within(mut p.out, 0)
+        p.out_open = still_open(read)
+    }
+    if p.err_open {
+        let read: std.Result<u64, std.sys.IoError> = try p.child.read_stderr_within(mut p.err, 0)
+        p.err_open = still_open(read)
+    }
+    let size = p.out.len() + p.err.len()
+    if size > before {
+        p.quiet_since = now
+    }
+    if size > p.most {
+        p.truncated = true
+        // What came last goes first.
+        let extra = size - p.most
+        let from_err = std.num.min(extra, p.err.len())
+        p.err = kept(p.err, p.err.len() - from_err)
+        p.out = kept(p.out, p.out.len() - (extra - from_err))
+        p.out_open = false
+        p.err_open = false
+    }
+}
+
+fn Program.send(p: Program, signal: i32) needs { std.sys.Process } {
+    // When it can't be reached it is already gone.
+    let _ = try std.sys.Process.kill(p.child.pid().to_u64(), signal)
+}
+
+fn Program.is_done(p: Program) -> bool needs { std.sys.Clock } {
+    p.exit.is_some() && (p.truncated || (!p.out_open && !p.err_open) || std.sys.Clock.now() - p.quiet_since >= QUIET_NS)
+}
+
+/// pi's `ExecResult` as JSON.
+fn finish(move program: Program) -> str needs { std.sys.Process } {
+    let code = if program.exit is .Some(how) { exit_code(how) } else { 1 }
+    let result = exec_result(
+        whole_text(program.out, program.truncated),
+        whole_text(program.err, program.truncated),
+        if program.truncated && code == 0 { 1 } else { code },
+        // pi says so even when it had just ended by itself.
+        program.killed_at.is_some() || program.truncated,
+        program.truncated,
+    )
+    forget(move program)
+    result
+}
+
+/// Closes the pipes. What still runs goes on without them, as when pi ends.
+fn forget(move program: Program) needs { std.sys.Process } {
+    let Program { child, .. } = move program
+    if child.detach() is .Err(left) {
+        let std.sys.IoDetachError { child: still, error: _ } = move left
+        still.abort()
+    }
+}
+
+/// When Serum ends. A program that was told to end has a second for it, and is then killed.
+fn forget_all(move programs: std.sync.Shared<std.sync.Mutex<Vec<Program>>>) needs { std.sys.Clock, std.sys.Process } {
+    programs.with_mutex { running => see_them_end(mut running) }
+    std.sync.Shared.release_mutex_with(move programs) { move all => all.drain_with { move program => forget(move program) } }
+}
+
+fn see_them_end(mut running: Vec<Program>) needs { std.sys.Clock, std.sys.Process } {
+    let started = std.sys.Clock.now()
+    // Not even SIGKILL ends a program that is stuck in the system.
+    while std.sys.Clock.now() - started < 2 * HURRY_NS {
+        let waits = false
+        for i in 0..running.len_linear() {
+            if running.items[i].killed_at.is_some() && running.items[i].exit.is_none() {
+                running.items[i].hurried_at = .Some(running.items[i].hurried_at ?? started)
+                running.items[i].look(true)
+                waits = waits || running.items[i].exit.is_none()
+            }
+        }
+        if !waits {
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000 })
+    }
+}
+
+fn kept(bytes: std.bytes.Bytes, len: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes.view_of()[0..len])
+    out
+}
+
+fn still_open(read: std.Result<u64, std.sys.IoError>) -> bool {
+    match read {
+        .Ok(count) => count > 0,
+        .Err(e) => e.kind == std.sys.IoKind.TimedOut,
+    }
+}
+
+/// The usual shell convention: 128 and the signal's number.
+fn exit_code(how: std.sys.Exit) -> u64 {
+    match how {
+        std.sys.Exit.Code { code } => code.to_u64(),
+        std.sys.Exit.Signal { number } => 128 + number.to_u64(),
+        std.sys.Exit.Unknown => 1,
+    }
+}
+
+/// As Node says it.
+fn not_started(program: str, error: std.sys.IoError) -> str {
+    if error.kind == std.sys.IoKind.NotFound {
+        "spawn $program ENOENT"
+    } else if error.kind == std.sys.IoKind.Denied {
+        "spawn $program EACCES"
+    } else {
+        "spawn $program failed"
+    }
+}
+
+/// `bytes` as text. A character cut in half at the end of `cut` output is left out.
+fn whole_text(bytes: std.bytes.Bytes, cut: bool) -> str {
+    let all = bytes.view_of()
+    let end = all.len()
+    if cut {
+        for back in 1..=std.num.min(3, all.len()) {
+            let byte = all[all.len() - back]
+            if byte >= 0xC0 {
+                let wants: u64 = if byte >= 0xF0 { 4 } else if byte >= 0xE0 { 3 } else { 2 }
+                if wants > back {
+                    end = all.len() - back
+                }
+                break
+            }
+            if byte < 0x80 {
+                break
+            }
+        }
+    }
+    std.text.from_utf8_lossy(all[0..end])
+}
+
+fn exec_result(out: str, err: str, code: u64, killed: bool, truncated: bool) -> str {
+    "{\"stdout\":${text_json(out)},\"stderr\":${text_json(err)},\"code\":$code,\"killed\":$killed,\"truncated\":$truncated}"
+}
