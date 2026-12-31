@@ -539,15 +539,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
     its own here.
   - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
   - Not here yet: strict tools and a tool choice.
-- 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`, `packages/ai/rs256.blood`): **Google Vertex AI**, from
+- 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
   pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
-  The sign-in follows pi-blood's `src/vertex.blood` and the signature is its `src/rs256.blood`, both at
-  `29ad5c4` and corrected against Google's library: the `us` and `eu` addresses, the token address, and what
-  is signed. Compared with pi over 11,470 random conversations, without a difference. 31 addresses, sign-ins
+  The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
+  and `eu` addresses, the token address, and what is signed. AWS-LC reads a service account's key and signs
+  with it, through a small C file: Blood's own bindings have no RS256. It's the library TLS already links.
+  So `serum.ai` links C code now, though its TLS is still `main`'s to provide. Compared with pi over 11,470 random conversations, without a difference. 31 addresses, sign-ins
   and sets of headers are the same too, signatures included.
   Different on purpose:
   - A token is kept until five minutes before it runs out, and thrown away when Google refuses it. pi gets a
     new one for every request.
+  - A token only counts in an answer that says it worked (a status from 200 to 299).
   - A login that doesn't work says which file it came from and what to do.
   - Without a key, or a login with a project and a location, Vertex isn't offered. pi says so when a prompt is
     sent, if a placeholder stands where the key would be.
