@@ -166,7 +166,7 @@ See [README.md](README.md) for how to read and update a row.
 | M136 | todo | /model searches the models whose providers have usable authentication | models.md:27, models.md:270 | ca/model-selector, ca/model-search, ca/model-registry | - |
 | M137 | todo | Ctrl+S in /model saves the highlighted model as the default for new sessions; a plain selection does not | models.md:27 | ca/model-selector, ca/suite/agent-session-model-extension | - |
 | M138 | todo | /thinking selects the thinking level, limited to levels the model supports; Ctrl+S saves the startup level | models.md:27 | ca/thinking-selector, ca/suite/agent-session-model-extension | - |
-| M139 | todo | Unsupported thinking levels are clamped to a supported one | models.md:128 | ca/suite/agent-session-model-extension, ai/sampling-options | - |
+| M139 | matched | Unsupported thinking levels are clamped to a supported one | models.md:128 | ca/suite/agent-session-model-extension, ai/sampling-options | serum/catalog_tests "effort" |
 | M140 | todo | Thinking levels are off, minimal, low, medium, high, xhigh and max; xhigh and max are offered only by models that opt in | models.md:114 | ai/supports-xhigh, ai/max-thinking, ca/max-thinking | - |
 | M141 | todo | Ctrl+P cycles through available models | models.md:27 | ca/suite/agent-session-model-extension | - |
 | M142 | todo | /scoped-models picks which models the cycle uses and in what order, and saves it | models.md:27 | ca/scoped-models-selector, ca/suite/regressions/3217-scoped-model-order | - |
@@ -184,12 +184,12 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M151 | todo | Pi ships a bundled model catalog and overlays newer catalog data from pi.dev | models.md:5 | ca/remote-catalog-provider, ca/model-catalog-protocol, ai/catalog-import-boundary | network refresh |
-| M152 | todo | Cached catalog data stays available offline | models.md:5 | ca/models-store, ca/remote-catalog-provider, ai/models-runtime | - |
+| M152 | matched | Cached catalog data stays available offline | models.md:5 | ca/models-store, ca/remote-catalog-provider, ai/models-runtime | serum/catalog_tests "a refreshed list is saved" |
 | M153 | todo | pi update --models forces a catalog refresh | models.md:5 | ca/package-command-paths | - |
 | M154 | todo | Catalog refresh uses ETags, a freshness window, and keeps the old list after a transient failure | - | ca/remote-catalog-provider | - |
 | M155 | todo | A catalog refresh runs in the background, is shared by concurrent callers and can be cancelled | - | ca/model-catalog-refresh, ca/suite/regressions/7301-stalled-availability-refresh, ca/suite/regressions/7443-model-command-cached-match | - |
 | M156 | todo | /model names each catalog that failed to refresh | - | ca/model-selector | - |
-| M157 | todo | Catalog model types Pi does not know are dropped instead of failing the refresh | - | ai/model-types, ca/remote-catalog-provider | - |
+| M157 | matched | Catalog model types Pi does not know are dropped instead of failing the refresh | - | ai/model-types, ca/remote-catalog-provider | ai/litellm_models_tests "only chat models" |
 | M158 | todo | The build generates the catalog from provider data with prices, limits and thinking levels, and rejects invalid data | - | ai/model-data-validation, ai/model-catalog-types, ai/image-model-data, ai/claude-model-generation, ai/fireworks-model-generation, ai/google-model-generation, ai/opencode-model-generation, ai/openrouter-reasoning-options, ai/reasoning-options | build-time tooling |
 
 ## Local endpoints
