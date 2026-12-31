@@ -596,7 +596,7 @@ See [README.md](README.md) for how to read and update a row.
 | M466 | todo | Streams over pi-messages, the protocol of Radius and other Pi gateways | - | ai/pi-messages | - |
 | M467 | todo | Parses SSE correctly for any chunking and line ending | - | ai/sse | - |
 | M468 | todo | Tool-call arguments are shown while still partial and parsed fully at the end; malformed final JSON is rejected | custom-provider.md:178 | ai/streaming-json, ai/streaming-tool-arguments, ai/json-parse, ai/openai-responses-partial-json-cleanup | - |
-| M469 | todo | Tool arguments are validated and loosely typed values coerced, with errors listed by path | - | ai/validation, ai/validation-probes | packages/ai/README.md, Validating Tool Arguments |
+| M469 | matched | Tool arguments are validated and loosely typed values coerced, with errors listed by path | - | ai/validation, ai/validation-probes | packages/ai/README.md, Validating Tool Arguments; Serum: `agent/validate_args_tests.blood`; `format` follows |
 | M470 | todo | Provider SDKs load only on the first request to their API | - | ai/lazy-module-load, ai/models-entry | packages/ai/README.md, Bundling and Tree Shaking |
 | M471 | todo | A custom fetch can be passed for HTTP requests | - | ai/fetch-option | - |
 | M472 | todo | transformHeaders gets the final say over request headers | - | ai/models-runtime, ai/images-models, ca/model-runtime-auth-options | library only; packages/ai/README.md, Transforming Request Headers |
@@ -683,14 +683,14 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M526 | todo | Builders produce plain JSON Schema with static types, including recursive schemas, bytes and bigint | - | schema/builders | packages/schema/README.md, Builders; static types are TypeScript-only |
-| M527 | todo | Schemas compile without eval and check drafts 2020-12 and 7 | - | schema/conformance, schema/validator | packages/schema/README.md; passes 2,222 of 2,223 core tests |
-| M528 | todo | Errors are listed as JSON Pointer paths at the missing or unknown field | - | schema/validator | packages/schema/README.md |
+| M526 | different | Builders produce plain JSON Schema with static types, including recursive schemas, bytes and bigint | - | schema/builders | packages/schema/README.md, Builders; static types are TypeScript-only; Serum schemas are plain JSON; the builders serve TypeScript types |
+| M527 | matched | Schemas compile without eval and check drafts 2020-12 and 7 | - | schema/conformance, schema/validator | packages/schema/README.md; passes 2,222 of 2,223 core tests; Serum: `schema/suite_tests.blood`, the same answers as pi on all core cases |
+| M528 | matched | Errors are listed as JSON Pointer paths at the missing or unknown field | - | schema/validator | packages/schema/README.md; Serum: `schema/suite_tests.blood` |
 | M529 | todo | Formats are checked only when supplied, and unresolved $refs throw or reject by option | - | schema/validator | packages/schema/README.md, Options |
-| M530 | todo | Coercion converts loosely typed values in three passes without changing the input | - | schema/coerce, schema/coerce-typebox | packages/schema/README.md, Coercion |
-| M531 | todo | TypeBox 1.x schemas compile as they are and keep their static types | - | schema/typebox-static, schema/validator | packages/schema/README.md, TypeBox schemas |
-| M532 | todo | equal() compares JSON values structurally | - | schema/equal | packages/schema/README.md, Values |
-| M533 | todo | Repeated types and patterns share their compiled checks | - | schema/shared | internal memory optimisation |
+| M530 | matched | Coercion converts loosely typed values in three passes without changing the input | - | schema/coerce, schema/coerce-typebox | packages/schema/README.md, Coercion; Serum: `schema/suite_tests.blood` |
+| M531 | different | TypeBox 1.x schemas compile as they are and keep their static types | - | schema/typebox-static, schema/validator | packages/schema/README.md, TypeBox schemas; TypeBox is a TypeScript library; the JSON it produces compiles |
+| M532 | matched | equal() compares JSON values structurally | - | schema/equal | packages/schema/README.md, Values; Serum: `serum.schema.equal` |
+| M533 | different | Repeated types and patterns share their compiled checks | - | schema/shared | internal memory optimisation; Patterns are shared within one schema, not across schemas |
 
 ## Telemetry library
 

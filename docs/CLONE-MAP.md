@@ -14,7 +14,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 | `ai` | ~32k | `packages/ai` | Port **one provider only** (whichever we use). Skip the catalog sprawl (`models.generated.ts`, bedrock, images) until needed. `@derive(std.Json)` replaces most serde code. Needs `crypto.awslc`/`tls.awslc`. |
 | `tui` | ~21k | `packages/tui` | **Decided 2026-12-31: adapter, not port.** Blood `tui`+`terminal` cover pi's renderer half (diffing, raw mode, Kitty input, `VList` scrollback, headless `TestApp`); port only editor semantics + markdown-transcript widget behavior (~3–5k LOC). See docs/tui-evaluation.md. |
 | `mcp` | ~5.9k | `packages/mcp` | **Decided 2026-12-31: use Blood's `mcp` family as-is + thin adapter (~400–700 LOC).** Protocol layer fully covered (`mcp.client`/`.stdio`/`.http`/`.oauth`); port 5 small helpers when tools register MCP servers; defer ~5k agent bridge to the coding-agent slice. See docs/mcp-evaluation.md. |
-| `schema` | ~4.9k | — | Likely `std.json` + `@derive` + Blood's json-schema support. Decide in Phase 2. |
+| `schema` | ~4.9k | `serum.schema` | Ported. `blood pkg search` has no JSON Schema validator. |
 | `telemetry` | ~1.6k | — | Maps to `std.Log` + Blood `otel`/`metrics` packages. Add `packages/telemetry` only when wiring spans. |
 | `durable` | ~38k | — | Deferred. If wanted later, maps to Blood `sql`/`bsqlite` + a commit log; big divergence candidate. |
 | `env` | ~3.9k | — | Deferred; remote-exec is a harness decision we haven't made. |
@@ -89,9 +89,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `details`/`usage`/`durationMs`, so those stay on `tool_execution_end`; pi's
   `records how long execute() took` assertion is adapted to the event. Add the fields in the `ai`
   slice and the loop will forward them.
-- 2026-12-31 — `agent`: **argument validation is hand-rolled** (`validate_args`: `type`,
-  `required`, declared property `type`s). `blood pkg search schema|jsonschema|validate` on
-  2026-12-31 offers only `grammar` (an output constraint, ffi), no argument validator.
+- 2026-12-31 — `agent`: tool arguments go through `serum.schema` before a tool runs, with pi's error
+  text. The schema is compiled for every call; pi keeps one compiled copy per tool.
 - 2026-12-31 — `agent`: **tool updates are drained at settle time**, not pumped while `execute`
   runs (a per-call channel plus a drain loop). Order and drop-after-settle semantics match pi;
   liveness does not. Upgrade path: a pump fork per call once a tool needs live progress.
@@ -195,3 +194,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   loop runs calls that share one in order. Two divergences:
   - A call waits as a whole, so it also starts looking its file up only when its turn comes.
   - Two calls that share no file still wait for each other when a third shares a file with both.
+- 2026-12-31 — `serum.schema`: **JSON Schema (drafts 2020-12 and 7) with pi's messages and argument
+  repair** (pi `packages/schema`). `packages/schema/fixtures/` holds pi's answers to the JSON Schema
+  project's test suite and to every call pi's own schema tests make. Divergences:
+  - `format` is not checked yet. It is the next slice.
+  - No builders (`obj`, `str`, ...): they exist to give TypeScript static types. Schemas here are JSON.
+    For the same reason there are no `bigint`, `undefined` or byte values.
+  - A schema that applies itself to the same value for ever (`{"$ref": "#"}`) refuses the value at that
+    place, or fails to compile when unresolved `$ref`s do. Pi reports JavaScript's stack overflow; here
+    that would end the program.
+  - In draft 7, keywords beside a `$ref` are ignored for repairs too. Pi ignores them when checking but
+    still repairs by them.
+  - Patterns are JavaScript's, translated for Blood's `regex`. One that needs lookaround or a
+    back-reference stops at a step limit and then doesn't match, where JavaScript would hang. The reason
+    given for a malformed pattern is in Blood's words.

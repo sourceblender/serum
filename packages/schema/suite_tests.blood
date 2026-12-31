@@ -1,0 +1,156 @@
+/// serum.schema — the JSON Schema project's own tests (`fixtures/suite*.jsonl`), and every call pi's
+/// schema tests make (`fixtures/recorded.jsonl`). Each line holds pi's answer, recorded by running pi.
+/// See `fixtures/README.md`.
+namespace serum.schema
+
+fn draft_of(line: std.json.Value) -> Draft {
+    if text_at(line, "draft") == .Some("7") { Draft.Draft7 } else { Draft.Draft2020 }
+}
+
+fn lines_of(name: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let out: Vec<std.json.Value> = []
+    for line in std.sys.Fs.read_text("packages/schema/fixtures/$name")?.lines() {
+        out.push(std.json.Value.parse(line)?)
+    }
+    out
+}
+
+fn suite_documents() -> Vec<(str, std.json.Value)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let all = std.json.Value.parse(std.sys.Fs.read_text("packages/schema/fixtures/suite-schemas.json")?)?
+    let out: Vec<(str, std.json.Value)> = []
+    if all is std.json.Value.Object { keys, values } {
+        for i in 0..keys.view_of().len() {
+            out.push((keys.view_of()[i].clone(), values.view_of()[i].clone()))
+        }
+    }
+    out
+}
+
+/// `errors` in the recorded form: `[[path, keyword, message], ...]`.
+fn as_recorded(errors: Vec<ValidationError>) -> str {
+    let rows: Vec<str> = []
+    for e in errors {
+        rows.push("[${std.json.encode(e.path)},${std.json.encode(e.keyword)},${std.json.encode(e.message)}]")
+    }
+    "[${std.text.join(rows, ",")}]"
+}
+
+/// Runs one group of the suite; returns what differs from pi.
+fn differences(group: std.json.Value, documents: Vec<(str, std.json.Value)>) -> Vec<str> {
+    let out: Vec<str> = []
+    let name = "${text_at(group, "file") ?? ""} > ${text_at(group, "name") ?? ""}"
+    let .Some(schema) = group.get_view("schema") else { return ["$name: no schema"] }
+    let .Some(std.json.Value.List { items: tests }) = group.get_view("tests") else { return ["$name: no tests"] }
+    let options = Options { draft: draft_of(group), schemas: documents.clone() }
+    let compiled = Schema.compile(schema, options) catch {
+        SchemaError { message } => return ["$name: does not compile: $message"]
+    }
+    for case in tests.view_of() {
+        let .Some(value) = case.get_view("value") else { continue }
+        let .Some(expected) = case.get_view("errors") else { continue }
+        let got = as_recorded(compiled.errors(value))
+        if got != expected.encode() {
+            out.push("$name > ${text_at(case, "name") ?? ""}\n  pi:    ${expected.encode()}\n  serum: $got")
+        }
+    }
+    out
+}
+
+test "the JSON Schema test suite gives pi's answers and messages" {
+    provide { std.sys.Host } {
+        let documents = suite_documents()?
+        let wrong: Vec<str> = []
+        for group in lines_of("suite.jsonl")? {
+            for line in differences(group, documents) {
+                wrong.push(line.clone())
+            }
+        }
+        std.sys.Stdio.eprintln(std.text.join(wrong, "\n"))
+        assert wrong.is_empty()
+    }
+}
+
+test "patterns mean what they mean in JavaScript" {
+    provide { std.sys.Host } {
+        let lines = lines_of("patterns.jsonl")?
+        let all = lines[lines.len() - 1].get_view("texts")
+        let .Some(std.json.Value.List { items: texts }) = all else { assert false; return }
+        let wrong: Vec<str> = []
+        for line in lines.view_of() {
+            let .Some(source) = text_at(line, "pattern") else { continue }
+            let .Some(expected) = line.get_view("matches") else { continue }
+            let pattern = JsPattern.compile(source) catch {
+                SchemaError { message } => {
+                    wrong.push(message.clone())
+                    continue
+                }
+            }
+            for text in texts.view_of() {
+                let subject = text.as_str() ?? ""
+                let should = texts_in(expected).contains(subject)
+                if pattern.matches(subject) != should {
+                    wrong.push("/$source/ on ${text.encode()}: JavaScript says $should")
+                }
+            }
+        }
+        std.sys.Stdio.eprintln(std.text.join(wrong, "\n"))
+        assert wrong.is_empty()
+    }
+}
+
+/// The schema of a recorded call, compiled as that call compiled it.
+fn compiled(line: std.json.Value) -> Schema fails { SchemaError } {
+    let documents: Vec<(str, std.json.Value)> = []
+    if line.get_view("schemas") is .Some(std.json.Value.Object { keys, values }) {
+        for i in 0..keys.view_of().len() {
+            documents.push((keys.view_of()[i].clone(), values.view_of()[i].clone()))
+        }
+    }
+    let reject = if line.get_view("reject") is .Some(flag) { flag.as_bool() == .Some(true) } else { false }
+    let .Some(schema) = line.get_view("schema") else { fail SchemaError { message: "no schema" } }
+    Schema.compile(schema, Options { draft: draft_of(line), schemas: documents, reject_unresolved: reject })?
+}
+
+/// What serum answers to a recorded call, in the recorded form.
+fn answer(line: std.json.Value) -> std.json.Value fails { SchemaError, std.json.Bad } {
+    let s = compiled(line)?
+    let .Some(value) = line.get_view("value") else { fail SchemaError { message: "no value" } }
+    match text_at(line, "op") ?? "" {
+        "check" => std.json.Value.Bool { value: s.check(value) },
+        "errors" => std.json.Value.parse(as_recorded(s.errors(value)))?,
+        "coerce" => s.coerce(value),
+        "convert" => {
+            let given = plain(value)
+            s.repair(Pass.Convert, s.root, given, mut Repair {}) ?? given
+        }
+        _ => {
+            match s.parse(value) {
+                Parsed.Valid { value: repaired } => std.json.Value.parse("{\"ok\":true,\"value\":${repaired.encode()}}")?,
+                Parsed.Invalid { errors } => std.json.Value.parse("{\"ok\":false,\"errors\":${as_recorded(errors)}}")?,
+            }
+        }
+    }
+}
+
+test "every call pi's own schema tests make gets pi's answer" {
+    provide { std.sys.Host } {
+        let wrong: Vec<str> = []
+        for line in lines_of("recorded.jsonl")? {
+            let .Some(expected) = line.get_view("result") else { continue }
+            // `format` is not checked yet.
+            let text = line.encode()
+            if text.contains("\"formats\":true") && text.contains("\"format\":") {
+                continue
+            }
+            let got = answer(line) catch {
+                SchemaError { message } => std.json.Value.Str { value: message.clone() }
+                _ => ?
+            }
+            if !equal(got, expected) {
+                wrong.push("${text_at(line, "op") ?? ""} ${text_at(line, "test") ?? ""}\n  ${if line.get_view("schema") is .Some(x) { x.encode() } else { "" }}\n  value ${if line.get_view("value") is .Some(x) { x.encode() } else { "" }}\n  pi ${expected.encode()}\n  serum ${got.encode()}")
+            }
+        }
+        std.sys.Stdio.eprintln(std.text.join(wrong, "\n"))
+        assert wrong.is_empty()
+    }
+}

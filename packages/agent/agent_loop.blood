@@ -223,101 +223,40 @@ pub fn declare_tool_changes(context: AgentContext, move pending: Vec<serum.ai.Me
 // Argument validation (pi `validateToolArguments`)
 // ---------------------------------------------------------------------------
 
-fn json_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
-    try {
-        .Some(value.get(key)?)
-    } catch {
-        NotFound => Option.None,
+/// The arguments a tool runs with: repaired towards its schema and checked, or the error the model
+/// reads. A `$ref` that names nothing refuses only values at its place; one bad corner of an MCP
+/// server's schema should not make every call fail.
+fn validate_args(tool: AgentTool, call: ToolCall, args: std.json.Value) -> std.Result<std.json.Value, ValidationError> {
+    if call.arguments_error is .Some(error) {
+        return .Err(ValidationError { message: "Invalid arguments for tool \"${call.name}\": $error" })
     }
-}
-
-fn json_kind(value: std.json.Value) -> str {
-    match value {
-        std.json.Value.Null => "null",
-        std.json.Value.Bool { .. } => "boolean",
-        std.json.Value.Number { .. } => "number",
-        std.json.Value.Str { .. } => "string",
-        std.json.Value.List { .. } => "array",
-        std.json.Value.Object { .. } => "object",
+    let schema = serum.schema.Schema.compile(tool.parameters, serum.schema.Options { reject_unresolved: true }) catch {
+        serum.schema.SchemaError { message } => return .Err(ValidationError { message: message.clone() })
     }
-}
-
-fn kind_matches(want: str, value: std.json.Value) -> bool {
-    if want == "integer" {
-        return json_kind(value) == "number"
-    }
-    want == json_kind(value)
-}
-
-/// Minimal JSON Schema check over the subset pi's tools use: `type: object`, `required`, and
-/// declared property `type`s. Hand-rolled: `blood pkg search schema`/`jsonschema`/`validate` on
-/// 2026-12-31 offers only `grammar` (output constraint, ffi), no argument validator.
-pub fn validate_args(schema: std.json.Value, args: std.json.Value) -> std.Result<std.json.Value, ValidationError> {
-    match json_field(schema, "type") {
-        .Some(declared) => {
-            let want = declared.as_str() ?? ""
-            if want.len() > 0 && !kind_matches(want, args) {
-                return .Err(ValidationError { message: "arguments must be a JSON ${want}" })
+    match schema.parse(args) {
+        serum.schema.Parsed.Valid { value } => .Ok(value.clone()),
+        serum.schema.Parsed.Invalid { errors } => {
+            let lines: Vec<str> = []
+            for error in errors {
+                lines.push("  - ${dotted(error.path)}: ${error.message}")
             }
+            .Err(ValidationError {
+                message: "Validation failed for tool \"${call.name}\":\n${std.text.join(lines, "\n")}\n\nReceived arguments:\n${serum.schema.pretty_json(args)}",
+            })
         }
-        .None => (),
     }
-    match json_field(schema, "required") {
-        .Some(required) => {
-            match required {
-                std.json.Value.List { items } => {
-                    for item in items.view_of() {
-                        let name = item.as_str() ?? ""
-                        if !has_field(args, name) {
-                            return .Err(ValidationError { message: "missing required argument ${name}" })
-                        }
-                    }
-                }
-                _ => (),
-            }
-        }
-        .None => (),
-    }
-    match json_field(schema, "properties") {
-        .Some(properties) => {
-            match properties {
-                std.json.Value.Object { keys, values } => {
-                    let at: u64 = 0
-                    for key in keys.view_of() {
-                        let property_schema = values.view_of()[at]
-                        match json_field(args, key) {
-                            .Some(actual) => {
-                                match json_field(property_schema, "type") {
-                                    .Some(declared) => {
-                                        let want = declared.as_str() ?? ""
-                                        if want.len() > 0 && !kind_matches(want, actual) {
-                                            return .Err(ValidationError {
-                                                message: "argument ${key} must be a JSON ${want}",
-                                            })
-                                        }
-                                    }
-                                    .None => (),
-                                }
-                            }
-                            .None => (),
-                        }
-                        at += 1
-                    }
-                }
-                _ => (),
-            }
-        }
-        .None => (),
-    }
-    .Ok(args.clone())
 }
 
-/// Whether `value` is an object carrying `key`.
-fn has_field(value: std.json.Value, key: str) -> bool {
-    match json_field(value, key) {
-        .Some(_) => true,
-        .None => false,
+/// A JSON Pointer the way the model sees it: `/edits/0/oldText` is `edits.0.oldText`.
+fn dotted(pointer: str) -> str {
+    if pointer.is_empty() {
+        return "root"
     }
+    let steps: Vec<str> = []
+    for step in pointer[1..].clone().split("/") {
+        steps.push(step.clone().replace("~1", "/").replace("~0", "~"))
+    }
+    std.text.join(steps, ".")
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +299,7 @@ fn prepare_tool_call(
         }
     }
     let prepared_args = Tools.prepare_arguments(call.name.clone(), call.arguments.clone())
-    let validated = validate_args(tool.parameters.clone(), prepared_args)
+    let validated = validate_args(tool, call, prepared_args)
     let args = match validated {
         .Ok(args) => args,
         .Err(error) => {

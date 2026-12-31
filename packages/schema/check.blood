@@ -1,0 +1,733 @@
+/// serum.schema — does a value fit, and if not, why (pi `packages/schema/src/{checks,annotations,explain}.ts`).
+///
+/// Pi compiles a schema to closures for speed and explains failures with a second walk. Here `fits`
+/// is the plain walk, and `explain` runs only for a value that failed.
+namespace serum.schema
+
+/// What `unevaluatedProperties` and `unevaluatedItems` need to know: the parts of the value some
+/// keyword already looked at. Only filled in while `tracking`.
+struct Seen {
+    tracking: bool = false,
+    all_properties: bool = false,
+    properties: std.Set<str> = std.Set.new(),
+    all_items: bool = false,
+    /// The first this many items were looked at.
+    items: u64 = 0,
+    /// Single items `contains` matched.
+    matched: std.Set<u64> = std.Set.new(),
+}
+
+fn Seen.merge(mut into: Seen, from: Seen) {
+    into.all_properties = into.all_properties || from.all_properties
+    into.all_items = into.all_items || from.all_items
+    into.items = std.num.max(into.items, from.items)
+    for key in from.properties.items_view() {
+        let _ = into.properties.insert(key.clone())
+    }
+    for i in from.matched.items_view() {
+        let _ = into.matched.insert(i)
+    }
+}
+
+/// How many `$dynamicRef`s may be open at once before one is taken to be endless.
+const DYNAMIC_LIMIT: u64 = 512
+
+/// State of one check.
+struct Walk {
+    /// The documents entered on the way here, outermost first; only for schemas with `$dynamicRef`.
+    scope: Vec<u32> = [],
+    dynamic_depth: u64 = 0,
+}
+
+/// Whether `value` fits the schema.
+pub fn Schema.check(s: Schema, value: std.json.Value) -> bool {
+    s.fits_alone(s.root, value, mut Walk {})
+}
+
+/// Why `value` does not fit: one error per failing keyword, none when it fits.
+pub fn Schema.errors(s: Schema, value: std.json.Value) -> Vec<ValidationError> {
+    let out: Vec<ValidationError> = []
+    if s.check(value) {
+        return out
+    }
+    let explained = Explanation {}
+    s.explain(s.root, value, "", mut explained, mut out)
+    if out.is_empty() {
+        out.push(ValidationError { path: "", keyword: "schema", message: "invalid" })
+    }
+    out
+}
+
+/// `fits` where nothing outside cares which parts were looked at.
+fn Schema.fits_alone(s: Schema, id: u32, value: std.json.Value, mut walk: Walk) -> bool {
+    s.fits(id, value, mut walk, mut Seen {})
+}
+
+fn Schema.fits(s: Schema, id: u32, value: std.json.Value, mut walk: Walk, mut seen: Seen) -> bool {
+    let node = s.nodes.view_of()[id.to_u64()]
+    if node.kind != NodeKind.Keywords {
+        return false
+    }
+    let entered = s.dynamic_anchors.len() > 0 && (walk.scope.is_empty() || walk.scope[walk.scope.len() - 1] != node.base)
+    if entered {
+        walk.scope.push(node.base)
+    }
+    let ok = if node.unevaluated_properties.is_some() || node.unevaluated_items.is_some() {
+        // These keywords see only what their own schema looked at.
+        let own = Seen { tracking: true }
+        let own_ok = s.keywords(node, value, mut walk, mut own)
+        if own_ok && seen.tracking {
+            seen.merge(own)
+        }
+        own_ok
+    } else {
+        s.keywords(node, value, mut walk, mut seen)
+    }
+    if entered {
+        walk.scope.truncate(walk.scope.len() - 1)
+    }
+    ok
+}
+
+fn Schema.keywords(s: Schema, node: Node, value: std.json.Value, mut walk: Walk, mut seen: Seen) -> bool {
+    if node.types is .Some(types) && !has_any_type(value, types) {
+        return false
+    }
+    if node.allowed is .Some(allowed) && !holds(allowed, value) {
+        return false
+    }
+    if node.constant is .Some(constant) && !equal(constant, value) {
+        return false
+    }
+    let shape_ok = match value {
+        std.json.Value.Str { value: text } => s.string_fits(node, text),
+        std.json.Value.Number { .. } => number_fits(node, value),
+        std.json.Value.Object { keys, values } => s.object_fits(node, value, keys.view_of(), values.view_of(), mut walk, mut seen),
+        std.json.Value.List { items } => s.array_fits(node, items.view_of(), mut walk, mut seen),
+        _ => true,
+    }
+    if !shape_ok {
+        return false
+    }
+    if node.all_of is .Some(ids) {
+        for id in ids {
+            if !s.fits(id, value, mut walk, mut seen) {
+                return false
+            }
+        }
+    }
+    if node.any_of is .Some(ids) && s.count_fitting(ids, value, false, mut walk, mut seen) == 0 {
+        return false
+    }
+    if node.one_of is .Some(ids) && s.count_fitting(ids, value, true, mut walk, mut seen) != 1 {
+        return false
+    }
+    if node.not_ is .Some(id) && s.fits_alone(id, value, mut walk) {
+        return false
+    }
+    if node.if_ is .Some(id) {
+        let own = Seen { tracking: seen.tracking }
+        let condition = s.fits(id, value, mut walk, mut own)
+        if condition && seen.tracking {
+            seen.merge(own)
+        }
+        let branch = if condition { node.then_ } else { node.else_ }
+        if branch is .Some(chosen) && !s.fits(chosen, value, mut walk, mut seen) {
+            return false
+        }
+    }
+    if node.target is .Some(id) && !s.fits(id, value, mut walk, mut seen) {
+        return false
+    }
+    if node.dynamic is .Some(dynamic) {
+        if walk.dynamic_depth >= DYNAMIC_LIMIT {
+            return false
+        }
+        walk.dynamic_depth += 1
+        let ok = s.fits(s.dynamic_target(dynamic, walk), value, mut walk, mut seen)
+        walk.dynamic_depth -= 1
+        if !ok {
+            return false
+        }
+    }
+    if value is std.json.Value.Object { .. } {
+        for (key, id) in node.dependent_schemas {
+            if value.get_view(key).is_some() && !s.fits(id, value, mut walk, mut seen) {
+                return false
+            }
+        }
+    }
+    s.unevaluated_fit(node, value, mut walk, mut seen)
+}
+
+fn Schema.dynamic_target(s: Schema, dynamic: DynamicRef, walk: Walk) -> u32 {
+    if dynamic.name.len() > 0 {
+        for base in walk.scope {
+            if s.dynamic_anchors.get_cloned("$base#${dynamic.name}") is .Some(id) {
+                return id
+            }
+        }
+    }
+    dynamic.fallback
+}
+
+/// How many of `ids` fit. Stops as soon as the answer is known, unless what they looked at matters.
+fn Schema.count_fitting(s: Schema, ids: Vec<u32>, value: std.json.Value, exactly_one: bool, mut walk: Walk, mut seen: Seen) -> u64 {
+    let count: u64 = 0
+    for id in ids {
+        let own = Seen { tracking: seen.tracking }
+        if s.fits(id, value, mut walk, mut own) {
+            count += 1
+            if seen.tracking {
+                seen.merge(own)
+            } else if !exactly_one || count > 1 {
+                return count
+            }
+        }
+    }
+    count
+}
+
+fn Schema.string_fits(s: Schema, node: Node, text: str) -> bool {
+    if node.min_length.is_some() || node.max_length.is_some() {
+        let length = characters(text).to_f64()
+        if node.min_length is .Some(n) && length < n {
+            return false
+        }
+        if node.max_length is .Some(n) && length > n {
+            return false
+        }
+    }
+    if node.pattern is .Some(id) { s.patterns.view_of()[id.to_u64()].matches(text) } else { true }
+}
+
+fn number_fits(node: Node, value: std.json.Value) -> bool {
+    let n = value.as_f64() ?? 0.0
+    if node.minimum is .Some(limit) && n < limit {
+        return false
+    }
+    if node.maximum is .Some(limit) && n > limit {
+        return false
+    }
+    if node.exclusive_minimum is .Some(limit) && n <= limit {
+        return false
+    }
+    if node.exclusive_maximum is .Some(limit) && n >= limit {
+        return false
+    }
+    if node.multiple_of is .Some(of) { is_multiple(n, of) } else { true }
+}
+
+fn Schema.object_fits(s: Schema, node: Node, value: std.json.Value, keys: [str], values: [std.json.Value], mut walk: Walk, mut seen: Seen) -> bool {
+    for key in node.required {
+        if value.get_view(key).is_none() {
+            return false
+        }
+    }
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let known = false
+        if node.properties.get_cloned(key) is .Some(id) {
+            known = true
+            if !s.fits_alone(id, values[i], mut walk) {
+                return false
+            }
+        }
+        for rule in node.pattern_properties {
+            if s.patterns.view_of()[rule.pattern.to_u64()].matches(key) {
+                known = true
+                if !s.fits_alone(rule.node, values[i], mut walk) {
+                    return false
+                }
+            }
+        }
+        if !known && node.additional is .Some(id) {
+            known = true
+            if !s.fits_alone(id, values[i], mut walk) {
+                return false
+            }
+        }
+        if known && seen.tracking {
+            let _ = seen.properties.insert(key.clone())
+        }
+        if node.property_names is .Some(id) && !s.fits_alone(id, std.json.Value.Str { value: key.clone() }, mut walk) {
+            return false
+        }
+    }
+    let count = keys.len().to_f64()
+    if node.min_properties is .Some(n) && count < n {
+        return false
+    }
+    if node.max_properties is .Some(n) && count > n {
+        return false
+    }
+    for (key, needed) in node.dependent_required {
+        if value.get_view(key).is_some() && (needed.any { other => value.get_view(other).is_none() }) {
+            return false
+        }
+    }
+    true
+}
+
+fn Schema.array_fits(s: Schema, node: Node, items: [std.json.Value], mut walk: Walk, mut seen: Seen) -> bool {
+    let count = items.len().to_f64()
+    if node.min_items is .Some(n) && count < n {
+        return false
+    }
+    if node.max_items is .Some(n) && count > n {
+        return false
+    }
+    for i in 0..items.len() {
+        if node.item_schema(i) is .Some(id) && !s.fits_alone(id, items[i], mut walk) {
+            return false
+        }
+    }
+    if seen.tracking {
+        seen.items = std.num.max(seen.items, std.num.min(items.len(), node.prefix_len()))
+        if node.rest.is_some() {
+            seen.all_items = true
+        }
+    }
+    if node.contains is .Some(id) {
+        let found: u64 = 0
+        for i in 0..items.len() {
+            if s.fits_alone(id, items[i], mut walk) {
+                found += 1
+                if seen.tracking {
+                    let _ = seen.matched.insert(i)
+                }
+            }
+        }
+        if !node.contains_enough(found) {
+            return false
+        }
+    }
+    !node.unique_items || all_unique(items)
+}
+
+fn Node.prefix_len(node: Node) -> u64 {
+    if node.prefix is .Some(ids) { ids.len() } else { 0 }
+}
+
+/// The schema of item `i`.
+fn Node.item_schema(node: Node, i: u64) -> Option<u32> {
+    if node.prefix is .Some(ids) && i < ids.len() { .Some(ids[i]) } else { node.rest }
+}
+
+fn Node.contains_enough(node: Node, found: u64) -> bool {
+    let n = found.to_f64()
+    n >= node.min_contains && (if node.max_contains is .Some(limit) { n <= limit } else { true })
+}
+
+fn all_unique(items: [std.json.Value]) -> bool {
+    for i in 1..items.len() {
+        for j in 0..i {
+            if equal(items[i], items[j]) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn Schema.unevaluated_fit(s: Schema, node: Node, value: std.json.Value, mut walk: Walk, mut seen: Seen) -> bool {
+    if node.unevaluated_properties is .Some(id) && value is std.json.Value.Object { keys, values } && !seen.all_properties {
+        for i in 0..keys.view_of().len() {
+            if !seen.properties.contains(keys.view_of()[i]) && !s.fits_alone(id, values.view_of()[i], mut walk) {
+                return false
+            }
+        }
+        seen.all_properties = true
+    }
+    if node.unevaluated_items is .Some(id) && value is std.json.Value.List { items } && !seen.all_items {
+        for i in seen.items..items.view_of().len() {
+            if !seen.matched.contains(i) && !s.fits_alone(id, items.view_of()[i], mut walk) {
+                return false
+            }
+        }
+        seen.all_items = true
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Explaining a failure
+// ---------------------------------------------------------------------------
+
+/// Errors already worked out, by schema and path. A recursive union explains every branch to find the
+/// one to blame, and each branch would explain the same children again.
+struct Explanation {
+    known: std.Map<str, Vec<ValidationError>> = std.Map.new(),
+}
+
+/// Adds the errors of `value`, which may turn out to fit. `$dynamicRef`s are checked here outside the
+/// documents they were reached through, so their errors are approximate (as in pi).
+fn Schema.explain(s: Schema, id: u32, value: std.json.Value, path: str, mut known: Explanation, mut out: Vec<ValidationError>) {
+    let node = s.nodes.view_of()[id.to_u64()]
+    match node.kind {
+        NodeKind.Never => {
+            report(mut out, path, "false", "no value is allowed here")
+            return
+        }
+        NodeKind.Unresolved => {
+            report(mut out, path, "$$ref", "unresolved reference")
+            return
+        }
+        NodeKind.Endless => {
+            report(mut out, path, "$$ref", "the schema refers to itself without end")
+            return
+        }
+        NodeKind.Keywords => (),
+    }
+    if s.fits_alone(id, value, mut Walk {}) {
+        return
+    }
+    let start = out.len()
+    if node.types is .Some(types) && !has_any_type(value, types) {
+        report(mut out, path, "type", "expected ${std.text.join(types, " or ")}, got ${type_name(value)}")
+        return
+    }
+    if node.allowed is .Some(allowed) && !holds(allowed, value) {
+        report(mut out, path, "enum", "expected one of ${listed(allowed)}")
+    }
+    if node.constant is .Some(constant) && !equal(constant, value) {
+        report(mut out, path, "const", "expected ${json_text(constant)}")
+    }
+    match value {
+        std.json.Value.Str { value: text } => s.explain_string(node, text, path, mut out),
+        std.json.Value.Number { .. } => explain_number(node, value, path, mut out),
+        std.json.Value.Object { keys, values } => s.explain_object(node, value, keys.view_of(), values.view_of(), path, mut known, mut out),
+        std.json.Value.List { items } => s.explain_array(node, items.view_of(), path, mut known, mut out),
+        _ => (),
+    }
+    if node.all_of is .Some(ids) {
+        for one in ids {
+            s.explain(one, value, path, mut known, mut out)
+        }
+    }
+    if node.any_of is .Some(ids) {
+        s.explain_union(ids, value, path, false, mut known, mut out)
+    }
+    if node.one_of is .Some(ids) {
+        s.explain_union(ids, value, path, true, mut known, mut out)
+    }
+    if node.not_ is .Some(one) && s.fits_alone(one, value, mut Walk {}) {
+        report(mut out, path, "not", "must not match the schema in not")
+    }
+    if node.if_ is .Some(condition) {
+        let branch = if s.fits_alone(condition, value, mut Walk {}) { node.then_ } else { node.else_ }
+        if branch is .Some(chosen) {
+            s.explain(chosen, value, path, mut known, mut out)
+        }
+    }
+    if node.target is .Some(target) {
+        s.explain_reference(node, target, value, path, mut known, mut out)
+    }
+    if out.len() == start {
+        s.explain_unevaluated(node, value, path, mut known, mut out)
+    }
+    if out.len() == start && node.dynamic.is_some() {
+        report(mut out, path, "$$dynamicRef", "does not match the dynamically referenced schema")
+    }
+}
+
+fn report(mut out: Vec<ValidationError>, path: str, keyword: str, message: str) {
+    out.push(ValidationError { path: path.clone(), keyword: keyword.clone(), message: message.clone() })
+}
+
+fn Schema.explain_reference(s: Schema, node: Node, target: u32, value: std.json.Value, path: str, mut known: Explanation, mut out: Vec<ValidationError>) {
+    if s.nodes.view_of()[target.to_u64()].kind == NodeKind.Unresolved {
+        report(mut out, path, "$$ref", "unresolved reference ${node.reference ?? ""}")
+        return
+    }
+    if !value.is_object() && !value.is_array() {
+        s.explain(target, value, path, mut known, mut out)
+        return
+    }
+    let key = "$target $path"
+    let errors = if known.known.get_cloned(key) is .Some(errors) {
+        errors
+    } else {
+        let fresh: Vec<ValidationError> = []
+        s.explain(target, value, path, mut known, mut fresh)
+        known.known.insert(key, fresh.clone())
+        fresh
+    }
+    for error in errors {
+        out.push(error.clone())
+    }
+}
+
+fn Schema.explain_string(s: Schema, node: Node, text: str, path: str, mut out: Vec<ValidationError>) {
+    let length = characters(text).to_f64()
+    if node.min_length is .Some(n) && length < n {
+        report(mut out, path, "minLength", "expected at least ${number_text(n)} characters")
+    }
+    if node.max_length is .Some(n) && length > n {
+        report(mut out, path, "maxLength", "expected at most ${number_text(n)} characters")
+    }
+    if node.pattern is .Some(id) {
+        let pattern = s.patterns.view_of()[id.to_u64()]
+        if !pattern.matches(text) {
+            report(mut out, path, "pattern", "expected to match ${pattern.source}")
+        }
+    }
+}
+
+fn explain_number(node: Node, value: std.json.Value, path: str, mut out: Vec<ValidationError>) {
+    let n = value.as_f64() ?? 0.0
+    if node.minimum is .Some(limit) && n < limit {
+        report(mut out, path, "minimum", "expected >= ${number_text(limit)}")
+    }
+    if node.maximum is .Some(limit) && n > limit {
+        report(mut out, path, "maximum", "expected <= ${number_text(limit)}")
+    }
+    if node.exclusive_minimum is .Some(limit) && n <= limit {
+        report(mut out, path, "exclusiveMinimum", "expected > ${number_text(limit)}")
+    }
+    if node.exclusive_maximum is .Some(limit) && n >= limit {
+        report(mut out, path, "exclusiveMaximum", "expected < ${number_text(limit)}")
+    }
+    if node.multiple_of is .Some(of) && !is_multiple(n, of) {
+        report(mut out, path, "multipleOf", "expected a multiple of ${number_text(of)}")
+    }
+}
+
+fn Schema.explain_object(s: Schema, node: Node, value: std.json.Value, keys: [str], values: [std.json.Value], path: str, mut known: Explanation, mut out: Vec<ValidationError>) {
+    for key in node.required {
+        if value.get_view(key).is_none() {
+            report(mut out, pointer(path, key), "required", "missing")
+        }
+    }
+    for i in 0..node.properties.len() {
+        let key = node.properties.keys_view()[i]
+        if value.get_view(key) is .Some(inside) {
+            s.explain(node.properties.values_view()[i], inside, pointer(path, key), mut known, mut out)
+        }
+    }
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let matched = node.properties.contains(key)
+        for rule in node.pattern_properties {
+            if s.patterns.view_of()[rule.pattern.to_u64()].matches(key) {
+                matched = true
+                s.explain(rule.node, values[i], pointer(path, key), mut known, mut out)
+            }
+        }
+        if !matched && node.additional is .Some(id) {
+            if s.nodes.view_of()[id.to_u64()].kind == NodeKind.Never {
+                report(mut out, pointer(path, key), "additionalProperties", "unknown field")
+            } else {
+                s.explain(id, values[i], pointer(path, key), mut known, mut out)
+            }
+        }
+        if node.property_names is .Some(id) && !s.fits_alone(id, std.json.Value.Str { value: key.clone() }, mut Walk {}) {
+            report(mut out, pointer(path, key), "propertyNames", "invalid property name")
+        }
+    }
+    let count = keys.len().to_f64()
+    if node.min_properties is .Some(n) && count < n {
+        report(mut out, path, "minProperties", "expected at least ${number_text(n)} properties")
+    }
+    if node.max_properties is .Some(n) && count > n {
+        report(mut out, path, "maxProperties", "expected at most ${number_text(n)} properties")
+    }
+    for (key, needed) in node.dependent_required {
+        if value.get_view(key).is_some() {
+            for other in needed {
+                if value.get_view(other).is_none() {
+                    report(mut out, pointer(path, other), "dependentRequired", "required when $key is present")
+                }
+            }
+        }
+    }
+    for (key, id) in node.dependent_schemas {
+        if value.get_view(key).is_some() {
+            s.explain(id, value, path, mut known, mut out)
+        }
+    }
+}
+
+fn Schema.explain_array(s: Schema, node: Node, items: [std.json.Value], path: str, mut known: Explanation, mut out: Vec<ValidationError>) {
+    for i in 0..items.len() {
+        if node.item_schema(i) is .Some(id) {
+            s.explain(id, items[i], "$path/$i", mut known, mut out)
+        }
+    }
+    let count = items.len().to_f64()
+    if node.min_items is .Some(n) && count < n {
+        report(mut out, path, "minItems", "expected at least ${number_text(n)} items")
+    }
+    if node.max_items is .Some(n) && count > n {
+        report(mut out, path, "maxItems", "expected at most ${number_text(n)} items")
+    }
+    if node.unique_items && !all_unique(items) {
+        report(mut out, path, "uniqueItems", "expected unique items")
+    }
+    if node.contains is .Some(id) {
+        let found: u64 = 0
+        for i in 0..items.len() {
+            if s.fits_alone(id, items[i], mut Walk {}) {
+                found += 1
+            }
+        }
+        if !node.contains_enough(found) {
+            report(mut out, path, "contains", contains_message(node.min_contains, node.max_contains))
+        }
+    }
+}
+
+fn contains_message(least: f64, most: Option<f64>) -> str {
+    let min = number_text(least)
+    let .Some(limit) = most else {
+        return "expected at least $min matching ${if least == 1.0 { "item" } else { "items" }}"
+    }
+    let max = number_text(limit)
+    if least == 0.0 {
+        return "expected at most $max matching ${if limit == 1.0 { "item" } else { "items" }}"
+    }
+    "expected between $min and $max matching items"
+}
+
+fn Schema.explain_union(s: Schema, ids: Vec<u32>, value: std.json.Value, path: str, exactly_one: bool, mut known: Explanation, mut out: Vec<ValidationError>) {
+    let fitting = s.count_fitting(ids, value, exactly_one, mut Walk {}, mut Seen {})
+    if fitting == 1 || (!exactly_one && fitting > 0) {
+        return
+    }
+    let keyword = if exactly_one { "oneOf" } else { "anyOf" }
+    if fitting > 1 {
+        report(mut out, path, keyword, "matches more than one alternative")
+        return
+    }
+    // A union told apart by a constant blames the branch that constant selects.
+    if value.is_object() && s.tag_of(ids) is .Some(tag) {
+        let tag_value = value.get_view(tag.key)
+        for i in 0..ids.len() {
+            if tag_value is .Some(given) && equal(tag.values[i], given) {
+                s.explain(ids[i], value, path, mut known, mut out)
+                return
+            }
+        }
+        report(mut out, pointer(path, tag.key), keyword, "expected one of ${listed(tag.values)}")
+        return
+    }
+    // Otherwise the branch that knows most of the object's fields, then the one that failed deepest.
+    let best: Vec<ValidationError> = []
+    let best_known: u64 = 0
+    for id in ids {
+        let errors: Vec<ValidationError> = []
+        s.explain(id, value, path, mut known, mut errors)
+        if errors.is_empty() {
+            continue
+        }
+        let fields = s.known_fields(id, value)
+        if best.is_empty() || fields > best_known || (fields == best_known && errors[0].path.len() > best[0].path.len()) {
+            best = errors
+            best_known = fields
+        }
+    }
+    if best.is_empty() {
+        report(mut out, path, keyword, "matches no alternative")
+    }
+    for error in best {
+        out.push(error.clone())
+    }
+}
+
+/// `id`, or the node its `$ref` names.
+fn Schema.behind_reference(s: Schema, id: u32) -> u64 {
+    (s.nodes.view_of()[id.to_u64()].target ?? id).to_u64()
+}
+
+/// How many of the fields of `value` the schema declares.
+fn Schema.known_fields(s: Schema, id: u32, value: std.json.Value) -> u64 {
+    let node = s.nodes.view_of()[s.behind_reference(id)]
+    let count: u64 = 0
+    if value is std.json.Value.Object { keys, .. } {
+        for key in keys.view_of() {
+            if node.properties.contains(key) {
+                count += 1
+            }
+        }
+    }
+    count
+}
+
+struct Tag {
+    key: str,
+    values: Vec<std.json.Value>,
+}
+
+/// The field whose constant tells all the branches apart, if there is one.
+fn Schema.tag_of(s: Schema, ids: Vec<u32>) -> Option<Tag> {
+    if ids.is_empty() {
+        return .None
+    }
+    for key in s.nodes.view_of()[s.behind_reference(ids[0])].properties.keys_view() {
+        let values: Vec<std.json.Value> = []
+        for id in ids {
+            let .Some(field) = s.nodes.view_of()[s.behind_reference(id)].properties.get_cloned(key) else { break }
+            let .Some(constant) = s.nodes.view_of()[field.to_u64()].constant.clone() else { break }
+            if constant.is_object() || constant.is_array() || holds(values, constant) {
+                break
+            }
+            values.push(constant)
+        }
+        if values.len() == ids.len() {
+            return .Some(Tag { key: key.clone(), values })
+        }
+    }
+    .None
+}
+
+fn Schema.explain_unevaluated(s: Schema, node: Node, value: std.json.Value, path: str, mut known: Explanation, mut out: Vec<ValidationError>) {
+    if node.unevaluated_properties.is_none() && node.unevaluated_items.is_none() {
+        return
+    }
+    let seen = Seen { tracking: true }
+    let others = Node { unevaluated_properties: Option.None, unevaluated_items: Option.None, ..node.clone() }
+    let _ = s.keywords(others, value, mut Walk {}, mut seen)
+    if node.unevaluated_properties is .Some(id) && value is std.json.Value.Object { keys, values } && !seen.all_properties {
+        for i in 0..keys.view_of().len() {
+            let key = keys.view_of()[i]
+            if seen.properties.contains(key) {
+                continue
+            }
+            if s.nodes.view_of()[id.to_u64()].kind == NodeKind.Never {
+                report(mut out, pointer(path, key), "unevaluatedProperties", "unknown field")
+            } else {
+                s.explain(id, values.view_of()[i], pointer(path, key), mut known, mut out)
+            }
+        }
+    }
+    if node.unevaluated_items is .Some(id) && value is std.json.Value.List { items } && !seen.all_items {
+        for i in seen.items..items.view_of().len() {
+            if seen.matched.contains(i) {
+                continue
+            }
+            if s.nodes.view_of()[id.to_u64()].kind == NodeKind.Never {
+                report(mut out, "$path/$i", "unevaluatedItems", "unexpected item")
+            } else {
+                s.explain(id, items.view_of()[i], "$path/$i", mut known, mut out)
+            }
+        }
+    }
+}
+
+/// How many allowed values an error names.
+const LISTED: u64 = 20
+
+fn listed(values: Vec<std.json.Value>) -> str {
+    let out = "["
+    for i in 0..std.num.min(values.len(), LISTED) {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(json_text(values[i]))
+    }
+    if values.len() > LISTED {
+        out.push(", ... and ${values.len() - LISTED} more")
+    }
+    out.push("]")
+    out
+}
