@@ -332,3 +332,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     Serum shows a reply as it arrives; the new one starts on its own line.
   - Not here yet: the `retry` settings, `serum chat`, a request's own retries with `Retry-After`, and
     leaving a full context to compaction.
+
+- RPC request IDs use the JSON value from the request, including explicit `null`; an absent ID
+  is omitted. Adapted from [pi-blood's RPC dispatcher](https://github.com/arhen/pi-blood/blob/29ad5c4/src/rpc.blood)
+  and its [`raw_at` helper](https://github.com/arhen/pi-blood/blob/29ad5c4/src/tool.blood)
+  at `29ad5c4`, with the unknown-command case from
+  [its RPC tests](https://github.com/arhen/pi-blood/blob/29ad5c4/src/parity/rpc_tests.blood).
+  The MIT license text is in `LICENSE-Pi`.
