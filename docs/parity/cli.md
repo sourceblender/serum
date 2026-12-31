@@ -246,7 +246,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | C182 | todo | Prints only the final assistant text on stdout and errors on stderr. | cli-integration.md:20 | ca/print-mode | - |
 | C183 | todo | Exits non-zero when the final response has stop reason error or aborted. | cli-integration.md:20 | ca/print-mode | The aborted case is not tested by name |
-| C184 | todo | A response cut off at the output limit still prints its text, warns on stderr and exits non-zero. | cli-integration.md:20 | ca/print-mode | - |
+| C184 | matched | A response cut off at the output limit still prints its text, warns on stderr and exits non-zero. | cli-integration.md:20 | ca/print-mode | Serum: `run: text mode preserves truncated output and exits nonzero`. |
 
 ## Json mode
 
