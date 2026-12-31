@@ -245,6 +245,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
   are shown as `-`, and refresh failures go to stderr while cached rows stay on stdout. Search
   follows the provider, ID and label token filter using Blood's fuzzy package. Pi's special
   letter/number query reversal is not implemented in this slice.
+
+- 2026-12-31 — Each host is asked the way pi asks it (`packages/ai/compat.blood`): the token-limit
+  field, `store`, the developer role, replayed reasoning, and pi's ten ways to ask for thinking, all
+  worked out from the provider and address and then changed by what the model says. Checked against
+  pi's own code on 20,000 random models and hosts with no difference; 121 of them are kept in
+  `packages/ai/test_data/pi_compat.jsonl`.
+  - A model that doesn't say whether it can think still gets the level someone asks for. Pi would call
+    it a model that can't. It's never told to stop thinking.
+  - `supportsThinkingTokenBudget` is only an alias in pi, so here there is just the field's name.
+  - `serum run` without `--thinking` now asks for `medium`, pi's default, from a model known to think,
+    and `--thinking off` says so to a model that has a word for it.
+  - Only a LiteLLM address gets `/v1` added. Other providers' addresses are used as they are.
+  - Not here yet: reading these settings from `models.json`, routing preferences, session-affinity
+    headers, prompt-cache settings, system messages and tools added mid-conversation, grammar tools.
+
 - 2026-12-31 — `serum.tools` + `serum`: **`bash`** (pi `core/tools/{bash,output-accumulator}.ts`,
   `utils/{shell,child-process}.ts`) and stopping a run (`modes/print-mode.ts`). 1,600 random outputs in
   random chunks gave pi's result, apart from the line size below. Different on purpose:
