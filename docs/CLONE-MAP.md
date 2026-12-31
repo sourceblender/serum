@@ -365,6 +365,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A description cut at 60 characters loses a halved emoji instead of keeping half.
   - Not here yet: the project's own files, which wait for the trust question; settings, packages, `/reload`,
     completion, `serum chat` and RPC. A session that is gone on with keeps the skills it started with.
+- 2026-12-31 — `serum.sessions` (`tree_view.blood`): **the session tree as a list, with filters, search and folding**
+  (pi `TreeList` in `modes/interactive/components/tree-selector.ts`). Adapted from pi-blood's `tree_selector.blood`
+  at `29ad5c4`, without its keys, colours and drawing. Compared with pi on 4,262 random trees and 34,304 steps:
+  every row, its lines and tones, the selection and the copied text are the same.
 - 2026-12-31 — `serum.sessions` (`branches.blood`) and `serum` (`leaving.blood`): **a summary of the branch
   that is left** (pi `core/compaction/branch-summarization.ts` and `navigateTree`). Adapted from
   [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `branch.blood`. Nothing in the program calls it yet: it waits for `/tree`, and extensions
