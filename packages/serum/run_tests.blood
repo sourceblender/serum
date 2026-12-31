@@ -1,0 +1,725 @@
+/// End-to-end parity: pi's real JSONL baseline (`parity/pi-baseline/tool-use.txt`) is turned back
+/// into the raw SSE the gateway would have sent, replayed through `serum.ai`'s provider (`Wire.Canned`
+/// → `http.SseParser` → `stream_completions`), driven by `serum.agent`'s loop, and serialized with
+/// serum's `--mode json` emitter. The emitted stream must match pi's baseline.
+///
+/// Compared (see parity/README.md):
+/// - the event-type sequence, minus pi's harness `session` and the Agent-wrapper `agent_settled`;
+/// - every `contentIndex` of the provider events;
+/// - the reassembled thinking / text content of each turn;
+/// - the tool call issued (id, name, parsed arguments) and the tool result;
+/// - the usage on the terminal assistant messages;
+/// - the roles `agent_end` carries.
+namespace serum
+
+// ---------------------------------------------------------------------------
+// JSON helpers
+// ---------------------------------------------------------------------------
+
+fn json(text: str) -> std.json.Value {
+    std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+fn field_opt(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    try {
+        .Some(value.get(key)?)
+    } catch {
+        NotFound => Option.None,
+    }
+}
+
+fn field_str(value: std.json.Value, key: str) -> str {
+    match field_opt(value, key) {
+        .Some(found) => found.as_str() ?? "",
+        .None => "",
+    }
+}
+
+fn field_u64(value: std.json.Value, key: str) -> u64 {
+    match field_opt(value, key) {
+        .Some(found) => found.as_u64() ?? 0u64,
+        .None => 0u64,
+    }
+}
+
+fn field_bool(value: std.json.Value, key: str) -> bool {
+    match field_opt(value, key) {
+        .Some(found) => found.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+fn field_value(value: std.json.Value, key: str) -> std.json.Value {
+    field_opt(value, key) ?? std.json.Value.Null
+}
+
+fn list_items(value: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = Vec.new()
+    match value {
+        std.json.Value.List { items } => {
+            for item in items.view_of() {
+                out.push(item.clone())
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The baseline fixture
+// ---------------------------------------------------------------------------
+
+fn user_blocks(value: std.json.Value) -> Vec<serum.ai.UserBlock> {
+    let out: Vec<serum.ai.UserBlock> = Vec.new()
+    for item in list_items(value) {
+        if field_str(item.clone(), "type") == "text" {
+            out.push(serum.ai.UserBlock.Text { text: field_str(item.clone(), "text") })
+        } else {
+            out.push(serum.ai.UserBlock.Image {
+                data: field_str(item.clone(), "data"),
+                mime_type: field_str(item.clone(), "mimeType"),
+            })
+        }
+    }
+    out
+}
+
+fn tool_result_of(value: std.json.Value) -> serum.agent.AgentToolResult {
+    serum.agent.AgentToolResult {
+        content: user_blocks(field_value(value.clone(), "content")),
+        details: field_value(value, "details"),
+    }
+}
+
+/// Everything the e2e test needs out of pi's baseline.
+struct Baseline {
+    /// pi's event types, minus `session` and `agent_settled`.
+    names: Vec<str> = [],
+    /// Per assistant turn: the `assistantMessageEvent` objects, in order.
+    turns: Vec<Vec<std.json.Value>> = [],
+    /// Per assistant turn: the `message_end` assistant message.
+    finals: Vec<std.json.Value> = [],
+    prompt: std.json.Value = std.json.Value.Null,
+    tool_call_id: str = "",
+    tool_name: str = "",
+    tool_args: std.json.Value = std.json.Value.Null,
+    tool_partials: Vec<serum.agent.AgentToolResult> = [],
+    tool_result: serum.agent.AgentToolResult = serum.agent.AgentToolResult {},
+}
+
+fn parse_baseline(text: str) -> Baseline {
+    let out = Baseline {}
+    let current: Vec<std.json.Value> = Vec.new()
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if !trimmed.starts_with("{") {
+            continue
+        }
+        let record = json(trimmed)
+        let kind = field_str(record.clone(), "type")
+        if kind == "session" || kind == "agent_settled" {
+            continue
+        }
+        out.names.push(kind.clone())
+
+        if kind == "message_start" {
+            let message = field_value(record.clone(), "message")
+            let role = field_str(message.clone(), "role")
+            if role == "user" && out.prompt.is_null() {
+                out.prompt = message.clone()
+            }
+            if role == "assistant" {
+                current = Vec.new<std.json.Value>()
+            }
+        }
+
+        if kind == "message_update" {
+            current.push(field_value(record.clone(), "assistantMessageEvent"))
+        }
+
+        if kind == "message_end" {
+            let message = field_value(record.clone(), "message")
+            if field_str(message.clone(), "role") == "assistant" {
+                out.turns.push(current.clone())
+                out.finals.push(message.clone())
+                current = Vec.new<std.json.Value>()
+            }
+        }
+
+        if kind == "tool_execution_start" {
+            out.tool_call_id = field_str(record.clone(), "toolCallId")
+            out.tool_name = field_str(record.clone(), "toolName")
+            out.tool_args = field_value(record.clone(), "args")
+        }
+
+        if kind == "tool_execution_update" {
+            out.tool_partials.push(tool_result_of(field_value(record.clone(), "partialResult")))
+        }
+
+        if kind == "tool_execution_end" {
+            out.tool_result = tool_result_of(field_value(record, "result"))
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Baseline events → the raw SSE the gateway would have sent
+// ---------------------------------------------------------------------------
+
+fn sse(payload: str) -> str {
+    let out: str = "data: "
+    out.push(payload)
+    out.push("\n\n")
+    out
+}
+
+fn chunk_with_delta(id: str, model: str, delta: str) -> str {
+    let out: str = "{\"id\":"
+    out.push(json_string(id))
+    out.push(",\"model\":")
+    out.push(json_string(model))
+    out.push(",\"choices\":[{\"index\":0,\"delta\":")
+    out.push(delta)
+    out.push("}]}")
+    out
+}
+
+fn usage_chunk(id: str, model: str, usage: std.json.Value) -> str {
+    let input = field_u64(usage.clone(), "input")
+    let output = field_u64(usage.clone(), "output")
+    let cache_read = field_u64(usage.clone(), "cacheRead")
+    let cache_write = field_u64(usage.clone(), "cacheWrite")
+    let reasoning = field_u64(usage, "reasoning")
+    let out: str = "{\"id\":"
+    out.push(json_string(id))
+    out.push(",\"model\":")
+    out.push(json_string(model))
+    out.push(",\"choices\":[],\"usage\":{\"prompt_tokens\":")
+    out.push(json_number(input + cache_read + cache_write))
+    out.push(",\"completion_tokens\":")
+    out.push(json_number(output))
+    out.push(",\"prompt_tokens_details\":{\"cached_tokens\":")
+    out.push(json_number(cache_read))
+    out.push(",\"cache_write_tokens\":")
+    out.push(json_number(cache_write))
+    out.push("},\"completion_tokens_details\":{\"reasoning_tokens\":")
+    out.push(json_number(reasoning))
+    out.push("}}}")
+    out
+}
+
+/// One turn's raw SSE chunks, rebuilt from pi's provider events.
+fn turn_sse(events: Vec<std.json.Value>, final_message: std.json.Value) -> Vec<str> {
+    let id = field_str(final_message.clone(), "responseId")
+    let model = field_str(final_message.clone(), "model")
+    let out: Vec<str> = Vec.new()
+    out.push(sse(chunk_with_delta(id, model, "{\"role\":\"assistant\",\"content\":\"\"}")))
+
+    let stream_index: u64 = 0
+    for event in events {
+        let kind = field_str(event.clone(), "type")
+        if kind == "thinking_delta" {
+            let delta: str = "{\"reasoning_content\":"
+            delta.push(json_string(field_str(event.clone(), "delta")))
+            delta.push("}")
+            out.push(sse(chunk_with_delta(id, model, delta)))
+        }
+        if kind == "text_delta" {
+            let delta: str = "{\"content\":"
+            delta.push(json_string(field_str(event.clone(), "delta")))
+            delta.push("}")
+            out.push(sse(chunk_with_delta(id, model, delta)))
+        }
+        if kind == "toolcall_start" {
+            // The opening entry carries the id and name; pi answers it with an empty `toolcall_delta`.
+            let entry: str = "{\"index\":"
+            entry.push(json_number(stream_index))
+            entry.push(",\"id\":")
+            entry.push(json_string(field_str(event.clone(), "id")))
+            entry.push(",\"type\":\"function\",\"function\":{\"name\":")
+            entry.push(json_string(field_str(event.clone(), "toolName")))
+            entry.push("}}")
+            let delta: str = "{\"tool_calls\":["
+            delta.push(entry)
+            delta.push("]}")
+            out.push(sse(chunk_with_delta(id, model, delta)))
+            stream_index += 1
+        }
+        if kind == "toolcall_delta" {
+            let text = field_str(event.clone(), "delta")
+            if text.len() > 0 {
+                let entry: str = "{\"index\":"
+                entry.push(json_number(stream_index - 1))
+                entry.push(",\"function\":{\"arguments\":")
+                entry.push(json_string(text))
+                entry.push("}}")
+                let delta: str = "{\"tool_calls\":["
+                delta.push(entry)
+                delta.push("]}")
+                out.push(sse(chunk_with_delta(id, model, delta)))
+            }
+        }
+    }
+
+    let finish: str = "{\"id\":"
+    finish.push(json_string(id.clone()))
+    finish.push(",\"model\":")
+    finish.push(json_string(model.clone()))
+    finish.push(",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":")
+    finish.push(json_string(field_str(final_message.clone(), "rawStopReason")))
+    finish.push("}]}")
+    out.push(sse(finish))
+    out.push(sse(usage_chunk(id.clone(), model.clone(), field_value(final_message.clone(), "usage"))))
+    out.push(sse("[DONE]"))
+    out
+}
+
+fn baseline_turns(baseline: Baseline) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = Vec.new()
+    let at: u64 = 0
+    for events in baseline.turns.clone() {
+        let final_message = baseline.finals.get_cloned(at) ?? std.json.Value.Null
+        out.push(turn_sse(events.clone(), final_message))
+        at += 1
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The scripted tool executor (the baseline's tool partials and result)
+// ---------------------------------------------------------------------------
+
+pub struct BaselineToolState {
+    pub partials: Vec<serum.agent.AgentToolResult> = [],
+    pub result: serum.agent.AgentToolResult = serum.agent.AgentToolResult {},
+    pub calls: Vec<serum.agent.ToolCall> = [],
+}
+
+pub fn BaselineToolState.record(mut state: BaselineToolState, call: serum.agent.ToolCall) {
+    state.calls.push(call.clone())
+}
+
+pub fn BaselineToolState.partials(state: BaselineToolState) -> Vec<serum.agent.AgentToolResult> {
+    state.partials.clone()
+}
+
+pub fn BaselineToolState.result(state: BaselineToolState) -> serum.agent.AgentToolResult {
+    state.result.clone()
+}
+
+pub layer Tools.Baseline(move state: std.sync.Shared<std.sync.Mutex<BaselineToolState>>): serum.agent.Tools {
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        args.clone()
+    }
+
+    fn execute(
+        call: serum.agent.ToolCall,
+        args: std.json.Value,
+        updates: std.sync.Sink<serum.agent.AgentToolResult>,
+    ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
+        state.with_mutex { current => BaselineToolState.record(mut current, call.clone()) }
+        let partials = state.with_mutex { current => BaselineToolState.partials(current) }
+        for partial in partials {
+            let _ = updates.try_send(partial.clone())
+        }
+        state.with_mutex { current => BaselineToolState.result(current) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reading the emitted JSONL back
+// ---------------------------------------------------------------------------
+
+fn emitted_types(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for line in lines {
+        out.push(field_str(json(line.clone()), "type"))
+    }
+    out
+}
+
+fn emitted_content_indexes(lines: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for line in lines {
+        let record = json(line.clone())
+        if field_str(record.clone(), "type") == "message_update" {
+            let event = field_value(record, "assistantMessageEvent")
+            out.push(field_u64(event, "contentIndex"))
+        }
+    }
+    out
+}
+
+fn baseline_content_indexes(baseline: Baseline) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for events in baseline.turns.clone() {
+        for event in events {
+            out.push(field_u64(event.clone(), "contentIndex"))
+        }
+    }
+    out
+}
+
+/// The terminal content of every `thinking_end` / `text_end` event of the emitted stream.
+fn emitted_terminal(lines: Vec<str>, want: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for line in lines {
+        let record = json(line.clone())
+        if field_str(record.clone(), "type") == "message_update" {
+            let event = field_value(record, "assistantMessageEvent")
+            if field_str(event.clone(), "type") == want {
+                out.push(field_str(event, "content"))
+            }
+        }
+    }
+    out
+}
+
+/// The terminal content of every `thinking_end` / `text_end` event of pi's baseline.
+fn baseline_terminal(baseline: Baseline, want: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for events in baseline.turns.clone() {
+        for event in events {
+            if field_str(event.clone(), "type") == want {
+                out.push(field_str(event.clone(), "content"))
+            }
+        }
+    }
+    out
+}
+
+/// The first emitted line of `kind`, or null.
+fn first_line_of(lines: Vec<str>, kind: str) -> std.json.Value {
+    for line in lines {
+        let record = json(line.clone())
+        if field_str(record.clone(), "type") == kind {
+            return record
+        }
+    }
+    std.json.Value.Null
+}
+
+/// The first emitted `message_update` whose provider event is `kind`, or null.
+fn first_update_of(lines: Vec<str>, kind: str) -> std.json.Value {
+    for line in lines {
+        let record = json(line.clone())
+        if field_str(record.clone(), "type") == "message_update" {
+            let event = field_value(record, "assistantMessageEvent")
+            if field_str(event.clone(), "type") == kind {
+                return event
+            }
+        }
+    }
+    std.json.Value.Null
+}
+
+/// The usage of every emitted assistant `message_end`.
+fn emitted_usages(lines: Vec<str>) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = Vec.new()
+    for line in lines {
+        let record = json(line.clone())
+        if field_str(record.clone(), "type") == "message_end" {
+            let message = field_value(record, "message")
+            if field_str(message.clone(), "role") == "assistant" {
+                out.push(field_value(message, "usage"))
+            }
+        }
+    }
+    out
+}
+
+fn roles_of(messages: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for message in list_items(messages) {
+        out.push(field_str(message.clone(), "role"))
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The end-to-end run
+// ---------------------------------------------------------------------------
+
+/// One run of pi's baseline through the provider, the loop and the JSONL emitter.
+struct BaselineRun {
+    lines: Vec<str> = [],
+    /// Every provider event the live token sink saw while streaming.
+    live: Vec<serum.ai.AssistantEvent> = [],
+    requests: Vec<serum.ai.WireRequest> = [],
+    tool_calls: Vec<serum.agent.ToolCall> = [],
+}
+
+fn run_baseline(baseline: Baseline) -> BaselineRun needs { std.sys.Clock, std.tasks.Tasks } {
+    let script = serum.ai.wire_script_turns(baseline_turns(baseline.clone()))
+    let tool_state = std.sync.Shared.new_mutex(BaselineToolState {
+        partials: baseline.tool_partials.clone(),
+        result: baseline.tool_result.clone(),
+    })
+    let tools: Vec<serum.agent.AgentTool> = Vec.new()
+    tools.push(serum.agent.noop_tool(baseline.tool_name.clone()))
+
+    let blocks: Vec<serum.ai.UserBlock> = Vec.new()
+    blocks.push(serum.ai.UserBlock.Text { text: field_str(field_value(baseline.prompt.clone(), "content").clone(), "text") })
+    let prompts: Vec<serum.ai.Message> = Vec.new()
+    prompts.push(serum.ai.Message.User(serum.ai.UserMessage {
+        content: serum.ai.UserContent.Blocks { blocks },
+        timestamp: 0,
+    }))
+
+    let config = LiteLLMConfig {
+        api_base: "https://litellm.example.com",
+        api_key: "sk-test",
+        model: field_str(baseline.finals.get_cloned(0) ?? std.json.Value.Null, "model"),
+    }
+
+    let tokens: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+    let token_sink = tokens.sink()
+    let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
+    let event_sink = events.sink()
+
+    let messages = provide {
+        serum.ai.Wire.Canned(script.share()),
+        Stream.LiteLLM(config.clone(), token_sink),
+        Tools.Baseline(tool_state.share()),
+        serum.agent.Hooks.None,
+    } {
+        serum.agent.run_agent_loop(
+            prompts,
+            serum.agent.AgentContext { messages: Vec.new<serum.ai.Message>(), tools },
+            serum.agent.LoopConfig { model: config_model(config.clone()) },
+            event_sink,
+            Option.None,
+        )
+    }
+
+    std.sync.Sink.release(move token_sink)
+    std.sync.Sink.release(move event_sink)
+    let collected = std.sync.Channel.into_vec(move events)
+    let live = std.sync.Channel.into_vec(move tokens)
+    let requests = script.with_mutex { state => state.requests.clone() }
+    let tool_calls = tool_state.with_mutex { state => state.calls.clone() }
+    std.sync.Shared.release_mutex(move script)
+    std.sync.Shared.release_mutex(move tool_state)
+    let _ = messages
+    BaselineRun { lines: event_lines(collected), live, requests, tool_calls }
+}
+
+test "e2e: pi's tool-use baseline replays through the provider, the loop and the JSONL emitter" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let text = std.sys.Fs.read_text("parity/pi-baseline/tool-use.txt")?
+        let baseline = parse_baseline(text)
+        assert baseline.turns.len() == 2
+        assert baseline.finals.len() == 2
+
+        let attempt = run_baseline(baseline.clone())
+        let lines = attempt.lines.clone()
+
+        // 1. The logical event sequence matches pi's, in order.
+        assert emitted_types(lines.clone()) == baseline.names.clone()
+
+        // 2. Every provider event keeps pi's contentIndex.
+        assert emitted_content_indexes(lines.clone()) == baseline_content_indexes(baseline.clone())
+
+        // 3. Deltas reassemble to pi's terminal thinking / text content.
+        assert emitted_terminal(lines.clone(), "thinking_end") == baseline_terminal(baseline.clone(), "thinking_end")
+        assert emitted_terminal(lines.clone(), "text_end") == baseline_terminal(baseline.clone(), "text_end")
+
+        // 4. The same tool call was issued, with the same parsed arguments.
+        let toolcall_end = first_update_of(lines.clone(), "toolcall_end")
+        let tool_call = field_value(toolcall_end, "toolCall")
+        assert field_str(tool_call.clone(), "id") == baseline.tool_call_id.clone()
+        assert field_str(tool_call.clone(), "name") == baseline.tool_name.clone()
+        assert field_value(tool_call.clone(), "arguments") == baseline.tool_args.clone()
+
+        let execution = first_line_of(lines.clone(), "tool_execution_start")
+        assert field_str(execution.clone(), "toolCallId") == baseline.tool_call_id.clone()
+        assert field_str(execution.clone(), "toolName") == baseline.tool_name.clone()
+        assert field_value(execution.clone(), "args") == baseline.tool_args.clone()
+
+        // 5. The tool ran once, through the loop's executor.
+        assert attempt.tool_calls.len() == 1
+        let call = attempt.tool_calls.get_cloned(0) ?? serum.agent.ToolCall {}
+        assert call.id == baseline.tool_call_id.clone()
+        assert call.name == baseline.tool_name.clone()
+
+        // 6. The terminal assistant messages carry the baseline's usage.
+        let usages = emitted_usages(lines.clone())
+        assert usages.len() == 2
+        let first_usage = usages.get_cloned(0) ?? std.json.Value.Null
+        let first_final = baseline.finals.get_cloned(0) ?? std.json.Value.Null
+        assert field_u64(first_usage.clone(), "input") == field_u64(field_value(first_final.clone(), "usage"), "input")
+        assert field_u64(first_usage.clone(), "output") == field_u64(field_value(first_final.clone(), "usage"), "output")
+        assert field_u64(first_usage.clone(), "cacheRead") == field_u64(field_value(first_final.clone(), "usage"), "cacheRead")
+        assert field_u64(first_usage.clone(), "reasoning") == field_u64(field_value(first_final.clone(), "usage"), "reasoning")
+        assert field_u64(first_usage.clone(), "totalTokens") == field_u64(field_value(first_final, "usage"), "totalTokens")
+
+        // 7. `agent_end` carries the same transcript roles.
+        let agent_end = first_line_of(lines.clone(), "agent_end")
+        assert roles_of(field_value(agent_end.clone(), "messages")) == [
+            "system",
+            "user",
+            "assistant",
+            "toolResult",
+            "assistant",
+        ]
+        assert !field_bool(agent_end, "willRetry")
+
+        // 8. The provider streamed every event into the live sink while the loop ran.
+        assert attempt.live.len() > 0
+
+        // 9. The wire saw the normalized `/v1` endpoint, `include_usage` and the declared tool.
+        assert attempt.requests.len() == 2
+        let request = attempt.requests.get_cloned(0) ?? serum.ai.WireRequest {}
+        assert request.url == "https://litellm.example.com/v1/chat/completions"
+        assert request.api_key == "sk-test"
+        assert request.body.contains("\"stream_options\":{\"include_usage\":true}")
+        assert request.body.contains("\"tools\":[{\"type\":\"function\"")
+        // The second turn replays the tool result back to the model.
+        let replay = attempt.requests.get_cloned(1) ?? serum.ai.WireRequest {}
+        assert replay.body.contains("\"role\":\"tool\"")
+        assert replay.body.contains(baseline.tool_call_id.clone())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `serum run` itself
+// ---------------------------------------------------------------------------
+
+/// One canned text turn, in the gateway's wire shape.
+fn canned_text_turn() -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push(sse(chunk_with_delta("chatcmpl-1", "test-model", "{\"role\":\"assistant\",\"content\":\"\"}")))
+    let reasoning: str = "{\"reasoning_content\":"
+    reasoning.push(json_string("thinking "))
+    reasoning.push("}")
+    out.push(sse(chunk_with_delta("chatcmpl-1", "test-model", reasoning)))
+    let first: str = "{\"content\":"
+    first.push(json_string("Hi "))
+    first.push("}")
+    out.push(sse(chunk_with_delta("chatcmpl-1", "test-model", first)))
+    let second: str = "{\"content\":"
+    second.push(json_string("there!"))
+    second.push("}")
+    out.push(sse(chunk_with_delta("chatcmpl-1", "test-model", second)))
+    let finish: str = "{\"id\":\"chatcmpl-1\",\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"
+    out.push(sse(finish))
+    out.push(sse("[DONE]"))
+    out
+}
+
+test "run: text mode streams the assistant tokens to stdout and thinking to stderr" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let script = serum.ai.wire_script(canned_text_turn())
+        let config = LiteLLMConfig {
+            api_base: "https://litellm.example.com",
+            api_key: "sk-test",
+            model: "test-model",
+        }
+        let code = provide { serum.ai.Wire.Canned(script.share()), Config.Fixed(config.clone()) } {
+            let attempt = try {
+                run(RunOptions { prompt: "say hi", mode: "text", overrides: config })?
+            } catch {
+                std.sys.IoError { .. } => 99u8,
+            }
+            attempt
+        }
+        std.sync.Shared.release_mutex(move script)
+        assert code == 0
+
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out == "Hi there!\n"
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("thinking ")
+    }
+}
+
+test "run: json mode emits one JSONL line per agent event" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let script = serum.ai.wire_script(canned_text_turn())
+        let config = LiteLLMConfig {
+            api_base: "https://litellm.example.com",
+            api_key: "sk-test",
+            model: "test-model",
+        }
+        let code = provide { serum.ai.Wire.Canned(script.share()), Config.Fixed(config.clone()) } {
+            let attempt = try {
+                run(RunOptions { prompt: "say hi", mode: "json", overrides: config })?
+            } catch {
+                std.sys.IoError { .. } => 99u8,
+            }
+            attempt
+        }
+        std.sync.Shared.release_mutex(move script)
+        assert code == 0
+
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let lines: Vec<str> = Vec.new()
+        for line in out.lines() {
+            let trimmed = line.trim()
+            if trimmed.len() > 0 {
+                lines.push(trimmed.clone())
+            }
+        }
+        // prompt message, then the assistant turn: thinking_start, thinking_delta, text_start,
+        // two text deltas, then both block ends.
+        assert emitted_types(lines.clone()) == [
+            "agent_start",
+            "turn_start",
+            "message_start",
+            "message_end",
+            "message_start",
+            "message_update",
+            "message_update",
+            "message_update",
+            "message_update",
+            "message_update",
+            "message_update",
+            "message_update",
+            "message_end",
+            "turn_end",
+            "agent_end",
+        ]
+        // The prompt is echoed as a user message, and the terminal event carries the text.
+        let agent_end = first_line_of(lines.clone(), "agent_end")
+        assert roles_of(field_value(agent_end, "messages")) == ["user", "assistant"]
+        assert emitted_terminal(lines, "text_end") == ["Hi there!"]
+    }
+}
+
+test "run: a missing configuration is a usage error, not a request" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let script = serum.ai.wire_script(Vec.new<str>())
+        let code = provide { serum.ai.Wire.Canned(script.share()), Config.Fixed(LiteLLMConfig {}) } {
+            let attempt = try {
+                run(RunOptions { prompt: "say hi", mode: "text" })?
+            } catch {
+                std.sys.IoError { .. } => 99u8,
+            }
+            attempt
+        }
+        std.sync.Shared.release_mutex(move script)
+        assert code == 2
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("LITELLM_API_BASE")
+    }
+}
+
+test "run: an unknown mode is rejected" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let config = LiteLLMConfig { api_base: "https://x", api_key: "k", model: "m" }
+        let script = serum.ai.wire_script(Vec.new<str>())
+        let code = provide { serum.ai.Wire.Canned(script.share()), Config.Fixed(config.clone()) } {
+            let attempt = try {
+                run(RunOptions { prompt: "say hi", mode: "yaml", overrides: config })?
+            } catch {
+                std.sys.IoError { .. } => 99u8,
+            }
+            attempt
+        }
+        std.sync.Shared.release_mutex(move script)
+        assert code == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("unknown --mode")
+    }
+}

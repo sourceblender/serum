@@ -110,3 +110,14 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
   mid-glyph; pi's UTF-16 can split surrogate pairs — escaped pairs cover the join).
 - 2026-12-31 — `ai`: numbers keep **exact text**; all comparisons numeric-aware
   (`as_f64() == None` on overflow mirrors JS `Infinity == Infinity`).
+- 2026-12-31 — `ai` transport: OpenAI-SDK + fetch override → **`Wire` service**
+  (`Wire.Live` over `http` SSE / `Wire.Canned` fake replaying raw SSE); no hand-rolled framing.
+- 2026-12-31 — `ai`: tool arguments accumulate as whole text, parse once at `toolcall_end`;
+  partial snapshots are a **seam with TODO** to swap in `StreamingJsonParser`.
+- 2026-12-31 — `ai` not ported (phase 2): retries/`schedule`, payload/response hooks,
+  prompt-cache, `sanitizeSurrogates`, context clamping, OpenRouter extras, opaque reasoning replay.
+- 2026-12-31 — `serum`: env → `Config` service; `serum run` forks the loop, drains a live
+  provider-event sink to stdout (thinking on stderr).
+- 2026-12-31 — `serum` JSONL: no `session`/`agent_settled` events; system message carries
+  `content`+`tools` (not `sections`/`toolsAdded`); no `durationMs`/`thinkingLevel`;
+  `totalFromProvider` only post-usage-chunk. Diff harness masks these classes.

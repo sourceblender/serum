@@ -1,0 +1,1346 @@
+/// serum.ai — the LiteLLM provider: OpenAI-compatible `/chat/completions`, ported from pi
+/// `packages/ai/src/api/openai-completions.ts` (streaming, delta accumulation, usage mapping).
+///
+/// Port shape (see docs/CLONE-MAP.md, 2026-12-31):
+/// - pi's OpenAI SDK client + `fetch` override is the [`Wire`] service (packages/ai/wire.blood).
+/// - pi's async iteration becomes a synchronous `Wire.send` whose callback pushes into a
+///   `Shared<Mutex<StreamState>>`: Blood has no stored capturing closures, so the accumulator is a
+///   value with methods and the callback only calls them.
+/// - pi's live `output` object (shared by reference into every event) becomes a per-event
+///   `partial` snapshot.
+/// - Tool-call arguments accumulate as whole text and parse once at `toolcall_end`; the partial
+///   snapshot parse is a seam to swap for `StreamingJsonParser` (TODO below).
+namespace serum.ai
+
+// ---------------------------------------------------------------------------
+// Base URL (parity/gateway.md: the env may carry the host root; `/v1/v1` 404s)
+// ---------------------------------------------------------------------------
+
+/// Normalize a gateway base URL to its `/v1` root, idempotently: trailing slashes are dropped and
+/// `/v1` is appended only when the root does not already end in it.
+pub fn normalize_base_url(base: str) -> str {
+    let trimmed = base.trim()
+    let end = trimmed.len()
+    while end > 0 && trimmed.byte(end - 1) == 47u8 {
+        end -= 1
+    }
+    if end == 0 {
+        return "/v1"
+    }
+    let root: str = trimmed[0..end].clone()
+    if root.ends_with("/v1") {
+        return root
+    }
+    let out: str = root
+    out.push("/v1")
+    out
+}
+
+/// The `/chat/completions` endpoint of a gateway base URL.
+pub fn chat_completions_url(base: str) -> str {
+    let out: str = normalize_base_url(base)
+    out.push("/chat/completions")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Request options (pi `OpenAICompletionsOptions`, narrowed to the LiteLLM slice)
+// ---------------------------------------------------------------------------
+
+pub struct RequestOptions {
+    /// Bearer token; empty sends no `Authorization` header.
+    pub api_key: str = "",
+    /// pi `sessionId` (prompt-cache key; phase-2, carried for parity).
+    pub session_id: Option<str> = Option.None,
+    /// Token ceiling; `0` leaves the field out (pi only sends it when `options.maxTokens` is set).
+    pub max_tokens: u64 = 0,
+    pub temperature: Option<f64> = Option.None,
+    /// pi `reasoningEffort`; sent as `reasoning_effort` for reasoning models.
+    pub reasoning_effort: Option<str> = Option.None,
+    /// The run's cancellation flag (pi `signal`).
+    pub signal: Option<std.tasks.CancelToken> = Option.None,
+    /// Permit a cleartext `http://` gateway (fail-closed by default).
+    pub allow_http: bool = false,
+    /// Permit a non-global gateway address, e.g. localhost (fail-closed by default).
+    pub allow_private_ips: bool = false,
+}
+
+// ---------------------------------------------------------------------------
+// JSON text helpers (request bodies are built as text; responses are parsed)
+// ---------------------------------------------------------------------------
+
+fn litellm_json_string(text: str) -> str {
+    let value = std.json.Value.Str { value: text.clone() }
+    value.encode()
+}
+
+fn litellm_json_number(n: u64) -> str {
+    std.json.Value.from_u64(n).encode()
+}
+
+fn litellm_json_float(n: f64) -> str {
+    std.json.Value.from_f64(n).encode()
+}
+
+fn litellm_json_object(entries: Vec<str>) -> str {
+    let out: str = "{"
+    out.push(std.text.join(entries, ","))
+    out.push("}")
+    out
+}
+
+fn litellm_json_array(items: Vec<str>) -> str {
+    let out: str = "["
+    out.push(std.text.join(items, ","))
+    out.push("]")
+    out
+}
+
+/// One `"key":value` entry.
+fn litellm_field(key: str, value: str) -> str {
+    let out: str = litellm_json_string(key)
+    out.push(":")
+    out.push(value)
+    out
+}
+
+fn litellm_empty_object() -> std.json.Value {
+    let keys: buf<str> = std.buf.new<str>()
+    let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    std.json.Value.Object { keys, values }
+}
+
+fn litellm_json_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    try {
+        .Some(value.get(key)?)
+    } catch {
+        NotFound => Option.None,
+    }
+}
+
+fn litellm_string_field(value: std.json.Value, key: str) -> str {
+    match litellm_json_field(value, key) {
+        .Some(found) => found.as_str() ?? "",
+        .None => "",
+    }
+}
+
+fn litellm_string_field_opt(value: std.json.Value, key: str) -> Option<str> {
+    match litellm_json_field(value, key) {
+        .Some(found) => found.as_str(),
+        .None => Option.None,
+    }
+}
+
+fn litellm_u64_field(value: std.json.Value, key: str) -> u64 {
+    match litellm_json_field(value, key) {
+        .Some(found) => found.as_u64() ?? 0u64,
+        .None => 0u64,
+    }
+}
+
+fn litellm_u64_field_opt(value: std.json.Value, key: str) -> Option<u64> {
+    match litellm_json_field(value, key) {
+        .Some(found) => found.as_u64(),
+        .None => Option.None,
+    }
+}
+
+fn litellm_list_items(value: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = Vec.new()
+    match value {
+        std.json.Value.List { items } => {
+            for item in items.view_of() {
+                out.push(item.clone())
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+fn litellm_parse_json(text: str) -> std.Result<std.json.Value, std.json.Bad> {
+    try std.json.Value.parse(text)
+}
+
+// ---------------------------------------------------------------------------
+// Request building (pi `buildParams` / `convertMessages` / `convertTools`)
+// ---------------------------------------------------------------------------
+
+/// The tools the transcript currently declares: those of the most recent system message that
+/// declares any (pi `getCurrentTools` over serum.ai's full-declaration system messages).
+pub fn request_tools(messages: Vec<Message>) -> Vec<Tool> {
+    let best: Vec<Tool> = Vec.new<Tool>()
+    for message in messages {
+        match message {
+            Message.System(system) => {
+                if system.tools.len() > 0 {
+                    best = system.tools.clone()
+                }
+            }
+            _ => (),
+        }
+    }
+    best
+}
+
+/// Whether the transcript carries an assistant tool call (pi `hasToolHistory`).
+fn has_tool_history(messages: Vec<Message>) -> bool {
+    for message in messages {
+        match message {
+            Message.Assistant(assistant) => {
+                for block in assistant.content {
+                    if block is AssistantContent.ToolCall {
+                        return true
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    false
+}
+
+/// The reasoning field an assistant message replays its thinking in (pi `resolveReasoningReplay`,
+/// reduced to the plain-field signature this slice stores).
+fn reasoning_replay_field(thinking: Vec<AssistantContent>) -> Option<str> {
+    for block in thinking {
+        match block {
+            AssistantContent.Thinking { thinking: text, signature } => {
+                if text.trim().len() == 0 {
+                    continue
+                }
+                match signature {
+                    .Some(name) => {
+                        if name == "reasoning_content" || name == "reasoning" || name == "reasoning_text" {
+                            return Option.Some(name.clone())
+                        }
+                    }
+                    .None => (),
+                }
+            }
+            _ => (),
+        }
+    }
+    Option.None
+}
+
+fn text_blocks_text(blocks: Vec<AssistantContent>) -> str {
+    let out: str = ""
+    for block in blocks {
+        match block {
+            AssistantContent.Text { text } => {
+                if text.trim().len() > 0 {
+                    out.push(text.clone())
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+fn thinking_blocks(blocks: Vec<AssistantContent>) -> Vec<AssistantContent> {
+    let out: Vec<AssistantContent> = Vec.new()
+    for block in blocks {
+        match block {
+            AssistantContent.Thinking { .. } => {
+                if thinking_text(block.clone()).trim().len() > 0 {
+                    out.push(block.clone())
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+fn thinking_text(block: AssistantContent) -> str {
+    match block {
+        AssistantContent.Thinking { thinking, .. } => thinking.clone(),
+        _ => "",
+    }
+}
+
+fn joined_thinking(blocks: Vec<AssistantContent>) -> str {
+    let out: str = ""
+    let first = true
+    for block in blocks {
+        if !first {
+            out.push("\n\n")
+        }
+        out.push(thinking_text(block.clone()))
+        first = false
+    }
+    out
+}
+
+fn tool_call_blocks(blocks: Vec<AssistantContent>) -> Vec<AssistantContent> {
+    let out: Vec<AssistantContent> = Vec.new()
+    for block in blocks {
+        match block {
+            AssistantContent.ToolCall { .. } => out.push(block.clone()),
+            _ => (),
+        }
+    }
+    out
+}
+
+fn assistant_tool_call_json(block: AssistantContent) -> str {
+    match block {
+        AssistantContent.ToolCall { id, name, arguments, .. } => {
+            let function = ObjBuilder {}
+            function.set("name", litellm_json_string(name))
+            // pi sends the arguments object as a JSON *string* (`JSON.stringify(tc.arguments)`).
+            function.set("arguments", litellm_json_string(arguments.encode()))
+            let call = ObjBuilder {}
+            call.set("id", litellm_json_string(id))
+            call.set("type", litellm_json_string("function"))
+            call.set("function", function.text())
+            call.text()
+        }
+        _ => "{}",
+    }
+}
+
+/// A tiny ordered-object builder for the JSON text the request needs.
+struct ObjBuilder {
+    entries: Vec<str> = [],
+}
+
+fn ObjBuilder.set(mut builder: ObjBuilder, key: str, value: str) {
+    builder.entries.push(litellm_field(key, value))
+}
+
+fn ObjBuilder.text(builder: ObjBuilder) -> str {
+    litellm_json_object(builder.entries.clone())
+}
+
+fn user_content_json(content: UserContent) -> str {
+    match content {
+        UserContent.Plain { text } => litellm_json_string(text),
+        UserContent.Blocks { blocks } => {
+            let parts: Vec<str> = Vec.new()
+            for block in blocks {
+                match block {
+                    UserBlock.Text { text } => {
+                        if text.len() > 0 {
+                            let part = ObjBuilder {}
+                            part.set("type", litellm_json_string("text"))
+                            part.set("text", litellm_json_string(text))
+                            parts.push(part.text())
+                        }
+                    }
+                    UserBlock.Image { data, mime_type } => {
+                        let url = ObjBuilder {}
+                        let url_text: str = "data:"
+                        url_text.push(mime_type.clone())
+                        url_text.push(";base64,")
+                        url_text.push(data.clone())
+                        url.set("url", litellm_json_string(url_text))
+                        let part = ObjBuilder {}
+                        part.set("type", litellm_json_string("image_url"))
+                        part.set("image_url", url.text())
+                        parts.push(part.text())
+                    }
+                }
+            }
+            litellm_json_array(parts)
+        }
+    }
+}
+
+fn tool_result_text(content: Vec<UserBlock>) -> (str, bool) {
+    let text: str = ""
+    let first = true
+    let has_images = false
+    for block in content {
+        match block {
+            UserBlock.Text { text: block_text } => {
+                if !first {
+                    text.push("\n")
+                }
+                text.push(block_text.clone())
+                first = false
+            }
+            UserBlock.Image { .. } => has_images = true,
+        }
+    }
+    (text, has_images)
+}
+
+fn tool_result_images(content: Vec<UserBlock>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for block in content {
+        match block {
+            UserBlock.Image { data, mime_type } => {
+                let url_text: str = "data:"
+                url_text.push(mime_type.clone())
+                url_text.push(";base64,")
+                url_text.push(data.clone())
+                let url = ObjBuilder {}
+                url.set("url", litellm_json_string(url_text))
+                let part = ObjBuilder {}
+                part.set("type", litellm_json_string("image_url"))
+                part.set("image_url", url.text())
+                out.push(part.text())
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+fn assistant_message_json(
+    assistant: AssistantMessage,
+    model: Model,
+    compat: Compat,
+) -> Option<str> {
+    let text = text_blocks_text(assistant.content.clone())
+    let thinking = thinking_blocks(assistant.content.clone())
+    let calls = tool_call_blocks(assistant.content.clone())
+    let non_null_content = compat.requires_assistant_after_tool_result || compat.requires_non_null_assistant_content
+
+    let builder = ObjBuilder {}
+    builder.set("role", litellm_json_string("assistant"))
+
+    // pi sends `null` content for tool-call-only assistant messages unless a compat flag forbids it.
+    let has_content = false
+    if compat.requires_thinking_as_text && thinking.len() > 0 {
+        let parts: Vec<str> = Vec.new()
+        let thinking_part = ObjBuilder {}
+        thinking_part.set("type", litellm_json_string("text"))
+        thinking_part.set("text", litellm_json_string(joined_thinking(thinking.clone())))
+        parts.push(thinking_part.text())
+        if text.len() > 0 {
+            let text_part = ObjBuilder {}
+            text_part.set("type", litellm_json_string("text"))
+            text_part.set("text", litellm_json_string(text.clone()))
+            parts.push(text_part.text())
+        }
+        builder.set("content", litellm_json_array(parts))
+        has_content = true
+    } else {
+        if text.len() > 0 {
+            builder.set("content", litellm_json_string(text.clone()))
+            has_content = true
+        } else {
+            if non_null_content {
+                builder.set("content", litellm_json_string(""))
+            } else {
+                builder.set("content", "null")
+            }
+        }
+        if thinking.len() > 0 {
+            match reasoning_replay_field(thinking.clone()) {
+                .Some(name) => builder.set(name, litellm_json_string(joined_thinking(thinking.clone()))),
+                .None => (),
+            }
+        }
+    }
+
+    if calls.len() > 0 {
+        let entries: Vec<str> = Vec.new()
+        for call in calls {
+            entries.push(assistant_tool_call_json(call.clone()))
+        }
+        builder.set("tool_calls", litellm_json_array(entries))
+    }
+
+    if compat.requires_reasoning_content_on_assistant_messages && model.reasoning {
+        // pi always sends `reasoning_content: ""` when no reasoning was replayed (DeepSeek-style).
+        if reasoning_replay_field(thinking.clone()).is_none() {
+            builder.set("reasoning_content", litellm_json_string(""))
+        }
+    }
+
+    if !has_content && calls.len() == 0 {
+        return Option.None
+    }
+    Option.Some(builder.text())
+}
+
+/// Convert the transcript into `/chat/completions` message objects (pi `convertMessages`).
+pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let instruction_role = if model.reasoning && compat.supports_developer_role {
+        "developer"
+    } else {
+        "system"
+    }
+    let last_role: str = ""
+    let pending_images: Vec<str> = Vec.new()
+    let messages = context.messages.clone()
+    let count = messages.len()
+    let at: u64 = 0
+    while at < count {
+        let message = messages.get_cloned(at) ?? Message.System(SystemMessage {})
+        at += 1
+        match message {
+            Message.ToolResult(result) => {
+                let parts = tool_result_text(result.content.clone())
+                let text = parts.0
+                let has_images = parts.1
+                let body = if text.trim().len() > 0 {
+                    text.clone()
+                } else {
+                    if has_images {
+                        "(see attached image)"
+                    } else {
+                        "(no tool output)"
+                    }
+                }
+                let entry = ObjBuilder {}
+                entry.set("role", litellm_json_string("tool"))
+                entry.set("content", litellm_json_string(body))
+                entry.set("tool_call_id", litellm_json_string(result.tool_call_id.clone()))
+                if compat.requires_tool_result_name && result.tool_name.len() > 0 {
+                    entry.set("name", litellm_json_string(result.tool_name.clone()))
+                }
+                out.push(entry.text())
+                if has_images && model.input.contains(Modality.Image) {
+                    for image in tool_result_images(result.content.clone()) {
+                        pending_images.push(image.clone())
+                    }
+                }
+                last_role = "toolResult"
+            }
+            other => {
+                // Images attached to a run of tool results are replayed as a user message (pi).
+                if pending_images.len() > 0 {
+                    if compat.requires_assistant_after_tool_result {
+                        let bridge = ObjBuilder {}
+                        bridge.set("role", litellm_json_string("assistant"))
+                        bridge.set("content", litellm_json_string("I have processed the tool results."))
+                        out.push(bridge.text())
+                    }
+                    let parts: Vec<str> = Vec.new()
+                    let lead = ObjBuilder {}
+                    lead.set("type", litellm_json_string("text"))
+                    lead.set("text", litellm_json_string("Attached image(s) from tool result:"))
+                    parts.push(lead.text())
+                    for image in pending_images.clone() {
+                        parts.push(image.clone())
+                    }
+                    let entry = ObjBuilder {}
+                    entry.set("role", litellm_json_string("user"))
+                    entry.set("content", litellm_json_array(parts))
+                    out.push(entry.text())
+                    pending_images = Vec.new<str>()
+                    last_role = "user"
+                }
+                match other {
+                    Message.System(system) => {
+                        if system.content.len() > 0 {
+                            let entry = ObjBuilder {}
+                            entry.set("role", litellm_json_string(instruction_role))
+                            entry.set("content", litellm_json_string(system.content.clone()))
+                            out.push(entry.text())
+                        }
+                        last_role = "system"
+                    }
+                    Message.User(user) => {
+                        if compat.requires_assistant_after_tool_result && last_role == "toolResult" {
+                            let bridge = ObjBuilder {}
+                            bridge.set("role", litellm_json_string("assistant"))
+                            bridge.set("content", litellm_json_string("I have processed the tool results."))
+                            out.push(bridge.text())
+                        }
+                        let content = user_content_json(user.content.clone())
+                        if content != "[]" {
+                            let entry = ObjBuilder {}
+                            entry.set("role", litellm_json_string("user"))
+                            entry.set("content", content)
+                            out.push(entry.text())
+                        }
+                        last_role = "user"
+                    }
+                    Message.Assistant(assistant) => {
+                        match assistant_message_json(assistant, model, compat) {
+                            .Some(text) => out.push(text),
+                            .None => (),
+                        }
+                        last_role = "assistant"
+                    }
+                    Message.ToolResult(_) => (),
+                }
+            }
+        }
+    }
+    if pending_images.len() > 0 {
+        if compat.requires_assistant_after_tool_result {
+            let bridge = ObjBuilder {}
+            bridge.set("role", litellm_json_string("assistant"))
+            bridge.set("content", litellm_json_string("I have processed the tool results."))
+            out.push(bridge.text())
+        }
+        let parts: Vec<str> = Vec.new()
+        let lead = ObjBuilder {}
+        lead.set("type", litellm_json_string("text"))
+        lead.set("text", litellm_json_string("Attached image(s) from tool result:"))
+        parts.push(lead.text())
+        for image in pending_images.clone() {
+            parts.push(image.clone())
+        }
+        let entry = ObjBuilder {}
+        entry.set("role", litellm_json_string("user"))
+        entry.set("content", litellm_json_array(parts))
+        out.push(entry.text())
+    }
+    out
+}
+
+/// Convert declared tools into `/chat/completions` tool objects (pi `convertTools`).
+pub fn convert_tools(tools: Vec<Tool>, compat: Compat) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for tool in tools {
+        let function = ObjBuilder {}
+        function.set("name", litellm_json_string(tool.name.clone()))
+        function.set("description", litellm_json_string(tool.description.clone()))
+        function.set("parameters", tool.parameters.encode())
+        if compat.supports_strict_mode {
+            function.set("strict", "false")
+        }
+        let entry = ObjBuilder {}
+        entry.set("type", litellm_json_string("function"))
+        entry.set("function", function.text())
+        out.push(entry.text())
+    }
+    out
+}
+
+/// The JSON request body for one streamed completion (pi `buildParams`).
+pub fn build_request_body(
+    model: Model,
+    context: TranscriptContext,
+    options: RequestOptions,
+    compat: Compat,
+) -> str {
+    let entries: Vec<str> = Vec.new()
+    entries.push(litellm_field("model", litellm_json_string(model.id.clone())))
+    entries.push(litellm_field("messages", litellm_json_array(convert_messages(model.clone(), context.clone(), compat.clone()))))
+    entries.push(litellm_field("stream", "true"))
+    // Cost tracking on the streaming path depends on this (parity/gateway.md).
+    if compat.supports_usage_in_streaming {
+        entries.push(litellm_field("stream_options", "{\"include_usage\":true}"))
+    }
+    if compat.supports_store {
+        entries.push(litellm_field("store", "false"))
+    }
+    // pi sends the model's ceiling by default and an explicit `options.maxTokens` over it.
+    let ceiling = if options.max_tokens > 0 {
+        options.max_tokens
+    } else {
+        model.max_tokens
+    }
+    if ceiling > 0 {
+        match compat.max_tokens_field {
+            MaxTokensField.MaxTokens => entries.push(litellm_field("max_tokens", litellm_json_number(ceiling))),
+            MaxTokensField.MaxCompletionTokens => {
+                entries.push(litellm_field("max_completion_tokens", litellm_json_number(ceiling)))
+            }
+        }
+    }
+    match options.temperature {
+        .Some(value) => entries.push(litellm_field("temperature", litellm_json_float(value))),
+        .None => (),
+    }
+    let tools = request_tools(context.messages.clone())
+    if tools.len() > 0 {
+        entries.push(litellm_field("tools", litellm_json_array(convert_tools(tools, compat.clone()))))
+    } else {
+        if compat.requires_tools_with_tool_history && has_tool_history(context.messages.clone()) {
+            entries.push(litellm_field("tools", "[]"))
+        }
+    }
+    match options.reasoning_effort {
+        .Some(effort) => {
+            if model.reasoning && compat.supports_reasoning_effort {
+                entries.push(litellm_field("reasoning_effort", litellm_json_string(effort)))
+            }
+        }
+        .None => (),
+    }
+    litellm_json_object(entries)
+}
+
+// ---------------------------------------------------------------------------
+// Usage and stop reasons (pi `parseChunkUsage` / `mapStopReason`)
+// ---------------------------------------------------------------------------
+
+/// Map a streamed usage object onto serum.ai's [`Usage`] (pi `parseChunkUsage`).
+///
+/// `prompt_tokens_details.cached_tokens` is a cache *read*; `input` is what is left after cache
+/// reads and writes. `completion_tokens` already includes reasoning tokens.
+pub fn parse_chunk_usage(raw: std.json.Value, model: Model) -> Usage {
+    let prompt = litellm_u64_field(raw.clone(), "prompt_tokens")
+    let details = litellm_json_field(raw.clone(), "prompt_tokens_details")
+    let cached: Option<u64> = match details.clone() {
+        .Some(value) => litellm_u64_field_opt(value, "cached_tokens"),
+        .None => Option.None,
+    }
+    let cache_write = match details {
+        .Some(value) => litellm_u64_field(value, "cache_write_tokens"),
+        .None => 0u64,
+    }
+    let hit = litellm_u64_field_opt(raw.clone(), "prompt_cache_hit_tokens")
+    let top_cached = litellm_u64_field_opt(raw.clone(), "cached_tokens")
+    let cache_read = match cached {
+        .Some(value) => value,
+        .None => match hit {
+            .Some(value) => value,
+            .None => top_cached ?? 0u64,
+        },
+    }
+    let reserved = cache_read + cache_write
+    let input = if prompt > reserved {
+        prompt - reserved
+    } else {
+        0u64
+    }
+    let output = litellm_u64_field(raw.clone(), "completion_tokens")
+    let completion_details = litellm_json_field(raw.clone(), "completion_tokens_details")
+    let reasoning_detail: Option<u64> = match completion_details {
+        .Some(value) => litellm_u64_field_opt(value, "reasoning_tokens"),
+        .None => Option.None,
+    }
+    let reasoning_top = litellm_u64_field_opt(raw, "reasoning_tokens")
+    let reasoning = match reasoning_detail {
+        .Some(value) => value,
+        .None => reasoning_top ?? 0u64,
+    }
+    let usage = Usage {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        reasoning: Option.Some(reasoning),
+        total_tokens: input + output + cache_read + cache_write,
+    }
+    let cost = calculate_cost(model, usage.clone())
+    Usage { cost, ..usage }
+}
+
+/// pi `mapStopReason`: unknown reasons are provider errors.
+pub fn map_stop_reason(reason: str) -> StopReason {
+    if reason == "stop" || reason == "end" {
+        return StopReason.Stop
+    }
+    if reason == "length" {
+        return StopReason.Length
+    }
+    if reason == "function_call" || reason == "tool_calls" {
+        return StopReason.ToolUse
+    }
+    StopReason.Error
+}
+
+/// The error text a finish reason carries, when it maps to an error (pi `mapStopReason`).
+pub fn stop_reason_error(reason: str) -> Option<str> {
+    if reason == "content_filter" {
+        return Option.Some("Provider finish_reason: content_filter")
+    }
+    if reason == "network_error" {
+        return Option.Some("Provider finish_reason: network_error")
+    }
+    if map_stop_reason(reason) == StopReason.Error {
+        return Option.Some("Provider finish_reason: ${reason}")
+    }
+    Option.None
+}
+
+// ---------------------------------------------------------------------------
+// Tool-call arguments
+// ---------------------------------------------------------------------------
+
+fn arguments_error(text: str, message: str) -> str {
+    let out: str = message.clone()
+    out.push("\n\nReceived arguments:\n")
+    out.push(text)
+    out
+}
+
+/// The complete arguments of a tool call (pi `parseToolCallArguments`): a JSON object, else an
+/// empty object plus `arguments_error`.
+pub fn parse_tool_arguments(text: str) -> (std.json.Value, Option<str>) {
+    if text.trim().len() == 0 {
+        return (litellm_empty_object(), Option.None)
+    }
+    match litellm_parse_json(text) {
+        .Ok(value) => {
+            if value.is_object() {
+                (value, Option.None)
+            } else {
+                (litellm_empty_object(), Option.Some(arguments_error(text.clone(), "Tool arguments must be a JSON object")))
+            }
+        }
+        .Err(_) => (litellm_empty_object(), Option.Some(arguments_error(text.clone(), "Invalid JSON in tool arguments"))),
+    }
+}
+
+/// The partial arguments shown on a `toolcall_delta` snapshot.
+///
+/// TODO(parser-swap): replace with `StreamingJsonParser`'s snapshot (packages/ai/streaming_json.blood)
+/// so partial arguments survive mid-token boundaries; today a delta that does not parse keeps the
+/// previous snapshot, and `toolcall_end` always parses the complete text.
+fn partial_tool_arguments(text: str) -> std.json.Value {
+    if text.trim().len() == 0 {
+        return litellm_empty_object()
+    }
+    match litellm_parse_json(text) {
+        .Ok(value) => {
+            if value.is_object() {
+                value
+            } else {
+                litellm_empty_object()
+            }
+        }
+        .Err(_) => litellm_empty_object(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stream accumulation (pi's `output` + block bookkeeping)
+// ---------------------------------------------------------------------------
+
+/// One content block being streamed.
+struct Block {
+    /// `"text"`, `"thinking"` or `"toolCall"`.
+    kind: str = "",
+    /// Accumulated text / thinking.
+    text: str = "",
+    /// The reasoning field the thinking came from (pi `thinkingSignature`).
+    signature: Option<str> = Option.None,
+    id: str = "",
+    name: str = "",
+    args_text: str = "",
+    args: std.json.Value = std.json.Value.Null,
+    args_error: Option<str> = Option.None,
+    stream_index: Option<u64> = Option.None,
+}
+
+fn block_content(block: Block) -> AssistantContent {
+    if block.kind == "text" {
+        return AssistantContent.Text { text: block.text.clone() }
+    }
+    if block.kind == "thinking" {
+        return AssistantContent.Thinking { thinking: block.text.clone(), signature: block.signature.clone() }
+    }
+    AssistantContent.ToolCall {
+        id: block.id.clone(),
+        name: block.name.clone(),
+        arguments: block.args.clone(),
+        arguments_error: block.args_error.clone(),
+    }
+}
+
+/// Everything one streamed response accumulates (pi's mutable `output`).
+struct StreamState {
+    api: str = "",
+    provider: str = "",
+    model: str = "",
+    /// The requested model, for catalog cost.
+    request_model: Model = Model {},
+    response_id: Option<str> = Option.None,
+    response_model: Option<str> = Option.None,
+    usage: Usage = Usage {},
+    stop_reason: StopReason = StopReason.Pending,
+    raw_stop_reason: Option<str> = Option.None,
+    error_message: Option<str> = Option.None,
+    timestamp: i64 = 0,
+    blocks: Vec<Block> = [],
+    events: Vec<AssistantEvent> = [],
+    started: bool = false,
+    has_finish_reason: bool = false,
+    /// Set when a chunk could not be parsed; the stream then ends with an error event.
+    failure: Option<str> = Option.None,
+}
+
+/// The events one SSE chunk produced, and whether the stream should continue.
+struct ChunkOutcome {
+    events: Vec<AssistantEvent> = [],
+    keep: bool = true,
+}
+
+/// The settled stream plus the events appended while settling (block ends and the terminal event).
+struct Settled {
+    result: StreamResult = StreamResult {},
+    tail: Vec<AssistantEvent> = [],
+}
+
+fn StreamState.partial(state: StreamState) -> AssistantMessage {
+    let content: Vec<AssistantContent> = Vec.new()
+    for block in state.blocks {
+        content.push(block_content(block.clone()))
+    }
+    AssistantMessage {
+        content,
+        api: state.api.clone(),
+        provider: state.provider.clone(),
+        model: state.model.clone(),
+        response_model: state.response_model.clone(),
+        response_id: state.response_id.clone(),
+        usage: state.usage.clone(),
+        stop_reason: state.stop_reason.clone(),
+        error_message: state.error_message.clone(),
+        raw_stop_reason: state.raw_stop_reason.clone(),
+        timestamp: state.timestamp,
+    }
+}
+
+fn StreamState.update_block(mut state: StreamState, index: u64, updated: Block) {
+    let out: Vec<Block> = Vec.new()
+    let at: u64 = 0
+    for block in state.blocks.clone() {
+        if at == index {
+            out.push(updated.clone())
+        } else {
+            out.push(block.clone())
+        }
+        at += 1
+    }
+    state.blocks = out
+}
+
+fn StreamState.append_block_text(mut state: StreamState, index: u64, delta: str) {
+    let block = state.blocks.get_cloned(index) ?? Block {}
+    let text: str = block.text.clone()
+    text.push(delta)
+    state.update_block(index, Block { text, ..block })
+}
+
+fn StreamState.find_block(state: StreamState, kind: str) -> Option<u64> {
+    let at: u64 = 0
+    for block in state.blocks {
+        if block.kind == kind {
+            return Option.Some(at)
+        }
+        at += 1
+    }
+    Option.None
+}
+
+fn StreamState.ensure_text_block(mut state: StreamState) -> u64 {
+    match state.find_block("text") {
+        .Some(index) => index,
+        .None => {
+            state.blocks.push(Block { kind: "text" })
+            let index = state.blocks.len() - 1
+            let partial = state.partial()
+            state.events.push(AssistantEvent.TextStart { content_index: index, partial })
+            index
+        }
+    }
+}
+
+fn StreamState.ensure_thinking_block(mut state: StreamState, signature: str) -> u64 {
+    match state.find_block("thinking") {
+        .Some(index) => index,
+        .None => {
+            state.blocks.push(Block { kind: "thinking", signature: Option.Some(signature.clone()) })
+            let index = state.blocks.len() - 1
+            let partial = state.partial()
+            state.events.push(AssistantEvent.ThinkingStart { content_index: index, partial })
+            index
+        }
+    }
+}
+
+fn same_index(a: Option<u64>, b: Option<u64>) -> bool {
+    match a {
+        .Some(left) => match b {
+            .Some(right) => left == right,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// pi `ensureToolCallBlock`: match by stream index, then by id, else open a new block.
+fn StreamState.ensure_tool_call_block(
+    mut state: StreamState,
+    stream_index: Option<u64>,
+    id: str,
+    name: str,
+) -> u64 {
+    let found: Option<u64> = Option.None
+    let at: u64 = 0
+    for block in state.blocks.clone() {
+        if block.kind == "toolCall" && same_index(block.stream_index, stream_index) {
+            found = Option.Some(at)
+        }
+        at += 1
+    }
+    if found.is_none() && id.len() > 0 {
+        let by_id: u64 = 0
+        for block in state.blocks.clone() {
+            if block.kind == "toolCall" && block.id == id {
+                found = Option.Some(by_id)
+            }
+            by_id += 1
+        }
+    }
+    match found {
+        .Some(index) => {
+            let block = state.blocks.get_cloned(index) ?? Block {}
+            let updated = Block {
+                id: if block.id.len() > 0 { block.id.clone() } else { id.clone() },
+                name: if block.name.len() > 0 { block.name.clone() } else { name.clone() },
+                stream_index: if block.stream_index.is_some() { block.stream_index } else { stream_index },
+                ..block
+            }
+            state.update_block(index, updated)
+            index
+        }
+        .None => {
+            state.blocks.push(Block {
+                kind: "toolCall",
+                id: id.clone(),
+                name: name.clone(),
+                stream_index,
+                args: litellm_empty_object(),
+            })
+            let index = state.blocks.len() - 1
+            let partial = state.partial()
+            state.events.push(AssistantEvent.ToolcallStart { content_index: index, partial })
+            index
+        }
+    }
+}
+
+fn StreamState.append_tool_args(mut state: StreamState, index: u64, delta: str) {
+    let block = state.blocks.get_cloned(index) ?? Block {}
+    let text: str = block.args_text.clone()
+    text.push(delta)
+    let args = partial_tool_arguments(text.clone())
+    state.update_block(index, Block { args_text: text, args, ..block })
+}
+
+fn StreamState.has_tool_call(state: StreamState) -> bool {
+    for block in state.blocks {
+        if block.kind == "toolCall" {
+            return true
+        }
+    }
+    false
+}
+
+/// The first non-empty reasoning field of a delta, in pi's preference order.
+fn reasoning_field(delta: std.json.Value) -> Option<(str, str)> {
+    let fields: Vec<str> = Vec.new()
+    fields.push("reasoning_content")
+    fields.push("reasoning")
+    fields.push("reasoning_text")
+    for name in fields {
+        match litellm_string_field_opt(delta, name) {
+            .Some(text) => {
+                if text.len() > 0 {
+                    return Option.Some((name.clone(), text))
+                }
+            }
+            .None => (),
+        }
+    }
+    Option.None
+}
+
+fn StreamState.push_tool_call_delta(mut state: StreamState, tool_call: std.json.Value) {
+    let stream_index = litellm_u64_field_opt(tool_call.clone(), "index")
+    let id = litellm_string_field(tool_call.clone(), "id")
+    let function = litellm_json_field(tool_call.clone(), "function")
+    let name = match function.clone() {
+        .Some(value) => litellm_string_field(value.clone(), "name"),
+        .None => "",
+    }
+    // pi pushes a `toolcall_delta` for every tool-call delta, even one without arguments.
+    let delta = match function {
+        .Some(value) => litellm_string_field(value, "arguments"),
+        .None => "",
+    }
+    let index = state.ensure_tool_call_block(stream_index, id, name)
+    state.append_tool_args(index, delta.clone())
+    let partial = state.partial()
+    state.events.push(AssistantEvent.ToolcallDelta { content_index: index, delta, partial })
+}
+
+/// Consume one SSE `data:` payload (pi's `for await (const chunk of openaiStream)` body).
+fn StreamState.consume(mut state: StreamState, data: str) -> bool {
+    let trimmed = data.trim()
+    if trimmed.len() == 0 || trimmed == "[DONE]" {
+        return true
+    }
+    let parsed = litellm_parse_json(trimmed)
+    let chunk = match parsed {
+        .Ok(value) => value,
+        .Err(_) => {
+            state.failure = Option.Some("Invalid JSON in a stream chunk: ${trimmed}")
+            return false
+        }
+    }
+    if !state.started {
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
+
+    // Every chunk repeats the completion id; `model` may differ from the requested id.
+    let id = litellm_string_field(chunk.clone(), "id")
+    if state.response_id.is_none() && id.len() > 0 {
+        state.response_id = Option.Some(id.clone())
+    }
+    let chunk_model = litellm_string_field(chunk.clone(), "model")
+    if state.response_model.is_none() && chunk_model.len() > 0 && chunk_model != state.model {
+        state.response_model = Option.Some(chunk_model.clone())
+    }
+
+    let has_usage = litellm_json_field(chunk.clone(), "usage").is_some()
+    match litellm_json_field(chunk.clone(), "usage") {
+        .Some(raw) => state.usage = parse_chunk_usage(raw, state.request_model.clone()),
+        .None => (),
+    }
+
+    let choices = litellm_list_items(litellm_json_field(chunk.clone(), "choices") ?? std.json.Value.Null)
+    if choices.len() == 0 {
+        return true
+    }
+    let choice = choices.get_cloned(0) ?? std.json.Value.Null
+
+    // Some providers (Moonshot) report usage on the choice instead of the chunk.
+    if !has_usage {
+        match litellm_json_field(choice.clone(), "usage") {
+            .Some(raw) => state.usage = parse_chunk_usage(raw, state.request_model.clone()),
+            .None => (),
+        }
+    }
+
+    match litellm_string_field_opt(choice.clone(), "finish_reason") {
+        .Some(reason) => {
+            state.raw_stop_reason = Option.Some(reason.clone())
+            state.stop_reason = map_stop_reason(reason.clone())
+            match stop_reason_error(reason.clone()) {
+                .Some(text) => state.error_message = Option.Some(text),
+                .None => (),
+            }
+            state.has_finish_reason = true
+        }
+        .None => (),
+    }
+
+    let delta = litellm_json_field(choice.clone(), "delta")
+    let .Some(delta) = delta else {
+        return state.failure.is_none()
+    }
+
+    // Reasoning before content: some proxies aggregate both into one delta and the thinking block
+    // must precede the text block (pi).
+    match reasoning_field(delta.clone()) {
+        .Some(pair) => {
+            let index = state.ensure_thinking_block(pair.0.clone())
+            state.append_block_text(index, pair.1.clone())
+            let partial = state.partial()
+            state.events.push(AssistantEvent.ThinkingDelta { content_index: index, delta: pair.1.clone(), partial })
+        }
+        .None => (),
+    }
+
+    match litellm_string_field_opt(delta.clone(), "content") {
+        .Some(text) => {
+            if text.len() > 0 {
+                let index = state.ensure_text_block()
+                state.append_block_text(index, text.clone())
+                let partial = state.partial()
+                state.events.push(AssistantEvent.TextDelta { content_index: index, delta: text, partial })
+            }
+        }
+        .None => (),
+    }
+
+    match litellm_json_field(delta, "tool_calls") {
+        .Some(list) => {
+            for item in litellm_list_items(list) {
+                state.push_tool_call_delta(item.clone())
+            }
+        }
+        .None => (),
+    }
+
+    state.failure.is_none()
+}
+
+/// Consume one SSE event, returning the events it produced.
+fn StreamState.push_chunk(mut state: StreamState, data: str) -> ChunkOutcome {
+    let from = state.events.len()
+    let keep = state.consume(data)
+    ChunkOutcome { events: state.events.slice(from, state.events.len()), keep }
+}
+
+/// pi `finishBlock`: close one block with its terminal event.
+fn StreamState.finish_block(mut state: StreamState, index: u64) {
+    let block = state.blocks.get_cloned(index) ?? Block {}
+    if block.kind == "text" {
+        let partial = state.partial()
+        state.events.push(AssistantEvent.TextEnd {
+            content_index: index,
+            content: block.text.clone(),
+            partial,
+        })
+        return
+    }
+    if block.kind == "thinking" {
+        let partial = state.partial()
+        state.events.push(AssistantEvent.ThinkingEnd {
+            content_index: index,
+            content: block.text.clone(),
+            partial,
+        })
+        return
+    }
+    let parsed = parse_tool_arguments(block.args_text.clone())
+    let updated = Block { args: parsed.0, args_error: parsed.1, ..block }
+    state.update_block(index, updated.clone())
+    let partial = state.partial()
+    state.events.push(AssistantEvent.ToolcallEnd {
+        content_index: index,
+        tool_call: block_content(updated),
+        partial,
+    })
+}
+
+fn StreamState.fail_event(mut state: StreamState, text: str) {
+    state.stop_reason = StopReason.Error
+    state.error_message = Option.Some(text.clone())
+    let message = state.partial()
+    state.events.push(AssistantEvent.Error { reason: StopReason.Error, error: message })
+}
+
+fn StreamState.abort_event(mut state: StreamState) {
+    state.stop_reason = StopReason.Aborted
+    state.error_message = Option.Some("Request was aborted")
+    let message = state.partial()
+    state.events.push(AssistantEvent.Error { reason: StopReason.Aborted, error: message })
+}
+
+/// pi's post-stream settlement: close blocks, apply the finish-reason rules, push the terminal event.
+fn StreamState.settle(mut state: StreamState, outcome: WireOutcome, compat: Compat, aborted: bool) {
+    match outcome.failure {
+        .Some(text) => {
+            state.fail_event(text)
+            return
+        }
+        .None => (),
+    }
+    if outcome.status < 200u16 || outcome.status >= 300u16 {
+        state.fail_event("HTTP ${outcome.status} from the provider")
+        return
+    }
+    match state.failure.clone() {
+        .Some(text) => {
+            state.fail_event(text)
+            return
+        }
+        .None => (),
+    }
+    if aborted {
+        state.abort_event()
+        return
+    }
+
+    let count = state.blocks.len()
+    let at: u64 = 0
+    while at < count {
+        state.finish_block(at)
+        at += 1
+    }
+
+    if !state.has_finish_reason && !compat.supports_finish_reason {
+        state.stop_reason = if state.has_tool_call() {
+            StopReason.ToolUse
+        } else {
+            StopReason.Stop
+        }
+    }
+    if state.stop_reason == StopReason.Error {
+        let text = state.error_message.clone() ?? "Provider returned an error stop reason"
+        state.fail_event(text)
+        return
+    }
+    if (compat.supports_finish_reason && !state.has_finish_reason) || state.stop_reason == StopReason.Pending {
+        state.fail_event("Stream ended without finish_reason")
+        return
+    }
+    let message = state.partial()
+    state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
+}
+
+/// Settle the stream and report both the result and the events appended while settling.
+fn StreamState.finish(
+    mut state: StreamState,
+    outcome: WireOutcome,
+    compat: Compat,
+    aborted: bool,
+) -> Settled {
+    let from = state.events.len()
+    state.settle(outcome, compat, aborted)
+    let tail = state.events.slice(from, state.events.len())
+    let message = state.partial()
+    Settled { result: StreamResult { events: state.events.clone(), message }, tail }
+}
+
+// ---------------------------------------------------------------------------
+// The provider entry point
+// ---------------------------------------------------------------------------
+
+/// Stream one `/chat/completions` response and collect every event plus the final message
+/// (pi `stream` + `stream.result()`).
+///
+/// Every produced event is also pushed into `events` as it happens, so a host can print tokens
+/// while the response is still streaming; the returned [`StreamResult`] is what the agent loop
+/// replays.
+pub fn stream_completions(
+    model: Model,
+    context: TranscriptContext,
+    options: RequestOptions,
+    events: std.sync.Sink<AssistantEvent>,
+) -> StreamResult needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    let compat = resolve_compat(model.clone())
+    let request = WireRequest {
+        url: chat_completions_url(model.base_url.clone()),
+        body: build_request_body(model.clone(), context.clone(), options.clone(), compat.clone()),
+        api_key: options.api_key.clone(),
+        headers: model.headers.clone(),
+        allow_http: options.allow_http,
+        allow_private_ips: options.allow_private_ips,
+    }
+    let state = std.sync.Shared.new_mutex(StreamState {
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        request_model: model.clone(),
+        timestamp: std.time.wall_ns() / 1_000_000,
+    })
+
+    let outcome = Wire.send(request, |event: http.SseEvent| -> bool {
+        let produced = state.with_mutex { current => current.push_chunk(event.data.clone()) }
+        for produced_event in produced.events {
+            let _ = events.try_send(produced_event.clone())
+        }
+        if !produced.keep {
+            return false
+        }
+        match options.signal {
+            .Some(token) => !token.is_cancelled(),
+            .None => true,
+        }
+    })
+
+    let aborted = match options.signal {
+        .Some(token) => token.is_cancelled(),
+        .None => false,
+    }
+    let settled = state.with_mutex { current => current.finish(outcome, compat.clone(), aborted) }
+    for tail_event in settled.tail {
+        let _ = events.try_send(tail_event.clone())
+    }
+    std.sync.Shared.release_mutex(move state)
+    settled.result
+}
