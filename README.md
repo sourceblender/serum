@@ -31,8 +31,10 @@ capability checklist.
 - Start the first stdio RPC slice with `--mode rpc` (`get_messages` on an idle
   process; prompt submission, session loading, and live run events are pending)
 
-`grep`, `find`, and `ls` exist in the tool layer. They are not yet in the default
-tool list a run advertises to the model.
+`grep`, `find`, and `ls` are off unless you ask for them. For a one-shot run,
+`--tools read,grep,find,ls` selects built-in tools. Use `--tools +grep,-write` to
+change the defaults, `--exclude-tools 'w*'` to filter the result, or `--no-tools`
+to start with an empty selection.
 
 ## Packages
 
