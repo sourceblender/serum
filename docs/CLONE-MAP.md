@@ -440,8 +440,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   model and the reading of a stream are borrowed from pi-blood `29ad5c4` (`src/google.blood`, MIT) and
   refitted to our types. pi sends through Google's SDK; we write the same request ourselves. Compared with
   pi over 10,542 random conversations: address, key, body, events and reply were the same in all of them,
-  except that a made-up call id holds the time. The 25 models have pi's prices, limits and levels.
+  except that a made-up call id holds the time. 11,521 more after the change for signed parts below. The 25 models have pi's prices, limits and levels.
   Different on purpose:
+  - A signed part of the answer stays a part of its own, as
+    [Google asks](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures).
+    pi adds it to the text before it and sends both back as one, and of two signatures it keeps the last.
   - An HTTP error is worded as it is for the other providers.
   - The SDK's own `user-agent` and `x-goog-api-client` headers aren't sent.
   - A call the provider gave no id is named after its time and place in the reply; pi counts calls instead.

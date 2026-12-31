@@ -37,6 +37,54 @@ fn without_made_ids(reply: AssistantMessage) -> AssistantMessage {
     AssistantMessage { content, ..reply.clone() }
 }
 
+/// Pi keeps one text where Google sent a signed part beside another. We keep them apart, so this joins
+/// them the way pi does.
+fn joined(reply: AssistantMessage) -> AssistantMessage {
+    let content: Vec<AssistantContent> = []
+    for block in reply.content {
+        let last = content.get_cloned(if content.is_empty() { 0 } else { content.len() - 1 })
+        let both: Option<AssistantContent> = match (last, block) {
+            (.Some(.Text { text: before, signature: old }), .Text { text, signature }) => Option.Some(AssistantContent.Text {
+                text: "${before}${text}",
+                signature: if signature.is_some() { signature.clone() } else { old.clone() },
+            }),
+            (.Some(.Thinking { thinking: before, signature: old, .. }), .Thinking { thinking, signature, .. }) => Option.Some(AssistantContent.Thinking {
+                thinking: "${before}${thinking}",
+                signature: if signature.is_some() { signature.clone() } else { old.clone() },
+            }),
+            _ => Option.None,
+        }
+        match both {
+            .Some(one) => content[content.len() - 1] = one.clone(),
+            .None => content.push(block.clone()),
+        }
+    }
+    AssistantMessage { content, ..reply.clone() }
+}
+
+/// Signed words end their block at once, so the events around them aren't pi's.
+fn signs_words(reply: AssistantMessage) -> bool {
+    reply.content.any { block =>
+        match block {
+            .Text { signature, .. } => signature.is_some(),
+            .Thinking { signature, .. } => signature.is_some(),
+            _ => false,
+        }
+    }
+}
+
+/// Only what was said, in order.
+fn pieces(events: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for event in litellm_list_items(events) {
+        let parts = litellm_list_items(event)
+        if (parts[0].as_str() ?? "").ends_with("_delta") {
+            out.push("${parts[0].encode()} ${parts[2].encode()}")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
 test "gemini: requests, events and replies are pi's" {
     provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
         let count: u64 = 0
@@ -66,12 +114,17 @@ test "gemini: requests, events and replies are pi's" {
                 }
             }
             assert request.api_key.is_empty()
+            let whole = joined(run.message)
             for found in [
                 differs("url", request.url, case_text(pi, "url")),
                 differs("headers", headers.text(), inside(pi, "headers").encode()),
                 differs("body", request.body, case_text(pi, "body")),
-                differs("events", case_events(run.events), inside(pi, "events").encode()),
-                differs("reply", case_reply(without_made_ids(run.message)), inside(pi, "reply").encode()),
+                if !signs_words(run.message) {
+                    differs("events", case_events(run.events), inside(pi, "events").encode())
+                } else {
+                    differs("pieces", pieces(std.json.Value.parse(case_events(run.events))?), pieces(inside(pi, "events")))
+                },
+                differs("reply", case_reply(without_made_ids(whole)), inside(pi, "reply").encode()),
             ] {
                 if found is .Some(text) {
                     std.sys.Stdio.eprintln("case ${count}: ${text}")
@@ -81,6 +134,29 @@ test "gemini: requests, events and replies are pi's" {
             count += 1
         }
         assert count > 0 && wrong == 0
+    }
+}
+
+test "gemini: a signed part goes back as it came, beside the text around it" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let model = Model { id: "gemini-4-argon", api: "google-generative-ai", provider: "google", base_url: "https://g.test", abilities: Abilities { reasoning: Option.Some(true) } }
+        let stream = [
+            r#"{"candidates":[{"content":{"parts":[{"text":"hm","thought":true},{"text":"so","thought":true,"thoughtSignature":"AAAA"}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"Visible "},{"text":"reply"}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"YWJj"},{"text":"more","thoughtSignature":"ZGVm"},{"text":" words"}]},"finishReason":"STOP"}]}"#,
+        ].to_vec().map { line => "data: $line\n\n" }
+        let first = run_provider(stream, model, user_context("hi"), RequestOptions { api_key: "k" })
+        assert first.message.stop_reason == StopReason.Stop
+        let next = TranscriptContext { messages: [Message.Assistant(first.message.clone()), Message.User(UserMessage { content: UserContent.Plain { text: "and?" } })] }
+        let sent = inside(std.json.Value.parse(build_gemini_body(model, next, RequestOptions {}))?, "contents")
+        std.test.assert_eq_str("parts", inside(litellm_list_items(sent)[0], "parts").encode(), std.text.join([
+            r#"[{"text":"hm","thought":true}"#,
+            r#"{"text":"so","thought":true,"thoughtSignature":"AAAA"}"#,
+            r#"{"text":"Visible reply"}"#,
+            r#"{"text":"","thoughtSignature":"YWJj"}"#,
+            r#"{"text":"more","thoughtSignature":"ZGVm"}"#,
+            r#"{"text":" words"}]"#,
+        ].to_vec(), ","))
     }
 }
 
