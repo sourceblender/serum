@@ -1,0 +1,513 @@
+/// serum.ai — signing in to Amazon: where its keys are, the signature each request carries, and the binary
+/// frames its answers come in.
+///
+/// Pi leaves all of this to Amazon's own library, and `aws.blood` follows that library's order. Part of it is
+/// from pi-blood's `aws.blood`, `sigv4.blood` and `eventstream.blood` (MIT, see NOTICE and docs/CLONE-MAP.md).
+namespace serum.ai
+
+/// Stands where a key would be: sign with the Amazon login on this machine.
+pub const AWS_LOGIN: str = "aws-credentials"
+
+// ---------------------------------------------------------------------------
+// The signature (Signature Version 4)
+// ---------------------------------------------------------------------------
+
+/// Keys to sign with.
+@derive(std.Eq)
+pub struct AwsKeys {
+    id: str = "",
+    secret: str = "",
+    /// Goes along with keys that end.
+    session: str = "",
+    /// Seconds since 1970. Without one they don't end.
+    ends_at: Option<u64> = Option.None,
+}
+
+/// Percent-encodes all but `A-Z a-z 0-9 - _ . ~`.
+fn aws_encoded(text: str) -> str {
+    let out = ""
+    for byte in std.bytes.of_str(text) {
+        let plain = byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9'
+        if plain || byte == '-' || byte == '_' || byte == '.' || byte == '~' {
+            std.text.push_char(mut out, std.text.decode_char(std.text.from_utf8_lossy([byte]), 0).char)
+        } else {
+            out.push("%")
+            out.push(std.text.ascii_upper_str(std.enc.hex_str([byte])))
+        }
+    }
+    out
+}
+
+fn sha256_hex(text: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text).view_of()))
+}
+
+fn aws_mac(key: [u8], text: str) -> [u8; 32] {
+    std.crypto.hmac_sha256(key, std.bytes.of_str(text).view_of())
+}
+
+/// `headers` and those that sign a POST of `body` to `url`. All of `headers` are signed, so they have to go out
+/// as they are here.
+fn aws_signed(keys: AwsKeys, region: str, service: str, now_s: u64, url: str, headers: Vec<(str, str)>, body: str) -> Vec<(str, str)> {
+    let long = std.time.format_rfc3339(std.time.Timestamp { ns: now_s.to_i64() * 1_000_000_000 })
+    let date = "${long[0..19].replace("-", "").replace(":", "")}Z"
+    let day = date[0..8].clone()
+    let out = headers.map { header => (std.text.lower(header.0), header.1.clone()) }
+    out.push(("x-amz-date", date.clone()))
+    if !keys.session.is_empty() {
+        out.push(("x-amz-security-token", keys.session.clone()))
+    }
+    let host = host_name(url)
+    let signed = out.clone()
+    signed.push(("host", std.text.lower(host)))
+    signed.sort_by({ (a: (str, str), b: (str, str)) -> std.Ordering => a.0.cmp(b.0) })
+    let lines = ""
+    for (name, value) in signed {
+        lines.push("$name:${std.text.join(value.split(" ").filter { word => !word.is_empty() }, " ")}\n")
+    }
+    let names = std.text.join(signed.map { header => header.0.clone() }, ";")
+
+    let after = url[(url.find("://") ?? 0) + 3 + host.len()..].clone()
+    let query_at = after.find("?") ?? after.len()
+    let path = if query_at == 0 { "/" } else { after[0..query_at].clone() }
+    let query = if query_at < after.len() { after[query_at + 1..].split("&").map { pair => if pair.contains("=") { pair.clone() } else { "$pair=" } } } else { [] }
+    query.sort()
+    // The path is encoded once more than it's sent.
+    let twice = std.text.join(path.split("/").map { part => aws_encoded(part) }, "/")
+    let canonical = "POST\n$twice\n${std.text.join(query, "&")}\n$lines\n$names\n${sha256_hex(body)}"
+
+    let scope = "$day/$region/$service/aws4_request"
+    let key = aws_mac(std.bytes.of_str("AWS4${keys.secret}").view_of(), day)
+    for part in [region, service, "aws4_request"] {
+        key = aws_mac(key, part)
+    }
+    let signature = std.enc.hex_32(aws_mac(key, "AWS4-HMAC-SHA256\n$date\n$scope\n${sha256_hex(canonical)}"))
+    out.push(("authorization", "AWS4-HMAC-SHA256 Credential=${keys.id}/$scope, SignedHeaders=$names, Signature=$signature"))
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The keys
+// ---------------------------------------------------------------------------
+
+/// The variables Amazon's library reads, as far as we follow it.
+const AWS_VARIABLES: Vec<str> = [
+    "HOME", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+    "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "AWS_BEDROCK_SKIP_AUTH",
+]
+
+/// What the environment says about Amazon.
+pub struct AwsSettings {
+    values: std.Map<str, str> = std.Map.new(),
+}
+
+pub fn aws_settings() -> AwsSettings needs { std.sys.Env } {
+    let values: std.Map<str, str> = std.Map.new()
+    for name in AWS_VARIABLES {
+        if std.sys.Env.var(name) is .Some(value) && !value.is_empty() {
+            values.insert(name.clone(), value.clone())
+        }
+    }
+    AwsSettings { values }
+}
+
+pub fn AwsSettings.get(settings: AwsSettings, name: str) -> str {
+    settings.values.lookup(name) ?? ""
+}
+
+/// Whether it names somewhere to get keys (pi's `bedrockAuth.resolve`). The files under `~/.aws` alone don't
+/// count, or everyone who uses Amazon for something else would have Bedrock's models in their list.
+pub fn AwsSettings.has_login(settings: AwsSettings) -> bool {
+    let keys = !settings.get("AWS_ACCESS_KEY_ID").is_empty() && !settings.get("AWS_SECRET_ACCESS_KEY").is_empty()
+    keys || ["AWS_PROFILE", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_WEB_IDENTITY_TOKEN_FILE"].to_vec().any({ name => !settings.get(name).is_empty() })
+}
+
+/// The region to use: the environment's, or else the chosen profile's. Empty when neither says.
+pub fn AwsSettings.region(settings: AwsSettings) -> str needs { std.sys.Fs } {
+    for name in ["AWS_REGION", "AWS_DEFAULT_REGION"] {
+        if !settings.get(name).is_empty() {
+            return settings.get(name)
+        }
+    }
+    let name = settings.get("AWS_PROFILE")
+    if name.is_empty() { "" } else { settings.profile(name).lookup("region") ?? "" }
+}
+
+/// The entries under `[title]` in a file like `~/.aws/config`.
+fn aws_section(text: str, title: str) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    let inside_it = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        if line.starts_with("[") {
+            let name = line[1..line.find("]") ?? line.len()].replace("\t", " ").replace("\"", "")
+            inside_it = std.text.join(name.split(" ").filter { word => !word.is_empty() }, " ") == title
+            continue
+        }
+        // What is indented belongs to an entry such as `s3 =`.
+        if !inside_it || raw.starts_with(" ") || raw.starts_with("\t") || !line.contains("=") {
+            continue
+        }
+        let at = line.find("=") ?? 0
+        let value = line[at + 1..].trim()
+        for note in [" #", " ;"] {
+            value = value[0..value.find(note) ?? value.len()].trim()
+        }
+        out.insert(std.text.lower(line[0..at].trim()), value)
+    }
+    out
+}
+
+fn AwsSettings.file(settings: AwsSettings, variable: str, name: str) -> str needs { std.sys.Fs } {
+    let named = settings.get(variable)
+    let home = settings.get("HOME")
+    let path = if named.is_empty() { "$home/.aws/$name" } else if named.starts_with("~/") { "$home${named[1..]}" } else { named }
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+/// What both files say about a profile. The credentials file wins.
+fn AwsSettings.profile(settings: AwsSettings, name: str) -> std.Map<str, str> needs { std.sys.Fs } {
+    let out = aws_section(settings.file("AWS_CONFIG_FILE", "config"), if name == "default" { "default" } else { "profile $name" })
+    let own = aws_section(settings.file("AWS_SHARED_CREDENTIALS_FILE", "credentials"), name)
+    for key in own.keys_view() {
+        out.insert(key.clone(), own.lookup(key) ?? "")
+    }
+    out
+}
+
+/// The keys in a JSON answer. `session` is what it calls the session's.
+fn aws_json_keys(text: str, session: str) -> Option<AwsKeys> {
+    let said = std.json.Value.parse(text) ?? std.json.Value.Null
+    let (id, secret) = (litellm_string_field(said, "AccessKeyId"), litellm_string_field(said, "SecretAccessKey"))
+    if id.is_empty() || secret.is_empty() {
+        return Option.None
+    }
+    Option.Some(AwsKeys { id, secret, session: litellm_string_field(said, session), ends_at: seconds_at(litellm_string_field(said, "Expiration")) })
+}
+
+/// Seconds since 1970 at a time such as `2027-01-01T00:00:00Z`.
+fn seconds_at(time: str) -> Option<u64> {
+    let read = std.time.parse_rfc3339(time) catch { std.Malformed { .. } => return Option.None }
+    Option.Some((read.ns / 1_000_000_000).to_u64())
+}
+
+/// The text between `<name>` and `</name>`.
+fn xml_text(xml: str, name: str) -> str {
+    let open = "<$name>"
+    let from = (xml.find(open) catch { NotFound => return "" }) + open.len()
+    let to = xml.find_from("</$name>", from) catch { NotFound => return "" }
+    xml[from..to].clone()
+}
+
+/// Asks Amazon for the keys of a role. With `keys` the request is signed.
+fn aws_role(region: str, form: str, keys: Option<AwsKeys>, now_s: u64) -> Result<AwsKeys, str> needs { Fetch } {
+    let area = if region.is_empty() { "us-east-1" } else { region.clone() }
+    let url = "https://sts.$area.amazonaws.com${if area.starts_with("cn-") { ".cn" } else { "" }}/"
+    let headers: Vec<(str, str)> = match keys {
+        .Some(own) => aws_signed(own, area, "sts", now_s, url, [("content-type", FORM_TYPE)], form).filter { header => header.0 != "content-type" },
+        .None => [],
+    }
+    let answer = fetch_with_retry(FetchRequest { url, form: form.clone(), headers })
+    if answer.failure is .Some(why) {
+        return Result.Err("Connection error: Amazon's sign-in didn't answer (${why})")
+    }
+    let id = xml_text(answer.body, "AccessKeyId")
+    if answer.status != 200 || id.is_empty() {
+        let why = xml_text(answer.body, "Message")
+        return Result.Err("Amazon refused the role (${if why.is_empty() { "HTTP ${answer.status}" } else { why }}).")
+    }
+    Result.Ok(AwsKeys {
+        id,
+        secret: xml_text(answer.body, "SecretAccessKey"),
+        session: xml_text(answer.body, "SessionToken"),
+        ends_at: seconds_at(xml_text(answer.body, "Expiration")),
+    })
+}
+
+fn role_form(action: str, role: str, session: str) -> str {
+    "Action=$action&Version=2011-06-15&RoleArn=${aws_encoded(role)}&RoleSessionName=${aws_encoded(if session.is_empty() { "serum" } else { session })}"
+}
+
+/// The keys of a role for a token in a file, as Kubernetes and CI hand them out.
+fn web_identity_keys(settings: AwsSettings, file: str, role: str, session: str, now_s: u64) -> Result<AwsKeys, str> needs { Fetch, std.sys.Fs } {
+    let token = std.sys.Fs.read_text(file) ?? return Result.Err("Can't read the Amazon web identity token in ${file}.")
+    aws_role(settings.region(), "${role_form("AssumeRoleWithWebIdentity", role, session)}&WebIdentityToken=${aws_encoded(token.trim())}", Option.None, now_s)
+}
+
+/// The keys of someone signed in with `aws sso login`.
+fn sso_keys(settings: AwsSettings, name: str, profile: std.Map<str, str>, now_s: u64) -> Result<AwsKeys, str> needs { Fetch, std.sys.Fs } {
+    let again = "Run `aws sso login --profile $name` to sign in again."
+    let session = profile.lookup("sso_session") ?? ""
+    let shared = if session.is_empty() { profile.clone() } else { aws_section(settings.file("AWS_CONFIG_FILE", "config"), "sso-session $session") }
+    let region = shared.lookup("sso_region") ?? ""
+    let named = if session.is_empty() { profile.lookup("sso_start_url") ?? "" } else { session }
+    let file = "${settings.get("HOME")}/.aws/sso/cache/${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(named).view_of()))}.json"
+    let text = std.sys.Fs.read_text(file) ?? return Result.Err("The AWS profile $name isn't signed in. $again")
+    let saved = std.json.Value.parse(text) ?? std.json.Value.Null
+    let token = litellm_string_field(saved, "accessToken")
+    if token.is_empty() || (seconds_at(litellm_string_field(saved, "expiresAt")) ?? 0) <= now_s {
+        return Result.Err("The sign-in of the AWS profile $name has run out. $again")
+    }
+    let answer = fetch_with_retry(FetchRequest {
+        url: "https://portal.sso.$region.amazonaws.com/federation/credentials?role_name=${aws_encoded(profile.lookup("sso_role_name") ?? "")}&account_id=${aws_encoded(profile.lookup("sso_account_id") ?? "")}",
+        headers: [("x-amz-sso_bearer_token", token)],
+    })
+    if answer.failure is .Some(why) {
+        return Result.Err("Connection error: Amazon's sign-in didn't answer (${why})")
+    }
+    let role = inside(std.json.Value.parse(answer.body) ?? std.json.Value.Null, "roleCredentials")
+    let id = litellm_string_field(role, "accessKeyId")
+    if id.is_empty() {
+        return Result.Err("Amazon refused the sign-in of the AWS profile $name (HTTP ${answer.status}). $again")
+    }
+    Result.Ok(AwsKeys {
+        id,
+        secret: litellm_string_field(role, "secretAccessKey"),
+        session: litellm_string_field(role, "sessionToken"),
+        ends_at: litellm_u64_field_opt(role, "expiration").map { ms => ms / 1000 },
+    })
+}
+
+/// What a program named in the profile prints.
+fn process_keys(name: str, command: str) -> Result<AwsKeys, str> needs { std.sys.Process } {
+    let ran = std.sys.Process.run(std.sys.Command { args: ["-c", command.clone()], timeout_ns: 60_000_000_000, ..std.sys.command("/bin/sh") }) catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return Result.Err("The credential_process of the AWS profile $name failed."),
+    }
+    match aws_json_keys(ran.stdout, "SessionToken") {
+        .Some(keys) => Result.Ok(keys.clone()),
+        .None => Result.Err("The credential_process of the AWS profile $name printed no keys."),
+    }
+}
+
+/// Only these get the token over plain HTTP: the machine itself, and Amazon's own addresses for containers.
+const CONTAINER_HOSTS: Vec<str> = ["localhost", "127.0.0.1", "[::1]", "169.254.170.2", "169.254.170.23", "[fd00:ec2::23]"]
+
+/// The keys Amazon gives a container.
+fn container_keys(settings: AwsSettings) -> Result<AwsKeys, str> needs { Fetch, std.sys.Fs } {
+    let relative = settings.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+    let url = if relative.is_empty() { settings.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") } else { "http://169.254.170.2$relative" }
+    let host = host_name(url)
+    let bare = if host.starts_with("[") { host[0..(host.find("]") ?? host.len() - 1) + 1].clone() } else { host.split(":")[0].clone() }
+    let plain = !url.starts_with("https://")
+    if plain && !(url.starts_with("http://") && CONTAINER_HOSTS.contains(bare)) {
+        return Result.Err("AWS_CONTAINER_CREDENTIALS_FULL_URI is neither https nor an address of this machine.")
+    }
+    let file = settings.get("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")
+    let token = if file.is_empty() { settings.get("AWS_CONTAINER_AUTHORIZATION_TOKEN") } else { (std.sys.Fs.read_text(file) ?? return Result.Err("Can't read the container's token in ${file}.")).trim() }
+    let answer = fetch_with_retry(FetchRequest {
+        url,
+        headers: if token.is_empty() { [] } else { [("authorization", token)] },
+        allow_http: plain,
+        allow_private_ips: true,
+    })
+    if answer.failure is .Some(why) {
+        return Result.Err("Connection error: the container's sign-in didn't answer (${why})")
+    }
+    match aws_json_keys(answer.body, "Token") {
+        .Some(keys) if answer.status == 200 => Result.Ok(keys.clone()),
+        _ => Result.Err("The container's sign-in gave no keys (HTTP ${answer.status})."),
+    }
+}
+
+/// The keys of the profile `name`. `through` holds the profiles that led here.
+fn profile_keys(settings: AwsSettings, name: str, through: Vec<str>, now_s: u64) -> Result<AwsKeys, str> needs { Fetch, std.sys.Fs, std.sys.Process } {
+    let profile = settings.profile(name)
+    let get = |key: str| -> str { profile.lookup(key) ?? "" }
+    let role = get("role_arn")
+    let source = get("source_profile")
+    let own = AwsKeys { id: get("aws_access_key_id"), secret: get("aws_secret_access_key"), session: get("aws_session_token") }
+    let has_own = !own.id.is_empty() && !own.secret.is_empty()
+    // A profile can name itself as the source: a role taken on with its own keys.
+    if !role.is_empty() && !source.is_empty() && !(through.contains(name) && has_own) {
+        if through.contains(name) {
+            return Result.Err("The AWS profile $name gets its keys from itself.")
+        }
+        if !get("mfa_serial").is_empty() {
+            return Result.Err("The AWS profile $name asks for a code from an MFA device, which Serum can't do yet.")
+        }
+        let seen = through.clone()
+        seen.push(name.clone())
+        let keys = match profile_keys(settings, source, seen, now_s) {
+            .Ok(found) => found.clone(),
+            .Err(why) => return Result.Err(why.clone()),
+        }
+        let outside = get("external_id")
+        let length = get("duration_seconds")
+        let form = "${role_form("AssumeRole", role, get("role_session_name"))}${if length.is_empty() { "" } else { "&DurationSeconds=${aws_encoded(length)}" }}${if outside.is_empty() { "" } else { "&ExternalId=${aws_encoded(outside)}" }}"
+        let region = if get("region").is_empty() { settings.region() } else { get("region") }
+        return aws_role(region, form, Option.Some(keys), now_s)
+    }
+    if has_own {
+        return Result.Ok(own)
+    }
+    if !get("web_identity_token_file").is_empty() {
+        return web_identity_keys(settings, get("web_identity_token_file"), role, get("role_session_name"), now_s)
+    }
+    if !get("credential_process").is_empty() {
+        return process_keys(name, get("credential_process"))
+    }
+    if !get("sso_session").is_empty() || !get("sso_start_url").is_empty() {
+        return sso_keys(settings, name, profile, now_s)
+    }
+    Result.Err(if profile.len() == 0 { "There is no AWS profile $name in ~/.aws." } else { "The AWS profile $name has no keys, and no way to get them that Serum knows." })
+}
+
+/// The keys to sign with, from the first place that has some.
+fn aws_keys(settings: AwsSettings, now_s: u64) -> Result<AwsKeys, str> needs { Fetch, std.sys.Fs, std.sys.Process } {
+    if settings.get("AWS_BEDROCK_SKIP_AUTH") == "1" {
+        // For a proxy that signs in by itself.
+        return Result.Ok(AwsKeys { id: "dummy-access-key", secret: "dummy-secret-key" })
+    }
+    let own = AwsKeys { id: settings.get("AWS_ACCESS_KEY_ID"), secret: settings.get("AWS_SECRET_ACCESS_KEY"), session: settings.get("AWS_SESSION_TOKEN") }
+    if !own.id.is_empty() && !own.secret.is_empty() {
+        return Result.Ok(own)
+    }
+    let name = settings.get("AWS_PROFILE")
+    if !name.is_empty() {
+        return profile_keys(settings, name, [], now_s)
+    }
+    let file = settings.get("AWS_WEB_IDENTITY_TOKEN_FILE")
+    if !file.is_empty() {
+        return web_identity_keys(settings, file, settings.get("AWS_ROLE_ARN"), settings.get("AWS_ROLE_SESSION_NAME"), now_s)
+    }
+    container_keys(settings)
+}
+
+/// Signs each request that goes to Amazon, and sends it on. Keys that end serve until shortly before, and are
+/// never written down. `settings` are read once: a request can be on another thread, where the environment
+/// can't be read.
+pub layer Wire.Signed(settings: AwsSettings): Wire needs { Wire, Fetch, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let kept: std.sync.Shared<std.sync.Mutex<AwsKeys>> = std.sync.Shared.new_mutex(AwsKeys {})
+
+    fn send(request: WireRequest, on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        let .Some(region) = request.aws_region.clone() else { return Wire.send(request, on_event) }
+        let now_s = (std.time.wall_ns() / 1_000_000_000).to_u64()
+        let keys = kept.with_mutex { one => one.clone() }
+        if (keys.ends_at ?? 0) <= now_s + TOKEN_MARGIN_S {
+            keys = match aws_keys(settings, now_s) {
+                .Ok(found) => found.clone(),
+                .Err(why) => return WireOutcome { failure: Option.Some(why) },
+            }
+            kept.with_mutex { one => one = keys.clone() }
+        }
+        let area = if region.is_empty() { settings.region() } else { region }
+        let headers = aws_signed(keys, if area.is_empty() { "us-east-1" } else { area }, "bedrock", now_s, request.url, request.headers, request.body)
+        let outcome = Wire.send(WireRequest { headers, ..request.clone() }, on_event)
+        if outcome.status == 403 {
+            // Taken back early, perhaps. The next request looks again.
+            kept.with_mutex { one => one = AwsKeys {} }
+        }
+        outcome
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The frames (application/vnd.amazon.eventstream)
+// ---------------------------------------------------------------------------
+
+/// The name of an event that says what went wrong. Its `id` is the kind of trouble.
+const AWS_EXCEPTION: str = "exception"
+
+/// The largest frame Amazon sends.
+const AWS_FRAME_MAX: u64 = 16u64 * 1024u64 * 1024u64
+
+/// Puts frames together from pieces of any size.
+struct AwsFrames {
+    held: Vec<u8> = [],
+    /// How much of `held` is already read.
+    at: u64 = 0,
+}
+
+error BadFrame { why: str }
+
+fn AwsFrames.push(mut frames: AwsFrames, piece: [u8]) {
+    // Only what's left moves, and only once per piece.
+    let left = frames.held.view_of()[frames.at..].to_vec()
+    left.append_cloned(piece.to_vec())
+    frames.held = left
+    frames.at = 0
+}
+
+fn AwsFrames.is_empty(frames: AwsFrames) -> bool {
+    frames.at == frames.held.len()
+}
+
+/// A number of `width` bytes, the largest first.
+fn big_endian(bytes: [u8], at: u64, width: u64) -> u64 {
+    let out: u64 = 0
+    for i in at..at + width {
+        out = (out << 8) | bytes[i].to_u64()
+    }
+    out
+}
+
+/// The next whole frame as an event, or `None` until more of it has come.
+fn AwsFrames.next(mut frames: AwsFrames) -> Option<http.SseEvent> fails { BadFrame } {
+    let bytes = frames.held.view_of()[frames.at..]
+    if bytes.len() < 12 {
+        return Option.None
+    }
+    let (size, head) = (big_endian(bytes, 0, 4), big_endian(bytes, 4, 4))
+    if std.hash.crc32(bytes[0..8]).to_u64() != big_endian(bytes, 8, 4) || size > AWS_FRAME_MAX || size < 16 || head > size - 16 {
+        fail BadFrame { why: "a frame has a broken start" }
+    }
+    if bytes.len() < size {
+        return Option.None
+    }
+    if std.hash.crc32(bytes[0..size - 4]).to_u64() != big_endian(bytes, size - 4, 4) {
+        fail BadFrame { why: "a frame was damaged on the way" }
+    }
+    let headers = frame_headers(bytes[12..12 + head])?
+    let data = std.text.from_utf8_lossy(bytes[12 + head..size - 4]).to_owned()
+    frames.at += size
+    let get = |name: str| -> str { headers.lookup(name) ?? "" }
+    Option.Some(match get(":message-type") {
+        "exception" => http.SseEvent { event: AWS_EXCEPTION, id: get(":exception-type"), data },
+        "error" => http.SseEvent { event: AWS_EXCEPTION, id: get(":error-code"), data: "{\"message\":${litellm_json_string(get(":error-message"))}}" },
+        _ => http.SseEvent { event: get(":event-type"), data },
+    })
+}
+
+/// The headers that are text.
+fn frame_headers(bytes: [u8]) -> std.Map<str, str> fails { BadFrame } {
+    let out: std.Map<str, str> = std.Map.new()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let name_end = at + 1 + bytes[at].to_u64()
+        if name_end >= bytes.len() {
+            fail BadFrame { why: "a frame's headers are cut short" }
+        }
+        let name = std.text.from_utf8_lossy(bytes[at + 1..name_end]).to_owned()
+        let kind = bytes[name_end]
+        at = name_end + 1
+        let width: u64 = match kind {
+            0 | 1 => 0,
+            2 => 1,
+            3 => 2,
+            4 => 4,
+            5 | 8 => 8,
+            9 => 16,
+            6 | 7 => {
+                if at + 2 > bytes.len() {
+                    fail BadFrame { why: "a frame's headers are cut short" }
+                }
+                at += 2
+                big_endian(bytes, at - 2, 2)
+            }
+            _ => fail BadFrame { why: "a frame has a header of an unknown kind" },
+        }
+        if at + width > bytes.len() {
+            fail BadFrame { why: "a frame's headers are cut short" }
+        }
+        if kind == 7 {
+            out.insert(name, std.text.from_utf8_lossy(bytes[at..at + width]).to_owned())
+        }
+        at += width
+    }
+    out
+}
