@@ -143,7 +143,7 @@ See [README.md](README.md) for how to read and update a row.
 | M118 | todo | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | - |
 | M119 | todo | Vertex: GOOGLE_APPLICATION_CREDENTIALS selects a service-account key file | providers.md:231 | - | needs a Google Cloud account |
 | M120 | todo | OpenAI: a ChatGPT sign-in hides decision models and links to ChatGPT usage when a plan limit is hit | subscriptions.md:45, models.md:158 | ai/classifier-models, ai/openai-responses-usage-limit | - |
-| M121 | todo | OpenAI: request fields the ChatGPT sign-in rejects are left out | - | ai/openai-responses-chatgpt-sign-in | - |
+| M121 | matched | OpenAI: request fields the ChatGPT sign-in rejects are left out | - | ai/openai-responses-chatgpt-sign-in | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M122 | todo | GitHub Copilot: sign-in asks for an optional GitHub Enterprise domain | subscriptions.md:54 | ai/oauth-auth | test covers the domain's use, not the prompt |
 | M123 | todo | GitHub Copilot: the model list follows the models the account's plan enables | subscriptions.md:54, models.md:158 | ai/github-copilot-oauth, ca/model-registry | - |
 | M124 | todo | GitHub Copilot: login enables unconfigured, tool-capable models in the account's policy | - | ai/github-copilot-oauth | changes account settings |
@@ -153,7 +153,7 @@ See [README.md](README.md) for how to read and update a row.
 | M128 | todo | Google AI Ultra: sign-in shows that Unpaid Services terms apply | subscriptions.md:60 | ai/google-ai-ultra-oauth | - |
 | M129 | todo | Meta: the sign-in mints a Model API key and Pi asks to sign in again when it ends | subscriptions.md:83 | ai/meta-oauth | test shows the key can be re-minted from the stored identity token; docs say sign-in cannot be renewed |
 | M130 | todo | OpenCode: requests carry a session header from the session ID | - | ai/opencode-provider-headers, ai/identity, ca/sdk-client-identity | - |
-| M131 | todo | xAI: every built-in model uses the Responses API with encrypted reasoning | - | ai/xai-responses | - |
+| M131 | matched | xAI: every built-in model uses the Responses API with encrypted reasoning | - | ai/xai-responses | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M132 | todo | Moonshot, Kimi K3 and Kimi Coding models carry official or API-equivalent prices | - | ai/providers | - |
 | M133 | todo | Requests identify pi in User-Agent and attribution headers; configured headers win | - | ai/identity, ai/bedrock-user-agent, ca/pi-user-agent, ca/sdk-client-identity | packages/ai/README.md, Client Identity |
 | M134 | todo | Provider requests honour HTTP_PROXY, HTTPS_PROXY and NO_PROXY and reject SOCKS and PAC proxies | - | ai/node-http-proxy, ca/http-dispatcher | - |
@@ -279,10 +279,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M227 | todo | supportsDeveloperRole (default true) uses the developer role instead of system | models-configuration.md:255 | - | - |
+| M227 | matched | supportsDeveloperRole (default true) uses the developer role instead of system | models-configuration.md:255 | - | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M228 | todo | supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:255 | ai/transcript-tool-changes | - |
-| M229 | todo | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:255 | ai/openai-responses-compat | - |
-| M230 | todo | promptCacheKeyMode disabled leaves out prompt_cache_key | models-configuration.md:255 | ai/openai-responses-prompt-cache | - |
+| M229 | matched | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:255 | ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
+| M230 | matched | promptCacheKeyMode disabled leaves out prompt_cache_key | models-configuration.md:255 | ai/openai-responses-prompt-cache | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M231 | todo | supportsLongCacheRetention requests a 30m TTL on GPT-5.6 and later, 24h on earlier models | models-configuration.md:255 | ai/cache-retention | - |
 | M232 | todo | supportsStrictMode sends strict JSON-schema tools | models-configuration.md:255 | ai/azure-openai-base-url, ai/openai-codex-stream | - |
 | M233 | todo | supportsOpenAIGrammarTools sends grammar tools as custom Responses tools | models-configuration.md:255 | ai/constrained-sampling | - |
@@ -290,7 +290,7 @@ See [README.md](README.md) for how to read and update a row.
 | M235 | todo | supportsToolSearch adds later tools through client-executed tool search | models-configuration.md:255 | ai/transcript-tool-changes | - |
 | M236 | todo | supportsExplicitPromptCacheMode sends prompt_cache_options only to models that accept it | models-configuration.md:255 | ai/cache-retention, ai/openai-responses-chatgpt-sign-in | - |
 | M237 | todo | supportsMidConvoEffort sends thinking changes as input items so the prompt cache survives | models-configuration.md:255 | ai/openai-responses-mid-convo-effort, ai/openai-codex-stream | - |
-| M238 | todo | supportsMaxOutputTokens false leaves out max_output_tokens | models-configuration.md:255 | ai/openai-responses-compat, ai/openai-codex-stream | - |
+| M238 | matched | supportsMaxOutputTokens false leaves out max_output_tokens | models-configuration.md:255 | ai/openai-responses-compat, ai/openai-codex-stream | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 
 ## Compat anthropic-messages
 
@@ -586,7 +586,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M457 | matched | Streams text, thinking and tool calls over anthropic-messages | custom-provider.md:168 | ai/anthropic-sse-parsing, ai/stream, ai/anthropic-opus-4-8-smoke | smoke and stream tests are live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M458 | todo | Streams over openai-completions, tolerating null chunks, missing finish reasons and changing tool-call IDs | custom-provider.md:168 | ai/openai-completions-tool-choice, ai/stream | - |
-| M459 | todo | Streams over openai-responses and rejects a stream that ends before its terminal event | custom-provider.md:168 | ai/openai-responses-terminal-event, ai/openai-responses-compat | - |
+| M459 | matched | Streams over openai-responses and rejects a stream that ends before its terminal event | custom-provider.md:168 | ai/openai-responses-terminal-event, ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M460 | todo | Streams over openai-codex-responses by WebSocket or SSE, reusing sockets and falling back to SSE | - | ai/openai-codex-stream | packages/ai/README.md, Programmatic OAuth provider notes |
 | M461 | todo | Streams over azure-openai-responses | custom-provider.md:168 | ai/azure-openai-base-url, ai/azure-openai-responses-reasoning-replay | - |
 | M462 | todo | Streams over google-generative-ai and google-vertex | custom-provider.md:168 | ai/google-raw-stop-reason, ai/google-stream-errors, ai/stream | - |
@@ -628,7 +628,7 @@ See [README.md](README.md) for how to read and update a row.
 | M488 | todo | Tool calls without a result get a synthetic result so the request stays valid | - | ai/tool-call-without-result, ai/transform-messages-copilot-openai-to-anthropic | - |
 | M489 | todo | Responses replay gives text blocks unique IDs and keeps tool-call status and namespaces | - | ai/openai-responses-message-id, ai/openai-responses-tool-call-replay, ai/openai-responses-namespace | - |
 | M490 | todo | Empty or whitespace-only messages are accepted | custom-provider.md:214 | ai/empty | live test |
-| M491 | todo | Empty tool results are sent as "(no tool output)" | - | ai/openai-responses-empty-tool-result, ai/openai-completions-tool-result-images | - |
+| M491 | matched | Empty tool results are sent as "(no tool output)" | - | ai/openai-responses-empty-tool-result, ai/openai-completions-tool-result-images | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M492 | todo | Missing or null message content is treated as empty | - | ai/lax-message-content, ca/suite/lax-message-content | - |
 | M493 | todo | Unknown content blocks are skipped instead of failing the request | - | ai/bedrock-convert-messages | - |
 | M494 | todo | Emoji and unpaired surrogates do not break requests | custom-provider.md:214 | ai/unicode-surrogate | live test |
