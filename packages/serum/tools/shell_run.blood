@@ -1,0 +1,156 @@
+/// serum.tools — running a shell command to its end (pi `core/tools/bash.ts`
+/// `createLocalShellOperations`, `utils/shell.ts`, `utils/child-process.ts`).
+namespace serum.tools
+
+/// How long a quiet pipe is waited for once the shell has exited. A background process may hold it
+/// open for ever.
+const QUIET_NS: u64 = 100_000_000
+
+/// Longest wait for output before looking at the cancel signal and the shell again.
+const LOOK_NS: u64 = 20_000_000
+
+/// How a command ended.
+enum ShellEnd {
+    Exited { code: u64 },
+    Aborted,
+    /// `shell` is set when the shell itself had finished and only its background processes were
+    /// still writing: its exit code, and after how many milliseconds.
+    TimedOut { shell: Option<(u64, u64)> },
+}
+
+/// The shell from the settings, else `/bin/bash`, else the first `bash` on `PATH`, else `sh`.
+fn find_shell(options: ShellOptions) -> str needs { std.sys.Fs } fails { serum.agent.ToolError } {
+    if options.shell_path is .Some(path) {
+        if !present(path) {
+            fail serum.agent.ToolError { message: "Custom shell path not found: $path" }
+        }
+        return path.clone()
+    }
+    if present("/bin/bash") {
+        return "/bin/bash"
+    }
+    for folder in options.search_path.split(":") {
+        let candidate = std.path.join(folder, "bash")
+        if !folder.is_empty() && present(candidate) {
+            return candidate
+        }
+    }
+    "sh"
+}
+
+fn present(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+/// Runs `command`, with stdout and stderr in one pipe so their order is kept, and nothing on stdin.
+/// What it prints goes to `output`, and from there to `updates`.
+///
+/// The shell leads a session of its own, so killing its process group reaches everything it started.
+/// Background processes outlive a command that ends by itself.
+fn run_shell(
+    shell: str,
+    command: str,
+    cwd: str,
+    timeout_ns: Option<u64>,
+    signal: Option<std.tasks.CancelToken>,
+    mut output: CommandOutput,
+    updates: serum.agent.ToolUpdates,
+) -> ShellEnd needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let start = std.sys.Command { cwd: cwd.clone(), args: ["-c", command.clone()], ..std.sys.command(shell) }
+    let child = std.sys.spawn_io(start, std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        own_group: true,
+        detached: true,
+        ..std.sys.SpawnOptions.piped()
+    })?
+    let started = std.sys.Clock.now()
+    let buffer = std.bytes.Bytes.new()
+    let open = true
+    let exit: Option<std.sys.Exit> = .None
+    let exited_at: u64 = 0
+    let last_output: u64 = started
+    loop {
+        let now = std.sys.Clock.now()
+        if signal is .Some(token) && token.is_cancelled() {
+            kill_tree(move child, exit.is_some())
+            return ShellEnd.Aborted
+        }
+        if timeout_ns is .Some(limit) && now - started >= limit {
+            kill_tree(move child, exit.is_some())
+            return ShellEnd.TimedOut {
+                shell: if exit is .Some(how) { .Some((exit_code(how), (exited_at - started) / 1_000_000)) } else { .None },
+            }
+        }
+        if exit.is_none() {
+            exit = child.try_wait() catch {
+                e => {
+                    child.abort()
+                    fail e
+                }
+            }
+            exited_at = now
+            last_output = std.num.max(last_output, if exit.is_some() { now } else { 0 })
+        }
+        if exit is .Some(how) {
+            if !open || now - last_output >= QUIET_NS {
+                // Closes the pipe and leaves background processes alone.
+                if child.detach() is .Err(left) {
+                    let std.sys.IoDetachError { child: still, error: _ } = move left
+                    still.abort()
+                }
+                return ShellEnd.Exited { code: exit_code(how) }
+            }
+        }
+        output.show(now, updates)
+        let wait = LOOK_NS
+        if timeout_ns is .Some(limit) {
+            wait = std.num.min(wait, limit - (now - started))
+        }
+        if !open {
+            let _ = child.wait_within(wait) catch {
+                e => {
+                    child.abort()
+                    fail e
+                }
+            }
+            continue
+        }
+        buffer.clear()
+        let read: std.Result<u64, std.sys.IoError> = try child.read_stdout_within(mut buffer, wait)
+        match read {
+            .Ok(0) => open = false,
+            .Ok(_) => {
+                last_output = std.sys.Clock.now()
+                output.append(buffer.view_of())
+            }
+            .Err(e) => {
+                if e.kind != std.sys.IoKind.TimedOut {
+                    child.abort()
+                    fail e.clone()
+                }
+            }
+        }
+    }
+}
+
+/// The usual shell convention: 128 and the signal's number.
+fn exit_code(how: std.sys.Exit) -> u64 {
+    match how {
+        std.sys.Exit.Code { code } => code.to_u64(),
+        std.sys.Exit.Signal { number } => 128 + number.to_u64(),
+        std.sys.Exit.Unknown => 1,
+    }
+}
+
+/// Kills the shell and everything in its group.
+fn kill_tree(move child: std.sys.IoChild, shell_is_gone: bool) needs { std.sys.Process } {
+    // macOS kills a group one by one, so in `a; b` the shell could see `a` die and start `b` before
+    // its own turn. A stopped shell can't.
+    if !shell_is_gone && std.os.target() == std.os.Os.MacOs {
+        // When it can't be stopped it is already gone.
+        let _ = try std.sys.Process.kill(child.pid().to_u64(), 17)
+    }
+    child.abort()
+}

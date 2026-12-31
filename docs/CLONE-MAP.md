@@ -245,3 +245,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   are shown as `-`, and refresh failures go to stderr while cached rows stay on stdout. Search
   follows the provider, ID and label token filter using Blood's fuzzy package. Pi's special
   letter/number query reversal is not implemented in this slice.
+- 2026-12-31 — `serum.tools` + `serum`: **`bash`** (pi `core/tools/{bash,output-accumulator}.ts`,
+  `utils/{shell,child-process}.ts`) and stopping a run (`modes/print-mode.ts`). 1,600 random outputs in
+  random chunks gave pi's result, apart from the line size below. Different on purpose:
+  - For an over-long last line that ends in a newline, pi's notice says "line is 0B". Here it is the
+    line's size.
+  - stdout and stderr share one pipe, so they arrive in the order they were written. Pi reads two.
+  - The file with all of the output is named `serum-bash-….log`.
+  - Pi's print mode handles SIGTERM and SIGHUP, but not Ctrl-C, which leaves the command running.
+    Here all three cancel the run: the command dies with everything it started, the events
+    end as usual, and Serum exits with 128 and the signal's number. A second signal, or two seconds
+    without an end, exits at once. While a model hasn't sent anything yet, it is the two seconds.
+  - A cancelled run sends no further model request, and a connection that fails after a cancel counts as
+    cancelled.
+  - Not here yet: the settings for the shell and the prefix (`ShellOptions` takes both), the `PI_*`
+    variables, which need sessions, `!` commands and Windows.

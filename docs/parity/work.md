@@ -49,19 +49,19 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W27 | todo | The bash tool runs `command` in the session folder and returns stdout and stderr combined in arrival order | - | ca/tools | - |
-| W28 | todo | Bash has no default timeout; the optional `timeout` in seconds must be a finite number above 0 and at most 2147483.647 | - | ca/tools | upper limit is the JavaScript timer range |
-| W29 | todo | Bash output is cut from the tail at 2000 lines or 50KB and the notice names a temp file with the full output | extensions.md:2482 | ca/tools | temp file name starts with `pi-bash` |
-| W30 | todo | If the full output cannot be saved, bash still returns the truncated output and says why saving failed | - | ca/output-file-failures | - |
-| W31 | todo | A command that prints nothing returns `(no output)` | - | ca/tools | - |
-| W32 | todo | A non-zero exit returns an error result with the output and `Command exited with code N` | - | ca/tools | - |
-| W33 | todo | A timeout kills the command and reports `Command timed out after N seconds` with the output so far | - | ca/tools, ca/suite/regressions/11613-bash-timeout-after-shell-exit | - |
-| W34 | todo | If the shell exited but background processes kept output open until the timeout, bash reports the shell's exit as well as the timeout | - | ca/suite/regressions/11613-bash-timeout-after-shell-exit, ca/suite/regressions/11613-bash-shell-exit-time | - |
-| W35 | todo | Bash returns shortly after the shell exits even if background children hold the output open, keeps output that arrives in that short wait and ignores anything later | - | ca/suite/regressions/5303-bash-output-truncation, ca/suite/regressions/5208-late-bash-output, ca/bash-close-hang-windows | bash-close-hang-windows runs on Windows only |
-| W36 | todo | Aborting bash kills the whole process tree and reports `Command aborted` | - | ca/tools, ca/shell-kill-process-tree | - |
-| W37 | todo | A missing working folder fails with a clear error instead of a spawn error | - | ca/tools | - |
-| W38 | todo | Bash streams partial output while it runs, throttled so large output does not flood the interface | - | ca/tools | - |
-| W39 | todo | Bash decodes multi-byte characters correctly when they are split across output chunks | - | ca/tools, ca/suite/agent-session-bash-persistence | - |
+| W27 | matched | The bash tool runs `command` in the session folder and returns stdout and stderr combined in arrival order | - | ca/tools | `bash returns what a command printed, and how it ended` |
+| W28 | matched | Bash has no default timeout; the optional `timeout` in seconds must be a finite number above 0 and at most 2147483.647 | - | ca/tools | upper limit is the JavaScript timer range; `bash says why it could not run a command` |
+| W29 | different | Bash output is cut from the tail at 2000 lines or 50KB and the notice names a temp file with the full output | extensions.md:2482 | ca/tools | temp file name starts with `pi-bash`; `long output keeps its end for the model and all of it in a private file` |
+| W30 | matched | If the full output cannot be saved, bash still returns the truncated output and says why saving failed | - | ca/output-file-failures | `output that can't be saved is still shown, with the reason` |
+| W31 | matched | A command that prints nothing returns `(no output)` | - | ca/tools | `bash returns what a command printed, and how it ended` |
+| W32 | matched | A non-zero exit returns an error result with the output and `Command exited with code N` | - | ca/tools | `bash returns what a command printed, and how it ended` |
+| W33 | matched | A timeout kills the command and reports `Command timed out after N seconds` with the output so far | - | ca/tools, ca/suite/regressions/11613-bash-timeout-after-shell-exit | `a timeout kills everything the command started and keeps its output` |
+| W34 | matched | If the shell exited but background processes kept output open until the timeout, bash reports the shell's exit as well as the timeout | - | ca/suite/regressions/11613-bash-timeout-after-shell-exit, ca/suite/regressions/11613-bash-shell-exit-time | `background processes don't hold a finished command, unless they keep writing` |
+| W35 | matched | Bash returns shortly after the shell exits even if background children hold the output open, keeps output that arrives in that short wait and ignores anything later | - | ca/suite/regressions/5303-bash-output-truncation, ca/suite/regressions/5208-late-bash-output, ca/bash-close-hang-windows | bash-close-hang-windows runs on Windows only; `background processes don't hold a finished command, unless they keep writing` |
+| W36 | matched | Aborting bash kills the whole process tree and reports `Command aborted` | - | ca/tools, ca/shell-kill-process-tree | `cancelling kills everything the command started, and nothing after it runs` |
+| W37 | matched | A missing working folder fails with a clear error instead of a spawn error | - | ca/tools | `bash says why it could not run a command` |
+| W38 | matched | Bash streams partial output while it runs, throttled so large output does not flood the interface | - | ca/tools | `partial results show the output so far, a few times a second` |
+| W39 | matched | Bash decodes multi-byte characters correctly when they are split across output chunks | - | ca/tools, ca/suite/agent-session-bash-persistence | `bash returns what a command printed, and how it ended` |
 | W40 | todo | A `commandPrefix` setting is prepended to every bash command | - | ca/tools | `shellCommandPrefix` setting is in the settings lane |
 | W41 | todo | Bash finds the shell from the `shellPath` setting, then the platform default, and reports a custom path that does not exist | - | ca/shell-path-exists, ca/shell-config-cache, ca/windows-shell-config | Git Bash lookup on Windows |
 | W42 | todo | On Windows, Pi kills process trees with `taskkill` and survives `taskkill` being missing | - | ca/suite/regressions/6596-taskkill-enoent | Windows only |
