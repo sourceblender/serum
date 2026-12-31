@@ -1,0 +1,204 @@
+/// serum.tools — the `bash` tool (pi `core/tools/bash.ts`).
+namespace serum.tools
+
+/// What a script may get of a command's output.
+const SCRIPT_MAX_BYTES: u64 = 1048576
+
+/// JavaScript's longest timer, which is pi's limit.
+const MAX_TIMEOUT_SECONDS: f64 = 2147483.647
+
+/// How commands are run, from the settings.
+pub struct ShellOptions {
+    /// The shell to use instead of the platform's.
+    pub shell_path: Option<str> = .None,
+    /// Put before every command, on a line of its own.
+    pub command_prefix: Option<str> = .None,
+    /// Folders to look for a shell in, as in `PATH`.
+    pub search_path: str = "",
+    /// Where output too long for the model is kept.
+    pub temp_folder: str = "/tmp",
+}
+
+/// With `PATH` and the temp folder of this process. Tools run on worker threads, which can't read
+/// the environment.
+pub fn ShellOptions.from_env() -> ShellOptions needs { std.sys.Env } {
+    ShellOptions { search_path: std.sys.Env.var("PATH") ?? "", temp_folder: std.sys.temp_dir() }
+}
+
+/// The declaration the model sees.
+pub fn bash_tool() -> serum.agent.AgentTool {
+    serum.agent.AgentTool {
+        name: "bash",
+        label: "bash",
+        description: "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+        parameters: schema(r#"{"type":"object","required":["command"],"properties":{"command":{"type":"string","description":"Shell command to execute"},"timeout":{"type":"number","description":"Timeout in seconds (optional, no default timeout)"}}}"#),
+        snippet: .Some("Execute bash commands (ls, grep, find, etc.)"),
+        output_schema: .Some(schema(r#"{"type":"object","required":["output","truncated","exit_code","wall_time_seconds"],"properties":{"output":{"type":"string","description":"Combined stdout and stderr, possibly truncated"},"truncated":{"type":"boolean"},"full_output_path":{"type":"string","description":"Full output, when truncated"},"full_output_error":{"type":"string","description":"Why the full output could not be saved, when truncated and saving failed"},"exit_code":{"type":"number"},"wall_time_seconds":{"type":"number"}}}"#)),
+    }
+}
+
+/// Runs a command in the session's folder. What it printed so far goes to `updates` while it runs.
+pub fn run_bash(
+    args: std.json.Value,
+    place: Place,
+    options: ShellOptions,
+    signal: Option<std.tasks.CancelToken>,
+    updates: serum.agent.ToolUpdates,
+) -> serum.agent.AgentToolResult needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { serum.agent.ToolError } {
+    updates.send(serum.agent.AgentToolResult {})
+    let seconds: Option<f64> = .None
+    if args.get_first_view("timeout") is .Some(given) {
+        seconds = given.as_f64()
+    }
+    let timeout_ns: Option<u64> = .None
+    if seconds is .Some(limit) {
+        timeout_ns = .Some(timeout_of(limit)?)
+    }
+    if signal is .Some(token) && token.is_cancelled() {
+        fail serum.agent.ToolError { message: "Command aborted" }
+    }
+    let shell = find_shell(options)?
+    if !present(place.cwd) {
+        fail serum.agent.ToolError { message: "Working directory does not exist: ${place.cwd}\nCannot execute bash commands." }
+    }
+    let command = text_argument(args, "command")
+    if options.command_prefix is .Some(prefix) {
+        command = "$prefix\n$command"
+    }
+
+    let output = CommandOutput.new(options.temp_folder)
+    let started = std.sys.Clock.now()
+    let ran: std.Result<ShellEnd, std.sys.IoError> = try run_shell(shell, command, place.cwd, timeout_ns, signal, mut output, updates)
+    output.finish()
+    let view = output.view()
+    if output.unshown {
+        updates.send(partial_result(view))
+    }
+    let end = match ran {
+        .Ok(end) => end,
+        .Err(e) => fail serum.agent.ToolError { message: with_status(output_text(view, ""), "Could not run $shell: ${io_reason(e)}") },
+    }
+    let code = match end {
+        ShellEnd.Exited { code } => code,
+        ShellEnd.Aborted => fail serum.agent.ToolError { message: with_status(output_text(view, ""), "Command aborted") },
+        ShellEnd.TimedOut { shell: finished } => {
+            let status = "Command timed out after ${number_text(seconds ?? 0.0)} seconds"
+            if finished is .Some((code, ms)) {
+                status.push(". The shell exited with code $code after ${tenths_of_seconds(ms)} seconds, but background processes it started kept writing output until the timeout.")
+            }
+            fail serum.agent.ToolError { message: with_status(output_text(view, ""), status) }
+        }
+    }
+    let text = output_text(view, "(no output)")
+    let wall_time = tenths_of_seconds((std.sys.Clock.now() - started) / 1_000_000)
+    serum.agent.AgentToolResult {
+        content: [serum.ai.UserBlock.Text { text: if code == 0 { text } else { with_status(text, "Command exited with code $code") } }],
+        details: details_of(view),
+        structured_content: .Some(for_scripts(output, code, wall_time)),
+        is_error: code != 0,
+    }
+}
+
+/// Seconds to nanoseconds.
+fn timeout_of(seconds: f64) -> u64 fails { serum.agent.ToolError } {
+    if !(seconds > 0.0) {
+        fail serum.agent.ToolError { message: "Invalid timeout: must be a finite number of seconds" }
+    }
+    if seconds > MAX_TIMEOUT_SECONDS {
+        fail serum.agent.ToolError { message: "Invalid timeout: maximum is 2147483.647 seconds" }
+    }
+    (seconds * 1000000000.0).to_u64()
+}
+
+fn partial_result(view: OutputView) -> serum.agent.AgentToolResult {
+    serum.agent.AgentToolResult {
+        content: [serum.ai.UserBlock.Text { text: view.cut.content.clone() }],
+        details: details_of(view),
+    }
+}
+
+/// The output, and when it was cut, what is shown and where the rest is.
+fn output_text(view: OutputView, empty: str) -> str {
+    let cut = view.cut
+    let text = if cut.content.is_empty() { empty.clone() } else { cut.content.clone() }
+    if !cut.truncated {
+        return text
+    }
+    let rest = match view.full {
+        FullOutput.File { path } => "Full output: $path",
+        FullOutput.Failed { reason } => "Could not save the full output: $reason",
+        FullOutput.InMemory => "",
+    }
+    let first = cut.total_lines - cut.output_lines + 1
+    let shown = if cut.last_line_partial {
+        "Showing last ${format_size(cut.output_bytes)} of line $first (line is ${format_size(view.long_line)})"
+    } else if cut.truncated_by == .Some(TruncatedBy.Lines) {
+        "Showing lines $first-${cut.total_lines} of ${cut.total_lines}"
+    } else {
+        "Showing lines $first-${cut.total_lines} of ${cut.total_lines} (${format_size(DEFAULT_MAX_BYTES)} limit)"
+    }
+    "$text\n\n[$shown. $rest]"
+}
+
+fn with_status(text: str, status: str) -> str {
+    if text.is_empty() { status.clone() } else { "$text\n\n$status" }
+}
+
+/// pi `BashToolDetails`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct BashDetails {
+    truncation: TruncationResult,
+    @std.Json(omit_empty)
+    full_output_path: Option<str> = .None,
+    @std.Json(omit_empty)
+    full_output_error: Option<str> = .None,
+}
+
+fn details_of(view: OutputView) -> std.json.Value {
+    if !view.cut.truncated {
+        return std.json.Value.Null
+    }
+    schema(std.json.encode(BashDetails {
+        truncation: view.cut.clone(),
+        full_output_path: view.full.path(),
+        full_output_error: view.full.error(),
+    }))
+}
+
+/// pi `BashToolOutput`: what a script gets.
+@derive(std.Json)
+struct ScriptOutput {
+    output: str,
+    truncated: bool,
+    @std.Json(omit_empty)
+    full_output_path: Option<str> = .None,
+    @std.Json(omit_empty)
+    full_output_error: Option<str> = .None,
+    exit_code: u64,
+    wall_time_seconds: std.json.Value,
+}
+
+fn for_scripts(output: CommandOutput, exit_code: u64, wall_time: str) -> std.json.Value needs { std.sys.Fs } {
+    let (text, truncated) = output.for_scripts(SCRIPT_MAX_BYTES)
+    schema(std.json.encode(ScriptOutput {
+        output: text,
+        truncated,
+        full_output_path: if truncated { output.full.path() } else { .None },
+        full_output_error: if truncated { output.full.error() } else { .None },
+        exit_code,
+        wall_time_seconds: schema(wall_time),
+    }))
+}
+
+/// `1234` milliseconds as `1.2`, `1000` as `1`.
+fn tenths_of_seconds(ms: u64) -> str {
+    let tenths = (ms + 50) / 100
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+/// A number as JavaScript writes it: `5`, not `5.0`.
+fn number_text(n: f64) -> str {
+    let text = std.text.show(n)
+    if text.ends_with(".0") { text[0..text.len() - 2].clone() } else { text }
+}
