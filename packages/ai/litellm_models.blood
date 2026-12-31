@@ -1,0 +1,309 @@
+/// serum.ai — the models a LiteLLM gateway offers, read from the gateway.
+///
+/// Pi has no LiteLLM discovery: there every model and its limits are typed into `models.json`. The
+/// gateway already knows them, so Serum asks (docs/CLONE-MAP.md, 2026-12-31).
+///
+/// `/v1/model/info` has the details. `/v1/models` only has names and limits, and is used where the
+/// key may not read the details and for the names behind a wildcard such as `openai/*`.
+namespace serum.ai
+
+/// Where and how to ask a gateway.
+pub struct Gateway {
+    pub base_url: str,
+    pub api_key: str = "",
+    pub allow_http: bool = false,
+    pub allow_private_ips: bool = false,
+}
+
+/// Why a provider's list could not be read, in words for the user. Never holds the key or the
+/// gateway's own error text, which quotes part of the key.
+@derive(std.Eq, std.Show)
+pub struct DiscoveryFailed {
+    pub message: str,
+}
+
+fn gateway_get(gateway: Gateway, path: str) -> Fetched needs { Fetch } {
+    fetch_with_retry(FetchRequest {
+        url: "${normalize_base_url(gateway.base_url)}${path}",
+        api_key: gateway.api_key.clone(),
+        allow_http: gateway.allow_http,
+        allow_private_ips: gateway.allow_private_ips,
+    })
+}
+
+fn answered(answer: Fetched) -> bool {
+    answer.status >= 200u16 && answer.status < 300u16
+}
+
+fn refused(answer: Fetched) -> DiscoveryFailed {
+    match answer.failure {
+        .Some(why) => DiscoveryFailed { message: why.clone() },
+        .None if answer.status == 401u16 => DiscoveryFailed { message: "the gateway refused the key (HTTP 401)" },
+        .None => DiscoveryFailed { message: "the gateway answered HTTP ${answer.status}" },
+    }
+}
+
+/// Every chat model the key may use, in the gateway's order.
+pub fn discover_litellm_models(gateway: Gateway) -> Vec<Model> needs { Fetch } fails { DiscoveryFailed } {
+    let details = gateway_get(gateway, "/model/info")
+    // The key may not read the details, or the gateway may not have them: names are still something.
+    let no_details = match details.status {
+        403 | 404 | 405 | 501 => true,
+        _ => false,
+    }
+    if no_details {
+        let names = gateway_get(gateway, "/models")
+        if !answered(names) {
+            fail refused(names)
+        }
+        return merge_deployments(litellm_rows(names.body, gateway.base_url)?.filter { model => !model.id.contains("*") })
+    }
+    if !answered(details) {
+        fail refused(details)
+    }
+    let rows = litellm_rows(details.body, gateway.base_url)?
+    let models = merge_deployments(rows.filter { model => !model.id.contains("*") })
+    if !rows.any({ model => model.id.contains("*") }) {
+        return models
+    }
+    let names = gateway_get(gateway, "/models")
+    if !answered(names) {
+        fail refused(names)
+    }
+    for named in litellm_rows(names.body, gateway.base_url)? {
+        if !named.id.contains("*") && !models.any({ model => model.id == named.id }) {
+            models.push(named.clone())
+        }
+    }
+    models
+}
+
+// ---------------------------------------------------------------------------
+// One row
+// ---------------------------------------------------------------------------
+
+/// The chat models of a `/v1/model/info` or `/v1/models` answer, one for each deployment.
+fn litellm_rows(body: str, base_url: str) -> Vec<Model> fails { DiscoveryFailed } {
+    let answer = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => fail DiscoveryFailed { message: "the gateway's model list is not JSON" },
+    }
+    let .Some(data) = answer.get_view("data") else {
+        fail DiscoveryFailed { message: "the gateway's answer has no model list" }
+    }
+    if !data.is_array() {
+        fail DiscoveryFailed { message: "the gateway's answer has no model list" }
+    }
+    let out: Vec<Model> = []
+    for i in 0..data.len() {
+        let .Some(row) = data.at_view(i) else { continue }
+        match litellm_model(row, base_url) {
+            .Some(model) => out.push(model),
+            .None => (),
+        }
+    }
+    out
+}
+
+/// One row as a model, or `None` when it isn't a chat model or is switched off.
+fn litellm_model(row: std.json.Value, base_url: str) -> Option<Model> {
+    let id = litellm_string_field_opt(row, "model_name") ?? litellm_string_field(row, "id")
+    let info = litellm_json_field(row, "model_info") ?? row.clone()
+    let mode = litellm_string_field_opt(info, "mode") ?? "chat"
+    if id.is_empty() || (mode != "chat" && mode != "responses") || said(info, "blocked") == Option.Some(true) {
+        return Option.None
+    }
+    Option.Some(Model {
+        id: id.clone(),
+        name: id,
+        api: "openai-completions",
+        provider: "litellm",
+        base_url: base_url.clone(),
+        description: litellm_string_field_opt(info, "description"),
+        abilities: Abilities {
+            images: said(info, "supports_vision"),
+            audio: said(info, "supports_audio_input"),
+            video: said(info, "supports_video_input"),
+            pdf: said(info, "supports_pdf_input"),
+            speech: said(info, "supports_audio_output"),
+            tools: said(info, "supports_function_calling"),
+            reasoning: said(info, "supports_reasoning"),
+        },
+        cost: litellm_cost(info),
+        // `max_tokens` is the output limit on some rows and the input limit on others, so it says
+        // nothing. LiteLLM has no field for the two together.
+        max_input_tokens: token_limit(info, "max_input_tokens"),
+        max_tokens: token_limit(info, "max_output_tokens"),
+        thinking_levels: thinking_levels(info),
+        default_thinking: litellm_string_field_opt(info, "default_reasoning_effort"),
+    })
+}
+
+fn said(info: std.json.Value, key: str) -> Option<bool> {
+    let .Some(value) = info.get_view(key) else { return Option.None }
+    value.as_bool()
+}
+
+/// A number, also when it's written as text: YAML reads `3e-6` as a string, and LiteLLM passes a
+/// configured one on as it is.
+fn number(info: std.json.Value, key: str) -> Option<f64> {
+    let .Some(value) = info.get_view(key) else { return Option.None }
+    let found = value.as_f64() ?? {
+        let .Some(text) = value.as_str() else { return Option.None }
+        std.num.parse_f64(text.trim()) catch {
+            std.Malformed { .. } => return Option.None,
+        }
+    }
+    if std.f64.is_finite(found) && found >= 0.0 { Option.Some(found) } else { Option.None }
+}
+
+/// A limit of 0 is a gateway that doesn't know, not a model that takes nothing.
+fn token_limit(info: std.json.Value, key: str) -> Option<u64> {
+    match number(info, key) {
+        .Some(limit) if limit >= 1.0 && limit < 1e15 => Option.Some(limit.to_u64()),
+        _ => Option.None,
+    }
+}
+
+/// LiteLLM's price for one token as the price for a million, without the noise the multiplication
+/// leaves (`1.1e-6` is 1.1, not 1.0999999999999999).
+fn per_million(info: std.json.Value, key: str) -> Option<f64> {
+    match number(info, key) {
+        .Some(price) if price < 1000.0 => Option.Some((price * 1e12 + 0.5).to_u64().to_f64() / 1e6),
+        _ => Option.None,
+    }
+}
+
+fn litellm_cost(info: std.json.Value) -> ModelCost {
+    let base = ModelCost {
+        input: per_million(info, "input_cost_per_token"),
+        output: per_million(info, "output_cost_per_token"),
+        cache_read: per_million(info, "cache_read_input_token_cost"),
+        cache_write: per_million(info, "cache_creation_input_token_cost"),
+        image_output: per_million(info, "output_cost_per_image_token"),
+    }
+    let tiers: Vec<ModelCostTier> = []
+    if info is .Object { keys, .. } {
+        for i in 0..info.len() {
+            let .Some(thousands) = tier_of(keys[i]) else { continue }
+            let above = "_above_${thousands}k_tokens"
+            tiers.push(ModelCostTier {
+                input_tokens_above: thousands * 1000,
+                input: per_million(info, "input_cost_per_token${above}") ?? base.input ?? 0.0,
+                output: per_million(info, "output_cost_per_token${above}") ?? base.output ?? 0.0,
+                cache_read: per_million(info, "cache_read_input_token_cost${above}") ?? base.cache_read ?? 0.0,
+                cache_write: per_million(info, "cache_creation_input_token_cost${above}") ?? base.cache_write ?? 0.0,
+            })
+        }
+    }
+    ModelCost { tiers, ..base }
+}
+
+/// 200 for `input_cost_per_token_above_200k_tokens`. The same with `_priority` or `_flex` behind it
+/// is the price of another service tier.
+fn tier_of(key: str) -> Option<u64> {
+    let start = "input_cost_per_token_above_"
+    let end = "k_tokens"
+    if !key.starts_with(start) || !key.ends_with(end) || key.len() <= start.len() + end.len() {
+        return Option.None
+    }
+    let thousands = std.num.parse_u64(key[start.len()..key.len() - end.len()]) catch {
+        _ => return Option.None,
+    }
+    if thousands < 1_000_000 { Option.Some(thousands) } else { Option.None }
+}
+
+/// The efforts a model takes. LiteLLM either lists them or has one yes or no for some of them; then
+/// the ones it has no field for are unknown, so only a full list counts.
+fn thinking_levels(info: std.json.Value) -> Option<Vec<str>> {
+    let .Some(listed) = info.get_view("reasoning_effort_levels") else { return Option.None }
+    if !listed.is_array() {
+        return Option.None
+    }
+    let out: Vec<str> = []
+    for i in 0..listed.len() {
+        let .Some(level) = listed.at_view(i) else { continue }
+        match level.as_str() {
+            .Some(name) => out.push(name),
+            .None => (),
+        }
+    }
+    Option.Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// Several deployments of one model
+// ---------------------------------------------------------------------------
+
+/// One model for each name. A gateway lists a model once for every machine behind it and picks one
+/// for each request, so only what holds on all of them holds for the model.
+fn merge_deployments(rows: Vec<Model>) -> Vec<Model> {
+    let out: Vec<Model> = []
+    let place: std.Map<str, u64> = std.Map.new()
+    for row in rows {
+        match place.lookup(row.id) {
+            .Some(at) => out[at] = both(out[at], row),
+            .None => {
+                place.insert(row.id.clone(), out.len())
+                out.push(row.clone())
+            }
+        }
+    }
+    out
+}
+
+fn both(a: Model, b: Model) -> Model {
+    let levels: Option<Vec<str>> = match (a.thinking_levels.clone(), b.thinking_levels.clone()) {
+        (.Some(x), .Some(y)) => Option.Some(x.filter { level => y.contains(level) }),
+        _ => Option.None,
+    }
+    Model {
+        abilities: Abilities {
+            images: both_can(a.abilities.images, b.abilities.images),
+            audio: both_can(a.abilities.audio, b.abilities.audio),
+            video: both_can(a.abilities.video, b.abilities.video),
+            pdf: both_can(a.abilities.pdf, b.abilities.pdf),
+            speech: both_can(a.abilities.speech, b.abilities.speech),
+            tools: both_can(a.abilities.tools, b.abilities.tools),
+            reasoning: both_can(a.abilities.reasoning, b.abilities.reasoning),
+        },
+        cost: both_cost(a.cost, b.cost),
+        max_input_tokens: lower(a.max_input_tokens, b.max_input_tokens),
+        max_tokens: lower(a.max_tokens, b.max_tokens),
+        thinking_levels: levels,
+        default_thinking: same(a.default_thinking, b.default_thinking),
+        ..a.clone()
+    }
+}
+
+fn both_cost(a: ModelCost, b: ModelCost) -> ModelCost {
+    if a.tiers != b.tiers {
+        return ModelCost {}
+    }
+    ModelCost {
+        input: same(a.input, b.input),
+        output: same(a.output, b.output),
+        cache_read: same(a.cache_read, b.cache_read),
+        cache_write: same(a.cache_write, b.cache_write),
+        image_output: same(a.image_output, b.image_output),
+        tiers: a.tiers.clone(),
+    }
+}
+
+/// One "no" is no, two "yes" are yes, and anything else is unknown.
+fn both_can(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    if a == Option.Some(false) || b == Option.Some(false) {
+        return Option.Some(false)
+    }
+    if a.is_some() && b.is_some() { Option.Some(true) } else { Option.None }
+}
+
+fn lower(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (.Some(x), .Some(y)) => Option.Some(std.num.min<u64>(x, y)),
+        _ => Option.None,
+    }
+}
+
+fn same<T: std.Eq + std.Clone>(a: Option<T>, b: Option<T>) -> Option<T> {
+    if a == b { a.clone() } else { Option.None }
+}

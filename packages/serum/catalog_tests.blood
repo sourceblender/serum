@@ -1,0 +1,127 @@
+/// The saved model list and when it's refreshed (pi `ca/models-store`, `ca/remote-catalog-provider`).
+namespace serum
+
+const CATALOG_LIST: str = r#"{"data":[
+    {"model_name":"b","model_info":{"supports_vision":true,"max_input_tokens":360000,"max_output_tokens":32768,"input_cost_per_token":0,"reasoning_effort_levels":["none","low","max"]}},
+    {"model_name":"A","model_info":{}}
+]}"#
+
+fn gateway(host: str = "one") -> LiteLLMConfig {
+    LiteLLMConfig { api_base: "https://${host}.example.com", api_key: "sk-test", model: "b" }
+}
+
+fn ids(catalog: Catalog) -> Vec<str> {
+    catalog.models.map { model => model.id.clone() }
+}
+
+/// `load_catalog` against a gateway that gives `answer`, and how often it was asked.
+fn load(config: LiteLLMConfig, refresh: Refresh, answer: serum.ai.Fetched) -> (Catalog, u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let catalog = provide { serum.ai.Fetch.Canned([answer.clone()], asked.share()) } {
+        load_catalog(config, refresh)
+    }
+    let count = asked.with_mutex { seen => seen.len() }
+    std.sync.Shared.release_mutex(move asked)
+    (catalog, count)
+}
+
+fn listed() -> serum.ai.Fetched {
+    serum.ai.Fetched { status: 200, body: CATALOG_LIST }
+}
+
+fn down() -> serum.ai.Fetched {
+    serum.ai.Fetched { failure: Option.Some("connection refused") }
+}
+
+test "a refreshed list is saved, and comes back the same without the network" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let (live, asked) = load(gateway(), Refresh.Now, listed())
+        assert asked == 1
+        assert live.live && live.failure.is_none() && live.refreshed_at.is_some()
+        assert ids(live) == ["A", "b"]
+
+        let (saved, more) = load(gateway(), Refresh.Never, down())
+        assert more == 0
+        assert !saved.live && saved.failure.is_none()
+        assert saved.refreshed_at == live.refreshed_at
+        assert ids(saved) == ["A", "b"]
+        let (before, after) = (live.models[1].clone(), saved.models[1].clone())
+        assert after.abilities == before.abilities && after.cost == before.cost
+        assert after.max_input_tokens == Option.Some(360_000) && after.max_tokens == Option.Some(32_768)
+        assert after.context_window.is_none() && after.thinking_levels == before.thinking_levels
+        assert after.base_url == "https://one.example.com"
+        assert !std.sys.Fs.read_text("/home/me/.serum/agent/models-store.json")?.contains("sk-test")
+    }
+}
+
+test "a gateway that's down leaves the saved list, its age and the reason" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let (live, _) = load(gateway(), Refresh.Now, listed())
+        let (kept, _) = load(gateway(), Refresh.Now, down())
+        assert ids(kept) == ["A", "b"]
+        assert !kept.live
+        assert kept.refreshed_at == live.refreshed_at
+        assert kept.failure == Option.Some("connection refused")
+    }
+}
+
+test "a run asks only when the list is missing or four hours old" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let (_, first) = load(gateway(), Refresh.WhenOld, listed())
+        let (_, second) = load(gateway(), Refresh.WhenOld, listed())
+        assert first == 1 && second == 0
+        std.sys.Clock.Test.advance(std.time.seconds(4 * 60 * 60))
+        let (_, later) = load(gateway(), Refresh.WhenOld, listed())
+        assert later == 1
+    }
+}
+
+test "another gateway never gets this one's list" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        load(gateway(), Refresh.Now, listed())
+        let (other, _) = load(gateway("two"), Refresh.Never, down())
+        assert ids(other).is_empty()
+    }
+}
+
+test "a broken file is no list, and the next refresh repairs it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        std.sys.write_text("/home/me/.serum/agent/models-store.json", "{\"litellm\":")?
+        let (broken, _) = load(gateway(), Refresh.Never, down())
+        assert ids(broken).is_empty()
+        load(gateway(), Refresh.WhenOld, listed())
+        let (repaired, _) = load(gateway(), Refresh.Never, down())
+        assert ids(repaired) == ["A", "b"]
+    }
+}
+
+test "without a key there is nothing to use and nobody to ask" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let (none, asked) = load(LiteLLMConfig { api_key: "", ..gateway() }, Refresh.Now, listed())
+        assert ids(none).is_empty() && asked == 0
+    }
+}
+
+test "the run's model is the listed one, or just the id" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Empty } {
+        let (catalog, _) = load(gateway(), Refresh.Now, listed())
+        assert catalog.failure.is_none()
+        assert config_model(gateway(), catalog).abilities.images == Option.Some(true)
+        let custom = config_model(LiteLLMConfig { model: "mine", ..gateway() }, catalog)
+        assert custom.id == "mine" && custom.base_url == "https://one.example.com"
+        assert custom.abilities.images.is_none()
+    }
+}
+
+test "effort: the model's own words, else the nearest, else OpenAI's" {
+    let some = serum.ai.Model { thinking_levels: Option.Some(["none", "low", "high"]) }
+    assert effort_of(serum.agent.ThinkingLevel.Off, some) == Option.None
+    assert effort_of(serum.agent.ThinkingLevel.Minimal, some) == Option.Some("low")
+    assert effort_of(serum.agent.ThinkingLevel.Medium, some) == Option.Some("high")
+    assert effort_of(serum.agent.ThinkingLevel.Max, some) == Option.Some("high")
+    let every = serum.ai.Model { thinking_levels: Option.Some(["max"]) }
+    assert effort_of(serum.agent.ThinkingLevel.Max, every) == Option.Some("max")
+    assert effort_of(serum.agent.ThinkingLevel.Max, serum.ai.Model {}) == Option.Some("high")
+    assert effort_of(serum.agent.ThinkingLevel.High, serum.ai.Model { thinking_levels: Option.Some([]) }) == Option.None
+}
