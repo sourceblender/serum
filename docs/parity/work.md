@@ -25,8 +25,8 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W13 | todo | The write tool takes `path` and `content`, creates missing parent folders, overwrites any existing file and answers `Successfully wrote to PATH` | - | ca/tools | - |
-| W14 | todo | Write uses the path exactly as given and never falls back to an alternative spelling of an existing file | - | ca/path-utils, ca/tools | from src/core/tools/write.ts |
+| W13 | matched | The write tool takes `path` and `content`, creates missing parent folders, overwrites any existing file and answers `Successfully wrote to PATH` | - | ca/tools | `write creates the file and its folders, and replaces what was there` |
+| W14 | matched | Write uses the path exactly as given and never falls back to an alternative spelling of an existing file | - | ca/path-utils, ca/tools | `write never lands on a file with a similar name` |
 
 ## Tool edit
 
@@ -121,7 +121,7 @@ See [README.md](README.md) for how to read and update a row.
 | W71 | todo | Without other settings the model gets read, bash, edit and write; grep, find, ls, powershell, codemode and tool_search must be named to become active | - | ca/default-tools-setting, ca/suite/agent-session-tool-orchestration, ca/sdk-skills | `defaultTools` setting is in the settings lane |
 | W72 | todo | Tool paths may be relative to the session folder, start with `~`, or be `file://` URLs | - | ca/path-utils | - |
 | W73 | todo | When a path does not exist, read, edit, grep, find and ls try macOS spellings (narrow no-break space before AM/PM, decomposed accents, curly apostrophe) | - | ca/path-utils, ca/tools | matters for macOS screenshots |
-| W74 | todo | Writes and edits to the same file run one after another, even through symlinks, while different files run in parallel | extensions.md:2211 | ca/file-mutation-queue | also used for extension tools |
+| W74 | different | Writes and edits to the same file run one after another, even through symlinks, while different files run in parallel | extensions.md:2211 | ca/file-mutation-queue | `calls that change a file in common run in order, and others alongside them`; differences in CLONE-MAP; extension tools still to come |
 | W75 | todo | A write or edit aborted mid-way keeps the file queue locked until the running operation finishes | - | ca/file-mutation-queue | - |
 | W76 | todo | Truncated text never splits a Unicode character | extensions.md:2482 | ca/truncate-surrogates, ca/tools | - |
 | W77 | todo | Built-in tools ask the provider for strict schema-following arguments where supported | extensions.md:2251 | ca/builtin-tool-strict-mode | provider-dependent |
