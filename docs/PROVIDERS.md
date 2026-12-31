@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 21 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the 22 direct providers are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -44,6 +44,7 @@ serum run --model groq/gpt-oss "prompt"
 | Provider | Id | Key |
 |---|---|---|
 | Ant Ling | `ant-ling` | `ANT_LING_API_KEY` |
+| Anthropic | `anthropic` | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` |
 | Baseten | `baseten` | `BASETEN_API_KEY` |
 | Cerebras | `cerebras` | `CEREBRAS_API_KEY` |
 | DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
@@ -65,7 +66,10 @@ serum run --model groq/gpt-oss "prompt"
 | Z.AI | `zai` | `ZAI_API_KEY` |
 | Z.AI Coding CN | `zai-coding-cn` | `ZAI_CODING_CN_API_KEY` |
 
-where two names are listed, the first one wins. each key only goes to its own provider.
+where more than one name is listed, the first one wins. each key only goes to its own provider.
+
+a Claude Pro or Max plan won't work here, only an API key. Pi gets those plans through by dressing up as
+Claude Code. we'd rather go as ourselves.
 
 ## naming a model
 
@@ -101,14 +105,14 @@ the gateway's list comes from the gateway. a direct provider's list comes from
 
 ## what it can't talk to yet
 
-all of the above speak one protocol, `openai-completions`. Pi speaks more, and has a few
-providers we haven't wired up. for now these need a gateway in front of them:
+Anthropic speaks `anthropic-messages`, and everyone else above speaks `openai-completions`. Pi speaks
+more, and has a few providers we haven't wired up. for now these need a gateway in front of them:
 
 | Provider in Pi | Protocol |
 |---|---|
 | `openai`, `xai`, `meta` | `openai-responses` |
 | `openai-codex` | `openai-codex-responses` |
-| `anthropic`, `minimax`, `minimax-cn`, `vercel-ai-gateway` | `anthropic-messages` |
+| `minimax`, `minimax-cn`, `vercel-ai-gateway` | `anthropic-messages` |
 | `google` | `google-generative-ai` |
 | `google-vertex` | `google-vertex` |
 | `google-ai-ultra` | `google-interactions` |
@@ -131,11 +135,11 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 
 | Pi API | Implementation | In Serum |
 |---|---|---|
-| `openai-completions` | `api/openai-completions.ts` | Yes. The gateway and the 21 providers above. |
+| `openai-completions` | `api/openai-completions.ts` | Yes. The gateway and every provider above but Anthropic. |
 | `openai-responses` | `api/openai-responses.ts` | Not yet. OpenAI, xAI, Meta. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Not yet. |
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Not yet. ChatGPT OAuth. |
-| `anthropic-messages` | `api/anthropic-messages.ts` | Not yet. Anthropic and several gateways. |
+| `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic. Not yet for the gateways that speak it. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Not yet. |
 | `google-vertex` | `api/google-vertex.ts` | Not yet. |
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |
@@ -144,7 +148,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `pi-messages` | `api/pi-messages.ts` | Deferred. Pi-native protocol. |
 
 - The providers are one list in [`packages/ai/providers.blood`](../packages/ai/providers.blood). Another
-  one that speaks `openai-completions` starts there.
+  one that speaks a protocol serum knows starts there.
 - Don't copy Pi's generated catalog. Serum reads models.dev and corrects it as Pi does.
 - Pi's `faux` provider is a test double, `radius` is a gateway catalog with OAuth, and `typesafe` is only
   a classifier. None of them is a chat provider to port.

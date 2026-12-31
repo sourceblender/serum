@@ -144,9 +144,10 @@ test "run model: an error says what to do, and why a list is missing" {
 }
 
 test "run: each provider gets the prompt at its own address, with its own key" {
-    for provider in serum.ai.completions_providers() {
+    for provider in serum.ai.providers() {
         provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), (provider.key_vars[0].clone(), "key-for-${provider.id}")])?) } {
-            let script = serum.ai.wire_script(canned_text_turn())
+            let is_claude = provider.api == "anthropic-messages"
+            let script = serum.ai.wire_script(if is_claude { canned_claude_turn() } else { canned_text_turn() })
             let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
             let model = if provider.id == "deepseek" || provider.id.starts_with("qwen-token-plan-individual") { usual_model(provider.id) } else { "b" }
             let code = provide { serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned(any_list(), asked.share()), Config.Fixed(own_gateway("b")), std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Signals.Test } {
@@ -158,11 +159,52 @@ test "run: each provider gets the prompt at its own address, with its own key" {
             std.test.assert_eq_str(provider.id, std.sys.Stdio.Capture.stderr_text()?, "thinking \n")
             assert code == 0
             assert sent.len() == 1
-            assert sent[0].url == "${provider.base_url}/chat/completions"
-            assert sent[0].api_key == "key-for-${provider.id}"
+            if is_claude {
+                assert sent[0].url == "https://api.anthropic.com/v1/messages?beta=true"
+                // `key_vars[0]` is Anthropic's token, not a key.
+                assert sent[0].api_key.is_empty()
+                assert sent[0].headers.contains(("authorization", "Bearer key-for-anthropic"))
+            } else {
+                assert sent[0].url == "${provider.base_url}/chat/completions"
+                assert sent[0].api_key == "key-for-${provider.id}"
+            }
             // `--allow-private` was for the gateway.
             assert !sent[0].allow_private_ips
             assert sent[0].body.contains("\"model\":\"${model}\"")
+        }
+    }
+}
+
+fn canned_claude_turn() -> Vec<str> {
+    [
+        r#"{"type":"message_start","message":{"id":"m","model":"b","usage":{"input_tokens":3,"output_tokens":1}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"thinking "}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+        r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hi"}}"#,
+        r#"{"type":"content_block_stop","index":1}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#,
+        r#"{"type":"message_stop"}"#,
+    ].to_vec().map { line =>
+        // Named after its type, as Anthropic does.
+        "event: ${line.split("\"")[3]}\ndata: $line\n\n"
+    }
+}
+
+test "keys: Anthropic's token comes first, and a Claude plan's token only when there is nothing else" {
+    let cases: Vec<(Vec<(str, str)>, str, bool)> = [
+        ([("ANTHROPIC_API_KEY", "k")], "k", false),
+        ([("ANTHROPIC_AUTH_TOKEN", "t"), ("ANTHROPIC_API_KEY", "k")], "t", true),
+        ([("ANTHROPIC_OAUTH_TOKEN", "o"), ("ANTHROPIC_API_KEY", "k")], "o", false),
+        ([("ANTHROPIC_OAUTH_TOKEN", "sk-ant-oat01-x"), ("ANTHROPIC_API_KEY", "k")], "k", false),
+        ([("ANTHROPIC_OAUTH_TOKEN", "sk-ant-oat01-x")], "sk-ant-oat01-x", false),
+        ([], "", false),
+    ]
+    for (vars, key, is_token) in cases {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } {
+            let found = provider_key("anthropic")
+            assert found.key == key && found.is_token == is_token
         }
     }
 }

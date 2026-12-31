@@ -1,0 +1,692 @@
+/// serum.ai — Anthropic's Messages API (pi `api/anthropic-messages.ts`).
+///
+/// The request and the reading of its stream are borrowed from pi-blood's
+/// [anthropic.blood](https://github.com/arhen/pi-blood/blob/29ad5c4/src/anthropic.blood) (MIT, see
+/// `LICENSE-Pi`), and refitted to this package's types and checked against pi. What Pi has and this
+/// doesn't yet is in docs/CLONE-MAP.md.
+namespace serum.ai
+
+/// What a model or its host needs done differently (pi `AnthropicMessagesCompat`).
+@derive(Copy, std.Eq)
+pub struct MessagesCompat {
+    /// Streams tool arguments as they are written. Without it an older beta header asks for the same.
+    pub eager_tool_input: bool = true,
+    pub cache_control_on_tools: bool = true,
+    pub temperature: bool = true,
+    /// Takes unsigned thinking back as thinking. Otherwise it goes back as text.
+    pub allow_empty_signature: bool = false,
+    /// Decides itself how much to think, given an effort. Older models get a number of tokens.
+    pub adaptive_thinking: bool = false,
+}
+
+/// The most tokens to ask for from a model whose limit nobody gave: the API won't do without one.
+const UNKNOWN_MAX_TOKENS: u64 = 16_384
+
+const MESSAGES_EVENTS: Vec<str> = [
+    "message_start", "message_delta", "message_stop", "content_block_start", "content_block_delta", "content_block_stop",
+]
+
+// ---------------------------------------------------------------------------
+// The request
+// ---------------------------------------------------------------------------
+
+/// Pi's SDK asks for the beta endpoint, whether or not a beta is used.
+fn messages_url(model: Model) -> str {
+    let end = model.base_url.len()
+    while end > 0 && model.base_url.byte(end - 1) == '/' {
+        end -= 1
+    }
+    "${model.base_url[0..end]}/v1/messages?beta=true"
+}
+
+/// Whether `key` signs in with a Claude plan. Those tokens are for Anthropic's own apps.
+pub fn is_claude_plan_token(key: str) -> bool {
+    key.contains("sk-ant-oat")
+}
+
+/// Why a request can't be sent with these credentials.
+fn messages_key_problem(model: Model, options: RequestOptions) -> Option<str> {
+    if is_claude_plan_token(options.api_key) {
+        return Option.Some("Tokens of a Claude plan (sk-ant-oat...) only work in Anthropic's own apps. Set ANTHROPIC_API_KEY to an API key.")
+    }
+    for header in model.headers {
+        let name = std.text.lower(header.0)
+        if (name == "authorization" || name == "x-api-key") && !header.1.trim().is_empty() {
+            return Option.None
+        }
+    }
+    if options.api_key.is_empty() { Option.Some("No API key for provider: ${model.provider}") } else { Option.None }
+}
+
+/// Every header of the request, a model's own over ours.
+fn messages_headers(model: Model, options: RequestOptions, has_tools: bool) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("anthropic-version", "2023-06-01")]
+    if !options.api_key.is_empty() {
+        out.push(if options.key_is_token {
+            ("authorization", "Bearer ${options.api_key}")
+        } else {
+            ("x-api-key", options.api_key.clone())
+        })
+    }
+    let betas: Vec<str> = []
+    if has_tools && !model.messages_compat.eager_tool_input {
+        betas.push("fine-grained-tool-streaming-2025-05-14")
+    }
+    if thinks_now(model, options) && !model.messages_compat.adaptive_thinking {
+        betas.push("interleaved-thinking-2025-05-14")
+    }
+    if !betas.is_empty() {
+        out.push(("anthropic-beta", std.text.join(betas, ",")))
+    }
+    for header in model.headers {
+        let name = std.text.lower(header.0)
+        let value = if name == "anthropic-beta" { each_once(header.1) } else { header.1.clone() }
+        out = out.filter { other => other.0 != name }
+        if !value.trim().is_empty() {
+            out.push((name, value))
+        }
+    }
+    out
+}
+
+/// A list with commas, without its spaces and repeats.
+fn each_once(list: str) -> str {
+    let out: Vec<str> = []
+    for part in list.split(",") {
+        let item = part.trim().clone()
+        if !item.is_empty() && !out.contains(item) {
+            out.push(item)
+        }
+    }
+    std.text.join(out, ",")
+}
+
+fn thinks_now(model: Model, options: RequestOptions) -> bool {
+    model.abilities.reasoning == Option.Some(true) && options.reasoning_effort.is_some()
+}
+
+/// The JSON body (pi `buildParams`). The prompt, the last tool and the newest message are where the
+/// provider may cut its cache.
+pub fn build_messages_body(model: Model, context: TranscriptContext, options: RequestOptions) -> str {
+    let quirks = model.messages_compat
+    let sent = collapse_system_messages(context.messages)
+    let limit = model.max_tokens ?? UNKNOWN_MAX_TOKENS
+    let room = if options.max_tokens > 0 { options.max_tokens } else { limit }
+    let thinks = thinks_now(model, options)
+    let level = options.reasoning_effort ?? ""
+    let budget: Option<u64> = Option.None
+    if thinks && !quirks.adaptive_thinking {
+        // The answer needs room beside the thinking.
+        let wanted = messages_budget(level)
+        room = std.num.min<u64>(room + wanted, limit)
+        let spare = if room > MIN_ANSWER_TOKENS { room - MIN_ANSWER_TOKENS } else { 0 }
+        let given = std.num.min<u64>(wanted, spare)
+        budget = Option.Some(if given == 0 { 1024 } else { given })
+    }
+
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("messages", litellm_json_array(convert_to_messages(model, sent)))
+    body.set("max_tokens", litellm_json_number(room))
+    body.set("stream", "true")
+    if !sent.is_empty() {
+        if sent[0] is Message.System(system) {
+            let prompt = system_message_text(system)
+            if !prompt.is_empty() {
+                body.set("system", "[${with_cache_mark(text_part(prompt))}]")
+            }
+        }
+    }
+    if options.temperature is .Some(value) {
+        if !thinks && quirks.temperature {
+            body.set("temperature", litellm_json_float(value))
+        }
+    }
+    let tools = messages_tools(current_tools(context.messages), quirks)
+    if !tools.is_empty() {
+        body.set("tools", litellm_json_array(tools))
+    }
+    if budget is .Some(tokens) {
+        body.set("thinking", "{\"type\":\"enabled\",\"budget_tokens\":$tokens,\"display\":\"summarized\"}")
+    } else if thinks {
+        body.set("thinking", "{\"type\":\"adaptive\",\"display\":\"summarized\"}")
+        body.set("output_config", "{\"effort\":${litellm_json_string(messages_effort(model, level))}}")
+    } else if model.abilities.reasoning == Option.Some(true) && can_stop_thinking(model) {
+        body.set("thinking", "{\"type\":\"disabled\"}")
+    }
+    body.text()
+}
+
+/// Some models refuse to be told not to think.
+fn can_stop_thinking(model: Model) -> bool {
+    match level_entry(model, "off") {
+        .Some(entry) => entry.word.is_some(),
+        .None => true,
+    }
+}
+
+fn messages_budget(level: str) -> u64 {
+    match level {
+        "minimal" => 1024,
+        "low" => 2048,
+        "medium" => 8192,
+        _ => 16_384,
+    }
+}
+
+/// Anthropic's effort for a thinking level (pi `mapThinkingLevelToEffort`).
+fn messages_effort(model: Model, level: str) -> str {
+    if level_entry(model, level) is .Some(entry) {
+        if entry.word is .Some(word) {
+            return word.clone()
+        }
+    }
+    match level {
+        "minimal" | "low" => "low",
+        "medium" => "medium",
+        _ => "high",
+    }
+}
+
+fn messages_tools(tools: Vec<Tool>, quirks: MessagesCompat) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..tools.len() {
+        let tool = ObjBuilder {}
+        tool.set("name", litellm_json_string(tools[i].name))
+        tool.set("description", litellm_json_string(tools[i].description))
+        if quirks.eager_tool_input {
+            tool.set("eager_input_streaming", "true")
+        }
+        tool.set("input_schema", messages_schema(tools[i].parameters))
+        let last = i == tools.len() - 1 && quirks.cache_control_on_tools
+        out.push(if last { with_cache_mark(tool.text()) } else { tool.text() })
+    }
+    out
+}
+
+/// A tool's schema with only the root keywords Anthropic takes.
+fn messages_schema(schema: std.json.Value) -> str {
+    let out = ObjBuilder {}
+    out.set("type", "\"object\"")
+    out.set("properties", match schema.get_view("properties") { .Some(found) => found.encode(), .None => "{}" })
+    out.set("required", match schema.get_view("required") { .Some(found) => found.encode(), .None => "[]" })
+    for key in ["additionalProperties", "$$schema", "$$defs", "definitions"] {
+        if schema.get_view(key) is .Some(found) {
+            out.set(key, found.encode())
+        }
+    }
+    out.text()
+}
+
+/// `object` with a cache mark as its last entry.
+fn with_cache_mark(object: str) -> str {
+    "${object[0..object.len() - 1]},\"cache_control\":{\"type\":\"ephemeral\"}}"
+}
+
+fn text_part(text: str) -> str {
+    "{\"type\":\"text\",\"text\":${litellm_json_string(text)}}"
+}
+
+fn image_part(data: str, mime_type: str) -> str {
+    "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":${litellm_json_string(mime_type)},\"data\":${litellm_json_string(data)}}}"
+}
+
+/// One message: its role, and its parts as JSON.
+struct MessageParts {
+    role: str,
+    parts: Vec<str>,
+    /// Set for a plain message, which goes out as a string unless it gets the cache mark.
+    plain: Option<str> = Option.None,
+}
+
+/// The conversation without its prompt (pi `convertMessages`).
+fn convert_to_messages(model: Model, messages: Vec<Message>) -> Vec<str> {
+    let out: Vec<MessageParts> = []
+    // Results in a row go back as one message, and the images of failed ones after all of them:
+    // Anthropic takes only text in a failed result.
+    let results: Vec<str> = []
+    let images: Vec<str> = []
+    for message in transform_messages(messages, model, { id => messages_safe_id(id) }) {
+        if !(message is Message.ToolResult(_)) {
+            push_results(mut out, mut results, mut images)
+        }
+        match message {
+            // The one system message is the request's own `system`.
+            .System(_) => (),
+            .User(user) => match user.content {
+                .Plain { text } => {
+                    if !text.trim().is_empty() {
+                        out.push(MessageParts { role: "user", parts: [text_part(text)], plain: Option.Some(text.clone()) })
+                    }
+                }
+                .Blocks { blocks } => {
+                    let parts = user_parts(blocks.filter { block => !(block is UserBlock.Text { text } && text.trim().is_empty()) })
+                    if !parts.is_empty() {
+                        out.push(MessageParts { role: "user", parts })
+                    }
+                }
+            },
+            .Assistant(reply) => {
+                let parts = assistant_parts(reply.content, model.messages_compat.allow_empty_signature)
+                if !parts.is_empty() {
+                    out.push(MessageParts { role: "assistant", parts })
+                }
+            }
+            .ToolResult(result) => {
+                let content = result.content.clone()
+                if result.is_error && content.any({ block => block is UserBlock.Image { .. } }) {
+                    images.push(text_part("Images from the error result of tool call ${result.tool_call_id} (${result.tool_name}):"))
+                    for part in user_parts(content.filter { block => block is UserBlock.Image { .. } }) {
+                        images.push(part.clone())
+                    }
+                    content = note_images(content, "(image attached after the tool results)")
+                }
+                let entry = ObjBuilder {}
+                entry.set("type", "\"tool_result\"")
+                entry.set("tool_use_id", litellm_json_string(result.tool_call_id))
+                entry.set("content", result_content(content))
+                entry.set("is_error", std.text.show(result.is_error))
+                results.push(entry.text())
+            }
+        }
+    }
+    push_results(mut out, mut results, mut images)
+
+    let sent: Vec<str> = []
+    for i in 0..out.len() {
+        let parts = out[i].parts.clone()
+        let newest = i == out.len() - 1 && out[i].role == "user"
+        if newest {
+            let last = parts.len() - 1
+            parts[last] = with_cache_mark(parts[last])
+        }
+        let content = match out[i].plain {
+            .Some(text) if !newest => litellm_json_string(text),
+            _ => litellm_json_array(parts),
+        }
+        sent.push("{\"role\":\"${out[i].role}\",\"content\":$content}")
+    }
+    sent
+}
+
+fn push_results(mut out: Vec<MessageParts>, mut results: Vec<str>, mut images: Vec<str>) {
+    if results.is_empty() {
+        return
+    }
+    let parts = results.clone()
+    for image in images {
+        parts.push(image.clone())
+    }
+    out.push(MessageParts { role: "user", parts })
+    results.clear()
+    images.clear()
+}
+
+fn user_parts(blocks: Vec<UserBlock>) -> Vec<str> {
+    blocks.map { block =>
+        match block {
+            .Text { text } => text_part(text),
+            .Image { data, mime_type } => image_part(data, mime_type),
+        }
+    }
+}
+
+/// Text alone goes as one string. With an image there has to be some text too.
+fn result_content(blocks: Vec<UserBlock>) -> str {
+    let texts: Vec<str> = []
+    for block in blocks {
+        if block is UserBlock.Text { text } {
+            texts.push(text.clone())
+        }
+    }
+    if texts.len() == blocks.len() {
+        return litellm_json_string(std.text.join(texts, "\n"))
+    }
+    let parts: Vec<str> = if texts.is_empty() { [text_part("(see attached image)")] } else { [] }
+    for part in user_parts(blocks) {
+        parts.push(part.clone())
+    }
+    litellm_json_array(parts)
+}
+
+fn assistant_parts(content: Vec<AssistantContent>, allow_empty_signature: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for block in content {
+        match block {
+            .Text { text } => {
+                if !text.trim().is_empty() {
+                    out.push(text_part(text))
+                }
+            }
+            .Thinking { thinking, signature, redacted } => {
+                let proof = signature ?? ""
+                if redacted {
+                    out.push("{\"type\":\"redacted_thinking\",\"data\":${litellm_json_string(proof)}}")
+                    continue
+                }
+                let signed = !proof.trim().is_empty()
+                if thinking.trim().is_empty() && !signed {
+                    continue
+                }
+                if signed || allow_empty_signature {
+                    let kept = if signed { proof } else { "" }
+                    out.push("{\"type\":\"thinking\",\"thinking\":${litellm_json_string(thinking)},\"signature\":${litellm_json_string(kept)}}")
+                } else {
+                    // Cut off before its signature came. Anthropic would refuse it as thinking.
+                    out.push(text_part(thinking))
+                }
+            }
+            .ToolCall { id, name, arguments, .. } => {
+                let call = ObjBuilder {}
+                call.set("type", "\"tool_use\"")
+                call.set("id", litellm_json_string(id))
+                call.set("name", litellm_json_string(name))
+                call.set("input", if arguments.is_object() { arguments.encode() } else { "{}" })
+                out.push(call.text())
+            }
+        }
+    }
+    out
+}
+
+/// A call id Anthropic accepts: letters, digits, `_` and `-`, at most 64 of them.
+fn messages_safe_id(id: str) -> str {
+    let out = ""
+    for char in id.chars() {
+        let code: u32 = char
+        let plain = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95 || code == 45
+        if plain {
+            std.text.push_char(mut out, char)
+        } else {
+            // JavaScript counts a character past U+FFFF as two.
+            out.push(if code > 0xFFFF { "__" } else { "_" })
+        }
+    }
+    out[0..std.num.min<u64>(out.len(), 64)].clone()
+}
+
+// ---------------------------------------------------------------------------
+// The stream
+// ---------------------------------------------------------------------------
+
+/// Takes one event (pi's loop over `iterateAnthropicEvents`). False ends the stream.
+fn StreamState.consume_message_event(mut state: StreamState, name: str, data: str) -> bool {
+    if name == "error" {
+        state.failure = Option.Some(data.clone())
+        return false
+    }
+    if !MESSAGES_EVENTS.contains(name) {
+        return true
+    }
+    let event = parse_json_with_repair(data) catch {
+        std.json.Bad { .. } => {
+            state.failure = Option.Some("Could not parse Anthropic SSE event ${name}: invalid JSON; data=${data}")
+            return false
+        },
+    }
+    if !state.started {
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
+    match litellm_string_field(event, "type") {
+        "message_start" => state.begin_message(inside(event, "message")),
+        "content_block_start" => return state.open_block(litellm_u64_field(event, "index"), inside(event, "content_block")),
+        "content_block_delta" => state.grow_block(litellm_u64_field(event, "index"), inside(event, "delta")),
+        "content_block_stop" => {
+            if state.open_block_at(litellm_u64_field(event, "index")) is .Some(at) {
+                state.finish_block(at)
+                state.blocks[at].stream_index = Option.None
+            }
+        }
+        "message_delta" => return state.take_message_delta(event),
+        "message_stop" => state.message_ended = true,
+        _ => (),
+    }
+    true
+}
+
+fn StreamState.begin_message(mut state: StreamState, message: std.json.Value) {
+    state.message_began = true
+    state.response_id = litellm_string_field_opt(message, "id")
+    let served = litellm_string_field(message, "model")
+    if !served.is_empty() && served != state.model {
+        state.response_model = Option.Some(served)
+    }
+    let raw = inside(message, "usage")
+    state.count_tokens(Usage {
+        input: litellm_u64_field(raw, "input_tokens"),
+        output: litellm_u64_field(raw, "output_tokens"),
+        cache_read: litellm_u64_field(raw, "cache_read_input_tokens"),
+        cache_write: litellm_u64_field(raw, "cache_creation_input_tokens"),
+        cache_write_1h: Option.Some(litellm_u64_field(inside(raw, "cache_creation"), "ephemeral_1h_input_tokens")),
+    })
+}
+
+/// `usage` with its total and its cost, which Anthropic doesn't send.
+fn StreamState.count_tokens(mut state: StreamState, usage: Usage) {
+    let counted = Usage { total_tokens: usage.input + usage.output + usage.cache_read + usage.cache_write, ..usage.clone() }
+    let cost = calculate_cost(state.request_model, counted)
+    state.set_usage(Usage { cost, ..counted })
+}
+
+/// The block Anthropic calls `index`, while it's open.
+fn StreamState.open_block_at(state: StreamState, index: u64) -> Option<u64> {
+    let found: Option<u64> = Option.None
+    for at in 0..state.blocks.len() {
+        if state.blocks[at].stream_index == Option.Some(index) {
+            found = Option.Some(at)
+        }
+    }
+    found
+}
+
+fn StreamState.open_block(mut state: StreamState, index: u64, block: std.json.Value) -> bool {
+    let at = state.blocks.len()
+    let stream_index = Option.Some(index)
+    match litellm_string_field(block, "type") {
+        "text" => {
+            state.blocks.push(Block { kind: "text", text: litellm_string_field(block, "text"), stream_index })
+            state.events.push(AssistantEvent.TextStart { content_index: at })
+        }
+        "thinking" => {
+            let signature = Option.Some(litellm_string_field(block, "signature"))
+            state.blocks.push(Block { kind: "thinking", text: litellm_string_field(block, "thinking"), signature: signature.clone(), stream_index })
+            state.events.push(AssistantEvent.ThinkingStart { content_index: at, signature })
+        }
+        "redacted_thinking" => {
+            let signature = Option.Some(litellm_string_field(block, "data"))
+            state.blocks.push(Block { kind: "thinking", text: "[Reasoning redacted]", signature: signature.clone(), redacted: true, stream_index })
+            state.events.push(AssistantEvent.ThinkingStart { content_index: at, signature, redacted: true })
+        }
+        "tool_use" => {
+            let id = litellm_string_field(block, "id")
+            let name = litellm_string_field(block, "name")
+            state.blocks.push(Block { kind: "toolCall", id: id.clone(), name: name.clone(), args: litellm_empty_object(), stream_index })
+            state.events.push(AssistantEvent.ToolcallStart { content_index: at, id, name })
+        }
+        "fallback" if at > 0 => {
+            state.failure = Option.Some("Anthropic performed an unsupported mid-output model fallback")
+            return false
+        }
+        _ => (),
+    }
+    true
+}
+
+fn StreamState.grow_block(mut state: StreamState, index: u64, delta: std.json.Value) {
+    let .Some(at) = state.open_block_at(index) else { return }
+    let kind = state.blocks[at].kind.clone()
+    match litellm_string_field(delta, "type") {
+        "text_delta" if kind == "text" => {
+            let text = litellm_string_field(delta, "text")
+            state.blocks[at].text.push(text)
+            state.events.push(AssistantEvent.TextDelta { content_index: at, delta: text })
+        }
+        "thinking_delta" if kind == "thinking" => {
+            let text = litellm_string_field(delta, "thinking")
+            state.blocks[at].text.push(text)
+            state.events.push(AssistantEvent.ThinkingDelta { content_index: at, delta: text })
+        }
+        "signature_delta" if kind == "thinking" => {
+            let signature = state.blocks[at].signature.clone() ?? ""
+            signature.push(litellm_string_field(delta, "signature"))
+            state.blocks[at].signature = Option.Some(signature)
+        }
+        "input_json_delta" if kind == "toolCall" => {
+            let text = litellm_string_field(delta, "partial_json")
+            state.blocks[at].args_text.push(text)
+            state.events.push(AssistantEvent.ToolcallDelta { content_index: at, delta: text, identity: Option.None })
+        }
+        _ => (),
+    }
+}
+
+/// Why it stopped, and the final count of tokens. Some proxies leave counts out here that
+/// `message_start` had, so only those present replace the earlier ones.
+fn StreamState.take_message_delta(mut state: StreamState, event: std.json.Value) -> bool {
+    let delta = inside(event, "delta")
+    let reason = litellm_string_field(delta, "stop_reason")
+    if !reason.is_empty() {
+        state.raw_stop_reason = Option.Some(reason.clone())
+        match reason {
+            "end_turn" | "pause_turn" | "stop_sequence" => state.stop_reason = StopReason.Stop,
+            "max_tokens" => state.stop_reason = StopReason.Length,
+            "tool_use" => state.stop_reason = StopReason.ToolUse,
+            "refusal" | "sensitive" | "schema_enforcement_failed" => {
+                state.stop_reason = StopReason.Error
+                state.error_message = Option.Some(stopped_because(reason, inside(delta, "stop_details")))
+            }
+            _ => {
+                state.failure = Option.Some("Unhandled stop reason: ${reason}")
+                return false
+            }
+        }
+    }
+    let raw = inside(event, "usage")
+    let before = state.usage.clone()
+    let thought = litellm_u64_field_opt(inside(raw, "output_tokens_details"), "thinking_tokens")
+    let long_write = litellm_u64_field_opt(inside(raw, "cache_creation"), "ephemeral_1h_input_tokens")
+    state.count_tokens(Usage {
+        input: litellm_u64_field_opt(raw, "input_tokens") ?? before.input,
+        output: litellm_u64_field_opt(raw, "output_tokens") ?? before.output,
+        cache_read: litellm_u64_field_opt(raw, "cache_read_input_tokens") ?? before.cache_read,
+        cache_write: litellm_u64_field_opt(raw, "cache_creation_input_tokens") ?? before.cache_write,
+        cache_write_1h: if long_write.is_some() { long_write } else { before.cache_write_1h },
+        reasoning: if thought.is_some() { thought } else { before.reasoning },
+    })
+    true
+}
+
+fn stopped_because(reason: str, details: std.json.Value) -> str {
+    if reason == "sensitive" {
+        return "Provider stopped with: sensitive"
+    }
+    if reason == "schema_enforcement_failed" {
+        return "Claude's output did not match a strict schema (${reason}); the request can be sent again"
+    }
+    let said = litellm_string_field(details, "explanation")
+    if said.is_empty() { "The model refused to complete the request" } else { said }
+}
+
+fn StreamState.push_message_event(mut state: StreamState, name: str, data: str) -> ChunkOutcome {
+    let keep = state.consume_message_event(name, data)
+    ChunkOutcome { events: state.take_events(), keep }
+}
+
+/// The end of the stream: the last event says how it went.
+fn StreamState.finish_message(mut state: StreamState, outcome: WireOutcome, aborted: bool) -> Settled {
+    let trouble: Option<str> = if outcome.failure.is_some() {
+        outcome.failure.clone()
+    } else if outcome.status < 200 || outcome.status >= 300 {
+        Option.Some("HTTP ${outcome.status} from the provider")
+    } else if state.failure.is_some() {
+        state.failure.clone()
+    } else if state.message_began && !state.message_ended {
+        Option.Some("Anthropic stream ended before message_stop")
+    } else if state.stop_reason == StopReason.Pending {
+        Option.Some("Anthropic stream ended without a stop reason")
+    } else if state.stop_reason == StopReason.Error {
+        Option.Some(state.error_message.clone() ?? "An unknown error occurred")
+    } else if state.stop_reason != StopReason.Length && state.blocks.any({ block => block.kind == "toolCall" && !block.complete }) {
+        // Pi hands the call over with the arguments it has. They may not be all of them, so it must not run.
+        Option.Some("Anthropic stream ended without finishing a tool call")
+    } else {
+        Option.None
+    }
+    if !state.started && outcome.status >= 200 && outcome.status < 300 {
+        // It answered, though with nothing to read.
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
+    if aborted {
+        state.abort_event()
+    } else if trouble is .Some(text) {
+        state.fail_event(text)
+    } else {
+        state.read_cut_off_calls()
+        let message = state.partial()
+        state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
+    }
+    Settled { message: state.partial(), tail: state.take_events() }
+}
+
+/// Streams one reply from Anthropic's Messages API: every event goes into `events` as it happens, and
+/// the final message comes back.
+pub fn stream_messages(
+    model: Model,
+    context: TranscriptContext,
+    options: RequestOptions,
+    events: std.sync.Sink<AssistantEvent>,
+) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    let state = std.sync.Shared.new_mutex(StreamState {
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        request_model: model.clone(),
+        timestamp: std.time.wall_ns() / 1_000_000,
+    })
+    let problem = messages_key_problem(model, options)
+    let outcome = if options.is_cancelled() {
+        WireOutcome {}
+    } else if problem.is_some() {
+        WireOutcome { failure: problem }
+    } else {
+        let request = WireRequest {
+            url: messages_url(model),
+            body: build_messages_body(model, context, options),
+            headers: messages_headers(model, options, !current_tools(context.messages).is_empty()),
+            allow_http: options.allow_http,
+            allow_private_ips: options.allow_private_ips,
+        }
+        Wire.send(request, |event: http.SseEvent| -> bool {
+            let produced = state.with_mutex { current => current.push_message_event(event.event, event.data) }
+            for one in produced.events {
+                let _ = events.try_send(one.clone())
+            }
+            produced.keep && !options.is_cancelled()
+        })
+    }
+    let aborted = options.is_cancelled()
+    let settled = state.with_mutex { current => current.finish_message(outcome, aborted) }
+    for one in settled.tail {
+        let _ = events.try_send(one.clone())
+    }
+    std.sync.Shared.release_mutex(move state)
+    settled.message
+}
+
+/// Streams one reply with the API the model speaks.
+pub fn stream_reply(
+    model: Model,
+    context: TranscriptContext,
+    options: RequestOptions,
+    events: std.sync.Sink<AssistantEvent>,
+) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    if model.api == "anthropic-messages" {
+        stream_messages(model, context, options, events)
+    } else {
+        stream_completions(model, context, options, events)
+    }
+}
