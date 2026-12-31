@@ -1,0 +1,143 @@
+/// serum.tools — making an image small enough to send to a model (pi `utils/image-process.ts` and
+/// `utils/image-resize-core.ts`).
+namespace serum.tools
+
+/// How images are prepared before a model sees them.
+@derive(Copy)
+pub struct ImageOptions {
+    /// Shrink images that are over the limits (pi setting `images.autoResize`).
+    pub auto_resize: bool = true,
+    pub max_width: u32 = 2000,
+    pub max_height: u32 = 2000,
+    /// The base64 text has to be shorter than this: 4.5MB, below Anthropic's 5MB.
+    pub max_bytes: u64 = 4718592,
+    pub jpeg_quality: u32 = 80,
+}
+
+/// An image ready to send, or why there is none.
+enum PreparedImage {
+    Ready {
+        /// Base64.
+        data: str,
+        mime_type: str,
+        /// Lines telling the model what was changed.
+        hints: Vec<str>,
+    },
+    Omitted { message: str },
+}
+
+/// An image within the limits.
+struct FittedImage {
+    data: str,
+    mime_type: str,
+    /// Says how to map coordinates back, when the image was resized.
+    note: Option<str> = .None,
+}
+
+/// Prepares a file that [`image_type`] recognized (pi `processImage`).
+fn prepare_image(move file: Vec<u8>, mime_type: str, options: ImageOptions) -> PreparedImage {
+    let hints: Vec<str> = []
+    let sent_type = mime_type.clone()
+    if mime_type == "image/bmp" {
+        // Providers don't take BMP.
+        file = image.png_encode(decode_image(file)?)? catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .Omitted { message: "[Image omitted: could not be converted to a supported inline image format.]" },
+        }
+        sent_type = "image/png"
+    }
+    let fitted: Option<FittedImage> = if options.auto_resize {
+        fit_image(file, sent_type, options) catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+        }
+    } else {
+        .Some(FittedImage { data: base64(file), mime_type: sent_type })
+    }
+    let .Some(ready) = move fitted else {
+        return .Omitted { message: "[Image omitted: could not be resized below the inline image size limit.]" }
+    }
+    if ready.mime_type != mime_type && mime_type == "image/bmp" {
+        hints.push("[Image converted from $mime_type to ${ready.mime_type}.]")
+    }
+    if ready.note is .Some(note) {
+        hints.push(note.clone())
+    }
+    .Ready { data: ready.data.clone(), mime_type: ready.mime_type.clone(), hints }
+}
+
+/// The file as it is when it is within the limits, otherwise a smaller copy; none when even one
+/// pixel is too much (pi `resizeImageInProcess`).
+fn fit_image(file: [u8], mime_type: str, options: ImageOptions) -> Option<FittedImage> fails { image.Error } {
+    let picture = upright(decode_image(file)?, file)
+    if picture.w <= options.max_width && picture.h <= options.max_height && base64_len(file) < options.max_bytes {
+        return .Some(FittedImage { data: base64(file), mime_type: mime_type.clone() })
+    }
+    let w = picture.w
+    let h = picture.h
+    if w > options.max_width {
+        h = scaled(h, options.max_width, w)
+        w = options.max_width
+    }
+    if h > options.max_height {
+        w = scaled(w, options.max_height, h)
+        h = options.max_height
+    }
+    loop () {
+        let resized = image.resize_with_cap(picture, w, h, image.MAX_RASTER_PIXELS)?
+        if smallest_encoding(resized, options)? is .Some(encoded) {
+            let scale = std.text.fmt_f64_fixed(picture.w.to_f64() / w.to_f64(), 2)
+            return .Some(FittedImage {
+                data: base64(encoded.0),
+                mime_type: encoded.1.clone(),
+                note: .Some("[Image: original ${picture.w}x${picture.h}, displayed at ${w}x$h. Multiply coordinates by $scale to map to original image.]"),
+            })
+        }
+        if w == 1 && h == 1 {
+            return .None
+        }
+        w = std.num.max(1, w * 3 / 4)
+        h = std.num.max(1, h * 3 / 4)
+        continue()
+    }
+}
+
+/// PNG or JPEG, whichever is smaller; a lower JPEG quality only when neither fits. JPEG has no
+/// transparency, so there the picture goes on white; pi shows whatever colour was hidden.
+fn smallest_encoding(picture: image.Image, options: ImageOptions) -> Option<(Vec<u8>, str)> fails { image.Error } {
+    let png = image.png_encode(picture)?
+    let opaque = image.flatten_rgba(picture, 0xFFFFFF)?
+    let jpeg = image.jpeg_encode(opaque, options.jpeg_quality)?
+    let jpeg_smaller = base64_len(jpeg) < base64_len(png)
+    if jpeg_smaller && base64_len(jpeg) < options.max_bytes {
+        return .Some((jpeg, "image/jpeg"))
+    }
+    if base64_len(png) < options.max_bytes {
+        return .Some((png, "image/png"))
+    }
+    if base64_len(jpeg) < options.max_bytes {
+        return .Some((jpeg, "image/jpeg"))
+    }
+    for quality in [85u32, 70, 55, 40] {
+        let lower = image.jpeg_encode(opaque, quality)?
+        if base64_len(lower) < options.max_bytes {
+            return .Some((lower, "image/jpeg"))
+        }
+    }
+    .None
+}
+
+fn decode_image(file: [u8]) -> image.Image fails { image.Error } {
+    image.decode(file, image.Caps { max_pixels: image.MAX_RASTER_PIXELS, max_chunks: std.u64.MAX })?
+}
+
+/// `side * to / from`, rounded to the nearest pixel. Unlike pi, never 0.
+fn scaled(side: u32, to: u32, from: u32) -> u32 {
+    std.num.max(1, ((side.to_u64() * to.to_u64() * 2 + from.to_u64()) / (from.to_u64() * 2)).to_u32())
+}
+
+fn base64(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, std.enc.Base64.Standard)
+}
+
+fn base64_len(bytes: [u8]) -> u64 {
+    std.enc.base64_encoded_len(bytes.len(), std.enc.Base64.Standard)
+}
