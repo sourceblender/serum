@@ -130,9 +130,9 @@ See [README.md](README.md) for how to read and update a row.
 | C100 | todo | `--theme <path>` loads a theme file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |
 | C101 | todo | `--use-theme <name[/name]>` sets the initial interactive theme for this run without saving it. | cli.md:190 | ca/args, ca/theme-controller | - |
 | C102 | todo | `--no-themes` disables discovered and configured themes while --theme paths still load. | cli.md:190 | ca/args | Test covers parsing only |
-| C103 | todo | `-nc`, `--no-context-files` disables AGENTS.md and CLAUDE.md discovery. | cli.md:190 | ca/args, ca/resource-loader | - |
-| C104 | todo | `--system-prompt <text or path>` replaces the default system prompt with text or a file's contents. | cli.md:225 | ca/args, ca/resource-loader | - |
-| C105 | todo | `--append-system-prompt <text or path>` appends text or a file to the system prompt and can repeat. | cli.md:225 | ca/args, ca/resource-loader | - |
+| C103 | matched | `-nc`, `--no-context-files` disables AGENTS.md and CLAUDE.md discovery. | cli.md:190 | ca/args, ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
+| C104 | matched | `--system-prompt <text or path>` replaces the default system prompt with text or a file's contents. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
+| C105 | matched | `--append-system-prompt <text or path>` appends text or a file to the system prompt and can repeat. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
 | C106 | todo | `--tui-mode <mode>` selects fullscreen (default) or regular and rejects other values. | cli.md:225, usage.md:84 | ca/args, ca/interactive-tui | - |
 | C107 | todo | `--verbose` shows full startup information, overriding quietStartup. | cli.md:225 | ca/args, ca/interactive-mode-status | - |
 | C108 | todo | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | - |
@@ -532,9 +532,9 @@ See [README.md](README.md) for how to read and update a row.
 | C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | - |
 | C418 | todo | `.pi/settings.json` holds project settings and is created only when something is written. | configuration.md:26 | ca/settings-manager | - |
 | C419 | todo | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | - |
-| C420 | todo | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | - |
-| C421 | todo | AGENTS.override.md replaces AGENTS.md or CLAUDE.md in its own directory only. | configuration.md:41 | ca/resource-loader | - |
-| C422 | todo | In a git worktree nested in its main repository, a context file duplicated in the main repository is loaded once. | - | ca/resource-loader | - |
+| C420 | matched | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
+| C421 | matched | AGENTS.override.md replaces AGENTS.md or CLAUDE.md in its own directory only. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
+| C422 | matched | In a git worktree nested in its main repository, a context file duplicated in the main repository is loaded once. | - | ca/resource-loader | Serum: `a worktree inside its repository has the repository's file once`, and 600 random folder trees against pi's loader |
 
 ## Environment
 

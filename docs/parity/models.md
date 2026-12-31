@@ -576,8 +576,8 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M453 | todo | The prompt lists active tools with their snippets and guidelines, without duplicates, and leaves hidden tools out | how-pi-works.md:15 | ca/system-prompt, ca/tool-system-prompt-contributions | - |
-| M454 | todo | The prompt names the current model and is patched, not resent, after a model switch | - | ca/system-prompt, ca/system-prompt-updates | - |
-| M455 | todo | Prompt and tools are recorded once per session and reused on resume; changes are appended as patches | - | ca/system-prompt-updates, ai/system-message-replay | - |
+| M454 | matched | The prompt names the current model and is patched, not resent, after a model switch | - | ca/system-prompt, ca/system-prompt-updates | Serum: `the prompt goes out once, and later only what changed`, and 3,000 random changes against pi |
+| M455 | matched | Prompt and tools are recorded once per session and reused on resume; changes are appended as patches | - | ca/system-prompt-updates, ai/system-message-replay | Serum: `the prompt goes out once, and later only what changed`, `a conversation that is nearly full is shortened after the reply` |
 | M456 | todo | A forced system prompt is sent exactly and never recorded | - | ca/system-prompt, ca/system-prompt-updates | - |
 
 ## Streaming apis

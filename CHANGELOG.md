@@ -26,6 +26,9 @@ nothing has been released yet, so everything is under "Unreleased", including us
   again when a request was refused for its length.
 - Commands the model runs can read `SERUM_SESSION_ID`, `SERUM_SESSION_FILE`, `SERUM_PROVIDER`,
   `SERUM_MODEL` and `SERUM_REASONING_LEVEL`.
+- The model gets a system prompt: what Serum is, its tools and their rules, and your `AGENTS.md` or `CLAUDE.md`
+  files. `--system-prompt`, `--append-system-prompt`, `--no-context-files`, `SYSTEM.md` and `APPEND_SYSTEM.md`
+  change it.
 - `serum run` tells the model of the skills in `~/.serum/agent/skills` and `~/.agents/skills`, and
   `/skill:name` puts one in the prompt. `/name` becomes the text of `~/.serum/agent/prompts/name.md`.
   `--skill` and `--prompt-template` load others; `--no-skills` and `--no-prompt-templates` leave yours out.
