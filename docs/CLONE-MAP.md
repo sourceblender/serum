@@ -523,5 +523,5 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
   requests to them, at every thinking level, are the same. Addresses and deployment names were checked against
   pi's own functions. Notes:
-  - Different on purpose: a proxy's address with a `?` in it keeps that after the path. pi puts the path behind it.
+  - A proxy's address with a `?` in it keeps that after the path, for both APIs, as pi does.
   - Not here yet: a Foundry model of your own (it goes in `models.json`) and OpenAI's grammar tools.
