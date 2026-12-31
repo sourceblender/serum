@@ -45,6 +45,10 @@ blood run serum.main -- --help
 
 To stream one prompt through an OpenAI-compatible gateway, set `LITELLM_API_BASE`, `LITELLM_API_KEY` and `LITELLM_MODEL`, then run `blood run serum.main -- run "prompt"`. Add `--allow-private` when the gateway is on a private network. Serum asks a LiteLLM gateway what each model can do and saves the answer in `~/.serum/agent`; set `SERUM_CODING_AGENT_DIR` to keep it elsewhere.
 
+The first RPC slice is available with `blood run serum.main -- --mode rpc`. It accepts JSONL
+on stdin and writes RPC replies on stdout. It supports `get_messages` on an idle process.
+Prompt submission, session loading and live run events are pending.
+
 ## Development
 
 ```sh
@@ -62,4 +66,4 @@ Serum is a local coding agent. It runs with the permissions of the user who star
 
 ## License
 
-[MIT](LICENSE). Serum is an independent Blood implementation inspired by Pi. Pi remains copyright Earendil Inc. and is also MIT-licensed. See [NOTICE](NOTICE).
+[MIT](LICENSE). Serum is a port of Pi to Blood, and not affiliated with it. Pi is copyright Earendil Inc. and [MIT-licensed](LICENSE-Pi). See [NOTICE](NOTICE).

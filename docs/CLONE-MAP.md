@@ -58,6 +58,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `agent_start`/`turn_*`/`message_update`/`tool_execution_*`/`agent_end` stream verbatim so
   baselines in `parity/pi-baseline/` diff structurally against serum output. Golden fixture for
   the agent-loop tests: `parity/pi-baseline/tool-use.txt`.
+- 2026-12-31 — RPC input reads one LF-delimited record at a time, including a final unterminated
+  record. Serum bounds a record to 16 MiB and closes the connection with a stderr diagnostic if
+  it exceeds that limit. Parse errors use the same response envelope and report Blood's byte
+  offset and expected token.
 - 2026-12-31 — `agent`: **callbacks → services.** pi's `StreamFn`, `AgentTool.execute` /
   `prepareArguments` and every `AgentLoopConfig` hook become Blood services (`Stream`, `Tools`,
   `Hooks`) that the loop declares in `needs` and hosts/tests wire with `provide`. Blood has no
@@ -280,3 +284,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `rg` comes from the PATH. Without it the tool says "ripgrep (rg) is not installed"; pi downloads it
     (W67).
   - Like pi's, it is off unless asked for. `all_tools()` has every tool, `builtin_tools()` the default ones.
+- 2026-12-31 — `serum.ai` (`packages/ai/providers.blood`): **the model lists of pi's 21 chat-completions
+  providers**, from Ant Ling to Z.AI (pi `packages/ai/catalog` and `src/providers`). Pi's generator reads
+  all of models.dev and pi.dev serves the result. Serum reads models.dev's file for one provider, a few
+  KB, and makes the same corrections itself. The 263 real models of that day and 6,911 made-up ones came
+  out as pi's do. Different on purpose:
+  - A price or limit models.dev doesn't give stays unknown. Pi writes 0 and 4096.
+  - Audio, video and PDF input and spoken output are kept. Pi only keeps images.
+  - Not here yet: fetching the lists, looking up the keys, the copy for working offline, image size
+    limits, session-affinity headers, long cache retention, and system messages or tools added
+    mid-conversation.

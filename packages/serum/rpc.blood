@@ -1,0 +1,90 @@
+/// Pi's stdio RPC transport. Protocol replies are the only output on stdout.
+namespace serum
+
+fn rpc() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.io.StdinLineReader.new(std.io.Options {
+        max_line_bytes: 16 * 1024 * 1024,
+        buffer_bytes: 0,
+    })
+    loop {
+        let line = input.next_line_bytes() catch {
+            std.io.TooLong { .. } => {
+                std.sys.Stdio.eprintln("serum: RPC record exceeds 16 MiB")
+                return 1
+            }
+            error => fail error,
+        }
+        let .Some(bytes) = line else { return 0 }
+        if rpc_reply(std.text.from_utf8_lossy(bytes.view_of())) is .Some(reply) {
+            write_out("${reply}\n")?
+        }
+    }
+}
+
+fn rpc_reply(line: str) -> Option<str> {
+    let request = std.json.Value.parse(line) catch {
+        std.json.Bad { at, expected, .. } => {
+            return .Some(rpc_error(.None, "parse", "Failed to parse command: expected ${expected} at byte ${at}"))
+        }
+    }
+
+    let id: Option<str> = if request.get_view("id") is .Some(value) { value.as_str() } else { .None }
+    let command: Option<str> = if request.get_view("type") is .Some(value) { value.as_str() } else { .None }
+    let .Some(command) = command else {
+        return .Some(rpc_error(id, "parse", "Expected a command object with a string type"))
+    }
+    match command {
+        "extension_ui_response" => .None,
+        "get_messages" => {
+            let reply = rpc_response(id, command, true)
+            reply.set("data", json_object([field("messages", "[]")]))
+            .Some(reply.text())
+        }
+        _ => .Some(rpc_error(id, command, "Unknown command: ${command}")),
+    }
+}
+
+fn rpc_response(id: Option<str>, command: str, success: bool) -> Obj {
+    let reply = Obj {}
+    if id is .Some(value) {
+        reply.set("id", json_string(value))
+    }
+    reply.set("type", json_string("response"))
+    reply.set("command", json_string(command))
+    reply.set("success", if success { "true" } else { "false" })
+    reply
+}
+
+fn rpc_error(id: Option<str>, command: str, message: str) -> str {
+    let reply = rpc_response(id, command, false)
+    reply.set("error", json_string(message))
+    reply.text()
+}
+
+test "RPC keeps line boundaries and correlates responses across parse errors" {
+    provide { std.sys.Stdio.Capture } {
+        let unknown_type = "unknown\u{2028}\u{2029}kind"
+        std.sys.Stdio.Capture.feed_text("{\"id\":\"a\",\"type\":\"${unknown_type}\"}\r\n")
+        std.sys.Stdio.Capture.feed_text("{\n")
+        std.sys.Stdio.Capture.feed_text("{\"type\":\"extension_ui_response\",\"id\":\"unsolicited\"}\n")
+        std.sys.Stdio.Capture.feed_text("{\"id\":\"b\",\"type\":\"get_messages\"}")
+        assert rpc()? == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let rows = out.split("\n")
+        assert rows.len() == 4
+        let unknown = std.json.Value.parse(rows[0])?
+        assert unknown.get("id")?.as_str() == .Some("a")
+        assert unknown.get("success")?.as_bool() == .Some(false)
+        assert unknown.get("error")?.as_str() == .Some("Unknown command: ${unknown_type}")
+        assert unknown.get("command")?.as_str() == .Some(unknown_type)
+        let malformed = std.json.Value.parse(rows[1])?
+        assert malformed.get("command")?.as_str() == .Some("parse")
+        assert malformed.get_view("id").is_none()
+        assert malformed.get("success")?.as_bool() == .Some(false)
+        let messages = std.json.Value.parse(rows[2])?
+        assert messages.get("id")?.as_str() == .Some("b")
+        assert messages.get("success")?.as_bool() == .Some(true)
+        assert messages.get("data")?.get("messages")?.is_array()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
