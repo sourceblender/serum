@@ -1,0 +1,146 @@
+/// serum.extensions — running a program for an extension (pi `core/exec.ts`).
+namespace serum.extensions
+
+/// How long a pipe is read before looking at the clock and the other pipe.
+const LOOK_NS: u64 = 5_000_000
+/// How long a quiet pipe is waited for once the program is gone. Something it started may hold it open.
+const QUIET_NS: u64 = 100_000_000
+/// How long a program has to end by itself after SIGTERM.
+const KILL_NS: u64 = 5_000_000_000
+/// More than this wouldn't fit into the VM. pi's limit is 256 MiB.
+const MOST_OUTPUT: u64 = 32 * 1024 * 1024
+
+/// Runs the program in `ask` (`command`, `args`, `cwd`, `timeout`, `maxBuffer`) and answers with pi's `ExecResult`
+/// as JSON. `stopped` says whether the extension wants it to end.
+fn run_exec(ask: std.json.Value, stopped: || -> bool) -> str needs { std.sys.Clock, std.sys.Process } {
+    let args = elements(field(ask, "args")).map { arg => arg.as_str() ?? "" }
+    let program = field(ask, "command").as_str() ?? ""
+    let start = std.sys.Command { cwd: field(ask, "cwd").as_str() ?? "", args, ..std.sys.command(program) }
+    let most = std.num.min(field(ask, "maxBuffer").as_u64() ?? MOST_OUTPUT, MOST_OUTPUT)
+    let limit = field(ask, "timeout").as_u64() ?? 0
+    let child = std.sys.spawn_io(start, std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        ..std.sys.SpawnOptions.piped()
+    }) catch { e => return exec_result("", not_started(program, e), 1, false, false) }
+    let started = std.sys.Clock.now()
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (out_open, err_open) = (true, true)
+    let exit: Option<std.sys.Exit> = .None
+    let killed_at: Option<u64> = .None
+    let quiet_since = started
+    let truncated = false
+    loop {
+        let now = std.sys.Clock.now()
+        if exit.is_none() {
+            exit = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+            quiet_since = now
+        }
+        if exit is .Some(how) {
+            if truncated || (!out_open && !err_open) || now - quiet_since >= QUIET_NS {
+                if child.detach() is .Err(left) {
+                    let std.sys.IoDetachError { child: still, error: _ } = move left
+                    still.abort()
+                }
+                let code = exit_code(how)
+                return exec_result(whole_text(out, truncated), whole_text(err, truncated), if truncated && code == 0 { 1 } else { code }, killed_at.is_some(), truncated)
+            }
+        }
+        if killed_at is .Some(at) {
+            if exit.is_none() && now - at >= KILL_NS {
+                child.abort()
+                return exec_result(whole_text(out, truncated), whole_text(err, truncated), 137, true, truncated)
+            }
+        } else if exit.is_none() && (truncated || stopped() || (limit > 0 && now - started >= limit * 1_000_000)) {
+            // When it can't be reached it is already gone.
+            let _ = try std.sys.Process.kill(child.pid().to_u64(), 15)
+            killed_at = .Some(now)
+        }
+        let before = out.len() + err.len()
+        if out_open {
+            let read: std.Result<u64, std.sys.IoError> = try child.read_stdout_within(mut out, LOOK_NS)
+            out_open = still_open(read)
+        }
+        if err_open {
+            let read: std.Result<u64, std.sys.IoError> = try child.read_stderr_within(mut err, if out_open { 0 } else { LOOK_NS })
+            err_open = still_open(read)
+        }
+        if !out_open && !err_open && exit.is_none() {
+            std.sys.Clock.sleep(std.time.Duration { ns: LOOK_NS.to_i64() })
+        }
+        let size = out.len() + err.len()
+        if size > before {
+            quiet_since = now
+        }
+        if size > most {
+            truncated = true
+            // What came last goes first.
+            let extra = size - most
+            let from_err = std.num.min(extra, err.len())
+            err = kept(err, err.len() - from_err)
+            out = kept(out, out.len() - (extra - from_err))
+            out_open = false
+            err_open = false
+        }
+    }
+}
+
+fn kept(bytes: std.bytes.Bytes, len: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes.view_of()[0..len])
+    out
+}
+
+fn still_open(read: std.Result<u64, std.sys.IoError>) -> bool {
+    match read {
+        .Ok(count) => count > 0,
+        .Err(e) => e.kind == std.sys.IoKind.TimedOut,
+    }
+}
+
+/// The usual shell convention: 128 and the signal's number.
+fn exit_code(how: std.sys.Exit) -> u64 {
+    match how {
+        std.sys.Exit.Code { code } => code.to_u64(),
+        std.sys.Exit.Signal { number } => 128 + number.to_u64(),
+        std.sys.Exit.Unknown => 1,
+    }
+}
+
+/// As Node says it.
+fn not_started(program: str, error: std.sys.IoError) -> str {
+    if error.kind == std.sys.IoKind.NotFound {
+        "spawn $program ENOENT"
+    } else if error.kind == std.sys.IoKind.Denied {
+        "spawn $program EACCES"
+    } else {
+        "spawn $program failed"
+    }
+}
+
+/// `bytes` as text. A character cut in half at the end of `cut` output is left out.
+fn whole_text(bytes: std.bytes.Bytes, cut: bool) -> str {
+    let all = bytes.view_of()
+    let end = all.len()
+    if cut {
+        for back in 1..=std.num.min(3, all.len()) {
+            let byte = all[all.len() - back]
+            if byte >= 0xC0 {
+                let wants: u64 = if byte >= 0xF0 { 4 } else if byte >= 0xE0 { 3 } else { 2 }
+                if wants > back {
+                    end = all.len() - back
+                }
+                break
+            }
+            if byte < 0x80 {
+                break
+            }
+        }
+    }
+    std.text.from_utf8_lossy(all[0..end])
+}
+
+fn exec_result(out: str, err: str, code: u64, killed: bool, truncated: bool) -> str {
+    "{\"stdout\":${text_json(out)},\"stderr\":${text_json(err)},\"code\":$code,\"killed\":$killed,\"truncated\":$truncated}"
+}

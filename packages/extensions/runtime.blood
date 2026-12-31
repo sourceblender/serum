@@ -9,8 +9,14 @@ const RUNTIME: str = r##"(function (send) {
 	// What the host says about the session.
 	let facts = {};
 	let turnIndex = 0;
-	// The call being answered. Whatever an older one still says is dropped.
-	let current = 0;
+	// Each call from the host has a number until it's answered: what it has to say, and what stops it.
+	const calls = new Map();
+	let lastCall = 0;
+	// What the host is asked to do, and who waits for it.
+	const asks = [], waiting = new Map(), unwanted = new Set(), logs = [];
+	let lastAsk = 0;
+	const timers = new Map();
+	let lastTimer = 0;
 
 	// A name we don't have says so when it's used, not as "undefined is not a function".
 	const module = (name, members) => new Proxy(members, {
@@ -36,6 +42,86 @@ const RUNTIME: str = r##"(function (send) {
 		throw new Error(`Serum can't import "${name}" yet`);
 	};
 
+	class AbortSignal {
+		constructor() { this.aborted = false; this.reason = undefined; this.onabort = null; this.heard = new Map(); }
+		addEventListener(type, listener, options) { if (type === "abort" && listener) this.heard.set(listener, !!options?.once); }
+		removeEventListener(type, listener) { if (type === "abort") this.heard.delete(listener); }
+		throwIfAborted() { if (this.aborted) throw this.reason; }
+		static abort(reason) { const controller = new AbortController(); controller.abort(reason); return controller.signal; }
+		static timeout(ms) {
+			const controller = new AbortController();
+			setTimeout(() => controller.abort(named("TimeoutError", "The operation was aborted due to timeout")), ms).unref();
+			return controller.signal;
+		}
+		static any(signals) {
+			const controller = new AbortController();
+			for (const signal of signals) {
+				if (signal.aborted) { controller.abort(signal.reason); break; }
+				signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+			}
+			return controller.signal;
+		}
+	}
+	class AbortController {
+		constructor() { this.signal = new AbortSignal(); }
+		abort(reason = named("AbortError", "This operation was aborted")) {
+			const signal = this.signal;
+			if (signal.aborted) return;
+			signal.aborted = true;
+			signal.reason = reason;
+			const event = { type: "abort", target: signal }, heard = [...signal.heard];
+			for (const [listener, once] of heard) if (once) signal.heard.delete(listener);
+			for (const listener of [signal.onabort, ...heard.map(([listener]) => listener)]) {
+				if (!listener) continue;
+				try { typeof listener === "function" ? listener.call(signal, event) : listener.handleEvent(event); }
+				catch (error) { complain(error); }
+			}
+		}
+	}
+	const named = (name, message) => Object.assign(new Error(message), { name });
+
+	// Timers only run while the host waits for an answer. Nothing happens in here at other times.
+	const timer = (run, ms, args, again) => {
+		if (typeof run !== "function") throw new TypeError("The \"callback\" argument must be of type function.");
+		const every = ms >= 1 && ms <= 2147483647 ? Math.trunc(ms) : 1, id = ++lastTimer;
+		const handle = {
+			ref() { entry.idle = false; return handle; }, unref() { entry.idle = true; return handle; }, hasRef: () => !entry.idle,
+			refresh() { entry.at = Date.now() + every; return handle; }, close() { timers.delete(id); return handle; }, [Symbol.toPrimitive]: () => id,
+		};
+		const entry = { at: Date.now() + every, run: () => run(...args), every: again ? every : 0, idle: false };
+		timers.set(id, entry);
+		return handle;
+	};
+	const clear = (handle) => { if (handle != null) timers.delete(Number(handle)); };
+	const written = (values) => values.map((value) => {
+		if (typeof value === "string") return value;
+		if (value instanceof Error) return value.stack ? `${value.name}: ${value.message}\n${value.stack}`.trimEnd() : String(value);
+		try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
+	}).join(" ");
+	const log = (...values) => { logs.push(written(values)); };
+	Object.assign(globalThis, {
+		AbortSignal, AbortController,
+		setTimeout: (run, ms, ...args) => timer(run, ms, args, false), setInterval: (run, ms, ...args) => timer(run, ms, args, true),
+		setImmediate: (run, ...args) => timer(run, 0, args, false), clearTimeout: clear, clearInterval: clear, clearImmediate: clear,
+		console: { log, info: log, debug: log, warn: log, error: log, trace: log },
+	});
+
+	const host = (what, args) => new Promise((resolve) => {
+		waiting.set(++lastAsk, resolve);
+		asks.push(["ask", lastAsk, what, args]);
+	});
+	const exec = async (command, args = [], options = {}) => {
+		const { signal, timeout, cwd, maxBuffer } = options ?? {};
+		if (maxBuffer !== undefined && (!Number.isInteger(maxBuffer) || maxBuffer < 0 || maxBuffer > 536870888))
+			throw new RangeError("maxBuffer must be an integer between 0 and 536870888 bytes");
+		const answer = host("exec", { command, args, cwd: cwd ?? facts.cwd, timeout: timeout > 0 ? Math.ceil(timeout) : undefined, maxBuffer });
+		const id = lastAsk, stop = () => unwanted.add(id);
+		if (signal?.aborted) stop();
+		signal?.addEventListener("abort", stop, { once: true });
+		try { return await answer; }
+		finally { signal?.removeEventListener("abort", stop); unwanted.delete(id); }
+	};
+
 	// Without a screen pi's dialogs answer at once and the rest does nothing.
 	const nothing = () => {};
 	const ui = module("ctx.ui", {
@@ -45,7 +131,7 @@ const RUNTIME: str = r##"(function (send) {
 		setEditorText: nothing, getEditorText: () => "", addAutocompleteProvider: nothing, setEditorComponent: nothing, getEditorComponent: nothing,
 		onTerminalInput: () => nothing, getToolsExpanded: () => false, setToolsExpanded: nothing,
 	});
-	const ctx = module("ctx", { ui, hasUI: false, get cwd() { return facts.cwd; }, get mode() { return facts.mode; } });
+	const contextOf = (signal) => module("ctx", { ui, hasUI: false, signal, get cwd() { return facts.cwd; }, get mode() { return facts.mode; } });
 
 	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context"];
@@ -61,6 +147,7 @@ const RUNTIME: str = r##"(function (send) {
 				if (all.includes(entry)) all.splice(all.indexOf(entry), 1);
 			};
 		},
+		exec,
 		registerTool(tool) {
 			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters))
 				throw new Error(`Tool "${tool.name}" registered by extension "${path}" must define an object parameter schema.`);
@@ -100,11 +187,13 @@ const RUNTIME: str = r##"(function (send) {
 		post("done", { tools: added, events: heard.map((entry) => entry.event) });
 	};
 	const execute = async (post, name, callId, args) =>
-		post("done", await tools.get(name).tool.execute(callId, args, undefined, (partial) => post("update", partial), ctx));
+		post("done", await tools.get(name).tool.execute(callId, args, post.signal, (partial) => post("update", partial), contextOf(post.signal)));
 	const prepare = async (post, name, args) => post("done", tools.get(name).tool.prepareArguments?.(args) ?? args);
 
 	// Handlers run one after another, and each sees what the one before it changed (pi `runner.ts`).
 	const each = async (post, type, run) => {
+		// Between runs there is nothing to stop.
+		const ctx = contextOf(/^session_|^agent_settled$/.test(type) ? undefined : post.signal);
 		for (const { path, handler } of (handlers.get(type) ?? []).slice()) {
 			try { await run((event) => handler(event, ctx)); }
 			catch (error) { post("trouble", `Extension error (${path}): ${about(error)}`); }
@@ -113,6 +202,7 @@ const RUNTIME: str = r##"(function (send) {
 	const events = {
 		// One that throws blocks the call, so it isn't caught here.
 		async tool_call(post, event) {
+			const ctx = contextOf(post.signal);
 			let result;
 			for (const { handler } of (handlers.get("tool_call") ?? []).slice()) {
 				result = (await handler(event, ctx)) || result;
@@ -158,10 +248,46 @@ const RUNTIME: str = r##"(function (send) {
 	};
 	const session = async (post, about) => { facts = about; post("done", null); };
 
-	globalThis.__recv = (text) => {
-		const [what, ...rest] = JSON.parse(text), call = ++current;
-		const post = (...message) => { if (call === current) send(JSON.stringify(message)); };
+	const say = (...message) => send(JSON.stringify(message));
+	const complain = (error) => { for (const { said } of calls.values()) return said.push(["trouble", `Extension error: ${about(error)}`]); };
+	const begin = (what, ...rest) => {
+		const id = ++lastCall, said = [], controller = new AbortController();
+		calls.set(id, { said, controller });
+		// What it says after its answer reaches nobody.
+		const post = (...message) => { said.push(message); };
+		post.signal = controller.signal;
+		say("call", id);
 		({ load, execute, prepare, emit, session })[what](post, ...rest).catch((error) => post("failed", about(error)));
+	};
+	const direct = {
+		// What the call `id` has said, what the host should do, and how long nothing will happen in here.
+		collect(id) {
+			const now = Date.now();
+			let next = null;
+			for (const [key, entry] of timers) if (!next || entry.at < next[1].at) next = [key, entry];
+			let fired = false;
+			if (next && next[1].at <= now) {
+				const [key, entry] = next;
+				if (entry.every) entry.at = now + entry.every; else timers.delete(key);
+				fired = true;
+				try { entry.run(); } catch (error) { complain(error); }
+			}
+			for (const line of logs.splice(0)) say("log", line);
+			for (const ask of asks.splice(0)) say(...ask);
+			for (const message of calls.get(id).said.splice(0)) {
+				say(...message);
+				if (message[0] === "done" || message[0] === "failed") { calls.delete(id); return; }
+			}
+			const alive = waiting.size > 0 || [...timers.values()].some((entry) => !entry.idle);
+			say("wait", fired ? 0 : next ? Math.max(0, next[1].at - now) : 1000, fired || alive);
+		},
+		stop(id) { calls.get(id)?.controller.abort(); },
+		answer(id, value) { const resolve = waiting.get(id); waiting.delete(id); resolve?.(value); },
+		unwanted(id) { say(unwanted.has(id)); },
+	};
+	globalThis.__recv = (text) => {
+		const [what, ...rest] = JSON.parse(text);
+		Object.hasOwn(direct, what) ? direct[what](...rest) : begin(what, ...rest);
 	};
 })(__send);
 "##

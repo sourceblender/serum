@@ -529,16 +529,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
   JavaScript; the lock around the VM is ours. pi's `hello.ts` runs unchanged, also with a live model. Notes:
   - Different on purpose: pi runs extensions in Node. Here they have only what Serum gives them.
   - A `prepareArguments` that throws leaves the arguments as they were. pi ends the call with the error.
-  - An update arrives when the tool is done, because so far nothing in a tool can wait.
   - Events (pi `core/extensions/runner.ts`, `core/agent-session.ts`): session, agent, turn, message and tool
     events, `tool_call`, `tool_result` and `context`. The same extension in pi 1.12.0 and Serum, against the same
     scripted model, heard the same 19 events in the same order. pi's `permission-gate.ts` runs unchanged. The loop
     waits for earlier events to be heard before it asks for a tool call, a result or a request, as pi does.
-  - A handler that never finishes is given up at once and reported. pi waits for it.
+  - `pi.exec` (pi `core/exec.ts`), timers, `AbortController`, `console` and the `signal` of a tool and of `ctx`. Twelve
+    calls in pi 1.12.0 and Serum gave the same answers, but for a missing program: Node says `EACCES` when a folder
+    of `PATH` can't be read, and Serum always `ENOENT`.
+  - The VM never waits. It says what it waits for, and the task that made the call does it: sleeps until the next
+    timer, and runs each program in a task of its own.
+  - Something that waits for nothing that can still come is given up at once and reported. pi waits for it.
+  - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. A program that nobody waits for is still waited for
+    before the call ends. Timers only run during a call, so one can't tick between two prompts.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
-    handler after loading, everything of `pi` but `registerTool` and `on`, everything of `ctx` but `cwd`, `mode`,
-    `hasUI` and a silent `ui`, a tool's `signal`, Node's modules, npm
-    packages, folders, `.serum/extensions`, and `serum chat`.
+    handler after loading, everything of `pi` but `registerTool`, `on` and `exec`, everything of `ctx` but `cwd`, `mode`,
+    `hasUI`, `signal` and a silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214

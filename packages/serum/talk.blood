@@ -37,7 +37,7 @@ struct NoTalk {
 }
 
 /// Opens the session `options` means, with its model, tools, skills and prompt files. Nothing is sent yet.
-fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoTalk, std.sys.IoError } {
+fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Process } fails { NoTalk, std.sys.IoError } {
     let here = serum.tools.Place {
         cwd: std.sys.Fs.resolve(".")?,
         home: std.sys.Env.var("HOME") ?? "/",
@@ -122,21 +122,25 @@ fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.s
 }
 
 /// Notes the model and level in the session and says that it's open. Once, before the first prompt.
-fn Talk.start(mut t: Talk) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+fn Talk.start(mut t: Talk) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let level = effort_of(t.shortening.level, t.model) ?? "off"
     t.record.settings(t.model, level, t.level_asked)
     Show.show(TalkEvent.Started { header: t.record.session.header() })
     t.extensions.session("{\"cwd\":${json_string(t.place.cwd)},\"mode\":${json_string(t.mode)}}")
-    tell(t.extensions, "session_start", "{\"type\":\"session_start\",\"reason\":\"startup\"}")
+}
+
+/// Tells the extensions that the session starts. Once, before the first prompt.
+fn Talk.begin(t: Talk, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    tell(t.extensions, "session_start", "{\"type\":\"session_start\",\"reason\":\"startup\"}", mut interrupt)
 }
 
 /// Tells the extensions that the program ends. Once, after the last prompt.
-fn Talk.end(t: Talk) needs { serum.extensions.Engine, Show } {
-    tell(t.extensions, "session_shutdown", "{\"type\":\"session_shutdown\",\"reason\":\"quit\"}")
+fn Talk.end(t: Talk, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    tell(t.extensions, "session_shutdown", "{\"type\":\"session_shutdown\",\"reason\":\"quit\"}", mut interrupt)
 }
 
 /// Does what the user typed in a chat: a command, or a prompt to answer. Returns when it's done.
-fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let text = typed.trim()
     if text == "/compact" || text.starts_with("/compact ") {
         let focus = text[8..text.len()].trim()
@@ -158,7 +162,7 @@ fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) 
 
 /// Answers what the user typed: a skill or prompt file it names is put in first. Returns when the reply is
 /// there, or won't come. After that the next prompt can be sent.
-fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let prompt = serum.resources.with_skill(typed, t.resources.skills.skills) catch {
         std.sys.IoError { .. } => {
             Show.show(TalkEvent.Trouble { message: "the skill's file can't be read, so the prompt goes as it is" })
@@ -193,7 +197,7 @@ struct Answer {
 }
 
 /// Sends `prompts` and stays until the reply is there, or there won't be one.
-fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let cancel = interrupt.run.share()
     let token = cancel.token()
     // The loop runs on a thread of its own, while this one saves what it says.
@@ -233,7 +237,7 @@ fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Inter
                     serum.extensions.Tools.Extended(extensions, extension_tools),
                     serum.agent.Hooks.None,
                     Hooks.Shortened(ask_sink, answers),
-                    Hooks.Extended(extensions, ask_sink, answers),
+                    Hooks.Extended(extensions, cancel, ask_sink, answers),
                 } {
                     if !started {
                         serum.agent.run_agent_loop(prompts.clone(), context, loop_config.clone(), event_out, .Some(token))
@@ -289,7 +293,7 @@ fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Inter
                 }
                 if received is .Ok(event) {
                     between_turns = event is serum.agent.AgentEvent.TurnEnd { .. }
-                    tell_loop_event(t.extensions, event)
+                    tell_loop_event(t.extensions, event, mut interrupt)
                     if event is serum.agent.AgentEvent.AgentEnd { messages } {
                         if !interrupt.stopped {
                             retry = retries.after(messages)
@@ -359,7 +363,7 @@ fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Inter
     }
     std.tasks.CancelSource.close(move cancel)
     let aborted = interrupt.stopped || was_aborted(finished)
-    tell(t.extensions, "agent_settled", agent_settled_line(aborted))
+    tell(t.extensions, "agent_settled", agent_settled_line(aborted), mut interrupt)
     Show.show(TalkEvent.Settled { aborted })
     Answer { finished, truncated }
 }

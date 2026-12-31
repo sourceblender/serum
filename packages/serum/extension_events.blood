@@ -12,8 +12,27 @@ enum LoopAsk {
 }
 
 /// Tells the extensions that something happened. Their mistakes are shown and don't stop anything.
-fn tell(extensions: serum.extensions.Extensions, name: str, event: str) needs { serum.extensions.Engine, Show } {
-    for trouble in troubles(extensions.emit(name, event), name) {
+fn tell(extensions: serum.extensions.Extensions, name: str, event: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if !extensions.hears(name) {
+        return
+    }
+    let run = interrupt.run.share()
+    let token = run.token()
+    let answers: std.sync.Channel<serum.extensions.Heard> = std.sync.Channel.new(1)
+    // The handlers get a task of their own, so Ctrl+C still works when one takes long.
+    let heard = scope {
+        let telling = fork { answers.try_send(extensions.emit(name, event, .Some(token))).is_ok() }
+        let heard: Option<serum.extensions.Heard> = .None
+        while heard.is_none() {
+            interrupt.look()
+            heard = answers.recv_timeout(LOOK_NS).ok()
+        }
+        let _ = std.tasks.Task.join_ok(move telling)
+        heard ?? serum.extensions.Heard {}
+    }
+    std.sync.Channel.release(move answers)
+    std.tasks.CancelSource.close(move run)
+    for trouble in troubles(heard, name) {
         Show.show(TalkEvent.Trouble { message: trouble.clone() })
     }
 }
@@ -27,23 +46,23 @@ fn troubles(heard: serum.extensions.Heard, name: str) -> Vec<str> {
 }
 
 /// Tells the extensions what the loop said.
-fn tell_loop_event(extensions: serum.extensions.Extensions, event: serum.agent.AgentEvent) needs { serum.extensions.Engine, Show } {
+fn tell_loop_event(extensions: serum.extensions.Extensions, event: serum.agent.AgentEvent, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let name = serum.agent.event_name(event)
     if extensions.hears(name) {
-        tell(extensions, name, event_line(event))
+        tell(extensions, name, event_line(event), mut interrupt)
     }
 }
 
 /// Lets extensions look at tool calls, their results and what is sent to the model. In pi every handler of an
 /// earlier event is done by then, so this waits until the loop's events have been told.
-layer Hooks.Extended(extensions: serum.extensions.Extensions, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks, serum.extensions.Engine } {
+layer Hooks.Extended(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     fn before_tool_call(call: serum.agent.BeforeToolCall) -> serum.agent.BeforeToolCallResult {
         if !extensions.hears("tool_call") {
             return serum.agent.Hooks.before_tool_call(call)
         }
         catch_up(asks, answers)
         let event = call_event("tool_call", call.tool_call, call.args)
-        let heard = extensions.emit("tool_call", event.text())
+        let heard = extensions.emit("tool_call", event.text(), .Some(run.token()))
         if heard.failed is .Some(why) {
             return serum.agent.BeforeToolCallResult { block: true, reason: .Some(why) }
         }
@@ -70,7 +89,7 @@ layer Hooks.Extended(extensions: serum.extensions.Extensions, asks: std.sync.Sin
         if call.result.usage is .Some(usage) {
             event.set("usage", usage_json(usage))
         }
-        let heard = extensions.emit("tool_result", event.text())
+        let heard = extensions.emit("tool_result", event.text(), .Some(run.token()))
         for message in troubles(heard, "tool_result") {
             let _ = asks.try_send(LoopAsk.Trouble { message: message.clone() })
         }
@@ -98,7 +117,7 @@ layer Hooks.Extended(extensions: serum.extensions.Extensions, asks: std.sync.Sin
         for message in messages {
             if message is serum.ai.Message.System(_) { ours.push(message.clone()) } else { seen.push(message.clone()) }
         }
-        let heard = extensions.emit("context", "{\"type\":\"context\",\"messages\":${json_array(seen.map { message => message_json(message) })}}")
+        let heard = extensions.emit("context", "{\"type\":\"context\",\"messages\":${json_array(seen.map { message => message_json(message) })}}", .Some(run.token()))
         for message in troubles(heard, "context") {
             let _ = asks.try_send(LoopAsk.Trouble { message: message.clone() })
         }

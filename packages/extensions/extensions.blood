@@ -1,7 +1,7 @@
 /// serum.extensions — Pi's extensions, unchanged TypeScript files (pi `core/extensions/loader.ts`).
 ///
 /// All run in one JavaScript VM without Node: Sucrase takes the types out, and the runtime gives them `pi`.
-/// So far they can add tools. What Serum doesn't have yet is an error that names it.
+/// They can add tools, hear events and run programs. What Serum doesn't have yet is an error that names it.
 namespace serum.extensions
 
 /// The extensions that are running, or none. They run until the program ends.
@@ -26,19 +26,20 @@ pub fn Extensions.hears(extensions: Extensions, event: str) -> bool {
 }
 
 /// Tells the extensions about the session: `facts` is JSON with its `cwd` and `mode`. Before any event.
-pub fn Extensions.session(extensions: Extensions, facts: str) needs { Engine } {
+pub fn Extensions.session(extensions: Extensions, facts: str) needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     if extensions.vm is .Some(vm) {
-        let _ = vm.ask("session", [facts.clone()]) catch { Threw { .. } => return }
+        let _ = vm.ask("session", [facts.clone()], .None) catch { Threw { .. } => return }
     }
 }
 
-/// Gives `event`, pi's JSON for it, to all that listen to `name`, and waits for them.
-pub fn Extensions.emit(extensions: Extensions, name: str, event: str) -> Heard needs { Engine } {
+/// Gives `event`, pi's JSON for it, to all that listen to `name`, and waits for them. They hear when
+/// `signal` stops the run.
+pub fn Extensions.emit(extensions: Extensions, name: str, event: str, signal: Option<std.tasks.CancelToken>) -> Heard needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let .Some(vm) = extensions.vm else { return Heard {} }
     if !extensions.hears(name) {
         return Heard {}
     }
-    let answer = vm.ask("emit", [event.clone()]) catch { Threw { text, .. } => return Heard { failed: .Some(text) } }
+    let answer = vm.ask("emit", [event.clone()], signal) catch { Threw { text, .. } => return Heard { failed: .Some(text) } }
     Heard { value: answer.value, troubles: answer.troubles }
 }
 
@@ -52,12 +53,11 @@ pub struct Loaded {
 /// An answer from the VM, after what it sent on the way.
 struct Answer {
     value: std.json.Value,
-    updates: Vec<std.json.Value> = [],
     troubles: Vec<str> = [],
 }
 
 /// Loads `files` in order. One that fails is a problem, and the others still load.
-pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Fs } {
+pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     if files.is_empty() {
         return Loaded {}
     }
@@ -70,7 +70,7 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Fs } {
     for path in files {
         let why = try {
             let code = std.sys.Fs.read_text(path)?
-            let added = vm.ask("load", [text_json(path), text_json(code)])?.value
+            let added = vm.ask("load", [text_json(path), text_json(code)], .None)?.value
             for tool in elements(field(added, "tools")) {
                 tools.push(tool_from(tool))
             }
@@ -98,11 +98,11 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Fs } {
 
 /// Runs the tools in `names` in their extension, and every other as before. A built-in one with the same
 /// name is replaced.
-pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.Tools needs { serum.agent.Tools, Engine } {
+pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.Tools needs { serum.agent.Tools, Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
         if extensions.vm is .Some(vm) && names.contains(tool_name) {
             // One that throws leaves them as they came, and the schema says what's wrong.
-            try { vm.ask("prepare", [text_json(tool_name), args.encode()])?.value } catch { Threw { .. } => args.clone() }
+            try { vm.ask("prepare", [text_json(tool_name), args.encode()], .None)?.value } catch { Threw { .. } => args.clone() }
         } else {
             serum.agent.Tools.prepare_arguments(tool_name, args)
         }
@@ -119,44 +119,144 @@ pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.T
         updates: serum.agent.ToolUpdates,
     ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
         if extensions.vm is .Some(vm) && names.contains(call.name) {
-            let answer = vm.ask("execute", [text_json(call.name), text_json(call.id), args.encode()]) catch {
-                Threw { text, .. } => fail serum.agent.ToolError { message: text },
+            let partials: std.sync.Channel<std.json.Value> = std.sync.Channel.unbounded()
+            let sink = partials.sink()
+            let answer: std.Result<Answer, Threw> = scope {
+                let asking: std.tasks.Task<std.Result<Answer, Threw>, std.tasks.NoError> = fork {
+                    let answer: std.Result<Answer, Threw> = try vm.ask_with("execute", [text_json(call.name), text_json(call.id), args.encode()], signal, sink)
+                    // Ends the loop below.
+                    std.sync.Sink.close(sink)
+                    answer
+                }
+                loop {
+                    let partial = partials.recv() catch { std.sync.ChannelClosed => break }
+                    updates.send(result_from(partial))
+                }
+                std.tasks.Task.join_ok(move asking)
             }
-            for partial in answer.updates {
-                updates.send(result_from(partial))
+            std.sync.Sink.release(move sink)
+            std.sync.Channel.release(move partials)
+            match answer {
+                .Ok(given) => result_from(given.value),
+                .Err(threw) => fail serum.agent.ToolError { message: threw.text.clone() },
             }
-            result_from(answer.value)
         } else {
             serum.agent.Tools.execute(call, args, signal, updates)?
         }
     }
 }
 
+fn cancelled(signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } {
+    if signal is .Some(token) { token.is_cancelled() } else { false }
+}
+
 fn text_json(text: str) -> str {
     std.json.Value.Str { value: text.clone() }.encode()
 }
 
-/// Calls into the VM with `rest`, each of them JSON, and waits until it answers. Its promises have all run when `receive` returns, so one
-/// that didn't answer waits for something nobody will give it.
-fn Vm.ask(vm: Vm, what: str, rest: Vec<str>) -> Answer needs { Engine } fails { Threw } {
+/// How long to sleep at most before looking again.
+const NAP_MS: u64 = 10
+
+/// Calls into the VM with `rest`, each of them JSON, and stays until it has answered: runs its timers, and does
+/// what its extensions ask for. Fails when nothing it waits for can ever come. `signal` is passed
+/// on, and it's up to the extension to end.
+fn Vm.ask_with(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.CancelToken>, updates: std.sync.Sink<std.json.Value>) -> Answer needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Threw } {
     let parts: Vec<str> = ["\"$what\""]
     for value in rest {
         parts.push(value.clone())
     }
-    let updates: Vec<std.json.Value> = []
+    let call = first_number(Engine.exchange(vm, "[${std.text.join(parts, ",")}]")?)
     let troubles: Vec<str> = []
-    for text in Engine.exchange(vm, "[${std.text.join(parts, ",")}]")? {
-        let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
-        let value = if message.len() > 1 { message[1].clone() } else { std.json.Value.Null }
-        let kind = if message.is_empty() { "" } else { message[0].as_str() ?? "" }
-        match kind {
-            "done" => return Answer { value, updates, troubles },
-            "failed" => fail Threw { text: value.as_str() ?? "" },
-            "trouble" => troubles.push(value.as_str() ?? ""),
-            _ => updates.push(value),
+    let told = false
+    let jobs: std.sync.Channel<(u64, std.json.Value)> = std.sync.Channel.unbounded()
+    let end: std.Result<std.json.Value, Threw> = scope {
+        let running = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+        let end: Option<std.Result<std.json.Value, Threw>> = .None
+        while end.is_none() {
+            if !told && cancelled(signal) {
+                told = true
+                let _ = try Engine.exchange(vm, "[\"stop\",$call]")
+            }
+            let said = Engine.exchange(vm, "[\"collect\",$call]") catch {
+                Threw { text, stack } => {
+                    end = .Some(.Err(Threw { text, stack }))
+                    []
+                }
+            }
+            for text in said {
+                let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
+                let value = if message.len() > 1 { message[1].clone() } else { std.json.Value.Null }
+                match message[0].as_str() ?? "" {
+                    "done" => end = .Some(.Ok(value.clone())),
+                    "failed" => end = .Some(.Err(Threw { text: value.as_str() ?? "" })),
+                    "trouble" => troubles.push(value.as_str() ?? ""),
+                    "log" => std.sys.Stdio.eprintln(value.as_str() ?? ""),
+                    "ask" => {
+                        let _ = jobs.try_send((value.as_u64() ?? 0, message[3].clone()))
+                        running.push_linear(fork { vm.answer(jobs) })
+                    }
+                    "wait" => {
+                        if !(message[2].as_bool() ?? false) {
+                            end = .Some(.Err(Threw { text: "It waits for something Serum doesn't have yet" }))
+                        } else if (value.as_u64() ?? 0u64) > 0 {
+                            std.sys.Clock.sleep(std.time.Duration { ns: (std.num.min(value.as_u64() ?? 0, NAP_MS) * 1_000_000).to_i64() })
+                        }
+                    }
+                    _ => {
+                        let _ = updates.try_send(value.clone())
+                    }
+                }
+            }
+        }
+        // pi lets a program run on that nobody waits for. Here it is waited for.
+        running.drain_with { move task =>
+            let _ = std.tasks.Task.join_ok(move task)
+        }
+        end ?? .Err(Threw { text: "" })
+    }
+    std.sync.Channel.release(move jobs)
+    match end {
+        .Ok(value) => Answer { value, troubles },
+        .Err(threw) => fail threw.clone(),
+    }
+}
+
+/// [[Vm.ask_with]] for a call that has nothing to say on the way.
+fn Vm.ask(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.CancelToken>) -> Answer needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Threw } {
+    let unheard: std.sync.Channel<std.json.Value> = std.sync.Channel.unbounded()
+    let sink = unheard.sink()
+    let answer: std.Result<Answer, Threw> = try vm.ask_with(what, rest, signal, sink)
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move unheard)
+    match answer {
+        .Ok(given) => given.clone(),
+        .Err(threw) => fail threw.clone(),
+    }
+}
+
+/// Runs the program that the next of `jobs` describes and hands the VM how it went.
+fn Vm.answer(vm: Vm, jobs: std.sync.Channel<(u64, std.json.Value)>) -> u64 needs { Engine, std.sys.Clock, std.sys.Process } {
+    let (id, ask) = jobs.recv() catch { std.sync.ChannelClosed => return 0 }
+    let result = run_exec(ask) {
+        let said = Engine.exchange(vm, "[\"unwanted\",$id]") catch { Threw { .. } => return true }
+        said == ["[true]"].to_vec()
+    }
+    let _ = Engine.exchange(vm, "[\"answer\",$id,$result]") catch {
+        // There was no room for it. Whoever waits must still hear something.
+        Threw { .. } => {
+            let instead = exec_result("", "its output doesn't fit", 1, false, true)
+            let _ = try Engine.exchange(vm, "[\"answer\",$id,$instead]")
+            return id
         }
     }
-    fail Threw { text: "It waits for something Serum doesn't have yet" }
+    id
+}
+
+/// The number in `["call", 3]`.
+fn first_number(said: Vec<str>) -> u64 {
+    let .Some(text) = said.get_cloned(0) else { return 0 }
+    let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => return 0 })
+    if message.len() > 1 { message[1].as_u64() ?? 0 } else { 0 }
 }
 
 fn elements(value: std.json.Value) -> Vec<std.json.Value> {

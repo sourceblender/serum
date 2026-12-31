@@ -192,8 +192,16 @@ export default function (pi) {
 ```
 
 `tool_call` can also change the arguments, `tool_result` what the tool said, and `context` what the model is
-sent. if a `tool_call` handler breaks, the tool doesn't run. so far extensions can't read files, run commands
-or wait for a timer themselves, and `serum chat` doesn't load them.
+sent. if a `tool_call` handler breaks, the tool doesn't run.
+
+to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
+
+```ts
+const { stdout } = await pi.exec("git", ["status", "--short"], { timeout: 5000 });
+```
+
+`setTimeout`, `AbortController` and `console.log` work too. what you log goes to stderr, so it never ends up in
+the answer. so far extensions can't import node's modules, and `serum chat` doesn't load them.
 
 ## choose how hard it thinks
 
