@@ -485,6 +485,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   goes over the listed price. Notes:
   - Different on purpose: four models are listed without a limit. pi takes that as 4,096 tokens, we leave
     it unknown and don't send one where we don't have to.
+  - Which Claude models always think is in Anthropic's list on models.dev. pi reads that when it's built, we do
+    when we run. When it can't be had and no copy is saved, the models are still listed, with a warning, and
+    every Claude that sets its own thinking counts as one that can't stop.
   - Not here yet: the models your own key may use (`/models/user`), OpenRouter's sign-in, routing
     preferences, its image and classifier models, and the headers that say which app is asking.
 - 2026-12-31 — `serum.ai` (`packages/ai/reasoning.blood`): **thinking goes back with what came beside it**,
