@@ -43,7 +43,7 @@ blood check
 blood run serum.main -- --help
 ```
 
-To stream one prompt through an OpenAI-compatible gateway, set `LITELLM_API_BASE`, `LITELLM_API_KEY` and `LITELLM_MODEL`, then run `blood run serum.main -- run "prompt"`. Add `--allow-private` when the gateway is on a private network.
+To stream one prompt through an OpenAI-compatible gateway, set `LITELLM_API_BASE`, `LITELLM_API_KEY` and `LITELLM_MODEL`, then run `blood run serum.main -- run "prompt"`. Add `--allow-private` when the gateway is on a private network. Serum asks a LiteLLM gateway what each model can do and saves the answer in `~/.serum/agent`; set `SERUM_CODING_AGENT_DIR` to keep it elsewhere.
 
 ## Development
 

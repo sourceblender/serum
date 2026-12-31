@@ -1,0 +1,172 @@
+/// What Serum reads out of a gateway's model list. Pi has no LiteLLM discovery to compare with.
+namespace serum.ai
+
+fn json(text: str) -> Fetched {
+    Fetched { status: 200, body: text.clone() }
+}
+
+fn status(code: u16) -> Fetched {
+    Fetched { status: code, body: "{\"error\":\"Received API Key = sk-...abcd\"}" }
+}
+
+/// What discovery makes of `answers`, and the requests it sent.
+fn discover(answers: Vec<Fetched>) -> (std.Result<Vec<Model>, DiscoveryFailed>, Vec<FetchRequest>) {
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let found = provide { Fetch.Canned(answers.clone(), asked.share()) } {
+        try discover_litellm_models(Gateway { base_url: "https://gateway.example.com", api_key: "sk-test" })
+    }
+    let requests = asked.with_mutex { seen => seen.clone() }
+    std.sync.Shared.release_mutex(move asked)
+    (found, requests)
+}
+
+/// The only model in a list with this one `model_info`.
+fn one(info: str) -> Model {
+    let rows = litellm_rows("{\"data\":[{\"model_name\":\"m\",\"model_info\":${info}}]}", "https://gateway.example.com") catch {
+        DiscoveryFailed { .. } => [],
+    }
+    assert rows.len() == 1
+    rows[0].clone()
+}
+
+fn merged(a: str, b: str) -> Model {
+    let models = merge_deployments([one(a), one(b)])
+    assert models.len() == 1
+    models[0].clone()
+}
+
+test "a real gateway's list: one row for each model, with everything it reports" {
+    provide { std.sys.Host } {
+        let (found, asked) = discover([json(std.sys.Fs.read_text("packages/ai/test_data/litellm_model_info.json")?)])
+        let models = found.ok() ?? []
+        assert asked.len() == 1
+        assert asked[0].url == "https://gateway.example.com/v1/model/info"
+        assert asked[0].api_key == "sk-test"
+        assert models.map { model => model.id.clone() } == ["Qwen/Qwen3-Flash", "Qwen/Qwen4-35B-A3B"]
+        let model = models[1].clone()
+        assert model.max_input_tokens == Option.Some(360_000)
+        assert model.max_tokens == Option.Some(32_768)
+        // The row's `max_tokens` is 400000, which is neither limit.
+        assert model.context_window == Option.None
+        assert model.cost.input == Option.Some(0.0)
+        assert model.cost.cache_read == Option.None
+        assert model.abilities == Abilities {
+            images: Option.Some(true),
+            audio: Option.Some(false),
+            video: Option.Some(true),
+            pdf: Option.Some(false),
+            speech: Option.Some(false),
+            tools: Option.Some(true),
+            reasoning: Option.Some(true),
+        }
+        assert model.thinking_levels == Option.Some(["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+        assert model.default_thinking == Option.Some("medium")
+    }
+}
+
+test "what the gateway leaves out stays unknown" {
+    for info in ["{}", "{\"input_cost_per_token\":null,\"supports_vision\":null,\"max_input_tokens\":null,\"reasoning_effort_levels\":null}"] {
+        let model = one(info)
+        assert model.cost == ModelCost {}
+        assert model.abilities == Abilities {}
+        assert model.max_input_tokens.is_none() && model.max_tokens.is_none() && model.context_window.is_none()
+        assert model.thinking_levels.is_none() && model.default_thinking.is_none()
+    }
+}
+
+test "prices are for a million tokens, exact, and zero is a price" {
+    let model = one(r#"{"input_cost_per_token":1.1e-6,"output_cost_per_token":"3e-6","cache_read_input_token_cost":0,"cache_creation_input_token_cost":3.75e-6}"#)
+    assert model.cost == ModelCost {
+        input: Option.Some(1.1),
+        output: Option.Some(3.0),
+        cache_read: Option.Some(0.0),
+        cache_write: Option.Some(3.75),
+    }
+}
+
+test "numbers that make no sense are unknown" {
+    let model = one(r#"{"input_cost_per_token":-1,"output_cost_per_token":"free","max_input_tokens":0,"max_output_tokens":-5}"#)
+    assert model.cost == ModelCost {}
+    assert model.max_input_tokens.is_none() && model.max_tokens.is_none()
+    assert one(r#"{"max_input_tokens":"200000"}"#).max_input_tokens == Option.Some(200_000)
+}
+
+test "a long prompt's higher price is a tier, and another service tier's isn't" {
+    let model = one(r#"{"input_cost_per_token":3e-6,"output_cost_per_token":1.5e-5,"input_cost_per_token_above_200k_tokens":6e-6,"output_cost_per_token_above_200k_tokens":2.25e-5,"input_cost_per_token_above_272k_tokens_priority":9e-6}"#)
+    assert model.cost.tiers == [ModelCostTier { input_tokens_above: 200_000, input: Option.Some(6.0), output: Option.Some(22.5) }]
+    assert calculate_cost(model, Usage { input: 100_000 }).input == 0.3
+    assert calculate_cost(model, Usage { input: 1_000_000 }).input == 6.0
+}
+
+test "two machines: a no is no, two yeses are yes, and a yes with silence is unknown" {
+    assert merged(r#"{"supports_vision":true}"#, r#"{"supports_vision":true}"#).abilities.images == Option.Some(true)
+    assert merged(r#"{"supports_vision":true}"#, r#"{"supports_vision":false}"#).abilities.images == Option.Some(false)
+    assert merged(r#"{}"#, r#"{"supports_vision":false}"#).abilities.images == Option.Some(false)
+    assert merged(r#"{"supports_vision":true}"#, r#"{}"#).abilities.images == Option.None
+}
+
+test "two machines: the lower limit, shared efforts, and a price only when it's the same" {
+    let model = merged(
+        r#"{"max_input_tokens":100,"max_output_tokens":50,"input_cost_per_token":1e-6,"output_cost_per_token":2e-6,"reasoning_effort_levels":["low","high"]}"#,
+        r#"{"max_input_tokens":90,"input_cost_per_token":1e-6,"output_cost_per_token":3e-6,"reasoning_effort_levels":["high","max"]}"#,
+    )
+    assert model.max_input_tokens == Option.Some(90)
+    assert model.max_tokens == Option.None
+    assert model.cost.input == Option.Some(1.0)
+    assert model.cost.output == Option.None
+    assert model.thinking_levels == Option.Some(["high"])
+    let tiered = merged(r#"{"input_cost_per_token":1e-6,"input_cost_per_token_above_200k_tokens":2e-6}"#, r#"{"input_cost_per_token":1e-6}"#)
+    assert tiered.cost == ModelCost {}
+}
+
+test "only chat models that are switched on are listed" {
+    let rows = r#"{"data":[
+        {"model_name":"a","model_info":{"mode":"chat"}},
+        {"model_name":"b","model_info":{"mode":"embedding"}},
+        {"model_name":"c","model_info":{"mode":"responses"}},
+        {"model_name":"d","model_info":{"mode":"chat","blocked":true}},
+        {"model_name":"e","model_info":{"mode":null}},
+        {"model_info":{}},
+        7
+    ]}"#
+    let (found, _) = discover([json(rows)])
+    assert (found.ok() ?? []).map { model => model.id.clone() } == ["a", "c", "e"]
+}
+
+test "a key that may not read the details still gets names and limits" {
+    let (found, asked) = discover([status(403), json(r#"{"data":[{"id":"a","mode":"chat","max_input_tokens":10,"max_output_tokens":5}]}"#)])
+    let models = found.ok() ?? []
+    assert asked.map { request => request.url.clone() } == ["https://gateway.example.com/v1/model/info", "https://gateway.example.com/v1/models"]
+    assert models.len() == 1
+    assert models[0].max_input_tokens == Option.Some(10)
+    assert models[0].abilities == Abilities {}
+}
+
+test "a wildcard stands for the names behind it" {
+    let details = r#"{"data":[{"model_name":"a","model_info":{"supports_vision":true}},{"model_name":"openai/*","model_info":{}}]}"#
+    let (found, _) = discover([json(details), json(r#"{"data":[{"id":"a"},{"id":"openai/x"},{"id":"openai/*"}]}"#)])
+    let models = found.ok() ?? []
+    assert models.map { model => model.id.clone() } == ["a", "openai/x"]
+    assert models[0].abilities.images == Option.Some(true)
+}
+
+test "a failure says what happened and never quotes the gateway" {
+    let (refused_key, asked) = discover([status(401)])
+    assert asked.len() == 1
+    assert refused_key.err() == Option.Some(DiscoveryFailed { message: "the gateway refused the key (HTTP 401)" })
+    let (moved, _) = discover([status(302)])
+    assert moved.err() == Option.Some(DiscoveryFailed { message: "the gateway answered HTTP 302" })
+    for body in ["<html>", "{}", "{\"data\":7}"] {
+        let (odd, _) = discover([json(body)])
+        assert odd.is_err()
+    }
+}
+
+test "a passing failure is tried again, twice at most" {
+    let (recovered, asked) = discover([Fetched { failure: Option.Some("reset") }, status(503), json(r#"{"data":[]}"#)])
+    assert recovered.is_ok()
+    assert asked.len() == 3
+    let (gone, tries) = discover([Fetched { failure: Option.Some("connection refused") }])
+    assert gone.err() == Option.Some(DiscoveryFailed { message: "connection refused" })
+    assert tries.len() == 3
+}

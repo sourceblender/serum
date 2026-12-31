@@ -1,0 +1,199 @@
+/// serum — the models the current credentials can use, saved between runs (pi
+/// `core/models-store.ts` and `model-runtime.ts`).
+///
+/// `--list-models`, the picker and a run all call [`load_catalog`].
+namespace serum
+
+/// The models on offer, and how current that is.
+pub struct Catalog {
+    /// Sorted by provider, then the model's rank, then its id (pi `--list-models`).
+    pub models: Vec<serum.ai.Model> = [],
+    /// Whether the provider gave this list just now. Otherwise it's the saved one.
+    pub live: bool = false,
+    /// When the provider last gave a list, in Unix milliseconds.
+    pub refreshed_at: Option<i64> = Option.None,
+    /// Why the refresh failed. `models` is then still the saved list.
+    pub failure: Option<str> = Option.None,
+}
+
+/// When to ask the provider.
+@derive(std.Eq)
+pub enum Refresh {
+    /// Only read the saved list: offline, or to show something at once.
+    Never,
+    /// Ask when nothing is saved for this gateway, or it's older than four hours.
+    WhenOld,
+    /// Ask now.
+    Now,
+}
+
+/// How long a saved list is good for (pi `REMOTE_CATALOG_REFRESH_INTERVAL_MS`).
+const CATALOG_FRESH_MS: i64 = 4 * 60 * 60 * 1000
+
+/// What is saved of a model: what it is, and nothing about how to reach it. The address and the key
+/// come from the settings each time, so editing this file can't send the key elsewhere.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SavedModel {
+    id: str,
+    name: str,
+    description: Option<str>,
+    label: Option<str>,
+    rank: i64,
+    abilities: serum.ai.Abilities,
+    cost: serum.ai.ModelCost,
+    context_window: Option<u64>,
+    max_input_tokens: Option<u64>,
+    max_tokens: Option<u64>,
+    thinking_levels: Option<Vec<str>>,
+    default_thinking: Option<str>,
+}
+
+fn to_saved(model: serum.ai.Model) -> SavedModel {
+    SavedModel {
+        id: model.id.clone(),
+        name: model.name.clone(),
+        description: model.description.clone(),
+        label: model.label.clone(),
+        rank: model.rank,
+        abilities: model.abilities.clone(),
+        cost: model.cost.clone(),
+        context_window: model.context_window,
+        max_input_tokens: model.max_input_tokens,
+        max_tokens: model.max_tokens,
+        thinking_levels: model.thinking_levels.clone(),
+        default_thinking: model.default_thinking.clone(),
+    }
+}
+
+fn from_saved(saved: SavedModel, base_url: str) -> serum.ai.Model {
+    serum.ai.Model {
+        id: saved.id.clone(),
+        name: saved.name.clone(),
+        api: "openai-completions",
+        provider: "litellm",
+        base_url: base_url.clone(),
+        description: saved.description.clone(),
+        label: saved.label.clone(),
+        rank: saved.rank,
+        abilities: saved.abilities.clone(),
+        cost: saved.cost.clone(),
+        context_window: saved.context_window,
+        max_input_tokens: saved.max_input_tokens,
+        max_tokens: saved.max_tokens,
+        thinking_levels: saved.thinking_levels.clone(),
+        default_thinking: saved.default_thinking.clone(),
+    }
+}
+
+/// One provider's entry in `models-store.json`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SavedCatalog {
+    /// The gateway the list came from. Another gateway's list is never used (pi `source`).
+    source: str,
+    /// Which key it was for, from [`key_mark`]. Another key may use other models.
+    key_mark: str,
+    checked_at: i64,
+    models: Vec<SavedModel>,
+}
+
+/// The models `config`'s credentials can use. Without a gateway and a key there are none.
+pub fn load_catalog(config: LiteLLMConfig, refresh: Refresh) -> Catalog needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if config.api_base.is_empty() || config.api_key.is_empty() {
+        return Catalog {}
+    }
+    let source = serum.ai.normalize_base_url(config.api_base)
+    let mark = key_mark(config.api_key, source)
+    let store = agent_dir().map { move dir => std.path.join(dir, "models-store.json") }
+    let saved: Option<SavedCatalog> = match store {
+        .Some(path) => read_saved(path, source, mark),
+        .None => Option.None,
+    }
+    let now = serum.agent.now_ms()
+    let old = match saved {
+        // A clock that went backwards must not keep a list forever.
+        .Some(entry) => now < entry.checked_at || now - entry.checked_at >= CATALOG_FRESH_MS,
+        .None => true,
+    }
+    let kept = match saved {
+        .Some(entry) => Catalog { models: entry.models.map { model => from_saved(model, config.api_base) }, refreshed_at: Option.Some(entry.checked_at) },
+        .None => Catalog {},
+    }
+    if refresh == Refresh.Never || (refresh == Refresh.WhenOld && !old) {
+        return kept
+    }
+    let models = serum.ai.discover_litellm_models(config_gateway(config)) catch {
+        serum.ai.DiscoveryFailed { message } => return Catalog { failure: Option.Some(message), ..kept },
+    }
+    models.sort_by { a, b => catalog_order(a, b) }
+    let failure: Option<str> = match store {
+        .Some(path) => save(path, move SavedCatalog { source, key_mark: mark, checked_at: now, models: models.map { model => to_saved(model) } }),
+        .None => Option.None,
+    }
+    Catalog { models, live: true, refreshed_at: Option.Some(now), failure }
+}
+
+/// Tells one key's saved list from another's without saying what the key is. The gateway is part of
+/// it, so the same key has another mark elsewhere, and none is the hash LiteLLM itself keeps.
+fn key_mark(api_key: str, source: str) -> str {
+    let mark = std.crypto.hmac_sha256(std.bytes.of_str(api_key).view_of(), std.bytes.of_str("serum model list ${source}").view_of())
+    std.enc.hex_str(mark[0..16])
+}
+
+fn catalog_order(a: serum.ai.Model, b: serum.ai.Model) -> std.Ordering {
+    let provider = std.text.cmp(a.provider, b.provider)
+    if provider != .Equal {
+        return provider
+    }
+    if a.rank != b.rank {
+        return if a.rank < b.rank { .Less } else { .Greater }
+    }
+    let id = std.text.cmp(std.text.ascii_lower_str(a.id), std.text.ascii_lower_str(b.id))
+    if id != .Equal { id } else { std.text.cmp(a.id, b.id) }
+}
+
+/// Serum's own folder (pi `getAgentDir`): `SERUM_CODING_AGENT_DIR`, or `~/.serum/agent`. `None`
+/// without a home folder, and then nothing is saved.
+pub fn agent_dir() -> Option<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME")
+    let chosen = std.sys.Env.var("SERUM_CODING_AGENT_DIR") ?? ""
+    if chosen.is_empty() || chosen == "~" || chosen.starts_with("~/") {
+        let .Some(root) = home else { return Option.None }
+        return Option.Some(if chosen.is_empty() {
+            std.path.join(root, ".serum/agent")
+        } else if chosen == "~" {
+            root
+        } else {
+            std.path.join(root, chosen[2..].clone())
+        })
+    }
+    Option.Some(chosen)
+}
+
+/// The saved list, when there is one from `source` for this key. It's only a copy, so one that can't be read is
+/// the same as none: the next refresh writes it again.
+fn read_saved(path: str, source: str, mark: str) -> Option<SavedCatalog> needs { std.sys.Fs } {
+    let entries = try {
+        std.json.decode<std.Map<str, SavedCatalog>>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { .. } => return Option.None,
+        std.Malformed { .. } => return Option.None,
+        std.json.Bad { .. } => return Option.None,
+    }
+    entries.lookup("litellm").filter { entry => entry.source == source && entry.key_mark == mark }
+}
+
+/// Saves `entry`; the answer is what went wrong, if anything.
+fn save(path: str, move entry: SavedCatalog) -> Option<str> needs { std.sys.Fs } {
+    let entries: std.Map<str, SavedCatalog> = std.Map.new()
+    entries.insert("litellm", move entry)
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(entries)).view_of())?
+        Option.None
+    } catch {
+        std.sys.IoError { .. } => Option.Some("the model list couldn't be saved to ${path}"),
+        NotFound => Option.Some("the model list couldn't be saved to ${path}"),
+    }
+}

@@ -184,8 +184,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Not ported yet: a model's own size limits (`inputLimits.images.resize`) and the user-only warning
     that the model can't see images. Both need a model catalog.
 - 2026-12-31 — `serum.ai`: a model without image input gets pi's "(image omitted: ...)" notes
-  (`api/transform-messages.ts`). `serum run` still treats every model as text-only, because nothing
-  reads what the gateway knows about it, so for now the notes are what models get.
+  (`api/transform-messages.ts`). A model whose gateway doesn't say gets them too.
 - 2026-12-31 — `serum.tools`: **`write`** (pi `core/tools/write.ts`). It writes into the file itself,
   as pi does; `std.sys.write_text` swaps in a new file, which turns a link into a separate private
   one.
@@ -220,3 +219,23 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A file that isn't UTF-8 is refused. Pi writes replacement characters over the bytes it can't read.
   - A pipe or device is refused; pi tries to read it.
   - The streaming preview belongs to the TUI and isn't here yet.
+- 2026-12-31 — `serum.ai` + `serum`: **the model list comes from LiteLLM** (`/v1/model/info`). Pi has no
+  LiteLLM discovery; there you type every model and its limits into `models.json`. `load_catalog` is the
+  one call for `--list-models`, the picker and a run. Different from pi's own catalogs on purpose:
+  - A limit, price or ability nobody reported is unknown. Pi fills in 128,000 and 16,384 tokens, `$0`
+    and "no". A reported price of 0 is free. Older LiteLLM versions also send 0 for a price nobody
+    set, and that can't be told apart.
+  - Input and output limits are separate, because LiteLLM reports them so. It has no total, so
+    `context_window` stays unknown. Its `max_tokens` means different things on different rows and is
+    ignored.
+  - A model listed once for each machine is one model, with what holds on all of them.
+  - `serum run` refreshes a list that's missing or four hours old. Pi's print mode never does, so a new
+    model there has no details until you open the interactive app. A failed refresh doesn't stop the run.
+  - A run's cost is still a number, so an unknown price adds 0 to it, as in pi. Whoever shows a cost has
+    to check `model.cost` for prices that are unknown.
+  - The saved list belongs to one gateway and one key; the key itself isn't in it, only a keyed hash.
+  - The saved list (`~/.serum/agent/models-store.json`) has no addresses or headers. They come from the
+    settings each time, so editing the file can't send the key elsewhere.
+  - `--thinking max` goes out as `max` when the model lists it, and as `high` when it lists nothing.
+  - Not here yet: the other providers' lists, ETags, one refresh shared by several callers, and
+    cancelling one.

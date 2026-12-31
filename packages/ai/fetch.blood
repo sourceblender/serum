@@ -1,0 +1,106 @@
+/// serum.ai — one plain GET, for lists and settings rather than completions (pi
+/// `coding-agent/src/utils/management-http.ts`). A service, so tests answer without a network.
+namespace serum.ai
+
+pub struct FetchRequest {
+    pub url: str,
+    /// Bearer token; empty sends no `Authorization` header.
+    pub api_key: str = "",
+    pub allow_http: bool = false,
+    pub allow_private_ips: bool = false,
+}
+
+/// The answer to a [`FetchRequest`]. `failure` is set when none came, and `status` is then 0.
+pub struct Fetched {
+    pub status: u16 = 0,
+    pub body: str = "",
+    pub failure: Option<str> = Option.None,
+}
+
+pub service Fetch {
+    fn get(request: FetchRequest) -> Fetched;
+}
+
+/// The largest answer read. LiteLLM sends about 4 KB for each model.
+const FETCH_BODY_MAX: u64 = 32u64 * 1024u64 * 1024u64
+
+/// How long one attempt may take (pi `REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS`).
+const FETCH_ATTEMPT_MS: u64 = 4_000
+
+/// Attempts after the first (pi `fetchWithRetry`'s `maxRetries`).
+const FETCH_RETRIES: u64 = 2
+
+/// The real network. A redirect is an answer like any other: it's never followed, so the key goes
+/// only to the address it was given for.
+pub layer Fetch.Live: Fetch needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+    fn get(request: FetchRequest) -> Fetched {
+        try {
+            let call = http.ClientRequest.get(request.url.clone()).with_header("accept", "application/json")?
+            let call = if request.api_key.len() > 0 { call.with_bearer(request.api_key.clone())? } else { call }
+            let limit = http.ClientTimeout {
+                connect_ms: FETCH_ATTEMPT_MS,
+                headers_ms: FETCH_ATTEMPT_MS,
+                total_ms: FETCH_ATTEMPT_MS,
+                idle_ms: FETCH_ATTEMPT_MS,
+            }
+            let stream = http.HttpStream.open(call.with_timeout(limit), http.StreamConfig {
+                allow_http: request.allow_http,
+                allow_private_ips: request.allow_private_ips,
+                max_body_bytes: Option.Some(FETCH_BODY_MAX),
+            })?
+            defer http.HttpStream.close(move stream)
+            let status = stream.status()
+            Fetched { status, body: stream.read_all_text()? }
+        } catch {
+            http.InvalidHeader.EmptyName
+                | http.InvalidHeader.BadNameByte { .. }
+                | http.InvalidHeader.BadValueByte { .. }
+                | http.InvalidHeader.EmptyBearerToken => Fetched { failure: Option.Some("the key can't be sent in a header") },
+            err => Fetched { failure: Option.Some(http.ClientError.describe(err)) },
+        }
+    }
+}
+
+/// No network: every request fails at once.
+pub layer Fetch.Offline: Fetch {
+    fn get(request: FetchRequest) -> Fetched {
+        let _ = request
+        Fetched { failure: Option.Some("offline") }
+    }
+}
+
+/// Answers from `answers`, in order; the last one answers every request after it. `asked` gets each
+/// request.
+pub layer Fetch.Canned(
+    move answers: Vec<Fetched>,
+    move asked: std.sync.Shared<std.sync.Mutex<Vec<FetchRequest>>>,
+): Fetch {
+    fn get(request: FetchRequest) -> Fetched {
+        let index = asked.with_mutex { seen =>
+            seen.push(request.clone())
+            seen.len() - 1
+        }
+        let last = if answers.len() > 0 { answers.len() - 1 } else { 0 }
+        answers.get_cloned(std.num.min<u64>(index, last)) ?? Fetched { failure: Option.Some("no answer") }
+    }
+}
+
+/// Whether asking again may help (pi `RETRYABLE_STATUS_CODES`).
+fn worth_retrying(answer: Fetched) -> bool {
+    answer.failure.is_some() || match answer.status {
+        408 | 425 | 429 | 500 | 502 | 503 | 504 => true,
+        _ => false,
+    }
+}
+
+/// GET with pi's bounded immediate retry. Only for requests that change nothing.
+pub fn fetch_with_retry(request: FetchRequest) -> Fetched needs { Fetch } {
+    let answer = Fetch.get(request)
+    for _ in 0..FETCH_RETRIES {
+        if !worth_retrying(answer) {
+            return answer
+        }
+        answer = Fetch.get(request)
+    }
+    answer
+}
