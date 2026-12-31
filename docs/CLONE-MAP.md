@@ -58,6 +58,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `agent_start`/`turn_*`/`message_update`/`tool_execution_*`/`agent_end` stream verbatim so
   baselines in `parity/pi-baseline/` diff structurally against serum output. Golden fixture for
   the agent-loop tests: `parity/pi-baseline/tool-use.txt`.
+- 2026-12-31 — RPC input reads one LF-delimited record at a time, including a final unterminated
+  record. Serum bounds a record to 16 MiB and closes the connection with a stderr diagnostic if
+  it exceeds that limit. Parse errors use the same response envelope and report Blood's byte
+  offset and expected token.
 - 2026-12-31 — `agent`: **callbacks → services.** pi's `StreamFn`, `AgentTool.execute` /
   `prepareArguments` and every `AgentLoopConfig` hook become Blood services (`Stream`, `Tools`,
   `Hooks`) that the loop declares in `needs` and hosts/tests wire with `provide`. Blood has no
