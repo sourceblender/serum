@@ -39,7 +39,16 @@ two things that surprise people:
 
 - **the tools work quietly.** plain text mode shows what the model says, not what it runs. use
   `serum chat` or `--mode json` when you want to see its hands.
-- **every run starts from nothing.** it won't remember the last one. put what matters in the prompt.
+- **a run doesn't know about the last one unless you ask.** each is saved, but a plain `serum run` starts
+  fresh. add `-c` to go on where you left off in this folder:
+
+```sh
+serum run -c "now do the same for the other file"
+```
+
+a conversation can go on for as long as you like. when it's nearly too long for the model, serum sums up the
+older part and keeps the latest part word for word. it tells you when it does. details get lost that way, so
+repeat the ones that matter.
 
 say it like you'd say it to someone who just walked in: what you want, where it is, and how to tell when
 it's finished. "fix the bug" is a wish.
@@ -107,8 +116,8 @@ the prompt has to be an argument. serum doesn't read one from stdin.
 | Exit code | What happened |
 |---|---|
 | `0` | it finished |
-| `1` | the provider failed, or the reply was cut off at the model's limit |
-| `2` | a flag, key or model name is wrong. nothing was sent to the model |
+| `1` | the provider failed, including a `401` for a rejected key, or the reply hit the model's output limit |
+| `2` | serum rejected the command or configuration before sending the prompt, for example because of an invalid flag or missing key |
 | `130` | you pressed Ctrl-C. other signals give 128 plus their number |
 
 `0` means the model stopped talking. it doesn't mean the model was right. check the work.

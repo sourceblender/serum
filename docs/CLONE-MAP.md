@@ -348,6 +348,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When an entry can't be saved, the run goes on and says so once. pi stops.
   - Without a home folder nothing is saved.
   - Not here yet: `--resume`, the `sessionDir` setting, and sessions in `serum chat` and RPC.
+- 2026-12-31 — `serum.sessions` (`compaction.blood`), `serum.ai` (`overflow.blood`) and `serum`
+  (`shortening.blood`): **shortening a long conversation** (pi `core/compaction`, `utils/overflow.ts`,
+  `core/agent-session.ts`). Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`:
+  `compact.blood` and `estimate.blood`. 30,000 random conversations were cut where pi cuts them, 6,000
+  more gave pi's requests and summaries, and 20,000 error texts and counts got pi's answer.
+  Different on purpose:
+  - Serum's own words for HTTP 413, and Cerebras's 400 and 413 without a reason, count as too long too.
+  - When the model's input limit is below its context window, the input limit is what counts.
+  - When an entry of the conversation couldn't be saved, it isn't shortened: the summary would miss it.
+  - In text mode, shortening and its failures are told on stderr.
+  - Not here yet: `/compact`, the `compaction` settings, extension hooks, and `serum chat` and RPC.
 - 2026-12-31 — `serum.ai` (`retry.blood`) and `serum` (`retries.blood`): **asking again** when a reply fails
   in a way that may pass (pi `utils/retry.ts`, `core/agent-session.ts`). Three more tries, after 2, 4 and
   8 seconds. 1,500 error texts, pi's own cases among them, got pi's answer. Different on purpose:
@@ -355,8 +366,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     A certificate that isn't trusted is final. pi asks again.
   - In text mode the wait is told on stderr. What a broken reply had already said stays on stdout, since
     Serum shows a reply as it arrives; the new one starts on its own line.
-  - Not here yet: the `retry` settings, `serum chat`, a request's own retries with `Retry-After`, and
-    leaving a full context to compaction.
+  - Not here yet: the `retry` settings, `serum chat`, and a request's own retries with
+    `Retry-After`.
 
 - RPC request IDs use the JSON value from the request, including explicit `null`; an absent ID
   is omitted. Adapted from [pi-blood's RPC dispatcher](https://github.com/arhen/pi-blood/blob/29ad5c4/src/rpc.blood)
