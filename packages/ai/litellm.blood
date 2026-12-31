@@ -195,30 +195,6 @@ fn has_tool_history(messages: Vec<Message>) -> bool {
     false
 }
 
-/// The reasoning field an assistant message replays its thinking in (pi `resolveReasoningReplay`,
-/// reduced to the plain-field signature this slice stores).
-fn reasoning_replay_field(thinking: Vec<AssistantContent>) -> Option<str> {
-    for block in thinking {
-        match block {
-            AssistantContent.Thinking { thinking: text, signature } => {
-                if text.trim().len() == 0 {
-                    continue
-                }
-                match signature {
-                    .Some(name) => {
-                        if name == "reasoning_content" || name == "reasoning" || name == "reasoning_text" {
-                            return Option.Some(name.clone())
-                        }
-                    }
-                    .None => (),
-                }
-            }
-            _ => (),
-        }
-    }
-    Option.None
-}
-
 /// The field a host wants its thinking back in. OpenCode Go sends `reasoning` and wants another.
 fn wanted_reasoning_field(model: Model, field: str) -> str {
     if model.provider == "opencode-go" && field == "reasoning" { "reasoning_content" } else { field.clone() }
@@ -261,12 +237,12 @@ fn thinking_text(block: AssistantContent) -> str {
     }
 }
 
-fn joined_thinking(blocks: Vec<AssistantContent>) -> str {
+fn joined_thinking(blocks: Vec<AssistantContent>, between: str) -> str {
     let out: str = ""
     let first = true
     for block in blocks {
         if !first {
-            out.push("\n\n")
+            out.push(between)
         }
         out.push(thinking_text(block.clone()))
         first = false
@@ -398,6 +374,8 @@ fn assistant_message_json(
     let text = text_blocks_text(assistant.content.clone())
     let thinking = thinking_blocks(assistant.content.clone())
     let calls = tool_call_blocks(assistant.content.clone())
+    let replay = reply_replay(assistant.content)
+    let sent_field = ""
     let non_null_content = compat.requires_assistant_after_tool_result || compat.requires_non_null_assistant_content
 
     let builder = ObjBuilder {}
@@ -409,13 +387,12 @@ fn assistant_message_json(
         let parts: Vec<str> = Vec.new()
         let thinking_part = ObjBuilder {}
         thinking_part.set("type", litellm_json_string("text"))
-        thinking_part.set("text", litellm_json_string(joined_thinking(thinking.clone())))
+        thinking_part.set("text", litellm_json_string(joined_thinking(thinking.clone(), "\n\n")))
         parts.push(thinking_part.text())
-        if text.len() > 0 {
-            let text_part = ObjBuilder {}
-            text_part.set("type", litellm_json_string("text"))
-            text_part.set("text", litellm_json_string(text.clone()))
-            parts.push(text_part.text())
+        for block in assistant.content {
+            if block is .Text { text: own, .. } && !own.trim().is_empty() {
+                parts.push(text_part(own))
+            }
         }
         builder.set("content", litellm_json_array(parts))
         has_content = true
@@ -431,9 +408,13 @@ fn assistant_message_json(
             }
         }
         if thinking.len() > 0 {
-            match reasoning_replay_field(thinking.clone()) {
-                .Some(name) => builder.set(wanted_reasoning_field(model, name), litellm_json_string(joined_thinking(thinking.clone()))),
-                .None => (),
+            sent_field = match replay {
+                .Some(.Field { name }) => wanted_reasoning_field(model, name),
+                .Some(.Opaque { name, .. }) => wanted_reasoning_field(model, name),
+                _ => "",
+            }
+            if !sent_field.is_empty() {
+                builder.set(sent_field, litellm_json_string(joined_thinking(thinking, "\n")))
             }
         }
     }
@@ -446,9 +427,15 @@ fn assistant_message_json(
         builder.set("tool_calls", litellm_json_array(entries))
     }
 
+    match replay {
+        .Some(.Details { json }) => builder.set("reasoning_details", json),
+        .Some(.Opaque { opaque, .. }) => builder.set("reasoning_opaque", litellm_json_string(opaque)),
+        _ => (),
+    }
+
     if compat.requires_reasoning_content_on_assistant_messages && model.abilities.reasoning == Option.Some(true) {
-        // pi always sends `reasoning_content: ""` when no reasoning was replayed (DeepSeek-style).
-        if reasoning_replay_field(thinking.clone()).is_none() {
+        // pi always sends `reasoning_content: ""` when that field wasn't replayed (DeepSeek-style).
+        if sent_field != "reasoning_content" {
             builder.set("reasoning_content", litellm_json_string(""))
         }
     }
@@ -588,15 +575,14 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
                             entry.set("role", litellm_json_string("user"))
                             entry.set("content", content)
                             out.push(entry.text())
+                            last_role = "user"
                         }
-                        last_role = "user"
                     }
                     Message.Assistant(assistant) => {
-                        match assistant_message_json(assistant, model, compat) {
-                            .Some(text) => out.push(text),
-                            .None => (),
+                        if assistant_message_json(assistant, model, compat) is .Some(text) {
+                            out.push(text)
+                            last_role = "assistant"
                         }
-                        last_role = "assistant"
                     }
                     Message.ToolResult(_) => (),
                 }
@@ -645,6 +631,74 @@ pub fn convert_tools(tools: Vec<Tool>, compat: Compat) -> Vec<str> {
     out
 }
 
+/// Marks the prompt, and the newest message that has text (pi `applyAnthropicCacheControl`).
+fn with_cache_marks(messages: Vec<str>) -> Vec<str> {
+    let out = messages.clone()
+    let prompt = false
+    for at in 0..out.len() {
+        let role = role_of(out[at])
+        if !prompt && (role == "system" || role == "developer") {
+            prompt = true
+            if with_marked_text(out[at]) is .Some(marked) {
+                out[at] = marked
+            }
+        }
+    }
+    for back in 1..=out.len() {
+        let at = out.len() - back
+        if ["user", "assistant", "tool"].to_vec().contains(role_of(out[at])) && with_marked_text(out[at]) is .Some(marked) {
+            out[at] = marked
+            break
+        }
+    }
+    out
+}
+
+fn role_of(message: str) -> str {
+    match litellm_parse_json(message) {
+        .Ok(value) => litellm_string_field(value, "role"),
+        .Err(_) => "",
+    }
+}
+
+/// The message with a mark on its last text, or `None` when it has none.
+fn with_marked_text(message: str) -> Option<str> {
+    let value = match litellm_parse_json(message) {
+        .Ok(value) => value,
+        .Err(_) => return Option.None,
+    }
+    let content = inside(value, "content")
+    let parts: Vec<str> = []
+    if content.as_str() is .Some(text) {
+        if text.is_empty() {
+            return Option.None
+        }
+        parts.push(with_cache_mark(text_part(text), true))
+    } else {
+        let marked = false
+        for part in litellm_list_items(content) {
+            parts.push(part.encode())
+        }
+        for back in 1..=parts.len() {
+            let at = parts.len() - back
+            if parts[at].starts_with("{\"type\":\"text\"") {
+                parts[at] = with_cache_mark(parts[at], true)
+                marked = true
+                break
+            }
+        }
+        if !marked {
+            return Option.None
+        }
+    }
+    let .Object { keys, .. } = value else { return Option.None }
+    let out = ObjBuilder {}
+    for i in 0..value.len() {
+        out.set(keys[i], if keys[i] == "content" { litellm_json_array(parts) } else { inside(value, keys[i]).encode() })
+    }
+    Option.Some(out.text())
+}
+
 /// The JSON request body for one streamed completion (pi `buildParams`).
 pub fn build_request_body(
     model: Model,
@@ -654,8 +708,14 @@ pub fn build_request_body(
 ) -> str {
     let entries: Vec<str> = Vec.new()
     entries.push(litellm_field("model", litellm_json_string(model.id.clone())))
-    entries.push(litellm_field("messages", litellm_json_array(convert_messages(model.clone(), context.clone(), compat.clone()))))
+    let marked = compat.cache_marks && !options.one_off
+    let messages = convert_messages(model.clone(), context.clone(), compat.clone())
+    entries.push(litellm_field("messages", litellm_json_array(if marked { with_cache_marks(messages) } else { messages })))
     entries.push(litellm_field("stream", "true"))
+    if model.base_url.contains("api.openai.com") && options.session() is .Some(session) {
+        // Requests with the same key go where the last one's cache is.
+        entries.push(litellm_field("prompt_cache_key", litellm_json_string(first_chars(session, 64))))
+    }
     // Cost tracking on the streaming path depends on this (parity/gateway.md).
     if compat.supports_usage_in_streaming {
         entries.push(litellm_field("stream_options", "{\"include_usage\":true}"))
@@ -681,7 +741,10 @@ pub fn build_request_body(
     }
     let tools = request_tools(context.messages, adds_tools_in_messages(compat)).listed
     if tools.len() > 0 {
-        entries.push(litellm_field("tools", litellm_json_array(convert_tools(tools, compat.clone()))))
+        let written = convert_tools(tools, compat.clone())
+        let last = written.len() - 1
+        written[last] = with_cache_mark(written[last], marked)
+        entries.push(litellm_field("tools", litellm_json_array(written)))
         if compat.zai_tool_stream {
             entries.push(litellm_field("tool_stream", "true"))
         }
@@ -737,7 +800,7 @@ pub fn parse_chunk_usage(raw: std.json.Value, model: Model) -> Usage {
         .Some(value) => litellm_u64_field_opt(value, "reasoning_tokens"),
         .None => Option.None,
     }
-    let reasoning_top = litellm_u64_field_opt(raw, "reasoning_tokens")
+    let reasoning_top = litellm_u64_field_opt(raw.clone(), "reasoning_tokens")
     let reasoning = match reasoning_detail {
         .Some(value) => value,
         .None => reasoning_top ?? 0u64,
@@ -751,7 +814,7 @@ pub fn parse_chunk_usage(raw: std.json.Value, model: Model) -> Usage {
         total_tokens: input + output + cache_read + cache_write,
     }
     let cost = calculate_cost(model, usage.clone())
-    Usage { cost, ..usage }
+    billed_by_router(model, Usage { cost, ..usage }, raw)
 }
 
 /// pi `mapStopReason`: unknown reasons are provider errors.
@@ -850,6 +913,12 @@ struct StreamState {
     /// Gemini: how many pieces came, and why it refused the prompt.
     pieces: u64 = 0,
     blocked: Option<str> = Option.None,
+    /// What came beside the thinking, and the field its text came in.
+    details: Vec<Detail> = [],
+    opaque: str = "",
+    reasoning_name: str = "",
+    /// OpenRouter: why the provider behind it stopped, in its own word.
+    native_reason: str = "",
     /// Set when a chunk could not be parsed; the stream then ends with an error event.
     failure: Option<str> = Option.None,
 }
@@ -1103,6 +1172,10 @@ fn StreamState.consume(mut state: StreamState, data: str) -> bool {
         }
     }
 
+    let native = litellm_string_field(choice, "native_finish_reason")
+    if is_openrouter(state.request_model) && !native.is_empty() {
+        state.native_reason = native
+    }
     match litellm_string_field_opt(choice.clone(), "finish_reason") {
         .Some(reason) => {
             state.raw_stop_reason = Option.Some(reason.clone())
@@ -1112,6 +1185,7 @@ fn StreamState.consume(mut state: StreamState, data: str) -> bool {
                 .None => (),
             }
             state.has_finish_reason = true
+            state.add_native_reason(reason)
         }
         .None => (),
     }
@@ -1125,11 +1199,25 @@ fn StreamState.consume(mut state: StreamState, data: str) -> bool {
     // must precede the text block (pi).
     match reasoning_field(delta.clone()) {
         .Some(pair) => {
-            let index = state.ensure_thinking_block(wanted_reasoning_field(state.request_model, pair.0))
+            let name = wanted_reasoning_field(state.request_model, pair.0)
+            state.reasoning_name = name.clone()
+            let index = state.ensure_thinking_block(name)
             state.blocks[index].text.push(pair.1)
             state.events.push(AssistantEvent.ThinkingDelta { content_index: index, delta: pair.1.clone() })
         }
         .None => (),
+    }
+
+    let opaque = litellm_string_field(delta, "reasoning_opaque")
+    if !opaque.is_empty() {
+        state.ensure_thinking_block("")
+        state.opaque = opaque
+    }
+    for entry in litellm_list_items(inside(delta, "reasoning_details")) {
+        if detail_of(entry) is .Some(piece) {
+            state.ensure_thinking_block("")
+            add_detail(mut state.details, piece)
+        }
     }
 
     match litellm_string_field_opt(delta.clone(), "content") {
@@ -1167,6 +1255,7 @@ fn StreamState.take_events(mut state: StreamState) -> Vec<AssistantEvent> {
 
 /// pi `finishBlock`: close one block with its terminal event.
 fn StreamState.finish_block(mut state: StreamState, index: u64) {
+    state.keep_replay()
     let block = state.blocks.get_cloned(index) ?? Block {}
     if block.kind == "text" {
         state.events.push(AssistantEvent.TextEnd { content_index: index, content: block.text, signature: block.signature })
@@ -1198,6 +1287,7 @@ fn StreamState.read_cut_off_calls(mut state: StreamState) {
 }
 
 fn StreamState.fail_event(mut state: StreamState, text: str) {
+    state.keep_replay()
     state.read_cut_off_calls()
     state.stop_reason = StopReason.Error
     state.error_message = Option.Some(text.clone())
@@ -1206,6 +1296,7 @@ fn StreamState.fail_event(mut state: StreamState, text: str) {
 }
 
 fn StreamState.abort_event(mut state: StreamState) {
+    state.keep_replay()
     state.read_cut_off_calls()
     state.stop_reason = StopReason.Aborted
     state.error_message = Option.Some("Request was aborted")
@@ -1215,6 +1306,12 @@ fn StreamState.abort_event(mut state: StreamState) {
 
 /// pi's post-stream settlement: close blocks, apply the finish-reason rules, push the terminal event.
 fn StreamState.settle(mut state: StreamState, outcome: WireOutcome, compat: Compat, aborted: bool) {
+    if !state.started && outcome.status >= 200u16 && outcome.status < 300u16 {
+        // It answered, though with nothing to read.
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
     // Whatever went wrong after a cancel is a result of it.
     if aborted {
         state.abort_event()
@@ -1253,6 +1350,11 @@ fn StreamState.settle(mut state: StreamState, outcome: WireOutcome, compat: Comp
             StopReason.Stop
         }
     }
+    if state.stop_reason == StopReason.Stop && std.text.lower(state.native_reason) == "malformed_response" && !state.says_anything() {
+        // Gemini failed for a moment, and OpenRouter calls that a normal end. This wording is tried again.
+        state.stop_reason = StopReason.Error
+        state.error_message = Option.Some("OpenRouter returned an empty response (native_finish_reason: ${state.native_reason})")
+    }
     if state.stop_reason == StopReason.Error {
         let text = state.error_message.clone() ?? "Provider returned an error stop reason"
         state.fail_event(text)
@@ -1264,6 +1366,23 @@ fn StreamState.settle(mut state: StreamState, outcome: WireOutcome, compat: Comp
     }
     let message = state.partial()
     state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
+}
+
+/// Keeps the provider's own word beside OpenRouter's when they differ.
+fn StreamState.add_native_reason(mut state: StreamState, reason: str) {
+    let native = state.native_reason.clone()
+    if native.is_empty() || native == reason {
+        return
+    }
+    state.raw_stop_reason = Option.Some("${reason}.${native}")
+    if state.stop_reason == StopReason.Error && state.error_message is .Some(text) {
+        state.error_message = Option.Some("${text} (native_finish_reason: ${native})")
+    }
+}
+
+/// Whether there is a call, or text that isn't blank.
+fn StreamState.says_anything(state: StreamState) -> bool {
+    state.has_tool_call() || state.blocks.any({ block => block.kind == "text" && !block.text.trim().is_empty() })
 }
 
 /// Settle the stream: the final message, and the events appended while settling.
@@ -1294,12 +1413,16 @@ fn RequestOptions.is_cancelled(options: RequestOptions) -> bool needs { std.task
 }
 
 /// A model's own headers, and the session's over them.
-fn completions_headers(model: Model, options: RequestOptions) -> Vec<(str, str)> {
+fn completions_headers(model: Model, options: RequestOptions, compat: Compat) -> Vec<(str, str)> {
     let session = options.session() ?? ""
-    if model.compat.session_headers != Option.Some(true) || session.is_empty() {
+    if !compat.session_headers || session.is_empty() {
         return model.headers.clone()
     }
-    let names = ["session_id", "x-client-request-id", "x-session-affinity"].to_vec()
+    let names: Vec<str> = match compat.session_format {
+        .OpenRouter => ["x-session-id"],
+        .OpenAiNoSession => ["x-client-request-id", "x-session-affinity"],
+        .OpenAi => ["session_id", "x-client-request-id", "x-session-affinity"],
+    }
     let out = model.headers.filter { header => !names.contains(std.text.lower(header.0)) }
     for name in names {
         out.push((name.clone(), session.clone()))
@@ -1320,7 +1443,7 @@ pub fn stream_completions(
         url: chat_completions_url(model),
         body: build_request_body(model.clone(), context.clone(), options.clone(), compat.clone()),
         api_key: options.api_key.clone(),
-        headers: completions_headers(model, options),
+        headers: completions_headers(model, options, compat),
         allow_http: options.allow_http,
         allow_private_ips: options.allow_private_ips,
     }
