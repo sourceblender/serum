@@ -1,0 +1,266 @@
+/// The terminal host for the shared conversation state.
+namespace serum
+
+@derive(cli.Command)
+pub struct ChatArgs {
+    @cli.Command(positional: true, help: "Prompt to open in the terminal view")
+    pub prompt: str,
+    @cli.Command(long: "allow-http", help: "Permit a cleartext http:// gateway")
+    pub allow_http: bool,
+    @cli.Command(long: "allow-private", help: "Permit a non-global gateway address (localhost)")
+    pub allow_private: bool,
+}
+
+enum ChatEvent {
+    Agent(serum.agent.AgentEvent),
+    Close,
+}
+
+struct ChatScreen {
+    transcript: ChatTranscript = ChatTranscript {},
+    lines_back: u64 = 0,
+    page_rows: u64 = 1,
+    available_back: u64 = 0,
+}
+
+fn append_chat_lines(mut lines: Vec<str>, text: str, width: u64) {
+    for line in text.lines() {
+        let clean = terminal.sanitize_visible(line)
+        if clean.is_empty() {
+            lines.push("")
+            continue
+        }
+        let start: u64 = 0
+        while start < clean.len() {
+            let next = ui.tokens.wrap_break(clean, start, clean.len(), width)
+            lines.push(clean[start..next.end].clone())
+            start = next.next
+        }
+    }
+}
+
+fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
+    let cols = view.width().to_u64()
+    let rows = view.height().to_u64()
+    let width = if cols > 2 { cols - 2 } else { 1u64 }
+    let height = if rows > 4 { rows - 4 } else { 0u64 }
+    screen.page_rows = std.num.max<u64>(1, height)
+    let lines: Vec<str> = []
+    for row in screen.transcript.rows {
+        match row {
+            TranscriptRow.Message(serum.ai.Message.User(user)) => match user.content {
+                .Plain { text } => append_chat_lines(mut lines, text, width),
+                .Blocks { blocks } => append_chat_lines(mut lines, serum.ai.user_block_text(blocks), width),
+            },
+            TranscriptRow.Message(serum.ai.Message.Assistant(assistant)) => {
+                append_chat_lines(mut lines, serum.ai.content_text(assistant.content), width)
+                if assistant.error_message is .Some(error) { append_chat_lines(mut lines, error, width) }
+            },
+            TranscriptRow.Message(serum.ai.Message.ToolResult(result)) => {
+                append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
+            },
+            TranscriptRow.Tool(tool) => {
+                append_chat_lines(mut lines, tool.name, width)
+                if tool.result is .Some(result) {
+                    append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
+                }
+            },
+            _ => (),
+        }
+    }
+    if screen.transcript.preview() is .Some(assistant) {
+        append_chat_lines(mut lines, serum.ai.content_text(assistant.content), width)
+    }
+
+    let available_back = if lines.len() > height { lines.len() - height } else { 0u64 }
+    if screen.lines_back > 0 && available_back > screen.available_back {
+        screen.lines_back += available_back - screen.available_back
+    }
+    screen.available_back = available_back
+    screen.lines_back = std.num.min<u64>(screen.lines_back, available_back)
+    let end = lines.len() - screen.lines_back
+    let first = if end > height { end - height } else { 0u64 }
+    view.col(tui.Box { padding: .all(1) }) { mut body =>
+        body.text("Serum", .{ bold: true })
+        for at in first..end {
+            body.text_untrusted(lines[at])
+        }
+        let status = if screen.transcript.running { "Running · q to cancel" } else { "q to close" }
+        body.text(if width >= 36 { "${status} · PgUp/PgDn" } else { status }, .{ dim: true })
+    }
+}
+
+fn chat_key(mut screen: ChatScreen, event: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), event) { return .Quit }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_UP, 0), event) {
+        screen.lines_back = std.num.min<u64>(screen.lines_back + screen.page_rows, screen.available_back)
+        return .Redraw
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_DOWN, 0), event) {
+        screen.lines_back = if screen.lines_back > screen.page_rows { screen.lines_back - screen.page_rows } else { 0u64 }
+        return .Redraw
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_HOME, 0), event) {
+        screen.lines_back = screen.available_back
+        return .Redraw
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_END, 0), event) {
+        screen.lines_back = 0
+        return .Redraw
+    }
+    .None
+}
+
+fn forward_chat(
+    events: std.sync.Channel<serum.agent.AgentEvent>,
+    inbox: std.sync.Channel<ChatEvent>,
+    output: std.sync.Sink<ChatEvent>,
+    ready: std.sync.Sink<bool>,
+    waker: terminal.Waker,
+    cancel: std.tasks.CancelSource,
+) -> u8 needs { std.sys.Signals, std.sys.Clock, std.sys.Process, terminal.TermWakeSys } {
+    let interrupt = Interrupt.watch() catch {
+        std.sys.IoError { .. } => {
+            let _ = ready.try_send(false)
+            let _ = output.try_send(.Close)
+            let _ = waker.wake()
+            return 1
+        },
+    }
+    let _ = ready.try_send(true)
+    let finished = false
+    let closing = false
+    loop {
+        interrupt.look()
+        if interrupt.got.is_some() && !closing {
+            closing = true
+            cancel.cancel()
+            // Restore the terminal before Interrupt can enforce the shutdown deadline.
+            let _ = output.try_send(.Close)
+            let _ = waker.wake()
+        }
+        if finished {
+            if inbox.is_closed() || interrupt.got.is_some() { break }
+            std.tasks.fiber_sleep(LOOK_NS)
+            continue
+        }
+        let received = events.recv_timeout(LOOK_NS)
+        match move received {
+            .Ok(event) => {
+                let _ = output.try_send(.Agent(event.clone()))
+                let _ = waker.wake()
+            },
+            .Err(std.sync.RecvTimeoutError.Closed) => finished = true,
+            _ => (),
+        }
+    }
+    let stopped = interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) }
+    if stopped is .Some(code) {
+        let _ = output.try_send(.Close)
+        let _ = waker.wake()
+        return code
+    }
+    0
+}
+
+pub fn terminal_chat(args: ChatArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, serum.agent.Tools, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
+    let config = resolve_config(LiteLLMConfig { allow_http: args.allow_http, allow_private_ips: args.allow_private })
+    let problem = config_problem(config)
+    if !problem.is_empty() {
+        std.sys.Stdio.eprintln("serum: ${problem}")
+        return 2
+    }
+    let model = config_model(config, load_catalog(config, Refresh.WhenOld))
+    let starter = serum.ai.Message.User(serum.ai.UserMessage {
+        content: .Plain { text: args.prompt.clone() }, timestamp: serum.agent.now_ms(),
+    })
+    let display = tui.RunConfig { title: "Serum" }
+    let runtime = tui.Runtime.new<ChatEvent>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), display)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    if !wake.is_open() { return 1 }
+    let inbox = std.sync.Channel.unbounded<ChatEvent>()
+    let ready = std.sync.Channel.unbounded<bool>()
+    let ready_sink = ready.sink()
+    let events = std.sync.Channel.unbounded<serum.agent.AgentEvent>()
+    let sender = events.sink()
+    let inbox_sink = inbox.sink()
+    let waker = wake.waker()
+    let cancel = std.tasks.CancelSource.new()
+    let token = cancel.token()
+    let state = ChatScreen { transcript: ChatTranscript { running: true } }
+    let status = scope {
+        let forward = fork {
+            let output = inbox_sink.share()
+            let started = ready_sink.share()
+            let code = forward_chat(events, inbox, output, started, waker, cancel)
+            std.sync.Sink.release(move started)
+            std.sync.Sink.release(move output)
+            code
+        }
+        let watched = ready.recv() catch { std.sync.ChannelClosed => false }
+        let worker = fork {
+            let emit = sender.share()
+            if watched {
+                let _ = provide { Stream.LiteLLM(config), serum.agent.Hooks.None } {
+                    serum.agent.run_agent_loop(
+                        [starter.clone()],
+                        serum.agent.AgentContext { tools: serum.tools.builtin_tools() },
+                        serum.agent.LoopConfig { model: model.clone() },
+                        emit,
+                        .Some(token),
+                    )
+                }
+            }
+            std.sync.Sink.close(emit)
+            std.sync.Sink.release(move emit)
+        }
+        let result = tui.run(mut runtime, mut state, display, wake, inbox,
+            { mut screen, mut view => draw_chat(mut screen, mut view) },
+            { mut screen, move event =>
+                match move event {
+                    ChatEvent.Agent(agent_event) => {
+                        screen.transcript.apply(move agent_event)
+                        tui.Action.Redraw
+                    },
+                    ChatEvent.Close => tui.Action.Quit,
+                }
+            },
+            { mut screen, event, _ => chat_key(mut screen, event) },
+        )
+        std.tasks.CancelSource.cancel(cancel)
+        std.sync.Channel.close(inbox)
+        std.tasks.Task.join_ok(move worker)
+        let signal_status = std.tasks.Task.join_ok(move forward)
+        if signal_status != 0 { signal_status } else if result == 0 { 0u8 } else { 1u8 }
+    }
+    std.tasks.CancelSource.close(move cancel)
+    std.sync.Sink.release(move sender)
+    std.sync.Sink.release(move inbox_sink)
+    std.sync.Channel.release(move events)
+    std.sync.Channel.release(move inbox)
+    std.sync.Sink.release(move ready_sink)
+    std.sync.Channel.release(move ready)
+    status
+}
+
+test "terminal transcript follows the last line, keeps its status, and scrolls back" {
+    let screen = ChatScreen {}
+    let text: str = "first line\n"
+    for number in 2..=20 {
+        text.push("line $number\n")
+    }
+    screen.transcript.apply(serum.agent.AgentEvent.MessageEnd { message: .Assistant(serum.ai.AssistantMessage {
+        content: [serum.ai.AssistantContent.Text { text }],
+    }) })
+    let app = tui.TestApp.new<ChatEvent>(40, 8)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("line 20")
+    assert app.contains("q to close")
+    assert !app.contains("first line")
+    screen.lines_back = screen.available_back
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("first line")
+    assert !app.contains("line 20")
+    assert app.contains("q to close")
+}
