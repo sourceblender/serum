@@ -1,0 +1,101 @@
+/// The conversation a frontend draws. This file has no terminal or window dependencies.
+namespace serum
+
+pub enum TranscriptRow {
+    Message(serum.ai.Message),
+    Tool(TranscriptTool),
+}
+
+pub struct TranscriptTool {
+    pub id: str,
+    pub name: str,
+    pub result: Option<serum.agent.AgentToolResult> = .None,
+    pub running: bool = true,
+    pub is_error: bool = false,
+}
+
+pub struct ChatTranscript {
+    pub rows: Vec<TranscriptRow> = [],
+    pub running: bool = false,
+    tool_rows: Map<str, u64> = Map.new<str, u64>(),
+    assistant: serum.ai.AssistantFold = serum.ai.AssistantFold {},
+    assistant_open: bool = false,
+}
+
+/// Materialize the streaming message when a view draws, rather than copying its prefix on
+/// every delta. The completed assistant message replaces this preview as one transcript row.
+pub fn ChatTranscript.preview(mut chat: ChatTranscript) -> Option<serum.ai.AssistantMessage> {
+    if chat.assistant_open { return .Some(chat.assistant.message()) }
+    .None
+}
+
+pub fn ChatTranscript.apply(mut chat: ChatTranscript, move event: serum.agent.AgentEvent) {
+    match move event {
+        serum.agent.AgentEvent.AgentStart => {
+            chat.running = true
+            chat.tool_rows = Map.new<str, u64>()
+        },
+        serum.agent.AgentEvent.AgentEnd { .. } => {
+            chat.running = false
+            chat.assistant_open = false
+            chat.assistant = serum.ai.AssistantFold {}
+        },
+        serum.agent.AgentEvent.MessageStart { message: serum.ai.Message.Assistant(message) } => {
+            chat.assistant = serum.ai.AssistantFold.new(message)
+            chat.assistant_open = true
+        },
+        serum.agent.AgentEvent.MessageUpdate { usage, assistant_event } => {
+            if chat.assistant_open {
+                chat.assistant.apply(serum.ai.AssistantEvent.UsageUpdate { usage })
+                chat.assistant.apply(assistant_event)
+            }
+        },
+        serum.agent.AgentEvent.MessageEnd { message } => {
+            match message {
+                serum.ai.Message.Assistant(_) => {
+                    chat.assistant_open = false
+                    chat.assistant = serum.ai.AssistantFold {}
+                },
+                serum.ai.Message.System(_) => return,
+                serum.ai.Message.ToolResult(result) => {
+                    // The matching tool row already contains this call's final output.
+                    if chat.tool_rows.contains(result.tool_call_id) { return }
+                },
+                _ => (),
+            }
+            chat.rows.push(TranscriptRow.Message(message))
+        },
+        serum.agent.AgentEvent.ToolExecutionStart { tool_call_id, tool_name, .. } => {
+            chat.tool_rows.insert(tool_call_id.clone(), chat.rows.len())
+            chat.rows.push(TranscriptRow.Tool(TranscriptTool { id: tool_call_id, name: tool_name }))
+        },
+        serum.agent.AgentEvent.ToolExecutionUpdate { tool_call_id, partial_result, .. } => {
+            chat.update_tool(tool_call_id, partial_result, true, false)
+        },
+        serum.agent.AgentEvent.ToolExecutionEnd { tool_call_id, result, is_error, .. } => {
+            chat.update_tool(tool_call_id, result, false, is_error)
+        },
+        _ => (),
+    }
+}
+
+priv fn ChatTranscript.update_tool(
+    mut chat: ChatTranscript,
+    id: str,
+    move result: serum.agent.AgentToolResult,
+    running: bool,
+    is_error: bool,
+) {
+    let .Some(index) = chat.tool_rows.get_cloned(id) else { return }
+    let .Some(row) = chat.rows.get_view(index) else { return }
+    let TranscriptRow.Tool(tool) = row else { return }
+    if !tool.running { return }
+    let next = TranscriptRow.Tool(TranscriptTool {
+        id: tool.id.clone(),
+        name: tool.name.clone(),
+        result: .Some(result),
+        running,
+        is_error,
+    })
+    let _ = chat.rows.replace(index, next) ?? return
+}

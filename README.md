@@ -49,21 +49,24 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 - **one prompt, streamed.** `serum run "prompt"`, through any LiteLLM or OpenAI-compatible gateway.
 - **hands.** `read`, `bash`, `edit` and `write`, available to the model during a run.
 - **Pi's JSONL events.** `--mode json`, for when your program wants to watch.
+- **a terminal view.** `serum chat "prompt"` shows one reply you can scroll.
 - **a model list.** `--list-models` asks your gateway what it has.
+- **picking the tools.** `grep`, `find` and `ls` stay off until you ask. `--tools +grep,-write` changes
+  the defaults, `--tools read,grep,find,ls` replaces them, `--exclude-tools 'w*'` filters what's left,
+  and `--no-tools` takes everything away. for `serum run` only.
 
 ## what doesn't, yet
 
-- **the interactive terminal UI.** in progress.
+- **a second prompt in the terminal view.** you get one. choose well.
 - **MCP tools.** the adapter exists. nothing is plugged into it.
 - **RPC.** `--mode rpc` answers `get_messages` on an idle process, and that's the whole conversation.
-- **`grep`, `find` and `ls`.** built, but a run doesn't offer them to the model yet.
 - **most of Pi's other flags.** see tube.
 
 ## try it
 
 you need Blood **0.0.28** and either macOS 15+ on Apple Silicon or a
-[Linux host Blood supports](https://github.com/anomalyco/blood#get-started). the `grep` tool also
-wants `ripgrep` on your `PATH`.
+[Linux host Blood supports](https://github.com/anomalyco/blood#get-started). the `grep` and
+`find` tools also want `ripgrep` and `fd` on your `PATH`.
 
 already have a coding agent? make it install its replacement:
 
@@ -87,7 +90,8 @@ cd serum
 blood run serum.main -- --help
 ```
 
-Point it at a gateway and say something:
+Point it at a gateway and say something. [`.env.example`](.env.example) explains the three names, but
+Serum does not read a `.env` file, so export them:
 
 ```sh
 export LITELLM_API_BASE="https://<gateway>"
@@ -151,7 +155,7 @@ more reading:
 blood test     # inner loop
 blood check    # type and capability check
 blood lint     # lint
-blood build    # binary
+blood build serum.main    # binary, written to ./serum
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the workflow and [SUPPORT.md](SUPPORT.md) is for questions.
@@ -164,6 +168,6 @@ and do not open a public issue for security reports.
 
 ## License
 
-[MIT](LICENSE). Serum is an independent Blood implementation of Pi's behavior
-and is not affiliated with Pi or Earendil Inc. Pi is copyright Earendil Inc.
+[MIT](LICENSE). Serum is a port of Pi's behavior to Blood and is not affiliated
+with Pi or Earendil Inc. Pi is copyright Earendil Inc.
 and [MIT-licensed](LICENSE-Pi). See [NOTICE](NOTICE).

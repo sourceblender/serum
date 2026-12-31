@@ -14,9 +14,10 @@ once it leaves pre-alpha.
   terminal UI adapter, and MCP adapter.
 - `serum run` streams one prompt through a LiteLLM / OpenAI-compatible gateway,
   including `--mode json` for Pi's JSONL event stream.
+- `serum chat` shows one reply in a scrollable terminal view.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
-- Built-in tools: `read`, `bash`, `edit`, `write`, plus `grep`, `find`, and `ls`
-  in the tool layer.
+- Built-in tools: `read`, `bash`, `edit` and `write` by default, plus `grep`, `find`
+  and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.
 - First stdio RPC slice (`--mode rpc`) with `get_messages` on an idle process.
 - CI that installs Blood 0.0.28 and runs `blood test`, `blood check`, and
   `blood lint`.
