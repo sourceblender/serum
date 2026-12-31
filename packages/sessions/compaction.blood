@@ -1,0 +1,368 @@
+/// serum.sessions — what a compaction sums up and what it keeps (pi `core/compaction/compaction.ts`).
+/// Adapted from pi-blood, see NOTICE. Sizes are pi's estimate: four characters to a token.
+namespace serum.sessions
+
+/// What an image counts for, in characters.
+const IMAGE_CHARS: u64 = 4800
+
+/// How much of the model's context a conversation fills.
+pub struct ContextSize {
+    pub tokens: u64,
+    /// Where the reply is whose count this builds on. `None` when everything is estimated.
+    pub counted_at: Option<u64> = Option.None,
+}
+
+/// A compaction that is ready to be written.
+pub struct CompactionPlan {
+    /// The first entry that stays as it was.
+    pub first_kept: str,
+    /// Messages to sum up, in pi's JSON shape.
+    pub to_sum_up: Vec<std.json.Value>,
+    /// The start of a turn too long to keep whole. It gets a summary of its own.
+    pub turn_start: Vec<std.json.Value>,
+    pub tokens_before: u64,
+    /// The summary this one continues.
+    pub previous: Option<str>,
+    /// Files that were read and not changed, sorted.
+    pub read_files: Vec<str>,
+    pub modified_files: Vec<str>,
+}
+
+/// The length JavaScript gives `text`.
+fn js_length(text: str) -> u64 {
+    let units: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte < 0x80 || byte >= 0xC0 {
+            units += if byte >= 0xF0 { 2 } else { 1 }
+        }
+    }
+    units
+}
+
+fn content_chars(message: std.json.Value) -> u64 {
+    if text_at(message, "content") is .Some(text) {
+        return js_length(text)
+    }
+    let chars: u64 = 0
+    for block in items_at(message, "content") {
+        match text_at(block, "type") ?? "" {
+            "text" => chars += js_length(text_at(block, "text") ?? ""),
+            "image" => chars += IMAGE_CHARS,
+            _ => (),
+        }
+    }
+    chars
+}
+
+/// About how many tokens `message` takes.
+pub fn message_tokens(message: std.json.Value) -> u64 {
+    let chars: u64 = 0
+    match text_at(message, "role") ?? "" {
+        "system" => {
+            chars = content_chars(message)
+            if message.get_view("sections") is .Some(std.json.Value.Object { values, .. }) {
+                for section in values.view_of() {
+                    chars += js_length(section.as_str() ?? "")
+                }
+            }
+            if field_at(message, "toolsAdded") is .Some(tools) && !tools.is_null() {
+                chars += js_length(tools.encode())
+            }
+        }
+        "user" | "custom" | "toolResult" => chars = content_chars(message),
+        "assistant" => for block in items_at(message, "content") {
+            match text_at(block, "type") ?? "" {
+                "text" => chars += js_length(text_at(block, "text") ?? ""),
+                "thinking" => chars += js_length(text_at(block, "thinking") ?? ""),
+                "toolCall" => chars += js_length(text_at(block, "name") ?? "") + js_length((field_at(block, "arguments") ?? std.json.Value.Null).encode()),
+                _ => (),
+            }
+        },
+        "bashExecution" => if field_at(message, "excludeFromContext") != .Some(std.json.Value.Bool { value: true }) {
+            chars = js_length(text_at(message, "command") ?? "") + js_length(text_at(message, "output") ?? "")
+        },
+        "branchSummary" | "compactionSummary" => chars = js_length(text_at(message, "summary") ?? ""),
+        _ => (),
+    }
+    (chars + 3) / 4
+}
+
+fn count_at(value: std.json.Value, key: str) -> u64 {
+    if value.get_view(key) is .Some(count) { count.as_u64() ?? 0 } else { 0 }
+}
+
+/// What the provider counted for a reply. 0 when the reply failed or has no count.
+pub fn counted_tokens(message: std.json.Value) -> u64 {
+    let stop = text_at(message, "stopReason") ?? ""
+    if text_at(message, "role") != .Some("assistant") || stop == "aborted" || stop == "error" {
+        return 0
+    }
+    let .Some(usage) = field_at(message, "usage") else { return 0 }
+    let total = count_at(usage, "totalTokens")
+    if total > 0 { total } else { count_at(usage, "input") + count_at(usage, "output") + count_at(usage, "cacheRead") + count_at(usage, "cacheWrite") }
+}
+
+/// The last count from a provider, and an estimate of what came after it.
+pub fn context_size(messages: Vec<std.json.Value>) -> ContextSize {
+    let size = ContextSize { tokens: 0 }
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        let counted = counted_tokens(messages[i])
+        if counted > 0 {
+            size.tokens += counted
+            size.counted_at = .Some(i)
+            return size
+        }
+        size.tokens += message_tokens(messages[i])
+    }
+    size
+}
+
+/// How full the context is at the leaf. A count from before an edit or a compaction was for another
+/// conversation, so then everything is estimated.
+pub fn Session.context_size(s: Session) -> ContextSize {
+    size_of(s.context(), s.branch_of(s.leaf))
+}
+
+fn size_of(context: Context, branch: Vec<Entry>) -> ContextSize {
+    let size = context_size(context.messages)
+    if size.counted_at is .Some(at) {
+        let seen: u64 = 0
+        let counted = ""
+        for item in context.entries {
+            seen += item.messages.len()
+            if at < seen {
+                counted = item.entry.id.clone()
+                break
+            }
+        }
+        let i = branch.len()
+        while i > 0 {
+            i -= 1
+            if branch[i].id == counted {
+                return size
+            }
+            if branch[i].kind == "context_edit" || branch[i].kind == "compaction" {
+                break
+            }
+        }
+    }
+    let tokens = if current_system(context.messages) is .Some(system) { message_tokens(system) } else { 0 }
+    for message in context.messages {
+        if text_at(message, "role") != .Some("system") {
+            tokens += message_tokens(message)
+        }
+    }
+    ContextSize { tokens }
+}
+
+// ---------------------------------------------------------------------------
+// Where to cut
+// ---------------------------------------------------------------------------
+
+/// Whether the kept part may start with `item`. A tool result can't: its call would be gone.
+fn may_start(item: ContextEntry) -> bool {
+    item.entry.kind != "compaction" && item.messages.any({ message => is_input(message) || text_at(message, "role") == .Some("assistant") })
+}
+
+fn starts_turn(item: ContextEntry) -> bool {
+    item.entry.kind != "compaction" && item.messages.any({ message => is_input(message) })
+}
+
+fn is_input(message: std.json.Value) -> bool {
+    match text_at(message, "role") ?? "" {
+        "user" | "bashExecution" | "custom" | "branchSummary" | "compactionSummary" => true,
+        _ => false,
+    }
+}
+
+/// Where the kept part of `items` starts, keeping about `keep` tokens. Nothing before `start` is looked at.
+fn cut_at(items: Vec<ContextEntry>, start: u64, keep: u64) -> u64 {
+    let first: Option<u64> = .None
+    // The closest place at or after the entry being looked at, going back.
+    let after: Option<u64> = .None
+    let last: Option<u64> = .None
+    let cut: Option<u64> = .None
+    let tokens: u64 = 0
+    let i = items.len()
+    while i > start {
+        i -= 1
+        if may_start(items[i]) {
+            after = .Some(i)
+            first = .Some(i)
+            last = .Some(last ?? i)
+        }
+        if cut.is_some() || tokens >= keep && tokens > 0 {
+            continue
+        }
+        let size: u64 = 0
+        for message in items[i].messages {
+            size += message_tokens(message)
+        }
+        tokens += size
+        if size > 0 && tokens >= keep {
+            cut = after
+        }
+    }
+    let .Some(earliest) = first else { return start }
+    let over = tokens >= keep && tokens > 0
+    // Tool results alone can be over the limit. Their call is then the last place to start.
+    let place = cut ?? (if over { last ?? earliest } else { earliest })
+    if over && only_failed_tries(items, place + 1) {
+        place += 1
+    }
+    while place > start && items[place - 1].entry.kind != "compaction" && items[place - 1].messages.is_empty() {
+        place -= 1
+    }
+    place
+}
+
+/// Whether everything from `from` on is replies that were taken back, with at least one of them. The cut
+/// may then go past the last message the model still sees.
+fn only_failed_tries(items: Vec<ContextEntry>, from: u64) -> bool {
+    let hidden: Set<str> = Set.new()
+    let reply = false
+    for i in from..items.len() {
+        let entry = items[i].entry
+        if entry.kind == "compaction" {
+            return false
+        }
+        if entry.kind == "context_edit" || messages_of(entry).is_empty() {
+            continue
+        }
+        if !items[i].messages.is_empty() {
+            return false
+        }
+        let _ = hidden.insert(entry.id.clone())
+        reply = reply || message_role(entry) == .Some("assistant")
+    }
+    for i in from..items.len() {
+        let entry = items[i].entry
+        if entry.kind == "context_edit" && field_at(entry.value, "replacement") != .Some(std.json.Value.Null) && !hidden.contains(text_at(entry.value, "targetId") ?? "") {
+            return false
+        }
+    }
+    reply
+}
+
+// ---------------------------------------------------------------------------
+// The plan
+// ---------------------------------------------------------------------------
+
+/// What to sum up so that about `keep` tokens stay as they are. `None` when there's nothing to sum up.
+pub fn Session.plan_compaction(s: Session, keep: u64) -> Option<CompactionPlan> {
+    let branch = s.branch_of(s.leaf)
+    if branch.is_empty() || branch[branch.len() - 1].kind == "compaction" {
+        return .None
+    }
+    let context = s.context()
+    let items = context.entries.clone()
+    let continues = items[0].entry.kind == "compaction" && !items[0].messages.is_empty()
+    let start: u64 = if continues { 1 } else { 0 }
+    let cut = cut_at(items, start, keep)
+    if cut >= items.len() {
+        return .None
+    }
+    let turn = cut
+    if !starts_turn(items[cut]) {
+        let i = cut + 1
+        while i > start {
+            i -= 1
+            if starts_turn(items[i]) {
+                turn = i
+                break
+            }
+        }
+    }
+    let to_sum_up = conversation_of(items, start, turn)
+    let turn_start = conversation_of(items, turn, cut)
+    if to_sum_up.is_empty() && turn_start.is_empty() {
+        return .None
+    }
+    let read: Set<str> = Set.new()
+    let modified: Set<str> = Set.new()
+    if continues && field_at(items[0].entry.value, "fromHook") != .Some(std.json.Value.Bool { value: true }) && field_at(items[0].entry.value, "details") is .Some(details) {
+        add_texts(details, "readFiles", mut read)
+        add_texts(details, "modifiedFiles", mut modified)
+    }
+    for message in to_sum_up {
+        note_files(message, mut read, mut modified)
+    }
+    for message in turn_start {
+        note_files(message, mut read, mut modified)
+    }
+    .Some(CompactionPlan {
+        first_kept: items[cut].entry.id.clone(),
+        to_sum_up,
+        turn_start,
+        tokens_before: size_of(context, branch).tokens,
+        previous: if continues { text_at(items[0].entry.value, "summary") } else { .None },
+        read_files: sorted_texts(read, modified),
+        modified_files: sorted_texts(modified, Set.new<str>()),
+    })
+}
+
+/// The messages of `items[from..to]`, without system messages: the compaction carries those itself.
+fn conversation_of(items: Vec<ContextEntry>, from: u64, to: u64) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = Vec.new()
+    for i in from..to {
+        if items[i].entry.kind == "compaction" {
+            continue
+        }
+        for message in items[i].messages {
+            if text_at(message, "role") != .Some("system") {
+                out.push(message.clone())
+            }
+        }
+    }
+    out
+}
+
+fn add_texts(value: std.json.Value, key: str, mut to: Set<str>) {
+    for item in items_at(value, key) {
+        if item.as_str() is .Some(text) {
+            let _ = to.insert(text)
+        }
+    }
+}
+
+/// Notes the files a message's tool calls read and changed.
+fn note_files(message: std.json.Value, mut read: Set<str>, mut modified: Set<str>) {
+    let calls: Vec<std.json.Value> = Vec.new()
+    match text_at(message, "role") ?? "" {
+        "assistant" => calls = items_at(message, "content").filter { block => text_at(block, "type") == .Some("toolCall") },
+        // A script's own calls are kept with its result.
+        "toolResult" => if field_at(message, "nestedCalls") is .Some(nested) {
+            calls = items_at(nested, "calls")
+        },
+        _ => (),
+    }
+    for call in calls {
+        let path = text_at(field_at(call, "arguments") ?? std.json.Value.Null, "path") ?? ""
+        if path.is_empty() {
+            continue
+        }
+        match text_at(call, "name") ?? "" {
+            "read" => {
+                let _ = read.insert(path)
+            }
+            "write" | "edit" => {
+                let _ = modified.insert(path)
+            }
+            _ => (),
+        }
+    }
+}
+
+fn sorted_texts(from: Set<str>, without: Set<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for text in from.items_view() {
+        if !without.contains(text) {
+            out.push(text.clone())
+        }
+    }
+    out.sort()
+    out
+}
