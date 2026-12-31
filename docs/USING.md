@@ -139,7 +139,7 @@ serum run --mode json "tidy up the imports" |
 |---|---|
 | `LITELLM_API_BASE (or LITELLM_BASE_URL) is not set, and neither is a provider's key` | export a gateway or a key. serum doesn't read `.env` files. [providers](PROVIDERS.md) has the names |
 | `http is not allowed` | your gateway is plain `http://`. add `--allow-http`, and `--allow-private` if it's on your own network |
-| `No model given` | add `--model`. `serum --list-models` shows what you can reach |
+| `No model given` | add `--model`. `serum --list-models` shows the names |
 | `HTTP 401 from the provider` | the key is wrong or expired |
 | `trying again in 2 s (1 of 3)` | nothing. the provider is having a moment, and serum asks up to three more times |
 | `Response was truncated` | the model hit its output limit. ask for less at once |
