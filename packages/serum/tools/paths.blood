@@ -1,0 +1,211 @@
+/// serum.tools — where a path given to a tool points (pi `core/tools/path-utils.ts`).
+///
+/// Models retype file names: a plain space for the narrow one macOS puts before AM/PM, a straight
+/// apostrophe for a curly one, composed accents for decomposed ones. Tools that open an existing
+/// file try the path as written first, then those spellings.
+namespace serum.tools
+
+/// The folders paths are placed in.
+pub struct Place {
+    pub cwd: str,
+    /// What a leading `~` stands for.
+    pub home: str,
+}
+
+/// One spelling of a path, and where it points.
+pub struct PathCandidate {
+    pub spelling: str,
+    pub absolute: str,
+}
+
+/// Places `path` as written: `~` and `file://` are understood, the rest is relative to the cwd.
+pub fn resolve_path(path: str, place: Place) -> str fails { serum.agent.ToolError } {
+    let expanded = if path == "~" {
+        place.home.clone()
+    } else if path.starts_with("~/") {
+        "${place.home}/${path[2..]}"
+    } else if path.starts_with("file://") {
+        file_url_path(path)?
+    } else {
+        path.clone()
+    }
+    std.path.normalize(std.path.join(place.cwd, expanded))
+}
+
+/// The path a `file://` URL names (Node's `fileURLToPath`).
+fn file_url_path(url: str) -> str fails { serum.agent.ToolError } {
+    let rest = url[7..]
+    let start = rest.find("/") catch { NotFound => rest.len() }
+    if start > 0 && rest[0..start] != "localhost" {
+        fail serum.agent.ToolError { message: "File URL host must be \"localhost\" or empty: $url" }
+    }
+    let end = rest.len()
+    for mark in ["?", "#"] {
+        let at = rest.find(mark) catch { NotFound => end }
+        end = std.num.min(end, at)
+    }
+    let encoded = if start < end { rest[start..end].clone() } else { "/" }
+    if encoded.contains("%2F") || encoded.contains("%2f") {
+        fail serum.agent.ToolError { message: "File URL path must not include encoded / characters: $url" }
+    }
+    let path = ""
+    std.url.decode_segment(encoded, mut path) catch {
+        std.Malformed { .. } => fail serum.agent.ToolError { message: "File URL path is malformed: $url" }
+    }
+    path
+}
+
+/// The places `path` may mean, in the order to try them, without repeats. The first is the path as
+/// written; only what the model typed is varied, never the cwd or home folder.
+pub fn read_candidates(path: str, place: Place) -> Vec<PathCandidate> fails { serum.agent.ToolError } {
+    let found: Vec<PathCandidate> = []
+    found.push(PathCandidate { spelling: path.clone(), absolute: resolve_path(path, place)? })
+    let is_url = path.starts_with("file://")
+    let typed = if is_url { found[0].absolute.clone() } else { path.clone() }
+    for form in forms(typed) {
+        let spelling = if is_url { file_url(form) } else { form.clone() }
+        let absolute = if is_url { form.clone() } else { resolve_path(form, place)? }
+        let seen = found.any { c => c.absolute == absolute }
+        if !seen {
+            found.push(PathCandidate { spelling, absolute })
+        }
+    }
+    found
+}
+
+fn file_url(path: str) -> str {
+    let url = "file://"
+    let first = true
+    for name in path.split("/") {
+        if !first {
+            url.push("/")
+        }
+        first = false
+        std.url.encode_component(mut url, name)
+    }
+    url
+}
+
+/// `path`'s spellings, then those of `path` with its Unicode spaces as plain ones.
+fn forms(path: str) -> Vec<str> {
+    let plain = ""
+    for c in path.chars() {
+        plain.push_scalar(if is_unicode_space(c) { 0x20 } else { c })
+    }
+    let all = spellings(path)
+    for form in spellings(plain) {
+        all.push(form.clone())
+    }
+    all
+}
+
+fn is_unicode_space(c: std.text.Char) -> bool {
+    let u: u32 = c
+    u == 0xA0 || (u >= 0x2000 && u <= 0x200A) || u == 0x202F || u == 0x205F || u == 0x3000
+}
+
+/// `path`, then the spellings macOS gives names that people type otherwise.
+fn spellings(path: str) -> Vec<str> {
+    let decomposed = decompose(path)
+    [
+        path.clone(),
+        narrow_meridiem_space(path),
+        decomposed.clone(),
+        path.replace("'", "\u{2019}"),
+        decomposed.replace("'", "\u{2019}"),
+    ]
+}
+
+/// Puts a narrow no-break space before `AM.` and `PM.`, in either case, as screenshot names have.
+fn narrow_meridiem_space(path: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for at in 0..path.len() {
+        if at + 4 <= path.len() && path.byte(at) == ' ' && path.byte(at + 3) == '.' {
+            let letter = path.byte(at + 1) | 0x20
+            if (letter == 'a' || letter == 'p') && (path.byte(at + 2) | 0x20) == 'm' {
+                out.push(path[from..at])
+                out.push("\u{202F}")
+                from = at + 1
+            }
+        }
+    }
+    out.push(path[from..])
+    out
+}
+
+/// Unicode NFD: every character fully decomposed, combining marks in canonical order.
+fn decompose(text: str) -> str {
+    let scalars: Vec<std.text.Char> = []
+    for c in text.chars() {
+        push_decomposed(c, mut scalars)
+    }
+    // Marks move before a mark of a higher class, never past a class 0 character.
+    for i in 1..scalars.len() {
+        let class = std.text.combining_class(scalars[i])
+        let at = i
+        while class > 0 && at > 0 && std.text.combining_class(scalars[at - 1]) > class {
+            scalars.swap(at - 1, at)
+            at -= 1
+        }
+    }
+    let out = ""
+    for c in scalars {
+        out.push_scalar(c)
+    }
+    out
+}
+
+fn push_decomposed(c: std.text.Char, mut out: Vec<std.text.Char>) {
+    match std.text.decompose(c) {
+        .None => out.push(c),
+        .Some(d) => {
+            match d {
+                std.text.Decomposition.Single(a) => push_decomposed(a, mut out),
+                std.text.Decomposition.Pair(a, b) => {
+                    push_decomposed(a, mut out)
+                    push_decomposed(b, mut out)
+                }
+            }
+        }
+    }
+}
+
+/// The first of `path`'s candidates that names an entry. A folder or a dangling link counts, so
+/// the tool reports why it can't use that one instead of opening another file.
+pub fn find_file(path: str, place: Place) -> PathCandidate needs { std.sys.Fs } fails { serum.agent.ToolError } {
+    let candidates = read_candidates(path, place)?
+    for candidate in candidates {
+        let there = try {
+            let _ = std.sys.Fs.lstat(candidate.absolute)?
+            true
+        } catch {
+            e => {
+                if e.kind != std.sys.IoKind.NotFound {
+                    fail io_failure(e, "lstat '${candidate.absolute}'")
+                }
+                false
+            }
+        }
+        if there {
+            return candidate.clone()
+        }
+    }
+    fail io_failure(
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, path: "" },
+        "access '${candidates[0].absolute}'",
+    )
+}
+
+/// A file error worded like Node's, which is what pi's models see. `action` is the failed call.
+pub fn io_failure(error: std.sys.IoError, action: str) -> serum.agent.ToolError {
+    let reason = match error.kind {
+        std.sys.IoKind.NotFound => "ENOENT: no such file or directory",
+        std.sys.IoKind.Denied => "EACCES: permission denied",
+        std.sys.IoKind.NotPermitted => "EPERM: operation not permitted",
+        std.sys.IoKind.NotDir => "ENOTDIR: not a directory",
+        std.sys.IoKind.IsDir => "EISDIR: illegal operation on a directory",
+        other => std.text.show(other),
+    }
+    serum.agent.ToolError { message: "$reason, $action" }
+}
