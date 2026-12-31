@@ -40,10 +40,10 @@ git clone https://github.com/sourceblender/serum.git
 cd serum
 blood test
 blood check
-blood run
+blood run serum.main -- --help
 ```
 
-`blood run` currently prints a placeholder banner. The first demo milestone is `serum run "prompt"` streaming tokens through an OpenAI-compatible provider.
+To stream one prompt through an OpenAI-compatible gateway, set `LITELLM_API_BASE`, `LITELLM_API_KEY` and `LITELLM_MODEL`, then run `blood run serum.main -- run "prompt"`. Add `--allow-private` when the gateway is on a private network.
 
 ## Development
 
