@@ -1,0 +1,249 @@
+/// Signing in to Amazon, against Amazon's own library for JavaScript, which pi uses. `test_data/aws_logins.jsonl`
+/// holds made-up settings, what that library asked for and which keys it found; `aws_signatures.jsonl` requests
+/// it signed; `aws_frames.txt` frames it encoded.
+namespace serum.ai
+
+fn case_pairs(v: std.json.Value) -> Vec<(str, str)> {
+    litellm_list_items(v).map { pair => (litellm_list_items(pair)[0].as_str() ?? "", litellm_list_items(pair)[1].as_str() ?? "") }
+}
+
+test "aws: signatures are Amazon's" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/ai/test_data/aws_signatures.jsonl")?.lines() {
+            let case = std.json.Value.parse(line)?
+            let own = inside(case, "keys")
+            let keys = AwsKeys { id: case_text(own, "id"), secret: case_text(own, "secret"), session: case_text(own, "session") }
+            let signed = aws_signed(keys, case_text(case, "area"), case_text(case, "service"), case_number(case, "now") ?? 0, case_text(case, "url"), case_pairs(inside(case, "headers")), case_text(case, "body"))?
+            for (name, value) in case_pairs(inside(case, "want")) {
+                std.test.assert_eq_str("$name of $line", (signed.filter { header => header.0 == name })[0].1, value)
+            }
+            count += 1
+        }
+        assert count > 0
+    }
+}
+
+fn read_all(pieces: Vec<Vec<u8>>) -> str {
+    let frames = AwsFrames {}
+    let out = ""
+    try {
+        for piece in pieces {
+            frames.push(piece.view_of())
+            loop {
+                let .Some(event) = frames.next()? else { break () }
+                out.push("${event.event} ${event.id} ${event.data}\n")
+            }
+        }
+    } catch {
+        BadFrame { why } => out.push(why),
+    }
+    if frames.is_empty() { out } else { "${out}(more)" }
+}
+
+test "aws: frames are read whole, in any pieces, and never damaged" {
+    provide { std.sys.Host } {
+        let whole: Vec<u8> = []
+        for line in std.sys.Fs.read_text("packages/ai/test_data/aws_frames.txt")?.lines() {
+            whole.append_cloned(std.enc.base64_decode_vec(line, std.enc.Base64.Standard)?)
+        }
+        let want = "messageStart  {\"role\":\"assistant\",\"p\":\"abc\"}\ncontentBlockDelta  {\"delta\":{\"text\":\"é😀\"},\"contentBlockIndex\":0}\nexception throttlingException {\"message\":\"slow\"}\nexception InternalFailure {\"message\":\"it \\\"broke\\\"\"}\nempty  \n"
+        for size in [1u64, 2, 7, 100, 5000] {
+            let pieces: Vec<Vec<u8>> = []
+            let at: u64 = 0
+            while at < whole.len() {
+                let end = std.num.min<u64>(at + size, whole.len())
+                pieces.push(whole.slice(at, end))
+                at = end
+            }
+            std.test.assert_eq_str("in pieces of $size", read_all(pieces), want)
+        }
+        assert read_all([whole.slice(0, whole.len() - 1)]).ends_with("(more)")
+        for at in 0..128u64 {
+            let bent = whole.clone()
+            bent[at] = bent[at] ^ 1
+            let text = read_all([bent])
+            assert !text.starts_with("messageStart") && !text.contains("contentBlockDelta")
+        }
+    }
+}
+
+/// `Action=x&Name=a%20b` as `Action=x`, `Name=a b`, in order.
+fn form_fields(form: str) -> str {
+    let fields: Vec<str> = []
+    for part in form.split("&") {
+        let field = ""
+        std.url.decode_component(part, mut field) catch { std.Malformed { .. } => field = "(broken)" }
+        if !part.is_empty() {
+            fields.push(field)
+        }
+    }
+    fields.sort()
+    std.text.join(fields, "\n")
+}
+
+fn sent_header(request: FetchRequest, name: str) -> str {
+    for header in request.headers {
+        if header.0 == name {
+            return header.1.clone()
+        }
+    }
+    ""
+}
+
+/// One that can't be written shows up as a difference.
+fn keep_file(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.write_text(path, text)?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("can't write $path"),
+    }
+}
+
+/// Goes through the settings in `file`, and prints where we ask for something else than Amazon's library or end
+/// up with other keys.
+fn logins_as_amazon(file: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let count: u64 = 0
+    let wrong: u64 = 0
+    for line in std.sys.Fs.read_text(file)?.lines() {
+        let case = std.json.Value.parse(line.replace("{HOME}", "/home/me"))?
+        let settings = AwsSettings {}
+        settings.values.insert("HOME", "/home/me")
+        for name in AWS_VARIABLES {
+            if case_str(inside(case, "env"), name) is .Some(value) {
+                settings.values.insert(name.clone(), value.clone())
+            }
+        }
+        let answers = case_list(case, "asked").map { one => Fetched { status: (case_number(one, "status") ?? 0).to_u16(), body: case_text(one, "body") } }
+        let files = inside(case, "files")
+        let paths = if files is .Object { keys, .. } { keys.view_of().to_vec() } else { [] }
+        let asked: std.sync.Shared<std.sync.Mutex<Vec<FetchRequest>>> = std.sync.Shared.new_mutex([])
+        let found = provide { std.sys.MemFs, Fetch.Canned(answers, asked.share()), crypto.Unaudited } {
+            for path in paths {
+                keep_file(path, case_text(files, path))
+            }
+            aws_keys(settings, 1_798_758_097)
+        }
+        let ours = asked.with_mutex { seen => seen.clone() }.map { one =>
+            let signed = sent_header(one, "authorization")
+            let is_signed = signed.starts_with("AWS4")
+            let token = if is_signed { "" } else if signed.is_empty() { sent_header(one, "x-amz-sso_bearer_token") } else { signed.clone() }
+            let by = if is_signed { signed[signed.find("=") ?? 0..signed.find(",") ?? 0].clone().replace("/20261231/", "/")[1..].clone() } else { "" }
+            "${one.url}\n${form_fields(one.form)}\n$token\n$by"
+        }
+        std.sync.Shared.release_mutex(move asked)
+        let pis = case_list(case, "asked").map { one =>
+            "${case_text(one, "url")}\n${std.text.join(words(inside(one, "form")), "\n")}\n${case_text(one, "token")}\n${case_text(one, "signed")}"
+        }
+        let want = case_list(case, "want")
+        let keys = if want.is_empty() { "none" } else { "${want[0].as_str() ?? ""} ${want[1].as_str() ?? ""} ${want[2].as_str() ?? ""} ${want[3].as_u64() ?? 0}" }
+        let (got, why) = match found {
+            .Ok(one) => ("${one.id} ${one.secret} ${one.session} ${one.ends_at ?? 0}", ""),
+            .Err(none) => ("none", none.why.clone()),
+        }
+        for problem in [differs("asked", std.text.join(ours, "\n--\n"), std.text.join(pis, "\n--\n")), differs("keys", got, keys)] {
+            if problem is .Some(text) {
+                std.sys.Stdio.eprintln("login ${count}: $text\n  why: $why")
+                wrong += 1
+            }
+        }
+        count += 1
+    }
+    std.sys.Stdio.eprintln("$wrong differences in $count")
+    if wrong == 0 { count } else { 0 }
+}
+
+test "aws: the same settings ask for the same things and give the same keys" {
+    provide { std.sys.Host } {
+        assert logins_as_amazon("packages/ai/test_data/aws_logins.jsonl")? > 0
+    }
+}
+
+const BEDROCK_HI: str = "event: messageStart\ndata: {\"role\":\"assistant\"}\n\nevent: contentBlockDelta\ndata: {\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}\n\nevent: messageStop\ndata: {\"stopReason\":\"end_turn\"}\n\n"
+
+/// The last reply to `prompts` prompts, sent `wait_s` apart.
+fn asked_bedrock(settings: AwsSettings, prompts: u64, wait_s: u64) -> AssistantMessage needs { Wire, crypto.Crypto, Fetch, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Clock.TestControl, std.tasks.Tasks } {
+    let last = AssistantMessage {}
+    let model = Model { id: "amazon.nova-pro", api: BEDROCK_API, provider: "amazon-bedrock", base_url: "https://bedrock-runtime.eu-west-1.amazonaws.com" }
+    provide { Wire.Signed(settings) } {
+        for i in 0..prompts {
+            if i > 0 {
+                std.sys.Clock.Test.advance(std.time.seconds(wait_s.to_i64()))
+            }
+            let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
+            let sink = channel.sink()
+            last = stream_reply(model, user_context("hi"), RequestOptions { api_key: AWS_LOGIN }, sink)
+            std.sync.Sink.release(move sink)
+            std.sync.Channel.release(move channel)
+        }
+    }
+    last
+}
+
+/// Prompts sent one after another, `wait_s` apart, with what the variables lead to.
+fn with_aws(variables: Vec<(str, str)>, answers: Vec<Fetched>, prompts: u64, wait_s: u64, status: u16) -> LoginRun needs { std.tasks.Tasks } {
+    let settings = AwsSettings {}
+    for (name, value) in variables {
+        settings.values.insert(name.clone(), value.clone())
+    }
+    let script = wire_script([BEDROCK_HI])
+    script.with_mutex { state => state.status = status }
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let last = provide { std.sys.MemFs, std.sys.Process.Test, crypto.Unaudited, std.sys.Clock.Test, Wire.Canned(script.share()), Fetch.Canned(answers.clone(), asked.share()) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_798_758_000))
+        asked_bedrock(settings, prompts, wait_s)
+    }
+    let run = LoginRun { message: last, sent: script.with_mutex { state => state.requests.clone() }, asked: asked.with_mutex { seen => seen.clone() } }
+    std.sync.Shared.release_mutex(move script)
+    std.sync.Shared.release_mutex(move asked)
+    run
+}
+
+fn signed_by(run: LoginRun, at: u64) -> str {
+    for header in run.sent[at].headers {
+        if header.0 == "authorization" {
+            return (header.1.split("/")[0]).replace("AWS4-HMAC-SHA256 Credential=", "")
+        }
+    }
+    ""
+}
+
+fn container_said(id: str) -> Fetched {
+    Fetched { status: 200, body: "{\"AccessKeyId\":\"$id\",\"SecretAccessKey\":\"s\",\"Token\":\"t\",\"Expiration\":\"2027-01-01T00:00:00Z\"}" }
+}
+
+test "aws: keys serve until five minutes before they run out, or until Amazon refuses them" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let from = [("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/keys")].to_vec()
+        // They run out 3,600 seconds after the first prompt.
+        let answers = [container_said("one"), container_said("two")].to_vec()
+        let left: u64 = 1_798_761_600 - 1_798_758_000
+        let soon = with_aws(from, answers, 2, left - 301, 200)
+        assert soon.asked.len() == 1 && signed_by(soon, 0) == "one" && signed_by(soon, 1) == "one"
+        assert soon.message.stop_reason == StopReason.Stop
+        let later = with_aws(from, answers, 2, left - 300, 200)
+        assert later.asked.len() == 2 && signed_by(later, 1) == "two"
+        let taken_back = with_aws(from, answers, 2, 1, 403)
+        assert taken_back.asked.len() == 2 && signed_by(taken_back, 1) == "two"
+        // Any other trouble isn't about the keys.
+        assert with_aws(from, answers, 2, 1, 429).asked.len() == 1
+    }
+}
+
+test "aws: without keys no prompt is sent, and it says why" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let lost = with_aws([("AWS_PROFILE", "work"), ("HOME", "/home/me")], [], 1, 0, 200)
+        assert lost.sent.is_empty()
+        std.test.assert_eq_str("why", lost.message.error_message ?? "", "There is no AWS profile work in ~/.aws.")
+        let elsewhere = with_aws([("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://127.0.0.evil.test/c"), ("AWS_CONTAINER_AUTHORIZATION_TOKEN", "secret")], [], 1, 0, 200)
+        assert elsewhere.sent.is_empty() && elsewhere.asked.is_empty()
+    }
+}
+
+test "aws: a proxy that signs by itself gets made-up keys" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let run = with_aws([("AWS_BEDROCK_SKIP_AUTH", "1"), ("AWS_ACCESS_KEY_ID", "real"), ("AWS_SECRET_ACCESS_KEY", "real")], [], 1, 0, 200)
+        assert signed_by(run, 0) == "dummy-access-key" && run.asked.is_empty()
+    }
+}

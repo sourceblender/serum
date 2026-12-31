@@ -207,14 +207,29 @@ fn xml_text(xml: str, name: str) -> str {
     xml[from..to].clone()
 }
 
+/// Why there are no keys.
+struct NoKeys {
+    why: str,
+    /// Someone said no. Then nobody else is asked: they could answer for another account.
+    is_final: bool = false,
+}
+
+fn no_keys(why: str) -> Result<AwsKeys, NoKeys> {
+    Result.Err(NoKeys { why: why.clone() })
+}
+
+fn turned_down(why: str) -> Result<AwsKeys, NoKeys> {
+    Result.Err(NoKeys { why: why.clone(), is_final: true })
+}
+
 /// Asks Amazon for the keys of a role. With `keys` the request is signed.
-fn aws_role(given: str, form: str, keys: Option<AwsKeys>, now_s: u64) -> Result<AwsKeys, str> needs { Fetch, crypto.Crypto } {
+fn aws_role(given: str, form: str, keys: Option<AwsKeys>, now_s: u64) -> Result<AwsKeys, NoKeys> needs { Fetch, crypto.Crypto } {
     let area = if given.is_empty() { "us-east-1" } else { given.clone() }
     let url = "https://sts.$area.amazonaws.com${if area.starts_with("cn-") { ".cn" } else { "" }}/"
     let headers: Vec<(str, str)> = match keys {
         .Some(own) => {
             let signed = aws_signed(own, area, "sts", now_s, url, [("content-type", FORM_TYPE)], form) catch {
-                _ => return Result.Err(NOT_SIGNED),
+                why => return turned_down("$NOT_SIGNED ($why)"),
             }
             // The form brings its own.
             signed.filter { header => header.0 != "content-type" }
@@ -223,12 +238,12 @@ fn aws_role(given: str, form: str, keys: Option<AwsKeys>, now_s: u64) -> Result<
     }
     let answer = fetch_with_retry(FetchRequest { url, form: form.clone(), headers })
     if answer.failure is .Some(why) {
-        return Result.Err("Connection error: Amazon's sign-in didn't answer (${why})")
+        return turned_down("Connection error: Amazon's sign-in didn't answer (${why})")
     }
     let id = xml_text(answer.body, "AccessKeyId")
     if answer.status != 200 || id.is_empty() {
         let why = xml_text(answer.body, "Message")
-        return Result.Err("Amazon refused the role (${if why.is_empty() { "HTTP ${answer.status}" } else { why }}).")
+        return turned_down("Amazon refused the role (${if why.is_empty() { "HTTP ${answer.status}" } else { why }}).")
     }
     Result.Ok(AwsKeys {
         id,
@@ -243,36 +258,39 @@ fn role_form(action: str, role: str, session: str) -> str {
 }
 
 /// The keys of a role for a token in a file, as Kubernetes and CI hand them out.
-fn web_identity_keys(settings: AwsSettings, file: str, role: str, session: str, now_s: u64) -> Result<AwsKeys, str> needs { Fetch, crypto.Crypto, std.sys.Fs } {
-    let token = std.sys.Fs.read_text(file) ?? return Result.Err("Can't read the Amazon web identity token in ${file}.")
+fn web_identity_keys(settings: AwsSettings, file: str, role: str, session: str, now_s: u64) -> Result<AwsKeys, NoKeys> needs { Fetch, crypto.Crypto, std.sys.Fs } {
+    let token = std.sys.Fs.read_text(file) ?? return turned_down("Can't read the Amazon web identity token in ${file}.")
     aws_role(settings.area(), "${role_form("AssumeRoleWithWebIdentity", role, session)}&WebIdentityToken=${aws_encoded(token.trim())}", Option.None, now_s)
 }
 
 /// The keys of someone signed in with `aws sso login`.
-fn sso_keys(settings: AwsSettings, name: str, profile: std.Map<str, str>, now_s: u64) -> Result<AwsKeys, str> needs { Fetch, std.sys.Fs } {
+fn sso_keys(settings: AwsSettings, name: str, profile: std.Map<str, str>, now_s: u64) -> Result<AwsKeys, NoKeys> needs { Fetch, std.sys.Fs } {
     let again = "Run `aws sso login --profile $name` to sign in again."
     let session = profile.lookup("sso_session") ?? ""
     let shared = if session.is_empty() { profile.clone() } else { aws_section(settings.file("AWS_CONFIG_FILE", "config"), "sso-session $session") }
     let area = shared.lookup("sso_region") ?? ""
+    if area.is_empty() {
+        return turned_down("The AWS profile $name doesn't say in which region its sign-in is.")
+    }
     let named = if session.is_empty() { profile.lookup("sso_start_url") ?? "" } else { session }
     let file = "${settings.get("HOME")}/.aws/sso/cache/${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(named).view_of()))}.json"
-    let text = std.sys.Fs.read_text(file) ?? return Result.Err("The AWS profile $name isn't signed in. $again")
+    let text = std.sys.Fs.read_text(file) ?? return turned_down("The AWS profile $name isn't signed in. $again")
     let saved = std.json.Value.parse(text) ?? std.json.Value.Null
     let token = litellm_string_field(saved, "accessToken")
     if token.is_empty() || (seconds_at(litellm_string_field(saved, "expiresAt")) ?? 0) <= now_s {
-        return Result.Err("The sign-in of the AWS profile $name has run out. $again")
+        return turned_down("The sign-in of the AWS profile $name has run out. $again")
     }
     let answer = fetch_with_retry(FetchRequest {
         url: "https://portal.sso.$area.amazonaws.com/federation/credentials?role_name=${aws_encoded(profile.lookup("sso_role_name") ?? "")}&account_id=${aws_encoded(profile.lookup("sso_account_id") ?? "")}",
         headers: [("x-amz-sso_bearer_token", token)],
     })
     if answer.failure is .Some(why) {
-        return Result.Err("Connection error: Amazon's sign-in didn't answer (${why})")
+        return turned_down("Connection error: Amazon's sign-in didn't answer (${why})")
     }
     let role = inside(std.json.Value.parse(answer.body) ?? std.json.Value.Null, "roleCredentials")
     let id = litellm_string_field(role, "accessKeyId")
     if id.is_empty() {
-        return Result.Err("Amazon refused the sign-in of the AWS profile $name (HTTP ${answer.status}). $again")
+        return turned_down("Amazon refused the sign-in of the AWS profile $name (HTTP ${answer.status}). $again")
     }
     Result.Ok(AwsKeys {
         id,
@@ -283,31 +301,47 @@ fn sso_keys(settings: AwsSettings, name: str, profile: std.Map<str, str>, now_s:
 }
 
 /// What a program named in the profile prints.
-fn process_keys(name: str, command: str) -> Result<AwsKeys, str> needs { std.sys.Process } {
+fn process_keys(name: str, command: str, now_s: u64) -> Result<AwsKeys, NoKeys> needs { std.sys.Process } {
     let ran = std.sys.Process.run(std.sys.Command { args: ["-c", command.clone()], timeout_ns: 60_000_000_000, ..std.sys.command("/bin/sh") }) catch {
-        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return Result.Err("The credential_process of the AWS profile $name failed."),
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return no_keys("The credential_process of the AWS profile $name failed."),
     }
-    match aws_json_keys(ran.stdout, "SessionToken") {
-        .Some(keys) => Result.Ok(keys.clone()),
-        .None => Result.Err("The credential_process of the AWS profile $name printed no keys."),
+    let version = litellm_u64_field(std.json.Value.parse(ran.stdout) ?? std.json.Value.Null, "Version")
+    let .Some(keys) = aws_json_keys(ran.stdout, "SessionToken") else {
+        return no_keys("The credential_process of the AWS profile $name printed no keys.")
     }
+    if version != 1 {
+        return no_keys("The credential_process of the AWS profile $name printed keys in a form Serum doesn't know.")
+    }
+    if keys.ends_at is .Some(end) && end < now_s {
+        return no_keys("The credential_process of the AWS profile $name printed keys that have run out.")
+    }
+    Result.Ok(keys)
 }
 
 /// Only these get the token over plain HTTP: the machine itself, and Amazon's own addresses for containers.
-const CONTAINER_HOSTS: Vec<str> = ["localhost", "127.0.0.1", "[::1]", "169.254.170.2", "169.254.170.23", "[fd00:ec2::23]"]
+const CONTAINER_HOSTS: Vec<str> = ["localhost", "[::1]", "169.254.170.2", "169.254.170.23", "[fd00:ec2::23]"]
+
+/// Any address from 127.0.0.0 to 127.255.255.255.
+fn is_loopback(host: str) -> bool {
+    let parts = host.split(".")
+    parts.len() == 4 && parts[0] == "127" && !parts.any { part => (std.num.parse_u64(part) ?? 256) > 255 }
+}
 
 /// The keys Amazon gives a container.
-fn container_keys(settings: AwsSettings) -> Result<AwsKeys, str> needs { Fetch, std.sys.Fs } {
+fn container_keys(settings: AwsSettings) -> Result<AwsKeys, NoKeys> needs { Fetch, std.sys.Fs } {
     let relative = settings.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
     let url = if relative.is_empty() { settings.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") } else { "http://169.254.170.2$relative" }
+    if url.is_empty() {
+        return no_keys("Amazon's container keys are asked for, and no AWS_CONTAINER_CREDENTIALS_ variable says where they are.")
+    }
     let host = host_name(url)
     let bare = if host.starts_with("[") { host[0..(host.find("]") ?? host.len() - 1) + 1].clone() } else { host.split(":")[0].clone() }
     let plain = !url.starts_with("https://")
-    if plain && !(url.starts_with("http://") && CONTAINER_HOSTS.contains(bare)) {
-        return Result.Err("AWS_CONTAINER_CREDENTIALS_FULL_URI is neither https nor an address of this machine.")
+    if plain && !(url.starts_with("http://") && (CONTAINER_HOSTS.contains(bare) || is_loopback(bare))) {
+        return no_keys("AWS_CONTAINER_CREDENTIALS_FULL_URI is neither https nor an address of this machine.")
     }
     let file = settings.get("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")
-    let token = if file.is_empty() { settings.get("AWS_CONTAINER_AUTHORIZATION_TOKEN") } else { (std.sys.Fs.read_text(file) ?? return Result.Err("Can't read the container's token in ${file}.")).trim() }
+    let token = if file.is_empty() { settings.get("AWS_CONTAINER_AUTHORIZATION_TOKEN") } else { (std.sys.Fs.read_text(file) ?? return no_keys("Can't read the container's token in ${file}.")).trim() }
     let answer = fetch_with_retry(FetchRequest {
         url,
         headers: if token.is_empty() { [] } else { [("authorization", token)] },
@@ -315,11 +349,11 @@ fn container_keys(settings: AwsSettings) -> Result<AwsKeys, str> needs { Fetch, 
         allow_private_ips: true,
     })
     if answer.failure is .Some(why) {
-        return Result.Err("Connection error: the container's sign-in didn't answer (${why})")
+        return turned_down("Connection error: the container's sign-in didn't answer (${why})")
     }
     match aws_json_keys(answer.body, "Token") {
         .Some(keys) if answer.status == 200 => Result.Ok(keys.clone()),
-        _ => Result.Err("The container's sign-in gave no keys (HTTP ${answer.status})."),
+        _ => turned_down("The container's sign-in gave no keys (HTTP ${answer.status})."),
     }
 }
 
@@ -327,67 +361,95 @@ fn entry(profile: std.Map<str, str>, name: str) -> str {
     profile.lookup(name) ?? ""
 }
 
-/// The keys of the profile `name`. `through` holds the profiles that led here.
-fn profile_keys(settings: AwsSettings, name: str, through: Vec<str>, now_s: u64) -> Result<AwsKeys, str> needs { Fetch, crypto.Crypto, std.sys.Fs, std.sys.Process } {
+/// The keys of the profile `name`. `through` holds the profiles that led here. The first of them said in which
+/// region `at` all their roles are asked for.
+fn profile_keys(settings: AwsSettings, name: str, through: Vec<str>, at: str, now_s: u64) -> Result<AwsKeys, NoKeys> needs { Fetch, crypto.Crypto, std.sys.Fs, std.sys.Process } {
     let profile = settings.profile(name)
     let role = entry(profile, "role_arn")
     let source = entry(profile, "source_profile")
+    let named = entry(profile, "credential_source")
     let own = AwsKeys { id: entry(profile, "aws_access_key_id"), secret: entry(profile, "aws_secret_access_key"), session: entry(profile, "aws_session_token") }
     let has_own = !own.id.is_empty() && !own.secret.is_empty()
-    // A profile can name itself as the source: a role taken on with its own keys.
-    if !role.is_empty() && !source.is_empty() && !(through.contains(name) && has_own) {
-        if through.contains(name) {
-            return Result.Err("The AWS profile $name gets its keys from itself.")
+    // The keys of a profile that others lead to come before its role. It can even be its own source.
+    if has_own && !through.is_empty() {
+        return Result.Ok(own)
+    }
+    if !role.is_empty() && source.is_empty() != named.is_empty() {
+        if !named.is_empty() && named != "Environment" && named != "EcsContainer" {
+            return no_keys("The AWS profile $name gets its keys from $named, which Serum can't do yet.")
         }
         if !entry(profile, "mfa_serial").is_empty() {
-            return Result.Err("The AWS profile $name asks for a code from an MFA device, which Serum can't do yet.")
+            return turned_down("The AWS profile $name asks for a code from an MFA device, which Serum can't do yet.")
         }
+        if through.contains(source) {
+            return no_keys("The AWS profile $source gets its keys from itself.")
+        }
+        let own_area = entry(profile, "region")
+        let area = if !at.is_empty() { at.clone() } else if own_area.is_empty() { settings.area() } else { own_area }
         let seen = through.clone()
-        seen.push(name.clone())
-        let keys = match profile_keys(settings, source, seen, now_s) {
+        seen.push(source.clone())
+        let before: Result<AwsKeys, NoKeys> = match named {
+            "" => profile_keys(settings, source, seen, if area.is_empty() { "us-east-1" } else { area.clone() }, now_s),
+            "Environment" => match settings.own_keys() {
+                .Some(found) => Result.Ok(found.clone()),
+                .None => no_keys("The AWS profile $name wants the keys in the environment, and there are none."),
+            },
+            _ => container_keys(settings),
+        }
+        let keys = match before {
             .Ok(found) => found.clone(),
             .Err(why) => return Result.Err(why.clone()),
         }
         let outside = entry(profile, "external_id")
         let length = entry(profile, "duration_seconds")
-        let form = "${role_form("AssumeRole", role, entry(profile, "role_session_name"))}${if length.is_empty() { "" } else { "&DurationSeconds=${aws_encoded(length)}" }}${if outside.is_empty() { "" } else { "&ExternalId=${aws_encoded(outside)}" }}"
-        let area = if entry(profile, "region").is_empty() { settings.area() } else { entry(profile, "region") }
+        let form = "${role_form("AssumeRole", role, entry(profile, "role_session_name"))}&DurationSeconds=${if length.is_empty() { "3600" } else { aws_encoded(length) }}${if outside.is_empty() { "" } else { "&ExternalId=${aws_encoded(outside)}" }}"
         return aws_role(area, form, Option.Some(keys), now_s)
     }
     if has_own {
         return Result.Ok(own)
     }
-    if !entry(profile, "web_identity_token_file").is_empty() {
-        return web_identity_keys(settings, entry(profile, "web_identity_token_file"), role, entry(profile, "role_session_name"), now_s)
+    if !entry(profile, "web_identity_token_file").is_empty() && !role.is_empty() {
+        let session = entry(profile, "role_session_name")
+        return web_identity_keys(settings, entry(profile, "web_identity_token_file"), role, if session.is_empty() { settings.get("AWS_ROLE_SESSION_NAME") } else { session }, now_s)
     }
     if !entry(profile, "credential_process").is_empty() {
-        return process_keys(name, entry(profile, "credential_process"))
+        return process_keys(name, entry(profile, "credential_process"), now_s)
     }
     if !entry(profile, "sso_session").is_empty() || !entry(profile, "sso_start_url").is_empty() {
         return sso_keys(settings, name, profile, now_s)
     }
-    Result.Err(if profile.len() == 0 { "There is no AWS profile $name in ~/.aws." } else { "The AWS profile $name has no keys, and no way to get them that Serum knows." })
+    no_keys(if profile.len() == 0 { "There is no AWS profile $name in ~/.aws." } else { "The AWS profile $name has no keys, and no way to get them that Serum knows." })
+}
+
+/// The keys in the environment itself.
+fn AwsSettings.own_keys(settings: AwsSettings) -> Option<AwsKeys> {
+    let own = AwsKeys { id: settings.get("AWS_ACCESS_KEY_ID"), secret: settings.get("AWS_SECRET_ACCESS_KEY"), session: settings.get("AWS_SESSION_TOKEN") }
+    if own.id.is_empty() || own.secret.is_empty() { Option.None } else { Option.Some(own) }
 }
 
 /// The keys to sign with, from the first place that has some.
-fn aws_keys(settings: AwsSettings, now_s: u64) -> Result<AwsKeys, str> needs { Fetch, crypto.Crypto, std.sys.Fs, std.sys.Process } {
+fn aws_keys(settings: AwsSettings, now_s: u64) -> Result<AwsKeys, NoKeys> needs { Fetch, crypto.Crypto, std.sys.Fs, std.sys.Process } {
     if settings.get("AWS_BEDROCK_SKIP_AUTH") == "1" {
         // For a proxy that signs in by itself.
         return Result.Ok(AwsKeys { id: "dummy-access-key", secret: "dummy-secret-key" })
     }
-    let own = AwsKeys { id: settings.get("AWS_ACCESS_KEY_ID"), secret: settings.get("AWS_SECRET_ACCESS_KEY"), session: settings.get("AWS_SESSION_TOKEN") }
-    if !own.id.is_empty() && !own.secret.is_empty() {
+    if settings.own_keys() is .Some(own) {
         return Result.Ok(own)
     }
-    let name = settings.get("AWS_PROFILE")
-    if !name.is_empty() {
-        return profile_keys(settings, name, [], now_s)
+    let asked = settings.get("AWS_PROFILE")
+    let found = profile_keys(settings, if asked.is_empty() { "default" } else { asked.clone() }, [], "", now_s)
+    if found is .Ok(_) | .Err(NoKeys { is_final: true, .. }) {
+        return found
     }
     let file = settings.get("AWS_WEB_IDENTITY_TOKEN_FILE")
-    if !file.is_empty() {
-        return web_identity_keys(settings, file, settings.get("AWS_ROLE_ARN"), settings.get("AWS_ROLE_SESSION_NAME"), now_s)
+    let role = settings.get("AWS_ROLE_ARN")
+    if !file.is_empty() && !role.is_empty() {
+        return web_identity_keys(settings, file, role, settings.get("AWS_ROLE_SESSION_NAME"), now_s)
     }
-    container_keys(settings)
+    if !settings.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI").is_empty() || !settings.get("AWS_CONTAINER_CREDENTIALS_FULL_URI").is_empty() {
+        return container_keys(settings)
+    }
+    found
 }
 
 /// Signs each request that goes to Amazon, and sends it on. Keys that end serve until shortly before, and are
@@ -403,13 +465,13 @@ pub layer Wire.Signed(settings: AwsSettings): Wire needs { Wire, Fetch, crypto.C
         if (keys.ends_at ?? 0) <= now_s + TOKEN_MARGIN_S {
             keys = match aws_keys(settings, now_s) {
                 .Ok(found) => found.clone(),
-                .Err(why) => return WireOutcome { failure: Option.Some(why) },
+                .Err(none) => return WireOutcome { failure: Option.Some(none.why.clone()) },
             }
             kept.with_mutex { one => one = keys.clone() }
         }
         let area = if asked.is_empty() { settings.area() } else { asked }
         let headers = aws_signed(keys, if area.is_empty() { "us-east-1" } else { area }, "bedrock", now_s, request.url, request.headers, request.body) catch {
-            _ => return WireOutcome { failure: Option.Some(NOT_SIGNED) },
+            why => return WireOutcome { failure: Option.Some("$NOT_SIGNED ($why)") },
         }
         let outcome = Wire.send(WireRequest { headers, ..request.clone() }, on_event)
         if outcome.status == 403 {
