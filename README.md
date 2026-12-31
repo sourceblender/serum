@@ -1,16 +1,65 @@
 # Serum
 
-A [Blood](https://github.com/anomalyco/blood) clone of [Pi](https://pi.dev) (source checkout: `~/Projects/pi`),
-intended to diverge heavily toward our own agent-harness needs.
+Serum is a coding-agent harness written in [Blood](https://github.com/anomalyco/blood). It starts from the behavior of [Pi](https://pi.dev), then diverges toward a harness designed around Blood's packages, effects, and capability model.
 
-Status: **skeleton.** Package boundaries mirror Pi's; every module is a placeholder with one test.
+**Status: pre-alpha.** The workspace is a package skeleton. APIs, CLI flags, and on-disk formats will change without notice until the first alpha.
+
+## What Serum is
+
+Pi is a minimal, extensible agent harness: an agent loop, model providers, tools, a terminal UI, and MCP. Serum ports that user-visible behavior into Blood, reusing Blood libraries where they already cover the job (`http`, `mcp`, `tui`, and the standard library).
+
+The Blood workspace currently mirrors Pi's package boundaries:
+
+| Package | Role |
+|---|---|
+| [`packages/serum`](packages/serum) | CLI entry point |
+| [`packages/agent`](packages/agent) | Agent loop, tools, and events |
+| [`packages/ai`](packages/ai) | Providers, auth, and token/cost tracking |
+| [`packages/tui`](packages/tui) | Terminal UI |
+| [`packages/mcp`](packages/mcp) | MCP client |
+
+See [docs/CLONE-MAP.md](docs/CLONE-MAP.md) for the port plan and the divergence log.
+
+## Requirements
+
+- Blood **0.0.28** (pinned in [`workspace.blood`](workspace.blood))
+- macOS 15+ on Apple Silicon, or a [Blood-supported Linux host](https://github.com/anomalyco/blood#get-started)
+
+Install Blood:
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood --version   # should print 0.0.28
+```
 
 ## Quick start
 
 ```sh
-blood test    # inner loop
-blood check   # finish gate
-blood run     # placeholder CLI
+git clone https://github.com/sourceblender/serum.git
+cd serum
+blood test
+blood check
+blood run
 ```
 
-See [AGENTS.md](AGENTS.md) for how to work here and [docs/CLONE-MAP.md](docs/CLONE-MAP.md) for the port plan.
+`blood run` currently prints a placeholder banner. The first demo milestone is `serum run "prompt"` streaming tokens through an OpenAI-compatible provider.
+
+## Development
+
+```sh
+blood test     # inner loop
+blood check    # type and capability check
+blood lint     # lint
+blood build    # binary
+```
+
+Contributor workflow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Agent and porting rules live in [AGENTS.md](AGENTS.md).
+
+## Security
+
+Serum is a local coding agent. It runs with the permissions of the user who starts it. Read [SECURITY.md](SECURITY.md) before reporting a vulnerability, and do not open a public issue for security reports.
+
+## License
+
+[MIT](LICENSE). Serum is an independent Blood implementation inspired by Pi. Pi remains copyright Earendil Inc. and is also MIT-licensed. See [NOTICE](NOTICE).
