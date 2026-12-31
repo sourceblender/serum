@@ -1,0 +1,117 @@
+/// The providers' lists: when they're fetched, and what is kept when that goes wrong.
+namespace serum
+
+const FIRST_LIST: str = r#"{"models":{"b":{"id":"b","type":"chat","modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}},"limit":{"context":1000,"output":100}}}}"#
+
+/// `load_provider_catalogs` with `answers`, and what was asked for.
+fn load_lists(refresh: Refresh, answers: Vec<serum.ai.Fetched>) -> (Vec<Catalog>, Vec<serum.ai.FetchRequest>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let catalogs = provide { serum.ai.Fetch.Canned(answers.clone(), asked.share()) } {
+        load_provider_catalogs(refresh)
+    }
+    let requests = asked.with_mutex { seen => seen.clone() }
+    std.sync.Shared.release_mutex(move asked)
+    (catalogs, requests)
+}
+
+fn first_list() -> Vec<serum.ai.Fetched> {
+    [serum.ai.Fetched { status: 200, body: FIRST_LIST, etag: "\"one\"" }]
+}
+
+fn key_for(names: Vec<str>) -> std.sys.EnvMap fails { std.Malformed } {
+    let vars: Vec<(str, str)> = [("HOME", "/home/me")]
+    for name in names {
+        vars.push((name.clone(), "sk-secret"))
+    }
+    std.sys.EnvMap.from(vars)?
+}
+
+test "a provider's list is fetched without the key, saved, and marked when asked for again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["GROQ_API_KEY"])?) } {
+        let (live, first) = load_lists(Refresh.WhenOld, first_list())
+        assert live.len() == 1 && live[0].provider == "groq" && live[0].live && live[0].failure.is_none()
+        assert ids(live[0]) == ["b"]
+        assert live[0].models[0].base_url == "https://api.groq.com/openai/v1"
+        assert first.len() == 1
+        assert first[0].url == "https://models.dev/experimental/v2.0/providers/groq.json"
+        assert first[0].api_key == "" && first[0].etag == ""
+
+        let (saved, second) = load_lists(Refresh.WhenOld, [])
+        assert second.is_empty() && !saved[0].live && ids(saved[0]) == ["b"]
+        assert saved[0].refreshed_at == live[0].refreshed_at
+
+        std.sys.Clock.Test.advance(std.time.seconds(4 * 60 * 60))
+        let (same, third) = load_lists(Refresh.WhenOld, [serum.ai.Fetched { status: 304 }])
+        assert third.len() == 1 && third[0].etag == "\"one\""
+        assert same[0].live && same[0].failure.is_none() && ids(same[0]) == ["b"]
+        assert (same[0].refreshed_at ?? 0) > (live[0].refreshed_at ?? 0)
+        let (_, fourth) = load_lists(Refresh.WhenOld, [])
+        assert fourth.is_empty()
+    }
+}
+
+test "without a provider's key nothing is asked about it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for([])?) } {
+        let (none, asked) = load_lists(Refresh.Now, first_list())
+        assert none.is_empty() && asked.is_empty()
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["QWEN_TOKEN_PLAN_CN_API_KEY"])?) } {
+        let (both, _) = load_lists(Refresh.Now, first_list())
+        assert both.map { catalog => catalog.provider.clone() } == ["qwen-token-plan-cn", "qwen-token-plan-individual-cn"].to_vec()
+    }
+}
+
+test "a host that's down is tried for one provider, not for each" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["GROQ_API_KEY", "CEREBRAS_API_KEY", "XIAOMI_API_KEY", "DEEPSEEK_API_KEY"])?) } {
+        let (all, asked) = load_lists(Refresh.WhenOld, [down()])
+        assert asked.len() == 3
+        assert all.len() == 4
+        for catalog in all {
+            if catalog.provider == "deepseek" {
+                // Its list is part of Serum.
+                assert catalog.failure.is_none() && !catalog.models.is_empty()
+            } else {
+                assert catalog.failure == Option.Some("models.dev: connection refused") && catalog.models.is_empty()
+            }
+        }
+    }
+}
+
+test "an answer that isn't a list never replaces one that is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["GROQ_API_KEY"])?) } {
+        load_lists(Refresh.Now, first_list())
+        let (kept, _) = load_lists(Refresh.Now, [serum.ai.Fetched { status: 200, body: "<html>", etag: "\"two\"" }])
+        assert ids(kept[0]) == ["b"] && !kept[0].live && kept[0].failure.is_some()
+        let (_, next) = load_lists(Refresh.Now, first_list())
+        assert next[0].etag == "\"one\""
+    }
+}
+
+test "a host in trouble keeps the saved list, its mark, and four hours of peace" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["GROQ_API_KEY"])?) } {
+        let (first, _) = load_lists(Refresh.Now, first_list())
+        std.sys.Clock.Test.advance(std.time.seconds(4 * 60 * 60))
+        let (kept, tries) = load_lists(Refresh.WhenOld, [serum.ai.Fetched { status: 503 }])
+        assert tries.len() == 3
+        assert ids(kept[0]) == ["b"] && kept[0].failure == Option.Some("models.dev answered HTTP 503")
+        let (quiet, again) = load_lists(Refresh.WhenOld, [])
+        assert again.is_empty()
+        // The list is still as old as the last good answer, not as the failed one.
+        let (cached, _) = load_lists(Refresh.Never, [])
+        for later in [kept[0].clone(), quiet[0].clone(), cached[0].clone()] {
+            assert later.refreshed_at.is_some() && later.refreshed_at == first[0].refreshed_at
+        }
+        let (_, forced) = load_lists(Refresh.Now, first_list())
+        assert forced[0].etag == "\"one\""
+    }
+}
+
+test "a catalog made from two lists needs both" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["ZAI_API_KEY"])?) } {
+        let (half, asked) = load_lists(Refresh.Now, [first_list()[0].clone(), serum.ai.Fetched { status: 404 }])
+        assert asked.len() == 2 && asked[1].url == "https://models.dev/experimental/v2.0/providers/zai.json"
+        assert half[0].models.is_empty() && half[0].failure == Option.Some("models.dev answered HTTP 404")
+        let (whole, _) = load_lists(Refresh.Now, first_list())
+        assert ids(whole[0]) == ["b"] && whole[0].failure.is_none()
+    }
+}

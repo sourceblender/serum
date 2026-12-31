@@ -186,7 +186,7 @@ See [README.md](README.md) for how to read and update a row.
 | M151 | todo | Pi ships a bundled model catalog and overlays newer catalog data from pi.dev | models.md:5 | ca/remote-catalog-provider, ca/model-catalog-protocol, ai/catalog-import-boundary | network refresh |
 | M152 | matched | Cached catalog data stays available offline | models.md:5 | ca/models-store, ca/remote-catalog-provider, ai/models-runtime | serum/catalog_tests "a refreshed list is saved" |
 | M153 | todo | pi update --models forces a catalog refresh | models.md:5 | ca/package-command-paths | - |
-| M154 | todo | Catalog refresh uses ETags, a freshness window, and keeps the old list after a transient failure | - | ca/remote-catalog-provider | - |
+| M154 | matched | Catalog refresh uses ETags, a freshness window, and keeps the old list after a transient failure | - | ca/remote-catalog-provider | serum/provider_catalog_tests "a provider's list is fetched", "a host in trouble"; LiteLLM has no ETags |
 | M155 | todo | A catalog refresh runs in the background, is shared by concurrent callers and can be cancelled | - | ca/model-catalog-refresh, ca/suite/regressions/7301-stalled-availability-refresh, ca/suite/regressions/7443-model-command-cached-match | - |
 | M156 | todo | /model names each catalog that failed to refresh | - | ca/model-selector | - |
 | M157 | matched | Catalog model types Pi does not know are dropped instead of failing the refresh | - | ai/model-types, ca/remote-catalog-provider | ai/litellm_models_tests "only chat models" |
