@@ -1,0 +1,160 @@
+/// serum — asking again when a reply failed: what is sent, what is shown, and when it stops.
+namespace serum
+
+/// Answers request N with turn N of `script`. A chunk that starts with `fail: ` breaks the connection.
+layer Wire.Breaking(move script: std.sync.Shared<std.sync.Mutex<serum.ai.WireScript>>): serum.ai.Wire {
+    fn send(request: serum.ai.WireRequest, on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        script.with_mutex { state => state.record(request.clone()) }
+        let chunks = script.with_mutex { state => state.next_chunks() }
+        for chunk in chunks {
+            if chunk.starts_with("fail: ") {
+                return serum.ai.WireOutcome { failure: .Some(chunk.replace("fail: ", "")) }
+            }
+            on_event(http.SseEvent { data: chunk.replace("data: ", "").trim().clone() })
+        }
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+struct Shown {
+    code: u8,
+    out: str,
+    err: str,
+    requests: Vec<serum.ai.WireRequest>,
+}
+
+/// `serum run` with `turns` as the answers. `signal_at` is sent once stdout shows that text.
+fn run_breaking(turns: Vec<Vec<str>>, mode: str, retry: serum.ai.RetryPolicy, signal_at: str = "") -> Shown needs { std.sys.Clock, std.tasks.Tasks } {
+    let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+    let script = serum.ai.wire_script_turns(turns.clone())
+    let shown = provide { std.sys.Stdio.Capture, std.sys.Signals.Test } {
+        let code = provide { Wire.Breaking(script.share()), serum.ai.Fetch.Offline, Config.Fixed(config.clone()), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Random.Fixed } {
+            scope {
+                let stopping = fork {
+                    if !signal_at.is_empty() && wait_for_stdout(signal_at) {
+                        std.sys.Signals.Test.inject(std.sys.Signal.Int)
+                    }
+                }
+                let code = try {
+                    run(RunOptions { prompt: "say hi", mode: mode.clone(), overrides: config.clone(), retry: retry.clone() })?
+                } catch {
+                    std.sys.IoError { .. } => 99u8,
+                }
+                std.tasks.Task.join_ok(move stopping)
+                code
+            }
+        }
+        Shown { code, out: std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), err: std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), requests: [] }
+    }
+    let requests = script.with_mutex { state => state.requests.clone() }
+    std.sync.Shared.release_mutex(move script)
+    Shown { requests, ..shown }
+}
+
+const QUICK: serum.ai.RetryPolicy = serum.ai.RetryPolicy { base_delay_ms: 1 }
+
+/// The run's lines from the end of its first try on, without the updates.
+fn lines_after_first_try(out: str) -> Vec<str> {
+    let types = emitted_types(out.trim().lines())
+    let kept: Vec<str> = []
+    let seen = false
+    for name in types {
+        seen = seen || name == "agent_end"
+        if seen && name != "message_update" {
+            kept.push(name.clone())
+        }
+    }
+    kept
+}
+
+test "retry: a reply that broke off is asked for again, and the failed one isn't sent back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let shown = run_breaking([["fail: Connection error: reset"], ["fail: overloaded"], canned_text_turn()], "json", QUICK)
+        assert shown.code == 0
+        assert lines_after_first_try(shown.out) == [
+            "agent_end",
+            "auto_retry_start",
+            "agent_start",
+            "turn_start",
+            "message_start",
+            "message_end",
+            "turn_end",
+            "agent_end",
+            "auto_retry_start",
+            "agent_start",
+            "turn_start",
+            "message_start",
+            "message_end",
+            "auto_retry_end",
+            "turn_end",
+            "agent_end",
+            "agent_settled",
+        ]
+        let lines = shown.out.trim().lines()
+        assert lines.contains("{\"type\":\"auto_retry_start\",\"attempt\":1,\"maxAttempts\":3,\"delayMs\":1,\"errorMessage\":\"Connection error: reset\"}")
+        assert lines.contains("{\"type\":\"auto_retry_start\",\"attempt\":2,\"maxAttempts\":3,\"delayMs\":2,\"errorMessage\":\"overloaded\"}")
+        assert lines.contains("{\"type\":\"auto_retry_end\",\"success\":true,\"attempt\":2}")
+        let ends = lines.filter { line => field_str(json(line), "type") == "agent_end" }
+        assert ends.map { line => field_bool(json(line), "willRetry") } == [true, true, false]
+        // The same question each time.
+        assert shown.requests.len() == 3
+        assert shown.requests[1].body == shown.requests[0].body
+        assert shown.requests[2].body == shown.requests[0].body
+    }
+}
+
+test "retry: in text mode the wait is told on stderr, and the new reply starts on its own line" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let half = canned_text_turn().slice(0, 3)
+        half.push("fail: Connection error: reset")
+        let shown = run_breaking([half, canned_text_turn()], "text", QUICK)
+        assert shown.code == 0
+        std.test.assert_eq_str("stdout", shown.out, "Hi \nHi there!\n")
+        assert shown.err.contains("serum: Connection error: reset\nserum: trying again in 0 s (1 of 3)\n")
+    }
+}
+
+test "retry: it gives up after three, and says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let shown = run_breaking([["fail: overloaded"]], "json", QUICK)
+        assert shown.code == 1
+        assert shown.requests.len() == 4
+        assert shown.out.contains("{\"type\":\"auto_retry_end\",\"success\":false,\"attempt\":3,\"finalError\":\"overloaded\"}\n{\"type\":\"agent_settled\",\"aborted\":false}\n")
+        assert shown.err == "serum: overloaded\n"
+    }
+}
+
+test "retry: a used-up quota, and a policy that's off, end the run at once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (text, policy) in [("429 insufficient_quota", QUICK), ("overloaded", serum.ai.RetryPolicy { enabled: false })] {
+            let shown = run_breaking([["fail: ${text}"], canned_text_turn()], "json", policy)
+            assert shown.code == 1
+            assert shown.requests.len() == 1
+            assert !shown.out.contains("auto_retry")
+        }
+    }
+}
+
+test "retry: after an answer the count starts again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let call = canned_bash_turns("true")[0].clone()
+        let turns: Vec<Vec<str>> = [["fail: overloaded"], call, ["fail: overloaded"], canned_text_turn()]
+        let shown = run_breaking(turns, "json", serum.ai.RetryPolicy { max_retries: 1, base_delay_ms: 1 })
+        assert shown.code == 0
+        assert shown.requests.len() == 4
+        // The tool's result is kept for the second retry.
+        assert shown.requests[3].body == shown.requests[2].body
+        assert shown.requests[3].body.contains("\"role\":\"tool\"")
+    }
+}
+
+test "retry: a signal ends the wait" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let timer = std.time.Timer.start()
+        let shown = run_breaking([["fail: overloaded"]], "json", serum.ai.RetryPolicy { base_delay_ms: 60_000 }, "auto_retry_start")
+        assert shown.code == 130
+        assert shown.requests.len() == 1
+        assert shown.out.contains("{\"type\":\"auto_retry_end\",\"success\":false,\"attempt\":1,\"finalError\":\"Retry cancelled\"}\n{\"type\":\"agent_settled\",\"aborted\":true}\n")
+        assert timer.elapsed_ms() < 30_000
+    }
+}

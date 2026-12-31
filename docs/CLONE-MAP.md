@@ -323,3 +323,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When a model can't be found and a provider's list couldn't be fetched, the error says so.
   - `--allow-http` and `--allow-private` only apply to the gateway.
   - Not here yet: `--models`, saved defaults, and `--api-key` for a provider other than the gateway.
+- 2026-12-31 — `serum.ai` (`retry.blood`) and `serum` (`retries.blood`): **asking again** when a reply fails
+  in a way that may pass (pi `utils/retry.ts`, `core/agent-session.ts`). Three more tries, after 2, 4 and
+  8 seconds. 1,500 error texts, pi's own cases among them, got pi's answer. Different on purpose:
+  - Blood words network errors in its own way, so a lost connection is reported as `Connection error: …`.
+    A certificate that isn't trusted is final. pi asks again.
+  - In text mode the wait is told on stderr. What a broken reply had already said stays on stdout, since
+    Serum shows a reply as it arrives; the new one starts on its own line.
+  - Not here yet: the `retry` settings, `serum chat`, a request's own retries with `Retry-After`, and
+    leaving a full context to compaction.
