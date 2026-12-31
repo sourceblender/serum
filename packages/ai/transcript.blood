@@ -1,0 +1,178 @@
+/// serum.ai — what the system messages of a transcript add up to (pi `utils/transcript.ts` and the
+/// system-message half of `utils/text.ts`).
+///
+/// The first system message holds the prompt and the tools. Later ones only say what changed: more
+/// text, a section replaced or removed, tools added or removed. Playing them back in order gives the
+/// prompt and tools of the moment.
+namespace serum.ai
+
+/// The tools the model has after every system message, in the order they were first added (pi
+/// `getCurrentTools`).
+pub fn current_tools(messages: [Message]) -> Vec<Tool> {
+    let tools: std.OrderedMap<str, Tool> = std.OrderedMap.new()
+    for message in messages {
+        if message is Message.System(system) {
+            for tool in system.tools_removed {
+                let _ = tools.remove(tool.name)
+            }
+            for tool in system.tools_added {
+                tools.insert(tool.name.clone(), tool.clone())
+            }
+        }
+    }
+    let out: Vec<Tool> = []
+    tools.for_each() { _name, tool => out.push(tool.clone()) }
+    out
+}
+
+/// Every system message as one, or `None` when there is nothing to say (pi `getCurrentSystemMessage`).
+pub fn current_system_message(messages: [Message]) -> Option<SystemMessage> {
+    let content: Vec<str> = []
+    let sections: std.OrderedMap<str, str> = std.OrderedMap.new()
+    let first: Option<i64> = Option.None
+    for message in messages {
+        if message is Message.System(system) {
+            if first.is_none() {
+                first = Option.Some(system.timestamp)
+            }
+            if !system.content.is_empty() {
+                content.push(system.content.clone())
+            }
+            for section in system.sections {
+                match section.text {
+                    .Some(text) => sections.insert(section.name.clone(), text.clone()),
+                    .None => {
+                        let _ = sections.remove(section.name)
+                    }
+                }
+            }
+        }
+    }
+    let .Some(timestamp) = first else { return Option.None }
+    let kept: Vec<PromptSection> = []
+    sections.for_each() { name, text =>
+        kept.push(PromptSection { name: name.clone(), text: Option.Some(text.clone()) })
+    }
+    Option.Some(SystemMessage {
+        content: std.text.join(content, "\n\n"),
+        sections: kept,
+        tools_added: current_tools(messages),
+        timestamp,
+    })
+}
+
+/// The whole prompt of a system message: its text, then its sections (pi `getSystemMessageText`).
+pub fn system_message_text(message: SystemMessage) -> str {
+    let parts: Vec<str> = []
+    if !message.content.is_empty() {
+        parts.push(message.content.clone())
+    }
+    for section in message.sections {
+        if section.text is .Some(text) && !text.is_empty() {
+            parts.push(text.clone())
+        }
+    }
+    std.text.join(parts, "\n\n")
+}
+
+/// A later system message in words, for a model that takes system messages at any point (pi
+/// `renderSystemMessageUpdate`).
+pub fn system_update_text(message: SystemMessage) -> str {
+    let parts: Vec<str> = []
+    if !message.content.is_empty() {
+        parts.push(message.content.clone())
+    }
+    for section in message.sections {
+        parts.push(match section.text {
+            .Some(text) => "Updated system prompt section \"${section.name}\":\n\n$text",
+            .None => "Removed system prompt section \"${section.name}\".",
+        })
+    }
+    std.text.join(parts, "\n\n")
+}
+
+/// One system message in front and no other, for a model that takes no later ones (pi
+/// `collapseSystemMessages`).
+pub fn collapse_system_messages(messages: [Message]) -> Vec<Message> {
+    let out: Vec<Message> = []
+    if current_system_message(messages) is .Some(system) {
+        out.push(Message.System(system))
+    }
+    for message in messages {
+        if !(message is Message.System(_)) {
+            out.push(message.clone())
+        }
+    }
+    out
+}
+
+/// Whether two tools look the same to the model (pi `declarationsEqual`).
+pub fn same_declaration(a: Tool, b: Tool) -> bool {
+    a.name == b.name && a.description == b.description && a.parameters.encode() == b.parameters.encode()
+}
+
+/// What turns one set of tools into another (pi `ToolStateChanges`).
+pub struct ToolChanges {
+    pub added: Vec<Tool> = [],
+    pub removed: Vec<ToolReference> = [],
+}
+
+/// Compares two sets of tools. One whose description or parameters changed is removed and added again
+/// (pi `getToolStateChanges`).
+pub fn tool_changes(before: [Tool], after: [Tool]) -> ToolChanges {
+    let changes = ToolChanges {}
+    for tool in after {
+        if !declares(before, tool) {
+            changes.added.push(tool.clone())
+        }
+    }
+    for tool in before {
+        if !declares(after, tool) {
+            changes.removed.push(ToolReference { name: tool.name.clone() })
+        }
+    }
+    changes
+}
+
+fn declares(tools: [Tool], wanted: Tool) -> bool {
+    for tool in tools {
+        if same_declaration(tool, wanted) {
+            return true
+        }
+    }
+    false
+}
+
+/// Where a request names its tools (pi `TranscriptTools`).
+pub struct RequestTools {
+    /// Those named in the request's own `tools`.
+    pub listed: Vec<Tool>,
+    /// How many system messages, from the first on, `listed` already covers. Each later one names the
+    /// tools it adds in its own place.
+    pub covered: u64,
+}
+
+/// Splits the tools between the request's `tools` and the messages. Where a host can add tools in a
+/// message (`additions`), it still can't remove or redefine one there: such a change starts a new list
+/// (pi `resolveTranscriptTools`, whose third way, `changes`, belongs to other APIs).
+pub fn request_tools(messages: [Message], additions: bool) -> RequestTools {
+    let systems = messages.to_vec().filter { message => message is Message.System(_) }
+    if !additions {
+        return RequestTools { listed: current_tools(systems), covered: systems.len() }
+    }
+    let covered: u64 = if !messages.is_empty() && messages[0] is Message.System(_) { 1 } else { 0 }
+    // A tool added a second time counts as redefined even after its removal: Kimi K3 ignores it.
+    let seen: Set<str> = Set.new()
+    for i in 0..systems.len() {
+        if systems[i] is Message.System(system) {
+            let restarts = !system.tools_removed.is_empty()
+            for tool in system.tools_added {
+                restarts = !seen.insert(tool.name.clone()) || restarts
+            }
+            if restarts {
+                covered = i + 1
+            }
+        }
+    }
+    RequestTools { listed: current_tools(systems.slice(0, covered)), covered }
+}
