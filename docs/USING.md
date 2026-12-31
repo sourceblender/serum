@@ -39,7 +39,16 @@ two things that surprise people:
 
 - **the tools work quietly.** plain text mode shows what the model says, not what it runs. use
   `serum chat` or `--mode json` when you want to see its hands.
-- **every run starts from nothing.** it won't remember the last one. put what matters in the prompt.
+- **a run doesn't know about the last one unless you ask.** each is saved, but a plain `serum run` starts
+  fresh. add `-c` to go on where you left off in this folder:
+
+```sh
+serum run -c "now do the same for the other file"
+```
+
+a conversation can go on for as long as you like. when it's nearly too long for the model, serum sums up the
+older part and keeps the latest part word for word. it tells you when it does. details get lost that way, so
+repeat the ones that matter.
 
 say it like you'd say it to someone who just walked in: what you want, where it is, and how to tell when
 it's finished. "fix the bug" is a wish.
@@ -47,19 +56,26 @@ it's finished. "fix the bug" is a wish.
 ## watch it work
 
 ```sh
+serum chat
+# Or send a prompt immediately:
 serum chat "find the failing test and fix it"
 ```
 
-same agent, in a full-screen view you can scroll, with each command's output in it.
+Enter sends the prompt. Alt+Enter, or Enter after a trailing backslash, adds a line.
+The editor comes back after each answer. Esc or Ctrl+C cancels a running answer and
+keeps the conversation open. In the editor, Esc closes the view and Ctrl+C clears
+the draft. Press Ctrl+C twice within half a second to close.
 
 | Key | What it does |
 |---|---|
-| `PgUp`, `PgDn` | scroll |
-| `Home`, `End` | first line, last line |
-| `q` | cancel while it's running, close when it's done |
+| `PgUp`, `PgDn` | scroll the conversation |
+| `Home`, `End` | jump to the start or end while an answer is running |
 
-you get one prompt per visit. it uses the model from `LITELLM_MODEL`, or your provider's usual one.
-`--model` and the tool flags are for `serum run` only.
+Sessions are saved by default. Use `serum chat -c` to resume the latest session in
+this folder, `--session` to open a saved session by path or ID, or `--no-session` to
+chat without saving. Send `/compact` to summarize the older part of the conversation.
+The model comes from `LITELLM_MODEL` or the provider default. The model and tool
+selection flags are available in `serum run`.
 
 ## choose its tools
 
@@ -84,6 +100,45 @@ a plain list and the `+`/`-` kind don't mix. serum tells you so and stops.
 
 taking away `write` and `edit` doesn't make it harmless. `bash` can write files too.
 
+## teach it something once
+
+a **skill** is a folder with a `SKILL.md` in it: what it's for at the top, how to do it below. put yours in
+`~/.serum/agent/skills`:
+
+```markdown
+---
+name: house-style
+description: How this team writes commit messages. Use whenever you write one.
+---
+every commit message starts with a verb and fits on one line.
+```
+
+the model only sees the name and the description, and reads the rest when a task calls for it. so the
+description does the work. say when to use it. to skip the guessing, name it:
+
+```sh
+serum run "/skill:house-style write one for the last change"
+```
+
+skills in `~/.agents/skills`, which other agents use too, work as well.
+
+a **prompt file** is a prompt you're tired of typing. save it as `~/.serum/agent/prompts/words.md`:
+
+```markdown
+Read $1 and answer with only the number of words in it.
+```
+
+```sh
+serum run "/words notes.txt"
+```
+
+`$1` is the first word after the name, `$@` is all of them, and `${2:-something}` has a fallback.
+
+`--skill` and `--prompt-template` load one from anywhere. `--no-skills` and `--no-prompt-templates` leave
+yours at home. they count for new conversations: one you go on with using `-c` still knows the skills it
+started with. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
+give your agent instructions without asking you first.
+
 ## choose how hard it thinks
 
 ```sh
@@ -107,8 +162,8 @@ the prompt has to be an argument. serum doesn't read one from stdin.
 | Exit code | What happened |
 |---|---|
 | `0` | it finished |
-| `1` | the provider failed, or the reply was cut off at the model's limit |
-| `2` | a flag, key or model name is wrong. nothing was sent to the model |
+| `1` | the provider failed, including a `401` for a rejected key, or the reply hit the model's output limit |
+| `2` | serum rejected the command or configuration before sending the prompt, for example because of an invalid flag or missing key |
 | `130` | you pressed Ctrl-C. other signals give 128 plus their number |
 
 `0` means the model stopped talking. it doesn't mean the model was right. check the work.

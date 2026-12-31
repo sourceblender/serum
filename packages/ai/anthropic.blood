@@ -17,6 +17,8 @@ pub struct MessagesCompat {
     pub allow_empty_signature: bool = false,
     /// Decides itself how much to think, given an effort. Older models get a number of tokens.
     pub adaptive_thinking: bool = false,
+    /// Names the session, so the host finds its cache.
+    pub session_header: bool = false,
 }
 
 /// The most tokens to ask for from a model whose limit nobody gave: the API won't do without one.
@@ -78,6 +80,10 @@ fn messages_headers(model: Model, options: RequestOptions, has_tools: bool) -> V
     if !betas.is_empty() {
         out.push(("anthropic-beta", std.text.join(betas, ",")))
     }
+    let openrouter = is_openrouter(model)
+    if (model.messages_compat.session_header || openrouter) && options.session() is .Some(session) {
+        out.push((if openrouter { "x-session-id" } else { "x-session-affinity" }, session.clone()))
+    }
     for header in model.headers {
         let name = std.text.lower(header.0)
         let value = if name == "anthropic-beta" { each_once(header.1) } else { header.1.clone() }
@@ -111,14 +117,14 @@ pub fn build_messages_body(model: Model, context: TranscriptContext, options: Re
     let quirks = model.messages_compat
     let sent = collapse_system_messages(context.messages)
     let limit = model.max_tokens ?? UNKNOWN_MAX_TOKENS
-    let room = if options.max_tokens > 0 { options.max_tokens } else { limit }
+    let room = fit_answer(model, context.messages, if options.max_tokens > 0 { options.max_tokens } else { limit })
     let thinks = thinks_now(model, options)
     let level = options.reasoning_effort ?? ""
     let budget: Option<u64> = Option.None
     if thinks && !quirks.adaptive_thinking {
         // The answer needs room beside the thinking.
         let wanted = messages_budget(level)
-        room = std.num.min<u64>(room + wanted, limit)
+        room = fit_answer(model, context.messages, std.num.min<u64>(room + wanted, limit))
         let spare = if room > MIN_ANSWER_TOKENS { room - MIN_ANSWER_TOKENS } else { 0 }
         let given = std.num.min<u64>(wanted, spare)
         budget = Option.Some(if given == 0 { 1024 } else { given })
@@ -126,14 +132,14 @@ pub fn build_messages_body(model: Model, context: TranscriptContext, options: Re
 
     let body = ObjBuilder {}
     body.set("model", litellm_json_string(model.id))
-    body.set("messages", litellm_json_array(convert_to_messages(model, sent)))
+    body.set("messages", litellm_json_array(convert_to_messages(model, sent, !options.one_off)))
     body.set("max_tokens", litellm_json_number(room))
     body.set("stream", "true")
     if !sent.is_empty() {
         if sent[0] is Message.System(system) {
             let prompt = system_message_text(system)
             if !prompt.is_empty() {
-                body.set("system", "[${with_cache_mark(text_part(prompt))}]")
+                body.set("system", "[${with_cache_mark(text_part(prompt), !options.one_off)}]")
             }
         }
     }
@@ -142,7 +148,7 @@ pub fn build_messages_body(model: Model, context: TranscriptContext, options: Re
             body.set("temperature", litellm_json_float(value))
         }
     }
-    let tools = messages_tools(current_tools(context.messages), quirks)
+    let tools = messages_tools(current_tools(context.messages), quirks, !options.one_off)
     if !tools.is_empty() {
         body.set("tools", litellm_json_array(tools))
     }
@@ -188,7 +194,7 @@ fn messages_effort(model: Model, level: str) -> str {
     }
 }
 
-fn messages_tools(tools: Vec<Tool>, quirks: MessagesCompat) -> Vec<str> {
+fn messages_tools(tools: Vec<Tool>, quirks: MessagesCompat, cached: bool) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..tools.len() {
         let tool = ObjBuilder {}
@@ -199,7 +205,7 @@ fn messages_tools(tools: Vec<Tool>, quirks: MessagesCompat) -> Vec<str> {
         }
         tool.set("input_schema", messages_schema(tools[i].parameters))
         let last = i == tools.len() - 1 && quirks.cache_control_on_tools
-        out.push(if last { with_cache_mark(tool.text()) } else { tool.text() })
+        out.push(if last { with_cache_mark(tool.text(), cached) } else { tool.text() })
     }
     out
 }
@@ -218,8 +224,11 @@ fn messages_schema(schema: std.json.Value) -> str {
     out.text()
 }
 
-/// `object` with a cache mark as its last entry.
-fn with_cache_mark(object: str) -> str {
+/// `object` with a cache mark as its last entry, if it's to be `cached`.
+fn with_cache_mark(object: str, cached: bool) -> str {
+    if !cached {
+        return object.clone()
+    }
     "${object[0..object.len() - 1]},\"cache_control\":{\"type\":\"ephemeral\"}}"
 }
 
@@ -240,13 +249,13 @@ struct MessageParts {
 }
 
 /// The conversation without its prompt (pi `convertMessages`).
-fn convert_to_messages(model: Model, messages: Vec<Message>) -> Vec<str> {
+fn convert_to_messages(model: Model, messages: Vec<Message>, cached: bool = true) -> Vec<str> {
     let out: Vec<MessageParts> = []
     // Results in a row go back as one message, and the images of failed ones after all of them:
     // Anthropic takes only text in a failed result.
     let results: Vec<str> = []
     let images: Vec<str> = []
-    for message in transform_messages(messages, model, { id => messages_safe_id(id) }) {
+    for message in transform_messages(messages, model, { id, _ => messages_safe_id(id) }) {
         if !(message is Message.ToolResult(_)) {
             push_results(mut out, mut results, mut images)
         }
@@ -298,7 +307,7 @@ fn convert_to_messages(model: Model, messages: Vec<Message>) -> Vec<str> {
         let newest = i == out.len() - 1 && out[i].role == "user"
         if newest {
             let last = parts.len() - 1
-            parts[last] = with_cache_mark(parts[last])
+            parts[last] = with_cache_mark(parts[last], cached)
         }
         let content = match out[i].plain {
             .Some(text) if !newest => litellm_json_string(text),
@@ -353,7 +362,7 @@ fn assistant_parts(content: Vec<AssistantContent>, allow_empty_signature: bool) 
     let out: Vec<str> = []
     for block in content {
         match block {
-            .Text { text } => {
+            .Text { text, .. } => {
                 if !text.trim().is_empty() {
                     out.push(text_part(text))
                 }
@@ -460,14 +469,14 @@ fn StreamState.begin_message(mut state: StreamState, message: std.json.Value) {
         cache_read: litellm_u64_field(raw, "cache_read_input_tokens"),
         cache_write: litellm_u64_field(raw, "cache_creation_input_tokens"),
         cache_write_1h: Option.Some(litellm_u64_field(inside(raw, "cache_creation"), "ephemeral_1h_input_tokens")),
-    })
+    }, std.json.Value.Null)
 }
 
-/// `usage` with its total and its cost, which Anthropic doesn't send.
-fn StreamState.count_tokens(mut state: StreamState, usage: Usage) {
+/// `usage` with its total and its cost, which Anthropic doesn't send. `raw` is as it came.
+fn StreamState.count_tokens(mut state: StreamState, usage: Usage, raw: std.json.Value) {
     let counted = Usage { total_tokens: usage.input + usage.output + usage.cache_read + usage.cache_write, ..usage.clone() }
     let cost = calculate_cost(state.request_model, counted)
-    state.set_usage(Usage { cost, ..counted })
+    state.set_usage(billed_by_router(state.request_model, Usage { cost, ..counted }, raw))
 }
 
 /// The block Anthropic calls `index`, while it's open.
@@ -574,7 +583,7 @@ fn StreamState.take_message_delta(mut state: StreamState, event: std.json.Value)
         cache_write: litellm_u64_field_opt(raw, "cache_creation_input_tokens") ?? before.cache_write,
         cache_write_1h: if long_write.is_some() { long_write } else { before.cache_write_1h },
         reasoning: if thought.is_some() { thought } else { before.reasoning },
-    })
+    }, raw)
     true
 }
 
@@ -684,9 +693,14 @@ pub fn stream_reply(
     options: RequestOptions,
     events: std.sync.Sink<AssistantEvent>,
 ) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    let sent = with_opencode_session(model, options)
     if model.api == "anthropic-messages" {
-        stream_messages(model, context, options, events)
+        stream_messages(sent, context, options, events)
+    } else if model.api == "openai-responses" {
+        stream_responses(sent, context, options, events)
+    } else if model.api == "google-generative-ai" {
+        stream_gemini(sent, context, options, events)
     } else {
-        stream_completions(model, context, options, events)
+        stream_completions(sent, context, options, events)
     }
 }

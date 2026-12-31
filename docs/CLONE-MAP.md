@@ -348,6 +348,37 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When an entry can't be saved, the run goes on and says so once. pi stops.
   - Without a home folder nothing is saved.
   - Not here yet: `--resume`, the `sessionDir` setting, and sessions in `serum chat` and RPC.
+- 2026-12-31 — `serum.tools` (`bash.blood`): **commands can see the session they're part of** (pi
+  `resolveSpawnContext` in `core/tools/bash.ts`). pi's `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`,
+  `PI_MODEL` and `PI_REASONING_LEVEL` are `SERUM_*` here. Serum doesn't set pi's names, or take them away.
+  `serum chat` has no session yet, so its commands get none of them.
+- 2026-12-31 — `serum.resources`: **skills and prompt files** (pi `core/skills.ts`, `core/prompt-templates.ts`,
+  `utils/frontmatter.ts`, and the finders in `core/package-manager.ts`). Adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `skills.blood`, `prompts.blood` and
+  `frontmatter.blood`. 6,000 random folder trees gave pi's skills, prompts, warnings and filled-in prompts.
+  Different on purpose:
+  - The folders are `~/.serum/agent/skills` and `prompts`. `~/.agents/skills` is the same as in pi.
+  - A link back to a folder above is followed once. pi goes round until the system stops it.
+  - `\!name` in an ignore file is a file called `!name`, as in git. pi takes it for `!name`, the opposite.
+  - A YAML error is in Serum's words. `serum run` warns on stderr about paths that were named; pi says nothing
+    outside its own screen, and nothing at all about a named prompt that isn't a `.md` file.
+  - A description cut at 60 characters loses a halved emoji instead of keeping half.
+  - Not here yet: the project's own files, which wait for the trust question; settings, packages, `/reload`,
+    completion, `serum chat` and RPC. A session that is gone on with keeps the skills it started with.
+- 2026-12-31 — `serum` (`talk.blood`, `show.blood`): **a conversation of many prompts, apart from what shows it**
+  (pi `AgentSession` in `core/agent-session.ts`). `serum run` is one prompt through it. What pi's sessions tell
+  their listeners goes through the `Show` service here, with a layer for JSON lines and plain text.
+- 2026-12-31 — `serum.sessions` (`compaction.blood`), `serum.ai` (`overflow.blood`) and `serum`
+  (`shortening.blood`): **shortening a long conversation** (pi `core/compaction`, `utils/overflow.ts`,
+  `core/agent-session.ts`). Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`:
+  `compact.blood` and `estimate.blood`. 30,000 random conversations were cut where pi cuts them, 6,000
+  more gave pi's requests and summaries, and 20,000 error texts and counts got pi's answer.
+  Different on purpose:
+  - Serum's own words for HTTP 413, and Cerebras's 400 and 413 without a reason, count as too long too.
+  - When the model's input limit is below its context window, the input limit is what counts.
+  - When an entry of the conversation couldn't be saved, it isn't shortened: the summary would miss it.
+  - In text mode, shortening and its failures are told on stderr.
+  - Not here yet: `/compact`, the `compaction` settings, extension hooks, and `serum chat` and RPC.
 - 2026-12-31 — `serum.ai` (`retry.blood`) and `serum` (`retries.blood`): **asking again** when a reply fails
   in a way that may pass (pi `utils/retry.ts`, `core/agent-session.ts`). Three more tries, after 2, 4 and
   8 seconds. 1,500 error texts, pi's own cases among them, got pi's answer. Different on purpose:
@@ -355,8 +386,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     A certificate that isn't trusted is final. pi asks again.
   - In text mode the wait is told on stderr. What a broken reply had already said stays on stdout, since
     Serum shows a reply as it arrives; the new one starts on its own line.
-  - Not here yet: the `retry` settings, `serum chat`, a request's own retries with `Retry-After`, and
-    leaving a full context to compaction.
+  - Not here yet: the `retry` settings, `serum chat`, and a request's own retries with
+    `Retry-After`.
 
 - RPC request IDs use the JSON value from the request, including explicit `null`; an absent ID
   is omitted. Adapted from [pi-blood's RPC dispatcher](https://github.com/arhen/pi-blood/blob/29ad5c4/src/rpc.blood)
@@ -392,3 +423,80 @@ What is left, row by row: [docs/parity/](parity/README.md).
     other hosts that speak this API.
   - A tool call that a failure cut off now keeps the arguments that could be read, as pi's does, for
     every provider.
+- 2026-12-31 — `serum.ai` (`packages/ai/{responses,gpt,estimate}.blood`): **OpenAI, xAI and Meta, over
+  OpenAI's Responses API** (pi `api/openai-responses.ts`, `api/openai-responses-shared.ts`,
+  `catalog/families/openai.ts`). The request, the stream and the hash of long ids started from
+  [pi-blood's `responses.blood` and `openai.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/responses.blood)
+  at `29ad5c4`. 36,000 random conversations and answers gave pi's URL, headers, body, events, reply and
+  cost, byte for byte, and the 49 models of the three pi's prices, limits and levels. Different on purpose:
+  - An HTTP error is worded as it is for the other providers.
+  - A tool call that ends with another call's id or name is an error. pi gives the first call the
+    second one's arguments and runs it. A server that leaves out `output_index`, as llama.cpp has, can
+    cause that.
+  - Not here yet: signing in with ChatGPT, SuperGrok or Meta, a service tier, `tool_choice`, long caching,
+    changes of effort, prompt or tools in the middle of a conversation, grammar tools, tool namespaces,
+    the notice that a provider dropped reasoning, and the gateways that speak this API.
+  - A text block keeps pi's `textSignature`, also in saved chats. A chat that was saved and opened again
+    now also knows which thinking was redacted; before, Claude would have been sent it wrong.
+- 2026-12-31 — `serum.ai` (`packages/ai/estimate.blood`): **the answer has to fit beside the prompt** (pi
+  `utils/estimate.ts`, `clampMaxTokensToContext`), for the Responses API and for Claude. The requests of
+  the other providers are not limited yet. Pi lets the answer be one token when the prompt fills the
+  window, and so do we.
+- 2026-12-31 — `serum.ai` (`packages/ai/google.blood`): **Google's Gemini API** (pi
+  `api/google-generative-ai.ts`, `google-shared.ts`, `google-model-id.ts`). The request, the rules for each
+  model and the reading of a stream are borrowed from pi-blood `29ad5c4` (`src/google.blood`, MIT) and
+  refitted to our types. pi sends through Google's SDK; we write the same request ourselves. Compared with
+  pi over 10,542 random conversations: address, key, body, events and reply were the same in all of them,
+  except that a made-up call id holds the time. 11,521 more after the change for signed parts below. The 25 models have pi's prices, limits and levels.
+  Different on purpose:
+  - A signed part of the answer stays a part of its own, as
+    [Google asks](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures).
+    pi adds it to the text before it and sends both back as one, and of two signatures it keeps the last.
+  - An HTTP error is worded as it is for the other providers.
+  - The SDK's own `user-agent` and `x-goog-api-client` headers aren't sent.
+  - A call the provider gave no id is named after its time and place in the reply; pi counts calls instead.
+  - Not here yet: Vertex, Google AI Ultra, strict tools (Gemini's validated calling), `tool_choice`, and
+    budgets of your own for thinking.
+  - A tool call keeps pi's `thoughtSignature`, also in saved chats. Gemini wants it back with the call.
+
+- 2026-12-31 — `serum chat` without a prompt opens a terminal editor for the first message.
+  Submission trims the draft and backslash followed by Enter inserts a newline, adapted from
+  [pi-blood's editor.blood at `29ad5c4`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/editor.blood).
+  Serum uses Blood's text input widget and retains the single-prompt chat view.
+- 2026-12-31 — `serum.ai` (`packages/ai/hosts.blood`): **Fireworks, MiniMax, MiniMax CN, OpenCode Zen and
+  OpenCode Go** (pi `catalog/providers/{fireworks,minimax,minimax-cn,opencode,opencode-go}.ts`,
+  `catalog/families` and `providers/opencode-headers.ts`). Our own code. pi's catalog code and ours give the
+  same 224 models from the same lists, and for one conversation at every thinking level all 1,063 requests
+  have the same address, headers and body, in whatever order of keys. Notes:
+  - Whether a Claude model always thinks comes from Anthropic's own list, as in pi, so `opencode` reads two
+    lists.
+  - Not here yet: changes in the middle of a conversation for the Claude and GPT models, grammar tools,
+    Gemini's strict tools, and the cache marks for Alibaba's models, of which models.dev lists none today.
+  - OpenCode Go gets its thinking back as `reasoning_content` even when it came as `reasoning`, as in pi.
+  - `minimax-cn` and `moonshotai-cn` can't connect: their servers only spoke TLS 1.2 when we tried, and
+    Blood's `tls` package only speaks 1.3.
+- 2026-12-31 — `serum.ai` (`packages/ai/litellm.blood`): **the answer has to fit beside the prompt** on
+  chat completions too, for the gateway and every direct provider. Before, a model whose longest answer is
+  as big as its window was asked for more than fits.
+- 2026-12-31 — `serum.ai` (`packages/ai/routers.blood`): **OpenRouter and Vercel's AI Gateway** (pi
+  `catalog/providers/{openrouter,vercel-ai-gateway}.ts`, `catalog/sources`, `utils/openrouter-cost.ts` and
+  `utils/openrouter-finish-reason.ts`). Our own code. From the services' own lists pi and Serum make the
+  same 748 models, and every request to 744 of them is the same at every thinking level. OpenRouter's bill
+  goes over the listed price. Notes:
+  - Different on purpose: four models are listed without a limit. pi takes that as 4,096 tokens, we leave
+    it unknown and don't send one where we don't have to.
+  - Which Claude models always think is in Anthropic's list on models.dev. pi reads that when it's built, we do
+    when we run. When it can't be had and no copy is saved, the models are still listed, with a warning, and
+    every Claude that sets its own thinking counts as one that can't stop.
+  - Not here yet: the models your own key may use (`/models/user`), OpenRouter's sign-in, routing
+    preferences, its image and classifier models, and the headers that say which app is asking.
+- 2026-12-31 — `serum.ai` (`packages/ai/reasoning.blood`): **thinking goes back with what came beside it**,
+  OpenRouter's `reasoning_details` and Copilot's `reasoning_opaque` (pi
+  `api/openai-completions-reasoning.ts`). Adapted from
+  [pi-blood's openai.blood at `29ad5c4`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/openai.blood).
+  One change: a signature that comes alone is only kept when the rest of the entry is sound, as in pi.
+- 2026-12-31 — `serum.ai` (`packages/ai/litellm.blood`): **Chat Completions, side by side with pi** for the
+  first time on random conversations and answers, 13,500 of them. It found and fixed five things: OpenAI's own
+  address gets a `prompt_cache_key`, an answer with nothing in it still starts, several thoughts go back
+  with one newline between them, texts beside thinking stay apart, and a message that isn't sent no longer
+  counts as the last one.

@@ -123,8 +123,8 @@ See [README.md](README.md) for how to read and update a row.
 | C93 | todo | `-e`, `--extension <path>` loads an extension file, directory, package source or `builtin:<name>`, and can repeat. | cli.md:190, packages.md:7 | ca/args, ca/resource-loader, ca/package-manager | Extensions are TypeScript or JavaScript |
 | C94 | todo | `-ne`, `--no-extensions` disables discovered, configured and built-in extensions while explicit -e paths still load. | cli.md:190 | ca/args, ca/resource-loader | - |
 | C95 | todo | `--no-mcp` turns off built-in MCP for the run: no servers, tools or /mcp. | cli.md:190 | ca/args, ca/resource-loader | - |
-| C96 | todo | `--skill <path>` loads a skill file or directory and can repeat. | cli.md:190 | ca/args, ca/resource-loader | - |
-| C97 | todo | `-ns`, `--no-skills` disables discovered and configured skills while --skill paths still load. | cli.md:190 | ca/args, ca/resource-loader | - |
+| C96 | matched | `--skill <path>` loads a skill file or directory and can repeat. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
+| C97 | matched | `-ns`, `--no-skills` disables discovered and configured skills while --skill paths still load. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
 | C98 | todo | `--prompt-template <path>` loads a template file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |
 | C99 | todo | `-np`, `--no-prompt-templates` disables discovered and configured templates while explicit paths still load. | cli.md:190 | ca/args | Test covers parsing only |
 | C100 | todo | `--theme <path>` loads a theme file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |
@@ -541,7 +541,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | C423 | todo | Sets AI_AGENT=pi and PI_CODING_AGENT=true for child processes in CLI and RPC use, but not in SDK use. | environment-variables.md:11 | - | - |
-| C424 | todo | Passes PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL to bash and powershell tool commands, resolved per command. | environment-variables.md:20 | ca/sdk-session-manager, ca/agent-session-dynamic-tools | PI_SESSION_FILE is unset for unsaved sessions; not given to ! commands |
+| C424 | different | Passes PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL to bash and powershell tool commands, resolved per command. | environment-variables.md:20 | ca/sdk-session-manager, ca/agent-session-dynamic-tools | PI_SESSION_FILE is unset for unsaved sessions; not given to ! commands. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
 | C425 | todo | Custom shell tools get the same variables before spawnHook, and exposeSessionEnvironment false removes them, inherited ones included. | environment-variables.md:51 | ca/agent-session-dynamic-tools | TypeScript API |
 | C426 | todo | PI_CODING_AGENT_DIR sets the config directory, below --agent-dir. | environment-variables.md:75 | ca/agent-dir-arg | - |
 | C427 | todo | PI_CODING_AGENT_SESSION_DIR sets session storage, below --session-dir. | environment-variables.md:75 | - | - |

@@ -23,7 +23,7 @@ See [README.md](README.md) for how to read and update a row.
 | T13 | todo | `/tree` opens the session tree navigator. | slash-commands.md:19 | ca/tree-selector, ca/interactive-mode-tree-navigation | - |
 | T14 | todo | `/fork` lists earlier user messages and creates a new session from the chosen one. | slash-commands.md:19 | ca/agent-session-branching | test covers the fork, not the picker |
 | T15 | todo | `/clone` duplicates the current session at its current position; with nothing to clone it shows "Nothing to clone yet". | slash-commands.md:19 | ca/interactive-mode-clone-command | - |
-| T16 | todo | `/compact [instructions]` compacts the context, optionally with custom instructions; during a response it aborts and saves the response first. | slash-commands.md:19 | ca/suite/regressions/7253-manual-compact-during-response, ca/interactive-mode-compaction | - |
+| T16 | todo | `/compact [instructions]` compacts the context, optionally with custom instructions; during a response it aborts and saves the response first. | slash-commands.md:19 | ca/suite/regressions/7253-manual-compact-during-response, ca/interactive-mode-compaction | Available between responses. Submitting it during a response is pending. |
 | T17 | todo | `/import <path>` imports a JSONL session and keeps its ID and working directory; quoted paths are accepted and a missing file is a non-fatal error. | slash-commands.md:19 | ca/interactive-mode-import-command | - |
 | T18 | todo | `/copy` copies the last assistant message to the clipboard, skipping an aborted or failed reply. | slash-commands.md:33 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | - |
 | T19 | todo | `/export [path]` exports the session as HTML (default) or JSONL, chosen by the file extension. | slash-commands.md:33 | ca/suite/regressions/5596-missing-theme-export, ca/interactive-mode-import-command | second test covers only the path parsing |
@@ -86,8 +86,8 @@ See [README.md](README.md) for how to read and update a row.
 | T66 | todo | `tui.editor.yank` (`ctrl+y`) pastes the most recently deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T67 | todo | `tui.editor.yankPop` (`alt+y`) right after a yank cycles through older deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | - |
-| T69 | todo | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
-| T70 | todo | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
+| T69 | matched | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
+| T70 | matched | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
 | T71 | todo | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | in the session picker it switches between current folder and all sessions |
 | T72 | todo | `tui.input.copy` (`ctrl+c`) is the copy-selection key. | keybindings.md:47 | - | in source the editor only passes this key on to the app (clear or exit); no copy was found behind it |
 | T73 | todo | `tui.select.up` (`up`) moves a list selection up. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | - |
@@ -110,8 +110,8 @@ See [README.md](README.md) for how to read and update a row.
 | T90 | todo | `tui.altScreen.searchClose` (`escape`) closes transcript search and returns focus to the editor. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
 | T91 | todo | `tui.altScreen.top` (`ctrl+home`) scrolls to the start of the transcript. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | plain Home stays with the editor |
 | T92 | todo | `tui.altScreen.bottom` (`ctrl+end`) scrolls to the end and follows new output again. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/interactive-tui | plain End stays with the editor |
-| T93 | todo | `app.interrupt` (`escape`) aborts the response or running bash command; queued messages return to the editor. | keybindings.md:120 | ca/interactive-mode-compaction, ca/bash-execution-width | - |
-| T94 | todo | `app.clear` (`ctrl+c`) clears the editor, and exits when pressed again within 500 ms. | keybindings.md:120 | - | 500 ms comes from source |
+| T93 | todo | `app.interrupt` (`escape`) aborts the response or running bash command; queued messages return to the editor. | keybindings.md:120 | ca/interactive-mode-compaction, ca/bash-execution-width | Escape aborts the active prompt. Returning queued messages is pending. |
+| T94 | matched | `app.clear` (`ctrl+c`) clears the editor, and exits when pressed again within 500 ms. | keybindings.md:120 | - | 500 ms comes from source |
 | T95 | todo | `app.exit` (`ctrl+d`) exits when the editor is empty. | keybindings.md:120 | ca/keybindings | test covers the default key only |
 | T96 | todo | `app.suspend` (`ctrl+z`) suspends Pi to the background and restores the screen on `fg`. | keybindings.md:120 | ca/interactive-mode-suspend, tui/suspend-signal | Unix job control; also reacts to an external SIGTSTP |
 | T97 | todo | On native Windows `app.suspend` has no default key and only shows a status message when bound. | keybindings.md:120 | ca/interactive-mode-suspend | Windows only |

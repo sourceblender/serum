@@ -1,0 +1,201 @@
+/// OpenAI's Responses API, against pi. `test_data/pi_responses.jsonl` holds conversations, the requests
+/// pi's own code made of them, answers, and what it read in those, at the pinned commit.
+namespace serum.ai
+
+fn responses_case_model(m: std.json.Value) -> Model {
+    let headers: Vec<(str, str)> = []
+    for name in ["X-A", "Authorization", "session-id", "X-Session-Id"] {
+        if inside(m, "headers").get_view(name) is .Some(value) {
+            headers.push((name.clone(), value.as_str() ?? ""))
+        }
+    }
+    let quirks = inside(m, "compat")
+    Model {
+        headers,
+        responses_compat: ResponsesCompat {
+            developer_role: case_bool(quirks, "supportsDeveloperRole") ?? true,
+            strict_tools: case_bool(quirks, "supportsStrictMode") ?? false,
+            max_output_tokens: case_bool(quirks, "supportsMaxOutputTokens") ?? true,
+            prompt_cache_key: case_text(quirks, "promptCacheKeyMode") != "disabled",
+            session_headers: case_session(quirks),
+        },
+        ..messages_case_model(m)
+    }
+}
+
+test "responses: requests, events and replies are pi's" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        assert replies_as_pi("pi_responses.jsonl")?
+    }
+}
+
+/// Whether each case in pi's `file` has the same request, events and reply here. Prints what differs.
+fn replies_as_pi(file: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let count: u64 = 0
+    let wrong: u64 = 0
+    for line in std.sys.Fs.read_text("packages/ai/test_data/$file")?.lines() {
+        let case = std.json.Value.parse(line)?
+        let given = inside(case, "model")
+        let model = if case_text(given, "api") == "openai-completions" { Model { compat: case_model(given).compat, ..messages_case_model(given) } } else { responses_case_model(given) }
+        let (pi, asked) = (inside(case, "pi"), inside(case, "options"))
+        let run = run_provider(
+            [case_text(case, "sse")],
+            model,
+            TranscriptContext { messages: case_list(case, "messages").map { message => case_message(message) } },
+            RequestOptions {
+                api_key: case_text(asked, "key"),
+                session_id: case_str(asked, "session"),
+                reasoning_effort: case_str(asked, "reasoning"),
+                temperature: inside(asked, "temperature").as_f64(),
+                max_tokens: case_number(asked, "maxTokens") ?? 0,
+            },
+        )
+        if run.requests.len() != 1 {
+            std.sys.Stdio.eprintln("case ${count}: requests ${run.requests.len()} ${run.message.error_message ?? ""}")
+            wrong += 1
+            count += 1
+            continue
+        }
+        let request = run.requests[0].clone()
+        let headers = ObjBuilder {}
+        if !request.api_key.is_empty() {
+            headers.set("authorization", litellm_json_string("Bearer ${request.api_key}"))
+        }
+        for name in ["authorization", "session_id", "session-id", "x-client-request-id", "x-session-affinity", "x-session-id", "x-a"] {
+            for header in request.headers {
+                if std.text.lower(header.0) == name {
+                    headers.set(name, litellm_json_string(header.1))
+                }
+            }
+        }
+        for found in [
+            differs("url", request.url, case_text(pi, "url")),
+            differs("headers", headers.text(), inside(pi, "headers").encode()),
+            differs("body", request.body, case_text(pi, "body")),
+            differs("events", case_events(run.events), inside(pi, "events").encode()),
+            differs("reply", case_reply(details_in_order(run.message)), inside(pi, "reply").encode()),
+        ] {
+            if found is .Some(text) {
+                std.sys.Stdio.eprintln("case ${count}: ${text}")
+                wrong += 1
+            }
+        }
+        count += 1
+    }
+    count > 0 && wrong == 0
+}
+
+/// The keys of `reasoning_details` may come in any order.
+fn details_in_order(reply: AssistantMessage) -> AssistantMessage {
+    let content = reply.content.map { block =>
+        match block {
+            .Thinking { thinking, signature: .Some(text), redacted } if text.starts_with("[") => {
+                let entries = std.json.Value.parse(text) ?? std.json.Value.Null
+                AssistantContent.Thinking { thinking: thinking.clone(), signature: Option.Some(in_order(entries)), redacted }
+            }
+            _ => block.clone(),
+        }
+    }
+    AssistantMessage { content, ..reply.clone() }
+}
+
+/// How pi's catalog code writes one of these models down, one line each.
+fn shown_responses_model(model: Model) -> str {
+    let cost = shown_prices(model.cost.input, model.cost.output, model.cost.cache_read, model.cost.cache_write)
+    for tier in model.cost.tiers {
+        cost.push(" >${tier.input_tokens_above}: ${shown_prices(tier.input, tier.output, tier.cache_read, tier.cache_write)}")
+    }
+    std.text.join([
+        model.provider.clone(), model.id.clone(), model.name.clone(), yes_no(model.abilities.images), yes_no(model.abilities.reasoning), cost,
+        std.text.show(model.context_window ?? 4096), std.text.show(model.max_tokens ?? 4096),
+        std.text.join(model.thinking_level_map.map { entry => "${entry.level}=${entry.word ?? "!"}" }, " "),
+        std.text.show(model.responses_compat.strict_tools),
+    ].to_vec(), " | ")
+}
+
+test "responses: every OpenAI, xAI and Meta model has pi's prices, limits, levels and settings" {
+    provide { std.sys.Host } {
+        let lists = std.json.Value.parse(std.sys.Fs.read_text("packages/ai/test_data/responses_models.json")?)?
+        let ours: Vec<str> = []
+        for name in ["openai", "xai", "meta"] {
+            for provider in providers().filter({ provider => provider.id == name }) {
+                for model in provider_models(provider, ProviderLists { models: inside(lists, name).encode() })? {
+                    assert model.api == "openai-responses" && model.base_url == provider.base_url
+                    ours.push(shown_responses_model(model))
+                }
+            }
+        }
+        let pis = std.sys.Fs.read_text("packages/ai/test_data/pi_responses_models.txt")?.lines()
+        assert ours.len() == pis.len() && ours.len() == 49
+        for i in 0..pis.len() {
+            std.test.assert_eq_str(pis[i], ours[i], pis[i])
+        }
+    }
+}
+
+fn plain_responses_model() -> Model {
+    Model { id: "gpt-x", api: "openai-responses", provider: "openai", base_url: "https://api.openai.com/v1" }
+}
+
+test "responses: a tool call that was never finished is an error, and keeps what could be read" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        for (status, ending, stopped) in [("completed", "error", StopReason.Error), ("incomplete", "done", StopReason.Length)] {
+            let run = run_provider([
+                r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c","name":"bash"}}"#,
+                r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"command\":\"rm -rf /tmp"}"#,
+                "{\"type\":\"response.${status}\",\"response\":{\"id\":\"r\",\"status\":\"${status}\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}",
+            ].to_vec().map { line => "data: $line\n\n" }, plain_responses_model(), user_context("hi"), RequestOptions { api_key: "k" })
+            let names = provider_event_names(run.events)
+            assert names[names.len() - 1] == ending
+            assert run.message.stop_reason == stopped
+            let .ToolCall { id, arguments, .. } = run.message.content[0].clone() else { fail std.Malformed { at: 0 } }
+            assert id == "c|fc_1" && arguments.encode() == "{\"command\":\"rm -rf /tmp\"}"
+        }
+    }
+}
+
+test "responses: a call that ends as another one is an error, and never gets its arguments" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        for (call_id, name) in [("call_b", "bash"), ("call_a", "write"), ("call_b", "write")] {
+            let run = run_provider([
+                r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_a","call_id":"call_a","name":"bash"}}"#,
+                "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_b\",\"call_id\":\"${call_id}\",\"name\":\"${name}\",\"arguments\":\"{\\\"path\\\":1}\"}}",
+                r#"{"type":"response.completed","response":{"id":"r","status":"completed"}}"#,
+            ].to_vec().map { line => "data: $line\n\n" }, plain_responses_model(), user_context("hi"), RequestOptions { api_key: "k" })
+            assert run.message.stop_reason == StopReason.Error
+            assert (run.message.error_message ?? "").contains("mixed up its tool calls: bash (call_a) ended as ${name} (${call_id})")
+            let .ToolCall { arguments, .. } = run.message.content[0].clone() else { fail std.Malformed { at: 0 } }
+            assert arguments.encode() == "{}"
+        }
+    }
+}
+
+test "responses: nothing is sent without a key, and an HTTP error ends the reply" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let none = run_provider([], plain_responses_model(), user_context("hi"), RequestOptions {})
+        assert none.requests.is_empty() && none.message.error_message == Option.Some("No API key for provider: openai")
+        let script = wire_script([])
+        script.with_mutex { state => state.status = 401 }
+        let refused = run_script(move script, plain_responses_model(), user_context("hi"), RequestOptions { api_key: "k" })
+        assert (refused.message.error_message ?? "").contains("401")
+        assert provider_event_names(refused.events) == ["error"]
+    }
+}
+
+fn said_at(text: str, timestamp: i64) -> Message {
+    Message.User(UserMessage { content: UserContent.Plain { text: text.clone() }, timestamp })
+}
+
+fn counted_reply(total_tokens: u64, timestamp: i64) -> Message {
+    Message.Assistant(AssistantMessage { usage: Usage { total_tokens }, timestamp })
+}
+
+test "estimate: the provider's count, then a guess for what came after it" {
+    // Seven characters are two tokens, and an emoji is two characters.
+    assert estimate_context_tokens([said_at("1234567", 1)]).tokens == 2
+    assert estimate_context_tokens([said_at("12345678", 1)]).tokens == 3
+    assert estimate_context_tokens([said_at("\u{1F600}\u{1F600}", 1)]).tokens == 2
+    assert estimate_context_tokens([said_at("x", 1), counted_reply(500, 2), said_at("1234567", 3)]) == ContextEstimate { tokens: 502, counted: 500, guessed: 2, counted_at: Option.Some(1) }
+    // A summary written after the reply stands before it: the count is of the longer prompt.
+    assert estimate_context_tokens([said_at("1234567", 9), counted_reply(500, 2)]) == ContextEstimate { tokens: 2, guessed: 2 }
+}

@@ -66,7 +66,7 @@ See [README.md](README.md) for how to read and update a row.
 | W41 | todo | Bash finds the shell from the `shellPath` setting, then the platform default, and reports a custom path that does not exist | - | ca/shell-path-exists, ca/shell-config-cache, ca/windows-shell-config | Git Bash lookup on Windows |
 | W42 | todo | On Windows, Pi kills process trees with `taskkill` and survives `taskkill` being missing | - | ca/suite/regressions/6596-taskkill-enoent | Windows only |
 | W43 | todo | Commands started by the packaged Bun binary get the user's original environment back | - | ca/restore-sandbox-env | only for the Bun binary under a sandbox |
-| W44 | todo | Bash commands receive PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL | extensions.md:2387 | ca/tools | `exposeSessionEnvironment: false` turns this off |
+| W44 | different | Bash commands receive PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL | extensions.md:2387 | ca/tools | `exposeSessionEnvironment: false` turns this off. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
 | W45 | todo | Bash output is wrapped to the display width and shortened in the collapsed view | - | ca/bash-execution-width, ca/truncate-to-width | terminal rendering |
 | W46 | todo | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | - |
 | W47 | todo | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | `!!` results are excluded from the model context |
@@ -292,27 +292,27 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W200 | todo | Pi compacts automatically when context use exceeds the model's window minus `reserveTokens` (16384) | compaction.md:14, compaction.md:25, compaction.md:27, sessions.md:52 | ca/compaction, ca/suite/agent-session-compaction | - |
-| W201 | todo | Compaction keeps about the last 20000 tokens (`keepRecentTokens`) and replaces older messages with a summary | compaction.md:43 | ca/compaction | - |
-| W202 | todo | Pi checks the threshold before a prompt and between turns of a running task | compaction.md:27 | ca/suite/agent-session-compaction, ca/suite/regressions/pre-prompt-compaction-no-continue, ca/agent-session-auto-compaction-queue | no check after a terminating tool batch with an empty queue |
-| W203 | todo | `/compact [instructions]` compacts on demand, even when automatic compaction is off | sessions.md:52, compaction.md:27 | ca/agent-session-compaction, ca/suite/agent-session-compaction | - |
+| W200 | different | Pi compacts automatically when context use exceeds the model's window minus `reserveTokens` (16384) | compaction.md:14, compaction.md:25, compaction.md:27, sessions.md:52 | ca/compaction, ca/suite/agent-session-compaction | an input limit below the window counts instead. Serum: `a conversation that is nearly full is shortened after the reply` |
+| W201 | matched | Compaction keeps about the last 20000 tokens (`keepRecentTokens`) and replaces older messages with a summary | compaction.md:43 | ca/compaction | `the latest part of about the wanted size is kept`, and 30,000 random conversations against pi |
+| W202 | matched | Pi checks the threshold before a prompt and between turns of a running task | compaction.md:27 | ca/suite/agent-session-compaction, ca/suite/regressions/pre-prompt-compaction-no-continue, ca/agent-session-auto-compaction-queue | no check after a terminating tool batch with an empty queue. Serum: `a conversation is shortened between two tool calls` |
+| W203 | matched | `/compact [instructions]` compacts on demand, even when automatic compaction is off | sessions.md:52, compaction.md:27 | ca/agent-session-compaction, ca/suite/agent-session-compaction | `/compact sums up the conversation when the user says so` |
 | W204 | todo | Running `/compact` during a response stops the response, saves it, then compacts | - | ca/suite/regressions/7253-manual-compact-during-response | - |
 | W205 | todo | The footer shows how full the context window is | sessions.md:52 | ca/agent-session-stats | display itself is in the interface lane |
-| W206 | todo | On context overflow Pi drops the failed response from context, compacts and retries once | compaction.md:85 | ca/suite/agent-session-compaction, ca/suite/agent-session-boundaries | - |
-| W207 | todo | A response cut off early by a nearly full window is also compacted and retried once | compaction.md:85 | ca/suite/agent-session-compaction, ca/suite/agent-session-boundaries | not when the model hit its own output limit |
-| W208 | todo | If recovery compaction fails, the omissions stay and Pi does not retry | compaction.md:85 | ca/suite/agent-session-boundaries | - |
-| W209 | todo | Cut points are user, assistant, bash and custom messages, never tool results | compaction.md:128 | ca/compaction | - |
-| W210 | todo | If one turn is larger than the kept range, Pi splits it and summarizes the turn's start separately | compaction.md:100 | ca/compaction, ca/compaction-summary-reasoning | - |
-| W211 | todo | Compacting again passes the previous summary along and starts from the entries kept last time | compaction.md:43 | ca/compaction, ca/session-context-edit | - |
-| W212 | todo | Summaries have fixed sections: goal, constraints, progress, decisions, next steps and critical context | compaction.md:234, compaction.md:241, compaction.md:244, compaction.md:247, compaction.md:248, compaction.md:251, compaction.md:254, compaction.md:257, compaction.md:260, compaction.md:263 | ca/compaction | prompt text; model output varies |
-| W213 | todo | Summaries end with lists of files read and modified, carried across compactions and including nested tool calls | compaction.md:200, compaction.md:234 | ca/compaction-nested-calls | not carried from extension-written summaries |
-| W214 | todo | For summarizing, the conversation is written as labelled text, thinking is left out and tool results are cut to 2000 characters | compaction.md:276 | ca/compaction-serialization | - |
-| W215 | todo | A summary cut off by the output limit, or one that calls tools, is rejected and nothing is saved | - | ca/suite/regressions/7048-compaction-truncated-summary, ca/compaction-summary-reasoning, ca/branch-summarization | - |
-| W216 | todo | Summary requests use the current thinking level on reasoning models and do not write the prompt cache | compaction.md:43 | ca/compaction-summary-reasoning | - |
-| W217 | todo | Temporary failures while summarizing are retried under the normal retry settings | - | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
+| W206 | matched | On context overflow Pi drops the failed response from context, compacts and retries once | compaction.md:85 | ca/suite/agent-session-compaction, ca/suite/agent-session-boundaries | `a request that was too long is made again with a shorter conversation`, `a request that stays too long is given up` |
+| W207 | matched | A response cut off early by a nearly full window is also compacted and retried once | compaction.md:85 | ca/suite/agent-session-compaction, ca/suite/agent-session-boundaries | not when the model hit its own output limit. Serum: `a reply cut short for want of room is asked for again` |
+| W208 | matched | If recovery compaction fails, the omissions stay and Pi does not retry | compaction.md:85 | ca/suite/agent-session-boundaries | `a refused request isn't made again when there is no summary` |
+| W209 | matched | Cut points are user, assistant, bash and custom messages, never tool results | compaction.md:128 | ca/compaction | `a tool result stays with its call, and touched files are listed`, and 30,000 random conversations against pi |
+| W210 | matched | If one turn is larger than the kept range, Pi splits it and summarizes the turn's start separately | compaction.md:100 | ca/compaction, ca/compaction-summary-reasoning | `the latest part of about the wanted size is kept`, and 6,000 random summaries against pi |
+| W211 | matched | Compacting again passes the previous summary along and starts from the entries kept last time | compaction.md:43 | ca/compaction, ca/session-context-edit | `a second compaction goes on from the first` |
+| W212 | matched | Summaries have fixed sections: goal, constraints, progress, decisions, next steps and critical context | compaction.md:234, compaction.md:241, compaction.md:244, compaction.md:247, compaction.md:248, compaction.md:251, compaction.md:254, compaction.md:257, compaction.md:260, compaction.md:263 | ca/compaction | prompt text; model output varies. Serum: 6,000 random summary requests against pi |
+| W213 | matched | Summaries end with lists of files read and modified, carried across compactions and including nested tool calls | compaction.md:200, compaction.md:234 | ca/compaction-nested-calls | not carried from extension-written summaries. Serum: `a tool result stays with its call, and touched files are listed`, and 6,000 random summaries against pi |
+| W214 | matched | For summarizing, the conversation is written as labelled text, thinking is left out and tool results are cut to 2000 characters | compaction.md:276 | ca/compaction-serialization | 6,000 random summary requests against pi |
+| W215 | matched | A summary cut off by the output limit, or one that calls tools, is rejected and nothing is saved | - | ca/suite/regressions/7048-compaction-truncated-summary, ca/compaction-summary-reasoning, ca/branch-summarization | `without a summary the conversation stays as it was` |
+| W216 | matched | Summary requests use the current thinking level on reasoning models and do not write the prompt cache | compaction.md:43 | ca/compaction-summary-reasoning | `messages: a one-off request isn't kept by the provider` |
+| W217 | matched | Temporary failures while summarizing are retried under the normal retry settings | - | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | `a summary is asked for again when the provider has a moment` |
 | W218 | todo | Summaries use the same login and base URL as normal requests, including OAuth and ambient credentials | - | ca/suite/regressions/11520-sdk-summary-oauth-auth, ca/suite/regressions/6324-branch-summary-ambient-auth, ca/suite/regressions/6768-copilot-compaction-base-url | - |
 | W219 | todo | Escape cancels a running compaction, automatic or manual | - | ca/suite/regressions/9340-9777-auto-compaction-cancellation, ca/suite/agent-session-compaction, ca/interactive-mode-compaction | - |
-| W220 | todo | Token use is taken from the last valid response and estimated for newer messages, ignoring zero, aborted or pre-compaction usage | compaction.md:27 | ca/compaction, ca/suite/regressions/8328-zero-usage-auto-compaction, ca/suite/agent-session-compaction | - |
+| W220 | matched | Token use is taken from the last valid response and estimated for newer messages, ignoring zero, aborted or pre-compaction usage | compaction.md:27 | ca/compaction, ca/suite/regressions/8328-zero-usage-auto-compaction, ca/suite/agent-session-compaction | `the size is the last count and a guess for what came after it`, and 30,000 random conversations against pi |
 | W221 | todo | A compaction can store its usage and cost, which count in session totals | session-format.md:123 | ca/suite/agent-session-compaction, ca/usage-totals | - |
 | W222 | todo | The chat keeps showing retained messages after a compaction and can show its cost | - | ca/interactive-mode-compaction, ca/collapsible-message-components | terminal rendering |
 | W223 | todo | `compaction.enabled`, `reserveTokens` and `keepRecentTokens` configure compaction; invalid values are reported | compaction.md:417 | ca/settings-manager-compaction | - |
@@ -332,17 +332,17 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W230 | todo | A skill is a folder with a `SKILL.md` that has `name` and `description` frontmatter | skills.md:9 | ca/skills | the folder name is used when `name` is missing |
-| W231 | todo | Only skill names, descriptions and paths go into the system prompt; the model reads the file when needed | skills.md:41 | ca/skills, ca/system-prompt | the read or bash tool must be active |
-| W232 | todo | `/skill:name [arguments]` loads a skill into the prompt with the arguments added as the request | skills.md:41 | ca/suite/agent-session-prompt | - |
-| W233 | todo | `disable-model-invocation: true` hides a skill from the model but keeps its command | skills.md:41, skills.md:67 | ca/skills | - |
+| W230 | matched | A skill is a folder with a `SKILL.md` that has `name` and `description` frontmatter | skills.md:9 | ca/skills | the folder name is used when `name` is missing. Serum: `a skill needs a description, and an odd name is only a warning`, and 6,000 random folder trees against pi |
+| W231 | matched | Only skill names, descriptions and paths go into the system prompt; the model reads the file when needed | skills.md:41 | ca/skills, ca/system-prompt | the read or bash tool must be active. Serum: `the model is told of skills it can read, and not of hidden ones`, `a run tells the model of the user's skills, and a prompt file replaces its name`, and 6,000 random folder trees against pi |
+| W232 | matched | `/skill:name [arguments]` loads a skill into the prompt with the arguments added as the request | skills.md:41 | ca/suite/agent-session-prompt | Serum: `/skill:name puts the skill in the prompt`, and 6,000 random folder trees against pi |
+| W233 | matched | `disable-model-invocation: true` hides a skill from the model but keeps its command | skills.md:41, skills.md:67 | ca/skills | Serum: `/skill:name puts the skill in the prompt`, `the model is told of skills it can read, and not of hidden ones`, and 6,000 random folder trees against pi |
 | W234 | todo | `enableSkillCommands: false` hides skill commands from suggestions only | skills.md:41 | - | setting is in the settings lane |
 | W235 | todo | Pi finds skills in the user and trusted project skill folders, recursively, and in `.agents/skills` from the current folder up to the repository root | skills.md:57 | ca/skills, ca/resource-loader, ca/sdk-skills | also `~/.agents/skills` |
-| W236 | todo | Skill discovery skips dot folders, `node_modules` and ignored files, and stops at a folder's own `SKILL.md` | skills.md:57 | ca/skills, ca/resource-loader | from src/core/skills.ts |
+| W236 | different | Skill discovery skips dot folders, `node_modules` and ignored files, and stops at a folder's own `SKILL.md` | skills.md:57 | ca/skills, ca/resource-loader | from src/core/skills.ts. Serum: links that loop are followed once, and an escaped `\\!` in an ignore file is a name, as in git. `ignored, hidden and installed folders have no skills`, and 6,000 random folder trees against pi |
 | W237 | todo | `--skill` and settings add skill paths, and `--no-skills` turns discovery off but keeps explicit paths | skills.md:57 | ca/skills, ca/resource-loader | flags are in the CLI lane |
-| W238 | todo | Skill names over 64 characters or with other than lowercase letters, digits and single hyphens cause a warning but still load | skills.md:67, skills.md:87 | ca/skills | descriptions over 1024 characters also warn |
-| W239 | todo | A skill with no description or broken frontmatter is not loaded | skills.md:87 | ca/skills | - |
-| W240 | todo | Unknown frontmatter fields, and `license`, `compatibility`, `metadata` and `allowed-tools`, are accepted without effect | skills.md:67 | ca/skills | - |
+| W238 | matched | Skill names over 64 characters or with other than lowercase letters, digits and single hyphens cause a warning but still load | skills.md:67, skills.md:87 | ca/skills | descriptions over 1024 characters also warn. Serum: `a skill needs a description, and an odd name is only a warning`, and 6,000 random folder trees against pi |
+| W239 | matched | A skill with no description or broken frontmatter is not loaded | skills.md:87 | ca/skills | Serum: `a skill needs a description, and an odd name is only a warning`, and 6,000 random folder trees against pi |
+| W240 | matched | Unknown frontmatter fields, and `license`, `compatibility`, `metadata` and `allowed-tools`, are accepted without effect | skills.md:67 | ca/skills | Serum: `a skill needs a description, and an odd name is only a warning`, and 6,000 random folder trees against pi |
 | W241 | todo | On a name collision the first skill wins with a warning; project beats user, and user beats package | skills.md:87 | ca/skills, ca/suite/regressions/2781-skill-collision-precedence | - |
 | W242 | todo | `/reload` picks up changed skills | skills.md:57 | ca/suite/regressions/2753-reload-stale-resource-settings | - |
 
@@ -350,17 +350,17 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W243 | todo | A Markdown file in a prompts folder becomes a slash command named after the file | prompt-templates.md:7 | ca/prompt-templates, ca/resource-loader | only direct `.md` files, not subfolders |
-| W244 | todo | The template's description comes from frontmatter or its first non-empty line | prompt-templates.md:7 | ca/prompt-templates | - |
+| W243 | matched | A Markdown file in a prompts folder becomes a slash command named after the file | prompt-templates.md:7 | ca/prompt-templates, ca/resource-loader | only direct `.md` files, not subfolders. Serum: `a prompt file is a command with its arguments filled in`, and 6,000 random folder trees against pi |
+| W244 | matched | The template's description comes from frontmatter or its first non-empty line | prompt-templates.md:7 | ca/prompt-templates | Serum: `a prompt file is a command with its arguments filled in`, and 6,000 random folder trees against pi |
 | W245 | todo | `argument-hint` shows expected arguments in autocomplete | prompt-templates.md:7 | ca/prompt-templates | - |
-| W246 | todo | `$1`, `$2` and so on insert single arguments; `$@` and `$ARGUMENTS` insert all | prompt-templates.md:27 | ca/prompt-templates | - |
-| W247 | todo | `${1:-default}` and `${@:-default}` give a fallback for missing or empty arguments | prompt-templates.md:27 | ca/prompt-templates | - |
-| W248 | todo | `${@:N}` and `${@:N:L}` insert a slice of the arguments | prompt-templates.md:27 | ca/prompt-templates | - |
-| W249 | todo | Inserted argument text is not expanded again | prompt-templates.md:27 | ca/prompt-templates | - |
-| W250 | todo | Arguments split on spaces with shell-like quotes; apostrophes inside words and unclosed quotes are plain text | prompt-templates.md:27 | ca/prompt-templates | - |
+| W246 | matched | `$1`, `$2` and so on insert single arguments; `$@` and `$ARGUMENTS` insert all | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
+| W247 | matched | `${1:-default}` and `${@:-default}` give a fallback for missing or empty arguments | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
+| W248 | matched | `${@:N}` and `${@:N:L}` insert a slice of the arguments | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
+| W249 | matched | Inserted argument text is not expanded again | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
+| W250 | matched | Arguments split on spaces with shell-like quotes; apostrophes inside words and unclosed quotes are plain text | prompt-templates.md:27 | ca/prompt-templates | Serum: `arguments split like a shell's, and a lone quote is text`, and 6,000 random folder trees against pi |
 | W251 | todo | Extensions see the raw command before templates expand | prompt-templates.md:27 | ca/extensions-input-event, ca/suite/agent-session-prompt | - |
 | W252 | todo | Templates load from user, trusted project, settings, package and `--prompt-template` paths | prompt-templates.md:53 | ca/prompt-templates, ca/resource-loader, ca/suite/regressions/2753-reload-stale-resource-settings | - |
-| W253 | todo | A template with invalid frontmatter is reported and the others still load | prompt-templates.md:7 | ca/prompt-templates, ca/resource-loader | - |
+| W253 | matched | A template with invalid frontmatter is reported and the others still load | prompt-templates.md:7 | ca/prompt-templates, ca/resource-loader | Serum: `a prompt file is a command with its arguments filled in`, and 6,000 random folder trees against pi |
 
 ## Resource loading
 
