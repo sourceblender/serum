@@ -54,3 +54,45 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
   `agent_start`/`turn_*`/`message_update`/`tool_execution_*`/`agent_end` stream verbatim so
   baselines in `parity/pi-baseline/` diff structurally against serum output. Golden fixture for
   the agent-loop tests: `parity/pi-baseline/tool-use.txt`.
+- 2026-12-31 — `agent`: **callbacks → services.** pi's `StreamFn`, `AgentTool.execute` /
+  `prepareArguments` and every `AgentLoopConfig` hook become Blood services (`Stream`, `Tools`,
+  `Hooks`) that the loop declares in `needs` and hosts/tests wire with `provide`. Blood has no
+  stored capturing closures, so this is forced by the language and it *is* the "effects over
+  globals" upgrade AGENTS.md asks for. `Hooks.None` / `Tools.None` / `Stream.None` are the
+  "not configured" defaults; test layers forward with `..`.
+- 2026-12-31 — `agent`: **event sink → channel.** pi's awaited `AgentEventSink` + `EventStream`
+  become one `std.sync.Sink<AgentEvent>` (unbounded channel). The `Agent` runs the loop in a
+  `fork` and drains the channel itself, reducing state *before* forwarding each event to the host
+  sink, which keeps pi's "state is updated before listeners see the event" order and makes run
+  settlement mean "every event was forwarded".
+- 2026-12-31 — `agent`: **parallel tools → `std.tasks`.** pi's `Promise.all` over prepared calls
+  becomes `scope { fork { .. } }` per deferred call. Each fork owns a private update channel
+  (closed when `execute` returns, so late updates are dropped exactly like pi's
+  `acceptingUpdates`), emits its own `tool_execution_end` in completion order, and reports its
+  finalized outcome through a channel the parent orders by source index.
+- 2026-12-31 — `agent`: **`AbortSignal` → `std.tasks.CancelToken`.** Hosts own a `CancelSource`
+  and pass the token; a struct cannot own linear state, so `Agent` has no `abort()` and the
+  "abort while a run is active" tests drive cancellation from a tool/hook layer.
+- 2026-12-31 — `agent`: **`CustomAgentMessages`/`convertToLlm` dropped.** `AgentMessage` *is*
+  `serum.ai.Message`, so conversion is the identity; `transformContext` survives as
+  `Hooks.transform_context`. Reintroduce a wrapper type only if a custom message kind appears.
+- 2026-12-31 — `agent`: **tool-declaration deltas → full declaration list.** pi announces
+  `toolsAdded`/`toolsRemoved` on a system message; serum.ai's `SystemMessage` carries `tools`, so
+  `declare_tool_changes` keeps pi's invariant ("the transcript declares exactly `context.tools`")
+  by rewriting a pending system message's tool field (or clearing it when nothing changed) and
+  otherwise inserting a system message before the first non-system pending message.
+- 2026-12-31 — `agent`: **tool-result message fields.** serum.ai's `ToolResultMessage` has no
+  `details`/`usage`/`durationMs`, so those stay on `tool_execution_end`; pi's
+  `records how long execute() took` assertion is adapted to the event. Add the fields in the `ai`
+  slice and the loop will forward them.
+- 2026-12-31 — `agent`: **argument validation is hand-rolled** (`validate_args`: `type`,
+  `required`, declared property `type`s). `blood pkg search schema|jsonschema|validate` on
+  2026-12-31 offers only `grammar` (an output constraint, ffi), no argument validator.
+- 2026-12-31 — `agent`: **tool updates are drained at settle time**, not pumped while `execute`
+  runs (a per-call channel plus a drain loop). Order and drop-after-settle semantics match pi;
+  liveness does not. Upgrade path: a pump fork per call once a tool needs live progress.
+- 2026-12-31 — `agent`: **provider plumbing deferred to `ai`.** `getApiKey`, `identity` /
+  `PI_ATTRIBUTION`, `onPayload`/`onResponse`/`onProviderStreamEvent`, `thinkingBudgets`,
+  `transport`, `maxRetryDelayMs` are not in `StreamOptions` (which carries `thinking_level`,
+  `session_id`, `api_key`, `signal`); `agent_settled` is an Agent-wrapper event the low-level loop
+  does not emit.

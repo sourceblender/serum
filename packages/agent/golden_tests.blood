@@ -1,0 +1,566 @@
+/// Golden-fixture parity: pi's real JSONL baseline (`parity/pi-baseline/tool-use.txt`) drives the
+/// loop through a stub `Stream` layer that replays the baseline's provider events, and the emitted
+/// agent-event stream must match pi's logical sequence.
+///
+/// Compared (see parity/README.md):
+/// - event-type sequence, in order, minus pi's harness events (`session`) and the Agent-wrapper
+///   event (`agent_settled`), which the low-level loop does not emit;
+/// - reassembled thinking / text / tool-call arguments per turn;
+/// - `contentIndex` values (model-dependent: thinking=0, text/toolcall=1 with a reasoning channel);
+/// - the tool call issued, the streamed partial results and the tool result;
+/// - the roles of the messages `agent_end` carries.
+namespace serum.agent
+
+// ---------------------------------------------------------------------------
+// Fixture parsing
+// ---------------------------------------------------------------------------
+
+/// Owned string field of a JSON value ("" when absent or not a string).
+fn json_str(value: std.json.Value, key: str) -> str {
+    let field = json_field(value, key) ?? std.json.Value.Null
+    let text = field.as_str() ?? ""
+    text.clone()
+}
+
+/// Owned optional string field of a JSON value.
+fn json_str_opt(value: std.json.Value, key: str) -> Option<str> {
+    let field = json_field(value, key) ?? std.json.Value.Null
+    let text = field.as_str()
+    match text {
+        .Some(found) => Option.Some(found.clone()),
+        .None => Option.None,
+    }
+}
+
+/// Owned `u64` field of a JSON value (0 when absent or not a number).
+fn json_u64(value: std.json.Value, key: str) -> u64 {
+    let field = json_field(value, key) ?? std.json.Value.Null
+    field.as_u64() ?? 0
+}
+
+fn parse_stop_reason(text: str) -> serum.ai.StopReason {
+    if text == "stop" {
+        return serum.ai.StopReason.Stop
+    }
+    if text == "toolUse" {
+        return serum.ai.StopReason.ToolUse
+    }
+    if text == "length" {
+        return serum.ai.StopReason.Length
+    }
+    if text == "error" {
+        return serum.ai.StopReason.Error
+    }
+    if text == "aborted" {
+        return serum.ai.StopReason.Aborted
+    }
+    if text == "deferred" {
+        return serum.ai.StopReason.Deferred
+    }
+    serum.ai.StopReason.Pending
+}
+
+fn parse_assistant_block(value: std.json.Value) -> serum.ai.AssistantContent {
+    let kind = json_str(value.clone(), "type")
+    if kind == "thinking" {
+        let thinking = json_str(value.clone(), "thinking")
+        let signature = json_str_opt(value.clone(), "thinkingSignature")
+        return serum.ai.AssistantContent.Thinking { thinking, signature }
+    }
+    if kind == "toolCall" {
+        let id = json_str(value.clone(), "id")
+        let name = json_str(value.clone(), "name")
+        let arguments = json_field(value.clone(), "arguments") ?? std.json.Value.Null
+        return serum.ai.AssistantContent.ToolCall { id, name, arguments, arguments_error: Option.None }
+    }
+    let text = json_str(value, "text")
+    serum.ai.AssistantContent.Text { text }
+}
+
+fn parse_assistant_content(value: std.json.Value) -> Vec<serum.ai.AssistantContent> {
+    let out: Vec<serum.ai.AssistantContent> = Vec.new()
+    match value {
+        std.json.Value.List { items } => {
+            for item in items.view_of() {
+                out.push(parse_assistant_block(item.clone()))
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+fn parse_user_blocks(value: std.json.Value) -> Vec<serum.ai.UserBlock> {
+    let out: Vec<serum.ai.UserBlock> = Vec.new()
+    match value {
+        std.json.Value.List { items } => {
+            for item in items.view_of() {
+                let kind = json_str(item.clone(), "type")
+                if kind == "text" {
+                    let text = json_str(item.clone(), "text")
+                    out.push(serum.ai.UserBlock.Text { text })
+                } else {
+                    let data = json_str(item.clone(), "data")
+                    let mime = json_str(item.clone(), "mimeType")
+                    out.push(serum.ai.UserBlock.Image { data, mime_type: mime })
+                }
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+fn parse_usage(value: std.json.Value) -> serum.ai.Usage {
+    serum.ai.Usage {
+        input: json_u64(value.clone(), "input"),
+        output: json_u64(value.clone(), "output"),
+        cache_read: json_u64(value.clone(), "cacheRead"),
+        cache_write: json_u64(value.clone(), "cacheWrite"),
+        total_tokens: json_u64(value.clone(), "totalTokens"),
+    }
+}
+
+fn parse_assistant_message(value: std.json.Value) -> serum.ai.AssistantMessage {
+    serum.ai.AssistantMessage {
+        content: parse_assistant_content(json_field(value.clone(), "content") ?? std.json.Value.Null),
+        api: json_str(value.clone(), "api"),
+        provider: json_str(value.clone(), "provider"),
+        model: json_str(value.clone(), "model"),
+        response_id: json_str_opt(value.clone(), "responseId"),
+        usage: parse_usage(json_field(value.clone(), "usage") ?? std.json.Value.Null),
+        stop_reason: parse_stop_reason(json_str(value.clone(), "stopReason")),
+        raw_stop_reason: json_str_opt(value.clone(), "rawStopReason"),
+        timestamp: 0,
+    }
+}
+
+fn parse_user_message(value: std.json.Value) -> serum.ai.Message {
+    let blocks = parse_user_blocks(json_field(value.clone(), "content") ?? std.json.Value.Null)
+    serum.ai.Message.User(serum.ai.UserMessage { content: serum.ai.UserContent.Blocks { blocks }, timestamp: 0 })
+}
+
+/// One assistant turn being rebuilt from the baseline's `message_update` events.
+struct TurnBuilder {
+    /// Block kinds in first-seen order: "thinking", "text" or "toolCall".
+    kinds: Vec<str> = [],
+    thinking: str = "",
+    text: str = "",
+    tool_call: Option<serum.ai.AssistantContent> = Option.None,
+    events: Vec<serum.ai.AssistantEvent> = [],
+    start_partial: Option<serum.ai.AssistantMessage> = Option.None,
+    /// Whether the turn ended a thinking / text block (turn 1 of the baseline has no text).
+    saw_thinking: bool = false,
+    saw_text: bool = false,
+}
+
+fn TurnBuilder.partial(state: TurnBuilder) -> serum.ai.AssistantMessage {
+    let content: Vec<serum.ai.AssistantContent> = Vec.new()
+    for kind in state.kinds.clone() {
+        if kind == "thinking" {
+            content.push(serum.ai.AssistantContent.Thinking {
+                thinking: state.thinking.clone(),
+                signature: Option.Some("reasoning_content"),
+            })
+        } else {
+            if kind == "text" {
+                content.push(serum.ai.AssistantContent.Text { text: state.text.clone() })
+            } else {
+                match state.tool_call.clone() {
+                    .Some(call) => content.push(call),
+                    .None => (),
+                }
+            }
+        }
+    }
+    let base = state.start_partial.clone() ?? serum.ai.AssistantMessage {}
+    serum.ai.AssistantMessage { content, ..base }
+}
+
+fn TurnBuilder.begin_block(mut state: TurnBuilder, kind: str) {
+    state.kinds.push(kind.clone())
+}
+
+fn TurnBuilder.push_thinking(mut state: TurnBuilder, delta: str) {
+    state.thinking.push(delta.clone())
+}
+
+fn TurnBuilder.set_thinking(mut state: TurnBuilder, content: str) {
+    state.thinking = content.clone()
+    state.saw_thinking = true
+}
+
+fn TurnBuilder.push_text(mut state: TurnBuilder, delta: str) {
+    state.text.push(delta.clone())
+}
+
+fn TurnBuilder.set_text(mut state: TurnBuilder, content: str) {
+    state.text = content.clone()
+    state.saw_text = true
+}
+
+fn TurnBuilder.set_tool_call(mut state: TurnBuilder, call: serum.ai.AssistantContent) {
+    state.tool_call = Option.Some(call.clone())
+}
+
+/// Rebuild one provider event from a baseline `assistantMessageEvent`, updating the partial.
+fn TurnBuilder.apply(move state: TurnBuilder, event: std.json.Value) -> TurnBuilder {
+    let kind = json_str(event.clone(), "type")
+    let content_index = json_u64(event.clone(), "contentIndex")
+    let delta = json_str(event.clone(), "delta")
+    let content = json_str(event.clone(), "content")
+    if kind == "thinking_start" {
+        state.begin_block("thinking")
+        let partial = state.partial()
+        state.events.push(serum.ai.AssistantEvent.ThinkingStart { content_index, partial })
+        return state
+    }
+    if kind == "thinking_delta" {
+        state.push_thinking(delta.clone())
+        let partial = state.partial()
+        state.events.push(serum.ai.AssistantEvent.ThinkingDelta { content_index, delta, partial })
+        return state
+    }
+    if kind == "thinking_end" {
+        state.set_thinking(content.clone())
+        let partial = state.partial()
+        state.events.push(serum.ai.AssistantEvent.ThinkingEnd { content_index, content, partial })
+        return state
+    }
+    if kind == "text_start" {
+        state.begin_block("text")
+        let partial = state.partial()
+        state.events.push(serum.ai.AssistantEvent.TextStart { content_index, partial })
+        return state
+    }
+    if kind == "text_delta" {
+        state.push_text(delta.clone())
+        let partial = state.partial()
+        state.events.push(serum.ai.AssistantEvent.TextDelta { content_index, delta, partial })
+        return state
+    }
+    if kind == "text_end" {
+        state.set_text(content.clone())
+        let partial = state.partial()
+        state.events.push(serum.ai.AssistantEvent.TextEnd { content_index, content, partial })
+        return state
+    }
+    if kind == "toolcall_start" {
+        state.begin_block("toolCall")
+        let partial = state.partial()
+        state.events.push(serum.ai.AssistantEvent.ToolcallStart { content_index, partial })
+        return state
+    }
+    if kind == "toolcall_delta" {
+        let partial = state.partial()
+        state.events.push(serum.ai.AssistantEvent.ToolcallDelta { content_index, delta, partial })
+        return state
+    }
+    if kind == "toolcall_end" {
+        let raw = json_field(event, "toolCall") ?? std.json.Value.Null
+        let call = parse_assistant_block(raw)
+        state.set_tool_call(call.clone())
+        let partial = state.partial()
+        state.events.push(serum.ai.AssistantEvent.ToolcallEnd { content_index, tool_call: call, partial })
+        return state
+    }
+    state
+}
+
+/// Everything the golden test needs out of the baseline.
+struct Fixture {
+    /// pi's event-type sequence, minus `session` and `agent_settled`.
+    expected_names: Vec<str> = [],
+    /// One scripted provider response per turn.
+    turns: Vec<serum.ai.StreamResult> = [],
+    /// The prompt message the baseline's first user `message_start` carries.
+    prompt: Option<serum.ai.Message> = Option.None,
+    /// Partial results the baseline's tool streamed.
+    tool_partials: Vec<AgentToolResult> = [],
+    tool_result: AgentToolResult = AgentToolResult {},
+    tool_call_id: str = "",
+    tool_name: str = "",
+    tool_args: std.json.Value = std.json.Value.Null,
+    /// Terminal thinking / text content per turn, for reassembly assertions.
+    expected_thinking: Vec<str> = [],
+    expected_text: Vec<str> = [],
+    /// `contentIndex` of every provider event, in order.
+    expected_content_indexes: Vec<u64> = [],
+}
+
+fn parse_fixture(text: str) -> Fixture {
+    let fixture = Fixture {}
+    let builder = TurnBuilder {}
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.len() == 0 || !trimmed.starts_with("{") {
+            continue
+        }
+        let record = json(trimmed)
+        let kind = json_str(record.clone(), "type")
+        if kind == "session" || kind == "agent_settled" {
+            continue
+        }
+        fixture.expected_names.push(kind.clone())
+
+        if kind == "message_start" {
+            let message = json_field(record.clone(), "message") ?? std.json.Value.Null
+            let role = json_str(message.clone(), "role")
+            if role == "user" {
+                match fixture.prompt {
+                    .Some(_) => (),
+                    .None => fixture.prompt = Option.Some(parse_user_message(message)),
+                }
+            }
+            if role == "assistant" {
+                builder = TurnBuilder { start_partial: Option.Some(parse_assistant_message(message)) }
+            }
+        }
+
+        if kind == "message_update" {
+            let event = json_field(record.clone(), "assistantMessageEvent") ?? std.json.Value.Null
+            let index = json_u64(event.clone(), "contentIndex")
+            fixture.expected_content_indexes.push(index)
+            builder = builder.apply(event)
+        }
+
+        if kind == "message_end" {
+            let message = json_field(record.clone(), "message") ?? std.json.Value.Null
+            let role = json_str(message.clone(), "role")
+            if role == "assistant" {
+                let final_message = parse_assistant_message(message)
+                let events: Vec<serum.ai.AssistantEvent> = Vec.new()
+                let start = builder.start_partial.clone() ?? serum.ai.AssistantMessage {}
+                events.push(serum.ai.AssistantEvent.Start { partial: start })
+                for event in builder.events.clone() {
+                    events.push(event.clone())
+                }
+                events.push(serum.ai.AssistantEvent.Done {
+                    reason: final_message.stop_reason.clone(),
+                    message: final_message.clone(),
+                })
+                fixture.turns.push(serum.ai.StreamResult { events, message: final_message })
+                if builder.saw_thinking {
+                    fixture.expected_thinking.push(builder.thinking.clone())
+                }
+                if builder.saw_text {
+                    fixture.expected_text.push(builder.text.clone())
+                }
+            }
+        }
+
+        if kind == "tool_execution_start" {
+            fixture.tool_call_id = json_str(record.clone(), "toolCallId")
+            fixture.tool_name = json_str(record.clone(), "toolName")
+            fixture.tool_args = json_field(record, "args") ?? std.json.Value.Null
+        }
+
+        if kind == "tool_execution_update" {
+            let partial = json_field(record, "partialResult") ?? std.json.Value.Null
+            let content = parse_user_blocks(json_field(partial, "content") ?? std.json.Value.Null)
+            fixture.tool_partials.push(AgentToolResult { content, details: std.json.Value.Null })
+        }
+
+        if kind == "tool_execution_end" {
+            let result = json_field(record, "result") ?? std.json.Value.Null
+            let content = parse_user_blocks(json_field(result, "content") ?? std.json.Value.Null)
+            fixture.tool_result = AgentToolResult { content, details: std.json.Value.Null }
+        }
+    }
+    fixture
+}
+
+// ---------------------------------------------------------------------------
+// Fixture tool executor
+// ---------------------------------------------------------------------------
+
+pub struct FixtureToolState {
+    pub partials: Vec<AgentToolResult> = [],
+    pub result: AgentToolResult = AgentToolResult {},
+    pub calls: Vec<ToolCall> = [],
+}
+
+pub fn FixtureToolState.record(mut state: FixtureToolState, call: ToolCall) -> u64 {
+    state.calls.push(call.clone())
+    state.calls.len() - 1
+}
+
+/// Every partial result the baseline streamed for the (single) tool call.
+pub fn FixtureToolState.partials(state: FixtureToolState) -> Vec<AgentToolResult> {
+    state.partials.clone()
+}
+
+pub fn FixtureToolState.result(state: FixtureToolState) -> AgentToolResult {
+    state.result.clone()
+}
+
+pub layer Tools.Fixture(move state: std.sync.Shared<std.sync.Mutex<FixtureToolState>>): Tools {
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        args.clone()
+    }
+
+    fn execute(
+        call: ToolCall,
+        args: std.json.Value,
+        updates: std.sync.Sink<AgentToolResult>,
+    ) -> AgentToolResult fails { ToolError } {
+        state.with_mutex { s => s.record(call.clone()) }
+        let partials = state.with_mutex { s => s.partials() }
+        for partial in partials {
+            let _ = updates.try_send(partial.clone())
+        }
+        state.with_mutex { s => s.result() }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The golden test
+// ---------------------------------------------------------------------------
+
+/// Reassemble the thinking text of every `thinking_delta` the loop emitted.
+fn reassemble_thinking(events: Vec<AgentEvent>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let current: str = ""
+    let open = false
+    for event in events {
+        match event {
+            AgentEvent.MessageUpdate { assistant_event, .. } => {
+                match assistant_event {
+                    serum.ai.AssistantEvent.ThinkingStart { .. } => {
+                        if open {
+                            out.push(current.clone())
+                        }
+                        current = ""
+                        open = true
+                    }
+                    serum.ai.AssistantEvent.ThinkingDelta { delta, .. } => current.push(delta.clone()),
+                    serum.ai.AssistantEvent.ThinkingEnd { content, .. } => {
+                        out.push(content.clone())
+                        current = ""
+                        open = false
+                    }
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+/// Reassemble the text of every `text_delta` the loop emitted.
+fn reassemble_text(events: Vec<AgentEvent>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for event in events {
+        match event {
+            AgentEvent.MessageUpdate { assistant_event, .. } => {
+                match assistant_event {
+                    serum.ai.AssistantEvent.TextEnd { content, .. } => out.push(content.clone()),
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+/// The `contentIndex` of every `message_update` the loop emitted.
+fn emitted_content_indexes(events: Vec<AgentEvent>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for event in events {
+        match event {
+            AgentEvent.MessageUpdate { assistant_event, .. } => {
+                match assistant_event {
+                    serum.ai.AssistantEvent.TextStart { content_index, .. } => out.push(content_index),
+                    serum.ai.AssistantEvent.TextDelta { content_index, .. } => out.push(content_index),
+                    serum.ai.AssistantEvent.TextEnd { content_index, .. } => out.push(content_index),
+                    serum.ai.AssistantEvent.ThinkingStart { content_index, .. } => out.push(content_index),
+                    serum.ai.AssistantEvent.ThinkingDelta { content_index, .. } => out.push(content_index),
+                    serum.ai.AssistantEvent.ThinkingEnd { content_index, .. } => out.push(content_index),
+                    serum.ai.AssistantEvent.ToolcallStart { content_index, .. } => out.push(content_index),
+                    serum.ai.AssistantEvent.ToolcallDelta { content_index, .. } => out.push(content_index),
+                    serum.ai.AssistantEvent.ToolcallEnd { content_index, .. } => out.push(content_index),
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+/// The tool-call arguments the loop's `tool_execution_start` carried.
+fn first_tool_start_args(events: Vec<AgentEvent>) -> std.json.Value {
+    for event in events {
+        match event {
+            AgentEvent.ToolExecutionStart { args, .. } => return args.clone(),
+            _ => (),
+        }
+    }
+    std.json.Value.Null
+}
+
+test "golden fixture: pi's tool-use baseline replays to the same event sequence" {
+    let fixture = provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("parity/pi-baseline/tool-use.txt")?
+        parse_fixture(text)
+    }
+    assert fixture.turns.len() == 2
+    assert fixture.expected_names.len() > 0
+
+    let stream = stream_script(fixture.turns.clone())
+    let tool_state = std.sync.Shared.new_mutex(FixtureToolState {
+        partials: fixture.tool_partials.clone(),
+        result: fixture.tool_result.clone(),
+    })
+    let tools: Vec<AgentTool> = Vec.new()
+    tools.push(noop_tool(fixture.tool_name.clone()))
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools }
+    let prompts: Vec<serum.ai.Message> = Vec.new()
+    match fixture.prompt.clone() {
+        .Some(message) => prompts.push(message),
+        .None => assert false,
+    }
+
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, Stream.Scripted(stream.share()), Tools.Fixture(tool_state.share()), Hooks.None } {
+        let (events, messages) = drive(prompts, context, LoopConfig {}, Option.None)
+
+        // 1. The logical event sequence matches pi's, in order.
+        assert event_names(events.clone()) == fixture.expected_names.clone()
+
+        // 2. Provider deltas reassemble to pi's terminal thinking / text content.
+        assert reassemble_thinking(events.clone()) == fixture.expected_thinking.clone()
+        assert reassemble_text(events.clone()) == fixture.expected_text.clone()
+
+        // 3. contentIndex is mirrored exactly (thinking=0, text/toolcall=1 with a reasoning channel).
+        assert emitted_content_indexes(events.clone()) == fixture.expected_content_indexes.clone()
+
+        // 4. The same tool call was issued with the same arguments.
+        let calls = tool_state.with_mutex { state => state.calls.clone() }
+        assert calls.len() == 1
+        let call = calls.get_cloned(0) ?? ToolCall {}
+        assert call.id == fixture.tool_call_id.clone()
+        assert call.name == fixture.tool_name.clone()
+        assert first_tool_start_args(events.clone()) == fixture.tool_args.clone()
+
+        // 5. The tool streamed the same partial results and returned the same result.
+        assert tool_event_ids(events.clone(), true) == [fixture.tool_call_id.clone()]
+        assert tool_event_ids(events.clone(), false) == [fixture.tool_call_id.clone()]
+        assert !first_tool_end_is_error(events.clone())
+        assert first_tool_end_text(events.clone()) == serum.ai.user_block_text(fixture.tool_result.content.clone())
+
+        // 6. `agent_end` carries the same transcript roles.
+        assert roles(messages.clone()) == ["system", "user", "assistant", "toolResult", "assistant"]
+        for event in events {
+            match event {
+                AgentEvent.AgentEnd { messages } => {
+                    assert roles(messages.clone()) == ["system", "user", "assistant", "toolResult", "assistant"]
+                }
+                _ => (),
+            }
+        }
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tool_state)
+}

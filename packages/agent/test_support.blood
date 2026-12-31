@@ -1,0 +1,647 @@
+/// serum.agent — test doubles for the loop's service seams.
+///
+/// These layers are the port of pi's test helpers (`createAssistantMessageEventStream` mocks,
+/// inline `AgentTool` objects and hook closures): a scripted provider, a scripted tool executor and
+/// a scripted hook bag, each backed by a `Shared<Mutex<..>>` a test can read after the run.
+///
+/// Every mutation lives in a method on the script struct, so the `with_mutex` closures only call
+/// methods (the callback escape ceiling rejects blocks that assign the caller's locals).
+namespace serum.agent
+
+// ---------------------------------------------------------------------------
+// JSON / message helpers
+// ---------------------------------------------------------------------------
+
+/// Decode JSON text into a `std.json.Value` (test fixtures are written as JSON text).
+pub fn json(text: str) -> std.json.Value {
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+pub fn vec_one<T>(move item: T) -> Vec<T> {
+    let out: Vec<T> = Vec.new()
+    out.push(item)
+    out
+}
+
+pub fn user_message(text: str) -> serum.ai.Message {
+    serum.ai.Message.User(serum.ai.UserMessage {
+        content: serum.ai.UserContent.Plain { text: text.clone() },
+        timestamp: 0,
+    })
+}
+
+pub fn system_message(text: str) -> serum.ai.Message {
+    serum.ai.Message.System(serum.ai.SystemMessage { content: text.clone(), tools: Vec.new<serum.ai.Tool>(), timestamp: 0 })
+}
+
+pub fn text_block(text: str) -> serum.ai.AssistantContent {
+    serum.ai.AssistantContent.Text { text: text.clone() }
+}
+
+pub fn thinking_block(text: str) -> serum.ai.AssistantContent {
+    serum.ai.AssistantContent.Thinking { thinking: text.clone(), signature: Option.None }
+}
+
+pub fn tool_call_block(id: str, name: str, args: std.json.Value) -> serum.ai.AssistantContent {
+    serum.ai.AssistantContent.ToolCall {
+        id: id.clone(),
+        name: name.clone(),
+        arguments: args.clone(),
+        arguments_error: Option.None,
+    }
+}
+
+pub fn assistant_message(content: Vec<serum.ai.AssistantContent>, stop: serum.ai.StopReason) -> serum.ai.AssistantMessage {
+    serum.ai.AssistantMessage {
+        content: content.clone(),
+        api: "openai-completions",
+        provider: "litellm",
+        model: "mock",
+        stop_reason: stop.clone(),
+        timestamp: 0,
+    }
+}
+
+/// A tool declaration with a `{ value: string }` parameter schema (pi's `obj({ value: str() })`).
+pub fn echo_tool(name: str) -> AgentTool {
+    AgentTool {
+        name: name.clone(),
+        label: name.clone(),
+        description: "${name} tool",
+        parameters: json("{\"type\":\"object\",\"required\":[\"value\"],\"properties\":{\"value\":{\"type\":\"string\"}}}"),
+    }
+}
+
+/// A tool declaration with no declared parameters (pi's `obj({})`).
+pub fn noop_tool(name: str) -> AgentTool {
+    AgentTool {
+        name: name.clone(),
+        label: name.clone(),
+        description: "${name} tool",
+        parameters: json("{\"type\":\"object\"}"),
+    }
+}
+
+pub fn text_result(text: str) -> AgentToolResult {
+    let content: Vec<serum.ai.UserBlock> = Vec.new()
+    content.push(serum.ai.UserBlock.Text { text: text.clone() })
+    AgentToolResult { content, details: std.json.Value.Null }
+}
+
+/// pi's mock streams push only a terminal event, so the loop must synthesize `message_start`.
+pub fn done_response(message: serum.ai.AssistantMessage) -> serum.ai.StreamResult {
+    let events: Vec<serum.ai.AssistantEvent> = Vec.new()
+    events.push(serum.ai.AssistantEvent.Done {
+        reason: message.stop_reason.clone(),
+        message: message.clone(),
+    })
+    serum.ai.StreamResult { events, message: message.clone() }
+}
+
+pub fn error_response(message: serum.ai.AssistantMessage) -> serum.ai.StreamResult {
+    let events: Vec<serum.ai.AssistantEvent> = Vec.new()
+    events.push(serum.ai.AssistantEvent.Error {
+        reason: message.stop_reason.clone(),
+        error: message.clone(),
+    })
+    serum.ai.StreamResult { events, message: message.clone() }
+}
+
+/// A stream that starts, streams one text block and finishes (pi's streaming mocks).
+pub fn streamed_text_response(text: str, stop: serum.ai.StopReason) -> serum.ai.StreamResult {
+    let empty = assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Pending)
+    let with_text = assistant_message(vec_one(text_block(text)), serum.ai.StopReason.Pending)
+    let final_message = assistant_message(vec_one(text_block(text)), stop)
+    let events: Vec<serum.ai.AssistantEvent> = Vec.new()
+    events.push(serum.ai.AssistantEvent.Start { partial: empty.clone() })
+    events.push(serum.ai.AssistantEvent.TextStart { content_index: 0, partial: empty.clone() })
+    events.push(serum.ai.AssistantEvent.TextDelta { content_index: 0, delta: text.clone(), partial: with_text.clone() })
+    events.push(serum.ai.AssistantEvent.TextEnd {
+        content_index: 0,
+        content: text.clone(),
+        partial: with_text.clone(),
+    })
+    events.push(serum.ai.AssistantEvent.Done {
+        reason: final_message.stop_reason.clone(),
+        message: final_message.clone(),
+    })
+    serum.ai.StreamResult { events, message: final_message }
+}
+
+/// A single-text-block turn that terminates the stream (pi's `fauxAssistantMessage("...")`).
+pub fn text_turn(text: str) -> serum.ai.StreamResult {
+    done_response(assistant_message(vec_one(text_block(text)), serum.ai.StopReason.Stop))
+}
+
+/// A turn whose assistant message issues one tool call (pi's `fauxToolCall`).
+pub fn tool_use_turn(id: str, name: str) -> serum.ai.StreamResult {
+    let call = tool_call_block(id, name, json("{}"))
+    done_response(assistant_message(vec_one(call), serum.ai.StopReason.ToolUse))
+}
+
+// ---------------------------------------------------------------------------
+// Scripted provider (pi's `streamFn` mocks)
+// ---------------------------------------------------------------------------
+
+pub struct StreamScript {
+    /// Responses handed out in call order.
+    pub responses: Vec<serum.ai.StreamResult> = [],
+    pub calls: u64 = 0,
+    /// Every request context the loop built, in call order.
+    pub contexts: Vec<serum.ai.TranscriptContext> = [],
+    /// `session_id` of every request, in call order ("" when unset).
+    pub session_ids: Vec<str> = [],
+    /// The thinking level every request carried, in call order.
+    pub thinking_levels: Vec<ThinkingLevel> = [],
+}
+
+pub fn stream_script(move responses: Vec<serum.ai.StreamResult>) -> std.sync.Shared<std.sync.Mutex<StreamScript>> {
+    std.sync.Shared.new_mutex(StreamScript { responses })
+}
+
+/// Record one request and return its call index.
+pub fn StreamScript.record(
+    mut state: StreamScript,
+    context: serum.ai.TranscriptContext,
+    session_id: str,
+    thinking_level: ThinkingLevel,
+) -> u64 {
+    state.calls += 1
+    state.contexts.push(context.clone())
+    state.session_ids.push(session_id.clone())
+    state.thinking_levels.push(thinking_level)
+    state.calls - 1
+}
+
+/// The scripted response for `index`, or an in-band error stream when the script ran out.
+pub fn StreamScript.response(state: StreamScript, index: u64) -> serum.ai.StreamResult {
+    match state.responses.get_cloned(index) {
+        .Some(response) => response,
+        .None => error_response(assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Error)),
+    }
+}
+
+pub layer Stream.Scripted(move script: std.sync.Shared<std.sync.Mutex<StreamScript>>): Stream {
+    fn stream(
+        model: serum.ai.Model,
+        context: serum.ai.TranscriptContext,
+        options: StreamOptions,
+    ) -> serum.ai.StreamResult {
+        let session_id = options.session_id ?? ""
+        let level = options.thinking_level
+        let index = script.with_mutex { state => state.record(context.clone(), session_id, level) }
+        script.with_mutex { state => state.response(index) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scripted tool executor (pi's inline `AgentTool` objects)
+// ---------------------------------------------------------------------------
+
+pub struct ToolScript {
+    /// `"id|name"` of every executed call, in execution order.
+    pub executed: Vec<str> = [],
+    /// `"start:id"` / `"end:id"` trace, for concurrency assertions.
+    pub trace: Vec<str> = [],
+    pub calls: Vec<ToolCall> = [],
+    /// The validated args each execution received (pi's `params`).
+    pub args: Vec<std.json.Value> = [],
+    /// Results by execution index; absent means `ok:<id>`.
+    pub results: Vec<AgentToolResult> = [],
+    pub terminate: bool = false,
+    pub is_error: bool = false,
+    /// Fold flat `oldText`/`newText` arguments into `{ edits: [..] }` (pi's `prepareArguments`).
+    pub fold_edits: bool = false,
+    /// Partial result text to stream before returning; absent streams nothing.
+    pub update_text: Option<str> = Option.None,
+    /// Raise `ToolError` instead of returning (pi's throwing `execute`).
+    pub fail_with: Option<str> = Option.None,
+    /// Sleep before returning, by execution index, to order completions.
+    pub sleep_ms: Vec<u64> = [],
+}
+
+pub fn tool_script() -> std.sync.Shared<std.sync.Mutex<ToolScript>> {
+    std.sync.Shared.new_mutex(ToolScript {})
+}
+
+/// Record an execution start and return its index.
+pub fn ToolScript.begin(mut state: ToolScript, call: ToolCall, args: std.json.Value) -> u64 {
+    state.executed.push("${call.id}|${call.name}")
+    state.trace.push("start:${call.id}")
+    state.calls.push(call.clone())
+    state.args.push(args.clone())
+    state.calls.len() - 1
+}
+
+/// pi's `prepareArguments`: fold flat `oldText`/`newText` into `{ edits: [ { .. } ] }` when
+/// `fold_edits` is set, else pass the arguments through.
+pub fn ToolScript.prepare(state: ToolScript, args: std.json.Value) -> std.json.Value {
+    if !state.fold_edits {
+        return args.clone()
+    }
+    let old_text = match json_field(args.clone(), "oldText") {
+        .Some(value) => value,
+        .None => return args.clone(),
+    }
+    let new_text = match json_field(args.clone(), "newText") {
+        .Some(value) => value,
+        .None => return args.clone(),
+    }
+    json("{\"edits\":[{\"oldText\":${old_text.encode()},\"newText\":${new_text.encode()}}]}")
+}
+
+pub fn ToolScript.sleep_for(state: ToolScript, index: u64) -> u64 {
+    state.sleep_ms.get_cloned(index) ?? 0
+}
+
+pub fn ToolScript.update_for(state: ToolScript) -> Option<str> {
+    state.update_text.clone()
+}
+
+/// Record the end of a call.
+pub fn ToolScript.finish(mut state: ToolScript, call: ToolCall) {
+    state.trace.push("end:${call.id}")
+}
+
+pub fn ToolScript.failure(state: ToolScript) -> Option<str> {
+    state.fail_with.clone()
+}
+
+pub fn ToolScript.result_for(state: ToolScript, index: u64, call: ToolCall) -> AgentToolResult {
+    match state.results.get_cloned(index) {
+        .Some(queued) => queued,
+        .None => AgentToolResult {
+            terminate: state.terminate,
+            is_error: state.is_error,
+            ..text_result("ok:${call.id}")
+        },
+    }
+}
+
+pub layer Tools.Scripted(move script: std.sync.Shared<std.sync.Mutex<ToolScript>>): Tools needs { std.tasks.Tasks } {
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        // pi's `prepareArguments` shim: fold flat `oldText`/`newText` into `{ edits: [..] }`.
+        script.with_mutex { state => state.prepare(args.clone()) }
+    }
+
+    fn execute(
+        call: ToolCall,
+        args: std.json.Value,
+        updates: std.sync.Sink<AgentToolResult>,
+    ) -> AgentToolResult fails { ToolError } {
+        let index = script.with_mutex { state => state.begin(call.clone(), args.clone()) }
+        let sleep_ms = script.with_mutex { state => state.sleep_for(index) }
+        if sleep_ms > 0 {
+            std.tasks.sleep(std.time.millis(sleep_ms.to_i64())) catch {
+                std.tasks.Cancelled => fail ToolError { message: "tool execution cancelled while sleeping" }
+            }
+        }
+        let update_text = script.with_mutex { state => state.update_for() }
+        match update_text {
+            .Some(text) => {
+                let _ = updates.try_send(text_result(text))
+            }
+            .None => (),
+        }
+        script.with_mutex { state => state.finish(call.clone()) }
+        let failure = script.with_mutex { state => state.failure() }
+        match failure {
+            .Some(message) => fail ToolError { message },
+            .None => (),
+        }
+        script.with_mutex { state => state.result_for(index, call.clone()) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scripted hooks (pi's `AgentLoopConfig` closures)
+// ---------------------------------------------------------------------------
+
+pub struct HookScript {
+    pub before_calls: Vec<str> = [],
+    pub after_calls: Vec<str> = [],
+    /// Tool-call ids `before_tool_call` blocks.
+    pub block_ids: Vec<str> = [],
+    pub block_reason: Option<str> = Option.None,
+    pub block_terminate: bool = false,
+    /// Replacement args for one tool-call id: `(id, json text)`.
+    pub arg_override: Option<(str, str)> = Option.None,
+    /// `after_tool_call` overrides.
+    pub after_terminate: Option<bool> = Option.None,
+    pub after_is_error: Option<bool> = Option.None,
+    pub after_content: Option<Vec<serum.ai.UserBlock>> = Option.None,
+    pub after_replace_structured: bool = false,
+    pub after_structured: Option<std.json.Value> = Option.None,
+    pub after_usage: Option<serum.ai.Usage> = Option.None,
+    /// Decisions handed back by `finish_turn`, by call index; absent means `Unset`.
+    pub finish_decisions: Vec<TurnDecision> = [],
+    pub finish_calls: u64 = 0,
+    pub finish_tool_result_ids: Vec<Vec<str>> = [],
+    pub finish_context_roles: Vec<Vec<str>> = [],
+    pub finish_stop_reasons: Vec<serum.ai.StopReason> = [],
+    /// Steering / follow-up messages handed out by poll index.
+    pub steering: Vec<Vec<serum.ai.Message>> = [],
+    pub steering_polls: u64 = 0,
+    pub follow_ups: Vec<Vec<serum.ai.Message>> = [],
+    pub follow_up_polls: u64 = 0,
+    pub prepare_request_calls: u64 = 0,
+    /// Roles of the context each `prepare_request` saw.
+    pub prepare_request_roles: Vec<Vec<str>> = [],
+    /// Replacement state `prepare_request` returns (pi's `AgentRequestUpdate`).
+    pub prepare_request_context: Option<AgentContext> = Option.None,
+    pub prepare_request_model: Option<serum.ai.Model> = Option.None,
+    pub prepare_request_thinking: Option<ThinkingLevel> = Option.None,
+    pub prepare_next_turn_calls: u64 = 0,
+    /// Messages `prepare_next_turn` appends before the next request.
+    pub prepare_next_turn_messages: Vec<serum.ai.Message> = [],
+    /// Context `prepare_next_turn` replaces the run context with.
+    pub prepare_next_turn_context: Option<AgentContext> = Option.None,
+    pub missing_tool_text: Option<str> = Option.None,
+    /// Keep only the last N transcript messages in `transform_context`; 0 keeps all.
+    pub transform_keep_last: u64 = 0,
+}
+
+pub fn hook_script() -> std.sync.Shared<std.sync.Mutex<HookScript>> {
+    std.sync.Shared.new_mutex(HookScript {})
+}
+
+pub fn HookScript.transform(mut state: HookScript, messages: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> {
+    let keep = state.transform_keep_last
+    if keep == 0 || messages.len() <= keep {
+        return messages.clone()
+    }
+    let out: Vec<serum.ai.Message> = Vec.new()
+    let start = messages.len() - keep
+    let index: u64 = 0
+    for message in messages {
+        if index >= start {
+            out.push(message.clone())
+        }
+        index += 1
+    }
+    out
+}
+
+pub fn HookScript.prepare_request(mut state: HookScript, context: AgentContext) -> RequestUpdate {
+    state.prepare_request_calls += 1
+    let roles: Vec<str> = Vec.new()
+    for message in context.messages {
+        roles.push(message_role(message.clone()))
+    }
+    state.prepare_request_roles.push(roles)
+    RequestUpdate {
+        context: state.prepare_request_context.clone(),
+        model: state.prepare_request_model.clone(),
+        thinking_level: state.prepare_request_thinking,
+    }
+}
+
+pub fn HookScript.prepare_next_turn(mut state: HookScript) -> TurnUpdate {
+    state.prepare_next_turn_calls += 1
+    TurnUpdate {
+        context: state.prepare_next_turn_context.clone(),
+        messages: state.prepare_next_turn_messages.clone(),
+    }
+}
+
+pub fn HookScript.finish(mut state: HookScript, turn: TurnContext) -> TurnDecision {
+    let index = state.finish_calls
+    state.finish_calls += 1
+    let ids: Vec<str> = Vec.new()
+    for result in turn.tool_results {
+        ids.push(result.tool_call_id.clone())
+    }
+    state.finish_tool_result_ids.push(ids)
+    let roles: Vec<str> = Vec.new()
+    for message in turn.context.messages {
+        roles.push(message_role(message.clone()))
+    }
+    state.finish_context_roles.push(roles)
+    state.finish_stop_reasons.push(turn.message.stop_reason.clone())
+    state.finish_decisions.get_cloned(index) ?? TurnDecision.Unset
+}
+
+pub fn HookScript.steer(mut state: HookScript) -> Vec<serum.ai.Message> {
+    let index = state.steering_polls
+    state.steering_polls += 1
+    state.steering.get_cloned(index) ?? Vec.new<serum.ai.Message>()
+}
+
+pub fn HookScript.follow_up(mut state: HookScript) -> Vec<serum.ai.Message> {
+    let index = state.follow_up_polls
+    state.follow_up_polls += 1
+    state.follow_ups.get_cloned(index) ?? Vec.new<serum.ai.Message>()
+}
+
+pub fn HookScript.before(mut state: HookScript, call: BeforeToolCall) -> BeforeToolCallResult {
+    state.before_calls.push(call.tool_call.id.clone())
+    let blocked = state.block_ids.contains(call.tool_call.id.clone())
+    let override_text: Option<std.json.Value> = match state.arg_override {
+        .Some(pair) => {
+            if pair.0 == call.tool_call.id {
+                Option.Some(json(pair.1.clone()))
+            } else {
+                Option.None
+            }
+        }
+        .None => Option.None,
+    }
+    BeforeToolCallResult {
+        block: blocked,
+        reason: state.block_reason.clone(),
+        terminate: state.block_terminate,
+        args: override_text,
+    }
+}
+
+pub fn HookScript.after(mut state: HookScript, call: AfterToolCall) -> AfterToolCallResult {
+    state.after_calls.push(call.tool_call.id.clone())
+    AfterToolCallResult {
+        content: state.after_content.clone(),
+        details: Option.None,
+        replace_structured: state.after_replace_structured,
+        structured_content: state.after_structured.clone(),
+        is_error: state.after_is_error,
+        usage: state.after_usage.clone(),
+        terminate: state.after_terminate,
+    }
+}
+
+pub fn HookScript.missing_tool(state: HookScript) -> Option<str> {
+    state.missing_tool_text.clone()
+}
+
+pub layer Hooks.Scripted(move script: std.sync.Shared<std.sync.Mutex<HookScript>>): Hooks needs { Hooks } {
+    fn transform_context(messages: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> {
+        script.with_mutex { state => state.transform(messages.clone()) }
+    }
+
+    fn prepare_request(context: AgentContext, model: serum.ai.Model, thinking_level: ThinkingLevel) -> RequestUpdate {
+        script.with_mutex { state => state.prepare_request(context) }
+    }
+
+    fn prepare_next_turn(turn: TurnContext) -> TurnUpdate {
+        script.with_mutex { state => state.prepare_next_turn() }
+    }
+
+    fn finish_turn(turn: TurnContext) -> TurnDecision {
+        script.with_mutex { state => state.finish(turn) }
+    }
+
+    fn steering_messages() -> Vec<serum.ai.Message> {
+        script.with_mutex { state => state.steer() }
+    }
+
+    fn follow_up_messages() -> Vec<serum.ai.Message> {
+        script.with_mutex { state => state.follow_up() }
+    }
+
+    fn before_tool_call(call: BeforeToolCall) -> BeforeToolCallResult {
+        script.with_mutex { state => state.before(call) }
+    }
+
+    fn after_tool_call(call: AfterToolCall) -> AfterToolCallResult {
+        script.with_mutex { state => state.after(call) }
+    }
+
+    fn missing_tool_error(tool_name: str) -> Option<str> {
+        script.with_mutex { state => state.missing_tool() }
+    }
+
+    ..
+}
+
+// ---------------------------------------------------------------------------
+// Driving the loop
+// ---------------------------------------------------------------------------
+
+/// Run a prompt turn to completion and collect every emitted event plus the new messages.
+pub fn drive(
+    move prompts: Vec<serum.ai.Message>,
+    context: AgentContext,
+    config: LoopConfig,
+    signal: Option<std.tasks.CancelToken>,
+) -> (Vec<AgentEvent>, Vec<serum.ai.Message>) needs { std.tasks.Tasks, Stream, Tools, Hooks, std.sys.Clock } {
+    let events: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+    let sink = events.sink()
+    let messages = run_agent_loop(prompts, context, config, sink, signal)
+    std.sync.Sink.release(move sink)
+    let collected = std.sync.Channel.into_vec(move events)
+    (collected, messages)
+}
+
+/// Run a continuation to completion and collect every emitted event plus the new messages.
+pub fn drive_continue(
+    context: AgentContext,
+    config: LoopConfig,
+    signal: Option<std.tasks.CancelToken>,
+) -> std.Result<(Vec<AgentEvent>, Vec<serum.ai.Message>), LoopError> needs { std.tasks.Tasks, Stream, Tools, Hooks, std.sys.Clock } {
+    let events: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+    let sink = events.sink()
+    let attempt = try run_agent_loop_continue(context, config, sink, signal)
+    std.sync.Sink.release(move sink)
+    let collected = std.sync.Channel.into_vec(move events)
+    match attempt {
+        .Ok(messages) => .Ok((collected, messages)),
+        .Err(error) => .Err(error),
+    }
+}
+
+/// The event-type names in emission order (pi's `events.map(e => e.type)`).
+pub fn event_names(events: Vec<AgentEvent>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for event in events {
+        out.push(event_name(event.clone()))
+    }
+    out
+}
+
+/// Tool-call ids of the `tool_execution_start` (`want_start`) or `tool_execution_end` events.
+pub fn tool_event_ids(events: Vec<AgentEvent>, want_start: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for event in events {
+        match event {
+            AgentEvent.ToolExecutionStart { tool_call_id, .. } => {
+                if want_start {
+                    out.push(tool_call_id.clone())
+                }
+            }
+            AgentEvent.ToolExecutionEnd { tool_call_id, .. } => {
+                if !want_start {
+                    out.push(tool_call_id.clone())
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+/// Tool-call ids of the tool-result messages the loop emitted, in order.
+pub fn tool_result_ids(events: Vec<AgentEvent>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for event in events {
+        match event {
+            AgentEvent.MessageEnd { message } => {
+                match message {
+                    serum.ai.Message.ToolResult(result) => out.push(result.tool_call_id.clone()),
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+/// Roles of the messages the loop returned.
+pub fn roles(messages: Vec<serum.ai.Message>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for message in messages {
+        out.push(message_role(message.clone()))
+    }
+    out
+}
+
+/// Concatenated text of every `Text` block of an assistant message.
+pub fn assistant_text(message: serum.ai.AssistantMessage) -> str {
+    serum.ai.content_text(message.content.clone())
+}
+
+/// The text of the first `tool_execution_end` result, or "" when there is none.
+pub fn first_tool_end_text(events: Vec<AgentEvent>) -> str {
+    for event in events {
+        match event {
+            AgentEvent.ToolExecutionEnd { result, .. } => return serum.ai.user_block_text(result.content.clone()),
+            _ => (),
+        }
+    }
+    ""
+}
+
+/// Whether the first `tool_execution_end` event reported an error.
+pub fn first_tool_end_is_error(events: Vec<AgentEvent>) -> bool {
+    for event in events {
+        match event {
+            AgentEvent.ToolExecutionEnd { is_error, .. } => return is_error,
+            _ => (),
+        }
+    }
+    false
+}
+
+/// The tool-call ids of the `turn_end` events, in order.
+pub fn turn_end_tool_result_ids(events: Vec<AgentEvent>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for event in events {
+        match event {
+            AgentEvent.TurnEnd { tool_results, .. } => {
+                for result in tool_results {
+                    out.push(result.tool_call_id.clone())
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}

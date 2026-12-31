@@ -35,3 +35,17 @@ Verified against the v0.0.28 registry on 2026-12-31.
    ships outside tests.
 5. Subagent reports must state, per package: which registry packages were used, which were
    checked and rejected (with reason), and what was hand-rolled anyway.
+
+## Harvested ownership notes (agent port, 2026-12-31)
+
+Hard-won from 47 scratch experiments — don't re-explore these:
+
+- A `fork` may borrow an outer `Sink`/`Channel` but must call `.share()` **inside** the fork.
+- Linear state in a layer needs a `move` param + `defer` to release.
+- `Shared<Mutex<T>>` release needs `release_mutex` (`release_mutex_with` for linear `T`).
+- `provide { ... }` works inside helper fns and forks.
+- `buf<T>` needs `.view_of()` to iterate.
+- `match` on a borrowed enum yields **views** — clone the value or match an owned clone.
+- `??` binds looser than `==`.
+- A dep's `caps` must stay within the consumer's ceiling — shrinking `serum.agent` caps
+  requires shrinking `packages/ai/package.blood` first.
