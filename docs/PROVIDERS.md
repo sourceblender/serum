@@ -23,7 +23,7 @@ that lists `openai-completions` is mostly catalog + auth + compat flags.
 | `openai-responses` | `api/openai-responses.ts` | Phase 2. OpenAI, xAI, Meta. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Phase 2. |
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Phase 2. ChatGPT OAuth. |
-| `anthropic-messages` | `api/anthropic-messages.ts` | Phase 2. Anthropic and several gateways. |
+| `anthropic-messages` | `api/anthropic-messages.ts` | **Works**, for Anthropic itself. The gateways come next. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Phase 2. |
 | `google-vertex` | `api/google-vertex.ts` | Phase 2. |
 | `google-interactions` | `api/google-interactions.ts` | Phase 2. Google AI Ultra. |

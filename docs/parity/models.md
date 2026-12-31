@@ -56,7 +56,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M39 | todo | Provider anthropic: API key (ANTHROPIC_API_KEY), or browser sign-in with a Claude Pro/Max plan | providers.md:22 | ai/env-api-keys, ai/anthropic-oauth, ai/oauth-auth, ai/stream | needs an account; plan sign-in is absent from subscriptions.md (packages/ai/README.md, OAuth Providers) |
+| M39 | different | Provider anthropic: API key (ANTHROPIC_API_KEY), or browser sign-in with a Claude Pro/Max plan | providers.md:22 | ai/env-api-keys, ai/anthropic-oauth, ai/oauth-auth, ai/stream | needs an account; plan sign-in is absent from subscriptions.md (packages/ai/README.md, OAuth Providers); API keys work. Serum refuses a Claude plan's tokens and says to set an API key: they only work for an app posing as Claude Code |
 | M40 | todo | Provider ant-ling: API key (ANT_LING_API_KEY) | providers.md:22 | ai/stream, ai/openai-completions-tool-choice | needs an account |
 | M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | needs an account |
 | M42 | todo | Provider openai-codex: ChatGPT sign-in only, by browser or device code, no API key | subscriptions.md:45, subscriptions.md:28 | ai/openai-codex-oauth, ai/openai-codex-stream, ai/stream | needs a ChatGPT plan |
@@ -107,12 +107,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M85 | todo | Anthropic: ANTHROPIC_OAUTH_TOKEN is used as an API credential and takes precedence over ANTHROPIC_API_KEY | providers.md:22 | ai/env-api-keys, ai/anthropic-auth-token, ai/providers | - |
-| M86 | todo | Anthropic: ANTHROPIC_AUTH_TOKEN is sent as a bearer Authorization header | providers.md:22 | ai/anthropic-auth-token, ai/providers | - |
+| M85 | different | Anthropic: ANTHROPIC_OAUTH_TOKEN is used as an API credential and takes precedence over ANTHROPIC_API_KEY | providers.md:22 | ai/env-api-keys, ai/anthropic-auth-token, ai/providers | keys and other tokens there work, in pi's order. Serum refuses a Claude plan's tokens and says to set an API key: they only work for an app posing as Claude Code, unless a later variable has a key |
+| M86 | matched | Anthropic: ANTHROPIC_AUTH_TOKEN is sent as a bearer Authorization header | providers.md:22 | ai/anthropic-auth-token, ai/providers | run_model_tests.blood |
 | M87 | todo | Anthropic: with no key set, workload identity federation exchanges an identity token file for short-lived tokens and refreshes them | providers.md:22 | ai/anthropic-federation, ai/anthropic-federation-sdk | relies on the Anthropic SDK's credential exchange |
 | M88 | todo | Anthropic: federation passes ANTHROPIC_SERVICE_ACCOUNT_ID and ANTHROPIC_WORKSPACE_ID through when set | providers.md:22 | ai/anthropic-federation | - |
-| M89 | todo | Anthropic: with a Claude subscription, tools are sent under Claude Code names and mapped back; this can be turned off | - | ai/anthropic-claude-code-tool-names, ai/anthropic-tool-name-normalization | - |
-| M90 | todo | Anthropic: Pi warns once that subscription auth may bill extra usage, unless the warning is disabled | - | ca/interactive-mode-anthropic-warning | - |
+| M89 | different | Anthropic: with a Claude subscription, tools are sent under Claude Code names and mapped back; this can be turned off | - | ai/anthropic-claude-code-tool-names, ai/anthropic-tool-name-normalization | Serum refuses a Claude plan's tokens and says to set an API key: they only work for an app posing as Claude Code |
+| M90 | different | Anthropic: Pi warns once that subscription auth may bill extra usage, unless the warning is disabled | - | ca/interactive-mode-anthropic-warning | nothing to warn about. Serum refuses a Claude plan's tokens and says to set an API key: they only work for an app posing as Claude Code |
 | M91 | todo | Radius: a resumed session's model wins, then the saved choice, then the account's recommended model, then the built-in default | providers.md:108 | ca/radius, ca/model-resolver, ai/radius-provider | - |
 | M92 | todo | Radius: the model list is cached for offline use but the recommendation is not | providers.md:108 | ai/radius-provider, ca/radius | - |
 | M93 | todo | Radius: custom gateways are configured in models.json with oauth "radius" and need a baseUrl; their catalogs stay separate from the public one | providers.md:108, models-configuration.md:9 | ca/radius, ai/radius-provider | - |
@@ -296,14 +296,14 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M239 | todo | supportsEagerToolInputStreaming false uses the legacy fine-grained tool streaming beta header | models-configuration.md:274 | ai/anthropic-eager-tool-input-compat, ai/anthropic-eager-tool-input-e2e | e2e test is live |
+| M239 | matched | supportsEagerToolInputStreaming false uses the legacy fine-grained tool streaming beta header | models-configuration.md:274 | ai/anthropic-eager-tool-input-compat, ai/anthropic-eager-tool-input-e2e | e2e test is live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M240 | todo | supportsLongCacheRetention false omits the cache TTL | models-configuration.md:274 | ai/cache-retention, ai/anthropic-long-cache-retention-e2e | e2e test is live |
 | M241 | todo | sendSessionAffinityHeaders sends x-session-affinity when caching is on | models-configuration.md:274 | ai/fireworks-models | - |
 | M242 | todo | sessionAffinityFormat "openrouter" sends x-session-id instead | models-configuration.md:274 | ai/fireworks-models | - |
-| M243 | todo | supportsCacheControlOnTools false omits cache markers on tools | models-configuration.md:274 | ai/fireworks-models | - |
-| M244 | todo | supportsTemperature false omits temperature | models-configuration.md:274 | ai/anthropic-temperature-compat | - |
-| M245 | todo | forceAdaptiveThinking switches a model to or from adaptive thinking | models-configuration.md:274 | ai/anthropic-force-adaptive-thinking | - |
-| M246 | todo | allowEmptySignature replays unsigned thinking instead of turning it into text | models-configuration.md:274 | ai/anthropic-empty-thinking-signature-compat, ai/xiaomi-token-plan-ams-anthropic-empty-signature-smoke | smoke test is live |
+| M243 | matched | supportsCacheControlOnTools false omits cache markers on tools | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
+| M244 | matched | supportsTemperature false omits temperature | models-configuration.md:274 | ai/anthropic-temperature-compat | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
+| M245 | matched | forceAdaptiveThinking switches a model to or from adaptive thinking | models-configuration.md:274 | ai/anthropic-force-adaptive-thinking | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
+| M246 | matched | allowEmptySignature replays unsigned thinking instead of turning it into text | models-configuration.md:274 | ai/anthropic-empty-thinking-signature-compat, ai/xiaomi-token-plan-ams-anthropic-empty-signature-smoke | smoke test is live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M247 | todo | supportsStrictTools sends strict tool schemas | models-configuration.md:274 | ai/anthropic-strict-tool-schema | - |
 | M248 | todo | supportsMidConvoEffort sends effort changes as system messages with thinking binding | models-configuration.md:274 | ai/anthropic-mid-conversation-effort, ai/anthropic-thinking-binding-e2e | e2e test is live |
 | M249 | todo | supportsMidConvoSystemMessages sends later system messages in place | models-configuration.md:274 | ai/transcript-tool-changes | - |
@@ -584,7 +584,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M457 | todo | Streams text, thinking and tool calls over anthropic-messages | custom-provider.md:168 | ai/anthropic-sse-parsing, ai/stream, ai/anthropic-opus-4-8-smoke | smoke and stream tests are live |
+| M457 | matched | Streams text, thinking and tool calls over anthropic-messages | custom-provider.md:168 | ai/anthropic-sse-parsing, ai/stream, ai/anthropic-opus-4-8-smoke | smoke and stream tests are live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M458 | todo | Streams over openai-completions, tolerating null chunks, missing finish reasons and changing tool-call IDs | custom-provider.md:168 | ai/openai-completions-tool-choice, ai/stream | - |
 | M459 | todo | Streams over openai-responses and rejects a stream that ends before its terminal event | custom-provider.md:168 | ai/openai-responses-terminal-event, ai/openai-responses-compat | - |
 | M460 | todo | Streams over openai-codex-responses by WebSocket or SSE, reusing sockets and falling back to SSE | - | ai/openai-codex-stream | packages/ai/README.md, Programmatic OAuth provider notes |
@@ -633,7 +633,7 @@ See [README.md](README.md) for how to read and update a row.
 | M493 | todo | Unknown content blocks are skipped instead of failing the request | - | ai/bedrock-convert-messages | - |
 | M494 | todo | Emoji and unpaired surrogates do not break requests | custom-provider.md:214 | ai/unicode-surrogate | live test |
 | M495 | todo | Tool results can carry images on vision models | custom-provider.md:214 | ai/image-tool-result, ai/openai-responses-tool-result-images, ai/google-shared-image-tool-result-routing | first two are live |
-| M496 | todo | Images in failed Claude tool results are moved after the results | - | ai/anthropic-error-tool-result-images, ai/bedrock-convert-messages | - |
+| M496 | matched | Images in failed Claude tool results are moved after the results | - | ai/anthropic-error-tool-result-images, ai/bedrock-convert-messages | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M497 | todo | Messages must be JSON-serializable, so a conversation can be saved and restored | - | ai/message-types | packages/ai/README.md, Context Serialization |
 | M498 | todo | Text can be read out of string or block content | - | ai/text | library helper |
 
@@ -672,7 +672,7 @@ See [README.md](README.md) for how to read and update a row.
 | M517 | todo | Cache retention none turns off cache markers, keys and affinity headers | - | ai/cache-retention, ai/openai-completions-prompt-cache, ai/openai-responses-compat | - |
 | M518 | todo | The session ID keeps requests on the same cache through cache keys and headers | - | ai/openai-codex-cache-affinity-e2e, ai/openai-responses-cache-affinity-e2e, ai/openai-completions-prompt-cache | e2e tests are live |
 | M519 | todo | Idle prompt caches are kept warm when the model has a known lifetime and it pays off | models.md:81, custom-provider.md:145 | ca/cache-warmer, ca/sdk-stream-options | - |
-| M520 | todo | One-hour cache writes are priced at twice the input rate | - | ai/anthropic-cache-write-1h-cost, ai/bedrock-cache-write-1h-cost | - |
+| M520 | matched | One-hour cache writes are priced at twice the input rate | - | ai/anthropic-cache-write-1h-cost, ai/bedrock-cache-write-1h-cost | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M521 | todo | Total tokens equal the sum of input, output and cache tokens | custom-provider.md:206 | ai/total-tokens | live test |
 | M522 | todo | OpenRouter's billed cost replaces the catalog price, including BYOK upstream cost | - | ai/openrouter-cost, ai/openai-completions-provider-stream-event, ai/openrouter-cache-write-repro | the repro test is live |
 | M523 | todo | Session totals include tool, summary, cache-warming and extension usage | models.md:158 | ca/agent-session-stats, ca/usage-totals, ca/suite/agent-session-extension-usage | - |
