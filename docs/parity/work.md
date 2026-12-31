@@ -324,8 +324,8 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | W226 | todo | Pi offers a branch summary when `/tree` moves to another branch | compaction.md:171 | ca/agent-session-tree-navigation | `branchSummary.skipPrompt` turns the question off |
-| W227 | todo | The summary covers entries from the old position back to the common ancestor, newest first within the token budget | compaction.md:175 | ca/suite/regressions/12576-tree-summary-selected-user-message, ca/branch-summarization | - |
-| W228 | todo | A summarized branch also includes the selected user message, since it leaves the context | - | ca/suite/regressions/12576-tree-summary-selected-user-message | - |
+| W227 | matched | The summary covers entries from the old position back to the common ancestor, newest first within the token budget | compaction.md:175 | ca/suite/regressions/12576-tree-summary-selected-user-message, ca/branch-summarization | `the latest part of a branch is summed up when not all of it fits`, and 5,960 random trees against pi |
+| W228 | matched | A summarized branch also includes the selected user message, since it leaves the context | - | ca/suite/regressions/12576-tree-summary-selected-user-message | `the user's own message is left too, and can be written again`, and 5,960 random trees against pi |
 | W229 | todo | Extensions can supply the branch summary and its usage | compaction.md:385 | ca/branch-summary-extensions | - |
 
 ## Skills

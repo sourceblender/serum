@@ -1,0 +1,103 @@
+/// serum — going to another place in the session tree, with and without a summary.
+namespace serum
+
+struct LeavingRun {
+    moved: std.Result<Moved, str>,
+    session: serum.sessions.Session,
+    requests: Vec<serum.ai.WireRequest>,
+    out: str,
+}
+
+/// The move itself, and what was written meanwhile.
+fn leave_with(script: std.sync.Shared<std.sync.Mutex<serum.ai.WireScript>>, mut record: Record, id: str, leaving: Leaving) -> (std.Result<Moved, str>, str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()) } {
+        provide { Stream.Completions(small_config()) } {
+            let how = Shortening { model: serum.ai.Model { id: "test-model", provider: "litellm" }, level: serum.agent.ThinkingLevel.Off, retry: QUICK, json_mode: true }
+            let interrupt = Interrupt.watch()?
+            let lost: Option<std.sys.IoError> = .None
+            let result: std.Result<Moved, str> = try { std.Result.Ok(how.go_to(mut record, id, leaving, mut interrupt, mut lost)?) } catch {
+                NoSummary { message, .. } => std.Result.Err(message),
+                serum.sessions.SessionError { message } => std.Result.Err(message),
+            }
+            let _ = interrupt.close()?
+            (result, std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()))
+        }
+    }
+}
+
+/// Asks twice, then goes to `target` of the entries (0 is the first question). `turns` answer the summary.
+fn leave_from(target: u64, leaving: Leaving, turns: Vec<Vec<str>>) -> LeavingRun needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { serum.sessions.SessionError, std.sys.IoError } {
+    let session = serum.sessions.memory_session("/work", serum.sessions.NewSession {}, [])?
+    for (question, answer) in [("first", "one"), ("second", "two")] {
+        let _ = session.add_message(json("{\"role\":\"user\",\"content\":\"$question\",\"timestamp\":1}"))?
+        let _ = session.add_message(json("{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"$answer\"}],\"api\":\"openai-completions\",\"provider\":\"litellm\",\"model\":\"test-model\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}"))?
+    }
+    let id = session.all()[target].id.clone()
+    let record = Record { session, reply: .Some("somewhere") }
+    let script = serum.ai.wire_script_turns(turns.clone())
+    let tried = try leave_with(script, mut record, id, leaving)
+    let requests = script.with_mutex { state => state.requests.clone() }
+    std.sync.Shared.release_mutex(move script)
+    let (moved, out) = tried?
+    LeavingRun { moved, session: record.session.clone(), requests, out }
+}
+
+fn outcome(run: LeavingRun) -> str {
+    match run.moved {
+        .Ok(moved) => "text ${moved.text ?? "none"}, summary ${moved.summary.is_some()}",
+        .Err(message) => message.clone(),
+    }
+}
+
+/// The kinds of the entries the conversation now has.
+fn now_has(run: LeavingRun) -> Vec<str> {
+    kinds(run.session.branch_of(run.session.leaf).map({ entry => entry.value.clone() }))
+}
+
+test "a branch is summed up when the user goes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let run = leave_from(2, Leaving { summarize: true, label: .Some("detour") }, [reply_turn("tried it", 100)])?
+        assert outcome(run) == "text second, summary true"
+        assert now_has(run) == ["user", "assistant", "branch_summary", "label"]
+        let asked = conversation(run.requests[0])
+        assert asked.contains("<conversation>\n[User]: second\n\n[Assistant]: two\n</conversation>\n\nCreate a structured summary of this conversation branch")
+        assert !asked.contains("[User]: first")
+        let messages = run.session.context().messages
+        assert field_str(messages[2], "summary") == "The user explored a different conversation branch before returning here.\nSummary of that exploration:\n\ntried it"
+        let entry = run.session.all()[4].value.clone()
+        assert field_str(entry, "fromId") == run.session.all()[3].id
+        assert field_value(entry, "details").encode() == "{\"readFiles\":[],\"modifiedFiles\":[]}"
+        assert field_value(field_value(entry, "usage"), "totalTokens").as_u64() == .Some(110)
+        assert run.session.label(run.session.all()[4].id) is .Some(label) && label.text == "detour"
+    }
+}
+
+test "without a summary the conversation just goes on elsewhere" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let run = leave_from(1, Leaving {}, [])?
+        assert outcome(run) == "text none, summary false"
+        assert now_has(run) == ["user", "assistant"] && run.requests.is_empty()
+        // Going where the conversation is already leaves nothing to sum up.
+        let same = leave_from(3, Leaving { summarize: true, label: .Some("x") }, [])?
+        assert outcome(same) == "text none, summary false"
+        assert same.session.all().len() == 4 && same.requests.is_empty()
+    }
+}
+
+test "a summary that fails leaves the conversation where it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let run = leave_from(0, Leaving { summarize: true }, [["fail: no"]])?
+        assert outcome(run) == "Branch summarization failed: no"
+        assert now_has(run) == ["user", "assistant", "user", "assistant"]
+        let again = leave_from(0, Leaving { summarize: true }, [["fail: HTTP 503 from the provider: overloaded"], reply_turn("fine", 100)])?
+        assert outcome(again) == "text first, summary true"
+        assert again.out.contains("{\"type\":\"summarization_retry_attempt_start\",\"source\":\"branchSummary\"}")
+        assert now_has(again) == ["branch_summary"]
+    }
+}
+
+test "the user can say what a branch summary is about" {
+    let said: Vec<serum.ai.Message> = []
+    assert branch_prompt(said, Leaving { focus: .Some("the bug") }).ends_with("error messages.\n\nAdditional focus: the bug")
+    assert branch_prompt(said, Leaving { focus: .Some("Only the bug.") , replace: true }) == "<conversation>\n\n</conversation>\n\nOnly the bug."
+}

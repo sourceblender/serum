@@ -361,6 +361,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A description cut at 60 characters loses a halved emoji instead of keeping half.
   - Not here yet: the project's own files, which wait for the trust question; settings, packages, `/reload`,
     completion, `serum chat` and RPC. A session that is gone on with keeps the skills it started with.
+- 2026-12-31 — `serum.sessions` (`branches.blood`) and `serum` (`leaving.blood`): **a summary of the branch
+  that is left** (pi `core/compaction/branch-summarization.ts` and `navigateTree`). Adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `branch.blood`. Nothing in the program calls it yet: it waits for `/tree`, and extensions
+  can't take part yet.
+  - An input limit below the context window counts, as for compaction.
+  - An earlier branch summary without text is skipped. pi puts an empty one in the request.
 - 2026-12-31 — `serum.sessions` (`compaction.blood`), `serum.ai` (`overflow.blood`) and `serum`
   (`shortening.blood`): **shortening a long conversation** (pi `core/compaction`, `utils/overflow.ts`,
   `core/agent-session.ts`). Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`:

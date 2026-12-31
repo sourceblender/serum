@@ -1,0 +1,111 @@
+/// serum.sessions — moving to another place in the session tree, and what is left behind (pi
+/// `core/compaction/branch-summarization.ts`, and `navigateTree` in `core/agent-session.ts`). Adapted from
+/// pi-blood, see NOTICE.
+namespace serum.sessions
+
+/// What choosing an entry in the tree comes to.
+pub struct Move {
+    /// Where the conversation goes on. `None` is before the first entry.
+    pub to: Option<str>,
+    /// What the user can write again. Choosing their own message goes back to before it.
+    pub text: Option<str>,
+    /// The entries that leave the conversation, oldest first.
+    pub left: Vec<Entry>,
+    /// The conversation is there already.
+    pub stays: bool,
+}
+
+/// What there is to sum up of a branch.
+pub struct BranchPlan {
+    /// In pi's JSON shape, oldest first.
+    pub messages: Vec<std.json.Value>,
+    /// Files that were read and not changed, sorted.
+    pub read_files: Vec<str>,
+    pub modified_files: Vec<str>,
+}
+
+/// What it means to go to the entry `id`. Nothing moves yet.
+pub fn Session.plan_move(s: Session, id: str) -> Move fails { SessionError } {
+    let chosen = s.require(id)?
+    let source: Option<std.json.Value> = if chosen.kind == "custom_message" { .Some(chosen.value.clone()) } else if message_role(chosen) == .Some("user") { field_at(chosen.value, "message") } else { .None }
+    let to: Option<str> = if source.is_some() { chosen.parent.clone() } else { .Some(id.clone()) }
+    let text: Option<str> = if source is .Some(message) { .Some(written_text(message)) } else { .None }
+    let ahead: Set<str> = Set.new()
+    for entry in s.branch_of(to) {
+        let _ = ahead.insert(entry.id.clone())
+    }
+    let left: Vec<Entry> = Vec.new()
+    for entry in s.branch_of(s.leaf) {
+        // Both branches share their start.
+        if !ahead.contains(entry.id) {
+            left.push(entry.clone())
+        }
+    }
+    Move { stays: s.leaf == .Some(id.clone()) && to == s.leaf, to, text, left }
+}
+
+/// The text of a message the user can edit again.
+fn written_text(message: std.json.Value) -> str {
+    if text_at(message, "content") is .Some(text) {
+        return text
+    }
+    let out = ""
+    for block in items_at(message, "content") {
+        if text_at(block, "type") == .Some("text") {
+            out.push(text_at(block, "text") ?? "")
+        }
+    }
+    out
+}
+
+/// What to sum up of the entries `left`: the latest that fit in `budget` tokens. 0 is no limit.
+pub fn plan_branch_summary(left: Vec<Entry>, budget: u64) -> BranchPlan {
+    let read: Set<str> = Set.new()
+    let modified: Set<str> = Set.new()
+    let edits: Map<str, std.json.Value> = Map.new()
+    for entry in left {
+        match entry.kind {
+            // Files from an earlier summary count even when that summary doesn't fit.
+            "branch_summary" => if field_at(entry.value, "fromHook") != .Some(std.json.Value.Bool { value: true }) && field_at(entry.value, "details") is .Some(details) {
+                add_texts(details, "readFiles", mut read)
+                add_texts(details, "modifiedFiles", mut modified)
+            },
+            "context_edit" => edits.insert(text_at(entry.value, "targetId") ?? "", entry.value.clone()),
+            _ => (),
+        }
+    }
+    let messages: Vec<std.json.Value> = Vec.new()
+    let tokens: u64 = 0
+    let i = left.len()
+    while i > 0 {
+        i -= 1
+        let .Some(message) = left_message(left[i], edits.get_cloned(left[i].id)) else { continue }
+        note_files(message, mut read, mut modified)
+        let size = message_tokens(message)
+        if budget > 0 && tokens + size > budget {
+            // A summary says a lot, so it may go over a little.
+            if (left[i].kind == "compaction" || left[i].kind == "branch_summary") && tokens * 10 < budget * 9 {
+                messages.push(message)
+            }
+            break
+        }
+        tokens += size
+        messages.push(message)
+    }
+    messages.reverse()
+    BranchPlan { messages, read_files: sorted_texts(read, modified), modified_files: sorted_texts(modified, Set.new<str>()) }
+}
+
+/// What `entry` said. Tool results are left out: the call says enough.
+fn left_message(entry: Entry, edit: Option<std.json.Value>) -> Option<std.json.Value> {
+    if message_role(entry) == .Some("toolResult") {
+        return .None
+    }
+    let messages = messages_of(entry)
+    // An edit of a summary counts for the model, not here, as in pi.
+    if edit is .Some(change) && (entry.kind == "message" || entry.kind == "custom_message") {
+        messages = edited(messages, change)
+    }
+    // A compaction can bring its system message along, in front of the summary.
+    if messages.is_empty() { .None } else { .Some(messages[messages.len() - 1].clone()) }
+}
