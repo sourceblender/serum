@@ -300,12 +300,6 @@ pub fn was_aborted(events: [serum.agent.AgentEvent]) -> bool {
 // The run
 // ---------------------------------------------------------------------------
 
-/// Longest wait for an event before looking for a signal again.
-const LOOK_NS: u64 = 50_000_000
-
-/// The same between two turns, when the loop is about to ask for the conversation.
-const ASK_NS: u64 = 1_000_000
-
 /// One prompt through the loop. Returns `1` on provider failure or truncated text output,
 /// `2` for usage or configuration errors, 128 and the signal's number when a signal ended it, and
 /// `0` otherwise.
@@ -404,180 +398,34 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     }
 
     let interrupt = Interrupt.watch()?
-    let cancel = interrupt.run.share()
-    let token = cancel.token()
     let lost: Option<std.sys.IoError> = Option.None
     if json_mode {
         write_line(record.session.header().encode(), mut lost)
     }
 
-    // The finished messages: all that is left to look at once the run is over.
-    let finished: Vec<serum.agent.AgentEvent> = Vec.new()
-    let truncated = false
-    let shortening = Shortening {
+    let talk = Talk {
+        config: chosen.config.clone(),
         model: model.clone(),
-        level,
-        retry: options.retry.clone(),
+        tools,
+        place,
+        shell,
+        loop_config,
         json_mode,
-        keep: options.keep_tokens,
-        reserve: options.reserve_tokens,
+        shortening: Shortening {
+            model: model.clone(),
+            level,
+            retry: options.retry.clone(),
+            json_mode,
+            keep: options.keep_tokens,
+            reserve: options.reserve_tokens,
+        },
+        record,
     }
-    let retries = Retries { policy: options.retry.clone(), limit: input_limit(model) }
-    provide { Stream.Completions(chosen.config) } {
-        let _ = shortening.settle(mut record, true, mut interrupt, mut lost)
-    }
-    shortening.recovered = false
-    // What was said so far, without the replies that failed and were asked for again.
-    let transcript = model_messages(record.session.context().messages)
-    let started = false
-    let gave_up_waiting = false
-    loop {
-        let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
-        let event_sink = events.sink()
-        let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
-        let ask_sink = asks.sink()
-        let answers: std.sync.Channel<Option<Vec<serum.ai.Message>>> = std.sync.Channel.unbounded()
-        // After a turn the loop asks for the conversation before it goes on.
-        let between_turns = false
-        let retry: Option<Retry> = .None
-        // What the next try goes on from: all that was said, or what a shortening made of it.
-        let said = transcript.clone()
-        scope {
-            let handle: std.tasks.Task<Vec<serum.ai.Message>, std.tasks.NoError> = fork {
-                let event_out = event_sink.share()
-                let context = serum.agent.AgentContext { messages: transcript.clone(), tools: tools.clone() }
-                let messages = provide {
-                    Stream.Completions(chosen.config),
-                    serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}, shell),
-                    serum.agent.Hooks.None,
-                    Hooks.Shortened(ask_sink, answers),
-                } {
-                    if !started {
-                        serum.agent.run_agent_loop(prompts.clone(), context, loop_config.clone(), event_out, .Some(token))
-                    } else {
-                        serum.agent.run_agent_loop_continue(context, loop_config.clone(), event_out, .Some(token)) catch {
-                            serum.agent.LoopError { message } => {
-                                let failed = serum.ai.Message.Assistant(serum.ai.AssistantMessage {
-                                    stop_reason: serum.ai.StopReason.Error,
-                                    error_message: .Some(message),
-                                })
-                                let _ = event_out.try_send(serum.agent.AgentEvent.MessageEnd { message: failed.clone() })
-                                [failed].to_vec()
-                            }
-                        }
-                    }
-                }
-                // Closing the channel ends the drain loop below.
-                std.sync.Sink.close(event_out)
-                std.sync.Sink.release(move event_out)
-                messages
-            }
-
-            let open = true
-            while open {
-                let received = events.recv_timeout(if between_turns { ASK_NS } else { LOOK_NS })
-                interrupt.look()
-                // The loop asks after its last event, so by now everything it said is saved.
-                if between_turns && received is .Err(std.sync.RecvTimeoutError.Timeout) && asks.try_recv() is .Ok(_) {
-                    between_turns = false
-                    let shorter = provide { Stream.Completions(chosen.config) } {
-                        shortening.between_turns(mut record, mut interrupt, mut lost)
-                    }
-                    if shorter is .Some(messages) {
-                        said = messages.clone()
-                    }
-                    let _ = answers.try_send(shorter)
-                }
-                if received is .Err(std.sync.RecvTimeoutError.Closed) {
-                    open = false
-                }
-                if received is .Ok(event) {
-                    between_turns = event is serum.agent.AgentEvent.TurnEnd { .. }
-                    let line = if json_mode { event_line(event.clone()) } else { "" }
-                    if event is serum.agent.AgentEvent.AgentEnd { messages } {
-                        if interrupt.got.is_none() {
-                            retry = retries.after(messages)
-                        }
-                        line = agent_end_line(messages, retry.is_some())
-                    }
-                    if json_mode {
-                        write_line(line, mut lost)
-                    } else {
-                        print_event(event.clone(), mut lost)
-                    }
-                    if event is serum.agent.AgentEvent.MessageEnd { message } {
-                        record.message(message)
-                        said.push(message.clone())
-                        if message is serum.ai.Message.Assistant(reply) && reply.stop_reason != serum.ai.StopReason.Error {
-                            if reply.stop_reason != serum.ai.StopReason.Length {
-                                shortening.recovered = false
-                            }
-                            if retries.end() is .Some(attempt) && json_mode {
-                                write_line(retry_end_line(attempt, .None), mut lost)
-                            }
-                        }
-                        finished.push(event)
-                    }
-                }
-            }
-            let _ = std.tasks.Task.join_ok(move handle)
-        }
-        std.sync.Sink.release(move event_sink)
-        std.sync.Channel.release(move events)
-        std.sync.Sink.release(move ask_sink)
-        std.sync.Channel.release(move asks)
-        std.sync.Channel.release(move answers)
-        started = true
-        transcript = said
-
-        let .Some(again) = retry else {
-            let why = first_error(finished)
-            if why.is_some() && retries.end() is .Some(attempt) && json_mode {
-                write_line(retry_end_line(attempt, why), mut lost)
-            }
-            let ask_again = interrupt.got.is_none() && provide { Stream.Completions(chosen.config) } {
-                shortening.settle(mut record, false, mut interrupt, mut lost)
-            }
-            if !ask_again || interrupt.got.is_some() {
-                break
-            }
-            finished.clear()
-            transcript = model_messages(record.session.context().messages)
-            continue
-        }
-        // The failed reply is the last message. The model isn't shown it.
-        let failed = transcript.pop() catch { NotFound => break }
-        finished.clear()
-        if json_mode {
-            write_line(retry_start_line(again), mut lost)
-        } else {
-            if failed is serum.ai.Message.Assistant(reply) && says_something(reply) {
-                // What it had already said stays on screen; the new reply starts on its own line.
-                write_live("\n", mut lost)
-            }
-            std.sys.Stdio.eprintln(retry_notice(again))
-        }
-        if record.hide_reply() is .Some(entry) && json_mode {
-            write_line(entry_appended_line(entry), mut lost)
-        }
-        if !interrupt.wait(again.delay_ms) {
-            gave_up_waiting = true
-            if retries.end() is .Some(attempt) && json_mode {
-                write_line(retry_end_line(attempt, .Some("Retry cancelled")), mut lost)
-            }
-            break
-        }
-    }
-    if !json_mode && !transcript.is_empty() {
-        if transcript[transcript.len() - 1] is serum.ai.Message.Assistant(assistant) {
-            truncated = assistant.stop_reason == serum.ai.StopReason.Length
-        }
-    }
-    std.tasks.CancelSource.close(move cancel)
+    let answer = talk.answer(prompts, mut interrupt, mut lost)
     let stopped = interrupt.close()?
 
     if json_mode {
-        write_line(agent_settled_line(gave_up_waiting || was_aborted(finished)), mut lost)
+        write_line(agent_settled_line(answer.gave_up_waiting || was_aborted(answer.finished)), mut lost)
     } else {
         write_live("\n", mut lost)
     }
@@ -588,13 +436,13 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     if stopped is .Some(code) {
         return code
     }
-    match first_error(finished) {
+    match first_error(answer.finished) {
         .Some(text) => {
             std.sys.Stdio.eprintln("serum: ${text}")
             1
         }
         .None => {
-            if truncated {
+            if answer.truncated {
                 std.sys.Stdio.eprintln("Response was truncated: the model reached its output token limit.")
                 1
             } else {
