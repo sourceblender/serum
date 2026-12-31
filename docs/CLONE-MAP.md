@@ -469,3 +469,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Submission trims the draft and backslash followed by Enter inserts a newline, adapted from
   [pi-blood's editor.blood at `29ad5c4`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/editor.blood).
   Serum uses Blood's text input widget and retains the single-prompt chat view.
+- 2026-12-31 — `serum.ai` (`packages/ai/hosts.blood`): **Fireworks, MiniMax, MiniMax CN, OpenCode Zen and
+  OpenCode Go** (pi `catalog/providers/{fireworks,minimax,minimax-cn,opencode,opencode-go}.ts`,
+  `catalog/families` and `providers/opencode-headers.ts`). Our own code. pi's catalog code and ours give the
+  same 224 models from the same lists, and for one conversation at every thinking level all 1,063 requests
+  have the same address, headers and body, in whatever order of keys. Notes:
+  - Whether a Claude model always thinks comes from Anthropic's own list, as in pi, so `opencode` reads two
+    lists.
+  - Not here yet: changes in the middle of a conversation for the Claude and GPT models, grammar tools,
+    Gemini's strict tools, and the cache marks for Alibaba's models, of which models.dev lists none today.
+  - OpenCode Go gets its thinking back as `reasoning_content` even when it came as `reasoning`, as in pi.
+  - `minimax-cn` and `moonshotai-cn` can't connect: their servers only spoke TLS 1.2 when we tried, and
+    Blood's `tls` package only speaks 1.3.
+- 2026-12-31 — `serum.ai` (`packages/ai/litellm.blood`): **the answer has to fit beside the prompt** on
+  chat completions too, for the gateway and every direct provider. Before, a model whose longest answer is
+  as big as its window was asked for more than fits.
