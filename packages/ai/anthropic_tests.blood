@@ -1,6 +1,6 @@
 /// Anthropic's Messages API, against pi. `test_data/pi_messages.jsonl` holds conversations, the requests
 /// pi's own code made of them, answers, and what it read in those, at the pinned commit. They were picked
-/// from 20,300 random cases that all matched.
+/// from 20,300 random cases that all matched. Replies that pi finishes with half a tool call are left out.
 namespace serum.ai
 
 fn case_list(v: std.json.Value, k: str) -> Vec<std.json.Value> {
@@ -306,7 +306,7 @@ test "messages: a Claude plan's token is refused before anything is sent" {
     }
 }
 
-test "messages: an HTTP error and a cancel end the reply" {
+test "messages: an HTTP error ends the reply" {
     provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
         let model = Model { id: "claude-x", api: "anthropic-messages", provider: "anthropic", base_url: "https://api.anthropic.com" }
         let script = wire_script([])
@@ -315,5 +315,33 @@ test "messages: an HTTP error and a cancel end the reply" {
         assert refused.message.stop_reason == StopReason.Error
         assert (refused.message.error_message ?? "").contains("401")
         assert provider_event_names(refused.events) == ["error"]
+    }
+}
+
+/// One tool call with half its arguments, and no `content_block_stop`.
+fn half_a_call(reason: str) -> Vec<str> {
+    [
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"bash\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"rm -rf /tmp\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"$reason\"}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    ]
+}
+
+test "messages: a tool call that was never finished is an error, and keeps what could be read" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let model = Model { id: "claude-x", api: "anthropic-messages", provider: "anthropic", base_url: "https://api.anthropic.com" }
+        for (reason, ending, stopped) in [("tool_use", "error", StopReason.Error), ("end_turn", "error", StopReason.Error), ("max_tokens", "done", StopReason.Length)] {
+            let run = run_provider(half_a_call(reason), model, user_context("hi"), RequestOptions { api_key: "k" })
+            let names = provider_event_names(run.events)
+            assert names[names.len() - 1] == ending
+            assert run.message.stop_reason == stopped
+            // An error like this is worth another try.
+            assert ending == "done" || is_retryable(run.message)
+            assert run.message.content.len() == 1
+            let .ToolCall { arguments, .. } = run.message.content[0].clone() else { fail std.Malformed { at: 0 } }
+            assert arguments.encode() == "{\"command\":\"rm -rf /tmp\"}"
+        }
     }
 }

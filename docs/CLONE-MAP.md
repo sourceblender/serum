@@ -352,6 +352,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A Claude plan's token (`sk-ant-oat…`) is refused with a message that says to set `ANTHROPIC_API_KEY`.
     pi makes them work by sending Claude Code's user agent, prompt and tool names. Serum doesn't pretend to
     be another app. When a later variable has a key, that is used.
+  - A tool call that was never finished makes the reply an error, unless the reply hit its token limit. pi
+    runs the call with the arguments it has.
   - No `anthropic-dangerous-direct-browser-access` header: Serum doesn't run in a browser.
   - An HTTP error is worded as it is for the other providers.
   - Not here yet: message threads, workload identity federation, one-hour caching, strict tools, changes of
