@@ -1,0 +1,299 @@
+/// serum — which model `--provider` and `--model` mean (pi `core/model-resolver.ts`).
+///
+/// Every match is collected before a provider is chosen. So the order of the lists never decides, and
+/// a name that fits several providers is an error, not a guess.
+namespace serum
+
+/// What was asked for.
+pub struct ModelAsk {
+    /// A model id, part of one, or `provider/id`; `:high` and the like may follow.
+    pub model: str,
+    pub provider: str = "",
+    /// `--thinking`. When it's set, a level after the id is part of the id.
+    pub thinking: str = "",
+    /// Providers there is a key for. They only settle a tie.
+    pub with_keys: Vec<str> = [],
+}
+
+pub struct ModelChoice {
+    pub model: serum.ai.Model,
+    /// The level that came after the id.
+    pub thinking: Option<str> = Option.None,
+    pub warning: Option<str> = Option.None,
+}
+
+/// No model, or no single one. `message` says why, for the terminal.
+@derive(std.Eq, std.Show)
+pub struct NoSuchModel {
+    pub message: str,
+}
+
+/// Where the matches are in the list. More than one means it can't tell which was meant.
+struct Matches {
+    at: Vec<u64> = [],
+    /// How many of them have a key.
+    with_key: u64 = 0,
+    thinking: Option<str> = Option.None,
+}
+
+const LEVEL_NAMES: [str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+/// The model `ask` means, out of `models`. An id that isn't listed is used as it is when its provider
+/// is known.
+pub fn choose_model(models: Vec<serum.ai.Model>, ask: ModelAsk) -> ModelChoice fails { NoSuchModel } {
+    if models.is_empty() {
+        fail NoSuchModel { message: "No models available. Set a provider's key, or LITELLM_API_BASE and LITELLM_API_KEY." }
+    }
+    let wanted = std.text.lower(ask.provider)
+    let pool: Vec<u64> = []
+    for at in 0..models.len() {
+        if wanted.is_empty() || std.text.lower(models[at].provider) == wanted {
+            pool.push(at)
+        }
+    }
+    if pool.is_empty() {
+        fail NoSuchModel { message: "Unknown provider \"${ask.provider}\". Use --list-models to see available providers/models." }
+    }
+    let text = ask.model.trim().clone()
+    let found = if text.is_empty() { Matches {} } else { matches_for(text, models, pool, ask.with_keys) }
+    if found.at.len() == 1 {
+        return ModelChoice { model: models[found.at[0]].clone(), thinking: found.thinking }
+    }
+    if found.at.len() > 1 {
+        let names = found.at.map { at => "${models[at].provider}/${models[at].id}" }
+        names.sort_by { a, b => compare_names(a, b) }
+        let hint = if found.with_key == 0 { "No matching provider has a key." } else { "More than one matching provider has a key." }
+        fail NoSuchModel { message: "Model \"${ask.model}\" is ambiguous across providers: ${std.text.join(names, ", ")}. ${hint} Use --provider or provider/model." }
+    }
+    custom_model(text, models, pool, ask)?
+}
+
+/// An id the lists don't have, on a provider they do.
+fn custom_model(text: str, models: Vec<serum.ai.Model>, pool: Vec<u64>, ask: ModelAsk) -> ModelChoice fails { NoSuchModel } {
+    let named = split_provider(text, models, pool)
+    let provider = match named {
+        .Some((name, _)) => name.clone(),
+        .None if !ask.provider.is_empty() => models[pool[0]].provider.clone(),
+        .None => fail NoSuchModel { message: "Model \"${ask.model}\" not found. Use --list-models to see available models." },
+    }
+    let rest = match named { .Some((_, after)) => after.clone(), .None => text.clone() }
+    let level: Option<(str, str)> = if ask.thinking.is_empty() { split_level(rest) } else { Option.None }
+    let id = match level { .Some((before, _)) => before.clone(), .None => rest }
+    let thinking: Option<str> = match level { .Some((_, name)) => Option.Some(name.clone()), .None => Option.None }
+    // Its settings are most likely those of the provider's usual model.
+    let base = pool.filter { at => models[at].provider == provider }[0]
+    for at in pool {
+        if models[at].provider == provider && models[at].id == usual_model(provider) {
+            base = at
+            break
+        }
+    }
+    let model = serum.ai.Model { id: id.clone(), name: id.clone(), ..models[base].clone() }
+    let asked = thinking ?? ask.thinking
+    if !asked.is_empty() && asked != "off" {
+        model.abilities.reasoning = Option.Some(true)
+    }
+    ModelChoice {
+        model,
+        thinking,
+        warning: Option.Some("Model \"${id}\" not found for provider \"${provider}\". Using custom model id."),
+    }
+}
+
+/// The models `text` means. A level after the last colon only counts when the whole text is no model:
+/// ids may have colons of their own.
+fn matches_for(text: str, models: Vec<serum.ai.Model>, pool: Vec<u64>, with_keys: Vec<str>) -> Matches {
+    let exact = exact_matches(text, models, pool, with_keys)
+    if !exact.at.is_empty() {
+        return exact
+    }
+    let partial = partial_matches(text, models, pool, with_keys)
+    if !partial.at.is_empty() {
+        return partial
+    }
+    let .Some((before, level)) = split_level(text) else { return Matches {} }
+    let inner = matches_for(before, models, pool, with_keys)
+    if inner.at.is_empty() { inner } else { Matches { thinking: Option.Some(level), ..inner } }
+}
+
+/// `provider/rest` is only a hint, since the whole text may be an id on another provider, such as a
+/// gateway's `zai/glm-5`. The named provider wins when it has a key. Otherwise the only other one with
+/// a key does.
+fn exact_matches(text: str, models: Vec<serum.ai.Model>, pool: Vec<u64>, with_keys: Vec<str>) -> Matches {
+    let lower = std.text.lower(text)
+    let whole = pool.filter { at => std.text.lower(models[at].id) == lower }
+    let named: Option<u64> = Option.None
+    if split_provider(text, models, pool) is .Some((provider, rest)) {
+        let own = pool.filter { at => models[at].provider == provider }
+        named = first_with_id(rest, models, own)
+        if named.is_none() {
+            // The provider's own id may start with its name, as OpenRouter's `openrouter/free` does.
+            named = first_with_id(text, models, own)
+        }
+        if named.is_none() {
+            named = best_of(containing(rest, models, own), models)
+        }
+    }
+    let others: Vec<u64> = []
+    for at in whole {
+        if named != Option.Some(at) {
+            others.push(at)
+        }
+    }
+    let all: Vec<u64> = []
+    if named is .Some(at) {
+        all.push(at)
+    }
+    for at in others {
+        all.push(at)
+    }
+    if all.is_empty() {
+        return Matches {}
+    }
+    if one_provider(all, models) {
+        return Matches { at: [all[0]] }
+    }
+    let others_with_key = others.filter { at => with_keys.contains(models[at].provider) }
+    if named is .Some(at) {
+        if with_keys.contains(models[at].provider) || others_with_key.is_empty() {
+            return Matches { at: [at] }
+        }
+    }
+    if others_with_key.len() == 1 {
+        return Matches { at: others_with_key }
+    }
+    Matches { at: all, with_key: others_with_key.len() }
+}
+
+/// The best model that has `text` in its id or name. The same id on several providers is a tie.
+fn partial_matches(text: str, models: Vec<serum.ai.Model>, pool: Vec<u64>, with_keys: Vec<str>) -> Matches {
+    let found = containing(text, models, pool)
+    let usable = if one_provider(found, models) { [] } else { found.filter { at => with_keys.contains(models[at].provider) } }
+    let from = if usable.is_empty() { found } else { usable.clone() }
+    let .Some(best) = best_of(from, models) else { return Matches {} }
+    let tied = from.filter { at => models[at].id == models[best].id }
+    if one_provider(tied, models) {
+        return Matches { at: [best] }
+    }
+    Matches { with_key: if usable.is_empty() { 0 } else { tied.len() }, at: tied }
+}
+
+fn containing(text: str, models: Vec<serum.ai.Model>, pool: Vec<u64>) -> Vec<u64> {
+    let lower = std.text.lower(text)
+    pool.filter { at => std.text.lower(models[at].id).contains(lower) || std.text.lower(models[at].name).contains(lower) }
+}
+
+fn first_with_id(id: str, models: Vec<serum.ai.Model>, pool: Vec<u64>) -> Option<u64> {
+    let lower = std.text.lower(id)
+    for at in pool {
+        if std.text.lower(models[at].id) == lower {
+            return Option.Some(at)
+        }
+    }
+    Option.None
+}
+
+/// The provider's own rank first, then an alias before a dated version, then the latest name.
+fn best_of(matches: Vec<u64>, models: Vec<serum.ai.Model>) -> Option<u64> {
+    let best: Option<u64> = Option.None
+    for at in matches {
+        if best is .Some(so_far) {
+            if is_better(models[at], models[so_far]) {
+                best = Option.Some(at)
+            }
+        } else {
+            best = Option.Some(at)
+        }
+    }
+    best
+}
+
+fn is_better(a: serum.ai.Model, b: serum.ai.Model) -> bool {
+    if a.rank != b.rank {
+        return a.rank < b.rank
+    }
+    if is_dated(a.id) != is_dated(b.id) {
+        return is_dated(b.id)
+    }
+    compare_names(a.id, b.id) == .Greater
+}
+
+/// Whether the id ends in a date, as `claude-sonnet-4-5-20250929` does.
+fn is_dated(id: str) -> bool {
+    if id.len() < 9 || id.byte(id.len() - 9) != '-' {
+        return false
+    }
+    for at in id.len() - 8..id.len() {
+        if id.byte(at) < '0' || id.byte(at) > '9' {
+            return false
+        }
+    }
+    true
+}
+
+fn one_provider(matches: Vec<u64>, models: Vec<serum.ai.Model>) -> bool {
+    for at in matches {
+        if models[at].provider != models[matches[0]].provider {
+            return false
+        }
+    }
+    true
+}
+
+/// The provider `text` starts with, and what follows its `/`. The longest name wins: a provider's name
+/// may have a `/` of its own.
+fn split_provider(text: str, models: Vec<serum.ai.Model>, pool: Vec<u64>) -> Option<(str, str)> {
+    let lower = std.text.lower(text)
+    let best: Option<(str, str)> = Option.None
+    for at in pool {
+        let provider = models[at].provider
+        let prefix = std.text.lower(provider.trim())
+        let shorter = match best { .Some((name, _)) => name.len() >= provider.len(), .None => false }
+        if prefix.is_empty() || shorter || lower.len() < prefix.len() || !lower.starts_with(prefix) {
+            continue
+        }
+        let slash = lower.find_from("/", prefix.len()) catch { NotFound => continue }
+        let rest = text[slash + 1..].trim().clone()
+        if lower[prefix.len()..slash].trim().is_empty() && !rest.is_empty() {
+            best = Option.Some((provider.clone(), rest))
+        }
+    }
+    best
+}
+
+/// `text` before its last colon and the thinking level after it, when that is one.
+fn split_level(text: str) -> Option<(str, str)> {
+    let parts = text.split(":")
+    let last = parts[parts.len() - 1].clone()
+    if parts.len() < 2 || !LEVEL_NAMES.to_vec().contains(last) {
+        return Option.None
+    }
+    Option.Some((text[0..text.len() - last.len() - 1].clone(), last))
+}
+
+/// JavaScript's `localeCompare`: case only matters between names that are otherwise the same, and then
+/// the lower-case one comes first.
+fn compare_names(a: str, b: str) -> std.Ordering {
+    let order = std.text.cmp(serum.tools.sort_key(a), serum.tools.sort_key(b))
+    if order != .Equal { order } else { std.text.cmp(b, a) }
+}
+
+/// The model a provider is known for (pi `defaultModelPerProvider`).
+fn usual_model(provider: str) -> str {
+    match provider {
+        "ant-ling" => "Ling-3.1-flash",
+        "baseten" => "zai-org/GLM-5.3",
+        "cerebras" => "gpt-oss-120b",
+        "deepseek" => "deepseek-v4-pro",
+        "groq" => "openai/gpt-oss-120b",
+        "huggingface" => "moonshotai/Kimi-K2.7-Code",
+        "kimi-coding" => "kimi-for-coding",
+        "moonshotai" | "moonshotai-cn" => "kimi-k2.7-code",
+        "nvidia" => "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "qwen-token-plan" | "qwen-token-plan-cn" | "qwen-token-plan-individual" | "qwen-token-plan-individual-cn" => "qwen3.8-max",
+        "together" => "moonshotai/Kimi-K3",
+        "xiaomi" | "xiaomi-token-plan-ams" | "xiaomi-token-plan-cn" | "xiaomi-token-plan-sgp" => "mimo-v2.6-pro",
+        "zai" | "zai-coding-cn" => "glm-5.3",
+        _ => "",
+    }
+}
