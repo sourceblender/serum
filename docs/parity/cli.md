@@ -352,7 +352,7 @@ See [README.md](README.md) for how to read and update a row.
 | C257 | todo | `clear_queue` removes queued messages and returns their text as steering and followUp. | rpc-commands.md:107 | ca/rpc-client-clear-queue, ca/rpc-prompt-response-semantics | - |
 | C258 | todo | `new_session` starts a fresh session with an optional parentSession and reports cancelled when an extension blocks it. | rpc-commands.md:130 | ca/rpc, ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
 | C259 | todo | `get_state` returns model, thinking level, streaming and compacting flags, queue modes, session file, ID and name, and message counts. | rpc-commands.md:155 | ca/rpc | rpc.test.ts needs an Anthropic key |
-| C260 | todo | `get_messages` returns all messages of the conversation. | rpc-commands.md:188 | - | An idle RPC process returns an empty messages array. Session and prompt wiring are pending. |
+| C260 | todo | `get_messages` returns all messages of the conversation. | rpc-commands.md:188 | - | Idle RPC returns the active saved branch with `--session` or `--continue`, and an empty array for a new session. Live prompt wiring is pending. |
 | C261 | todo | `set_model` switches to provider and modelId and returns the full model, or an error when not found. | rpc-commands.md:210 | - | - |
 | C262 | todo | `cycle_model` moves to the next model and returns null data when only one is available. | rpc-commands.md:228 | ca/suite/agent-session-model-extension | Tested at session level only |
 | C263 | todo | `get_available_models` returns all configured models. | rpc-commands.md:252 | ca/rpc | rpc.test.ts needs an Anthropic key |

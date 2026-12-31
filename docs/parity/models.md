@@ -60,7 +60,7 @@ See [README.md](README.md) for how to read and update a row.
 | M40 | todo | Provider ant-ling: API key (ANT_LING_API_KEY) | providers.md:22 | ai/stream, ai/openai-completions-tool-choice | needs an account |
 | M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | needs an account |
 | M42 | todo | Provider openai-codex: ChatGPT sign-in only, by browser or device code, no API key | subscriptions.md:45, subscriptions.md:28 | ai/openai-codex-oauth, ai/openai-codex-stream, ai/stream | needs a ChatGPT plan |
-| M43 | todo | Provider azure: API key (AZURE_OPENAI_API_KEY) plus AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME | providers.md:142 | ai/azure-openai-base-url, ai/azure-openai-completions | needs an account; formerly azure-openai-responses |
+| M43 | matched | Provider azure: API key (AZURE_OPENAI_API_KEY) plus AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME | providers.md:142 | ai/azure-openai-base-url, ai/azure-openai-completions | needs an account; formerly azure-openai-responses; Serum: `ai/azure_tests.blood` |
 | M44 | todo | Provider amazon-bedrock: bearer token, AWS profile, IAM keys or the ambient AWS credential chain | providers.md:182 | ai/bedrock-credentials, ai/bedrock-models, ai/providers | needs an AWS account |
 | M45 | todo | Provider baseten: API key (BASETEN_API_KEY) | providers.md:22 | ai/baseten-models, ai/stream | needs an account |
 | M46 | todo | Provider cerebras: API key (CEREBRAS_API_KEY) | providers.md:22 | ai/stream | needs an account |
@@ -124,12 +124,12 @@ See [README.md](README.md) for how to read and update a row.
 | M99 | todo | OpenRouter: all models are listed when /models/user rejects the key or does not exist | providers.md:122 | ai/openrouter-user-models | - |
 | M100 | todo | OpenRouter: the personal list refreshes at interactive startup, on /model, after /login and on pi update --models, and is reused offline, in -p and in RPC | providers.md:122 | ca/remote-catalog-provider | test covers save and restore, not each trigger |
 | M101 | todo | OpenRouter: a regional endpoint is chosen by setting its baseUrl in models.json | providers.md:122 | ca/model-registry | test covers the generic baseUrl override |
-| M102 | todo | Azure: root URLs under ai.azure.com, cognitiveservices.azure.com and openai.azure.com are normalized to /openai/v1 | providers.md:142 | ai/azure-openai-base-url | - |
-| M103 | todo | Azure: serves OpenAI models over Responses and Foundry models over Chat Completions | providers.md:142 | ai/azure-openai-completions | - |
-| M104 | todo | Azure: AZURE_OPENAI_DEPLOYMENT_NAME_MAP maps model IDs to deployment names; otherwise the ID is the deployment name | providers.md:142 | ai/azure-openai-completions | - |
-| M105 | todo | Azure: AZURE_OPENAI_API_VERSION overrides the API version (default v1) | providers.md:142 | - | - |
+| M102 | matched | Azure: root URLs under ai.azure.com, cognitiveservices.azure.com and openai.azure.com are normalized to /openai/v1 | providers.md:142 | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
+| M103 | matched | Azure: serves OpenAI models over Responses and Foundry models over Chat Completions | providers.md:142 | ai/azure-openai-completions | Serum: `ai/azure_tests.blood` |
+| M104 | matched | Azure: AZURE_OPENAI_DEPLOYMENT_NAME_MAP maps model IDs to deployment names; otherwise the ID is the deployment name | providers.md:142 | ai/azure-openai-completions | Serum: `ai/azure_tests.blood` |
+| M105 | matched | Azure: AZURE_OPENAI_API_VERSION overrides the API version (default v1) | providers.md:142 | - | Serum: `ai/azure_tests.blood` |
 | M106 | todo | Azure: unlisted Foundry models can be added in models.json; AZURE_OPENAI_BASE_URL and RESOURCE_NAME win over its baseUrl | providers.md:142 | - | - |
-| M107 | todo | Azure: Responses requests disable server-side storage | - | ai/azure-openai-base-url | - |
+| M107 | matched | Azure: Responses requests disable server-side storage | - | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
 | M108 | todo | Bedrock: region comes from AWS_REGION or AWS_DEFAULT_REGION, the profile, or the inference-profile ARN | providers.md:182 | ai/bedrock-endpoint-resolution | - |
 | M109 | todo | Bedrock: a configured profile wins over ambient access keys | - | ai/bedrock-credentials | - |
 | M110 | todo | Bedrock: ECS task credentials and IRSA web-identity tokens work through the standard AWS variables | providers.md:182 | - | needs AWS |
@@ -588,7 +588,7 @@ See [README.md](README.md) for how to read and update a row.
 | M458 | todo | Streams over openai-completions, tolerating null chunks, missing finish reasons and changing tool-call IDs | custom-provider.md:168 | ai/openai-completions-tool-choice, ai/stream | - |
 | M459 | matched | Streams over openai-responses and rejects a stream that ends before its terminal event | custom-provider.md:168 | ai/openai-responses-terminal-event, ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M460 | todo | Streams over openai-codex-responses by WebSocket or SSE, reusing sockets and falling back to SSE | - | ai/openai-codex-stream | packages/ai/README.md, Programmatic OAuth provider notes |
-| M461 | todo | Streams over azure-openai-responses | custom-provider.md:168 | ai/azure-openai-base-url, ai/azure-openai-responses-reasoning-replay | - |
+| M461 | matched | Streams over azure-openai-responses | custom-provider.md:168 | ai/azure-openai-base-url, ai/azure-openai-responses-reasoning-replay | Serum: `ai/azure_tests.blood` |
 | M462 | todo | Streams over google-generative-ai and google-vertex | custom-provider.md:168 | ai/google-raw-stop-reason, ai/google-stream-errors, ai/stream | - |
 | M463 | todo | Streams over google-interactions for the AI Ultra plan | - | ai/google-interactions, ai/google-interactions-replay | - |
 | M464 | todo | Streams over mistral-conversations | custom-provider.md:168 | ai/mistral-http-transport | - |

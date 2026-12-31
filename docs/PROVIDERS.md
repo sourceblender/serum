@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 35 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the 36 direct providers are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -45,6 +45,7 @@ serum run --model groq/gpt-oss "prompt"
 |---|---|---|
 | Ant Ling | `ant-ling` | `ANT_LING_API_KEY` |
 | Anthropic | `anthropic` | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` |
+| Azure | `azure` | `AZURE_OPENAI_API_KEY`, with `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME` |
 | Baseten | `baseten` | `BASETEN_API_KEY` |
 | Cerebras | `cerebras` | `CEREBRAS_API_KEY` |
 | Cloudflare AI Gateway | `cloudflare-ai-gateway` | `CLOUDFLARE_API_KEY`, with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_GATEWAY_ID` |
@@ -134,7 +135,6 @@ providers we haven't wired up. for now these need a gateway in front of them:
 | `google-ai-ultra` | `google-interactions` |
 | `mistral` | `mistral-conversations` |
 | `amazon-bedrock` | `bedrock-converse-stream` |
-| `azure` | `openai-completions`, `azure-openai-responses` |
 | `github-copilot` | `openai-completions`, `openai-responses`, `anthropic-messages` |
 
 subscription sign-in (OAuth) isn't here yet either. the [models checklist](parity/models.md) has every
@@ -150,7 +150,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 |---|---|---|
 | `openai-completions` | `api/openai-completions.ts` | Yes, for the gateway and most providers above. |
 | `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta, OpenCode and Cloudflare. Not yet for Copilot. |
-| `azure-openai-responses` | `api/azure-openai-responses.ts` | Not yet. |
+| `azure-openai-responses` | `api/azure-openai-responses.ts` | Yes, for Azure. |
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Not yet. ChatGPT OAuth. |
 | `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter, Vercel and Cloudflare. Not yet for Copilot. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |

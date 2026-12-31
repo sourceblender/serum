@@ -68,6 +68,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   record. Serum bounds a record to 16 MiB and closes the connection with a stderr diagnostic if
   it exceeds that limit. Parse errors use the same response envelope and report Blood's byte
   offset and expected token.
+- 2026-12-31 — `rpc` and `--mode rpc` can open a saved conversation with `--session` or `--continue`.
+  `get_messages` returns the active branch using the saved message schema, without requiring provider
+  credentials. Different on purpose: an ID found in another project fails with a stderr diagnostic
+  instead of reading a fork confirmation from the protocol input. Pass the explicit path to open it.
 - 2026-12-31 — `agent`: **callbacks → services.** pi's `StreamFn`, `AgentTool.execute` /
   `prepareArguments` and every `AgentLoopConfig` hook become Blood services (`Stream`, `Tools`,
   `Hooks`) that the loop declares in `needs` and hosts/tests wire with `provide`. Blood has no
@@ -518,3 +522,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     had, the OpenAI and Claude models are still listed, with a warning. pi reads both when it's built.
   - Not here yet: an account saved at sign-in, a key of OpenAI's or Anthropic's for the gateway to pass on (it
     goes in `models.json`), the Workers binding, and Cloudflare's classifiers.
+- 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
+  `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
+  Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
+  requests to them, at every thinking level, are the same. Addresses and deployment names were checked against
+  pi's own functions. Notes:
+  - A proxy's address with a `?` in it keeps that after the path, for both APIs, as pi does.
+  - Not here yet: a Foundry model of your own (it goes in `models.json`) and OpenAI's grammar tools.
