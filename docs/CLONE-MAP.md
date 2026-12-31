@@ -186,6 +186,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2026-12-31 — `serum.ai`: a model without image input gets pi's "(image omitted: ...)" notes
   (`api/transform-messages.ts`). `serum run` still treats every model as text-only, because nothing
   reads what the gateway knows about it, so for now the notes are what models get.
+- 2026-12-31 — `serum.tools`: **`write`** (pi `core/tools/write.ts`). It writes into the file itself,
+  as pi does; `std.sys.write_text` swaps in a new file, which turns a link into a separate private
+  one.
+- 2026-12-31 — `serum.agent`: pi's file queue (`core/tools/file-mutation-queue.ts`) is an answer the
+  tools give, not a lock they take: `Tools.changed_files` names the files a call will change, and the
+  loop runs calls that share one in order. Two divergences:
+  - A call waits as a whole, so it also starts looking its file up only when its turn comes.
+  - Two calls that share no file still wait for each other when a third shares a file with both.
 - 2026-12-31 — `serum.schema`: **JSON Schema (drafts 2020-12 and 7) with pi's messages and argument
   repair** (pi `packages/schema`). `packages/schema/fixtures/` holds pi's answers to the JSON Schema
   project's test suite and to every call pi's own schema tests make. Divergences:

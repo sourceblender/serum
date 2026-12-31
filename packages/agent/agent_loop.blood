@@ -514,6 +514,34 @@ struct Deferred {
     args: std.json.Value,
 }
 
+/// Splits `calls`, which are in source order, so that calls changing a file in common share a lane.
+fn in_lanes(calls: Vec<Deferred>) -> Vec<Vec<Deferred>> needs { Tools } {
+    let lanes: Vec<Vec<Deferred>> = []
+    let lane_files: Vec<Vec<str>> = []
+    for call in calls {
+        let lane = [call.clone()].to_vec()
+        let files = Tools.changed_files(call.call.name, call.args)
+        let other_lanes: Vec<Vec<Deferred>> = []
+        let other_files: Vec<Vec<str>> = []
+        // This call may touch files of several lanes, which then become one.
+        for at in 0..lanes.len() {
+            if lane_files[at].any({ file => files.contains(file) }) {
+                lane.append_cloned(lanes[at])
+                files.append_cloned(lane_files[at])
+            } else {
+                other_lanes.push(lanes[at].clone())
+                other_files.push(lane_files[at].clone())
+            }
+        }
+        lane.sort_by { a, b => a.index.cmp(b.index) }
+        other_lanes.push(lane)
+        other_files.push(files)
+        lanes = other_lanes
+        lane_files = other_files
+    }
+    lanes
+}
+
 /// Execute the calls of one assistant message (pi `executeToolCalls`).
 fn execute_tool_calls(
     context: AgentContext,
@@ -622,43 +650,42 @@ fn execute_tool_calls_parallel(
         index += 1
     }
 
-    // Deferred calls run concurrently; each reports its finalized outcome through a channel, so
+    // Lanes run concurrently, the calls in one in order; each call reports its finalized outcome through a channel, so
     // the parent can order them by source index without joining in completion order.
     let outcomes: std.sync.Channel<Finalized> = std.sync.Channel.unbounded()
     let outcome_sink = outcomes.sink()
     let handles: Vec<std.tasks.Task<u64, std.tasks.NoError>> = Vec.new()
-    let deferred_count = deferred.len()
+    let lanes = in_lanes(deferred)
     scope {
-        let at: u64 = 0
-        while at < deferred_count {
+        for at in 0..lanes.len() {
             let handle: std.tasks.Task<u64, std.tasks.NoError> = fork {
                 let events = emit.share()
                 let out = outcome_sink.share()
-                let entry = deferred.get_cloned(at) ?? Deferred { index: at, call: ToolCall {}, args: std.json.Value.Null }
-                let call = entry.call
-                let args = entry.args
-                let index = entry.index
-                let finalized = if is_cancelled(signal) {
-                    Finalized {
-                        index,
-                        tool_call: call.clone(),
-                        result: error_tool_result("Operation aborted"),
-                        is_error: true,
-                        duration_ms: Option.None,
+                let lane = lanes.get_cloned(at) ?? []
+                for entry in lane {
+                    let call = entry.call.clone()
+                    let args = entry.args.clone()
+                    let finalized = if is_cancelled(signal) {
+                        Finalized {
+                            index: entry.index,
+                            tool_call: call.clone(),
+                            result: error_tool_result("Operation aborted"),
+                            is_error: true,
+                            duration_ms: Option.None,
+                        }
+                    } else {
+                        let executed = run_tool(call.clone(), args.clone())
+                        emit_tool_updates(call.clone(), executed.clone(), events)
+                        finalize_executed(context, assistant, call, args, executed, entry.index)
                     }
-                } else {
-                    let executed = run_tool(call.clone(), args.clone())
-                    emit_tool_updates(call.clone(), executed.clone(), events)
-                    finalize_executed(context, assistant, call, args, executed, index)
+                    emit_tool_execution_end(finalized.clone(), events)
+                    let _ = out.try_send(finalized)
                 }
-                emit_tool_execution_end(finalized.clone(), events)
-                let _ = out.try_send(finalized)
                 std.sync.Sink.release(move out)
                 std.sync.Sink.release(move events)
-                index
+                lane.len()
             }
             handles.push(handle)
-            at += 1
         }
         handles.drain_with { move handle =>
             let _ = std.tasks.Task.join_ok(move handle)

@@ -49,6 +49,10 @@ pub layer Tools.AbortOn(
         args.clone()
     }
 
+    fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
+        []
+    }
+
     fn execute(
         call: ToolCall,
         args: std.json.Value,
@@ -318,6 +322,40 @@ test "should emit tool_execution_end in completion order but persist tool result
     std.sync.Shared.release_mutex(move stream)
     std.sync.Shared.release_mutex(move tools)
     std.sync.Shared.release_mutex(move hooks)
+}
+
+/// Mirrors pi `test/file-mutation-queue.test.ts`. Whichever call starts first is
+/// slow, so two that may run at once both start before either ends.
+test "calls that change a file in common run in order, and others alongside them" {
+    let rows: Vec<Vec<str>> = [["a", "a"], ["a", "b"], ["a", "b", "b a", "c"]]
+    let traces: Vec<Vec<str>> = []
+    for files in rows {
+        let calls: Vec<serum.ai.AssistantContent> = []
+        let sleep_ms: Vec<u64> = []
+        for i in 0..files.len() {
+            calls.push(tool_call("tool-${i + 1}", "echo", files[i]))
+            sleep_ms.push(if i == 0 { 60 } else { 0 })
+        }
+        let responses: Vec<serum.ai.StreamResult> = [done_response(tool_use_message(calls)), text_turn("done")]
+        let stream = stream_script(responses)
+        let tools = std.sync.Shared.new_mutex(ToolScript { sleep_ms, changes_files: true })
+        let hooks = hook_script()
+        let context = AgentContext { messages: [], tools: vec_one(echo_tool("echo")) }
+        provide { std.tasks.PoolTasks, std.sys.Clock.Live, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+            let (events, _messages) = drive(vec_one(user_message("change them")), context, LoopConfig {}, Option.None)
+            assert tool_result_ids(events).len() == files.len()
+            traces.push(tools.with_mutex { state => state.trace.clone() })
+        }
+        std.sync.Shared.release_mutex(move stream)
+        std.sync.Shared.release_mutex(move tools)
+        std.sync.Shared.release_mutex(move hooks)
+    }
+    assert traces[0] == ["start:tool-1", "end:tool-1", "start:tool-2", "end:tool-2"]
+    assert traces[1].len() == 4 && traces[1][0].starts_with("start:") && traces[1][1].starts_with("start:")
+    // The third call shares a file with each of the first two; the fourth waits for nobody.
+    let lane = traces[2].filter { entry => !entry.ends_with(":tool-4") }
+    assert lane == ["start:tool-1", "end:tool-1", "start:tool-2", "end:tool-2", "start:tool-3", "end:tool-3"]
+    assert traces[2][0].starts_with("start:") && traces[2][1].starts_with("start:")
 }
 
 test "should force sequential execution when a tool has executionMode=sequential" {
