@@ -89,10 +89,10 @@ See [README.md](README.md) for how to read and update a row.
 | C59 | todo | `--mode` with a missing or unknown value reports an error naming text, json and rpc. | - | ca/args | - |
 | C60 | todo | `--mode rpc` rejects `@file` arguments. | cli.md:23, rpc.md:12 | - | - |
 | C61 | todo | `--export <input> [output]` converts a session file to HTML and exits, deriving the output path when omitted. | cli.md:23 | ca/args | Test covers parsing only |
-| C62 | todo | `--provider <name>` limits --model lookup to one provider and requires --model. | cli.md:57 | ca/args, ca/model-resolver | - |
-| C63 | todo | `--model <pattern>` selects by exact ID, `provider/id` or fuzzy ID or name, with an optional `:<thinking>` suffix. | cli.md:57 | ca/args, ca/model-resolver | An invalid suffix is kept as part of the model ID |
-| C64 | todo | When several providers match --model, picks the one with credentials, otherwise asks for --provider. | cli.md:57 | ca/model-resolver | - |
-| C65 | todo | `--provider` with an unknown model ID accepts it as a custom model. | - | ca/model-resolver | - |
+| C62 | matched | `--provider <name>` limits --model lookup to one provider and requires --model. | cli.md:57 | ca/args, ca/model-resolver | serum/run_model_tests "an error says what to do" |
+| C63 | matched | `--model <pattern>` selects by exact ID, `provider/id` or fuzzy ID or name, with an optional `:<thinking>` suffix. | cli.md:57 | ca/args, ca/model-resolver | An invalid suffix is kept as part of the model ID. serum/model_choice_tests "a name finds the model pi finds" |
+| C64 | matched | When several providers match --model, picks the one with credentials, otherwise asks for --provider. | cli.md:57 | ca/model-resolver | serum/run_model_tests "two providers with the same id need a choice" |
+| C65 | matched | `--provider` with an unknown model ID accepts it as a custom model. | - | ca/model-resolver | serum/run_model_tests "--thinking beats the level after a name" |
 | C66 | todo | `--api-key <key>` uses a key for this run without saving it, requires --model or --models, and never decides between providers. | cli.md:57 | ca/args, ca/model-resolver, ca/runtime-credentials | - |
 | C67 | todo | `--thinking <level>` accepts off, minimal, low, medium, high, xhigh or max, overrides a --model suffix and is clamped to the model. | cli.md:57 | ca/args, ca/max-thinking, ca/model-resolver | An invalid level is only a warning in the source |
 | C68 | todo | `--models <patterns>` sets a comma-separated scope of IDs, fuzzy names or globs with optional thinking suffixes, adding every matching provider with a warning. | cli.md:57 | ca/args, ca/model-resolver | - |

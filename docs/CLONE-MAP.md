@@ -310,3 +310,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
   - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
     their code points, and `…` and `·` come after the ASCII signs, where pi puts them before `(`.
+- 2026-12-31 — `serum` (`packages/serum/{model_choice,run_model}.blood`): **choosing a model by name**
+  (pi `core/model-resolver.ts`) and running on any of the 21 providers whose key is in the environment.
+  36,000 made-up names over made-up lists gave pi's model, level, warning and error. Each provider gets
+  its own key at its own address. Different on purpose:
+  - `LITELLM_MODEL` is always the gateway's own id. With only a gateway, so is any other name.
+  - An id the gateway doesn't list gets no assumed abilities or limits. pi copies another model's.
+  - Without a model, Serum never picks one of the gateway's.
+  - When a model can't be found and a provider's list couldn't be fetched, the error says so.
+  - `--allow-http` and `--allow-private` only apply to the gateway.
+  - Not here yet: `--models`, saved defaults, and `--api-key` for a provider other than the gateway.

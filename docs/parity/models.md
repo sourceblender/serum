@@ -174,8 +174,8 @@ See [README.md](README.md) for how to read and update a row.
 | M144 | todo | /scoped-models shows cached models at once and updates after a background refresh | - | ca/suite/regressions/7153-scoped-models-refresh | - |
 | M145 | todo | Model and thinking changes are recorded in the session and restored on resume without changing defaults | models.md:27 | ca/session-manager/build-context, ca/suite/agent-session-model-extension, ca/suite/regressions/11451-thinking-level-after-tree-navigation | - |
 | M146 | todo | If the session's model is gone, Pi falls back to another and says so | - | ca/model-fallback-diagnostic | - |
-| M147 | todo | --model accepts provider/id, fuzzy patterns and a :thinking suffix, and reports ambiguous matches | - | ca/model-resolver | - |
-| M148 | todo | --model and --provider accept a custom model ID the catalog does not list | - | ca/model-resolver | - |
+| M147 | matched | --model accepts provider/id, fuzzy patterns and a :thinking suffix, and reports ambiguous matches | - | ca/model-resolver | serum/model_choice_tests |
+| M148 | matched | --model and --provider accept a custom model ID the catalog does not list | - | ca/model-resolver | serum/run_model_tests |
 | M149 | todo | /model search shows name and label next to the ID and ranks better matches first | custom-provider.md:145 | ca/model-search, ca/model-selector, ca/suite/regressions/7209-model-selector-filter-resets-selection | - |
 | M150 | todo | A model's rank lowers it below similar matches from any provider in search, --list-models and fuzzy --model | custom-provider.md:145 | ca/model-selector, ca/scoped-models-selector, ca/llama-model-kind | - |
 
