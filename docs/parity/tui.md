@@ -86,8 +86,8 @@ See [README.md](README.md) for how to read and update a row.
 | T66 | todo | `tui.editor.yank` (`ctrl+y`) pastes the most recently deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T67 | todo | `tui.editor.yankPop` (`alt+y`) right after a yank cycles through older deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | - |
-| T69 | todo | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
-| T70 | todo | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
+| T69 | matched | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
+| T70 | matched | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
 | T71 | todo | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | in the session picker it switches between current folder and all sessions |
 | T72 | todo | `tui.input.copy` (`ctrl+c`) is the copy-selection key. | keybindings.md:47 | - | in source the editor only passes this key on to the app (clear or exit); no copy was found behind it |
 | T73 | todo | `tui.select.up` (`up`) moves a list selection up. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | - |

@@ -392,3 +392,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     other hosts that speak this API.
   - A tool call that a failure cut off now keeps the arguments that could be read, as pi's does, for
     every provider.
+
+- 2026-12-31 — `serum chat` without a prompt opens a terminal editor for the first message.
+  Submission trims the draft and backslash followed by Enter inserts a newline, adapted from
+  [pi-blood's editor.blood at `29ad5c4`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/editor.blood).
+  Serum uses Blood's text input widget and retains the single-prompt chat view.
