@@ -82,9 +82,10 @@ fn user_context(text: str) -> TranscriptContext {
 
 /// One provider run_provider against a canned wire.
 struct Run {
-    result: StreamResult = StreamResult {},
-    /// The events the provider pushed into the live sink while streaming.
-    live: Vec<AssistantEvent> = [],
+    /// The final message the provider returned.
+    message: AssistantMessage = AssistantMessage {},
+    /// The events the provider pushed into the sink while streaming.
+    events: Vec<AssistantEvent> = [],
     requests: Vec<WireRequest> = [],
 }
 
@@ -96,14 +97,14 @@ fn run_script(
 ) -> Run needs { std.sys.Clock, std.tasks.Tasks } {
     let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
     let sink = channel.sink()
-    let result = provide { Wire.Canned(script.share()) } {
+    let message = provide { Wire.Canned(script.share()) } {
         stream_completions(model, context, options, sink)
     }
     std.sync.Sink.release(move sink)
-    let live = std.sync.Channel.into_vec(move channel)
+    let events = std.sync.Channel.into_vec(move channel)
     let requests = script.with_mutex { state => state.requests.clone() }
     std.sync.Shared.release_mutex(move script)
-    Run { result, live, requests }
+    Run { message, events, requests }
 }
 
 fn run_provider(
@@ -126,6 +127,7 @@ fn run_capture_chunks(marker: str) -> Run needs { std.sys.Fs, std.sys.Clock, std
 fn provider_event_name(event: AssistantEvent) -> str {
     match event {
         AssistantEvent.Start { .. } => "start",
+        AssistantEvent.UsageUpdate { .. } => "usage",
         AssistantEvent.TextStart { .. } => "text_start",
         AssistantEvent.TextDelta { .. } => "text_delta",
         AssistantEvent.TextEnd { .. } => "text_end",
@@ -140,10 +142,13 @@ fn provider_event_name(event: AssistantEvent) -> str {
     }
 }
 
+/// The events pi has too, by pi's names: the running usage is Serum's own event.
 fn provider_event_names(events: Vec<AssistantEvent>) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for event in events {
-        out.push(provider_event_name(event.clone()))
+        if !(event is AssistantEvent.UsageUpdate { .. }) {
+            out.push(provider_event_name(event.clone()))
+        }
     }
     out
 }
@@ -168,6 +173,7 @@ fn content_indexes(events: Vec<AssistantEvent>) -> Vec<u64> {
     for event in events {
         match event {
             AssistantEvent.Start { .. } => (),
+            AssistantEvent.UsageUpdate { .. } => (),
             AssistantEvent.Done { .. } => (),
             AssistantEvent.Error { .. } => (),
             other => out.push(content_index(other.clone())),
@@ -214,41 +220,13 @@ fn reassembled_deltas(events: Vec<AssistantEvent>, thinking: bool) -> str {
     out
 }
 
-fn event_usage(event: AssistantEvent) -> Usage {
-    match event {
-        AssistantEvent.Start { partial } => partial.usage,
-        AssistantEvent.TextStart { partial, .. } => partial.usage,
-        AssistantEvent.TextDelta { partial, .. } => partial.usage,
-        AssistantEvent.TextEnd { partial, .. } => partial.usage,
-        AssistantEvent.ThinkingStart { partial, .. } => partial.usage,
-        AssistantEvent.ThinkingDelta { partial, .. } => partial.usage,
-        AssistantEvent.ThinkingEnd { partial, .. } => partial.usage,
-        AssistantEvent.ToolcallStart { partial, .. } => partial.usage,
-        AssistantEvent.ToolcallDelta { partial, .. } => partial.usage,
-        AssistantEvent.ToolcallEnd { partial, .. } => partial.usage,
-        AssistantEvent.Done { message, .. } => message.usage,
-        AssistantEvent.Error { error, .. } => error.usage,
+/// The usage a fold of the events up to and including `index` shows.
+fn usage_after(events: [AssistantEvent], index: u64) -> Usage {
+    let fold = AssistantFold {}
+    for i in 0..=index {
+        fold.apply(events[i])
     }
-}
-
-fn first_event_usage(events: Vec<AssistantEvent>) -> Usage {
-    let out: Usage = Usage {}
-    let seen = false
-    for event in events {
-        if !seen {
-            out = event_usage(event.clone())
-            seen = true
-        }
-    }
-    out
-}
-
-fn last_event_usage(events: Vec<AssistantEvent>) -> Usage {
-    let out: Usage = Usage {}
-    for event in events {
-        out = event_usage(event.clone())
-    }
-    out
+    fold.message().usage
 }
 
 fn message_block_text(message: AssistantMessage, thinking: bool) -> str {
@@ -382,7 +360,7 @@ test "request: the normalized url, bearer key and include_usage reach the wire" 
 test "stream: reasoning and content deltas reassemble into thinking and text blocks" {
     provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
         let attempt = run_capture_chunks("## Raw stream with")?
-        let events = attempt.result.events.clone()
+        let events = attempt.events.clone()
         let names = provider_event_names(events.clone())
 
         // pi's order: start, thinking block, text block, then every block end, then done.
@@ -404,7 +382,7 @@ test "stream: reasoning and content deltas reassemble into thinking and text blo
         assert indexes[0] == 0u64
         assert indexes[indexes.len() - 1] == 1u64
 
-        let message = attempt.result.message.clone()
+        let message = attempt.message.clone()
         assert message_block_text(message.clone(), true) == thinking
         assert message_block_text(message.clone(), false) == text
         assert thinking_signature(message.clone()) == Option.Some("reasoning_content")
@@ -417,15 +395,15 @@ test "stream: reasoning and content deltas reassemble into thinking and text blo
 test "stream: the trailing usage chunk lands on the terminal events only" {
     provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
         let attempt = run_capture_chunks("## Raw stream with")?
-        let events = attempt.result.events.clone()
+        let events = attempt.events.clone()
 
         // Deltas carry the zero snapshot; the usage chunk arrives after finish_reason.
-        let first = first_event_usage(events.clone())
+        let first = usage_after(events, 0)
         assert first.input == 0u64
         assert first.output == 0u64
         assert first.reasoning.is_none()
 
-        let last = last_event_usage(events.clone())
+        let last = usage_after(events, events.len() - 1)
         assert last.input == 24u64
         assert last.output == 30u64
         assert last.cache_read == 0u64
@@ -433,7 +411,7 @@ test "stream: the trailing usage chunk lands on the terminal events only" {
         assert last.total_tokens == 54u64
         assert last.reasoning == Option.Some(16u64)
 
-        let message = attempt.result.message.clone()
+        let message = attempt.message.clone()
         assert message.usage.total_tokens == 54u64
         assert message.response_id == Option.Some("chatcmpl-ff2d3219e43155957b7ead53cc269038")
         assert message.model == "Qwen/Qwen4-35B-A3B"
@@ -446,7 +424,7 @@ test "stream: the trailing usage chunk lands on the terminal events only" {
 test "stream: without include_usage the gateway sends no usage chunk" {
     provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
         let attempt = run_capture_chunks("## Raw default stream")?
-        let message = attempt.result.message.clone()
+        let message = attempt.message.clone()
         assert message.usage.input == 0u64
         assert message.usage.output == 0u64
         assert message.usage.total_tokens == 0u64
@@ -457,10 +435,21 @@ test "stream: without include_usage the gateway sends no usage chunk" {
     }
 }
 
-test "stream: every produced event also reaches the live sink, in order" {
+test "stream: folding the events gives the message the provider returns" {
     provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
         let attempt = run_capture_chunks("## Raw stream with")?
-        assert provider_event_names(attempt.live.clone()) == provider_event_names(attempt.result.events.clone())
+        let fold = AssistantFold {}
+        let last = attempt.events.len() - 1
+        for i in 0..last {
+            fold.apply(attempt.events[i])
+        }
+        // Before the terminal event: all the content and the usage, but not yet a stop reason.
+        let so_far = fold.message()
+        assert so_far.content == attempt.message.content
+        assert so_far.usage.total_tokens == 54u64
+        assert so_far.stop_reason == StopReason.Pending
+        fold.apply(attempt.events[last])
+        assert fold.message().stop_reason == StopReason.Stop
     }
 }
 
@@ -474,7 +463,7 @@ test "stream: the first non-empty reasoning field wins and names the signature" 
         lines.push("{\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"think\"}}]}")
         lines.push("{\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        let message = attempt.result.message.clone()
+        let message = attempt.message.clone()
         assert message_block_text(message.clone(), true) == "think"
         assert thinking_signature(message.clone()) == Option.Some("reasoning")
         assert message_block_text(message.clone(), false) == "hi"
@@ -487,8 +476,8 @@ test "stream: an empty reasoning field does not open a thinking block" {
         lines.push("{\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"\"}}]}")
         lines.push("{\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        assert message_block_text(attempt.result.message.clone(), true) == ""
-        assert message_block_text(attempt.result.message.clone(), false) == "hi"
+        assert message_block_text(attempt.message.clone(), true) == ""
+        assert message_block_text(attempt.message.clone(), false) == "hi"
     }
 }
 
@@ -501,11 +490,11 @@ test "stop reason: a provider error finish_reason is preserved raw and fails the
         let lines: Vec<str> = Vec.new()
         lines.push("{\"id\":\"chatcmpl-2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        let message = attempt.result.message.clone()
+        let message = attempt.message.clone()
         assert message.stop_reason == StopReason.Error
         assert message.raw_stop_reason == Option.Some("content_filter")
         assert message.error_message == Option.Some("Provider finish_reason: content_filter")
-        let names = provider_event_names(attempt.result.events.clone())
+        let names = provider_event_names(attempt.events.clone())
         assert names[names.len() - 1] == "error"
     }
 }
@@ -515,7 +504,7 @@ test "stop reason: an unknown finish_reason is a provider error" {
         let lines: Vec<str> = Vec.new()
         lines.push("{\"id\":\"chatcmpl-3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"error\"}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        let message = attempt.result.message.clone()
+        let message = attempt.message.clone()
         assert message.stop_reason == StopReason.Error
         assert message.raw_stop_reason == Option.Some("error")
         assert message.error_message == Option.Some("Provider finish_reason: error")
@@ -527,13 +516,13 @@ test "stop reason: tool_calls maps to toolUse and length to length" {
         let tool_lines: Vec<str> = Vec.new()
         tool_lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}")
         let tool_attempt = run_provider(sse_chunks_of(tool_lines), test_model(), user_context("hi"), RequestOptions {})
-        assert tool_attempt.result.message.stop_reason == StopReason.ToolUse
-        assert tool_attempt.result.message.raw_stop_reason == Option.Some("tool_calls")
+        assert tool_attempt.message.stop_reason == StopReason.ToolUse
+        assert tool_attempt.message.raw_stop_reason == Option.Some("tool_calls")
 
         let length_lines: Vec<str> = Vec.new()
         length_lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}")
         let length_attempt = run_provider(sse_chunks_of(length_lines), test_model(), user_context("hi"), RequestOptions {})
-        assert length_attempt.result.message.stop_reason == StopReason.Length
+        assert length_attempt.message.stop_reason == StopReason.Length
     }
 }
 
@@ -542,7 +531,7 @@ test "stop reason: a stream that ends without finish_reason is an error" {
         let lines: Vec<str> = Vec.new()
         lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        let message = attempt.result.message.clone()
+        let message = attempt.message.clone()
         assert message.stop_reason == StopReason.Error
         assert message.error_message == Option.Some("Stream ended without finish_reason")
     }
@@ -557,7 +546,7 @@ test "response model: a routed chunk.model surfaces on responseModel without cha
         let lines: Vec<str> = Vec.new()
         lines.push("{\"id\":\"c\",\"model\":\"anthropic/claude-opus-4.8\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        let message = attempt.result.message.clone()
+        let message = attempt.message.clone()
         assert message.model == "Qwen/Qwen4-35B-A3B"
         assert message.response_model == Option.Some("anthropic/claude-opus-4.8")
         assert message.provider == "litellm"
@@ -570,12 +559,12 @@ test "response model: an echoed or empty chunk.model leaves responseModel unset"
         let echoed: Vec<str> = Vec.new()
         echoed.push("{\"id\":\"c\",\"model\":\"Qwen/Qwen4-35B-A3B\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}")
         let echo_attempt = run_provider(sse_chunks_of(echoed), test_model(), user_context("hi"), RequestOptions {})
-        assert echo_attempt.result.message.response_model.is_none()
+        assert echo_attempt.message.response_model.is_none()
 
         let empty: Vec<str> = Vec.new()
         empty.push("{\"id\":\"c\",\"model\":\"\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}")
         let empty_attempt = run_provider(sse_chunks_of(empty), test_model(), user_context("hi"), RequestOptions {})
-        assert empty_attempt.result.message.response_model.is_none()
+        assert empty_attempt.message.response_model.is_none()
     }
 }
 
@@ -589,15 +578,15 @@ test "tool call: one whole-arguments delta still emits a toolcall_delta and a pa
         lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"chatcmpl-tool-1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\": \\\"ls -la\\\"}\"}}]}}]}")
         lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        let names = provider_event_names(attempt.result.events.clone())
+        let names = provider_event_names(attempt.events.clone())
         assert names == ["start", "toolcall_start", "toolcall_delta", "toolcall_end", "done"]
 
-        let block = tool_call_of(attempt.result.message.clone())
+        let block = tool_call_of(attempt.message.clone())
         assert tool_call_id(block.clone()) == "chatcmpl-tool-1"
         assert tool_call_name(block.clone()) == "bash"
         assert tool_call_args(block.clone()).encode() == "{\"command\":\"ls -la\"}"
         assert tool_call_error(block.clone()).is_none()
-        assert attempt.result.message.stop_reason == StopReason.ToolUse
+        assert attempt.message.stop_reason == StopReason.ToolUse
     }
 }
 
@@ -609,7 +598,7 @@ test "tool call: token-sized argument deltas accumulate into the same parsed obj
         lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"mand\\\": \\\"ls -la\\\"}\"}}]}}]}")
         lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        let names = provider_event_names(attempt.result.events.clone())
+        let names = provider_event_names(attempt.events.clone())
         assert names == [
             "start",
             "toolcall_start",
@@ -619,7 +608,7 @@ test "tool call: token-sized argument deltas accumulate into the same parsed obj
             "toolcall_end",
             "done",
         ]
-        let block = tool_call_of(attempt.result.message.clone())
+        let block = tool_call_of(attempt.message.clone())
         assert tool_call_args(block.clone()).encode() == "{\"command\":\"ls -la\"}"
         assert tool_call_error(block.clone()).is_none()
     }
@@ -631,10 +620,10 @@ test "tool call: two calls in one message keep their own blocks and content inde
         lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}},{\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]}}]}")
         lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        let message = attempt.result.message.clone()
+        let message = attempt.message.clone()
         assert message.content.len() == 2
         // pi opens and streams each call in delta order, then closes every block at stream end.
-        let indexes = content_indexes(attempt.result.events.clone())
+        let indexes = content_indexes(attempt.events.clone())
         assert indexes == [0u64, 0u64, 1u64, 1u64, 0u64, 1u64]
     }
 }
@@ -645,7 +634,7 @@ test "tool call: malformed arguments report arguments_error and an empty object"
         lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}")
         lines.push("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}")
         let attempt = run_provider(sse_chunks_of(lines), test_model(), user_context("hi"), RequestOptions {})
-        let block = tool_call_of(attempt.result.message.clone())
+        let block = tool_call_of(attempt.message.clone())
         assert tool_call_args(block.clone()).encode() == "{}"
         let error = tool_call_error(block.clone()) ?? ""
         assert error.contains("Received arguments:")
@@ -714,8 +703,8 @@ test "transport: a wire failure becomes an error stream" {
         let script = wire_script(Vec.new<str>())
         script.with_mutex { state => WireScript.set_failure(mut state, "connection refused") }
         let attempt = run_script(script, test_model(), user_context("hi"), RequestOptions {})
-        assert attempt.result.message.stop_reason == StopReason.Error
-        assert (attempt.result.message.error_message ?? "").contains("connection refused")
+        assert attempt.message.stop_reason == StopReason.Error
+        assert (attempt.message.error_message ?? "").contains("connection refused")
     }
 }
 
@@ -726,8 +715,8 @@ test "transport: a non-2xx status becomes an error stream" {
         let script = wire_script(sse_chunks_of(lines))
         script.with_mutex { state => WireScript.set_status(mut state, 401u16) }
         let attempt = run_script(script, test_model(), user_context("hi"), RequestOptions {})
-        assert attempt.result.message.stop_reason == StopReason.Error
-        assert (attempt.result.message.error_message ?? "").contains("401")
+        assert attempt.message.stop_reason == StopReason.Error
+        assert (attempt.message.error_message ?? "").contains("401")
     }
 }
 
@@ -737,10 +726,10 @@ test "transport: a malformed chunk ends the stream with an error event" {
         chunks.push(sse_data_line("{\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}"))
         chunks.push(sse_data_line("{not parse_value"))
         let attempt = run_provider(chunks, test_model(), user_context("hi"), RequestOptions {})
-        let names = provider_event_names(attempt.result.events.clone())
+        let names = provider_event_names(attempt.events.clone())
         assert names[names.len() - 1] == "error"
-        assert attempt.result.message.stop_reason == StopReason.Error
-        assert (attempt.result.message.error_message ?? "").contains("Invalid JSON")
+        assert attempt.message.stop_reason == StopReason.Error
+        assert (attempt.message.error_message ?? "").contains("Invalid JSON")
     }
 }
 
@@ -946,7 +935,7 @@ test "abort: a cancelled run_provider ends with an aborted error stream" {
             RequestOptions { signal: Option.Some(token) },
         )
         std.tasks.CancelSource.close(move source)
-        assert attempt.result.message.stop_reason == StopReason.Aborted
-        assert attempt.result.message.error_message == Option.Some("Request was aborted")
+        assert attempt.message.stop_reason == StopReason.Aborted
+        assert attempt.message.error_message == Option.Some("Request was aborted")
     }
 }

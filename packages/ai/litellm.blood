@@ -6,10 +6,10 @@
 /// - pi's async iteration becomes a synchronous `Wire.send` whose callback pushes into a
 ///   `Shared<Mutex<StreamState>>`: Blood has no stored capturing closures, so the accumulator is a
 ///   value with methods and the callback only calls them.
-/// - pi's live `output` object (shared by reference into every event) becomes a per-event
-///   `partial` snapshot.
-/// - Tool-call arguments accumulate as whole text and parse once at `toolcall_end`; the partial
-///   snapshot parse is a seam to swap for `StreamingJsonParser` (TODO below).
+/// - pi's live `output` object (shared by reference into every event) stays private here: events
+///   carry what changed, and `AssistantFold` rebuilds the message for whoever needs it.
+/// - Tool-call arguments accumulate as whole text and parse once at `toolcall_end`; the preview of a
+///   half-streamed call is the fold's job.
 namespace serum.ai
 
 // ---------------------------------------------------------------------------
@@ -778,27 +778,6 @@ pub fn parse_tool_arguments(text: str) -> (std.json.Value, Option<str>) {
     }
 }
 
-/// The partial arguments shown on a `toolcall_delta` snapshot.
-///
-/// TODO(parser-swap): replace with `StreamingJsonParser`'s snapshot (packages/ai/streaming_json.blood)
-/// so partial arguments survive mid-token boundaries; today a delta that does not parse keeps the
-/// previous snapshot, and `toolcall_end` always parses the complete text.
-fn partial_tool_arguments(text: str) -> std.json.Value {
-    if text.trim().len() == 0 {
-        return litellm_empty_object()
-    }
-    match litellm_parse_json(text) {
-        .Ok(value) => {
-            if value.is_object() {
-                value
-            } else {
-                litellm_empty_object()
-            }
-        }
-        .Err(_) => litellm_empty_object(),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Stream accumulation (pi's `output` + block bookkeeping)
 // ---------------------------------------------------------------------------
@@ -864,7 +843,7 @@ struct ChunkOutcome {
 
 /// The settled stream plus the events appended while settling (block ends and the terminal event).
 struct Settled {
-    result: StreamResult = StreamResult {},
+    message: AssistantMessage = AssistantMessage {},
     tail: Vec<AssistantEvent> = [],
 }
 
@@ -888,27 +867,6 @@ fn StreamState.partial(state: StreamState) -> AssistantMessage {
     }
 }
 
-fn StreamState.update_block(mut state: StreamState, index: u64, updated: Block) {
-    let out: Vec<Block> = Vec.new()
-    let at: u64 = 0
-    for block in state.blocks.clone() {
-        if at == index {
-            out.push(updated.clone())
-        } else {
-            out.push(block.clone())
-        }
-        at += 1
-    }
-    state.blocks = out
-}
-
-fn StreamState.append_block_text(mut state: StreamState, index: u64, delta: str) {
-    let block = state.blocks.get_cloned(index) ?? Block {}
-    let text: str = block.text.clone()
-    text.push(delta)
-    state.update_block(index, Block { text, ..block })
-}
-
 fn StreamState.find_block(state: StreamState, kind: str) -> Option<u64> {
     let at: u64 = 0
     for block in state.blocks {
@@ -926,8 +884,7 @@ fn StreamState.ensure_text_block(mut state: StreamState) -> u64 {
         .None => {
             state.blocks.push(Block { kind: "text" })
             let index = state.blocks.len() - 1
-            let partial = state.partial()
-            state.events.push(AssistantEvent.TextStart { content_index: index, partial })
+            state.events.push(AssistantEvent.TextStart { content_index: index })
             index
         }
     }
@@ -939,8 +896,10 @@ fn StreamState.ensure_thinking_block(mut state: StreamState, signature: str) -> 
         .None => {
             state.blocks.push(Block { kind: "thinking", signature: Option.Some(signature.clone()) })
             let index = state.blocks.len() - 1
-            let partial = state.partial()
-            state.events.push(AssistantEvent.ThinkingStart { content_index: index, partial })
+            state.events.push(AssistantEvent.ThinkingStart {
+                content_index: index,
+                signature: Option.Some(signature.clone()),
+            })
             index
         }
     }
@@ -965,7 +924,7 @@ fn StreamState.ensure_tool_call_block(
 ) -> u64 {
     let found: Option<u64> = Option.None
     let at: u64 = 0
-    for block in state.blocks.clone() {
+    for block in state.blocks {
         if block.kind == "toolCall" && same_index(block.stream_index, stream_index) {
             found = Option.Some(at)
         }
@@ -973,7 +932,7 @@ fn StreamState.ensure_tool_call_block(
     }
     if found.is_none() && id.len() > 0 {
         let by_id: u64 = 0
-        for block in state.blocks.clone() {
+        for block in state.blocks {
             if block.kind == "toolCall" && block.id == id {
                 found = Option.Some(by_id)
             }
@@ -982,14 +941,15 @@ fn StreamState.ensure_tool_call_block(
     }
     match found {
         .Some(index) => {
-            let block = state.blocks.get_cloned(index) ?? Block {}
-            let updated = Block {
-                id: if block.id.len() > 0 { block.id.clone() } else { id.clone() },
-                name: if block.name.len() > 0 { block.name.clone() } else { name.clone() },
-                stream_index: if block.stream_index.is_some() { block.stream_index } else { stream_index },
-                ..block
+            if state.blocks[index].id.len() == 0 {
+                state.blocks[index].id = id.clone()
             }
-            state.update_block(index, updated)
+            if state.blocks[index].name.len() == 0 {
+                state.blocks[index].name = name.clone()
+            }
+            if state.blocks[index].stream_index.is_none() {
+                state.blocks[index].stream_index = stream_index
+            }
             index
         }
         .None => {
@@ -1001,19 +961,14 @@ fn StreamState.ensure_tool_call_block(
                 args: litellm_empty_object(),
             })
             let index = state.blocks.len() - 1
-            let partial = state.partial()
-            state.events.push(AssistantEvent.ToolcallStart { content_index: index, partial })
+            state.events.push(AssistantEvent.ToolcallStart {
+                content_index: index,
+                id: id.clone(),
+                name: name.clone(),
+            })
             index
         }
     }
-}
-
-fn StreamState.append_tool_args(mut state: StreamState, index: u64, delta: str) {
-    let block = state.blocks.get_cloned(index) ?? Block {}
-    let text: str = block.args_text.clone()
-    text.push(delta)
-    let args = partial_tool_arguments(text.clone())
-    state.update_block(index, Block { args_text: text, args, ..block })
 }
 
 fn StreamState.has_tool_call(state: StreamState) -> bool {
@@ -1058,9 +1013,13 @@ fn StreamState.push_tool_call_delta(mut state: StreamState, tool_call: std.json.
         .None => "",
     }
     let index = state.ensure_tool_call_block(stream_index, id, name)
-    state.append_tool_args(index, delta.clone())
-    let partial = state.partial()
-    state.events.push(AssistantEvent.ToolcallDelta { content_index: index, delta, partial })
+    state.blocks[index].args_text.push(delta)
+    state.events.push(AssistantEvent.ToolcallDelta { content_index: index, delta })
+}
+
+fn StreamState.set_usage(mut state: StreamState, usage: Usage) {
+    state.usage = usage.clone()
+    state.events.push(AssistantEvent.UsageUpdate { usage: usage.clone() })
 }
 
 /// Consume one SSE `data:` payload (pi's `for await (const chunk of openaiStream)` body).
@@ -1095,7 +1054,7 @@ fn StreamState.consume(mut state: StreamState, data: str) -> bool {
 
     let has_usage = litellm_json_field(chunk.clone(), "usage").is_some()
     match litellm_json_field(chunk.clone(), "usage") {
-        .Some(raw) => state.usage = parse_chunk_usage(raw, state.request_model.clone()),
+        .Some(raw) => state.set_usage(parse_chunk_usage(raw, state.request_model.clone())),
         .None => (),
     }
 
@@ -1108,7 +1067,7 @@ fn StreamState.consume(mut state: StreamState, data: str) -> bool {
     // Some providers (Moonshot) report usage on the choice instead of the chunk.
     if !has_usage {
         match litellm_json_field(choice.clone(), "usage") {
-            .Some(raw) => state.usage = parse_chunk_usage(raw, state.request_model.clone()),
+            .Some(raw) => state.set_usage(parse_chunk_usage(raw, state.request_model.clone())),
             .None => (),
         }
     }
@@ -1136,9 +1095,8 @@ fn StreamState.consume(mut state: StreamState, data: str) -> bool {
     match reasoning_field(delta.clone()) {
         .Some(pair) => {
             let index = state.ensure_thinking_block(pair.0.clone())
-            state.append_block_text(index, pair.1.clone())
-            let partial = state.partial()
-            state.events.push(AssistantEvent.ThinkingDelta { content_index: index, delta: pair.1.clone(), partial })
+            state.blocks[index].text.push(pair.1)
+            state.events.push(AssistantEvent.ThinkingDelta { content_index: index, delta: pair.1.clone() })
         }
         .None => (),
     }
@@ -1147,9 +1105,8 @@ fn StreamState.consume(mut state: StreamState, data: str) -> bool {
         .Some(text) => {
             if text.len() > 0 {
                 let index = state.ensure_text_block()
-                state.append_block_text(index, text.clone())
-                let partial = state.partial()
-                state.events.push(AssistantEvent.TextDelta { content_index: index, delta: text, partial })
+                state.blocks[index].text.push(text)
+                state.events.push(AssistantEvent.TextDelta { content_index: index, delta: text })
             }
         }
         .None => (),
@@ -1167,43 +1124,34 @@ fn StreamState.consume(mut state: StreamState, data: str) -> bool {
     state.failure.is_none()
 }
 
-/// Consume one SSE event, returning the events it produced.
+/// Consume one SSE event, handing over the events it produced: a long reply never piles them up here.
 fn StreamState.push_chunk(mut state: StreamState, data: str) -> ChunkOutcome {
-    let from = state.events.len()
     let keep = state.consume(data)
-    ChunkOutcome { events: state.events.slice(from, state.events.len()), keep }
+    ChunkOutcome { events: state.take_events(), keep }
+}
+
+fn StreamState.take_events(mut state: StreamState) -> Vec<AssistantEvent> {
+    std.mem.replace(mut state.events, Vec.new<AssistantEvent>())
 }
 
 /// pi `finishBlock`: close one block with its terminal event.
 fn StreamState.finish_block(mut state: StreamState, index: u64) {
     let block = state.blocks.get_cloned(index) ?? Block {}
     if block.kind == "text" {
-        let partial = state.partial()
-        state.events.push(AssistantEvent.TextEnd {
-            content_index: index,
-            content: block.text.clone(),
-            partial,
-        })
+        state.events.push(AssistantEvent.TextEnd { content_index: index, content: block.text })
         return
     }
     if block.kind == "thinking" {
-        let partial = state.partial()
-        state.events.push(AssistantEvent.ThinkingEnd {
-            content_index: index,
-            content: block.text.clone(),
-            partial,
-        })
+        state.events.push(AssistantEvent.ThinkingEnd { content_index: index, content: block.text })
         return
     }
     let parsed = parse_tool_arguments(block.args_text.clone())
     let updated = Block { args: parsed.0, args_error: parsed.1, ..block }
-    state.update_block(index, updated.clone())
-    let partial = state.partial()
     state.events.push(AssistantEvent.ToolcallEnd {
         content_index: index,
-        tool_call: block_content(updated),
-        partial,
+        tool_call: block_content(updated.clone()),
     })
+    state.blocks[index] = updated
 }
 
 fn StreamState.fail_event(mut state: StreamState, text: str) {
@@ -1272,36 +1220,29 @@ fn StreamState.settle(mut state: StreamState, outcome: WireOutcome, compat: Comp
     state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
 }
 
-/// Settle the stream and report both the result and the events appended while settling.
+/// Settle the stream: the final message, and the events appended while settling.
 fn StreamState.finish(
     mut state: StreamState,
     outcome: WireOutcome,
     compat: Compat,
     aborted: bool,
 ) -> Settled {
-    let from = state.events.len()
     state.settle(outcome, compat, aborted)
-    let tail = state.events.slice(from, state.events.len())
-    let message = state.partial()
-    Settled { result: StreamResult { events: state.events.clone(), message }, tail }
+    Settled { message: state.partial(), tail: state.take_events() }
 }
 
 // ---------------------------------------------------------------------------
 // The provider entry point
 // ---------------------------------------------------------------------------
 
-/// Stream one `/chat/completions` response and collect every event plus the final message
-/// (pi `stream` + `stream.result()`).
-///
-/// Every produced event is also pushed into `events` as it happens, so a host can print tokens
-/// while the response is still streaming; the returned [`StreamResult`] is what the agent loop
-/// replays.
+/// Stream one `/chat/completions` response: every event goes into `events` as it happens, and the
+/// final message comes back when the response ends (pi `stream` + `stream.result()`).
 pub fn stream_completions(
     model: Model,
     context: TranscriptContext,
     options: RequestOptions,
     events: std.sync.Sink<AssistantEvent>,
-) -> StreamResult needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
     let compat = resolve_compat(model.clone())
     let request = WireRequest {
         url: chat_completions_url(model.base_url.clone()),
@@ -1342,5 +1283,5 @@ pub fn stream_completions(
         let _ = events.try_send(tail_event.clone())
     }
     std.sync.Shared.release_mutex(move state)
-    settled.result
+    settled.message
 }

@@ -2,8 +2,8 @@
 ///
 /// Wiring (see docs/CLONE-MAP.md): the agent loop declares `needs { Stream, Tools, Hooks }`, so
 /// the CLI provides `Stream.LiteLLM` (serum.ai's provider over the `Wire` seam), `Tools.None` and
-/// `Hooks.None` — Phase 1 has no tools. The loop runs in a `fork` while this function drains the
-/// provider's live event sink, which is what prints tokens as they arrive.
+/// `Hooks.None` — Phase 1 has no tools. The loop runs in a `fork` while this function prints its
+/// events as they arrive, in both modes.
 namespace serum
 
 // ---------------------------------------------------------------------------
@@ -101,18 +101,13 @@ pub fn effort_of(level: serum.agent.ThinkingLevel) -> Option<str> {
 // ---------------------------------------------------------------------------
 
 /// `serum.agent.Stream` over serum.ai's LiteLLM provider.
-///
-/// `tokens` receives every provider event as it is produced, so a host can print tokens while the
-/// response is still streaming; the loop still gets the complete [`serum.ai.StreamResult`].
-pub layer Stream.LiteLLM(
-    config: LiteLLMConfig,
-    tokens: std.sync.Sink<serum.ai.AssistantEvent>,
-): serum.agent.Stream needs { serum.ai.Wire, std.sys.Clock, std.tasks.Tasks } {
+pub layer Stream.LiteLLM(config: LiteLLMConfig): serum.agent.Stream needs { serum.ai.Wire, std.sys.Clock, std.tasks.Tasks } {
     fn stream(
         model: serum.ai.Model,
         context: serum.ai.TranscriptContext,
         options: serum.agent.StreamOptions,
-    ) -> serum.ai.StreamResult {
+        events: std.sync.Sink<serum.ai.AssistantEvent>,
+    ) -> serum.ai.AssistantMessage {
         let resolved = serum.ai.Model {
             base_url: if model.base_url.len() > 0 {
                 model.base_url.clone()
@@ -129,7 +124,7 @@ pub layer Stream.LiteLLM(
             allow_http: config.allow_http,
             allow_private_ips: config.allow_private_ips,
         }
-        serum.ai.stream_completions(resolved, context, request, tokens)
+        serum.ai.stream_completions(resolved, context, request, events)
     }
 }
 
@@ -141,21 +136,29 @@ fn write_out(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
 }
 
-/// Stream one provider event to the terminal: text tokens on stdout, thinking on stderr.
-///
-/// A closed stdout must not abandon the run (the loop still owns linear channel handles), so a
-/// write failure is swallowed here.
-fn print_token(event: serum.ai.AssistantEvent) needs { std.sys.Stdio } {
+/// Write while the loop is running. A closed stdout must not abandon the run (the loop still owns
+/// linear channel handles), so a write failure is swallowed here.
+fn write_live(text: str) needs { std.sys.Stdio } {
+    let _ = try {
+        write_out(text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+fn write_line(text: str) needs { std.sys.Stdio } {
+    write_live("${text}\n")
+}
+
+/// Print one loop event as text: the reply on stdout, thinking on stderr.
+fn print_event(event: serum.agent.AgentEvent) needs { std.sys.Stdio } {
     match event {
-        serum.ai.AssistantEvent.TextDelta { delta, .. } => {
-            let _ = try {
-                write_out(delta)?
-                true
-            } catch {
-                std.sys.IoError { .. } => false,
-            }
-        }
-        serum.ai.AssistantEvent.ThinkingEnd { content, .. } => std.sys.Stdio.eprintln(content.clone()),
+        serum.agent.AgentEvent.MessageUpdate { assistant_event, .. } => match assistant_event {
+            serum.ai.AssistantEvent.TextDelta { delta, .. } => write_live(delta),
+            serum.ai.AssistantEvent.ThinkingEnd { content, .. } => std.sys.Stdio.eprintln(content.clone()),
+            _ => (),
+        },
         _ => (),
     }
 }
@@ -252,17 +255,20 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, Config
         thinking_level: level_of(options.thinking.clone()),
     }
 
-    let tokens: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
-    let token_sink = tokens.sink()
     let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
     let event_sink = events.sink()
+    if json_mode {
+        let cwd = std.sys.Env.var("PWD") ?? ""
+        write_line(session_line(new_session_id(), serum.agent.now_ms(), cwd))
+    }
 
+    // The finished messages: all that is left to look at once the run is over.
+    let finished: Vec<serum.agent.AgentEvent> = Vec.new()
     scope {
         let handle: std.tasks.Task<Vec<serum.ai.Message>, std.tasks.NoError> = fork {
-            let token_out = token_sink.share()
             let event_out = event_sink.share()
             let messages = provide {
-                Stream.LiteLLM(config.clone(), token_out),
+                Stream.LiteLLM(config.clone()),
                 serum.agent.Tools.None,
                 serum.agent.Hooks.None,
             } {
@@ -274,49 +280,44 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, Config
                     Option.None,
                 )
             }
+            // Closing the channel ends the drain loop below.
+            std.sync.Sink.close(event_out)
             std.sync.Sink.release(move event_out)
-            // Closing the token channel ends the drain loop below.
-            std.sync.Sink.close(token_out)
-            std.sync.Sink.release(move token_out)
             messages
         }
 
-        // Drain the provider's live events while the loop runs: this is what streams to stdout.
-        let closed = false
-        while !closed {
-            let received = tokens.recv() catch {
+        let open = true
+        while open {
+            let event = events.recv() catch {
                 std.sync.ChannelClosed => {
-                    closed = true
-                    serum.ai.AssistantEvent.Start { partial: serum.ai.AssistantMessage {} }
+                    open = false
+                    serum.agent.AgentEvent.AgentStart
                 }
             }
-            if !closed && !json_mode {
-                print_token(received)
+            if open {
+                if json_mode {
+                    write_line(event_line(event.clone()))
+                } else {
+                    print_event(event.clone())
+                }
+                if event is serum.agent.AgentEvent.MessageEnd { .. } {
+                    finished.push(event)
+                }
             }
         }
         let _messages = std.tasks.Task.join_ok(move handle)
     }
-
-    std.sync.Sink.release(move token_sink)
     std.sync.Sink.release(move event_sink)
-    let collected = std.sync.Channel.into_vec(move events)
-    let _leftovers = std.sync.Channel.into_vec(move tokens)
+    std.sync.Channel.release(move events)
 
-    let aborted = was_aborted(collected)
     if json_mode {
-        let session_id = new_session_id()
-        let cwd = std.sys.Env.var("PWD") ?? ""
-        let lines = stream_lines(session_id, serum.agent.now_ms(), cwd, aborted, collected.clone())
-        for line in lines {
-            let text: str = line.clone()
-            text.push("\n")
-            write_out(text)?
-        }
+        // Not `write_line`: a stdout that went away during the run is an error by now.
+        write_out("${agent_settled_line(was_aborted(finished))}\n")?
     } else {
         write_out("\n")?
     }
 
-    match first_error(collected) {
+    match first_error(finished) {
         .Some(text) => {
             std.sys.Stdio.eprintln("serum: ${text}")
             1

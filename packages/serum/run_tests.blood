@@ -444,10 +444,19 @@ fn roles_of(messages: std.json.Value) -> Vec<str> {
 /// One run of pi's baseline through the provider, the loop and the JSONL emitter.
 struct BaselineRun {
     lines: Vec<str> = [],
-    /// Every provider event the live token sink saw while streaming.
-    live: Vec<serum.ai.AssistantEvent> = [],
     requests: Vec<serum.ai.WireRequest> = [],
     tool_calls: Vec<serum.agent.ToolCall> = [],
+}
+
+/// What `--mode json` writes for these events.
+fn json_mode_lines(events: Vec<serum.agent.AgentEvent>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push(session_line("serum-test", 0, ""))
+    for event in events {
+        out.push(event_line(event))
+    }
+    out.push(agent_settled_line(false))
+    out
 }
 
 fn run_baseline(baseline: Baseline) -> BaselineRun needs { std.sys.Clock, std.tasks.Tasks } {
@@ -473,14 +482,12 @@ fn run_baseline(baseline: Baseline) -> BaselineRun needs { std.sys.Clock, std.ta
         model: field_str(baseline.finals.get_cloned(0) ?? std.json.Value.Null, "model"),
     }
 
-    let tokens: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
-    let token_sink = tokens.sink()
     let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
     let event_sink = events.sink()
 
     let messages = provide {
         serum.ai.Wire.Canned(script.share()),
-        Stream.LiteLLM(config.clone(), token_sink),
+        Stream.LiteLLM(config.clone()),
         Tools.Baseline(tool_state.share()),
         serum.agent.Hooks.None,
     } {
@@ -493,16 +500,14 @@ fn run_baseline(baseline: Baseline) -> BaselineRun needs { std.sys.Clock, std.ta
         )
     }
 
-    std.sync.Sink.release(move token_sink)
     std.sync.Sink.release(move event_sink)
     let collected = std.sync.Channel.into_vec(move events)
-    let live = std.sync.Channel.into_vec(move tokens)
     let requests = script.with_mutex { state => state.requests.clone() }
     let tool_calls = tool_state.with_mutex { state => state.calls.clone() }
     std.sync.Shared.release_mutex(move script)
     std.sync.Shared.release_mutex(move tool_state)
     let _ = messages
-    BaselineRun { lines: stream_lines("serum-test", 0, "", false, collected), live, requests, tool_calls }
+    BaselineRun { lines: json_mode_lines(collected), requests, tool_calls }
 }
 
 test "e2e: pi's tool-use baseline replays through the provider, the loop and the JSONL emitter" {
@@ -565,10 +570,7 @@ test "e2e: pi's tool-use baseline replays through the provider, the loop and the
         ]
         assert !field_bool(agent_end, "willRetry")
 
-        // 8. The provider streamed every event into the live sink while the loop ran.
-        assert attempt.live.len() > 0
-
-        // 9. The wire saw the normalized `/v1` endpoint, `include_usage` and the declared tool.
+        // 8. The wire saw the normalized `/v1` endpoint, `include_usage` and the declared tool.
         assert attempt.requests.len() == 2
         let request = attempt.requests.get_cloned(0) ?? serum.ai.WireRequest {}
         assert request.url == "https://litellm.example.com/v1/chat/completions"
@@ -725,5 +727,75 @@ test "run: an unknown mode is rejected" {
         std.sync.Shared.release_mutex(move script)
         assert code == 2
         assert std.sys.Stdio.Capture.stderr_text()?.contains("unknown --mode")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live output: what arrives is shown before the response ends
+// ---------------------------------------------------------------------------
+
+/// Sends the canned text turn, but holds back everything after its first word until that word is on
+/// stdout. A CLI that waits for the whole reply never shows it, and the hold runs out as a failure.
+layer Wire.HeldAfterFirstWord: serum.ai.Wire needs { std.sys.Stdio.CaptureControl, std.sys.Clock, std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        for chunk in canned_text_turn() {
+            let data = chunk.replace("data: ", "").trim()
+            on_event(http.SseEvent { data })
+            if chunk.contains("Hi ") && !wait_for_stdout("Hi ") {
+                return serum.ai.WireOutcome { status: 0, failure: Option.Some("the first word never reached stdout") }
+            }
+        }
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+/// Whether stdout showed `text` within five seconds.
+fn wait_for_stdout(text: str) -> bool needs { std.sys.Stdio.CaptureControl, std.sys.Clock, std.tasks.Tasks } {
+    for _ in 0..1000u64 {
+        let shown = try {
+            std.sys.Stdio.Capture.stdout_text()?.contains(text)
+        } catch {
+            std.Malformed { .. } => false,
+        }
+        if shown {
+            return true
+        }
+        std.tasks.sleep(std.time.millis(5)) catch {
+            std.tasks.Cancelled => return false
+        }
+    }
+    false
+}
+
+/// `serum run` against the held provider: the exit code, stdout and stderr.
+fn run_held(mode: str) -> (u8, str, str) needs { std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+        let code = provide { Wire.HeldAfterFirstWord, Config.Fixed(config.clone()), std.sys.Env.Empty } {
+            try {
+                run(RunOptions { prompt: "say hello", mode: mode.clone(), overrides: config })?
+            } catch {
+                std.sys.IoError { .. } => 99u8,
+            }
+        }
+        (code, std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "run: text mode shows the first word while the provider is still sending" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (code, out, err) = run_held("text")?
+        std.test.assert_eq_str("stderr", err, "thinking \n")
+        std.test.assert_eq_str("stdout", out, "Hi there!\n")
+        assert code == 0
+    }
+}
+
+test "run: json mode writes the first delta while the provider is still sending" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (code, out, err) = run_held("json")?
+        std.test.assert_eq_str("stderr", err, "")
+        assert code == 0
+        assert emitted_terminal(out.lines(), "text_end") == ["Hi there!"]
     }
 }
