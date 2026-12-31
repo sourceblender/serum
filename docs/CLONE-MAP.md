@@ -103,7 +103,8 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
   differential fuzz vs pi oracle).
 - 2026-12-31 — `ai`: `snapshot()` returns a region-borrowed **view** + `revision()` for
   change-detection (pi returns shared objects / compares identity); callers `.to_owned()`
-  before the next parser call.
+  before the next parser call. `ToolCallArgumentsStream` follows the same rule: `append`/`replace`
+  return a view and `revision()` never repeats, also across a restart.
 - 2026-12-31 — `ai`: **no `JsonChange[]`/`Mirror` change-reporting** — pi's change tests became
   snapshot-state tests; one >32-levels report-shape test skipped (unobservable).
 - 2026-12-31 — `ai`: `work_copied` stands in for pi's `allocatedBytes` cost oracle (no GC

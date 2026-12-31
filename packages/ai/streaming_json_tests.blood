@@ -135,7 +135,7 @@ fn serum.ai.json_parse_expect(text: str) -> std.json.Value {
     let v: std.json.Value = try {
         std.json.Value.parse(text)?
     } catch {
-        err => std.json.Value.Null,
+        std.json.Bad { .. } => std.json.Value.Null,
     }
     return json_dedupe(v)
 }
@@ -310,17 +310,17 @@ fn serum.ai.fuzz_random_scalar(state: u64) -> (u64, std.json.Value) {
         return (s2, std.json.Value.Number { value: std.json.Number { text: std.text.show(r * 100.0) } })
     }
     if kind == 3 {
-        return (s1, std.json.Value.Number { value: std.json.Number { text: "1e+21".clone() } })
+        return (s1, std.json.Value.Number { value: std.json.Number { text: "1e+21" } })
     }
     if kind == 4 {
-        return (s1, std.json.Value.Number { value: std.json.Number { text: "-5e-8".clone() } })
+        return (s1, std.json.Value.Number { value: std.json.Number { text: "-5e-8" } })
     }
     if kind == 5 {
         // Keep the sign so the text parses back to the same value (pi's -0 case).
-        return (s1, std.json.Value.Number { value: std.json.Number { text: "-0".clone() } })
+        return (s1, std.json.Value.Number { value: std.json.Number { text: "-0" } })
     }
     if kind == 6 {
-        return (s1, std.json.Value.Number { value: std.json.Number { text: "0".clone() } })
+        return (s1, std.json.Value.Number { value: std.json.Number { text: "0" } })
     }
     if kind == 7 {
         return (s1, std.json.Value.Bool { value: true })
@@ -617,21 +617,51 @@ fn serum.ai.cost_elements(count: u64) -> str {
     return text
 }
 
-/// Streams `text` through a `ToolCallArgumentsStream` in `delta`-sized pieces and returns the
-/// parser's work_copied (pi `streamAllocation`'s allocatedBytes stand-in; `finish`'s one full
+/// What one deep copy of `v` costs, in the parser's own unit: one per member or element, plus the
+/// bytes of every string value.
+fn serum.ai.cost_of_copy(v: std.json.Value) -> u64 {
+    match v {
+        std.json.Value.Str { value } => value.len(),
+        std.json.Value.List { items } => {
+            let total: u64 = items.len()
+            for item in items.view_of() {
+                total += cost_of_copy(item)
+            }
+            total
+        }
+        std.json.Value.Object { values, .. } => {
+            let total: u64 = values.len()
+            for item in values.view_of() {
+                total += cost_of_copy(item)
+            }
+            total
+        }
+        _ => 0,
+    }
+}
+
+/// Streams `text` through a `ToolCallArgumentsStream` in `delta`-sized pieces and returns every
+/// copy the stream caused: the parser's own snapshots (`work_copied`) plus the copies handed to the
+/// caller, who keeps one whenever `revision()` moves (pi `streamAllocation`; `finish`'s one full
 /// parse adds no snapshot work).
 fn serum.ai.cost_stream_allocation(text: str, delta: u64) -> u64 fails { std.Malformed } {
     let a = ToolCallArgumentsStream.new()
     let n: u64 = text.len()
     let idx: u64 = 0
+    let handed_out: u64 = 0
+    let seen: u64 = 0
     while idx < n {
         let end: u64 = if idx + delta < n { idx + delta } else { n }
-        let piece: str = text[idx..end].clone()
-        let _partial: std.json.Value = a.append(piece)?
+        let _ = a.append(text[idx..end])?
+        if a.revision() != seen {
+            seen = a.revision()
+            // An empty delta reads nothing: it only shows the current arguments again.
+            handed_out += cost_of_copy(a.append("")?)
+        }
         idx = end
     }
     let _final: serum.ai.ToolCallArgumentsResult = a.finish()
-    return a.work_copied()
+    return a.work_copied() + handed_out
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,8 +1253,9 @@ test "port strings: joins surrogate pairs split across pieces, escaped or raw" {
         joined.push_scalar(0x1f600u32)
         joined.push("!")
         let want_obj: std.json.Value = fuzz_obj1("a", std.json.Value.Str { value: joined.clone() })
-        for ti in 0..2u64 {
-            let text: str = if ti == 0 { escaped.clone() } else { raw.clone() }
+        let rows: Vec<str> = [escaped, raw]
+        for ti in 0..rows.len() {
+            let text: view str = rows[ti]
             let n: u64 = text.len()
             for split in 0..=n {
                 // Raw UTF-8 splits only at character boundaries; the escaped row (pure ASCII)
@@ -1449,13 +1480,9 @@ test "port malformed: never throws, keeps snapshots plain JSON and unchanged, at
                     fuzz_expect_json(snapshot, "malformed ${text} read ${read}")
                 }
                 // Every chunk size reads malformed text the same way.
-                let last: Option<std.json.Value> = if steps.len() > 0 {
-                    let step: (str, Option<std.json.Value>) = steps[steps.len() - 1].clone()
-                    step.1
-                } else {
-                    whole.clone()
+                if steps.len() > 0 {
+                    fuzz_assert_json("malformed agreement ${text} size ${size}", steps[steps.len() - 1].1, whole)
                 }
-                fuzz_assert_json("malformed agreement ${text} size ${size}", last, whole.clone())
             }
         }
     }
@@ -1771,9 +1798,9 @@ test "port cost: reads one huge piece, such as a provider's complete arguments, 
 test "port tool stream: shows partial arguments as an object and finishes with one full parse" {
     provide { std.sys.Host } {
         let a = ToolCallArgumentsStream.new()
-        let p0: std.json.Value = a.append("  ")?
+        let p0: view std.json.Value = a.append("  ")?
         fuzz_assert_json_val("blank shows {}", p0, json_empty_object())
-        let p1: std.json.Value = a.append("{\"path\":\"a.ts\",\"content\":\"x")?
+        let p1: view std.json.Value = a.append("{\"path\":\"a.ts\",\"content\":\"x")?
         fuzz_assert_json_val(
             "partial shows",
             p1,
@@ -1789,17 +1816,19 @@ test "port tool stream: shows partial arguments as an object and finishes with o
                 vs
             }),
         )
-        let before: std.json.Value = a.append("y")?
+        let before: std.json.Value = a.append("y")?.to_owned()
+        let shown_at: u64 = a.revision()
         // pi: expect(args.append("")).toBe(before) — identity; Blood has no identity, so the
-        // empty delta must return the same VALUE (the revision fast-path keeps the shown copy).
-        let again: std.json.Value = a.append("")?
+        // empty delta must return the same VALUE, and `revision()` must say nothing changed.
+        let again: view std.json.Value = a.append("")?
         fuzz_assert_json_val("empty delta keeps the value", again, before)
+        assert a.revision() == shown_at
         let t: str = a.text()
         std.test.assert_eq_str("raw text", t, "  {\"path\":\"a.ts\",\"content\":\"xy")
         // finish(): one full parse of the complete text.
         let fin: serum.ai.ToolCallArgumentsResult = a.finish()
         let expected_fin: serum.ai.ToolCallArgumentsResult =
-            parse_tool_call_arguments(.Some("  {\"path\":\"a.ts\",\"content\":\"xy".clone()))
+            parse_tool_call_arguments(.Some("  {\"path\":\"a.ts\",\"content\":\"xy"))
         std.test.assert_msg(
             json_num_eq(fin.arguments, expected_fin.arguments),
             "finish arguments ${fin.arguments}",
@@ -1836,7 +1865,7 @@ test "port tool stream: shows partial arguments as an object and finishes with o
 test "port tool stream: shows non-object roots as no arguments yet" {
     provide { std.sys.Host } {
         let a = ToolCallArgumentsStream.new()
-        let p: std.json.Value = a.append("[1,2")?
+        let p: view std.json.Value = a.append("[1,2")?
         fuzz_assert_json_val("non-object root", p, json_empty_object())
         let _ = a.append("]")?
         let fin: serum.ai.ToolCallArgumentsResult = a.finish()
@@ -1853,15 +1882,31 @@ test "port tool stream: replaces the text with the provider's complete text, ret
     provide { std.sys.Host } {
         let a = ToolCallArgumentsStream.new()
         let _ = a.append("{\"a\":\"x")?
-        let r1: (Option<str>, std.json.Value) = a.replace("{\"a\":\"xyz\"}")?
+        let r1: (Option<str>, view std.json.Value) = a.replace("{\"a\":\"xyz\"}")?
         let (d1, v1) = r1
         std.test.assert_msg(d1 is .Some(s) && s == "yz\"}", "replace delta ${d1}")
         fuzz_assert_json_val("replace value", v1, json_parse_expect("{\"a\":\"xyz\"}"))
-        let r2: (Option<str>, std.json.Value) = a.replace("{\"b\":2}")?
+        let r2: (Option<str>, view std.json.Value) = a.replace("{\"b\":2}")?
         let (d2, v2) = r2
         std.test.assert_msg(d2 is .None, "restart delta ${d2}")
         fuzz_assert_json_val("restart value", v2, json_parse_expect("{\"b\":2}"))
         std.test.assert_eq_str("replaced text", a.text(), "{\"b\":2}")
+    }
+}
+
+test "tool stream: starting over always moves the revision, so a caller never keeps stale arguments" {
+    provide { std.sys.Host } {
+        let a = ToolCallArgumentsStream.new()
+        let _ = a.append("{\"a\":1}")?
+        let first: u64 = a.revision()
+        // The new parser is also on its first snapshot; the stream's revision must still differ.
+        let _ = a.replace("{\"b\":2}")?
+        let second: u64 = a.revision()
+        assert second > first
+        // Starting over with text that shows nothing yet is a change too: back to `{}`.
+        let (_, none_yet) = a.replace(" ")?
+        fuzz_assert_json_val("nothing shown yet", none_yet, json_empty_object())
+        assert a.revision() > second
     }
 }
 
