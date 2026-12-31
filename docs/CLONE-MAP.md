@@ -46,3 +46,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
   queue/drain/`feed()` client is a chosen difference (effects over hidden promises).
 - 2026-12-31 — `ai`: first provider is the **LiteLLM gateway** (OpenAI-compatible) to exercise
   many endpoints; direct provider integrations (Anthropic, OpenAI, …) are phase 2.
+- 2026-12-31 — **JSONL event schema adopted from pi** (`--mode json`): serum reproduces pi's
+  `agent_start`/`turn_*`/`message_update`/`tool_execution_*`/`agent_end` stream verbatim so
+  baselines in `parity/pi-baseline/` diff structurally against serum output. Golden fixture for
+  the agent-loop tests: `parity/pi-baseline/tool-use.txt`.
