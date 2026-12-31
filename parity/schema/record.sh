@@ -14,7 +14,7 @@ cd "$work"
 patch -p1 -s < "$here/record.patch"
 cd packages/schema
 cp "$here/record.ts" src/
-cp "$here/gen-suite.ts" "$here/fuzz.ts" .
+cp "$here/gen-suite.ts" "$here/fuzz.ts" "$here/formats.ts" .
 printf 'export default { test: { globals: true, include: ["test/*.test.ts"] } };\n' > vitest.config.ts
 for name in validation validation-probes; do
 	sed 's#"\.\./src/#"../../ai/src/#' "../ai/test/$name.test.ts" > "test/tools-$name.test.ts"
