@@ -107,8 +107,8 @@ the prompt has to be an argument. serum doesn't read one from stdin.
 | Exit code | What happened |
 |---|---|
 | `0` | it finished |
-| `1` | the provider failed, or the reply was cut off at the model's limit |
-| `2` | a flag, key or model name is wrong. nothing was sent to the model |
+| `1` | the provider failed, including a `401` for a rejected key, or the reply hit the model's output limit |
+| `2` | serum rejected the command or configuration before sending the prompt, for example because of an invalid flag or missing key |
 | `130` | you pressed Ctrl-C. other signals give 128 plus their number |
 
 `0` means the model stopped talking. it doesn't mean the model was right. check the work.
