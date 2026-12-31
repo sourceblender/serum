@@ -1,0 +1,476 @@
+/// serum.schema — whether a text is a JavaScript regular expression (pi `formats/typebox/regex.ts`).
+///
+/// Pi asks `new RegExp(text, "u")`. Blood's engines read other dialects, so this reads ECMAScript
+/// 2025's grammar itself: `(?P<a>x)` is an error, a lone `}` is an error, `(?<a>x)` is fine.
+namespace serum.schema
+
+/// The text is not a pattern.
+struct NotPattern {}
+
+struct PatternReader {
+    text: str,
+    at: u64 = 0,
+    /// Capture groups in the whole pattern so far.
+    groups: u64 = 0,
+    /// Highest `\1`-style reference.
+    highest: u64 = 0,
+    names: Vec<str> = [],
+    /// Names used by `\k<name>`.
+    used: Vec<str> = [],
+    depth: u64 = 0,
+}
+
+/// Groups nested deeper than this are refused, so that a hostile text can't exhaust the stack.
+const MAX_PATTERN_DEPTH: u64 = 500
+
+fn is_js_pattern(text: str) -> bool {
+    let r = PatternReader { text: text.clone() }
+    let read: std.Result<Vec<str>, NotPattern> = try r.choices()
+    if read.is_err() || r.at < text.len() || r.highest > r.groups {
+        return false
+    }
+    for name in r.used {
+        if !r.names.contains(name) {
+            return false
+        }
+    }
+    true
+}
+
+/// The next byte, or 0 at the end.
+fn PatternReader.peek(r: PatternReader) -> u8 {
+    if r.at < r.text.len() { r.text.byte(r.at) } else { 0 }
+}
+
+fn PatternReader.take(mut r: PatternReader, expected: str) -> bool {
+    if r.text[r.at..].starts_with(expected) {
+        r.at += expected.len()
+        return true
+    }
+    false
+}
+
+/// `a|b|c`, up to a `)` or the end. Returns the group names inside: a name may repeat only in
+/// different alternatives.
+fn PatternReader.choices(mut r: PatternReader) -> Vec<str> fails { NotPattern } {
+    if r.depth >= MAX_PATTERN_DEPTH {
+        fail NotPattern {}
+    }
+    r.depth += 1
+    let all: Vec<str> = []
+    loop {
+        let mine = r.sequence()?
+        for name in mine {
+            if !all.contains(name) {
+                all.push(name.clone())
+            }
+        }
+        if !r.take("|") {
+            break
+        }
+    }
+    r.depth -= 1
+    all
+}
+
+fn PatternReader.sequence(mut r: PatternReader) -> Vec<str> fails { NotPattern } {
+    let names: Vec<str> = []
+    while r.at < r.text.len() && r.peek() != '|' && r.peek() != ')' {
+        let inside: Vec<str> = []
+        let repeatable = r.term(mut inside)?
+        for name in inside {
+            if names.contains(name) {
+                fail NotPattern {}
+            }
+            names.push(name.clone())
+        }
+        if r.quantifier()? && !repeatable {
+            fail NotPattern {}
+        }
+    }
+    names
+}
+
+/// Reads one term and says whether a quantifier may follow it.
+fn PatternReader.term(mut r: PatternReader, mut names: Vec<str>) -> bool fails { NotPattern } {
+    match r.peek() {
+        '^' | '$' => {
+            r.at += 1
+            return false
+        }
+        '\\' => {
+            r.at += 1
+            if r.take("b") || r.take("B") {
+                return false
+            }
+            r.atom_escape()?
+        }
+        '(' => {
+            r.at += 1
+            return r.group(mut names)?
+        }
+        '[' => {
+            r.at += 1
+            r.class()?
+        }
+        '*' | '+' | '?' | '{' | '}' | ']' => fail NotPattern {},
+        _ => r.at += std.text.decode_char(r.text, r.at).len,
+    }
+    true
+}
+
+/// Reads a quantifier if there is one.
+fn PatternReader.quantifier(mut r: PatternReader) -> bool fails { NotPattern } {
+    if r.take("{") {
+        let least = r.number()?
+        let most = least
+        if r.take(",") {
+            most = if r.peek() == '}' { std.u64.MAX } else { r.number()? }
+        }
+        if !r.take("}") || most < least {
+            fail NotPattern {}
+        }
+    } else if !(r.take("*") || r.take("+") || r.take("?")) {
+        return false
+    }
+    let _ = r.take("?")
+    true
+}
+
+/// Decimal digits. JavaScript's counts stop growing at 2^31 - 1.
+fn PatternReader.number(mut r: PatternReader) -> u64 fails { NotPattern } {
+    let start = r.at
+    let value: u64 = 0
+    while std.text.is_ascii_digit(r.peek()) {
+        value = std.num.min(value * 10 + (r.peek() - '0').to_u64(), 0x7FFFFFFF)
+        r.at += 1
+    }
+    if r.at == start {
+        fail NotPattern {}
+    }
+    value
+}
+
+/// What follows a `(`, with its `)`.
+fn PatternReader.group(mut r: PatternReader, mut names: Vec<str>) -> bool fails { NotPattern } {
+    let repeatable = true
+    let name: Option<str> = .None
+    if r.take("?") {
+        if r.take("=") || r.take("!") || r.take("<=") || r.take("<!") {
+            repeatable = false
+        } else if r.take("<") {
+            r.groups += 1
+            name = .Some(r.group_name()?)
+        } else {
+            r.modifiers()?
+        }
+    } else {
+        r.groups += 1
+    }
+    if name is .Some(own) {
+        names.push(own.clone())
+        r.names.push(own.clone())
+    }
+    for inner in r.choices()? {
+        if names.contains(inner) {
+            fail NotPattern {}
+        }
+        names.push(inner.clone())
+    }
+    if !r.take(")") {
+        fail NotPattern {}
+    }
+    repeatable
+}
+
+/// The `:` of `(?:`, or `i-ms:`.
+fn PatternReader.modifiers(mut r: PatternReader) fails { NotPattern } {
+    let seen = ""
+    let minus = false
+    while !r.take(":") {
+        let flag = r.peek()
+        if flag == '-' && !minus {
+            minus = true
+        } else if (flag == 'i' || flag == 'm' || flag == 's') && !seen.contains(r.text[r.at..r.at + 1]) {
+            seen.push(r.text[r.at..r.at + 1])
+        } else {
+            fail NotPattern {}
+        }
+        r.at += 1
+    }
+    if minus && seen.is_empty() {
+        fail NotPattern {}
+    }
+}
+
+/// A group's name with its `>`.
+fn PatternReader.group_name(mut r: PatternReader) -> str fails { NotPattern } {
+    let name = ""
+    while !r.take(">") {
+        if r.at >= r.text.len() {
+            fail NotPattern {}
+        }
+        let c: u32 = 0
+        if r.take("\\u") {
+            c = r.unicode_escape()?
+        } else {
+            let decoded = std.text.decode_char(r.text, r.at)
+            let read: u32 = decoded.c
+            c = read
+            r.at += decoded.len
+        }
+        if !may_be_in_name(c, name.is_empty()) {
+            fail NotPattern {}
+        }
+        name.push("$c,")
+    }
+    if name.is_empty() {
+        fail NotPattern {}
+    }
+    name
+}
+
+fn may_be_in_name(c: u32, first: bool) -> bool {
+    if c < 128 {
+        let byte = c.to_u8()
+        return is_letter(byte) || byte == '$' || byte == '_' || !first && std.text.is_ascii_digit(byte)
+    }
+    if !first && (c == 0x200C || c == 0x200D) {
+        return true
+    }
+    let text = text_of(c)
+    let class = JsPattern.compile(if first { "\\p{ID_Start}" } else { "\\p{ID_Continue}" }) catch {
+        SchemaError { .. } => return false
+    }
+    class.matches(text)
+}
+
+/// The character `c`, or "" for half a surrogate pair.
+fn text_of(c: u32) -> str {
+    let out = ""
+    if std.text.Char.check(c) is .Some(scalar) {
+        out.push_char(scalar)
+    }
+    out
+}
+
+/// What follows a `\` outside a class.
+fn PatternReader.atom_escape(mut r: PatternReader) fails { NotPattern } {
+    let byte = r.peek()
+    if byte >= '1' && byte <= '9' {
+        r.highest = std.num.max(r.highest, r.number()?)
+    } else if r.take("k") {
+        if !r.take("<") {
+            fail NotPattern {}
+        }
+        r.used.push(r.group_name()?)
+    } else {
+        let _ = r.escape()?
+    }
+}
+
+/// What follows a `\` anywhere: the character it means, or nothing for a set such as `\d`.
+fn PatternReader.escape(mut r: PatternReader) -> Option<u32> fails { NotPattern } {
+    let byte = r.peek()
+    r.at += 1
+    match byte {
+        'd' | 'D' | 's' | 'S' | 'w' | 'W' => .None,
+        'p' | 'P' => {
+            r.property()?
+            .None
+        }
+        't' => .Some(9),
+        'n' => .Some(10),
+        'v' => .Some(11),
+        'f' => .Some(12),
+        'r' => .Some(13),
+        '0' => {
+            if std.text.is_ascii_digit(r.peek()) {
+                fail NotPattern {}
+            }
+            .Some(0)
+        }
+        'c' => {
+            let letter = r.peek()
+            if !is_letter(letter) {
+                fail NotPattern {}
+            }
+            r.at += 1
+            .Some((letter & 31).to_u32())
+        }
+        'x' => .Some(r.hex_digits(2)?),
+        'u' => .Some(r.unicode_escape()?),
+        '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '/' => .Some(byte.to_u32()),
+        _ => fail NotPattern {},
+    }
+}
+
+fn PatternReader.hex_digits(mut r: PatternReader, count: u64) -> u32 fails { NotPattern } {
+    let .Some(value) = hex(r.text, r.at, count) else { fail NotPattern {} }
+    r.at += count
+    value.to_u32()
+}
+
+/// `{1F432}`, `0041`, or a surrogate pair written as two escapes; the `\u` is already read.
+fn PatternReader.unicode_escape(mut r: PatternReader) -> u32 fails { NotPattern } {
+    if r.take("{") {
+        while r.text[r.at..].starts_with("00") {
+            r.at += 1
+        }
+        let start = r.at
+        while std.text.is_ascii_hexdigit(r.peek()) {
+            r.at += 1
+        }
+        let .Some(value) = hex(r.text, start, r.at - start) else { fail NotPattern {} }
+        if r.at == start || value > 0x10FFFF || !r.take("}") {
+            fail NotPattern {}
+        }
+        return value.to_u32()
+    }
+    let first = r.hex_digits(4)?
+    if first >= 0xD800 && first < 0xDC00 && r.text[r.at..].starts_with("\\u") {
+        if hex(r.text, r.at + 2, 4) is .Some(second) && second >= 0xDC00 && second < 0xE000 {
+            r.at += 6
+            return 0x10000 + (first - 0xD800) * 1024 + (second.to_u32() - 0xDC00)
+        }
+    }
+    first
+}
+
+/// The `{Name}` or `{Name=Value}` of a `\p`.
+fn PatternReader.property(mut r: PatternReader) fails { NotPattern } {
+    let close = r.text.find_from("}", r.at) catch { NotFound => fail NotPattern {} }
+    if !r.take("{") {
+        fail NotPattern {}
+    }
+    let body = r.text[r.at..close].clone()
+    r.at = close + 1
+    let known = match body.find("=") catch { NotFound => body.len() } {
+        at if at < body.len() => {
+            let value = body[at + 1..].clone()
+            match body[..at].clone() {
+                "gc" | "General_Category" => CATEGORIES.contains(value),
+                "sc" | "Script" | "scx" | "Script_Extensions" => SCRIPTS.contains(value),
+                _ => false,
+            }
+        }
+        _ => CATEGORIES.contains(body) || PROPERTIES.contains(body),
+    }
+    if !known {
+        fail NotPattern {}
+    }
+}
+
+/// What follows a `[`, with its `]`.
+fn PatternReader.class(mut r: PatternReader) fails { NotPattern } {
+    let _ = r.take("^")
+    while !r.take("]") {
+        let low = r.class_member()?
+        if r.peek() == '-' && !r.text[r.at..].starts_with("-]") {
+            r.at += 1
+            let high = r.class_member()?
+            let .Some(from) = low else { fail NotPattern {} }
+            let .Some(to) = high else { fail NotPattern {} }
+            if from > to {
+                fail NotPattern {}
+            }
+        }
+    }
+}
+
+/// One character of a class, or nothing for a set.
+fn PatternReader.class_member(mut r: PatternReader) -> Option<u32> fails { NotPattern } {
+    if r.at >= r.text.len() {
+        fail NotPattern {}
+    }
+    if r.take("\\") {
+        if r.take("b") {
+            return .Some(8)
+        }
+        if r.take("-") {
+            return .Some(0x2D)
+        }
+        return r.escape()?
+    }
+    let decoded = std.text.decode_char(r.text, r.at)
+    r.at += decoded.len
+    let c: u32 = decoded.c
+    .Some(c)
+}
+
+/// General categories, as JavaScript spells them.
+const CATEGORIES: Vec<str> = [
+    "C", "Cased_Letter", "Cc", "Cf", "Close_Punctuation", "Cn", "Co", "Combining_Mark",
+    "Connector_Punctuation", "Control", "Cs", "Currency_Symbol", "Dash_Punctuation",
+    "Decimal_Number", "Enclosing_Mark", "Final_Punctuation", "Format",
+    "Initial_Punctuation", "L", "LC", "Letter", "Letter_Number", "Line_Separator", "Ll", "Lm", "Lo",
+    "Lowercase_Letter", "Lt", "Lu", "M", "Mark", "Math_Symbol", "Mc", "Me", "Mn", "Modifier_Letter",
+    "Modifier_Symbol", "N", "Nd", "Nl", "No", "Nonspacing_Mark", "Number", "Open_Punctuation",
+    "Other", "Other_Letter", "Other_Number", "Other_Punctuation", "Other_Symbol", "P",
+    "Paragraph_Separator", "Pc", "Pd", "Pe", "Pf", "Pi", "Po", "Private_Use", "Ps", "Punctuation", "S", "Sc",
+    "Separator", "Sk", "Sm", "So", "Space_Separator", "Spacing_Mark", "Surrogate", "Symbol",
+    "Titlecase_Letter", "Unassigned", "Uppercase_Letter", "Z", "Zl", "Zp", "Zs", "cntrl", "digit",
+    "punct",
+]
+
+/// Properties that are yes or no.
+const PROPERTIES: Vec<str> = [
+    "AHex", "ASCII", "ASCII_Hex_Digit", "Alpha", "Alphabetic", "Any", "Assigned", "Bidi_C",
+    "Bidi_Control", "Bidi_M", "Bidi_Mirrored", "CI", "CWCF", "CWCM", "CWKCF", "CWL", "CWT", "CWU",
+    "Case_Ignorable", "Cased", "Changes_When_Casefolded", "Changes_When_Casemapped",
+    "Changes_When_Lowercased", "Changes_When_NFKC_Casefolded",
+    "Changes_When_Titlecased", "Changes_When_Uppercased", "DI", "Dash",
+    "Default_Ignorable_Code_Point", "Dep", "Deprecated", "Dia", "Diacritic", "EBase", "EComp",
+    "EMod", "EPres", "Emoji", "Emoji_Component", "Emoji_Modifier", "Emoji_Modifier_Base",
+    "Emoji_Presentation", "Ext", "ExtPict", "Extended_Pictographic", "Extender", "Gr_Base",
+    "Gr_Ext", "Grapheme_Base", "Grapheme_Extend", "Hex", "Hex_Digit", "IDC", "IDS", "IDSB", "IDST",
+    "IDS_Binary_Operator", "IDS_Trinary_Operator", "ID_Continue", "ID_Start", "Ideo",
+    "Ideographic", "Join_C", "Join_Control", "LOE", "Logical_Order_Exception", "Lower",
+    "Lowercase", "Math", "NChar", "Noncharacter_Code_Point", "Pat_Syn", "Pat_WS",
+    "Pattern_Syntax", "Pattern_White_Space", "QMark", "Quotation_Mark", "RI", "Radical",
+    "Regional_Indicator", "SD", "STerm", "Sentence_Terminal", "Soft_Dotted", "Term",
+    "Terminal_Punctuation", "UIdeo", "Unified_Ideograph", "Upper", "Uppercase", "VS",
+    "Variation_Selector", "White_Space", "XIDC", "XIDS", "XID_Continue", "XID_Start", "space",
+]
+
+/// Scripts, by long and short name.
+const SCRIPTS: Vec<str> = [
+    "Adlam", "Adlm", "Aghb", "Ahom", "Anatolian_Hieroglyphs", "Arab", "Arabic", "Armenian", "Armi",
+    "Armn", "Avestan", "Avst", "Bali", "Balinese", "Bamu", "Bamum", "Bass", "Bassa_Vah", "Batak", "Batk",
+    "Beng", "Bengali", "Berf", "Beria_Erfe", "Bhaiksuki", "Bhks", "Bopo", "Bopomofo", "Brah", "Brahmi", "Brai",
+    "Braille", "Bugi", "Buginese", "Buhd", "Buhid", "Cakm", "Canadian_Aboriginal", "Cans", "Cari",
+    "Carian", "Caucasian_Albanian", "Chakma", "Cham", "Cher", "Cherokee", "Chorasmian", "Chrs",
+    "Common", "Copt", "Coptic", "Cpmn", "Cprt", "Cuneiform", "Cypriot", "Cypro_Minoan", "Cyrillic",
+    "Cyrl", "Deseret", "Deva", "Devanagari", "Diak", "Dives_Akuru", "Dogr", "Dogra", "Dsrt", "Dupl",
+    "Duployan", "Egyp", "Egyptian_Hieroglyphs", "Elba", "Elbasan", "Elym", "Elymaic", "Ethi",
+    "Ethiopic", "Gara", "Garay", "Geor", "Georgian", "Glag", "Glagolitic", "Gong", "Gonm", "Goth",
+    "Gothic", "Gran", "Grantha", "Greek", "Grek", "Gujarati", "Gujr", "Gukh", "Gunjala_Gondi",
+    "Gurmukhi", "Guru", "Gurung_Khema", "Han", "Hang", "Hangul", "Hani", "Hanifi_Rohingya", "Hano",
+    "Hanunoo", "Hatr", "Hatran", "Hebr", "Hebrew", "Hira", "Hiragana", "Hluw", "Hmng", "Hmnp", "Hung",
+    "Imperial_Aramaic", "Inherited", "Inscriptional_Pahlavi",
+    "Inscriptional_Parthian", "Ital", "Java", "Javanese", "Kaithi", "Kali", "Kana", "Kannada",
+    "Katakana", "Kawi", "Kayah_Li", "Khar", "Kharoshthi", "Khitan_Small_Script", "Khmer", "Khmr",
+    "Khoj", "Khojki", "Khudawadi", "Kirat_Rai", "Kits", "Knda", "Krai", "Kthi", "Lana", "Lao", "Laoo",
+    "Latin", "Latn", "Lepc", "Lepcha", "Limb", "Limbu", "Lina", "Linb", "Linear_A", "Linear_B", "Lisu",
+    "Lyci", "Lycian", "Lydi", "Lydian", "Mahajani", "Mahj", "Maka", "Makasar", "Malayalam", "Mand",
+    "Mandaic", "Mani", "Manichaean", "Marc", "Marchen", "Masaram_Gondi", "Medefaidrin", "Medf",
+    "Meetei_Mayek", "Mend", "Mende_Kikakui", "Merc", "Mero", "Meroitic_Cursive",
+    "Meroitic_Hieroglyphs", "Miao", "Mlym", "Modi", "Mong", "Mongolian", "Mro", "Mroo", "Mtei", "Mult",
+    "Multani", "Myanmar", "Mymr", "Nabataean", "Nag_Mundari", "Nagm", "Nand", "Nandinagari", "Narb",
+    "Nbat", "New_Tai_Lue", "Newa", "Nko", "Nkoo", "Nshu", "Nushu", "Nyiakeng_Puachue_Hmong", "Ogam",
+    "Ogham", "Ol_Chiki", "Ol_Onal", "Olck", "Old_Hungarian", "Old_Italic", "Old_North_Arabian",
+    "Old_Permic", "Old_Persian", "Old_Sogdian", "Old_South_Arabian", "Old_Turkic",
+    "Old_Uyghur", "Onao", "Oriya", "Orkh", "Orya", "Osage", "Osge", "Osma", "Osmanya", "Ougr",
+    "Pahawh_Hmong", "Palm", "Palmyrene", "Pau_Cin_Hau", "Pauc", "Perm", "Phag", "Phags_Pa", "Phli",
+    "Phlp", "Phnx", "Phoenician", "Plrd", "Prti", "Psalter_Pahlavi", "Qaac", "Qaai", "Rejang", "Rjng",
+    "Rohg", "Runic", "Runr", "Samaritan", "Samr", "Sarb", "Saur", "Saurashtra", "Sgnw", "Sharada",
+    "Shavian", "Shaw", "Shrd", "Sidd", "Siddham", "Sidetic", "Sidt", "SignWriting", "Sind", "Sinh",
+    "Sinhala", "Sogd", "Sogdian", "Sogo", "Sora", "Sora_Sompeng", "Soyo", "Soyombo", "Sund",
+    "Sundanese", "Sunu", "Sunuwar", "Sylo", "Syloti_Nagri", "Syrc", "Syriac", "Tagalog", "Tagb",
+    "Tagbanwa", "Tai_Le", "Tai_Tham", "Tai_Viet", "Tai_Yo", "Takr", "Takri", "Tale", "Talu", "Tamil",
+    "Taml", "Tang", "Tangsa", "Tangut", "Tavt", "Tayo", "Telu", "Telugu", "Tfng", "Tglg", "Thaa", "Thaana",
+    "Thai", "Tibetan", "Tibt", "Tifinagh", "Tirh", "Tirhuta", "Tnsa", "Todhri", "Todr", "Tolong_Siki",
+    "Tols", "Toto", "Tulu_Tigalari", "Tutg", "Ugar", "Ugaritic", "Vai", "Vaii", "Vith", "Vithkuqi",
+    "Wancho", "Wara", "Warang_Citi", "Wcho", "Xpeo", "Xsux", "Yezi", "Yezidi", "Yi", "Yiii",
+    "Zanabazar_Square", "Zanb", "Zinh", "Zyyy", "Zzzz",
+]

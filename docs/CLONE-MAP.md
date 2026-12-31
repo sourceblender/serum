@@ -169,7 +169,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     whatever it gets (`limit: -1` drops the last line and then suggests `offset=0`); here the model
     gets an error it can act on.
   - File errors keep Node's wording (`ENOENT: no such file or directory, access '…'`).
-  - `Tools.execute` has no abort signal yet, so a read can't be cancelled midway.
+  - `read`, `write` and `edit` don't watch the abort signal, so they finish what they started.
   - POSIX paths only: pi's Git Bash and WSL drive paths are not ported.
 - 2026-12-31 — `serum.tools`: **`read` attaches images** (pi `utils/{mime,image-process,image-resize-core,exif-orientation}.ts`),
   on Blood's `image` package. `image.normalize` looked ready-made, but its size rules differ from
@@ -199,7 +199,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2026-12-31 — `serum.schema`: **JSON Schema (drafts 2020-12 and 7) with pi's messages and argument
   repair** (pi `packages/schema`). `packages/schema/fixtures/` holds pi's answers to the JSON Schema
   project's test suite and to every call pi's own schema tests make. Divergences:
-  - `format` is not checked yet. It is the next slice.
+  - `format`: the three that read a web address (`url`, `iri`, `iri-reference`) use `std.url`, which
+    skips two of JavaScript's checks on international host names. A host that mixes writing directions
+    or misplaces an invisible joiner is accepted here and refused by pi. `regex` refuses groups nested
+    more than 500 deep.
   - No builders (`obj`, `str`, ...): they exist to give TypeScript static types. Schemas here are JSON.
     For the same reason there are no `bigint`, `undefined` or byte values.
   - A schema that applies itself to the same value for ever (`{"$ref": "#"}`) refuses the value at that
