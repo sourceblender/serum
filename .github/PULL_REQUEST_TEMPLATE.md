@@ -1,6 +1,6 @@
 ## Summary
 
-What landed, and why.
+What a user will notice, and why it's needed.
 
 ## Test plan
 
@@ -8,6 +8,7 @@ What landed, and why.
 - [ ] `blood check`
 - [ ] `blood lint`
 - [ ] User-visible behavior checked, or not applicable
+- [ ] Rows in `docs/parity` updated, or not applicable
 
 ## Notes
 
