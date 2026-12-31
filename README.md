@@ -47,6 +47,10 @@ To stream one prompt through an OpenAI-compatible gateway, set `LITELLM_API_BASE
 
 To use a provider directly, set its key, such as `GROQ_API_KEY`, and name a model: `blood run serum.main -- run --model groq/gpt-oss "prompt"`. Part of a name is enough, and `:high` after it sets the thinking level. `--list-models` shows what your keys can reach.
 
+For a one-shot run, `--tools read,grep,find,ls` selects built-in tools. Use `--tools +grep,-write`
+to change the defaults, `--exclude-tools 'w*'` to filter the result, or `--no-tools` to start
+with an empty selection.
+
 The first RPC slice is available with `blood run serum.main -- --mode rpc`. It accepts JSONL
 on stdin and writes RPC replies on stdout. It supports `get_messages` on an idle process.
 Prompt submission, session loading and live run events are pending.
