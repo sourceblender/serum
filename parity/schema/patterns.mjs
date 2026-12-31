@@ -1,0 +1,6 @@
+// [pattern, text] pairs answered by JavaScript, as pi compiles them: with `u`, else without.
+const pats=['^\\d+$','^\\D$','^\\w+$','^\\W$','^\\s$','^\\S$','^.$','a.c','^a$','$','\\bfoo\\b','\\Bo','^[\\d-]+$','^[\\w.]+$','^[^\\s]+$','[\\s\\S]','[^]','[]','^[[a]$','^[a&&b]$','^[a~~b]$','^a{2}$','^a{2,}$','^a{2,3}$','a{,3}','a{','x}','x]','^\\cA$','\\x41','\\u0041','^\\u{1F432}$','^\\ud83d\\udc32$','^🐲*$','^\\p{L}+$','^\\p{Letter}+$','^\\p{Lu}$','^\\P{Lu}$','^\\p{Script=Greek}+$','^\\p{digit}+$','^[\\p{L}\\d]+$','(?=a)ab','(?!a)b','(?<=a)b','(?<!a)b','(a)\\1','(?<n>a)\\k<n>','a|b|','^(?:a|b)+$','a*?b','\\-','\\@','^\\/$','\\.','^\\t$','^[\\b]$','\\0','^[a-z0-9_-]{1,4}$','^(a+)+$','\\a','\\e','\\z','^[\\-a]$','^\\n$','^[^a]$','é','^\\S+@\\S+$'];
+const texts=['','a','b','ab','aa','aaa','aaaa','abc','a\nc','a\n','A','1','१','٣','1-2','é','É','ß','Ω','αβγ','_','-',' ','\u00a0','\u0085','\u2028','\ufeff','\u200b','\t','\n','\r','🐲','🐲🐲','foo','a foo b','afoo','[','&','~','x}','x]','a{,3}','a{','\u0001','\b','@','/','.','a@b','aabb','z','e','\\','\u0000','ſ','K'];
+for(const p of pats){let r;try{r=new RegExp(p,'u')}catch{try{r=new RegExp(p)}catch{r=null}}
+ console.log(JSON.stringify({pattern:p,matches:r&&texts.filter(t=>r.test(t))}))}
+console.log(JSON.stringify({texts}))

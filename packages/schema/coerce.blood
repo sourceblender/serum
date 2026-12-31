@@ -1,0 +1,600 @@
+/// serum.schema — repairs what a model got slightly wrong before a value is checked (pi
+/// `packages/schema/src/coerce.ts`, whose second pass is TypeBox 1.3.27's `Value.Convert`, MIT).
+///
+/// Three passes: a `null` for an optional field that takes none is dropped; then TypeBox's conversions
+/// (`"3.5"` is 3 for an integer, one value becomes a list of one, a union takes the first branch that
+/// works); then plain conversions by `type`, for what the second pass left. What can't be repaired
+/// stays as it is and the check reports it.
+///
+/// A pass returns `.None` for "unchanged".
+namespace serum.schema
+
+@derive(Copy)
+enum Pass {
+    DropNulls,
+    Convert,
+    ByType,
+}
+
+struct Repair {
+    /// The (node, value) pairs being converted right now. A recursive schema can come back to the same
+    /// pair without end; the second visit leaves the value alone.
+    entered: Vec<str> = [],
+    /// How often that happened: a result computed across one is not remembered.
+    cuts: u64 = 0,
+    /// What `$ref` targets made of a value. A recursive union converts the same children once per
+    /// branch otherwise, which doubles at every level.
+    known: std.Map<str, Option<std.json.Value>> = std.Map.new(),
+}
+
+pub enum Parsed {
+    Valid { value: std.json.Value },
+    Invalid { errors: Vec<ValidationError> },
+}
+
+/// Repairs `value`, then checks it.
+pub fn Schema.parse(s: Schema, value: std.json.Value) -> Parsed {
+    let repaired = s.coerce(value)
+    let errors = s.errors(repaired)
+    if errors.is_empty() { Parsed.Valid { value: repaired } } else { Parsed.Invalid { errors } }
+}
+
+/// `value` repaired towards the schema. It may still not fit.
+pub fn Schema.coerce(s: Schema, value: std.json.Value) -> std.json.Value {
+    let out = plain(value)
+    for pass in [Pass.DropNulls, Pass.Convert, Pass.ByType] {
+        out = s.repair(pass, s.root, out, mut Repair {}) ?? out
+    }
+    out
+}
+
+/// `value` as `JSON.parse` would hand it over: the last of several equal keys wins, and `2.0` is `2`.
+fn plain(value: std.json.Value) -> std.json.Value {
+    match value {
+        std.json.Value.Number { value: n } => {
+            if !n.text.contains(".") && !n.text.contains("e") && !n.text.contains("E") {
+                return value.clone()
+            }
+            match number_of(value) {
+                .Some(x) => number_value(x),
+                .None => value.clone(),
+            }
+        }
+        std.json.Value.List { items } => {
+            let out: Vec<std.json.Value> = []
+            for item in items.view_of() {
+                out.push(plain(item))
+            }
+            list_value(out)
+        }
+        std.json.Value.Object { keys, values } => {
+            let seen: std.Map<str, std.json.Value> = std.Map.new()
+            for i in 0..keys.view_of().len() {
+                seen.insert(keys.view_of()[i].clone(), plain(values.view_of()[i]))
+            }
+            object_value(seen)
+        }
+        _ => value.clone(),
+    }
+}
+
+fn number_value(n: f64) -> std.json.Value {
+    std.json.Value.Number { value: std.json.Number { text: number_text(n) } }
+}
+
+fn text_value(text: str) -> std.json.Value {
+    std.json.Value.Str { value: text.clone() }
+}
+
+fn list_value(items: Vec<std.json.Value>) -> std.json.Value {
+    std.json.Value.List { items: items.items.clone() }
+}
+
+fn object_value(members: std.Map<str, std.json.Value>) -> std.json.Value {
+    let keys: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    for i in 0..members.len() {
+        keys.push(members.keys_view()[i].clone())
+        values.push(members.values_view()[i].clone())
+    }
+    std.json.Value.Object { keys: keys.items, values: values.items }
+}
+
+/// One pass over `value` at one schema.
+fn Schema.repair(s: Schema, pass: Pass, id: u32, value: std.json.Value, mut state: Repair) -> Option<std.json.Value> {
+    let node = s.nodes.view_of()[id.to_u64()]
+    if node.kind != NodeKind.Keywords {
+        return .None
+    }
+    match pass {
+        Pass.DropNulls => if value.is_array() { s.items(pass, node, value, mut state) } else { s.members(pass, node, value, mut state) },
+        Pass.Convert => s.convert(id, node, value, mut state),
+        Pass.ByType => s.by_type(node, value, mut state),
+    }
+}
+
+/// A change carried on through several steps.
+fn latest(changed: Option<std.json.Value>, before: Option<std.json.Value>) -> Option<std.json.Value> {
+    if changed.is_some() { changed.clone() } else { before.clone() }
+}
+
+/// The pass over every field of an object: by `properties`, then `patternProperties`, then
+/// `additionalProperties` for a field neither names.
+fn Schema.members(s: Schema, pass: Pass, node: Node, value: std.json.Value, mut state: Repair) -> Option<std.json.Value> {
+    let std.json.Value.Object { keys, values } = value else { return .None }
+    let changed = false
+    let out_keys: Vec<str> = []
+    let out_values: Vec<std.json.Value> = []
+    for i in 0..keys.view_of().len() {
+        let key = keys.view_of()[i]
+        let field = values.view_of()[i].clone()
+        let matched = false
+        if node.properties.get_cloned(key) is .Some(id) {
+            matched = true
+            if pass is Pass.DropNulls && field.is_null() && s.is_unwanted_null(node, key, id) {
+                changed = true
+                continue
+            }
+            if s.repair(pass, id, field, mut state) is .Some(next) {
+                changed = true
+                field = next
+            }
+        }
+        for rule in node.pattern_properties {
+            if s.patterns.view_of()[rule.pattern.to_u64()].matches(key) {
+                matched = true
+                if s.repair(pass, rule.node, field, mut state) is .Some(next) {
+                    changed = true
+                    field = next
+                }
+            }
+        }
+        if !matched && node.additional is .Some(id) {
+            if s.repair(pass, id, field, mut state) is .Some(next) {
+                changed = true
+                field = next
+            }
+        }
+        out_keys.push(key.clone())
+        out_values.push(field)
+    }
+    if changed { .Some(std.json.Value.Object { keys: out_keys.items, values: out_values.items }) } else { .None }
+}
+
+/// Whether a `null` in this field can only mean "left out". A field behind a `$ref` keeps its null.
+fn Schema.is_unwanted_null(s: Schema, node: Node, key: str, id: u32) -> bool {
+    !node.required.contains(key) && s.nodes.view_of()[id.to_u64()].reference.is_none() && !s.fits_alone(id, std.json.Value.Null, mut Walk {})
+}
+
+/// The pass over every item of a list. `additionalItems` is not used for repairs.
+fn Schema.items(s: Schema, pass: Pass, node: Node, value: std.json.Value, mut state: Repair) -> Option<std.json.Value> {
+    let std.json.Value.List { items } = value else { return .None }
+    let changed = false
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.view_of().len() {
+        let item = items.view_of()[i].clone()
+        if (i < node.prefix_len() || !node.rest_is_additional) && node.item_schema(i) is .Some(id) {
+            if s.repair(pass, id, item, mut state) is .Some(next) {
+                changed = true
+                item = next
+            }
+        }
+        out.push(item)
+    }
+    if changed { .Some(list_value(out)) } else { .None }
+}
+
+// ---------------------------------------------------------------------------
+// Second pass: TypeBox's conversions
+// ---------------------------------------------------------------------------
+
+/// The first of `$ref`, `const`, `enum`, the unions, `allOf` and `type` decides.
+fn Schema.convert(s: Schema, id: u32, node: Node, value: std.json.Value, mut state: Repair) -> Option<std.json.Value> {
+    if node.target is .Some(target) {
+        return s.enter(target, value, true, mut state)
+    }
+    if node.constant is .Some(constant) {
+        return to_literal(constant, value)
+    }
+    if node.allowed is .Some(allowed) {
+        if holds(allowed, value) {
+            return .None
+        }
+        for one in allowed {
+            if to_literal(one, value) is .Some(candidate) && s.fits_alone(id, candidate, mut Walk {}) {
+                return .Some(candidate)
+            }
+        }
+        return .None
+    }
+    if node.any_of is .Some(branches) {
+        return s.convert_union(id, node, branches, value, mut state)
+    }
+    if node.one_of is .Some(branches) {
+        return s.convert_union(id, node, branches, value, mut state)
+    }
+    if node.all_of is .Some(members) {
+        let changed: Option<std.json.Value> = Option.None
+        for member in members {
+            changed = latest(s.repair(Pass.Convert, member, changed ?? value, mut state), changed)
+        }
+        return latest(s.members(Pass.Convert, node, changed ?? value, mut state), changed)
+    }
+    let .Some(types) = node.types else {
+        if node.declares_properties || node.declares_patterns {
+            return s.members(Pass.Convert, node, value, mut state)
+        }
+        return if node.declares_items { s.convert_list(node, value, mut state) } else { .None }
+    }
+    if node.type_is_list {
+        return .None
+    }
+    match types[0] {
+        "object" => s.members(Pass.Convert, node, value, mut state),
+        "array" => s.convert_list(node, value, mut state),
+        other => to_type(other, value),
+    }
+}
+
+/// Converts at a point where a recursive schema could come back to the same value.
+fn Schema.enter(s: Schema, id: u32, value: std.json.Value, remember: bool, mut state: Repair) -> Option<std.json.Value> {
+    let key = "$id ${value.encode()}"
+    if state.entered.contains(key) {
+        state.cuts += 1
+        return .None
+    }
+    if remember && state.known.get_cloned(key) is .Some(result) {
+        return result
+    }
+    let cuts = state.cuts
+    state.entered.push(key.clone())
+    let result = s.repair(Pass.Convert, id, value, mut state)
+    state.entered.truncate(state.entered.len() - 1)
+    if remember && state.cuts == cuts {
+        state.known.insert(key, result.clone())
+    }
+    result
+}
+
+/// A value some branch takes stays. Otherwise the first branch whose conversion the whole union takes.
+fn Schema.convert_union(s: Schema, id: u32, node: Node, branches: Vec<u32>, value: std.json.Value, mut state: Repair) -> Option<std.json.Value> {
+    for branch in branches {
+        if s.fits_alone(branch, value, mut Walk {}) {
+            return s.members(Pass.Convert, node, value, mut state)
+        }
+    }
+    for branch in branches {
+        let converted = s.repair(Pass.Convert, branch, value, mut state)
+        let candidate = latest(s.members(Pass.Convert, node, converted ?? value, mut state), converted)
+        if s.fits_alone(id, candidate ?? value, mut Walk {}) {
+            return candidate
+        }
+    }
+    s.members(Pass.Convert, node, value, mut state)
+}
+
+/// A list converts its items; a single value becomes a list of one, unless the schema is a tuple.
+fn Schema.convert_list(s: Schema, node: Node, value: std.json.Value, mut state: Repair) -> Option<std.json.Value> {
+    if node.prefix.is_some() || value.is_array() {
+        return s.items(Pass.Convert, node, value, mut state)
+    }
+    let item: Option<std.json.Value> = if node.rest is .Some(id) { s.enter(id, value, false, mut state) } else { .None }
+    .Some(list_value([item ?? value.clone()]))
+}
+
+/// `value` as the single-type schema `name` wants it.
+fn to_type(name: str, value: std.json.Value) -> Option<std.json.Value> {
+    match name {
+        "string" => {
+            if value.is_str() {
+                return .None
+            }
+            if to_text(value) is .Some(x) { .Some(text_value(x)) } else { .None }
+        }
+        "number" => {
+            if value.is_number() {
+                return .None
+            }
+            if to_number(value) is .Some(x) { .Some(number_value(x)) } else { .None }
+        }
+        "integer" => {
+            let .Some(n) = to_number(value) else { return .None }
+            if value.is_number() && is_whole(n) { .None } else { .Some(number_value(n.trunc())) }
+        }
+        "boolean" => {
+            if value.is_bool() {
+                return .None
+            }
+            if to_bool(value) is .Some(x) { .Some(std.json.Value.Bool { value: x }) } else { .None }
+        }
+        "null" => if !value.is_null() && is_like_null(value) { .Some(std.json.Value.Null) } else { .None },
+        _ => .None,
+    }
+}
+
+/// `literal`, when a value of another type converts to exactly it.
+fn to_literal(literal: std.json.Value, value: std.json.Value) -> Option<std.json.Value> {
+    if equal(literal, value) {
+        return .None
+    }
+    let same = match literal {
+        std.json.Value.Str { value: text } => to_text(value) == .Some(text.clone()),
+        std.json.Value.Number { .. } => to_number(value).is_some() && to_number(value) == number_of(literal),
+        std.json.Value.Bool { value: flag } => to_bool(value) == .Some(flag),
+        _ => false,
+    }
+    if same { .Some(literal.clone()) } else { .None }
+}
+
+fn to_text(value: std.json.Value) -> Option<str> {
+    match value {
+        std.json.Value.Null => .Some("null"),
+        std.json.Value.Bool { value: flag } => .Some(if flag { "true" } else { "false" }),
+        std.json.Value.Number { .. } => if number_of(value) is .Some(n) { .Some(number_text(n)) } else { .None },
+        std.json.Value.Str { value: text } => .Some(text.clone()),
+        _ => .None,
+    }
+}
+
+fn to_number(value: std.json.Value) -> Option<f64> {
+    match value {
+        std.json.Value.Null => .Some(0.0),
+        std.json.Value.Bool { value: flag } => .Some(if flag { 1.0 } else { 0.0 }),
+        std.json.Value.Number { .. } => number_of(value),
+        std.json.Value.Str { value: text } => {
+            if js_number(text) is .Some(n) {
+                return .Some(n)
+            }
+            match std.text.ascii_lower_str(text) {
+                "true" => .Some(1.0),
+                "false" => .Some(0.0),
+                _ => bigint_number(text),
+            }
+        }
+        _ => .None,
+    }
+}
+
+/// JavaScript's BigInt notation, `12n`, when a number holds it exactly.
+fn bigint_number(text: str) -> Option<f64> {
+    if !text.ends_with("n") {
+        return .None
+    }
+    let digits = text[0..text.len() - 1].clone()
+    let bare = if digits.starts_with("-") { digits[1..].clone() } else { digits.clone() }
+    if bare.is_empty() || !is_digits(bare) || (bare.len() > 1 && bare.starts_with("0")) {
+        return .None
+    }
+    let n = std.num.parse_i64(digits) catch { std.Malformed { .. } | std.Overflow => return .None }
+    if n > 9007199254740991 || n < -9007199254740991 { .None } else { .Some(n.to_f64()) }
+}
+
+fn to_bool(value: std.json.Value) -> Option<bool> {
+    match value {
+        std.json.Value.Null => .Some(false),
+        std.json.Value.Bool { value: flag } => .Some(flag),
+        std.json.Value.Number { .. } => {
+            let n = value.as_f64()
+            if n == .Some(0.0) { .Some(false) } else if n == .Some(1.0) { .Some(true) } else { .None }
+        }
+        std.json.Value.Str { value: text } => {
+            match std.text.ascii_lower_str(text) {
+                "false" | "0" => .Some(false),
+                "true" | "1" => .Some(true),
+                _ => .None,
+            }
+        }
+        _ => .None,
+    }
+}
+
+fn is_like_null(value: std.json.Value) -> bool {
+    match value {
+        std.json.Value.Null => true,
+        std.json.Value.Bool { value: flag } => !flag,
+        std.json.Value.Number { .. } => value.as_f64() == .Some(0.0),
+        std.json.Value.Str { value: text } => {
+            match std.text.ascii_lower_str(text) {
+                "undefined" | "null" | "" | "0" => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// `Number(text)` in JavaScript, when it is finite: spaces around it, "" for 0, `.5`, `5.`, `0x1f`.
+fn js_number(text: str) -> Option<f64> {
+    let body = js_trimmed(text)
+    if body.is_empty() {
+        return .Some(0.0)
+    }
+    if body.len() > 2 && body.starts_with("0") {
+        let radix: u64 = match body.byte(1) | 0x20 {
+            'x' => 16,
+            'o' => 8,
+            'b' => 2,
+            _ => 0,
+        }
+        if radix > 0 {
+            return whole_in(body, radix)
+        }
+    }
+    let at: u64 = if body.starts_with("-") || body.starts_with("+") { 1 } else { 0 }
+    let before = digits_from(body, at)
+    at += before
+    let after: u64 = 0
+    if at < body.len() && body.byte(at) == '.' {
+        after = digits_from(body, at + 1)
+        at += 1 + after
+    }
+    if before + after == 0 {
+        return .None
+    }
+    if at < body.len() && body.byte(at) | 0x20 == 'e' {
+        at += 1
+        if at < body.len() && (body.byte(at) == '-' || body.byte(at) == '+') {
+            at += 1
+        }
+        let exponent = digits_from(body, at)
+        if exponent == 0 {
+            return .None
+        }
+        at += exponent
+    }
+    if at < body.len() {
+        return .None
+    }
+    // Spell it the way every parser takes it: digits on both sides of the point.
+    let spelled = if body.starts_with("+") { body[1..].clone() } else { body.clone() }
+    if before == 0 {
+        spelled = spelled.replace(".", "0.")
+    } else if after == 0 {
+        spelled = spelled.replace(".", "")
+    }
+    let n = std.num.parse_f64(spelled) catch { std.Malformed { .. } => return .None }
+    if n - n == 0.0 { .Some(n) } else { .None }
+}
+
+fn whole_in(text: str, radix: u64) -> Option<f64> {
+    let n = 0.0
+    for i in 2..text.len() {
+        let .Some(digit) = hex(text, i, 1) else { return .None }
+        if digit >= radix {
+            return .None
+        }
+        n = n * radix.to_f64() + digit.to_f64()
+    }
+    if n - n == 0.0 { .Some(n) } else { .None }
+}
+
+fn digits_from(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' {
+        end += 1
+    }
+    end - at
+}
+
+fn is_digits(text: str) -> bool {
+    digits_from(text, 0) == text.len()
+}
+
+/// `text` without the white space JavaScript trims at both ends.
+fn js_trimmed(text: str) -> str {
+    let start: u64 = 0
+    while start < text.len() {
+        let c = std.text.decode_char(text, start)
+        if !is_js_space(text[start..start + c.len]) {
+            break
+        }
+        start += c.len
+    }
+    let end = text.len()
+    while end > start {
+        let from = text.floor_char_boundary(end - 1)
+        if !is_js_space(text[from..end]) {
+            break
+        }
+        end = from
+    }
+    text[start..end].clone()
+}
+
+fn is_js_space(c: str) -> bool {
+    match c {
+        " " | "\t" | "\n" | "\r" | "\u{B}" | "\u{C}" | "\u{A0}" | "\u{1680}" | "\u{2028}" | "\u{2029}" | "\u{202F}" | "\u{205F}" | "\u{3000}" | "\u{FEFF}" => true,
+        _ => c >= "\u{2000}" && c <= "\u{200A}",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Third pass: by `type`
+// ---------------------------------------------------------------------------
+
+fn Schema.by_type(s: Schema, node: Node, value: std.json.Value, mut state: Repair) -> Option<std.json.Value> {
+    let changed: Option<std.json.Value> = Option.None
+    if node.all_of is .Some(members) {
+        for member in members {
+            changed = latest(s.repair(Pass.ByType, member, changed ?? value, mut state), changed)
+        }
+    }
+    if node.any_of is .Some(branches) {
+        changed = latest(s.by_type_union(branches, changed ?? value, mut state), changed)
+    }
+    if node.one_of is .Some(branches) {
+        changed = latest(s.by_type_union(branches, changed ?? value, mut state), changed)
+    }
+    let .Some(types) = node.types else { return changed }
+    if types.len() == 1 || !has_any_type(changed ?? value, types) {
+        for name in types {
+            if primitive(changed ?? value, name) is .Some(next) {
+                changed = .Some(next)
+                break
+            }
+        }
+    }
+    if types.contains("object") {
+        changed = latest(s.members(Pass.ByType, node, changed ?? value, mut state), changed)
+    }
+    if types.contains("array") {
+        changed = latest(s.items(Pass.ByType, node, changed ?? value, mut state), changed)
+    }
+    changed
+}
+
+fn Schema.by_type_union(s: Schema, branches: Vec<u32>, value: std.json.Value, mut state: Repair) -> Option<std.json.Value> {
+    for branch in branches {
+        if s.fits_alone(branch, value, mut Walk {}) {
+            return .None
+        }
+    }
+    for branch in branches {
+        if s.repair(Pass.ByType, branch, value, mut state) is .Some(next) && s.fits_alone(branch, next, mut Walk {}) {
+            return .Some(next)
+        }
+    }
+    .None
+}
+
+/// Ajv's `coerceTypes` for one value and one type name.
+fn primitive(value: std.json.Value, name: str) -> Option<std.json.Value> {
+    match name {
+        "number" | "integer" => {
+            match value {
+                std.json.Value.Null => .Some(number_value(0.0)),
+                std.json.Value.Bool { value: flag } => .Some(number_value(if flag { 1.0 } else { 0.0 })),
+                std.json.Value.Str { value: text } => {
+                    if js_trimmed(text).is_empty() {
+                        return .None
+                    }
+                    let .Some(n) = js_number(text) else { return .None }
+                    if name == "number" || is_whole(n) { .Some(number_value(n)) } else { .None }
+                }
+                _ => .None,
+            }
+        }
+        "boolean" => {
+            if value.is_null() || value.as_str() == .Some("false") || value.as_f64() == .Some(0.0) {
+                return .Some(std.json.Value.Bool { value: false })
+            }
+            if value.as_str() == .Some("true") || value.as_f64() == .Some(1.0) {
+                return .Some(std.json.Value.Bool { value: true })
+            }
+            .None
+        }
+        "string" => {
+            match value {
+                std.json.Value.Null => .Some(text_value("")),
+                std.json.Value.Bool { .. } => .Some(text_value(value.encode())),
+                std.json.Value.Number { .. } => .Some(text_value(to_text(value) ?? type_name(value))),
+                _ => .None,
+            }
+        }
+        "null" => {
+            let empty = value.as_str() == .Some("") || value.as_f64() == .Some(0.0) || value.as_bool() == .Some(false)
+            if empty { .Some(std.json.Value.Null) } else { .None }
+        }
+        _ => .None,
+    }
+}

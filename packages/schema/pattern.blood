@@ -1,0 +1,258 @@
+/// serum.schema — JavaScript regular expressions on Blood's engines (pi `packages/schema/src/shared.ts`).
+///
+/// A schema's `pattern` is JavaScript's dialect. It is rewritten once: what JavaScript means by `\d`,
+/// `.`, `$` and so on is spelled out. The linear-time engine runs it when it can. Lookaround and
+/// back-references need the backtracking one, which stops at a step limit, so a hostile pattern
+/// fails to match instead of hanging.
+namespace serum.schema
+
+pub struct JsPattern {
+    pub source: str,
+    engine: PatternEngine,
+}
+
+enum PatternEngine {
+    Linear(regex.Matcher),
+    Backtracking(regex.PcreMatcher),
+}
+
+/// Fails with the reason when neither engine can run it.
+pub fn JsPattern.compile(source: str) -> JsPattern fails { SchemaError } {
+    let text = translated(source)
+    let linear: Option<regex.Matcher> = try {
+        Option.Some(regex.Matcher.compile(text, regex.CompileOptions { budget: regex.BudgetMode.Runtime })?)
+    } catch {
+        regex.Refused { .. } => Option.None,
+    }
+    if move linear is .Some(matcher) {
+        return JsPattern { source: source.clone(), engine: PatternEngine.Linear(matcher) }
+    }
+    let matcher = regex.compile_pcre(text) catch {
+        regex.Refused { why, .. } => fail SchemaError { message: "Invalid regular expression: /$source/: $why" }
+    }
+    JsPattern { source: source.clone(), engine: PatternEngine.Backtracking(matcher) }
+}
+
+/// Whether the pattern matches somewhere in `text`.
+pub fn JsPattern.matches(p: JsPattern, text: str) -> bool {
+    match p.engine {
+        PatternEngine.Linear(m) => regex.is_match(m, text),
+        PatternEngine.Backtracking(m) => m.is_match(std.bytes.of_str(text)),
+    }
+}
+
+const DIGIT: str = "\\x{30}-\\x{39}"
+const NOT_DIGIT: str = "\\x{0}-\\x{2F}\\x{3A}-\\x{10FFFF}"
+const WORD: str = "\\x{30}-\\x{39}\\x{41}-\\x{5A}\\x{5F}\\x{61}-\\x{7A}"
+const NOT_WORD: str = "\\x{0}-\\x{2F}\\x{3A}-\\x{40}\\x{5B}-\\x{5E}\\x{60}\\x{7B}-\\x{10FFFF}"
+const SPACE: str = "\\x{9}-\\x{D}\\x{20}\\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}"
+const NOT_SPACE: str = "\\x{0}-\\x{8}\\x{E}-\\x{1F}\\x{21}-\\x{9F}\\x{A1}-\\x{167F}\\x{1681}-\\x{1FFF}\\x{200B}-\\x{2027}\\x{202A}-\\x{202E}\\x{2030}-\\x{205E}\\x{2060}-\\x{2FFF}\\x{3001}-\\x{FEFE}\\x{FF00}-\\x{10FFFF}"
+
+/// `source` in the dialect both engines share.
+fn translated(source: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let in_class = false
+    while at < source.len() {
+        let c = std.text.decode_char(source, at)
+        let next = at + c.len
+        let byte = source.byte(at)
+        if byte == '\\' {
+            at = push_escape(source, next, in_class, mut out)
+            continue
+        }
+        if in_class {
+            if byte == ']' {
+                in_class = false
+                out.push("]")
+            } else if byte == '[' || byte == '&' || byte == '~' {
+                // Set operations in Blood's dialect, plain characters in JavaScript's.
+                out.push("\\")
+                out.push(source[at..next])
+            } else {
+                out.push(source[at..next])
+            }
+            at = next
+            continue
+        }
+        match byte {
+            '[' => {
+                let rest = source[next..]
+                if rest.starts_with("^]") {
+                    out.push("[\\x{0}-\\x{10FFFF}]")
+                    next += 2
+                } else if rest.starts_with("]") {
+                    out.push("[^\\x{0}-\\x{10FFFF}]")
+                    next += 1
+                } else {
+                    in_class = true
+                    out.push("[")
+                    if rest.starts_with("^") {
+                        out.push("^")
+                        next += 1
+                    }
+                }
+            }
+            '.' => out.push("[^\\x{A}\\x{D}\\x{2028}\\x{2029}]"),
+            '$' => out.push("\\z"),
+            ']' => out.push("\\]"),
+            '}' => out.push("\\}"),
+            '{' => {
+                let end = quantifier_end(source, at)
+                if end > at {
+                    out.push(source[at..end])
+                    next = end
+                } else {
+                    out.push("\\{")
+                }
+            }
+            _ => out.push(source[at..next]),
+        }
+        at = next
+    }
+    out
+}
+
+/// The end of the `{2}`, `{2,}` or `{2,3}` at `at`, or `at` when the brace is just a character.
+fn quantifier_end(source: str, at: u64) -> u64 {
+    let i = at + 1
+    let digits: u64 = 0
+    while i < source.len() && source.byte(i) >= '0' && source.byte(i) <= '9' {
+        i += 1
+        digits += 1
+    }
+    if digits == 0 {
+        return at
+    }
+    if i < source.len() && source.byte(i) == ',' {
+        i += 1
+        while i < source.len() && source.byte(i) >= '0' && source.byte(i) <= '9' {
+            i += 1
+        }
+    }
+    if i < source.len() && source.byte(i) == '}' { i + 1 } else { at }
+}
+
+/// Writes the escape whose letter is at `at` and returns where the source goes on.
+fn push_escape(source: str, at: u64, in_class: bool, mut out: str) -> u64 {
+    if at >= source.len() {
+        out.push("\\")
+        return at
+    }
+    let next = at + std.text.decode_char(source, at).len
+    let set = match source.byte(at) {
+        'd' => DIGIT,
+        'D' => NOT_DIGIT,
+        'w' => WORD,
+        'W' => NOT_WORD,
+        's' => SPACE,
+        'S' => NOT_SPACE,
+        _ => "",
+    }
+    if set.len() > 0 {
+        out.push(if in_class { set } else { "[$set]" })
+        return next
+    }
+    match source.byte(at) {
+        't' | 'n' | 'r' | 'f' | 'v' => out.push(source[at - 1..next]),
+        'b' => out.push(if in_class { "\\x{8}" } else { "(?-u:\\b)" }),
+        'B' => out.push("(?-u:\\B)"),
+        '0' => out.push("\\x{0}"),
+        'c' => {
+            if next < source.len() && is_letter(source.byte(next)) {
+                push_scalar_escape((source.byte(next) & 31).to_u64(), mut out)
+                return next + 1
+            }
+            out.push("\\\\c")
+        }
+        'x' => {
+            if hex(source, next, 2) is .Some(value) {
+                push_scalar_escape(value, mut out)
+                return next + 2
+            }
+            out.push("x")
+        }
+        'u' => return push_unicode_escape(source, next, mut out),
+        'p' | 'P' => {
+            // `\p{Letter}`: the braces belong to the name.
+            let close = source.find_from("}", next) catch { NotFound => next }
+            let end = if close > next { close + 1 } else { next }
+            out.push(source[at - 1..end])
+            return end
+        }
+        'k' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => out.push(source[at - 1..next]),
+        other => {
+            // Any other escaped letter is itself; escaped punctuation stays escaped.
+            if is_letter(other) || other >= 128 {
+                out.push(source[at..next])
+            } else {
+                out.push(source[at - 1..next])
+            }
+        }
+    }
+    next
+}
+
+/// `\u{1F432}`, `\u0041`, or a surrogate pair written as two escapes; `at` is after the `u`.
+fn push_unicode_escape(source: str, at: u64, mut out: str) -> u64 {
+    if at < source.len() && source.byte(at) == '{' {
+        let close = source.find_from("}", at) catch { NotFound => at }
+        if close > at + 1 && hex(source, at + 1, close - at - 1) is .Some(value) {
+            push_scalar_escape(value, mut out)
+            return close + 1
+        }
+    }
+    let .Some(first) = hex(source, at, 4) else {
+        out.push("u")
+        return at
+    }
+    if first >= 0xD800 && first < 0xDC00 && source[at + 4..].starts_with("\\u") {
+        if hex(source, at + 6, 4) is .Some(second) && second >= 0xDC00 && second < 0xE000 {
+            push_scalar_escape(0x10000 + (first - 0xD800) * 1024 + (second - 0xDC00), mut out)
+            return at + 10
+        }
+    }
+    push_scalar_escape(first, mut out)
+    at + 4
+}
+
+fn push_scalar_escape(value: u64, mut out: str) {
+    out.push("\\x{")
+    let digits = "0123456789ABCDEF"
+    let shift: u64 = 24
+    let started = false
+    while shift > 0 {
+        shift -= 4
+        let digit = value >> shift & 15
+        if digit > 0 || started || shift == 0 {
+            started = true
+            out.push(digits[digit..digit + 1])
+        }
+    }
+    out.push("}")
+}
+
+fn is_letter(byte: u8) -> bool {
+    let lower = byte | 0x20
+    lower >= 'a' && lower <= 'z'
+}
+
+/// The `count` hex digits at `at`.
+fn hex(source: str, at: u64, count: u64) -> Option<u64> {
+    if at + count > source.len() || count > 6 {
+        return .None
+    }
+    let value: u64 = 0
+    for i in at..at + count {
+        let byte = source.byte(i)
+        let digit: u8 = if byte >= '0' && byte <= '9' {
+            byte - '0'
+        } else if is_letter(byte) && (byte | 0x20) <= 'f' {
+            (byte | 0x20) - 'a' + 10
+        } else {
+            return .None
+        }
+        value = value * 16 + digit.to_u64()
+    }
+    .Some(value)
+}

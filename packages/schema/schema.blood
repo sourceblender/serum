@@ -1,0 +1,581 @@
+/// serum.schema — JSON Schema validation, drafts 2020-12 and 7 (pi `packages/schema`).
+///
+/// [`Schema.compile`] reads a schema once. [`Schema.check`] says whether a value fits,
+/// [`Schema.errors`] says why not, and [`Schema.parse`] first repairs what a model got slightly wrong
+/// (`"42"` for a number, one value for a list, `null` for an optional field).
+namespace serum.schema
+
+@derive(Copy, std.Eq)
+pub enum Draft {
+    Draft2020,
+    Draft7,
+}
+
+pub struct Options {
+    pub draft: Draft = Draft.Draft2020,
+    /// Documents that a `$ref` may name, by URI.
+    pub schemas: Vec<(str, std.json.Value)> = [],
+    /// A `$ref` that names nothing normally fails `compile`. With this, only values at its place are
+    /// refused: a schema from an MCP server may have a broken corner nobody uses.
+    pub reject_unresolved: bool = false,
+}
+
+/// The schema itself is broken.
+@derive(std.Eq, std.Show)
+pub struct SchemaError {
+    pub message: str,
+}
+
+/// One thing wrong with a value: where (a JSON Pointer, "" for the value itself), which keyword, why.
+@derive(std.Eq, std.Show)
+pub struct ValidationError {
+    pub path: str,
+    pub keyword: str,
+    pub message: str,
+}
+
+/// A schema ready to check values.
+pub struct Schema {
+    draft: Draft,
+    root: u32,
+    nodes: Vec<Node>,
+    patterns: Vec<JsPattern>,
+    /// Document URIs, for `$dynamicRef`.
+    bases: Vec<str>,
+    /// `$dynamicAnchor`s as "document index#name"; empty unless a `$dynamicRef` needs them.
+    dynamic_anchors: std.Map<str, u32>,
+}
+
+/// A place in one of the documents: the root schema is document 0.
+struct Place {
+    doc: u64,
+    pointer: str,
+}
+
+const ROOT_URI: str = "https://json-schema.invalid/root.json"
+
+struct Compiler {
+    draft: Draft,
+    reject_unresolved: bool,
+    uris: Vec<str> = [],
+    loaded: Vec<bool> = [],
+    nodes: Vec<Node> = [],
+    patterns: Vec<JsPattern> = [],
+    pattern_index: std.Map<str, u32> = std.Map.new(),
+    bases: Vec<str> = [],
+    base_index: std.Map<str, u32> = std.Map.new(),
+    /// Node by place.
+    placed: std.Map<str, u32> = std.Map.new(),
+    /// Document URI by place, for every schema object found by `index`.
+    base_of: std.Map<str, str> = std.Map.new(),
+    /// Places by URI, by "URI#anchor", and the dynamic anchors among those.
+    resources: std.Map<str, Place> = std.Map.new(),
+    anchors: std.Map<str, Place> = std.Map.new(),
+    dynamic_anchors: std.Map<str, Place> = std.Map.new(),
+    uses_dynamic: bool = false,
+}
+
+/// Reads `schema`. Fails when it is malformed, or when a `$ref` names nothing (see [`Options`]).
+pub fn Schema.compile(schema: std.json.Value, options: Options) -> Schema fails { SchemaError } {
+    let docs: Vec<std.json.Value> = [schema.clone()]
+    let c = Compiler {
+        draft: options.draft,
+        reject_unresolved: options.reject_unresolved,
+        uris: [ROOT_URI],
+        loaded: [true],
+    }
+    for (uri, document) in options.schemas {
+        docs.push(document.clone())
+        c.uris.push(document_of(resolve_uri(uri, ROOT_URI)))
+        c.loaded.push(false)
+    }
+    c.resources.insert(ROOT_URI.clone(), Place { doc: 0, pointer: "" })
+    c.index(docs[0], Place { doc: 0, pointer: "" }, ROOT_URI)
+    let root = c.node(docs, docs[0], Place { doc: 0, pointer: "" }, ROOT_URI)?
+
+    let anchors: std.Map<str, u32> = std.Map.new()
+    if c.uses_dynamic {
+        // Compiling one may load a document with more of them.
+        let at: u64 = 0
+        while at < c.dynamic_anchors.len() {
+            let key = c.dynamic_anchors.keys_view()[at].clone()
+            let place = c.dynamic_anchors.values_view()[at].clone()
+            at += 1
+            let hash = key.find("#") catch { NotFound => key.len() }
+            let base = key[0..hash].clone()
+            let found = value_at(docs, place)
+            if found is .Some(value) {
+                let id = c.node(docs, value, place, base)?
+                anchors.insert("${c.base(base)}${key[hash..]}", id)
+            }
+        }
+    }
+    c.stop_endless()?
+    Schema {
+        draft: c.draft,
+        root,
+        nodes: std.mem.take(mut c.nodes),
+        patterns: std.mem.take(mut c.patterns),
+        bases: std.mem.take(mut c.bases),
+        dynamic_anchors: anchors,
+    }
+}
+
+fn place_key(place: Place) -> str {
+    "${place.doc}${place.pointer}"
+}
+
+fn Place.child(place: Place, key: str) -> Place {
+    Place { doc: place.doc, pointer: pointer(place.pointer, key) }
+}
+
+/// `path` extended by one JSON Pointer step.
+fn pointer(path: str, key: str) -> str {
+    "$path/${key.replace("~", "~0").replace("/", "~1")}"
+}
+
+fn resolve_uri(reference: str, base: str) -> str {
+    try {
+        std.url.resolve(base, reference)?.href()
+    } catch {
+        // A URN base takes only a fragment.
+        std.Malformed { .. } => if reference.starts_with("#") { "${document_of(base)}$reference" } else { reference.clone() },
+    }
+}
+
+fn document_of(uri: str) -> str {
+    let hash = uri.find("#") catch { NotFound => uri.len() }
+    uri[0..hash].clone()
+}
+
+fn text_at(schema: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = schema.get_view(key) else { return .None }
+    value.as_str()
+}
+
+fn number_at(schema: std.json.Value, key: str) -> Option<f64> {
+    let .Some(value) = schema.get_view(key) else { return .None }
+    value.as_f64()
+}
+
+fn texts_in(value: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if value is std.json.Value.List { items } {
+        for item in items.view_of() {
+            if item.as_str() is .Some(text) {
+                out.push(text)
+            }
+        }
+    }
+    out
+}
+
+/// The value at `place`.
+fn value_at(docs: [std.json.Value], place: Place) -> Option<view std.json.Value> from { docs } {
+    let value: Option<view std.json.Value> = .Some(docs[place.doc])
+    let at: u64 = 0
+    while at < place.pointer.len() {
+        let end = place.pointer.find_from("/", at + 1) catch { NotFound => place.pointer.len() }
+        let key = place.pointer[at + 1..end].clone().replace("~1", "/").replace("~0", "~")
+        let .Some(inside) = value else { return .None }
+        value = if inside.is_array() {
+            let position = std.num.parse_u64(key) catch { std.Malformed { .. } | std.Overflow => std.u64.MAX }
+            inside.at_view(position)
+        } else {
+            inside.get_view(key)
+        }
+        at = end
+    }
+    value
+}
+
+const SCHEMA_KEYWORDS: [str; 12] = ["additionalProperties", "propertyNames", "contains", "not", "if", "then", "else", "unevaluatedProperties", "unevaluatedItems", "additionalItems", "contentSchema", "items"]
+const MAP_KEYWORDS: [str; 6] = ["properties", "patternProperties", "$$defs", "definitions", "dependentSchemas", "dependencies"]
+const LIST_KEYWORDS: [str; 5] = ["allOf", "anyOf", "oneOf", "prefixItems", "items"]
+
+/// Records the identifiers in `schema`. Only keywords that hold schemas are walked: an `$id` inside
+/// `enum` or an unknown keyword names nothing.
+fn Compiler.index(mut c: Compiler, schema: std.json.Value, place: Place, base: str) {
+    if !schema.is_object() || c.base_of.contains(place_key(place)) {
+        return
+    }
+    let own = base.clone()
+    let draft7 = c.draft == Draft.Draft7
+    // In draft 7 a `$ref` turns off every keyword beside it.
+    let only_ref = draft7 && text_at(schema, "$$ref").is_some()
+    if !only_ref && text_at(schema, "$$id") is .Some(id) {
+        if draft7 && id.starts_with("#") {
+            c.anchors.insert("${document_of(own)}$id", place.clone())
+        } else {
+            let uri = resolve_uri(id, own)
+            own = document_of(uri)
+            c.resources.insert(own.clone(), place.clone())
+            if uri.len() > own.len() + 1 {
+                c.anchors.insert(uri, place.clone())
+            }
+        }
+    }
+    c.base_of.insert(place_key(place), own.clone())
+    if only_ref {
+        return
+    }
+    if !draft7 {
+        if text_at(schema, "$$anchor") is .Some(name) {
+            c.anchors.insert("$own#$name", place.clone())
+        }
+        if text_at(schema, "$$dynamicAnchor") is .Some(name) {
+            c.anchors.insert("$own#$name", place.clone())
+            c.dynamic_anchors.insert("$own#$name", place.clone())
+        }
+    }
+    for key in SCHEMA_KEYWORDS {
+        if schema.get_view(key) is .Some(child) {
+            c.index(child, place.child(key), own)
+        }
+    }
+    for key in MAP_KEYWORDS {
+        if schema.get_view(key) is .Some(std.json.Value.Object { keys, values }) {
+            let inside = place.child(key)
+            for i in 0..keys.view_of().len() {
+                c.index(values.view_of()[i], inside.child(keys.view_of()[i]), own)
+            }
+        }
+    }
+    for key in LIST_KEYWORDS {
+        if schema.get_view(key) is .Some(std.json.Value.List { items }) {
+            let inside = place.child(key)
+            for i in 0..items.view_of().len() {
+                c.index(items.view_of()[i], inside.child("$i"), own)
+            }
+        }
+    }
+}
+
+/// The index of document URI `uri` in the finished schema's `bases`.
+fn Compiler.base(mut c: Compiler, uri: str) -> u32 {
+    if c.base_index.get_cloned(uri) is .Some(id) {
+        return id
+    }
+    let id = c.bases.len().to_u32()
+    c.bases.push(uri.clone())
+    c.base_index.insert(uri.clone(), id)
+    id
+}
+
+/// Whether `$ref` text led somewhere.
+struct Target {
+    place: Place,
+    base: str,
+}
+
+fn Compiler.find(mut c: Compiler, docs: [std.json.Value], reference: str, base: str) -> Target fails { SchemaError } {
+    let uri = resolve_uri(reference, base)
+    let document = document_of(uri)
+    let fragment = ""
+    if uri.len() > document.len() {
+        std.url.decode_component(uri[document.len() + 1..], mut fragment) catch {
+            std.Malformed { .. } => fail SchemaError { message: "Unresolved $$ref $reference" }
+        }
+    }
+    if !c.resources.contains(document) {
+        for i in 1..c.uris.len() {
+            if c.uris[i] == document && !c.loaded[i] {
+                c.loaded[i] = true
+                let place = Place { doc: i, pointer: "" }
+                c.resources.insert(document.clone(), place.clone())
+                c.index(docs[i], place, document)
+            }
+        }
+    }
+    let .Some(root) = c.resources.get_cloned(document) else {
+        fail SchemaError { message: "Unresolved $$ref $reference (no schema registered for $document)" }
+    }
+    if fragment.is_empty() {
+        return Target { place: root, base: document }
+    }
+    if !fragment.starts_with("/") {
+        let .Some(place) = c.anchors.get_cloned("$document#$fragment") else {
+            fail SchemaError { message: "Unresolved $$ref $reference (no anchor $fragment in $document)" }
+        }
+        let found = c.base_of.get_cloned(place_key(place)) ?? document
+        return Target { place, base: found }
+    }
+    // Each step may enter a document with its own `$id`.
+    let place = root
+    let own = document.clone()
+    for step in fragment[1..].clone().split("/") {
+        place = place.child(step.clone().replace("~1", "/").replace("~0", "~"))
+        own = c.base_of.get_cloned(place_key(place)) ?? own
+    }
+    if value_at(docs, place).is_none() {
+        fail SchemaError { message: "Unresolved $$ref #$fragment in $document" }
+    }
+    Target { place, base: own }
+}
+
+/// The node of the schema at `place`, compiled on first use.
+fn Compiler.node(mut c: Compiler, docs: [std.json.Value], schema: std.json.Value, place: Place, base: str) -> u32 fails { SchemaError } {
+    let key = place_key(place)
+    if c.placed.get_cloned(key) is .Some(id) {
+        return id
+    }
+    let id = c.nodes.len().to_u32()
+    c.nodes.push(Node {})
+    c.placed.insert(key.clone(), id)
+    let own = c.base_of.get_cloned(key) ?? base
+    let node = match schema {
+        std.json.Value.Bool { value } => Node { kind: if value { NodeKind.Keywords } else { NodeKind.Never } },
+        std.json.Value.Object { .. } => c.read(docs, schema, place, own)?,
+        _ => fail SchemaError { message: "A schema must be an object or a boolean, got ${json_text(schema)}" },
+    }
+    node.base = c.base(own)
+    c.nodes[id.to_u64()] = node
+    id
+}
+
+/// The node of the schema under `key`, when there is one.
+fn Compiler.child(mut c: Compiler, docs: [std.json.Value], schema: std.json.Value, key: str, place: Place, base: str) -> Option<u32> fails { SchemaError } {
+    let .Some(value) = schema.get_view(key) else { return .None }
+    .Some(c.node(docs, value, place.child(key), base)?)
+}
+
+fn Compiler.list(mut c: Compiler, docs: [std.json.Value], schema: std.json.Value, key: str, place: Place, base: str) -> Option<Vec<u32>> fails { SchemaError } {
+    let .Some(value) = schema.get_view(key) else { return .None }
+    let std.json.Value.List { items } = value else { return .None }
+    let inside = place.child(key)
+    let out: Vec<u32> = []
+    for i in 0..items.view_of().len() {
+        out.push(c.node(docs, items.view_of()[i], inside.child("$i"), base)?)
+    }
+    .Some(out)
+}
+
+fn Compiler.pattern(mut c: Compiler, source: str) -> u32 fails { SchemaError } {
+    if c.pattern_index.get_cloned(source) is .Some(id) {
+        return id
+    }
+    let id = c.patterns.len().to_u32()
+    c.patterns.push(JsPattern.compile(source)?)
+    c.pattern_index.insert(source.clone(), id)
+    id
+}
+
+fn Compiler.read(mut c: Compiler, docs: [std.json.Value], s: std.json.Value, place: Place, base: str) -> Node fails { SchemaError } {
+    let node = Node {}
+    let draft7 = c.draft == Draft.Draft7
+
+    if text_at(s, "$$ref") is .Some(reference) {
+        node.reference = .Some(reference.clone())
+        let found: std.Result<Target, SchemaError> = try c.find(docs, reference, base)
+        match found {
+            .Ok(target) => {
+                if value_at(docs, target.place) is .Some(value) {
+                    node.target = .Some(c.node(docs, value, target.place, target.base)?)
+                }
+            }
+            .Err(error) => {
+                if !c.reject_unresolved {
+                    fail error.clone()
+                }
+                let id = c.nodes.len().to_u32()
+                c.nodes.push(Node { kind: NodeKind.Unresolved })
+                node.target = .Some(id)
+            }
+        }
+        if draft7 {
+            return node
+        }
+    }
+    if !draft7 && text_at(s, "$$dynamicRef") is .Some(reference) {
+        c.read_dynamic(docs, reference, base, mut node)?
+    }
+
+    if s.get_view("type") is .Some(value) {
+        node.type_is_list = value.is_array()
+        node.types = .Some(if value.is_array() {
+            let names: Vec<str> = []
+            for i in 0..value.len() {
+                if value.at_view(i) is .Some(name) {
+                    names.push(name.as_str() ?? json_text(name))
+                }
+            }
+            names
+        } else {
+            [value.as_str() ?? json_text(value)]
+        })
+    }
+    if s.get_view("enum") is .Some(std.json.Value.List { items }) {
+        node.allowed = .Some(items.view_of().to_vec())
+    }
+    if s.get_view("const") is .Some(value) {
+        node.constant = .Some(value.to_owned())
+    }
+
+    node.min_length = number_at(s, "minLength")
+    node.max_length = number_at(s, "maxLength")
+    if text_at(s, "pattern") is .Some(source) {
+        node.pattern = .Some(c.pattern(source)?)
+    }
+    node.minimum = number_at(s, "minimum")
+    node.maximum = number_at(s, "maximum")
+    node.exclusive_minimum = number_at(s, "exclusiveMinimum")
+    node.exclusive_maximum = number_at(s, "exclusiveMaximum")
+    node.multiple_of = number_at(s, "multipleOf")
+
+    c.read_object(docs, s, place, base, mut node)?
+    c.read_array(docs, s, place, base, mut node)?
+
+    node.all_of = c.list(docs, s, "allOf", place, base)?
+    node.any_of = c.list(docs, s, "anyOf", place, base)?
+    node.one_of = c.list(docs, s, "oneOf", place, base)?
+    node.not_ = c.child(docs, s, "not", place, base)?
+    node.if_ = c.child(docs, s, "if", place, base)?
+    if node.if_.is_some() {
+        node.then_ = c.child(docs, s, "then", place, base)?
+        node.else_ = c.child(docs, s, "else", place, base)?
+    }
+    if !draft7 {
+        node.unevaluated_properties = c.child(docs, s, "unevaluatedProperties", place, base)?
+        node.unevaluated_items = c.child(docs, s, "unevaluatedItems", place, base)?
+    }
+    node
+}
+
+/// A `$dynamicRef` is dynamic only when its plain target carries that `$dynamicAnchor`.
+fn Compiler.read_dynamic(mut c: Compiler, docs: [std.json.Value], reference: str, base: str, mut node: Node) fails { SchemaError } {
+    let found: std.Result<Target, SchemaError> = try c.find(docs, reference, base)
+    let target = match found {
+        .Ok(target) => target,
+        .Err(error) => {
+            if !c.reject_unresolved {
+                fail error.clone()
+            }
+            let id = c.nodes.len().to_u32()
+            c.nodes.push(Node { kind: NodeKind.Unresolved })
+            node.dynamic = .Some(DynamicRef { name: "", fallback: id })
+            return
+        }
+    }
+    let uri = resolve_uri(reference, base)
+    let hash = document_of(uri).len()
+    let name = if uri.len() > hash { uri[hash + 1..].clone() } else { "" }
+    let .Some(value) = value_at(docs, target.place) else { return }
+    let bookended = name.len() > 0 && !name.starts_with("/") && (text_at(value, "$$dynamicAnchor") ?? "") == name
+    if bookended {
+        c.uses_dynamic = true
+    } else {
+        name = ""
+    }
+    node.dynamic = .Some(DynamicRef { name, fallback: c.node(docs, value, target.place, target.base)? })
+}
+
+fn Compiler.read_object(mut c: Compiler, docs: [std.json.Value], s: std.json.Value, place: Place, base: str, mut node: Node) fails { SchemaError } {
+    node.declares_properties = s.get_view("properties").is_some()
+    node.declares_patterns = s.get_view("patternProperties").is_some()
+    if s.get_view("properties") is .Some(std.json.Value.Object { keys, values }) {
+        let inside = place.child("properties")
+        for i in 0..keys.view_of().len() {
+            let key = keys.view_of()[i]
+            node.properties.insert(key.clone(), c.node(docs, values.view_of()[i], inside.child(key), base)?)
+        }
+    }
+    if s.get_view("patternProperties") is .Some(std.json.Value.Object { keys, values }) {
+        let inside = place.child("patternProperties")
+        for i in 0..keys.view_of().len() {
+            let source = keys.view_of()[i]
+            node.pattern_properties.push(PatternRule {
+                pattern: c.pattern(source)?,
+                node: c.node(docs, values.view_of()[i], inside.child(source), base)?,
+            })
+        }
+    }
+    node.additional = c.child(docs, s, "additionalProperties", place, base)?
+    if s.get_view("required") is .Some(value) {
+        node.required = texts_in(value)
+    }
+    node.property_names = c.child(docs, s, "propertyNames", place, base)?
+    node.min_properties = number_at(s, "minProperties")
+    node.max_properties = number_at(s, "maxProperties")
+    if c.draft != Draft.Draft7 {
+        if s.get_view("dependentRequired") is .Some(std.json.Value.Object { keys, values }) {
+            for i in 0..keys.view_of().len() {
+                node.dependent_required.push((keys.view_of()[i].clone(), texts_in(values.view_of()[i])))
+            }
+        }
+        if s.get_view("dependentSchemas") is .Some(std.json.Value.Object { keys, values }) {
+            let inside = place.child("dependentSchemas")
+            for i in 0..keys.view_of().len() {
+                let key = keys.view_of()[i]
+                node.dependent_schemas.push((key.clone(), c.node(docs, values.view_of()[i], inside.child(key), base)?))
+            }
+        }
+    }
+    if s.get_view("dependencies") is .Some(std.json.Value.Object { keys, values }) {
+        let inside = place.child("dependencies")
+        for i in 0..keys.view_of().len() {
+            let key = keys.view_of()[i]
+            let value = values.view_of()[i]
+            if value.is_array() {
+                node.dependent_required.push((key.clone(), texts_in(value)))
+            } else {
+                node.dependent_schemas.push((key.clone(), c.node(docs, value, inside.child(key), base)?))
+            }
+        }
+    }
+}
+
+fn Compiler.read_array(mut c: Compiler, docs: [std.json.Value], s: std.json.Value, place: Place, base: str, mut node: Node) fails { SchemaError } {
+    node.declares_items = s.get_view("items").is_some() || (c.draft != Draft.Draft7 && s.get_view("prefixItems").is_some())
+    node.prefix = c.list(docs, s, "items", place, base)?
+    if node.prefix.is_some() {
+        node.rest = c.child(docs, s, "additionalItems", place, base)?
+        node.rest_is_additional = true
+    } else {
+        if c.draft != Draft.Draft7 {
+            node.prefix = c.list(docs, s, "prefixItems", place, base)?
+        }
+        node.rest = c.child(docs, s, "items", place, base)?
+    }
+    node.min_items = number_at(s, "minItems")
+    node.max_items = number_at(s, "maxItems")
+    node.unique_items = if s.get_view("uniqueItems") is .Some(value) { value.as_bool() == .Some(true) } else { false }
+    node.contains = c.child(docs, s, "contains", place, base)?
+    if c.draft != Draft.Draft7 {
+        node.min_contains = number_at(s, "minContains") ?? 1.0
+        node.max_contains = number_at(s, "maxContains")
+    }
+}
+
+/// Finds schemas that apply themselves to the same value again. Pi recurses on those until the stack
+/// runs out and reports that error; here the stack would take the program with it.
+fn Compiler.stop_endless(mut c: Compiler) fails { SchemaError } {
+    // 0 unseen, 1 on the current path, 2 done.
+    let state: Vec<u8> = Vec.filled(c.nodes.len(), 0)
+    for start in 0..c.nodes.len() {
+        if state[start] != 0 {
+            continue
+        }
+        let path: Vec<(u64, Vec<u32>)> = [(start, c.nodes[start].in_place())]
+        state[start] = 1
+        while path.len() > 0 {
+            let top = path.len() - 1
+            let at = path[top].0
+            if path[top].1.is_empty() {
+                state[at] = 2
+                path.truncate(top)
+                continue
+            }
+            let next = (path[top].1.pop() catch { NotFound => 0 }).to_u64()
+            if state[next] == 1 {
+                if !c.reject_unresolved {
+                    fail SchemaError { message: "The schema refers to itself without end" }
+                }
+                c.nodes[at].kind = NodeKind.Endless
+                path[top].1.clear()
+            } else if state[next] == 0 {
+                state[next] = 1
+                path.push((next, c.nodes[next].in_place()))
+            }
+        }
+    }
+}
