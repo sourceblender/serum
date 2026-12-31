@@ -542,8 +542,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Commands (pi `runner.ts` `resolveRegisteredCommands`, `agent-session.ts` `_tryExecuteExtensionCommand`): the
     names, the arguments, errors and exit codes are those of pi 1.12.0, side by side.
   - Different: `getCommands` also lists `llama` and `mcp` in pi, its two built-in extensions.
+  - As in pi, a second message from a command needs `deliverAs`, or it is refused.
   - Different: what a command asks with `pi.sendUserMessage` is sent when the command is done, one after another, and
-    `serum run` waits for the answers. `pi -p` ends at once: pi 1.12.0 never sent the request, and dropped a second.
+    `serum run` waits for the answers. `pi -p` ends at once, and pi 1.12.0 never sent the request.
   - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. When the run is stopped,
     the programs it started have one second to end, pi gives them five, because Serum itself ends after two. What an
     extension starts after that, to clean up, isn't hurried. Timers only run during a call, so one can't tick

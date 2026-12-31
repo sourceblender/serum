@@ -6,7 +6,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Ask twice",
 		handler: async () => {
 			pi.sendUserMessage("one");
-			pi.sendUserMessage("two");
+			pi.sendUserMessage("two", { deliverAs: "followUp" });
 		},
 	});
 }
