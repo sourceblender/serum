@@ -265,8 +265,8 @@ See [README.md](README.md) for how to read and update a row.
 | M215 | todo | thinkingTokenBudgetField caps reasoning tokens with the vLLM, Qwen/SGLang or llama.cpp field name | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | requests are right (ai/compat_tests); can't be set until models.json is read |
 | M216 | todo | supportsThinkingTokenBudget is an alias for the vLLM budget field | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | requests are right (ai/compat_tests); can't be set until models.json is read |
 | M217 | todo | supportsOpenAIGrammarTools sends Lark or regex grammar tools; otherwise they become function tools | models-configuration.md:220 | ai/constrained-sampling | - |
-| M218 | todo | supportsMidConvoSystemMessages sends later system messages in place; otherwise they fold into the first one | models-configuration.md:220 | ai/transcript-tool-changes, ai/providers | - |
-| M219 | todo | supportsMidConvoToolAdditions lets later system messages introduce tools | models-configuration.md:220 | ai/transcript-tool-changes | - |
+| M218 | todo | supportsMidConvoSystemMessages sends later system messages in place; otherwise they fold into the first one | models-configuration.md:220 | ai/transcript-tool-changes, ai/providers | requests are right (ai/transcript_tests "request:"); the setting can't be set from a models file yet |
+| M219 | todo | supportsMidConvoToolAdditions lets later system messages introduce tools | models-configuration.md:220 | ai/transcript-tool-changes | as M218 |
 | M220 | todo | supportsStrictMode (default false) sends the strict field on tools | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/cache-retention | - |
 | M221 | todo | cacheControlFormat "anthropic" puts cache markers on the system prompt, last tool and last message text | models-configuration.md:220 | ai/openai-completions-cache-control-format | - |
 | M222 | todo | sendSessionAffinityHeaders sends session-affinity headers (default only for OpenRouter) | models-configuration.md:220 | ai/openai-completions-prompt-cache | - |

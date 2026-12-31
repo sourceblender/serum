@@ -41,50 +41,6 @@ fn declarations(tools: Vec<AgentTool>) -> Vec<serum.ai.Tool> {
     out
 }
 
-fn has_declaration(list: Vec<serum.ai.Tool>, name: str) -> bool {
-    for tool in list {
-        if tool.name == name {
-            return true
-        }
-    }
-    false
-}
-
-/// pi's `getToolStateChanges(...).toolsAdded/toolsRemoved` both empty.
-fn same_declarations(current: Vec<serum.ai.Tool>, next: Vec<serum.ai.Tool>) -> bool {
-    for tool in current.clone() {
-        if !has_declaration(next, tool.name.clone()) {
-            return false
-        }
-    }
-    for tool in next {
-        if !has_declaration(current, tool.name.clone()) {
-            return false
-        }
-    }
-    true
-}
-
-/// The tool declarations the transcript currently carries: those of the most recent system
-/// message that declares any (pi `getCurrentTools`).
-fn declared_tools(messages: Vec<serum.ai.Message>) -> Vec<serum.ai.Tool> {
-    let best: Option<serum.ai.SystemMessage> = Option.None
-    for message in messages {
-        match message {
-            serum.ai.Message.System(system) => {
-                if system.tools.len() > 0 {
-                    best = .Some(system.clone())
-                }
-            }
-            _ => (),
-        }
-    }
-    match best {
-        .Some(system) => system.tools.clone(),
-        .None => Vec.new<serum.ai.Tool>(),
-    }
-}
-
 /// Index of the last pending system message, if any (pi's `systemIndex`).
 fn last_system_index(pending: Vec<serum.ai.Message>) -> Option<u64> {
     let found: Option<u64> = Option.None
@@ -112,110 +68,41 @@ fn first_non_system_index(pending: Vec<serum.ai.Message>) -> u64 {
     pending.len()
 }
 
-/// Declare the executable tool loadout to the model before a request (pi `declareToolChanges`).
-///
-/// Adaptation: pi announces a `toolsAdded`/`toolsRemoved` delta on a system message; serum.ai's
-/// `SystemMessage` carries the full declaration list, so the delta becomes "the transcript declares
-/// exactly `context.tools`": a pending system message's tool field is intent and is replaced (or
-/// cleared when there is no change), and otherwise a system message is inserted before the first
-/// non-system pending message.
+/// Tell the model which tools came and went since the last request (pi `declareToolChanges`). A system
+/// message about to be sent carries the news, whatever it said about tools itself: the tools that can
+/// run win. Without one, a message that says only this goes in front of the prompts.
 pub fn declare_tool_changes(context: AgentContext, move pending: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> needs { std.sys.Clock } {
-    let executable = declarations(context.tools.clone())
-    let system_index = last_system_index(pending.clone())
-
-    // Baseline: the transcript plus the pending messages, with a pending system message's tool
-    // field treated as intent (cleared), so replay always yields exactly `context.tools`.
-    let baseline: Vec<serum.ai.Message> = Vec.new()
-    for message in context.messages {
-        baseline.push(message.clone())
+    let at = last_system_index(pending.clone())
+    let told = context.messages.clone()
+    for i in 0..pending.len() {
+        told.push(if Option.Some(i) == at { with_tool_changes(pending[i], serum.ai.ToolChanges {}) } else { pending[i].clone() })
     }
-    let index: u64 = 0
-    for message in pending.clone() {
-        let cleared = match message {
-            serum.ai.Message.System(system) => {
-                match system_index {
-                    .Some(found) => {
-                        if found == index {
-                            serum.ai.Message.System(serum.ai.SystemMessage {
-                                content: system.content.clone(),
-                                tools: Vec.new<serum.ai.Tool>(),
-                                timestamp: system.timestamp,
-                            })
-                        } else {
-                            serum.ai.Message.System(system.clone())
-                        }
-                    }
-                    .None => serum.ai.Message.System(system.clone()),
-                }
-            }
-            other => other.clone(),
-        }
-        baseline.push(cleared)
-        index += 1
+    let changes = serum.ai.tool_changes(serum.ai.current_tools(told), declarations(context.tools.clone()))
+    let unchanged = changes.added.is_empty() && changes.removed.is_empty()
+    if at is .Some(place) {
+        pending[place] = with_tool_changes(pending[place], changes)
+        return pending
     }
+    if unchanged {
+        return pending
+    }
+    let update = serum.ai.Message.System(serum.ai.SystemMessage { timestamp: now_ms() })
+    let place = first_non_system_index(pending.clone())
+    let out = pending.slice(0, place)
+    out.push(with_tool_changes(update, changes))
+    out.append_cloned(pending.slice(place, pending.len()))
+    out
+}
 
-    let unchanged = same_declarations(declared_tools(baseline), executable.clone())
-
-    match system_index {
-        .Some(found) => {
-            let pending_system = pending.get_cloned(found) ?? serum.ai.Message.System(serum.ai.SystemMessage {})
-            let declares_nothing = match pending_system {
-                serum.ai.Message.System(system) => system.tools.len() == 0,
-                _ => true,
-            }
-            if unchanged && declares_nothing {
-                return pending
-            }
-            let tools = if unchanged {
-                Vec.new<serum.ai.Tool>()
-            } else {
-                executable
-            }
-            let out: Vec<serum.ai.Message> = Vec.new()
-            let at: u64 = 0
-            for message in pending {
-                if at == found {
-                    match message {
-                        serum.ai.Message.System(system) => {
-                            out.push(serum.ai.Message.System(serum.ai.SystemMessage {
-                                content: system.content.clone(),
-                                tools: tools.clone(),
-                                timestamp: system.timestamp,
-                            }))
-                        }
-                        other => out.push(other.clone()),
-                    }
-                } else {
-                    out.push(message.clone())
-                }
-                at += 1
-            }
-            out
-        }
-        .None => {
-            if unchanged {
-                return pending
-            }
-            let update = serum.ai.Message.System(serum.ai.SystemMessage {
-                content: "",
-                tools: executable,
-                timestamp: now_ms(),
-            })
-            let insert_at = first_non_system_index(pending.clone())
-            let out: Vec<serum.ai.Message> = Vec.new()
-            let at: u64 = 0
-            for message in pending {
-                if at == insert_at {
-                    out.push(update.clone())
-                }
-                out.push(message.clone())
-                at += 1
-            }
-            if insert_at == out.len() {
-                out.push(update)
-            }
-            out
-        }
+/// `message` with these tool changes in place of its own (pi `withToolChanges`).
+fn with_tool_changes(message: serum.ai.Message, changes: serum.ai.ToolChanges) -> serum.ai.Message {
+    match message {
+        serum.ai.Message.System(system) => serum.ai.Message.System(serum.ai.SystemMessage {
+            tools_added: changes.added.clone(),
+            tools_removed: changes.removed.clone(),
+            ..system.clone()
+        }),
+        other => other.clone(),
     }
 }
 
