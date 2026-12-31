@@ -61,18 +61,21 @@ serum chat
 serum chat "find the failing test and fix it"
 ```
 
-in the editor, Enter sends the prompt, Alt+Enter or a trailing backslash and Enter adds a line, and
-Esc closes the view. Ctrl+C clears the draft. Press it twice within half a second to close.
-after you send, you can scroll through the reply and tool output.
+Enter sends the prompt. Alt+Enter, or Enter after a trailing backslash, adds a line.
+The editor comes back after each answer. Esc or Ctrl+C cancels a running answer and
+keeps the conversation open. In the editor, Esc closes the view and Ctrl+C clears
+the draft. Press Ctrl+C twice within half a second to close.
 
 | Key | What it does |
 |---|---|
-| `PgUp`, `PgDn` | scroll |
-| `Home`, `End` | first line, last line |
-| `q` | cancel while it's running, close when it's done |
+| `PgUp`, `PgDn` | scroll the conversation |
+| `Home`, `End` | jump to the start or end while an answer is running |
 
-you get one prompt per visit. it uses the model from `LITELLM_MODEL`, or your provider's usual one.
-`--model` and the tool flags are for `serum run` only.
+Sessions are saved by default. Use `serum chat -c` to resume the latest session in
+this folder, `--session` to open a saved session by path or ID, or `--no-session` to
+chat without saving. Send `/compact` to summarize the older part of the conversation.
+The model comes from `LITELLM_MODEL` or the provider default. The model and tool
+selection flags are available in `serum run`.
 
 ## choose its tools
 
