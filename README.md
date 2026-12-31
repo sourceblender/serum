@@ -1,29 +1,57 @@
 # Serum
 
-Serum is a coding-agent harness written in [Blood](https://github.com/anomalyco/blood). It is an independent implementation that uses [Pi](https://pi.dev) as a behavioral reference, aiming at feature parity, then diverges toward a harness designed around Blood's packages, effects, and capability model.
+[![CI](https://github.com/sourceblender/serum/actions/workflows/ci.yml/badge.svg)](https://github.com/sourceblender/serum/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Status: pre-alpha.** The workspace is a package skeleton. APIs, CLI flags, and on-disk formats will change without notice until the first alpha.
+Serum is a coding-agent harness written in [Blood](https://github.com/anomalyco/blood).
+It is an independent implementation that uses [Pi](https://pi.dev) as a behavioral
+reference, aiming at feature parity, then diverges toward a harness designed around
+Blood's packages, effects, and capability model.
 
-## What Serum is
+Blood has no crates.io or npm equivalent for this project. This Git repository is
+the distribution point: clone it, build with the pinned Blood toolchain, and follow
+`main`.
 
-Pi is a minimal, extensible agent harness: an agent loop, model providers, tools, a terminal UI, and MCP. Serum ports that user-visible behavior into Blood, reusing Blood libraries where they already cover the job (`http`, `mcp`, `tui`, and the standard library).
+**Status: pre-alpha.** APIs, CLI flags, and on-disk formats will change without
+notice until the first alpha. `serum run "prompt"` streams tokens through a
+LiteLLM gateway, and the default tools are `read`, `bash`, `edit`, and `write`.
+`serum chat "prompt"` shows one reply in a scrollable terminal view. Typing the
+next prompt there, MCP tool wiring, and most of Pi's remaining CLI surface are
+still in progress. See [docs/CLONE-MAP.md](docs/CLONE-MAP.md) for the port plan
+and the divergence log, and [docs/parity/](docs/parity/README.md) for the
+capability checklist.
 
-The Blood workspace currently mirrors Pi's package boundaries:
+## What you can do today
+
+- Stream one prompt with `serum run "prompt"`
+- Read one reply in a scrollable terminal view with `serum chat "prompt"`
+- Emit Pi's JSONL event stream with `--mode json`
+- List gateway models with `--list-models`
+- Run the built-in tools during a prompt: `read`, `bash`, `edit`, `write`
+- Start the first stdio RPC slice with `--mode rpc` (`get_messages` on an idle
+  process; prompt submission, session loading, and live run events are pending)
+
+`grep`, `find`, and `ls` are off unless you ask for them. For a one-shot run,
+`--tools read,grep,find,ls` selects built-in tools. Use `--tools +grep,-write` to
+change the defaults, `--exclude-tools 'w*'` to filter the result, or `--no-tools`
+to start with an empty selection.
+
+## Packages
 
 | Package | Role |
 |---|---|
-| [`packages/serum`](packages/serum) | CLI entry point |
+| [`packages/serum`](packages/serum) | CLI entry point, run loop wiring, tools, and RPC |
 | [`packages/agent`](packages/agent) | Agent loop, tools, and events |
 | [`packages/ai`](packages/ai) | Providers, auth, and token/cost tracking |
-| [`packages/tui`](packages/tui) | Terminal UI |
-| [`packages/mcp`](packages/mcp) | MCP client |
-
-See [docs/CLONE-MAP.md](docs/CLONE-MAP.md) for the port plan and the divergence log.
+| [`packages/schema`](packages/schema) | JSON Schema validation used by tools and providers |
+| [`packages/tui`](packages/tui) | Terminal UI adapter over Blood `tui` / `terminal` |
+| [`packages/mcp`](packages/mcp) | MCP adapter over Blood's `mcp` packages |
 
 ## Requirements
 
 - Blood **0.0.28** (pinned in [`workspace.blood`](workspace.blood))
 - macOS 15+ on Apple Silicon, or a [Blood-supported Linux host](https://github.com/anomalyco/blood#get-started)
+- `ripgrep` and `fd` on `PATH` if you use the `grep` and `find` tools
 
 Install Blood:
 
@@ -43,11 +71,26 @@ blood check
 blood run serum.main -- --help
 ```
 
-To stream one prompt through an OpenAI-compatible gateway, set `LITELLM_API_BASE`, `LITELLM_API_KEY` and `LITELLM_MODEL`, then run `blood run serum.main -- run "prompt"`. Add `--allow-private` when the gateway is on a private network. Serum asks a LiteLLM gateway what each model can do and saves the answer in `~/.serum/agent`; set `SERUM_CODING_AGENT_DIR` to keep it elsewhere.
+To stream one prompt through an OpenAI-compatible gateway, export these three
+names, which [`.env.example`](.env.example) explains. Serum does not read a
+`.env` file.
 
-The first RPC slice is available with `blood run serum.main -- --mode rpc`. It accepts JSONL
-on stdin and writes RPC replies on stdout. It supports `get_messages` on an idle process.
-Prompt submission, session loading and live run events are pending.
+```sh
+export LITELLM_API_BASE="https://<gateway>"
+export LITELLM_API_KEY="sk-..."
+export LITELLM_MODEL="<model-id>"
+blood run serum.main -- run "prompt"
+```
+
+Add `--allow-private` when the gateway is on a private network, and
+`--allow-http` for a cleartext `http://` gateway. Serum asks the gateway what
+each model can do and saves the answer in `~/.serum/agent`; set
+`SERUM_CODING_AGENT_DIR` to keep it elsewhere.
+
+```sh
+blood run serum.main -- --list-models
+blood run serum.main -- --mode rpc
+```
 
 ## Development
 
@@ -55,15 +98,21 @@ Prompt submission, session loading and live run events are pending.
 blood test     # inner loop
 blood check    # type and capability check
 blood lint     # lint
-blood build    # binary
+blood build serum.main    # binary, written to ./serum
 ```
 
-Contributor workflow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Agent and porting rules live in [AGENTS.md](AGENTS.md).
+Contributor workflow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Support
+questions belong in [SUPPORT.md](SUPPORT.md). Agent and porting rules live in
+[AGENTS.md](AGENTS.md). The docs index is [docs/README.md](docs/README.md).
 
 ## Security
 
-Serum is a local coding agent. It runs with the permissions of the user who starts it. Read [SECURITY.md](SECURITY.md) before reporting a vulnerability, and do not open a public issue for security reports.
+Serum is a local coding agent. It runs with the permissions of the user who
+starts it. Read [SECURITY.md](SECURITY.md) before reporting a vulnerability,
+and do not open a public issue for security reports.
 
 ## License
 
-[MIT](LICENSE). Serum is a port of Pi to Blood, and not affiliated with it. Pi is copyright Earendil Inc. and [MIT-licensed](LICENSE-Pi). See [NOTICE](NOTICE).
+[MIT](LICENSE). Serum is a port of Pi's behavior to Blood and is not affiliated
+with Pi or Earendil Inc. Pi is copyright Earendil Inc.
+and [MIT-licensed](LICENSE-Pi). See [NOTICE](NOTICE).

@@ -20,10 +20,10 @@ release lines yet.
 
 Use one of these paths:
 
-1. **GitHub private vulnerability reporting** (preferred): open a draft
-   advisory from this repository's Security tab.
-2. **Email** `eric@sourceblender.com` with the subject prefix
+1. **Email** `eric@sourceblender.com` with the subject prefix
    `[serum-security]`.
+2. **GitHub private vulnerability reporting**, if the Security tab on this
+   repository offers a draft advisory.
 
 Please include:
 

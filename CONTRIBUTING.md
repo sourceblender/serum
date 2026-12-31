@@ -5,8 +5,8 @@ small enough to review.
 
 ## Before you start
 
-1. Read [README.md](README.md), [AGENTS.md](AGENTS.md), and
-   [docs/CLONE-MAP.md](docs/CLONE-MAP.md).
+1. Read [README.md](README.md), [docs/README.md](docs/README.md),
+   [AGENTS.md](AGENTS.md), and [docs/CLONE-MAP.md](docs/CLONE-MAP.md).
 2. Search existing issues and pull requests.
 3. For a substantial change, open an issue and agree on scope before writing
    a large patch.
