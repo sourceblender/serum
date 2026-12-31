@@ -365,6 +365,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A description cut at 60 characters loses a halved emoji instead of keeping half.
   - Not here yet: the project's own files, which wait for the trust question; settings, packages, `/reload`,
     completion, `serum chat` and RPC. A session that is gone on with keeps the skills it started with.
+- 2026-12-31 — `serum` (`talk.blood`, `show.blood`): **a conversation of many prompts, apart from what shows it**
+  (pi `AgentSession` in `core/agent-session.ts`). `serum run` is one prompt through it. What pi's sessions tell
+  their listeners goes through the `Show` service here, with a layer for JSON lines and plain text.
 - 2026-12-31 — `serum.sessions` (`compaction.blood`), `serum.ai` (`overflow.blood`) and `serum`
   (`shortening.blood`): **shortening a long conversation** (pi `core/compaction`, `utils/overflow.ts`,
   `core/agent-session.ts`). Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`:
