@@ -541,7 +541,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | C423 | todo | Sets AI_AGENT=pi and PI_CODING_AGENT=true for child processes in CLI and RPC use, but not in SDK use. | environment-variables.md:11 | - | - |
-| C424 | todo | Passes PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL to bash and powershell tool commands, resolved per command. | environment-variables.md:20 | ca/sdk-session-manager, ca/agent-session-dynamic-tools | PI_SESSION_FILE is unset for unsaved sessions; not given to ! commands |
+| C424 | different | Passes PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL to bash and powershell tool commands, resolved per command. | environment-variables.md:20 | ca/sdk-session-manager, ca/agent-session-dynamic-tools | PI_SESSION_FILE is unset for unsaved sessions; not given to ! commands. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
 | C425 | todo | Custom shell tools get the same variables before spawnHook, and exposeSessionEnvironment false removes them, inherited ones included. | environment-variables.md:51 | ca/agent-session-dynamic-tools | TypeScript API |
 | C426 | todo | PI_CODING_AGENT_DIR sets the config directory, below --agent-dir. | environment-variables.md:75 | ca/agent-dir-arg | - |
 | C427 | todo | PI_CODING_AGENT_SESSION_DIR sets session storage, below --session-dir. | environment-variables.md:75 | - | - |

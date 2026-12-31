@@ -348,6 +348,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When an entry can't be saved, the run goes on and says so once. pi stops.
   - Without a home folder nothing is saved.
   - Not here yet: `--resume`, the `sessionDir` setting, and sessions in `serum chat` and RPC.
+- 2026-12-31 — `serum.tools` (`bash.blood`): **commands can see the session they're part of** (pi
+  `resolveSpawnContext` in `core/tools/bash.ts`). pi's `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`,
+  `PI_MODEL` and `PI_REASONING_LEVEL` are `SERUM_*` here. Serum doesn't set pi's names, or take them away.
+  `serum chat` has no session yet, so its commands get none of them.
 - 2026-12-31 — `serum.sessions` (`compaction.blood`), `serum.ai` (`overflow.blood`) and `serum`
   (`shortening.blood`): **shortening a long conversation** (pi `core/compaction`, `utils/overflow.ts`,
   `core/agent-session.ts`). Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`:
