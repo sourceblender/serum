@@ -649,8 +649,8 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M502 | todo | Transient provider errors are retried with a capped, growing delay; quota and billing errors are not | custom-provider.md:206 | ai/retry, ca/agent-session-retry, ca/suite/agent-session-retry-events | - |
-| M503 | todo | Network drops, DNS failures, WebSocket limits and explicit retry messages count as transient | - | ai/retry, ca/suite/regressions/3317-network-connection-lost-retry, ca/suite/regressions/6904-dns-transport-retry, ca/suite/regressions/12124-websocket-connection-limit-retry, ca/suite/regressions/6019-explicit-provider-retry-message | - |
+| M502 | matched | Transient provider errors are retried with a capped, growing delay; quota and billing errors are not | custom-provider.md:206 | ai/retry, ca/agent-session-retry, ca/suite/agent-session-retry-events | Serum: `serum/retries_tests.blood`, `ai/retry_tests.blood`; `serum run` only so far |
+| M503 | matched | Network drops, DNS failures, WebSocket limits and explicit retry messages count as transient | - | ai/retry, ca/suite/regressions/3317-network-connection-lost-retry, ca/suite/regressions/6904-dns-transport-retry, ca/suite/regressions/12124-websocket-connection-limit-retry, ca/suite/regressions/6019-explicit-provider-retry-message | Serum: `ai/retry_tests.blood` |
 | M504 | todo | Request-level retries honour Retry-After and fail at once when the delay exceeds the limit | - | ai/provider-retry, ai/openai-completions-retry, ai/google-shared-retry, ca/suite/regressions/7572-provider-retry-settings-merge | - |
 | M505 | todo | A context overflow is recognised across providers and leads to compaction and a retry | custom-provider.md:206 | ai/overflow, ai/context-overflow, ca/suite/regressions/request-size-overflow | context-overflow is a live test |
 | M506 | todo | An oversized request (HTTP 413 or provider codes) counts as context overflow | - | ai/github-copilot-request-size-overflow, ai/overflow | - |
