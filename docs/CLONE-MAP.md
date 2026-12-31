@@ -147,9 +147,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `crypto.awslc` + `tls.awslc`, but nothing on the HTTPS path requests `crypto.Crypto` (the locked
   `http` package has zero `crypto.Crypto` references and `tls.awslc` depends only on `tls`), so
   adding it would be an unused FFI link. Revisit when a `crypto.Crypto` consumer appears.
-- 2026-12-31 — **live demo needs `--allow-private`.** `litellm.sourceblender.network` resolves to
-  `10.0.20.10`, so `http`'s fail-closed egress policy refuses it unless `--allow-private` is
-  passed; the demo command is
+- 2026-12-31 — **a gateway on a private address needs `--allow-private`.** `http`'s fail-closed
+  egress policy refuses private addresses unless it is passed; the demo command is
   `serum run --allow-private [--mode json] "<PROMPT_1>"` with `LITELLM_API_BASE/_API_KEY/_MODEL`.
 - 2026-12-31 — **`serum` JSONL now carries pi's `session` header and `agent_settled` tail**
   (`stream_lines` in `packages/serum/jsonl.blood`): `session` is `{type, version: 3, id, timestamp,
