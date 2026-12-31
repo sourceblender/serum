@@ -1,0 +1,188 @@
+/// serum.ai — transcript tests, after pi's `test/system-message-replay.test.ts` and the chat
+/// completions half of `test/transcript-tool-changes.test.ts`.
+namespace serum.ai
+
+fn tool_named(name: str) -> Tool {
+    described(name, "$name tool")
+}
+
+fn described(name: str, description: str) -> Tool {
+    let empty = std.json.decode<std.json.Value>("{\"type\":\"object\",\"properties\":{}}") ?? std.json.Value.Null
+    Tool { name: name.clone(), description: description.clone(), parameters: empty }
+}
+
+fn part(name: str, text: str) -> PromptSection {
+    PromptSection { name: name.clone(), text: .Some(text.clone()) }
+}
+
+fn gone(name: str) -> PromptSection {
+    PromptSection { name: name.clone(), text: .None }
+}
+
+fn user_says(text: str) -> Message {
+    Message.User(UserMessage { content: UserContent.Plain { text: text.clone() } })
+}
+
+fn names(tools: Vec<Tool>) -> Vec<str> {
+    tools.map { tool => tool.name.clone() }
+}
+
+fn removed_names(tools: Vec<ToolReference>) -> Vec<str> {
+    tools.map { tool => tool.name.clone() }
+}
+
+/// A prompt, a line added to it, and a change of sections and tools, with other messages between.
+fn changing() -> Vec<Message> {
+    [
+        Message.System(SystemMessage {
+            content: "base",
+            sections: [part("a", "<a>1</a>"), part("b", "<b>1</b>")],
+            tools_added: [tool_named("first")],
+            timestamp: 10,
+        }),
+        user_says("hello"),
+        Message.System(SystemMessage { content: "also do this", timestamp: 12 }),
+        Message.Assistant(AssistantMessage { content: [AssistantContent.Text { text: "ok" }] }),
+        Message.System(SystemMessage {
+            sections: [part("a", "<a>2</a>"), gone("b"), part("c", "<c>1</c>")],
+            tools_removed: [ToolReference { name: "first" }],
+            tools_added: [tool_named("second")],
+            timestamp: 14,
+        }),
+    ]
+}
+
+test "system messages add up to one" {
+    let now = current_system_message(changing()) ?? SystemMessage {}
+    assert now.content == "base\n\nalso do this"
+    assert now.sections.map { section => section.name.clone() } == ["a", "c"]
+    assert names(now.tools_added) == ["second"]
+    assert now.tools_removed.is_empty()
+    assert now.timestamp == 10
+    assert system_message_text(now) == "base\n\nalso do this\n\n<a>2</a>\n\n<c>1</c>"
+}
+
+test "collapsing leaves one system message in front" {
+    let collapsed = collapse_system_messages(changing())
+    assert collapsed.len() == 3
+    assert collapsed[0] is Message.System(_)
+    assert collapsed[1] is Message.User(_)
+    assert collapsed[2] is Message.Assistant(_)
+    let again = collapse_system_messages(collapsed)
+    assert again.len() == 3
+    if again[0] is Message.System(system) {
+        assert system_message_text(system) == "base\n\nalso do this\n\n<a>2</a>\n\n<c>1</c>"
+    }
+}
+
+test "without system messages there is no prompt" {
+    let only: Vec<Message> = [user_says("hi")]
+    assert current_system_message(only).is_none()
+    assert collapse_system_messages(only).len() == 1
+}
+
+test "a system message that comes late is still the prompt" {
+    let late: Vec<Message> = [
+        user_says("old session"),
+        Message.System(SystemMessage { sections: [part("preamble", "You are Serum.")], tools_added: [tool_named("x")] }),
+    ]
+    let collapsed = collapse_system_messages(late)
+    assert collapsed.len() == 2
+    let front = current_system_message(collapsed) ?? SystemMessage {}
+    assert system_message_text(front) == "You are Serum."
+    assert names(front.tools_added) == ["x"]
+    assert collapsed[0] is Message.System(_)
+}
+
+test "a change of sections is put in words" {
+    let messages = changing()
+    assert messages[4] is Message.System(_)
+    if messages[4] is Message.System(update) {
+        assert system_update_text(update) == "Updated system prompt section \"a\":\n\n<a>2</a>\n\nRemoved system prompt section \"b\".\n\nUpdated system prompt section \"c\":\n\n<c>1</c>"
+    }
+}
+
+test "a tool that changed is removed and added again" {
+    let changes = tool_changes([tool_named("a"), tool_named("b")], [described("b", "changed"), tool_named("c")])
+    assert names(changes.added) == ["b", "c"]
+    assert removed_names(changes.removed) == ["a", "b"]
+    let same = tool_changes([tool_named("a")], [tool_named("a")])
+    assert same.added.is_empty() && same.removed.is_empty()
+}
+
+fn tools_only(added: Vec<Tool>, removed: Vec<str>) -> Message {
+    Message.System(SystemMessage {
+        tools_added: added.clone(),
+        tools_removed: removed.map { name => ToolReference { name: name.clone() } },
+    })
+}
+
+test "the request's tool list grows only when a message can't bring the change" {
+    let messages: Vec<Message> = [
+        Message.System(SystemMessage { content: "base prompt", tools_added: [tool_named("base"), tool_named("drop")] }),
+        tools_only([], ["drop"]),
+        tools_only([tool_named("drop")], []),
+        tools_only([described("late", "x")], []),
+        tools_only([described("late", "y")], []),
+    ]
+    let removal = request_tools(messages.slice(0, 2), true)
+    assert names(removal.listed) == ["base"]
+    assert removal.covered == 2
+    // `drop` comes back, which a message can't say; `late` is new, so its message brings it.
+    let added = request_tools(messages.slice(0, 4), true)
+    assert names(added.listed) == ["base", "drop"]
+    assert added.covered == 3
+    // `late` is redefined, which a message can't say either.
+    let redefined = request_tools(messages, true)
+    assert names(redefined.listed) == ["base", "drop", "late"]
+    assert redefined.listed[2].description == "y"
+    assert redefined.covered == 5
+    let never = request_tools(messages, false)
+    assert names(never.listed) == ["base", "drop", "late"]
+    assert never.covered == 5
+}
+
+fn sent(messages: Vec<Message>, compat: Compat) -> str {
+    build_request_body(Model { id: "m" }, TranscriptContext { messages: messages.clone() }, RequestOptions {}, compat)
+}
+
+fn growing() -> Vec<Message> {
+    [
+        Message.System(SystemMessage { content: "base prompt", tools_added: [tool_named("base")] }),
+        user_says("before"),
+        Message.System(SystemMessage { content: "updated guidance", tools_added: [tool_named("late")] }),
+    ]
+}
+
+const BASE_TOOL: str = "{\"type\":\"function\",\"function\":{\"name\":\"base\",\"description\":\"base tool\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}"
+const LATE_TOOL: str = "{\"type\":\"function\",\"function\":{\"name\":\"late\",\"description\":\"late tool\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}"
+
+test "request: later system messages fold into the first by default" {
+    let body = sent(changing(), Compat {})
+    assert body.contains("\"messages\":[{\"role\":\"system\",\"content\":\"base\\n\\nalso do this\\n\\n<a>2</a>\\n\\n<c>1</c>\"},{\"role\":\"user\"")
+    assert body.contains("\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"second\"")
+    assert !body.contains("first tool")
+}
+
+test "request: a host that takes later system messages gets them in place" {
+    let body = sent(growing(), Compat { supports_later_system_messages: true })
+    assert body.contains("{\"role\":\"system\",\"content\":\"base prompt\"},{\"role\":\"user\",\"content\":\"before\"},{\"role\":\"system\",\"content\":\"updated guidance\"}]")
+    assert body.contains("\"tools\":[$BASE_TOOL,$LATE_TOOL]")
+}
+
+test "request: a host that takes tools in messages gets a new one there" {
+    let body = sent(growing(), Compat { supports_later_system_messages: true, supports_tools_in_messages: true })
+    assert body.contains("{\"role\":\"user\",\"content\":\"before\"},{\"role\":\"system\",\"tools\":[$LATE_TOOL]},{\"role\":\"system\",\"content\":\"updated guidance\"}]")
+    assert body.contains("\"tools\":[$BASE_TOOL]")
+}
+
+test "request: tools in messages need later system messages too" {
+    let body = sent(growing(), Compat { supports_tools_in_messages: true })
+    assert body.contains("\"messages\":[{\"role\":\"system\",\"content\":\"base prompt\\n\\nupdated guidance\"},{\"role\":\"user\",\"content\":\"before\"}]")
+    assert body.contains("\"tools\":[$BASE_TOOL,$LATE_TOOL]")
+}
+
+test "request: removing the last tool leaves none" {
+    let messages: Vec<Message> = [tools_only([tool_named("base")], []), user_says("before"), tools_only([], ["base"])]
+    assert !sent(messages, Compat {}).contains("\"tools\"")
+}

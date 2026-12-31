@@ -264,7 +264,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | C191 | todo | `agent_start` marks the start of a low-level run. | json.md:50, json.md:31 | ca/suite/agent-session-retry-events | - |
-| C192 | todo | `agent_end` carries the run's messages and `willRetry`, and may be followed by retries or queued work. | json.md:50, json.md:31 | ca/suite/agent-session-retry-events, ca/suite/agent-session-boundaries | - |
+| C192 | matched | `agent_end` carries the run's messages and `willRetry`, and may be followed by retries or queued work. | json.md:50, json.md:31 | ca/suite/agent-session-retry-events, ca/suite/agent-session-boundaries | Serum: `serum/retries_tests.blood` |
 | C193 | todo | `agent_settled` carries `aborted` and is sent once when no automatic work remains. | json.md:50, json.md:31 | ca/suite/regressions/6363-agent-settled-event | - |
 | C194 | todo | `turn_start` marks the start of one assistant turn. | json.md:50 | ca/suite/agent-session-retry-events | - |
 | C195 | todo | `turn_end` carries the assistant message and its tool results. | json.md:50 | ca/suite/agent-session-retry-events | - |
@@ -284,8 +284,8 @@ See [README.md](README.md) for how to read and update a row.
 | C209 | todo | `thinking_level_changed` carries the new level. | json.md:117 | - | - |
 | C210 | todo | `compaction_start` carries reason manual, threshold or overflow. | json.md:128 | ca/suite/agent-session-compaction | - |
 | C211 | todo | `compaction_end` carries the result, or aborted, or errorMessage, plus willRetry after overflow recovery. | json.md:128 | ca/suite/regressions/9340-9777-auto-compaction-cancellation, ca/suite/agent-session-compaction | - |
-| C212 | todo | `auto_retry_start` carries attempt, maxAttempts, delayMs and errorMessage. | json.md:161 | ca/agent-session-retry, ca/suite/agent-session-retry-events | - |
-| C213 | todo | `auto_retry_end` carries success and attempt, with finalError on final failure. | json.md:161 | ca/agent-session-retry, ca/suite/agent-session-retry-events | - |
+| C212 | matched | `auto_retry_start` carries attempt, maxAttempts, delayMs and errorMessage. | json.md:161 | ca/agent-session-retry, ca/suite/agent-session-retry-events | Serum: `serum/retries_tests.blood` |
+| C213 | matched | `auto_retry_end` carries success and attempt, with finalError on final failure. | json.md:161 | ca/agent-session-retry, ca/suite/agent-session-retry-events | Serum: `serum/retries_tests.blood` |
 | C214 | todo | `summarization_retry_scheduled` announces a delayed retry of a compaction or branch summary. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
 | C215 | todo | `summarization_retry_attempt_start` carries source compaction or branchSummary, and the reason for compactions. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
 | C216 | todo | `summarization_retry_finished` closes the summary retry. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |

@@ -173,24 +173,7 @@ fn litellm_parse_json(text: str) -> std.Result<std.json.Value, std.json.Bad> {
 // Request building (pi `buildParams` / `convertMessages` / `convertTools`)
 // ---------------------------------------------------------------------------
 
-/// The tools the transcript currently declares: those of the most recent system message that
-/// declares any (pi `getCurrentTools` over serum.ai's full-declaration system messages).
-pub fn request_tools(messages: Vec<Message>) -> Vec<Tool> {
-    let best: Vec<Tool> = Vec.new<Tool>()
-    for message in messages {
-        match message {
-            Message.System(system) => {
-                if system.tools.len() > 0 {
-                    best = system.tools.clone()
-                }
-            }
-            _ => (),
-        }
-    }
-    best
-}
-
-/// Whether the transcript carries an assistant tool call (pi `hasToolHistory`).
+/// Whether the transcript carries a tool call or a tool's answer (pi `hasToolHistory`).
 fn has_tool_history(messages: Vec<Message>) -> bool {
     for message in messages {
         match message {
@@ -201,6 +184,7 @@ fn has_tool_history(messages: Vec<Message>) -> bool {
                     }
                 }
             }
+            Message.ToolResult(_) => return true,
             _ => (),
         }
     }
@@ -466,6 +450,11 @@ fn assistant_message_json(
     Option.Some(builder.text())
 }
 
+/// Whether a system message can add tools in its place.
+fn adds_tools_in_messages(compat: Compat) -> bool {
+    compat.supports_later_system_messages && compat.supports_tools_in_messages
+}
+
 /// Convert the transcript into `/chat/completions` message objects (pi `convertMessages`).
 pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat) -> Vec<str> {
     let out: Vec<str> = Vec.new()
@@ -476,7 +465,14 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
     }
     let last_role: str = ""
     let pending_images: Vec<str> = Vec.new()
-    let messages = downgrade_unsupported_images(context.messages, model)
+    let sent = if compat.supports_later_system_messages {
+        context.messages.clone()
+    } else {
+        collapse_system_messages(context.messages)
+    }
+    let covered = request_tools(sent, adds_tools_in_messages(compat)).covered
+    let systems: u64 = 0
+    let messages = downgrade_unsupported_images(sent, model)
     let count = messages.len()
     let at: u64 = 0
     while at < count {
@@ -537,10 +533,18 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
                 }
                 match other {
                     Message.System(system) => {
-                        if system.content.len() > 0 {
+                        if systems >= covered && !system.tools_added.is_empty() {
+                            let entry = ObjBuilder {}
+                            entry.set("role", litellm_json_string("system"))
+                            entry.set("tools", litellm_json_array(convert_tools(system.tools_added, compat)))
+                            out.push(entry.text())
+                        }
+                        systems += 1
+                        let text = if at == 1 { system_message_text(system) } else { system_update_text(system) }
+                        if !text.is_empty() {
                             let entry = ObjBuilder {}
                             entry.set("role", litellm_json_string(instruction_role))
-                            entry.set("content", litellm_json_string(system.content.clone()))
+                            entry.set("content", litellm_json_string(text))
                             out.push(entry.text())
                         }
                         last_role = "system"
@@ -651,7 +655,7 @@ pub fn build_request_body(
         .Some(value) => entries.push(litellm_field("temperature", litellm_json_float(value))),
         .None => (),
     }
-    let tools = request_tools(context.messages.clone())
+    let tools = request_tools(context.messages, adds_tools_in_messages(compat)).listed
     if tools.len() > 0 {
         entries.push(litellm_field("tools", litellm_json_array(convert_tools(tools, compat.clone()))))
         if compat.zai_tool_stream {
