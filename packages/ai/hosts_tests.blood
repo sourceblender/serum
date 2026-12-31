@@ -1,0 +1,196 @@
+/// The hosts with many makers' models, against pi: `test_data/hosts.json` is a cut of their models.dev
+/// files, `pi_hosts.txt` what pi's catalog code makes of it, and `pi_hosts_requests.jsonl` what pi then
+/// sends for one conversation, all at the pinned commit.
+namespace serum.ai
+
+const HOSTS: Vec<str> = ["fireworks", "minimax", "minimax-cn", "opencode", "opencode-go"]
+
+fn host_models() -> Vec<Model> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, DiscoveryFailed } {
+    let lists = std.json.Value.parse(std.sys.Fs.read_text("packages/ai/test_data/hosts.json")?)?
+    let out: Vec<Model> = []
+    for provider in providers() {
+        if HOSTS.contains(provider.id) {
+            for model in provider_models(provider, ProviderLists { models: inside(lists, provider.listed_as).encode(), claude: inside(lists, "anthropic").encode() })? {
+                out.push(model.clone())
+            }
+        }
+    }
+    out
+}
+
+fn short(value: Option<bool>) -> str {
+    match value { .Some(true) => "y", .Some(false) => "n", .None => "-" }
+}
+
+/// How pi's catalog code writes one of these models down, one line each.
+fn shown_host_model(model: Model) -> str {
+    let cost = shown_prices(model.cost.input, model.cost.output, model.cost.cache_read, model.cost.cache_write)
+    for tier in model.cost.tiers {
+        cost.push(" >${tier.input_tokens_above}: ${shown_prices(tier.input, tier.output, tier.cache_read, tier.cache_write)}")
+    }
+    let settings = match model.api {
+        "anthropic-messages" => {
+            let quirks = model.messages_compat
+            "adaptive=${short(Option.Some(quirks.adaptive_thinking))} temp=${short(Option.Some(quirks.temperature))} eager=${short(Option.Some(quirks.eager_tool_input))} toolcache=${short(Option.Some(quirks.cache_control_on_tools))} unsigned=${short(Option.Some(quirks.allow_empty_signature))} session=${short(Option.Some(quirks.session_header))}"
+        },
+        "google-generative-ai" => "${if takes_levels(model) { "level" } else { "budget" }} ids=${short(Option.Some(takes_call_ids(model)))}",
+        "openai-responses" => "${if model.responses_compat.session_headers == Option.Some(SessionHeaders.OpenAiNoSession) { "openai-nosession" } else { "-" }} strict=${short(Option.Some(model.responses_compat.strict_tools))}",
+        _ => {
+            let quirks = model.compat.clone()
+            let format = match quirks.thinking_format { .Some(.OpenAi) => "openai", .Some(.DeepSeek) => "deepseek", .Some(_) => "other", .None => "-" }
+            let ceiling = match quirks.max_tokens_field { .Some(.MaxTokens) => "max_tokens", .Some(_) => "max_completion_tokens", .None => "-" }
+            "format=$format store=${short(quirks.supports_store)} strict=${short(quirks.supports_strict_mode)} max=$ceiling effort=${short(quirks.supports_reasoning_effort)} back=${short(quirks.requires_reasoning_content_on_assistant_messages)} later=${short(quirks.supports_later_system_messages)} latertools=${short(quirks.supports_tools_in_messages)} session=${short(quirks.session_headers)}"
+        },
+    }
+    std.text.join([
+        model.provider.clone(), model.id.clone(), model.name.clone(), model.api.clone(), model.base_url.clone(),
+        if model.abilities.images == Option.Some(true) { "yes" } else { "no" }, if model.abilities.reasoning == Option.Some(true) { "yes" } else { "no" }, cost,
+        std.text.show(model.context_window ?? 4096), std.text.show(model.max_tokens ?? 4096),
+        std.text.join(model.thinking_level_map.map { entry => "${entry.level}=${entry.word ?? "!"}" }, " "), settings,
+    ].to_vec(), " | ")
+}
+
+test "hosts: every model has pi's API, address, prices, limits, levels and settings" {
+    provide { std.sys.Host } {
+        let ours = host_models()?.map { model => shown_host_model(model) }
+        let pis = std.sys.Fs.read_text("packages/ai/test_data/pi_hosts.txt")?.lines()
+        let wrong: u64 = 0
+        for line in pis {
+            if !ours.contains(line) {
+                std.sys.Stdio.eprintln("pi's: $line")
+                wrong += 1
+            }
+        }
+        for line in ours {
+            if !pis.contains(line) {
+                std.sys.Stdio.eprintln("ours: $line")
+                wrong += 1
+            }
+        }
+        assert wrong == 0 && ours.len() == pis.len() && ours.len() > 200
+    }
+}
+
+/// With every object's keys in order: hosts don't mind which comes first.
+fn in_order(value: std.json.Value) -> str {
+    if value.is_array() {
+        return litellm_json_array(litellm_list_items(value).map { item => in_order(item) })
+    }
+    let .Object { keys, .. } = value else { return value.encode() }
+    let names: Vec<str> = []
+    for i in 0..value.len() {
+        names.push(keys[i].clone())
+    }
+    names.sort()
+    let out = ObjBuilder {}
+    for name in names {
+        out.set(name, in_order(inside(value, name)))
+    }
+    out.text()
+}
+
+test "hosts: each model is asked as pi asks it, at every level" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let models = host_models()?
+        let lines = std.sys.Fs.read_text("packages/ai/test_data/pi_hosts_requests.jsonl")?.lines()
+        let conversation = std.json.Value.parse(lines[0])?
+        let wrong: u64 = 0
+        for at in 1..lines.len() {
+            let case = std.json.Value.parse(lines[at])?
+            let (provider, id) = (case_text(case, "provider"), case_text(case, "id"))
+            let model = models.filter({ model => model.provider == provider && model.id == id })[0].clone()
+            let messages = case_list(conversation, "messages").map { message =>
+                match case_message(message) {
+                    .Assistant(reply) => Message.Assistant(AssistantMessage { provider: model.provider.clone(), api: model.api.clone(), model: model.id.clone(), ..reply }),
+                    other => other.clone(),
+                }
+            }
+            let run = run_provider([], model, TranscriptContext { messages }, RequestOptions {
+                api_key: "k1",
+                session_id: Option.Some("s-1"),
+                temperature: Option.Some(0.5),
+                reasoning_effort: case_str(case, "reasoning"),
+            })
+            assert run.requests.len() == 1
+            let request = run.requests[0].clone()
+            let headers = ObjBuilder {}
+            for header in request.headers {
+                if header.0 != "anthropic-version" {
+                    headers.set(header.0, litellm_json_string(header.1))
+                }
+            }
+            if !request.api_key.is_empty() {
+                headers.set("authorization", litellm_json_string("Bearer ${request.api_key}"))
+            }
+            for found in [
+                differs("url", request.url, case_text(case, "url")),
+                differs("headers", in_order(std.json.Value.parse(headers.text())?), in_order(inside(case, "headers"))),
+                differs("body", in_order(std.json.Value.parse(request.body)?), in_order(std.json.Value.parse(case_text(case, "body"))?)),
+            ] {
+                if found is .Some(text) {
+                    std.sys.Stdio.eprintln("$provider $id ${case_text(case, "reasoning")}: ${text}")
+                    wrong += 1
+                }
+            }
+        }
+        assert lines.len() > 20 && wrong == 0
+    }
+}
+
+test "hosts: OpenCode's model goes over its maker's API first, and is left out when we speak none" {
+    let opencode = providers().filter({ provider => provider.id == "opencode" })[0].clone()
+    let models = provider_models(opencode, ProviderLists {
+        models: r#"{"models":{"a":{"id":"a","type":"chat","capabilities":{"tools":{"supported":true}},"api":{"chat-completions":{"base_url":"https://o.test/v1"},"messages":{"base_url":"https://o.test/anthropic/v1"},"responses":{"base_url":"https://o.test/v1"}}},"b":{"id":"b","type":"chat","capabilities":{"tools":{"supported":true}},"api":{"chat-completions":{"base_url":"https://o.test/v1"},"messages":{"base_url":"https://o.test/anthropic/v1"}}},"c":{"id":"c","type":"chat","capabilities":{"tools":{"supported":true}},"api":{"interactions":{"base_url":"https://o.test/v1"}}}}}"#,
+        claude: r#"{"models":{}}"#,
+    })?
+    assert models.map({ model => "${model.id} ${model.api} ${model.base_url}" }) == ["a openai-responses https://o.test/v1", "b anthropic-messages https://o.test/anthropic"]
+}
+
+/// The first reply of `provider`'s model, which thinks in the field `reasoning`, and what goes back next.
+fn thinks_in_reasoning(provider: str) -> (Option<str>, str) needs { std.sys.Clock, std.tasks.Tasks } {
+    let model = Model { id: "kimi-k3", api: "openai-completions", provider: provider.clone(), base_url: "https://o.test/v1", abilities: Abilities { reasoning: Option.Some(true) } }
+    let run = run_provider([
+        "data: {\"choices\":[{\"delta\":{\"reasoning\":\"because\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"yes\"},\"finish_reason\":\"stop\"}]}\n\n",
+    ], model, user_context("hi"), RequestOptions { api_key: "k" })
+    let field: Option<str> = match run.message.content[0] {
+        .Thinking { signature, .. } => signature.clone(),
+        _ => Option.None,
+    }
+    // As a chat saved before this has it.
+    let saved = AssistantMessage { content: [AssistantContent.Thinking { thinking: "because", signature: Option.Some("reasoning") }, AssistantContent.Text { text: "yes" }], ..run.message.clone() }
+    (field, convert_messages(model, TranscriptContext { messages: [Message.Assistant(saved)] }, resolve_compat(model))[0].clone())
+}
+
+test "hosts: OpenCode Go gets its thinking back in the field it wants" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let (field, sent) = thinks_in_reasoning("opencode-go")
+        assert field == Option.Some("reasoning_content")
+        std.test.assert_eq_str("sent", sent, r#"{"role":"assistant","content":"yes","reasoning_content":"because"}"#)
+        let (other, back) = thinks_in_reasoning("opencode")
+        assert other == Option.Some("reasoning")
+        std.test.assert_eq_str("back", back, r#"{"role":"assistant","content":"yes","reasoning":"because"}"#)
+    }
+}
+
+test "hosts: a one-off request names no session, but tells OpenCode which conversation it is" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        for api in ["openai-completions", "anthropic-messages", "openai-responses"] {
+            for one_off in [false, true] {
+                let model = Model {
+                    id: "m",
+                    api: api.clone(),
+                    provider: "opencode",
+                    base_url: "https://o.test/v1",
+                    compat: CompatSettings { session_headers: Option.Some(true) },
+                    messages_compat: MessagesCompat { session_header: true },
+                }
+                let request = run_provider([], model, user_context("hi"), RequestOptions { api_key: "k", session_id: Option.Some("s-1"), one_off }).requests[0].clone()
+                let named = request.headers.filter { header => header.1 == "s-1" }.map { header => header.0.clone() }
+                assert named.contains("x-opencode-session")
+                assert (named.len() == 1) == one_off
+                assert request.body.contains("s-1") == (api == "openai-responses" && !one_off)
+            }
+        }
+    }
+}

@@ -269,7 +269,7 @@ See [README.md](README.md) for how to read and update a row.
 | M219 | todo | supportsMidConvoToolAdditions lets later system messages introduce tools | models-configuration.md:220 | ai/transcript-tool-changes | as M218 |
 | M220 | todo | supportsStrictMode (default false) sends the strict field on tools | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/cache-retention | - |
 | M221 | todo | cacheControlFormat "anthropic" puts cache markers on the system prompt, last tool and last message text | models-configuration.md:220 | ai/openai-completions-cache-control-format | - |
-| M222 | todo | sendSessionAffinityHeaders sends session-affinity headers (default only for OpenRouter) | models-configuration.md:220 | ai/openai-completions-prompt-cache | - |
+| M222 | matched | sendSessionAffinityHeaders sends session-affinity headers (default only for OpenRouter) | models-configuration.md:220 | ai/openai-completions-prompt-cache | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M223 | todo | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:220 | ai/openai-completions-prompt-cache | - |
 | M224 | todo | promptCacheKeyMode auto, enabled or disabled controls prompt_cache_key | models-configuration.md:220 | ai/openai-completions-prompt-cache, ca/model-registry | - |
 | M225 | todo | supportsLongCacheRetention controls whether long cache retention is requested | models-configuration.md:220 | ai/openai-completions-prompt-cache, ai/cache-retention | - |
@@ -298,7 +298,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M239 | matched | supportsEagerToolInputStreaming false uses the legacy fine-grained tool streaming beta header | models-configuration.md:274 | ai/anthropic-eager-tool-input-compat, ai/anthropic-eager-tool-input-e2e | e2e test is live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M240 | todo | supportsLongCacheRetention false omits the cache TTL | models-configuration.md:274 | ai/cache-retention, ai/anthropic-long-cache-retention-e2e | e2e test is live |
-| M241 | todo | sendSessionAffinityHeaders sends x-session-affinity when caching is on | models-configuration.md:274 | ai/fireworks-models | - |
+| M241 | matched | sendSessionAffinityHeaders sends x-session-affinity when caching is on | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M242 | todo | sessionAffinityFormat "openrouter" sends x-session-id instead | models-configuration.md:274 | ai/fireworks-models | - |
 | M243 | matched | supportsCacheControlOnTools false omits cache markers on tools | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M244 | matched | supportsTemperature false omits temperature | models-configuration.md:274 | ai/anthropic-temperature-compat | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
@@ -659,7 +659,7 @@ See [README.md](README.md) for how to read and update a row.
 | M509 | todo | Aborting ends the reply as aborted, and the conversation can continue | custom-provider.md:178 | ai/abort | live test; packages/ai/README.md, Continuing After Abort |
 | M510 | todo | A cancelled reply keeps the token counts received so far | - | ai/tokens | live test |
 | M511 | todo | Replies record the response ID and the model that actually served them | - | ai/responseid, ai/openai-completions-response-model | responseid is a live test |
-| M512 | todo | Output limits are clamped so input plus output fits the context window | - | ai/clamp-max-tokens | - |
+| M512 | matched | Output limits are clamped so input plus output fits the context window | - | ai/clamp-max-tokens | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M513 | todo | Branch and compaction summaries use the same auth and base URL as the session | - | ca/suite/regressions/11520-sdk-summary-oauth-auth, ca/suite/regressions/6324-branch-summary-ambient-auth, ca/suite/regressions/6768-copilot-compaction-base-url | - |
 | M514 | todo | Catalog and management HTTP requests retry a transient failure once within one timeout budget | - | ca/management-http | - |
 | M515 | todo | Compaction uses the settings of the model selected at that moment, including per-model token settings | - | ca/suite/agent-session-compaction-model-overrides | - |

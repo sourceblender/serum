@@ -1,0 +1,142 @@
+/// serum.ai — hosts that serve many makers' models, some over several APIs (pi
+/// `catalog/providers/{minimax,fireworks,opencode,opencode-go}.ts`).
+namespace serum.ai
+
+/// MiniMax asked pi to leave its older models out.
+const MINIMAX_HIDDEN: Vec<str> = ["MiniMax-M2", "MiniMax-M2.1", "MiniMax-M2.5", "MiniMax-M2.5-highspeed"]
+
+fn minimax_model(move model: Model, row: Listed) -> Option<Model> {
+    if MINIMAX_HIDDEN.contains(row.id) {
+        return Option.None
+    }
+    let levels = effort_level_map(row.efforts ?? [])
+    if !levels.is_empty() {
+        // Those with efforts refuse a number of tokens.
+        model.thinking_level_map = levels
+        model.messages_compat = MessagesCompat { adaptive_thinking: true }
+    }
+    Option.Some(model)
+}
+
+/// Take an effort, though models.dev doesn't say so.
+const FIREWORKS_ADAPTIVE: Vec<str> = ["accounts/fireworks/models/qwen3p8-max", "accounts/fireworks/models/qwen3p8-2p4t-a95b"]
+
+/// GLM and Kimi K3 speak chat completions there, everything else Anthropic's API.
+fn fireworks_model(move model: Model, row: Listed) -> Model {
+    let kimi = model.id.contains("kimi-k3")
+    if kimi || model.id.contains("glm-") {
+        model.api = "openai-completions"
+        model.base_url = "${model.base_url}/v1"
+        model.compat = CompatSettings {
+            supports_store: Option.Some(false),
+            supports_strict_mode: Option.Some(true),
+            session_headers: Option.Some(true),
+            requires_reasoning_content_on_assistant_messages: if kimi { Option.Some(true) } else { Option.None },
+            thinking_format: if kimi { Option.Some(ThinkingFormat.OpenAi) } else { Option.None },
+            supports_later_system_messages: if kimi { Option.Some(true) } else { Option.None },
+            supports_tools_in_messages: if kimi { Option.Some(true) } else { Option.None },
+        }
+        return model
+    }
+    model.messages_compat = MessagesCompat {
+        eager_tool_input: false,
+        cache_control_on_tools: false,
+        allow_empty_signature: true,
+        session_header: true,
+        adaptive_thinking: row.efforts.is_some() || FIREWORKS_ADAPTIVE.contains(model.id),
+    }
+    model
+}
+
+/// What Fireworks does with each level, over what models.dev lists.
+fn fireworks_levels(model: Model, row: Listed) -> Vec<LevelWord> {
+    let levels = model.thinking_level_map.clone()
+    if model.api == "anthropic-messages" && model.messages_compat.adaptive_thinking {
+        if levels.is_empty() && model.id == FIREWORKS_ADAPTIVE[0] {
+            levels = effort_level_map(["low", "medium", "xhigh"])
+        }
+        if row.toggle || model.id == FIREWORKS_ADAPTIVE[1] {
+            levels = with_levels(levels, [LevelWord { level: "off", word: Option.Some("none") }])
+        }
+    }
+    if model.id.contains("glm-5p2") {
+        // It makes `high` of these three.
+        levels = with_levels(with_levels(levels, without_levels(["minimal", "low", "medium"])), [
+            LevelWord { level: "off", word: Option.Some("none") },
+            LevelWord { level: "max", word: Option.Some("max") },
+        ])
+    }
+    if model.id.contains("kimi-k3") {
+        levels = with_levels(levels, without_levels(["medium"]))
+    }
+    levels
+}
+
+/// OpenCode Zen and Go serve each model on one address, for one API. `None` when it's one we don't speak.
+fn opencode_model(move model: Model, row: Listed) -> Option<Model> {
+    if model.id == "gpt-5.3-codex-spark" {
+        return Option.None
+    }
+    let served: Option<(str, str)> = Option.None
+    for protocol in ["responses", "messages", "generate-content", "chat-completions"] {
+        for api in row.apis {
+            if served.is_none() && api.0 == protocol {
+                served = Option.Some(api.clone())
+            }
+        }
+    }
+    let .Some((protocol, address)) = served else { return Option.None }
+    model.base_url = address.clone()
+    match protocol {
+        "responses" => {
+            model.api = "openai-responses"
+            model.responses_compat = ResponsesCompat { session_headers: Option.Some(SessionHeaders.OpenAiNoSession) }
+        }
+        "messages" => {
+            model.api = "anthropic-messages"
+            // The address of a request has the version again.
+            model.base_url = if address.ends_with("/v1") { address[0..address.len() - 3].clone() } else { address.clone() }
+            model.messages_compat = MessagesCompat { allow_empty_signature: model.id == "qwen3.8-flash" }
+        }
+        "generate-content" => {
+            model.api = "google-generative-ai"
+            model.thinking_level_map = gemini_levels(model.id, effort_level_map(row.efforts ?? []))
+        }
+        _ => {
+            model.api = "openai-completions"
+            let kimi = is_kimi_k3(model.id)
+            model.compat = CompatSettings {
+                supports_store: Option.Some(false),
+                supports_strict_mode: Option.Some(true),
+                max_tokens_field: Option.Some(MaxTokensField.MaxTokens),
+                supports_later_system_messages: if kimi { Option.Some(true) } else { Option.None },
+                supports_tools_in_messages: if kimi { Option.Some(true) } else { Option.None },
+            }
+            if model.provider == "opencode-go" && model.id == "deepseek-v4.1-flash" {
+                model.thinking_level_map = effort_level_map(row.efforts ?? [])
+            }
+        }
+    }
+    if model.provider == "opencode" && model.id == "grok-build-0.1" {
+        model.compat.supports_reasoning_effort = Option.Some(false)
+    }
+    if model.id == "claude-opus-4-6" || model.id == "claude-sonnet-4-6" {
+        model.context_window = Option.Some(1_000_000)
+    }
+    if model.id == "gpt-5.4" {
+        model.context_window = Option.Some(272_000)
+        model.max_tokens = Option.Some(128_000)
+    }
+    Option.Some(model)
+}
+
+/// OpenCode sends every request of a conversation to the same place by this header.
+fn with_opencode_session(model: Model, options: RequestOptions) -> Model {
+    let session = options.session_id.clone() ?? ""
+    if !model.provider.starts_with("opencode") || session.is_empty() {
+        return model.clone()
+    }
+    let headers = model.headers.filter { header => std.text.lower(header.0) != "x-opencode-session" }
+    headers.push(("x-opencode-session", session))
+    Model { headers, ..model.clone() }
+}

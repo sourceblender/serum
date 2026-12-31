@@ -10,7 +10,7 @@ questions.
 you don't need permission to be curious. in rough order of effort:
 
 - **fix a sentence.** if the docs confused you, they were confusing.
-- **try a provider.** Serum knows 26 of them by name and nobody has checked one with a real account.
+- **try a provider.** Serum knows 31 of them by name and nobody has checked one with a real account.
   if you have a key, you have a contribution.
   [tell us how it went](https://github.com/sourceblender/serum/issues/new?template=provider_report.yml).
   "it worked" counts.
