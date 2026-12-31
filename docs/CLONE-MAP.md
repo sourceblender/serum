@@ -329,9 +329,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Entries without an ID, or that aren't objects, are left out of the tree. Parents that form a circle end
     the branch, where pi never returns.
   - A line nested deeper than 256 levels counts as damaged.
-  - Not here yet: saving `serum run` and `chat`, resuming, the list of sessions, and turning these entries
-    into requests.
-||||||| 871ff1c
+- 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
+  **`serum run` saves and resumes** (pi `core/session-manager.ts` `list`, `listAll` and `findById`,
+  `core/messages.ts` `convertToLlm`, `main.ts` `createSessionManager`). Adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `session.blood`, `message.blood` and
+  `open_session` in `main.blood`. 10,000 random sets of messages came out as pi's. So did the lists and
+  lookups of 3,000 random folders, except between two files with one ID. Different on purpose:
+  - Of two files with one ID in a folder, Serum opens the newest. pi opens the one the disk names first.
+  - Files are under `~/.serum/agent/sessions`, and the variable is `SERUM_CODING_AGENT_SESSION_DIR`.
+  - The question whether to copy another folder's session goes to stderr, so stdout only has replies.
+  - An empty `--name` is refused before a copy is made. pi leaves the copy behind.
+  - When an entry can't be saved, the run goes on and says so once. pi stops.
+  - Without a home folder nothing is saved.
+  - Not here yet: `--resume`, the `sessionDir` setting, and sessions in `serum chat` and RPC.
 - 2026-12-31 — `serum.ai` (`retry.blood`) and `serum` (`retries.blood`): **asking again** when a reply fails
   in a way that may pass (pi `utils/retry.ts`, `core/agent-session.ts`). Three more tries, after 2, 4 and
   8 seconds. 1,500 error texts, pi's own cases among them, got pi's answer. Different on purpose:

@@ -18,6 +18,8 @@ once it leaves pre-alpha.
 - `--model` and `--provider` pick a model by name, from the gateway or from any of 21
   providers whose key is set.
 - `serum run` asks again, up to three times, when a reply fails in a way that may pass.
+- `serum run` saves each conversation. `--continue`, `--session`, `--session-id` and `--fork`
+  go on with one; `--name`, `--session-dir` and `--no-session` say how it's kept.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
 - Built-in tools: `read`, `bash`, `edit` and `write` by default, plus `grep`, `find`
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.

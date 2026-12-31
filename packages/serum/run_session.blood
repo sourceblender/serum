@@ -1,0 +1,212 @@
+/// serum — the session a run belongs to: picking it, and saving what is said (pi `main.ts`
+/// `createSessionManager`, `core/agent-session.ts`). The rules for picking follow pi-blood, see NOTICE.
+namespace serum
+
+/// Which session to use. With nothing set, a new one.
+pub struct SessionAsk {
+    /// Go on with the working folder's latest session.
+    pub continue_last: bool = false,
+    /// A session's path, its ID, or the start of its ID.
+    pub open: Option<str> = Option.None,
+    /// The session with exactly this ID, or a new one that gets it.
+    pub id: Option<str> = Option.None,
+    /// Like `open`, but works on a copy.
+    pub fork: Option<str> = Option.None,
+    /// Where sessions are kept.
+    pub folder: Option<str> = Option.None,
+    /// Saves nothing.
+    pub unsaved: bool = false,
+    pub name: Option<str> = Option.None,
+}
+
+/// Why there is no session to run in. A `code` of 0 means the user said no.
+struct NoSession {
+    message: str,
+    code: u8 = 1,
+}
+
+/// Flags that contradict each other, or `None`.
+fn SessionAsk.conflict(ask: SessionAsk) -> Option<str> {
+    let given = ask.given()
+    let others: Vec<str> = []
+    if given.open is .Some(_) {
+        others.push("--session")
+    }
+    if given.continue_last {
+        others.push("--continue")
+    }
+    if given.id.is_some() && !others.is_empty() {
+        return .Some("--session-id cannot be combined with ${std.text.join(others, ", ")}")
+    }
+    if given.unsaved {
+        others.push("--no-session")
+    }
+    if given.fork.is_some() && !others.is_empty() {
+        return .Some("--fork cannot be combined with ${std.text.join(others, ", ")}")
+    }
+    .None
+}
+
+/// `ask` without the flags whose value is empty, except for the ID: an empty one is a mistake to report.
+fn SessionAsk.given(ask: SessionAsk) -> SessionAsk {
+    SessionAsk { open: filled(ask.open), fork: filled(ask.fork), folder: filled(ask.folder), ..ask.clone() }
+}
+
+fn filled(value: Option<str>) -> Option<str> {
+    if (value ?? "").is_empty() { .None } else { value }
+}
+
+/// Opens, copies or starts the session `wanted` means. Files appear with the first message, or at once for a
+/// copy.
+fn pick_session(wanted: SessionAsk, place: serum.tools.Place) -> serum.sessions.Session needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { NoSession, std.sys.IoError } {
+    if wanted.conflict() is .Some(message) {
+        fail NoSession { message, code: 2 }
+    }
+    let ask = wanted.given()
+    if ask.name is .Some(name) && serum.schema.js_trimmed(name).is_empty() {
+        fail NoSession { message: "--name requires a non-empty value", code: 2 }
+    }
+    let session = open_wanted(ask, place) catch {
+        serum.sessions.SessionError { message } => fail NoSession { message },
+        serum.agent.ToolError { message } => fail NoSession { message },
+        _ => ?,
+    }
+    if session.file is .Some(file) && !(std.sys.Fs.exists(session.cwd)?) {
+        fail NoSession {
+            message: "Stored session working directory does not exist: ${session.cwd}\nSession file: ${file}\nCurrent working directory: ${place.cwd}"
+        }
+    }
+    if ask.name is .Some(name) {
+        let _ = session.rename(name) catch { serum.sessions.SessionError { message } => fail NoSession { message } }
+    }
+    session
+}
+
+fn open_wanted(ask: SessionAsk, place: serum.tools.Place) -> serum.sessions.Session needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { NoSession, serum.sessions.SessionError, serum.agent.ToolError, std.sys.IoError } {
+    let fresh = serum.sessions.NewSession { id: ask.id.clone() }
+    let agent = agent_dir()
+    if ask.unsaved || agent.is_none() {
+        return serum.sessions.memory_session(place.cwd, fresh, [])?
+    }
+    let chosen = ask.folder ?? (std.sys.Env.var("SERUM_CODING_AGENT_SESSION_DIR") ?? "")
+    let custom: Option<str> = if chosen.is_empty() { .None } else { .Some(serum.tools.resolve_path(chosen, place)?) }
+    let folders = serum.sessions.Folders { cwd: place.cwd.clone(), agent: agent ?? "", custom }
+    let taken: Option<str> = if ask.id is .Some(id) {
+        serum.sessions.check_session_id(id)?
+        serum.sessions.find_session(folders, id)
+    } else {
+        .None
+    }
+    if ask.fork is .Some(from) {
+        if taken.is_some() {
+            fail NoSession { message: "Session already exists with id '${ask.id ?? ""}'" }
+        }
+        return match locate(from, folders, place)? {
+            serum.sessions.FoundSession.Here { path } => serum.sessions.fork_session(path, folders, fresh)?,
+            serum.sessions.FoundSession.Elsewhere { path, .. } => serum.sessions.fork_session(path, folders, fresh)?,
+            serum.sessions.FoundSession.Nowhere => fail NoSession { message: "No session found matching '${from}'" },
+        }
+    }
+    if ask.open is .Some(from) {
+        return match locate(from, folders, place)? {
+            serum.sessions.FoundSession.Here { path } => serum.sessions.open_session(path, folders, .None)?,
+            serum.sessions.FoundSession.Elsewhere { path, cwd } => {
+                std.sys.Stdio.eprintln("Session found in different project: ${cwd}")
+                if !confirm("Fork this session into current directory?")? {
+                    fail NoSession { message: "Aborted.", code: 0 }
+                }
+                serum.sessions.fork_session(path, folders, serum.sessions.NewSession {})?
+            }
+            serum.sessions.FoundSession.Nowhere => fail NoSession { message: "No session found matching '${from}'" },
+        }
+    }
+    if ask.continue_last {
+        return serum.sessions.continue_session(folders)?
+    }
+    if taken is .Some(path) {
+        return serum.sessions.open_session(path, folders, .None)?
+    }
+    if ask.id is .Some(id) {
+        std.sys.Stdio.eprintln("Warning: No project session found with id '${id}'; creating a new session with that id.")
+    }
+    serum.sessions.create_session(folders, fresh)?
+}
+
+fn locate(wanted: str, folders: serum.sessions.Folders, place: serum.tools.Place) -> serum.sessions.FoundSession needs { std.sys.Fs } fails { serum.agent.ToolError } {
+    let found = serum.sessions.locate_session(folders, wanted)
+    // A path may start with `~` or `file://`.
+    if wanted.contains("/") { serum.sessions.FoundSession.Here { path: serum.tools.resolve_path(wanted, place)? } } else { found }
+}
+
+/// Asks a yes-or-no question. No answer is a no.
+fn confirm(question: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes("$question [y/N] ")?
+    let typed = std.bytes.Bytes.new()
+    while std.bytes.find_byte(typed.view_of(), 0, typed.len(), '\n') == typed.len() {
+        if std.sys.Stdio.read_in(mut typed)? == 0 {
+            break
+        }
+    }
+    let lines = std.text.from_utf8_lossy(typed.view_of()).lines()
+    let answer = std.text.lower((lines.get_cloned(0) ?? "").trim())
+    answer == "y" || answer == "yes"
+}
+
+/// Writes a run into its session. The run goes on when that fails, and the user is told once.
+struct Record {
+    session: serum.sessions.Session,
+    failed: bool = false,
+    /// Where the latest reply is.
+    reply: Option<str> = Option.None,
+}
+
+/// Notes a new session's model and level, so that they hold when it is resumed.
+fn Record.settings(mut r: Record, model: serum.ai.Model, level: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let known = r.session.branch_of(r.session.leaf)
+    let resumed = known.any({ entry => entry.kind == "message" })
+    let noted = try {
+        if !resumed {
+            let _ = r.session.add_model(model.provider, model.id)?
+        }
+        if !resumed || !known.any({ entry => entry.kind == "thinking_level_change" }) {
+            let _ = r.session.add_thinking_level(level)?
+        }
+    } catch {
+        serum.sessions.SessionError { message } => r.trouble(message),
+    }
+    noted
+}
+
+fn Record.message(mut r: Record, message: serum.ai.Message) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let value = std.json.Value.parse(message_json(message)) catch { std.json.Bad { .. } => return }
+    let entry: Option<str> = try {
+        .Some(r.session.add_message(value)?)
+    } catch {
+        serum.sessions.SessionError { message: why } => {
+            r.trouble(why)
+            .None
+        }
+    }
+    if message is serum.ai.Message.Assistant(_) {
+        r.reply = entry
+    }
+}
+
+/// Keeps the latest reply in the session but out of what the model sees. Returns the entry that says so.
+fn Record.hide_reply(mut r: Record) -> Option<std.json.Value> needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let .Some(reply) = r.reply.take() else { return .None }
+    let edit = r.session.edit_context(reply, .None) catch {
+        serum.sessions.SessionError { message } => {
+            r.trouble(message)
+            return .None
+        }
+    }
+    if r.session.entry(edit) is .Some(entry) { .Some(entry.value.clone()) } else { .None }
+}
+
+fn Record.trouble(mut r: Record, why: str) needs { std.sys.Stdio } {
+    if !r.failed {
+        std.sys.Stdio.eprintln("serum: this conversation can't be saved: ${why}")
+    }
+    r.failed = true
+}
