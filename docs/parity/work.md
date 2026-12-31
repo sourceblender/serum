@@ -83,14 +83,14 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W51 | todo | The grep tool takes `pattern` with optional `path`, `glob`, `ignoreCase`, `literal`, `context` and `limit` | - | ca/tools | runs ripgrep |
-| W52 | todo | Grep searches hidden files, respects .gitignore and ignores the user's ripgrep config | - | ca/tools | ripgrep flags `--hidden --no-config` |
-| W53 | todo | Grep prints matches as `file:line: text` and context lines as `file-line- text` | - | ca/tools | - |
-| W54 | todo | Grep stops at 100 matches by default and tells the model to raise `limit` or refine the pattern | - | ca/tools | minimum limit is 1 |
-| W55 | todo | Grep cuts lines longer than 500 characters and output larger than 50KB, and says so | extensions.md:2482 | ca/tools, ca/truncate-surrogates | - |
-| W56 | todo | Grep answers `No matches found` when nothing matches and fails with `Path not found` for a missing path | - | ca/tools | - |
-| W57 | todo | Patterns that look like command flags are searched as text, not passed to ripgrep as options | - | ca/tools | - |
-| W58 | todo | Grep aborted before it starts never launches ripgrep | - | ca/grep-abort-before-spawn | - |
+| W51 | matched | The grep tool takes `pattern` with optional `path`, `glob`, `ignoreCase`, `literal`, `context` and `limit` | - | ca/tools | runs ripgrep; not in the default set, `all_tools()` has it; `grep takes the pattern as text or as a regular expression, never as an option` |
+| W52 | matched | Grep searches hidden files, respects .gitignore and ignores the user's ripgrep config | - | ca/tools | `grep looks in hidden files, leaves out ignored ones, and matches globs from the searched folder` |
+| W53 | matched | Grep prints matches as `file:line: text` and context lines as `file-line- text` | - | ca/tools | `grep shows matches and the lines around them` |
+| W54 | matched | Grep stops at 100 matches by default and tells the model to raise `limit` or refine the pattern | - | ca/tools | minimum limit is 1; `grep shows matches and the lines around them` |
+| W55 | matched | Grep cuts lines longer than 500 characters and output larger than 50KB, and says so | extensions.md:2482 | ca/tools, ca/truncate-surrogates | `grep cuts long lines and long output, and counts what it left out` |
+| W56 | matched | Grep answers `No matches found` when nothing matches and fails with `Path not found` for a missing path | - | ca/tools | `grep says why it can't search` |
+| W57 | matched | Patterns that look like command flags are searched as text, not passed to ripgrep as options | - | ca/tools | `grep takes the pattern as text or as a regular expression, never as an option` |
+| W58 | matched | Grep aborted before it starts never launches ripgrep | - | ca/grep-abort-before-spawn | `a cancelled grep doesn't start, or stops` |
 | W59 | todo | Grep can use custom operations to read context lines from another file system | extensions.md:2420 | ca/grep-operations | SDK option |
 
 ## Tool find
@@ -104,7 +104,7 @@ See [README.md](README.md) for how to read and update a row.
 | W64 | todo | Find returns at most 1000 results by default and adds a notice only when more exist | - | ca/tools | minimum limit is 1; output also capped at 50KB |
 | W65 | todo | Find answers `No files found matching pattern` when nothing matches | - | ca/tools | - |
 | W66 | todo | Find aborted before it starts never launches fd | - | ca/find-abort-before-spawn | - |
-| W67 | todo | Pi uses fd and ripgrep from its own folder or the PATH, and otherwise downloads them on first use unless offline | - | ca/tools-manager | downloads from GitHub releases; per-platform assets |
+| W67 | todo | Pi uses fd and ripgrep from its own folder or the PATH, and otherwise downloads them on first use unless offline | - | ca/tools-manager | downloads from GitHub releases; per-platform assets; `grep` uses `rg` from the PATH so far |
 
 ## Tool ls
 
