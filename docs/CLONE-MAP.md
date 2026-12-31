@@ -543,6 +543,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     names, the arguments, errors and exit codes are those of pi 1.12.0, side by side.
   - Different: `getCommands` also lists `llama` and `mcp` in pi, its two built-in extensions.
   - As in pi, a second message from a command needs `deliverAs`, or it is refused.
+  - Different: when a command or handler waits for something Serum doesn't have, Serum gives up on it and runs no
+    command until it is through. pi would run the next one, and mix up the messages of the two.
   - Different: what a command asks with `pi.sendUserMessage` is sent when the command is done, one after another, and
     `serum run` waits for the answers. `pi -p` ends at once, and pi 1.12.0 never sent the request.
   - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. When the run is stopped,
