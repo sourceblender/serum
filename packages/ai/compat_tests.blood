@@ -1,0 +1,140 @@
+/// Hosts and thinking, against what pi did with the same models. `test_data/pi_compat.jsonl` holds pi's
+/// own answers at the pinned commit, picked from 20,000 random cases that all matched.
+namespace serum.ai
+
+fn case_bool(v: std.json.Value, k: str) -> Option<bool> {
+    match v.get_view(k) { .Some(x) => x.as_bool(), .None => Option.None }
+}
+fn case_str(v: std.json.Value, k: str) -> Option<str> {
+    match v.get_view(k) { .Some(x) => x.as_str(), .None => Option.None }
+}
+fn case_format(name: str) -> ThinkingFormat {
+    match name {
+        "openrouter" => ThinkingFormat.OpenRouter,
+        "deepseek" => ThinkingFormat.DeepSeek,
+        "together" => ThinkingFormat.Together,
+        "baseten" => ThinkingFormat.Baseten,
+        "zai" => ThinkingFormat.Zai,
+        "qwen" => ThinkingFormat.Qwen,
+        "qwen-chat-template" => ThinkingFormat.QwenChatTemplate,
+        "chat-template" => ThinkingFormat.ChatTemplate,
+        "string-thinking" => ThinkingFormat.StringThinking,
+        _ => ThinkingFormat.OpenAi,
+    }
+}
+fn case_values(v: std.json.Value, k: str) -> Option<Vec<(str, TemplateValue)>> {
+    let .Some(obj) = v.get_view(k) else { return Option.None }
+    let out: Vec<(str, TemplateValue)> = []
+    for key in ["k0", "k1", "k2"] {
+        let .Some(item) = obj.get_view(key) else { continue }
+        let omit = case_bool(item.to_owned(), "omitWhenOff") ?? false
+        let value = match case_str(item.to_owned(), "$$var") ?? "" {
+            "thinking.enabled" => TemplateValue.ThinkingEnabled { omit_when_off: omit },
+            "thinking.effort" => TemplateValue.ThinkingEffort { omit_when_off: omit },
+            "thinking.budget" => TemplateValue.ThinkingBudget { omit_when_off: omit },
+            _ => TemplateValue.Fixed { value: item.to_owned() },
+        }
+        out.push((key.clone(), value))
+    }
+    Option.Some(out)
+}
+
+fn case_model(m: std.json.Value) -> Model {
+    let map: Vec<LevelWord> = []
+    if m.get_view("thinkingLevelMap") is .Some(lm) {
+        for level in THINKING_LEVELS {
+            if lm.get_view(level) is .Some(w) { map.push(LevelWord { level: level.clone(), word: w.as_str() }) }
+        }
+    }
+    let settings = CompatSettings {}
+    if m.get_view("compat") is .Some(cv) {
+        let c = cv.to_owned()
+        settings = CompatSettings {
+            max_tokens_field: match case_str(c, "maxTokensField") { .Some(f) => Option.Some(if f == "max_tokens" { MaxTokensField.MaxTokens } else { MaxTokensField.MaxCompletionTokens }), .None => Option.None },
+            supports_store: case_bool(c, "supportsStore"),
+            supports_developer_role: case_bool(c, "supportsDeveloperRole"),
+            supports_reasoning_effort: case_bool(c, "supportsReasoningEffort"),
+            supports_strict_mode: case_bool(c, "supportsStrictMode"),
+            requires_reasoning_content_on_assistant_messages: case_bool(c, "requiresReasoningContentOnAssistantMessages"),
+            thinking_format: match case_str(c, "thinkingFormat") { .Some(f) => Option.Some(case_format(f)), .None => Option.None },
+            chat_template_kwargs: case_values(c, "chatTemplateKwargs"),
+            chat_template_args: case_values(c, "chatTemplateArgs"),
+            thinking_token_budget_field: case_str(c, "thinkingTokenBudgetField"),
+        }
+    }
+    Model {
+        id: "m",
+        provider: case_str(m, "provider") ?? "",
+        base_url: case_str(m, "baseUrl") ?? "",
+        abilities: Abilities { reasoning: case_bool(m, "reasoning") },
+        thinking_level_map: map,
+        compat: settings,
+    }
+}
+
+/// What Serum does with a case, in the shape pi's answer was saved in.
+fn case_answer(model: Model, asked: str, ceiling: Option<u64>) -> str {
+    let level = clamp_thinking_level(model, asked)
+    let compat = resolve_compat(model)
+    let sent: Option<str> = if level == "off" { Option.None } else { Option.Some(level.clone()) }
+    let out = ObjBuilder {}
+    out.set("lvl", litellm_json_string(level))
+    out.set("sup", std.json.encode(supported_thinking_levels(model)))
+    out.set("store", std.text.show(compat.supports_store))
+    out.set("dev", std.text.show(compat.supports_developer_role))
+    out.set("eff", std.text.show(compat.supports_reasoning_effort))
+    out.set("mt", if compat.max_tokens_field == MaxTokensField.MaxTokens { "\"max_tokens\"" } else { "\"max_completion_tokens\"" })
+    out.set("rc", std.text.show(compat.requires_reasoning_content_on_assistant_messages))
+    out.set("strict", std.text.show(compat.supports_strict_mode))
+    out.set("p", litellm_json_object(thinking_fields(model, sent, compat, ceiling)))
+    out.text()
+}
+
+test "compat: hosts, levels and thinking fields match pi's" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_compat.jsonl")?.lines() {
+            let case = std.json.Value.parse(line)?
+            let (.Some(model), .Some(pi)) = (case.get_view("model"), case.get_view("pi")) else { fail std.Malformed { at: count } }
+            let ceiling: Option<u64> = match case.get_view("ceiling") {
+                .Some(n) => n.as_u64(),
+                .None => Option.None,
+            }
+            assert case_answer(case_model(model.to_owned()), case_str(case, "level") ?? "", ceiling) == pi.encode()
+            count += 1
+        }
+        assert count == 121
+    }
+}
+
+test "compat: a model that doesn't say whether it thinks is asked to, but never told to stop" {
+    let model = Model { provider: "zai", base_url: "https://api.z.ai/api/coding/paas/v4" }
+    let asked = build_request_body(model, user_context("hi"), RequestOptions { reasoning_effort: Option.Some("high") }, resolve_compat(model))
+    assert asked.contains(r#""thinking":{"type":"enabled","clear_thinking":false}"#)
+    let quiet = build_request_body(model, user_context("hi"), RequestOptions {}, resolve_compat(model))
+    assert !quiet.contains("thinking")
+}
+
+test "compat: a model that can't stop thinking isn't told to" {
+    for format in [ThinkingFormat.DeepSeek, ThinkingFormat.OpenRouter, ThinkingFormat.StringThinking, ThinkingFormat.OpenAi] {
+        let can = Model { abilities: Abilities { reasoning: Option.Some(true) }, compat: CompatSettings { thinking_format: Option.Some(format.clone()) } }
+        let cannot = Model { thinking_level_map: [LevelWord { level: "off", word: Option.None }], ..can.clone() }
+        assert thinking_fields(cannot, Option.None, resolve_compat(cannot), Option.None).is_empty()
+        // OpenAI's own way has no word for off unless the model gives one.
+        assert thinking_fields(can, Option.None, resolve_compat(can), Option.None).is_empty() == (format == ThinkingFormat.OpenAi)
+    }
+}
+
+test "compat: thinking leaves room for an answer, and is left out when there is none" {
+    assert thinking_budget("high", Option.Some(4096)) == Option.Some(3072)
+    assert thinking_budget("max", Option.Some(1024)).is_none()
+    assert thinking_budget("low", Option.None) == Option.Some(2048)
+}
+
+test "compat: tool_stream goes out only with tools" {
+    let compat = Compat { zai_tool_stream: true, ..Compat {} }
+    let bare = build_request_body(test_model(), user_context("hi"), RequestOptions {}, compat)
+    assert !bare.contains("tool_stream")
+    let context = normalize_context(Context { tools: [Tool { name: "read" }], messages: user_context("hi").messages })
+    assert build_request_body(test_model(), context, RequestOptions {}, compat).contains("\"tool_stream\":true")
+}
