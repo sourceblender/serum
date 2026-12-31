@@ -1,0 +1,220 @@
+/// serum — the lists of the providers whose keys are in the environment (pi
+/// `core/remote-catalog-provider.ts`).
+///
+/// What a provider's host sent is saved as it came, and read with today's rules each time. So a
+/// corrected rule also reaches a list that hasn't changed since.
+namespace serum
+
+/// One saved answer, in its own file under `lists`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SavedList {
+    /// Where it came from. A file for another address is never used.
+    url: str,
+    etag: str,
+    checked_at: i64,
+    body: str,
+}
+
+/// The providers with a key in the environment.
+fn providers_with_keys() -> Vec<serum.ai.Provider> needs { std.sys.Env } {
+    let out: Vec<serum.ai.Provider> = []
+    for provider in serum.ai.completions_providers() {
+        for name in provider.key_vars {
+            if !(std.sys.Env.var(name) ?? "").is_empty() {
+                out.push(provider.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+/// The models of each provider with a key. Nothing is asked about the others.
+fn load_provider_catalogs(refresh: Refresh) -> Vec<Catalog> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let out: Vec<Catalog> = []
+    let folder = agent_dir().map { move dir => std.path.join(dir, "lists") }
+    let unreachable: std.Map<str, str> = std.Map.new()
+    for provider in providers_with_keys() {
+        out.push(provider_catalog(provider, folder, refresh, mut unreachable))
+    }
+    out
+}
+
+/// Where one list stands after looking for a newer one.
+struct ListState {
+    /// What was saved before.
+    saved: Option<SavedList> = Option.None,
+    /// What the host gave now, not saved yet.
+    fresh: Option<SavedList> = Option.None,
+    failure: Option<str> = Option.None,
+}
+
+fn provider_catalog(provider: serum.ai.Provider, folder: Option<str>, refresh: Refresh, mut unreachable: std.Map<str, str>) -> Catalog needs { serum.ai.Fetch, std.sys.Fs, std.sys.Clock } {
+    let urls = serum.ai.provider_list_urls(provider)
+    let lists: Vec<ListState> = []
+    for url in [urls.models, urls.prices, urls.serving] {
+        lists.push(if url.is_empty() { ListState {} } else { look_for_list(url, folder, refresh, mut unreachable) })
+    }
+    let failure = first_failure(lists)
+    let asked = false
+    for list in lists {
+        asked = asked || list.fresh.is_some()
+    }
+    if asked && failure.is_none() {
+        let models = models_from(provider, lists, true) catch {
+            serum.ai.DiscoveryFailed { message } => {
+                return Catalog { failure: Option.Some(message), ..saved_catalog(provider, lists) }
+            },
+        }
+        // Only a list that could be read replaces the one before it.
+        return Catalog {
+            provider: provider.id.clone(),
+            models,
+            live: true,
+            refreshed_at: oldest(lists, true),
+            failure: save_lists(folder, lists),
+        }
+    }
+    Catalog { failure, ..saved_catalog(provider, lists) }
+}
+
+/// The models of the lists saved before this look, or none when one of them is missing.
+fn saved_catalog(provider: serum.ai.Provider, lists: Vec<ListState>) -> Catalog {
+    let models = models_from(provider, lists, false) catch {
+        serum.ai.DiscoveryFailed { .. } => [],
+    }
+    Catalog { provider: provider.id.clone(), models, refreshed_at: oldest(lists, false) }
+}
+
+fn models_from(provider: serum.ai.Provider, lists: Vec<ListState>, fresh: bool) -> Vec<serum.ai.Model> fails { serum.ai.DiscoveryFailed } {
+    let bodies: Vec<str> = []
+    for list in lists {
+        bodies.push(match current(list, fresh) {
+            .Some(entry) => entry.body.clone(),
+            .None => "",
+        })
+    }
+    serum.ai.provider_models(provider, serum.ai.ProviderLists {
+        models: bodies[0].clone(),
+        prices: bodies[1].clone(),
+        serving: bodies[2].clone(),
+    })?
+}
+
+fn current(list: ListState, fresh: bool) -> Option<SavedList> {
+    if fresh && list.fresh.is_some() { list.fresh.clone() } else { list.saved.clone() }
+}
+
+fn first_failure(lists: Vec<ListState>) -> Option<str> {
+    for list in lists {
+        if list.failure.is_some() {
+            return list.failure.clone()
+        }
+    }
+    Option.None
+}
+
+/// A catalog made from several lists is as old as the oldest of them.
+fn oldest(lists: Vec<ListState>, fresh: bool) -> Option<i64> {
+    let found: Option<i64> = Option.None
+    for list in lists {
+        if current(list, fresh) is .Some(entry) {
+            found = Option.Some(std.num.min<i64>(found ?? entry.checked_at, entry.checked_at))
+        }
+    }
+    found
+}
+
+/// The saved copy of `url`, and a newer one when it's time to ask.
+fn look_for_list(url: str, folder: Option<str>, refresh: Refresh, mut unreachable: std.Map<str, str>) -> ListState needs { serum.ai.Fetch, std.sys.Fs, std.sys.Clock } {
+    let saved: Option<SavedList> = match folder {
+        .Some(dir) => read_list(dir, url),
+        .None => Option.None,
+    }
+    let now = serum.agent.now_ms()
+    let old = match saved {
+        .Some(entry) => is_old(entry.checked_at, now),
+        .None => true,
+    }
+    if refresh == Refresh.Never || (refresh == Refresh.WhenOld && !old) {
+        return ListState { saved }
+    }
+    // A host that didn't answer isn't asked again for the next provider: each try can take seconds.
+    let host = host_of(url)
+    if unreachable.lookup(host) is .Some(why) {
+        return ListState { saved, failure: Option.Some(why) }
+    }
+    let answer = serum.ai.fetch_with_retry(serum.ai.FetchRequest {
+        url: url.clone(),
+        etag: match saved { .Some(entry) => entry.etag.clone(), .None => "" },
+    })
+    if answer.failure is .Some(why) {
+        let message = "${host}: ${why}"
+        unreachable.insert(host, message.clone())
+        return ListState { saved, failure: Option.Some(message) }
+    }
+    if answer.status == 200u16 {
+        return ListState {
+            saved,
+            fresh: Option.Some(SavedList { url: url.clone(), etag: answer.etag.clone(), checked_at: now, body: answer.body.clone() }),
+        }
+    }
+    if saved is .Some(entry) {
+        // Unchanged, or a host in trouble: either way the copy here is good for another while.
+        let kept = SavedList { checked_at: now, ..entry.clone() }
+        if answer.status == 304u16 {
+            return ListState { saved, fresh: Option.Some(kept) }
+        }
+        if folder is .Some(dir) {
+            let _ = write_list(dir, kept)
+        }
+    }
+    ListState { saved, failure: Option.Some("${host} answered HTTP ${answer.status}") }
+}
+
+fn host_of(url: str) -> str {
+    let rest = url.replace("https://", "")
+    rest.split("/")[0].clone()
+}
+
+/// A readable file name for a list: its address, without the characters a file name can't have.
+fn list_path(folder: str, url: str) -> str {
+    let name = url.replace("https://", "").replace("/", "_")
+    std.path.join(folder, if name.ends_with(".json") { name } else { "${name}.json" })
+}
+
+/// The saved copy of `url`. One that can't be read is the same as none.
+fn read_list(folder: str, url: str) -> Option<SavedList> needs { std.sys.Fs } {
+    let entry = try {
+        std.json.decode<SavedList>(std.sys.Fs.read_text(list_path(folder, url))?)?
+    } catch {
+        std.sys.IoError { .. } => return Option.None,
+        std.Malformed { .. } => return Option.None,
+        std.json.Bad { .. } => return Option.None,
+    }
+    if entry.url == url { Option.Some(entry) } else { Option.None }
+}
+
+/// Saves what the hosts just gave; the answer is what went wrong, if anything.
+fn save_lists(folder: Option<str>, lists: Vec<ListState>) -> Option<str> needs { std.sys.Fs } {
+    let .Some(dir) = folder else { return Option.None }
+    for list in lists {
+        if list.fresh is .Some(entry) {
+            if write_list(dir, entry) is .Some(why) {
+                return Option.Some(why)
+            }
+        }
+    }
+    Option.None
+}
+
+fn write_list(folder: str, entry: SavedList) -> Option<str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(list_path(folder, entry.url), std.bytes.of_str(std.json.encode(entry)).view_of())?
+        Option.None
+    } catch {
+        std.sys.IoError { .. } => Option.Some("the model list couldn't be saved in ${folder}"),
+    }
+}
