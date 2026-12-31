@@ -1,42 +1,138 @@
-# Serum
+<p align="center">
+  <img src="docs/assets/banner.png" alt="Serum: a coding agent, spun down from Pi. Written in Blood. Early pre-alpha, still settling." width="100%">
+</p>
 
 [![CI](https://github.com/sourceblender/serum/actions/workflows/ci.yml/badge.svg)](https://github.com/sourceblender/serum/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Serum is a coding-agent harness written in [Blood](https://github.com/anomalyco/blood).
-It is an independent implementation that uses [Pi](https://pi.dev) as a behavioral
-reference, aiming at feature parity, then diverges toward a harness designed around
-Blood's packages, effects, and capability model.
+serum is what's left when you spin blood down and keep the clear part.
 
-Blood has no crates.io or npm equivalent for this project. This Git repository is
-the distribution point: clone it, build with the pinned Blood toolchain, and follow
-`main`.
+this one is a coding agent for your terminal. it takes the behavior of [Pi](https://pi.dev), a small
+agent harness we like a lot, and rebuilds it in [Blood](https://blood-lang.org), a stupidly fast
+language. first we match Pi. then we get weird.
 
-**Status: pre-alpha.** APIs, CLI flags, and on-disk formats will change without
-notice until the first alpha. `serum run "prompt"` streams tokens through a
-LiteLLM gateway, and the default tools are `read`, `bash`, `edit`, and `write`.
-`serum chat "prompt"` shows one reply in a scrollable terminal view. Typing the
-next prompt there, MCP tool wiring, and most of Pi's remaining CLI surface are
-still in progress. See [docs/CLONE-MAP.md](docs/CLONE-MAP.md) for the port plan
-and the divergence log, and [docs/parity/](docs/parity/README.md) for the
-capability checklist.
+> [!WARNING]
+> **early pre-alpha.** flags, APIs and file formats change without notice. the agent runs as you, with
+> your permissions, and there is no built-in sandbox. don't leave it alone with anything you love.
 
-## What you can do today
+## its first words
 
-- Stream one prompt with `serum run "prompt"`
-- Read one reply in a scrollable terminal view with `serum chat "prompt"`
-- Emit Pi's JSONL event stream with `--mode json`
-- List gateway models with `--list-models`
-- Run the built-in tools during a prompt: `read`, `bash`, `edit`, `write`
-- Start the first stdio RPC slice with `--mode rpc` (`get_messages` on an idle
-  process; prompt submission, session loading, and live run events are pending)
+our first demo run. we asked for a haiku about terminals and then the word DONE.
 
-`grep`, `find`, and `ls` are off unless you ask for them. For a one-shot run,
-`--tools read,grep,find,ls` selects built-in tools. Use `--tools +grep,-write` to
-change the defaults, `--exclude-tools 'w*'` to filter the result, or `--no-tools`
-to start with an empty selection.
+```console
+$ serum run "Reply with exactly two lines. \
+    Line one: a haiku about terminals. Line two: the word DONE."
+Caret blinks in dark —
+a prompt waits, patient as snow;
+green glyphs fall like leaves.
+DONE
+```
 
-## Packages
+that's four lines. we asked for two. the model is not our department.
+
+the streaming is, and the event stream had the same structure as Pi's.
+[the recording and the diff](parity/demo/2026-12-31-poem/) are in the repo.
+
+## how full is the tube
+
+we wrote down every Pi behavior we could find, one row each. a row counts as matched when a test or
+a side-by-side run says so. feelings don't count.
+
+<a href="docs/parity/README.md">
+  <img src="https://raw.githubusercontent.com/sourceblender/serum/parity-tube/parity.svg" alt="A test tube that fills up as Serum matches more of Pi's behaviors. The current count is in docs/parity." width="100%">
+</a>
+
+the tube redraws itself when the checklist changes on `main`. [read the rows](docs/parity/README.md).
+
+## what works
+
+- **one prompt, streamed.** `serum run "prompt"`, through any LiteLLM or OpenAI-compatible gateway.
+- **hands.** `read`, `bash`, `edit` and `write`, available to the model during a run.
+- **Pi's JSONL events.** `--mode json`, for when your program wants to watch.
+- **a terminal view.** `serum chat "prompt"` shows one reply you can scroll.
+- **a model list.** `--list-models` asks your gateway what it has.
+- **picking the tools.** `grep`, `find` and `ls` stay off until you ask. `--tools +grep,-write` changes
+  the defaults, `--tools read,grep,find,ls` replaces them, `--exclude-tools 'w*'` filters what's left,
+  and `--no-tools` takes everything away. for `serum run` only.
+
+## what doesn't, yet
+
+- **a second prompt in the terminal view.** you get one. choose well.
+- **MCP tools.** the adapter exists. nothing is plugged into it.
+- **RPC.** `--mode rpc` answers `get_messages` on an idle process, and that's the whole conversation.
+- **most of Pi's other flags.** see tube.
+
+## try it
+
+you need Blood **0.0.28** and either macOS 15+ on Apple Silicon or a
+[Linux host Blood supports](https://github.com/anomalyco/blood#get-started). the `grep` and
+`find` tools also want `ripgrep` and `fd` on your `PATH`.
+
+already have a coding agent? make it install its replacement:
+
+```text
+Set up Serum from https://github.com/sourceblender/serum. Follow the "try it" section of its README.
+```
+
+or do it by hand. Install Blood:
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood --version   # should print 0.0.28
+```
+
+Get Serum:
+
+```sh
+git clone https://github.com/sourceblender/serum.git
+cd serum
+blood run serum.main -- --help
+```
+
+Point it at a gateway and say something. [`.env.example`](.env.example) explains the three names, but
+Serum does not read a `.env` file, so export them:
+
+```sh
+export LITELLM_API_BASE="https://<gateway>"
+export LITELLM_API_KEY="sk-..."
+export LITELLM_MODEL="<model-id>"
+blood run serum.main -- run "prompt"
+```
+
+Add `--allow-private` when the gateway is on a private network, and `--allow-http` for a cleartext
+`http://` gateway. Serum asks the gateway what each model can do and saves the answer in
+`~/.serum/agent`. Set `SERUM_CODING_AGENT_DIR` to keep it elsewhere.
+
+There is no package registry release. This repository is the distribution: clone it and follow `main`.
+
+## why Blood
+
+in Blood, a function has to say what it touches. the agent loop declares that it needs a model, some
+tools and some hooks, and whoever calls it decides which ones it gets.
+
+so in a test, the model can be a script and `bash` can be nothing at all:
+
+```rust
+test "the model reaches for bash and there is no bash" {
+    let model = stream_script([tool_use_turn("1", "bash"), text_turn("fair enough.")])
+
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed,
+        Stream.Scripted(move model), Tools.None, Hooks.None,
+    } {
+        let agent = Agent.new(.None, [noop_tool("bash")])
+        let (_, messages, agent) = prompt_and_collect(agent, [user_message("clean up")])
+        assert roles(messages) == ["user", "assistant", "toolResult", "assistant"]
+        agent.release()
+    }
+}
+```
+
+no network, no shell, no mocks library. the model asks for bash, gets told no, and moves on with its
+life. (the small helpers are in [`test_support.blood`](packages/agent/test_support.blood).)
+
+## what's in here
 
 | Package | Role |
 |---|---|
@@ -47,52 +143,13 @@ to start with an empty selection.
 | [`packages/tui`](packages/tui) | Terminal UI adapter over Blood `tui` / `terminal` |
 | [`packages/mcp`](packages/mcp) | MCP adapter over Blood's `mcp` packages |
 
-## Requirements
+more reading:
 
-- Blood **0.0.28** (pinned in [`workspace.blood`](workspace.blood))
-- macOS 15+ on Apple Silicon, or a [Blood-supported Linux host](https://github.com/anomalyco/blood#get-started)
-- `ripgrep` and `fd` on `PATH` if you use the `grep` and `find` tools
+- [the port plan](docs/CLONE-MAP.md), with a dated log of every place we differ from Pi on purpose
+- [the docs index](docs/README.md)
+- [AGENTS.md](AGENTS.md), if you are an agent. hello.
 
-Install Blood:
-
-```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
-export PATH="$HOME/.blood/bin:$PATH"
-blood --version   # should print 0.0.28
-```
-
-## Quick start
-
-```sh
-git clone https://github.com/sourceblender/serum.git
-cd serum
-blood test
-blood check
-blood run serum.main -- --help
-```
-
-To stream one prompt through an OpenAI-compatible gateway, export these three
-names, which [`.env.example`](.env.example) explains. Serum does not read a
-`.env` file.
-
-```sh
-export LITELLM_API_BASE="https://<gateway>"
-export LITELLM_API_KEY="sk-..."
-export LITELLM_MODEL="<model-id>"
-blood run serum.main -- run "prompt"
-```
-
-Add `--allow-private` when the gateway is on a private network, and
-`--allow-http` for a cleartext `http://` gateway. Serum asks the gateway what
-each model can do and saves the answer in `~/.serum/agent`; set
-`SERUM_CODING_AGENT_DIR` to keep it elsewhere.
-
-```sh
-blood run serum.main -- --list-models
-blood run serum.main -- --mode rpc
-```
-
-## Development
+## hack on it
 
 ```sh
 blood test     # inner loop
@@ -101,9 +158,7 @@ blood lint     # lint
 blood build serum.main    # binary, written to ./serum
 ```
 
-Contributor workflow lives in [CONTRIBUTING.md](CONTRIBUTING.md). Support
-questions belong in [SUPPORT.md](SUPPORT.md). Agent and porting rules live in
-[AGENTS.md](AGENTS.md). The docs index is [docs/README.md](docs/README.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) has the workflow and [SUPPORT.md](SUPPORT.md) is for questions.
 
 ## Security
 
