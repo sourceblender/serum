@@ -10,7 +10,14 @@ once it leaves pre-alpha.
 
 ### Added
 
-- Blood workspace skeleton with package boundaries for the CLI, agent loop,
-  providers, terminal UI, and MCP client.
-- Project documentation for the Pi port plan, plus the usual open-source
-  repository files.
+- Blood workspace with packages for the CLI, agent loop, providers, JSON Schema,
+  terminal UI adapter, and MCP adapter.
+- `serum run` streams one prompt through a LiteLLM / OpenAI-compatible gateway,
+  including `--mode json` for Pi's JSONL event stream.
+- `--list-models` and gateway model discovery cached under `~/.serum/agent`.
+- Built-in tools: `read`, `bash`, `edit`, `write`, plus `grep`, `find`, and `ls`
+  in the tool layer.
+- First stdio RPC slice (`--mode rpc`) with `get_messages` on an idle process.
+- CI that installs Blood 0.0.28 and runs `blood test`, `blood check`, and
+  `blood lint`.
+- Port plan, capability checklist, and open-source repository files.

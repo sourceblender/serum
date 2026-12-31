@@ -1,7 +1,7 @@
 # Support
 
-Serum is pre-alpha. Start with [README.md](README.md), existing issues, and
-[docs/CLONE-MAP.md](docs/CLONE-MAP.md).
+Serum is pre-alpha. Start with [README.md](README.md), [docs/README.md](docs/README.md),
+existing issues, and [docs/CLONE-MAP.md](docs/CLONE-MAP.md).
 
 For a usage question or non-security bug, open an issue. Include:
 
