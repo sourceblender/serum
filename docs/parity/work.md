@@ -125,7 +125,7 @@ See [README.md](README.md) for how to read and update a row.
 | W75 | todo | A write or edit aborted mid-way keeps the file queue locked until the running operation finishes | - | ca/file-mutation-queue | - |
 | W76 | todo | Truncated text never splits a Unicode character | extensions.md:2482 | ca/truncate-surrogates, ca/tools | - |
 | W77 | todo | Built-in tools ask the provider for strict schema-following arguments where supported | extensions.md:2251 | ca/builtin-tool-strict-mode | provider-dependent |
-| W78 | todo | Active tools add one-line snippets and guidelines to the system prompt | extensions.md:2251 | ca/tool-system-prompt-contributions, ca/system-prompt | - |
+| W78 | matched | Active tools add one-line snippets and guidelines to the system prompt | extensions.md:2251 | ca/tool-system-prompt-contributions, ca/system-prompt | Serum: `the prompt and its changes are pi's`, and 3,000 random prompts against pi |
 | W79 | todo | `--tools` limits both built-in and extension tools to the named ones | extensions.md:2387 | ca/suite/regressions/2835-tools-allowlist-filters-extension-tools | - |
 | W80 | todo | `--no-builtin-tools` turns off built-in tools but keeps extension tools | extensions.md:2387 | ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | - |
 | W81 | todo | `--exclude-tools` removes named tools, including extension tools | - | ca/suite/regressions/5109-exclude-tools | flag is in the CLI lane |
