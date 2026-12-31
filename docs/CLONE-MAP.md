@@ -469,6 +469,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     lists.
   - Not here yet: changes in the middle of a conversation for the Claude and GPT models, grammar tools,
     Gemini's strict tools, and the cache marks for Alibaba's models, of which models.dev lists none today.
+  - `minimax-cn` and `moonshotai-cn` can't connect: their servers only spoke TLS 1.2 when we tried, and
+    Blood's `tls` package only speaks 1.3.
 - 2026-12-31 — `serum.ai` (`packages/ai/litellm.blood`): **the answer has to fit beside the prompt** on
   chat completions too, for the gateway and every direct provider. Before, a model whose longest answer is
   as big as its window was asked for more than fits.

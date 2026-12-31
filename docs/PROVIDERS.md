@@ -75,6 +75,9 @@ serum run --model groq/gpt-oss "prompt"
 | Z.AI | `zai` | `ZAI_API_KEY` |
 | Z.AI Coding CN | `zai-coding-cn` | `ZAI_CODING_CN_API_KEY` |
 
+MiniMax CN and Moonshot AI CN can't connect yet. On December 31, 2026 their servers only spoke TLS 1.2, and
+Blood's TLS only speaks 1.3.
+
 where more than one name is listed, the first one wins. each key only goes to its own provider.
 
 a Claude Pro or Max plan won't work here, only an API key. Pi gets those plans through by dressing up as
