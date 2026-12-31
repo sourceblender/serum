@@ -398,7 +398,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   [pi-blood's `responses.blood` and `openai.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/responses.blood)
   at `29ad5c4`. 36,000 random conversations and answers gave pi's URL, headers, body, events, reply and
   cost, byte for byte, and the 49 models of the three pi's prices, limits and levels. Different on purpose:
-  - Without a key nothing is sent, and an HTTP error is worded as it is for the other providers.
+  - An HTTP error is worded as it is for the other providers.
   - Not here yet: signing in with ChatGPT, SuperGrok or Meta, a service tier, `tool_choice`, long caching,
     changes of effort, prompt or tools in the middle of a conversation, grammar tools, tool namespaces,
     the notice that a provider dropped reasoning, and the gateways that speak this API.
