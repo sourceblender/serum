@@ -469,7 +469,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error is worded as it is for the other providers.
   - The SDK's own `user-agent` and `x-goog-api-client` headers aren't sent.
   - A call the provider gave no id is named after its time and place in the reply; pi counts calls instead.
-  - Not here yet: Vertex, Google AI Ultra, strict tools (Gemini's validated calling), `tool_choice`, and
+  - Not here yet: Google AI Ultra, strict tools (Gemini's validated calling), `tool_choice`, and
     budgets of your own for thinking.
   - A tool call keeps pi's `thoughtSignature`, also in saved chats. Gemini wants it back with the call.
 
@@ -563,3 +563,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
     its own here.
   - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
   - Not here yet: strict tools and a tool choice.
+- 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
+  pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
+  The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
+  and `eu` addresses, the token address, and what is signed. AWS-LC reads a service account's key and signs
+  with it, through a small C file: Blood's own bindings have no RS256. It's the library TLS already links.
+  So `serum.ai` links C code now, though its TLS is still `main`'s to provide. Compared with pi over 11,470 random conversations, without a difference. 31 addresses, sign-ins
+  and sets of headers are the same too, signatures included.
+  Different on purpose:
+  - A token is kept until five minutes before it runs out, and thrown away when Google refuses it. pi gets a
+    new one for every request.
+  - A token only counts in an answer that says it worked (a status from 200 to 299).
+  - A login that doesn't work says which file it came from and what to do.
+  - Without a key, or a login with a project and a location, Vertex isn't offered. pi says so when a prompt is
+    sent, if a placeholder stands where the key would be.
+  - `CLOUDSDK_CONFIG` also counts when serum looks for a login. pi only looks in the home folder, though
+    Google's library then reads the other one.
+  - In a proxy's address the query stays behind the path, and extra slashes at the end go.
+  - Not here yet: logins of the kinds `external_account`, `impersonated_service_account` and
+    `gdch_service_account`, `GOOGLE_CLOUD_QUOTA_PROJECT`, a sign-in screen, strict tools and `tool_choice`.
