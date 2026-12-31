@@ -595,7 +595,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2026-12-31 — `serum.ai` (`packages/ai/bedrock.blood`, `packages/ai/aws.blood`): **Amazon Bedrock**, from pi's
   `api/bedrock-converse-stream.ts` and `providers/amazon-bedrock.ts`. pi leaves the signing, the sign-ins and the
   frames to Amazon's library for JavaScript. Here they are ours, checked against that library: 3,000 signatures,
-  1,799 made-up sets of settings and files with what each asks for and which keys it gives, and its frames. The HMAC of a signature
+  4,498 made-up sets of settings and files with what each asks for and which keys it gives, and its frames. The HMAC of a signature
   is AWS-LC's; plain hashes of what is sent anyway are Blood's own. 9,000 random conversations went through pi and
   through Serum. Requests, events and replies are the same but for two, where a stream used the number of an open block again: we keep the
   thinking that was in it. All 211 models and 1,074 requests to them are the same too.
