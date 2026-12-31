@@ -1,0 +1,136 @@
+/// serum.tools — `ls`: what is in a folder (pi `core/tools/ls.ts`).
+namespace serum.tools
+
+const LS_DEFAULT_LIMIT: f64 = 500.0
+
+pub fn ls_tool() -> serum.agent.AgentTool {
+    serum.agent.AgentTool {
+        name: "ls",
+        label: "ls",
+        description: "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).",
+        parameters: schema(r#"{"type":"object","properties":{"path":{"type":"string","description":"Directory to list (default: current directory)"},"limit":{"type":"number","description":"Maximum number of entries to return (default: 500)"}}}"#),
+        snippet: .Some("List directory contents"),
+    }
+}
+
+/// pi `LsToolDetails`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct LsDetails {
+    @std.Json(omit_empty)
+    entry_limit_reached: Option<u64> = .None,
+    @std.Json(omit_empty)
+    truncation: Option<TruncationResult> = .None,
+}
+
+pub fn list_folder(
+    args: std.json.Value,
+    place: Place,
+    signal: Option<std.tasks.CancelToken>,
+) -> serum.agent.AgentToolResult needs { std.sys.Fs, std.tasks.Tasks } fails { serum.agent.ToolError } {
+    if signal is .Some(token) && token.is_cancelled() {
+        fail aborted()
+    }
+    let folder = searched_path(args, place)?
+    let limit = whole_part(number_argument(args, "limit") ?? LS_DEFAULT_LIMIT, 1.0)
+    let .Some(kind) = kind_behind(folder) else {
+        fail serum.agent.ToolError { message: "Path not found: $folder" }
+    }
+    if kind != std.sys.FileKind.Dir {
+        fail serum.agent.ToolError { message: "Not a directory: $folder" }
+    }
+    let entries = std.sys.Fs.list(folder) catch {
+        e => fail serum.agent.ToolError { message: "Cannot read directory: ${io_reason(e)}, scandir '$folder'" }
+    }
+    let names: Vec<(str, str)> = []
+    for entry in entries {
+        names.push((sort_key(entry.name), entry.name.clone()))
+    }
+    names.sort()
+
+    let listed = Listing {}
+    let more = false
+    for (_, name) in names {
+        if signal is .Some(token) && token.is_cancelled() {
+            fail aborted()
+        }
+        if listed.count == limit {
+            more = true
+            break
+        }
+        // A link that leads nowhere is left out.
+        if kind_behind(std.path.join(folder, name)) is .Some(kind) {
+            listed.add(if kind == std.sys.FileKind.Dir { "$name/" } else { name.clone() })
+        }
+    }
+    if listed.count == 0 {
+        return listing_result("(empty directory)", [], "")
+    }
+    let cut = listed.cut()
+    let notices: Vec<str> = []
+    let details = LsDetails {}
+    if more {
+        notices.push("$limit entries limit reached. Use limit=${limit * 2} for more")
+        details.entry_limit_reached = .Some(limit)
+    }
+    if cut.truncated {
+        notices.push(size_notice())
+        details.truncation = .Some(cut.clone())
+    }
+    listing_result(cut.content, notices, std.json.encode(details))
+}
+
+/// What `path` is, links followed. `.None` when there is nothing to reach.
+fn kind_behind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
+    .Some(info.kind)
+}
+
+/// ASCII signs in the order JavaScript's `localeCompare` puts them. Digits and letters follow.
+const SIGN_ORDER: str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+
+/// Sorting by this gives pi's order, which is `localeCompare` of the lower-case names: signs, digits,
+/// letters. Letters that differ only in their accents sort as one unless the names are equal otherwise.
+fn sort_key(name: str) -> str {
+    let lower = std.text.lower(name)
+    let key = std.bytes.Bytes.new()
+    for c in lower.chars() {
+        push_rank(mut key, c)
+    }
+    // Lower than every rank, so that a name sorts before the longer ones that start with it.
+    key.push_byte(0)
+    key.push_str(lower)
+    std.text.from_utf8_lossy(key.view_of())
+}
+
+fn push_rank(mut key: std.bytes.Bytes, c: std.text.Char) {
+    let code: u32 = c
+    match std.text.decompose(c) {
+        .Some(std.text.Decomposition.Pair(base, _)) => push_rank(mut key, base),
+        .Some(std.text.Decomposition.Single(base)) => push_rank(mut key, base),
+        .None => {
+            let one = ""
+            std.text.push_char(mut one, c)
+            let sign = SIGN_ORDER.find(one) catch { NotFound => SIGN_ORDER.len() }
+            if code >= 0x300 && code <= 0x36F {
+                // An accent on its own.
+            } else if sign < SIGN_ORDER.len() {
+                key.push_byte((sign + 1).to_u8())
+            } else if (code >= 0x2000 && code <= 0x2BFF) || code >= 0x1F000 {
+                // Other signs and emoji come right before the digits, whose first is 48.
+                key.push_byte(47)
+                key.push_str(one)
+            } else {
+                key.push_str(match one {
+                    "æ" => "ae",
+                    "œ" => "oe",
+                    "ß" => "ss",
+                    "ø" => "o",
+                    "ł" => "l",
+                    "đ" => "d",
+                    _ => one,
+                })
+            }
+        }
+    }
+}
