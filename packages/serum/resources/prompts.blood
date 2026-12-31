@@ -1,0 +1,255 @@
+/// serum.resources — prompt files: `/name` in a prompt becomes the text of `name.md` (pi
+/// `core/prompt-templates.ts`).
+///
+/// Adapted from pi-blood's `prompts.blood`; see docs/CLONE-MAP.md.
+namespace serum.resources
+
+pub struct PromptFile {
+    pub name: str,
+    pub description: str,
+    /// What to type after the name.
+    pub hint: Option<str> = .None,
+    pub text: str,
+    pub path: str,
+}
+
+pub struct PromptFiles {
+    pub prompts: Vec<PromptFile> = [],
+    pub problems: Vec<Problem> = [],
+}
+
+/// Reads the prompts at `paths`, files or folders (pi `loadPromptTemplates`, `dedupePrompts`). The first of a
+/// name wins.
+pub fn load_prompts(paths: Vec<str>) -> PromptFiles needs { std.sys.Fs } {
+    let out = PromptFiles {}
+    let clashes: Vec<Problem> = []
+    for path in paths {
+        let kind = kind_of(path) ?? {
+            out.problems.push(Problem { message: "Prompt template path does not exist", path: path.clone() })
+            continue
+        }
+        let files: Vec<str> = if kind is .Dir {
+            prompt_paths(path, false)
+        } else if kind is .File && path.ends_with(".md") {
+            [path.clone()].to_vec()
+        } else {
+            out.problems.push(Problem { message: "prompt template path is not a markdown file", path: path.clone() })
+            continue
+        }
+        for file in files {
+            let .Some(prompt) = read_prompt(file, mut out.problems) else { continue }
+            if out.prompts.find_index({ other => other.name == prompt.name }) is .Some(at) {
+                clashes.push(Problem {
+                    message: "name \"/${prompt.name}\" collision",
+                    path: file.clone(),
+                    winner: out.prompts[at].path.clone(),
+                })
+                continue
+            }
+            out.prompts.push(prompt)
+        }
+    }
+    for clash in clashes {
+        out.problems.push(clash.clone())
+    }
+    out
+}
+
+fn read_prompt(path: str, mut problems: Vec<Problem>) -> Option<PromptFile> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? {
+        problems.push(Problem { message: "failed to read prompt template file", path: path.clone() })
+        return .None
+    }
+    let front = parse_frontmatter(std.text.from_utf8_lossy(bytes)) catch {
+        BadFrontmatter { message } => {
+            problems.push(Problem { message, path: path.clone() })
+            return .None
+        }
+    }
+    let file = file_name(path)
+    let description = front.text("description") ?? ""
+    if description.is_empty() {
+        for line in front.body.split("\n") {
+            if !serum.schema.js_trimmed(line).is_empty() {
+                description = serum.tools.head_of(line, 60)
+                if description.len() < line.len() {
+                    description.push("...")
+                }
+                break
+            }
+        }
+    }
+    let hint = front.text("argument-hint") ?? ""
+    .Some(PromptFile {
+        name: file[0..file.len() - 3].clone(),
+        description,
+        hint: if hint.is_empty() { .None } else { .Some(hint) },
+        text: front.body.clone(),
+        path: path.clone(),
+    })
+}
+
+/// `/name` and its arguments as the text of that prompt file. Any other text comes back as it was (pi
+/// `expandPromptTemplate`).
+pub fn with_prompt_file(text: str, prompts: Vec<PromptFile>) -> str {
+    if !text.starts_with("/") {
+        return text.clone()
+    }
+    let end: u64 = 1
+    for c in text[1..].chars() {
+        if serum.schema.is_js_space(one_char(c)) {
+            break
+        }
+        end += one_char(c).len()
+    }
+    let name = text[1..end].clone()
+    let .Some(at) = prompts.find_index({ prompt => prompt.name == name }) else { return text.clone() }
+    fill_in(prompts[at].text, split_arguments(text[end..].clone()))
+}
+
+fn one_char(c: std.text.Char) -> str {
+    let out = ""
+    std.text.push_char(mut out, c)
+    out
+}
+
+/// Splits at white space (pi `parseCommandArgs`). A quote that starts an argument holds it together up to the
+/// next one, where `\` keeps a quote as text. One without a partner is text.
+pub fn split_arguments(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for c in text.chars() {
+        all.push(one_char(c))
+    }
+    let out: Vec<str> = []
+    let current = ""
+    let started = false
+    let quote: Option<str> = .None
+    let opened: u64 = 0
+    let i: u64 = 0
+    while i < all.len() {
+        let c = all[i].clone()
+        if quote is .Some(open) {
+            if c == "\\" && i + 1 < all.len() && all[i + 1] == open {
+                current.push(open)
+                i += 1
+            } else if c == open {
+                quote = .None
+            } else {
+                current.push(c)
+            }
+        } else if (c == "\"" || c == "'") && !started {
+            quote = .Some(c)
+            opened = i
+            started = true
+        } else if serum.schema.is_js_space(c) {
+            if started {
+                out.push(std.mem.take(mut current))
+                started = false
+            }
+        } else {
+            current.push(c)
+            started = true
+        }
+        if quote.is_some() && i + 1 >= all.len() {
+            quote = .None
+            current = all[opened].clone()
+            i = opened
+        }
+        i += 1
+    }
+    if started {
+        out.push(current)
+    }
+    out
+}
+
+/// Puts `args` where `text` has `$$1`, `$$@`, `$$ARGUMENTS`, `$${1:-default}` or `$${@:2:3}` (pi
+/// `substituteArgs`). What goes in isn't looked at again.
+pub fn fill_in(text: str, args: Vec<str>) -> str {
+    let out = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '$' {
+            if placeholder(text, i + 1, args) is .Some(found) {
+                out.push(text[done..i])
+                out.push(found.value)
+                i = found.end
+                done = found.end
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push(text[done..])
+    out
+}
+
+struct Filled {
+    value: str,
+    end: u64,
+}
+
+/// What stands at `at`, just after a `$$`.
+fn placeholder(text: str, at: u64, args: Vec<str>) -> Option<Filled> {
+    let braced = at < text.len() && text.byte(at) == '{'
+    let start = if braced { at + 1 } else { at }
+    if braced && text[start..].starts_with("@:") && !text[start..].starts_with("@:-") {
+        return some_arguments(text, start + 2, args)
+    }
+    let (value, end) = if text[start..].starts_with("ARGUMENTS") {
+        (std.text.join(args, " "), start + 9)
+    } else if text[start..].starts_with("@") {
+        (std.text.join(args, " "), start + 1)
+    } else {
+        let (n, after) = number_at(text, start)
+        if after == start {
+            return .None
+        }
+        (if n >= 1 && n <= args.len() { args[n - 1].clone() } else { "" }, after)
+    }
+    if !braced {
+        return .Some(Filled { value, end })
+    }
+    if !text[end..].starts_with(":-") {
+        return .None
+    }
+    let close = text.find_from("}", end + 2) ?? return .None
+    .Some(Filled { value: if value.is_empty() { text[end + 2..close].clone() } else { value }, end: close + 1 })
+}
+
+/// `$${@:2}` and `$${@:2:3}`, from the first number on.
+fn some_arguments(text: str, at: u64, args: Vec<str>) -> Option<Filled> {
+    let (first, end) = number_at(text, at)
+    if end == at {
+        return .None
+    }
+    let count = args.len()
+    if end < text.len() && text.byte(end) == ':' {
+        let (wanted, after) = number_at(text, end + 1)
+        if after == end + 1 {
+            return .None
+        }
+        count = wanted
+        end = after
+    }
+    if end >= text.len() || text.byte(end) != '}' {
+        return .None
+    }
+    let from = std.num.min<u64>(if first == 0 { 0 } else { first - 1 }, args.len())
+    let to = std.num.min<u64>(from + count, args.len())
+    .Some(Filled { value: std.text.join(args.slice(from, to), " "), end: end + 1 })
+}
+
+/// The number at `at` and where it ends. A huge one stops growing, which is past any list of arguments.
+fn number_at(text: str, at: u64) -> (u64, u64) {
+    let n: u64 = 0
+    let i = at
+    while i < text.len() && is_digit(text.byte(i)) {
+        if n < 1_000_000_000 {
+            n = n * 10 + (text.byte(i) - '0').to_u64()
+        }
+        i += 1
+    }
+    (n, i)
+}

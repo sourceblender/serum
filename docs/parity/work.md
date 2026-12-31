@@ -332,17 +332,17 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W230 | todo | A skill is a folder with a `SKILL.md` that has `name` and `description` frontmatter | skills.md:9 | ca/skills | the folder name is used when `name` is missing |
-| W231 | todo | Only skill names, descriptions and paths go into the system prompt; the model reads the file when needed | skills.md:41 | ca/skills, ca/system-prompt | the read or bash tool must be active |
-| W232 | todo | `/skill:name [arguments]` loads a skill into the prompt with the arguments added as the request | skills.md:41 | ca/suite/agent-session-prompt | - |
-| W233 | todo | `disable-model-invocation: true` hides a skill from the model but keeps its command | skills.md:41, skills.md:67 | ca/skills | - |
+| W230 | matched | A skill is a folder with a `SKILL.md` that has `name` and `description` frontmatter | skills.md:9 | ca/skills | the folder name is used when `name` is missing. Serum: `a skill needs a description, and an odd name is only a warning`, and 6,000 random folder trees against pi |
+| W231 | matched | Only skill names, descriptions and paths go into the system prompt; the model reads the file when needed | skills.md:41 | ca/skills, ca/system-prompt | the read or bash tool must be active. Serum: `the model is told of skills it can read, and not of hidden ones`, `a run tells the model of the user's skills, and a prompt file replaces its name`, and 6,000 random folder trees against pi |
+| W232 | matched | `/skill:name [arguments]` loads a skill into the prompt with the arguments added as the request | skills.md:41 | ca/suite/agent-session-prompt | Serum: `/skill:name puts the skill in the prompt`, and 6,000 random folder trees against pi |
+| W233 | matched | `disable-model-invocation: true` hides a skill from the model but keeps its command | skills.md:41, skills.md:67 | ca/skills | Serum: `/skill:name puts the skill in the prompt`, `the model is told of skills it can read, and not of hidden ones`, and 6,000 random folder trees against pi |
 | W234 | todo | `enableSkillCommands: false` hides skill commands from suggestions only | skills.md:41 | - | setting is in the settings lane |
 | W235 | todo | Pi finds skills in the user and trusted project skill folders, recursively, and in `.agents/skills` from the current folder up to the repository root | skills.md:57 | ca/skills, ca/resource-loader, ca/sdk-skills | also `~/.agents/skills` |
-| W236 | todo | Skill discovery skips dot folders, `node_modules` and ignored files, and stops at a folder's own `SKILL.md` | skills.md:57 | ca/skills, ca/resource-loader | from src/core/skills.ts |
+| W236 | different | Skill discovery skips dot folders, `node_modules` and ignored files, and stops at a folder's own `SKILL.md` | skills.md:57 | ca/skills, ca/resource-loader | from src/core/skills.ts. Serum: links that loop are followed once, and an escaped `\\!` in an ignore file is a name, as in git. `ignored, hidden and installed folders have no skills`, and 6,000 random folder trees against pi |
 | W237 | todo | `--skill` and settings add skill paths, and `--no-skills` turns discovery off but keeps explicit paths | skills.md:57 | ca/skills, ca/resource-loader | flags are in the CLI lane |
-| W238 | todo | Skill names over 64 characters or with other than lowercase letters, digits and single hyphens cause a warning but still load | skills.md:67, skills.md:87 | ca/skills | descriptions over 1024 characters also warn |
-| W239 | todo | A skill with no description or broken frontmatter is not loaded | skills.md:87 | ca/skills | - |
-| W240 | todo | Unknown frontmatter fields, and `license`, `compatibility`, `metadata` and `allowed-tools`, are accepted without effect | skills.md:67 | ca/skills | - |
+| W238 | matched | Skill names over 64 characters or with other than lowercase letters, digits and single hyphens cause a warning but still load | skills.md:67, skills.md:87 | ca/skills | descriptions over 1024 characters also warn. Serum: `a skill needs a description, and an odd name is only a warning`, and 6,000 random folder trees against pi |
+| W239 | matched | A skill with no description or broken frontmatter is not loaded | skills.md:87 | ca/skills | Serum: `a skill needs a description, and an odd name is only a warning`, and 6,000 random folder trees against pi |
+| W240 | matched | Unknown frontmatter fields, and `license`, `compatibility`, `metadata` and `allowed-tools`, are accepted without effect | skills.md:67 | ca/skills | Serum: `a skill needs a description, and an odd name is only a warning`, and 6,000 random folder trees against pi |
 | W241 | todo | On a name collision the first skill wins with a warning; project beats user, and user beats package | skills.md:87 | ca/skills, ca/suite/regressions/2781-skill-collision-precedence | - |
 | W242 | todo | `/reload` picks up changed skills | skills.md:57 | ca/suite/regressions/2753-reload-stale-resource-settings | - |
 
@@ -350,17 +350,17 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W243 | todo | A Markdown file in a prompts folder becomes a slash command named after the file | prompt-templates.md:7 | ca/prompt-templates, ca/resource-loader | only direct `.md` files, not subfolders |
-| W244 | todo | The template's description comes from frontmatter or its first non-empty line | prompt-templates.md:7 | ca/prompt-templates | - |
+| W243 | matched | A Markdown file in a prompts folder becomes a slash command named after the file | prompt-templates.md:7 | ca/prompt-templates, ca/resource-loader | only direct `.md` files, not subfolders. Serum: `a prompt file is a command with its arguments filled in`, and 6,000 random folder trees against pi |
+| W244 | matched | The template's description comes from frontmatter or its first non-empty line | prompt-templates.md:7 | ca/prompt-templates | Serum: `a prompt file is a command with its arguments filled in`, and 6,000 random folder trees against pi |
 | W245 | todo | `argument-hint` shows expected arguments in autocomplete | prompt-templates.md:7 | ca/prompt-templates | - |
-| W246 | todo | `$1`, `$2` and so on insert single arguments; `$@` and `$ARGUMENTS` insert all | prompt-templates.md:27 | ca/prompt-templates | - |
-| W247 | todo | `${1:-default}` and `${@:-default}` give a fallback for missing or empty arguments | prompt-templates.md:27 | ca/prompt-templates | - |
-| W248 | todo | `${@:N}` and `${@:N:L}` insert a slice of the arguments | prompt-templates.md:27 | ca/prompt-templates | - |
-| W249 | todo | Inserted argument text is not expanded again | prompt-templates.md:27 | ca/prompt-templates | - |
-| W250 | todo | Arguments split on spaces with shell-like quotes; apostrophes inside words and unclosed quotes are plain text | prompt-templates.md:27 | ca/prompt-templates | - |
+| W246 | matched | `$1`, `$2` and so on insert single arguments; `$@` and `$ARGUMENTS` insert all | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
+| W247 | matched | `${1:-default}` and `${@:-default}` give a fallback for missing or empty arguments | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
+| W248 | matched | `${@:N}` and `${@:N:L}` insert a slice of the arguments | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
+| W249 | matched | Inserted argument text is not expanded again | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
+| W250 | matched | Arguments split on spaces with shell-like quotes; apostrophes inside words and unclosed quotes are plain text | prompt-templates.md:27 | ca/prompt-templates | Serum: `arguments split like a shell's, and a lone quote is text`, and 6,000 random folder trees against pi |
 | W251 | todo | Extensions see the raw command before templates expand | prompt-templates.md:27 | ca/extensions-input-event, ca/suite/agent-session-prompt | - |
 | W252 | todo | Templates load from user, trusted project, settings, package and `--prompt-template` paths | prompt-templates.md:53 | ca/prompt-templates, ca/resource-loader, ca/suite/regressions/2753-reload-stale-resource-settings | - |
-| W253 | todo | A template with invalid frontmatter is reported and the others still load | prompt-templates.md:7 | ca/prompt-templates, ca/resource-loader | - |
+| W253 | matched | A template with invalid frontmatter is reported and the others still load | prompt-templates.md:7 | ca/prompt-templates, ca/resource-loader | Serum: `a prompt file is a command with its arguments filled in`, and 6,000 random folder trees against pi |
 
 ## Resource loading
 
