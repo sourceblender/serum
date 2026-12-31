@@ -1,0 +1,572 @@
+/// Ported assertions from pi `packages/agent/test/agent.test.ts` and `test/e2e.test.ts` (the parity
+/// oracle), driving the stateful `Agent` with scripted service layers.
+namespace serum.agent
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Run a prompt, collecting every event the agent forwarded. A rejected prompt (agent already
+/// streaming) releases the queue handle and hands back a fresh agent plus no messages.
+fn prompt_and_collect(
+    move agent: Agent,
+    move prompts: Vec<serum.ai.Message>,
+) -> (Vec<AgentEvent>, Vec<serum.ai.Message>, Agent) needs { std.tasks.Tasks, Stream, Tools, Hooks, std.sys.Clock } {
+    let host: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+    let sink = host.sink()
+    let outcome = try agent.prompt(prompts, sink, Option.None)
+    std.sync.Sink.release(move sink)
+    let events = std.sync.Channel.into_vec(move host)
+    match outcome {
+        .Ok(out) => (events, out, agent),
+        .Err(_) => {
+            agent.release()
+            (events, Vec.new<serum.ai.Message>(), Agent.new(Option.None, Vec.new<AgentTool>()))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+test "should create an agent instance with default state" {
+    let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+    assert agent.model.id == ""
+    assert agent.thinking_level == ThinkingLevel.Off
+    assert agent.tools.len() == 0
+    assert agent.messages.len() == 0
+    assert !agent.is_streaming
+    assert agent.streaming_message.is_none()
+    assert agent.pending_tool_calls.len() == 0
+    assert agent.error_message.is_none()
+    agent.release()
+}
+
+test "converts initial prompt and tools into transcript state" {
+    let agent = Agent.new(Option.Some("You are helpful."), vec_one(echo_tool("echo")))
+    assert agent.messages.len() == 1
+    let first = agent.messages.get_cloned(0) ?? serum.ai.Message.System(serum.ai.SystemMessage {})
+    match first {
+        serum.ai.Message.System(system) => {
+            assert system.content == "You are helpful."
+            assert system.tools.len() == 1
+            let declared = system.tools.get_cloned(0) ?? serum.ai.Tool {}
+            assert declared.name == "echo"
+        }
+        _ => assert false,
+    }
+    agent.release()
+}
+
+test "restores the transcript baseline when reset" {
+    let agent = Agent.new(Option.Some("You are helpful."), vec_one(echo_tool("echo")))
+    agent.messages.push(user_message("old"))
+    agent.steer(user_message("queued"))
+    agent.reset() catch { AgentError { .. } => assert false }
+    assert agent.messages.len() == 1
+    let first = agent.messages.get_cloned(0) ?? serum.ai.Message.System(serum.ai.SystemMessage {})
+    match first {
+        serum.ai.Message.System(system) => {
+            assert system.content == "You are helpful."
+            assert system.tools.len() == 1
+        }
+        _ => assert false,
+    }
+    assert !agent.has_queued_messages()
+    agent.release()
+}
+
+test "should update state with mutators" {
+    let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+    agent.model = serum.ai.Model { id: "gemini", name: "gemini" }
+    assert agent.model.id == "gemini"
+    agent.thinking_level = ThinkingLevel.High
+    assert agent.thinking_level == ThinkingLevel.High
+    agent.tools = vec_one(echo_tool("test"))
+    assert agent.tools.len() == 1
+    agent.messages = vec_one(user_message("Hello"))
+    assert agent.messages.len() == 1
+    agent.messages.push(serum.ai.Message.Assistant(assistant_message(
+        vec_one(text_block("Hi")),
+        serum.ai.StopReason.Stop,
+    )))
+    assert agent.messages.len() == 2
+    agent.messages = Vec.new<serum.ai.Message>()
+    assert agent.messages.len() == 0
+    agent.release()
+}
+
+// ---------------------------------------------------------------------------
+// Queues
+// ---------------------------------------------------------------------------
+
+test "should support steering and follow-up message queues" {
+    let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+    agent.steer(user_message("Steering message"))
+    agent.follow_up(user_message("Follow-up message"))
+    // Queued, but not yet in the transcript.
+    assert agent.messages.len() == 0
+    assert agent.has_queued_messages()
+    agent.release()
+}
+
+test "previews the next selected queued messages without consuming them" {
+    let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+    agent.steering_mode_one_at_a_time()
+    let first = user_message("first steering")
+    let second = user_message("second steering")
+    let follow_up = user_message("follow-up")
+    agent.steer(first)
+    agent.steer(second)
+    agent.follow_up(follow_up)
+
+    let peeked = agent.peek_queued_messages()
+    assert peeked.len() == 1
+    // Peeking twice selects the same message (it does not consume it).
+    let again = agent.peek_queued_messages()
+    assert again.len() == 1
+    assert message_role(peeked.get_cloned(0) ?? serum.ai.Message.System(serum.ai.SystemMessage {}))
+        == message_role(again.get_cloned(0) ?? serum.ai.Message.System(serum.ai.SystemMessage {}))
+    agent.clear_steering_queue()
+    let after_clear = agent.peek_queued_messages()
+    assert after_clear.len() == 1
+    agent.release()
+}
+
+fn Agent.steering_mode_one_at_a_time(agent: Agent) {
+    agent.queues.with_mutex { state => state.steering.mode = QueueMode.OneAtATime }
+}
+
+fn Agent.steering_mode_all(agent: Agent) {
+    agent.queues.with_mutex { state => state.steering.mode = QueueMode.All }
+}
+
+// ---------------------------------------------------------------------------
+// Runs
+// ---------------------------------------------------------------------------
+
+test "e2e: handles a basic text prompt" {
+    let stream = stream_script(vec_one(text_turn("4")))
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.Some("You are a helpful assistant."), Vec.new<AgentTool>())
+        let result = prompt_and_collect(agent, vec_one(user_message("What is 2+2?")))
+        let (events, _out, agent) = result
+        assert !agent.is_streaming
+        assert roles(agent.messages.clone()) == ["system", "user", "assistant"]
+        let last = agent.messages.get_cloned(2) ?? serum.ai.Message.System(serum.ai.SystemMessage {})
+        match last {
+            serum.ai.Message.Assistant(assistant) => assert assistant_text(assistant).contains("4"),
+            _ => assert false,
+        }
+        let names = event_names(events)
+        assert names.contains("agent_start")
+        assert names.contains("agent_end")
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "e2e: preserves thinking content blocks" {
+    let message = assistant_message(
+        vec_two_blocks(thinking_block("step by step"), text_block("4")),
+        serum.ai.StopReason.Stop,
+    )
+    let stream = stream_script(vec_one(done_response(message)))
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.Some("You are a helpful assistant."), Vec.new<AgentTool>())
+        let result = prompt_and_collect(agent, vec_one(user_message("What is 2+2?")))
+        let (_events, _out, agent) = result
+        let last = agent.messages.get_cloned(2) ?? serum.ai.Message.System(serum.ai.SystemMessage {})
+        match last {
+            serum.ai.Message.Assistant(assistant) => {
+                assert assistant.content.len() == 2
+                let first_block = assistant.content.get_cloned(0)
+                match first_block {
+                    .Some(serum.ai.AssistantContent.Thinking { thinking, .. }) => assert thinking == "step by step",
+                    _ => assert false,
+                }
+            }
+            _ => assert false,
+        }
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+fn vec_two_blocks(
+    first: serum.ai.AssistantContent,
+    second: serum.ai.AssistantContent,
+) -> Vec<serum.ai.AssistantContent> {
+    let out: Vec<serum.ai.AssistantContent> = Vec.new()
+    out.push(first.clone())
+    out.push(second.clone())
+    out
+}
+
+test "reduces pending tool calls around tool execution events" {
+    // pi's e2e test observes `state.pendingToolCalls` from a subscriber; the port reduces state as
+    // each event is forwarded, so the reducer is asserted directly.
+    let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+    agent.reduce(AgentEvent.ToolExecutionStart {
+        tool_call_id: "calc-1",
+        tool_name: "calculate",
+        args: json("{}"),
+    })
+    assert agent.pending_tool_calls == ["calc-1"]
+    agent.reduce(AgentEvent.ToolExecutionEnd {
+        tool_call_id: "calc-1",
+        tool_name: "calculate",
+        result: text_result("done"),
+        is_error: false,
+        duration_ms: Option.None,
+    })
+    assert agent.pending_tool_calls.len() == 0
+    agent.release()
+}
+
+test "records the provider error on state and emits the full lifecycle" {
+    let failure = assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Error)
+    let failure_with_message = serum.ai.AssistantMessage {
+        error_message: Option.Some("provider exploded"),
+        ..failure
+    }
+    let stream = stream_script(vec_one(error_response(failure_with_message)))
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+        let result = prompt_and_collect(agent, vec_one(user_message("hello")))
+        let (events, _out, agent) = result
+        assert event_names(events) == [
+            "agent_start",
+            "turn_start",
+            "message_start",
+            "message_end",
+            "message_start",
+            "message_end",
+            "turn_end",
+            "agent_end",
+        ]
+        match agent.error_message {
+            .Some(text) => assert text == "provider exploded",
+            .None => assert false,
+        }
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "forwards sessionId to the stream options" {
+    let stream = stream_script(vec_one(text_turn("ok")))
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+        agent.session_id = Option.Some("session-abc")
+        let result = prompt_and_collect(agent, vec_one(user_message("hello")))
+        let (_events, _out, agent) = result
+        let ids = stream.with_mutex { state => state.session_ids.clone() }
+        assert ids == ["session-abc"]
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+// ---------------------------------------------------------------------------
+// Concurrency guards
+// ---------------------------------------------------------------------------
+
+test "should reject reset while processing without corrupting the transcript" {
+    let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+    agent.messages.push(user_message("Hello"))
+    agent.is_streaming = true
+    let outcome = try agent.reset()
+    match outcome {
+        .Ok(_) => assert false,
+        .Err(error) => assert error.message == "Agent is already processing. Wait for completion before resetting.",
+    }
+    assert agent.is_streaming
+    assert roles(agent.messages.clone()) == ["user"]
+    agent.release()
+}
+
+test "should reject prompt while streaming" {
+    let stream = stream_script(Vec.new<serum.ai.StreamResult>())
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+        agent.is_streaming = true
+        let host: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+        let sink = host.sink()
+        let outcome = try agent.prompt(vec_one(user_message("Second message")), sink, Option.None)
+        std.sync.Sink.release(move sink)
+        let _events = std.sync.Channel.into_vec(move host)
+        match outcome {
+            .Ok(_) => assert false,
+            .Err(error) => assert error.message == "Agent is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion.",
+        }
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+// ---------------------------------------------------------------------------
+// continue()
+// ---------------------------------------------------------------------------
+
+test "continue() should process queued follow-up messages after an assistant turn" {
+    let stream = stream_script(vec_one(text_turn("Processed")))
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+        agent.messages.push(user_message("Initial"))
+        agent.messages.push(serum.ai.Message.Assistant(assistant_message(
+            vec_one(text_block("Initial response")),
+            serum.ai.StopReason.Stop,
+        )))
+        agent.follow_up(user_message("Queued follow-up"))
+
+        let host: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+        let sink = host.sink()
+        let _out = agent.continue_run(sink, Option.None) catch { AgentError { .. } => Vec.new<serum.ai.Message>() }
+        std.sync.Sink.release(move sink)
+        let _events = std.sync.Channel.into_vec(move host)
+
+        assert transcript_has_user_text_of(agent.messages.clone(), "Queued follow-up")
+        let last = agent.messages.get_cloned(agent.messages.len() - 1) ?? serum.ai.Message.System(serum.ai.SystemMessage {})
+        assert message_role(last) == "assistant"
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+fn transcript_has_user_text_of(messages: Vec<serum.ai.Message>, needle: str) -> bool {
+    for message in messages {
+        match message {
+            serum.ai.Message.User(user) => {
+                match user.content {
+                    serum.ai.UserContent.Plain { text } => {
+                        if text == needle {
+                            return true
+                        }
+                    }
+                    serum.ai.UserContent.Blocks { blocks } => {
+                        for block in blocks {
+                            match block {
+                                serum.ai.UserBlock.Text { text } => {
+                                    if text == needle {
+                                        return true
+                                    }
+                                }
+                                _ => (),
+                            }
+                        }
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    false
+}
+
+test "rejects a queued continuation from an empty context without draining queues" {
+    let stream = stream_script(Vec.new<serum.ai.StreamResult>())
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+        agent.steer(user_message("steering"))
+        agent.follow_up(user_message("follow-up"))
+
+        let host: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+        let sink = host.sink()
+        let outcome = try agent.continue_run(sink, Option.None)
+        std.sync.Sink.release(move sink)
+        let _events = std.sync.Channel.into_vec(move host)
+
+        match outcome {
+            .Ok(_) => assert false,
+            .Err(error) => assert error.message == "No messages to continue from",
+        }
+        let peeked = agent.peek_queued_messages()
+        assert peeked.len() == 1
+        agent.clear_steering_queue()
+        let after = agent.peek_queued_messages()
+        assert after.len() == 1
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "defers follow-up input on the first continuation request from a user tail" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(text_turn("done"))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+        agent.messages.push(user_message("existing user"))
+        agent.follow_up(user_message("follow-up"))
+
+        let host: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+        let sink = host.sink()
+        let _out = agent.continue_run(sink, Option.None) catch { AgentError { .. } => Vec.new<serum.ai.Message>() }
+        std.sync.Sink.release(move sink)
+        let _events = std.sync.Channel.into_vec(move host)
+
+        let first = stream.with_mutex { state => state.contexts.get_cloned(0) }
+        let second = stream.with_mutex { state => state.contexts.get_cloned(1) }
+        assert !request_has_user_text(first ?? serum.ai.TranscriptContext {}, "follow-up")
+        assert request_has_user_text(second ?? serum.ai.TranscriptContext {}, "follow-up")
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "polls one-at-a-time steering at continuation startup" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(text_turn("done"))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+        agent.messages.push(user_message("existing"))
+        agent.steer(user_message("first"))
+        agent.steer(user_message("second"))
+
+        let host: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+        let sink = host.sink()
+        let _out = agent.continue_run(sink, Option.None) catch { AgentError { .. } => Vec.new<serum.ai.Message>() }
+        std.sync.Sink.release(move sink)
+        let _events = std.sync.Channel.into_vec(move host)
+
+        assert stream.with_mutex { state => state.calls } == 2
+        let first = stream.with_mutex { state => state.contexts.get_cloned(0) }
+        let second = stream.with_mutex { state => state.contexts.get_cloned(1) }
+        assert request_has_user_text(first ?? serum.ai.TranscriptContext {}, "first")
+        assert !request_has_user_text(first ?? serum.ai.TranscriptContext {}, "second")
+        assert request_has_user_text(second ?? serum.ai.TranscriptContext {}, "second")
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "polls all steering at continuation startup" {
+    let stream = stream_script(vec_one(text_turn("done")))
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+        agent.steering_mode_all()
+        agent.messages.push(user_message("existing"))
+        agent.steer(user_message("first"))
+        agent.steer(user_message("second"))
+
+        let host: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+        let sink = host.sink()
+        let _out = agent.continue_run(sink, Option.None) catch { AgentError { .. } => Vec.new<serum.ai.Message>() }
+        std.sync.Sink.release(move sink)
+        let _events = std.sync.Channel.into_vec(move host)
+
+        assert stream.with_mutex { state => state.calls } == 1
+        let first = stream.with_mutex { state => state.contexts.get_cloned(0) }
+        assert request_has_user_text(first ?? serum.ai.TranscriptContext {}, "first")
+        assert request_has_user_text(first ?? serum.ai.TranscriptContext {}, "second")
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "keeps steering ahead of follow-up from a non-assistant continuation tail" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(text_turn("done"))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let agent = Agent.new(Option.None, Vec.new<AgentTool>())
+        agent.messages.push(user_message("existing"))
+        agent.steer(user_message("steering"))
+        agent.follow_up(user_message("follow-up"))
+
+        let host: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+        let sink = host.sink()
+        let _out = agent.continue_run(sink, Option.None) catch { AgentError { .. } => Vec.new<serum.ai.Message>() }
+        std.sync.Sink.release(move sink)
+        let _events = std.sync.Channel.into_vec(move host)
+
+        assert stream.with_mutex { state => state.calls } == 2
+        let first = stream.with_mutex { state => state.contexts.get_cloned(0) }
+        let second = stream.with_mutex { state => state.contexts.get_cloned(1) }
+        assert request_has_user_text(first ?? serum.ai.TranscriptContext {}, "steering")
+        assert !request_has_user_text(first ?? serum.ai.TranscriptContext {}, "follow-up")
+        assert request_has_user_text(second ?? serum.ai.TranscriptContext {}, "follow-up")
+        agent.release()
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+fn request_has_user_text(context: serum.ai.TranscriptContext, needle: str) -> bool {
+    for message in context.messages {
+        match message {
+            serum.ai.Message.User(user) => {
+                match user.content {
+                    serum.ai.UserContent.Plain { text } => {
+                        if text == needle {
+                            return true
+                        }
+                    }
+                    serum.ai.UserContent.Blocks { blocks } => {
+                        for block in blocks {
+                            match block {
+                                serum.ai.UserBlock.Text { text } => {
+                                    if text == needle {
+                                        return true
+                                    }
+                                }
+                                _ => (),
+                            }
+                        }
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    false
+}

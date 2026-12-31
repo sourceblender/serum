@@ -1,0 +1,1149 @@
+/// serum.agent — the agent loop, ported from pi `packages/agent/src/agent-loop.ts`.
+///
+/// Port shape (see docs/CLONE-MAP.md, 2026-12-31):
+/// - pi's awaited `AgentEventSink` callback becomes a `std.sync.Sink<AgentEvent>`: the loop only
+///   ever pushes, so an unbounded channel plus a consumer drain reproduces pi's `EventStream`.
+/// - pi's `Promise.all` over prepared tool calls becomes `scope { fork { .. } }` per deferred call;
+///   each fork emits its own `tool_execution_end` (completion order) and reports its outcome through
+///   a channel, which the parent orders by source index before emitting tool-result messages.
+/// - pi's `AbortSignal` becomes `std.tasks.CancelToken` (`CancelSource` in hosts/tests).
+/// - pi's callbacks (`streamFn`, `execute`, hooks) are services: `Stream`, `Tools`, `Hooks`.
+namespace serum.agent
+
+// ---------------------------------------------------------------------------
+// Emitting
+// ---------------------------------------------------------------------------
+
+/// A consumer that stopped listening must not break the run: pi's sink cannot fail, ours answers
+/// `Closed` once the host releases the channel, and the loop keeps going.
+fn emit_event(emit: std.sync.Sink<AgentEvent>, move event: AgentEvent) {
+    let _ = emit.try_send(event)
+}
+
+/// `signal?.aborted` (pi) over an optional cancellation token.
+fn is_cancelled(signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } {
+    match signal {
+        .Some(token) => token.is_cancelled(),
+        .None => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tool declarations (pi `declareToolChanges`)
+// ---------------------------------------------------------------------------
+
+/// The declarations the executable tool set contributes to the transcript.
+fn declarations(tools: Vec<AgentTool>) -> Vec<serum.ai.Tool> {
+    let out: Vec<serum.ai.Tool> = Vec.new()
+    for tool in tools {
+        out.push(to_declaration(tool.clone()))
+    }
+    out
+}
+
+fn has_declaration(list: Vec<serum.ai.Tool>, name: str) -> bool {
+    for tool in list {
+        if tool.name == name {
+            return true
+        }
+    }
+    false
+}
+
+/// pi's `getToolStateChanges(...).toolsAdded/toolsRemoved` both empty.
+fn same_declarations(current: Vec<serum.ai.Tool>, next: Vec<serum.ai.Tool>) -> bool {
+    for tool in current.clone() {
+        if !has_declaration(next, tool.name.clone()) {
+            return false
+        }
+    }
+    for tool in next {
+        if !has_declaration(current, tool.name.clone()) {
+            return false
+        }
+    }
+    true
+}
+
+/// The tool declarations the transcript currently carries: those of the most recent system
+/// message that declares any (pi `getCurrentTools`).
+fn declared_tools(messages: Vec<serum.ai.Message>) -> Vec<serum.ai.Tool> {
+    let best: Option<serum.ai.SystemMessage> = Option.None
+    for message in messages {
+        match message {
+            serum.ai.Message.System(system) => {
+                if system.tools.len() > 0 {
+                    best = .Some(system.clone())
+                }
+            }
+            _ => (),
+        }
+    }
+    match best {
+        .Some(system) => system.tools.clone(),
+        .None => Vec.new<serum.ai.Tool>(),
+    }
+}
+
+/// Index of the last pending system message, if any (pi's `systemIndex`).
+fn last_system_index(pending: Vec<serum.ai.Message>) -> Option<u64> {
+    let found: Option<u64> = Option.None
+    let index: u64 = 0
+    for message in pending {
+        match message {
+            serum.ai.Message.System(_) => found = .Some(index),
+            _ => (),
+        }
+        index += 1
+    }
+    found
+}
+
+/// Index of the first pending message that is not a system message (pi's `insertIndex`).
+fn first_non_system_index(pending: Vec<serum.ai.Message>) -> u64 {
+    let index: u64 = 0
+    for message in pending {
+        match message {
+            serum.ai.Message.System(_) => (),
+            _ => return index,
+        }
+        index += 1
+    }
+    pending.len()
+}
+
+/// Declare the executable tool loadout to the model before a request (pi `declareToolChanges`).
+///
+/// Adaptation: pi announces a `toolsAdded`/`toolsRemoved` delta on a system message; serum.ai's
+/// `SystemMessage` carries the full declaration list, so the delta becomes "the transcript declares
+/// exactly `context.tools`": a pending system message's tool field is intent and is replaced (or
+/// cleared when there is no change), and otherwise a system message is inserted before the first
+/// non-system pending message.
+pub fn declare_tool_changes(context: AgentContext, move pending: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> needs { std.sys.Clock } {
+    let executable = declarations(context.tools.clone())
+    let system_index = last_system_index(pending.clone())
+
+    // Baseline: the transcript plus the pending messages, with a pending system message's tool
+    // field treated as intent (cleared), so replay always yields exactly `context.tools`.
+    let baseline: Vec<serum.ai.Message> = Vec.new()
+    for message in context.messages {
+        baseline.push(message.clone())
+    }
+    let index: u64 = 0
+    for message in pending.clone() {
+        let cleared = match message {
+            serum.ai.Message.System(system) => {
+                match system_index {
+                    .Some(found) => {
+                        if found == index {
+                            serum.ai.Message.System(serum.ai.SystemMessage {
+                                content: system.content.clone(),
+                                tools: Vec.new<serum.ai.Tool>(),
+                                timestamp: system.timestamp,
+                            })
+                        } else {
+                            serum.ai.Message.System(system.clone())
+                        }
+                    }
+                    .None => serum.ai.Message.System(system.clone()),
+                }
+            }
+            other => other.clone(),
+        }
+        baseline.push(cleared)
+        index += 1
+    }
+
+    let unchanged = same_declarations(declared_tools(baseline), executable.clone())
+
+    match system_index {
+        .Some(found) => {
+            let pending_system = pending.get_cloned(found) ?? serum.ai.Message.System(serum.ai.SystemMessage {})
+            let declares_nothing = match pending_system {
+                serum.ai.Message.System(system) => system.tools.len() == 0,
+                _ => true,
+            }
+            if unchanged && declares_nothing {
+                return pending
+            }
+            let tools = if unchanged {
+                Vec.new<serum.ai.Tool>()
+            } else {
+                executable
+            }
+            let out: Vec<serum.ai.Message> = Vec.new()
+            let at: u64 = 0
+            for message in pending {
+                if at == found {
+                    match message {
+                        serum.ai.Message.System(system) => {
+                            out.push(serum.ai.Message.System(serum.ai.SystemMessage {
+                                content: system.content.clone(),
+                                tools: tools.clone(),
+                                timestamp: system.timestamp,
+                            }))
+                        }
+                        other => out.push(other.clone()),
+                    }
+                } else {
+                    out.push(message.clone())
+                }
+                at += 1
+            }
+            out
+        }
+        .None => {
+            if unchanged {
+                return pending
+            }
+            let update = serum.ai.Message.System(serum.ai.SystemMessage {
+                content: "",
+                tools: executable,
+                timestamp: now_ms(),
+            })
+            let insert_at = first_non_system_index(pending.clone())
+            let out: Vec<serum.ai.Message> = Vec.new()
+            let at: u64 = 0
+            for message in pending {
+                if at == insert_at {
+                    out.push(update.clone())
+                }
+                out.push(message.clone())
+                at += 1
+            }
+            if insert_at == out.len() {
+                out.push(update)
+            }
+            out
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Argument validation (pi `validateToolArguments`)
+// ---------------------------------------------------------------------------
+
+fn json_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    try {
+        .Some(value.get(key)?)
+    } catch {
+        NotFound => Option.None,
+    }
+}
+
+fn json_kind(value: std.json.Value) -> str {
+    match value {
+        std.json.Value.Null => "null",
+        std.json.Value.Bool { .. } => "boolean",
+        std.json.Value.Number { .. } => "number",
+        std.json.Value.Str { .. } => "string",
+        std.json.Value.List { .. } => "array",
+        std.json.Value.Object { .. } => "object",
+    }
+}
+
+fn kind_matches(want: str, value: std.json.Value) -> bool {
+    if want == "integer" {
+        return json_kind(value) == "number"
+    }
+    want == json_kind(value)
+}
+
+/// Minimal JSON Schema check over the subset pi's tools use: `type: object`, `required`, and
+/// declared property `type`s. Hand-rolled: `blood pkg search schema`/`jsonschema`/`validate` on
+/// 2026-12-31 offers only `grammar` (output constraint, ffi), no argument validator.
+pub fn validate_args(schema: std.json.Value, args: std.json.Value) -> std.Result<std.json.Value, ValidationError> {
+    match json_field(schema, "type") {
+        .Some(declared) => {
+            let want = declared.as_str() ?? ""
+            if want.len() > 0 && !kind_matches(want, args) {
+                return .Err(ValidationError { message: "arguments must be a JSON ${want}" })
+            }
+        }
+        .None => (),
+    }
+    match json_field(schema, "required") {
+        .Some(required) => {
+            match required {
+                std.json.Value.List { items } => {
+                    for item in items.view_of() {
+                        let name = item.as_str() ?? ""
+                        if !has_field(args, name) {
+                            return .Err(ValidationError { message: "missing required argument ${name}" })
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
+        .None => (),
+    }
+    match json_field(schema, "properties") {
+        .Some(properties) => {
+            match properties {
+                std.json.Value.Object { keys, values } => {
+                    let at: u64 = 0
+                    for key in keys.view_of() {
+                        let property_schema = values.view_of()[at]
+                        match json_field(args, key) {
+                            .Some(actual) => {
+                                match json_field(property_schema, "type") {
+                                    .Some(declared) => {
+                                        let want = declared.as_str() ?? ""
+                                        if want.len() > 0 && !kind_matches(want, actual) {
+                                            return .Err(ValidationError {
+                                                message: "argument ${key} must be a JSON ${want}",
+                                            })
+                                        }
+                                    }
+                                    .None => (),
+                                }
+                            }
+                            .None => (),
+                        }
+                        at += 1
+                    }
+                }
+                _ => (),
+            }
+        }
+        .None => (),
+    }
+    .Ok(args.clone())
+}
+
+/// Whether `value` is an object carrying `key`.
+fn has_field(value: std.json.Value, key: str) -> bool {
+    match json_field(value, key) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tool call preparation, execution, finalization
+// ---------------------------------------------------------------------------
+
+/// pi's `PreparedToolCall | ImmediateToolCallOutcome`.
+enum Preparation {
+    Prepared { tool_call: ToolCall, args: std.json.Value },
+    Immediate { result: AgentToolResult, is_error: bool },
+}
+
+/// pi's `ExecutedToolCallOutcome`, plus the partial results the tool streamed.
+struct Executed {
+    result: AgentToolResult,
+    is_error: bool,
+    duration_ms: u64,
+    updates: Vec<AgentToolResult>,
+}
+
+/// Prepare one call: abort check, tool lookup, argument preparation, validation, `before_tool_call`
+/// (pi `prepareToolCall`).
+fn prepare_tool_call(
+    context: AgentContext,
+    assistant: serum.ai.AssistantMessage,
+    call: ToolCall,
+    signal: Option<std.tasks.CancelToken>,
+) -> Preparation needs { std.tasks.Tasks, Tools, Hooks } {
+    // Once aborted, skip preparation and the hooks; callers still record a result (#9986).
+    if is_cancelled(signal) {
+        return Preparation.Immediate { result: error_tool_result("Operation aborted"), is_error: true }
+    }
+    let found = find_tool(context.tools.clone(), call.name.clone())
+    let tool = match found {
+        .Some(declared) => declared,
+        .None => {
+            let custom = Hooks.missing_tool_error(call.name.clone())
+            let message = custom ?? "Tool ${call.name} not found"
+            return Preparation.Immediate { result: error_tool_result(message), is_error: true }
+        }
+    }
+    let prepared_args = Tools.prepare_arguments(call.name.clone(), call.arguments.clone())
+    let validated = validate_args(tool.parameters.clone(), prepared_args)
+    let args = match validated {
+        .Ok(args) => args,
+        .Err(error) => {
+            return Preparation.Immediate { result: error_tool_result(error.message), is_error: true }
+        }
+    }
+    let before = Hooks.before_tool_call(BeforeToolCall {
+        assistant_message: assistant.clone(),
+        tool_call: call.clone(),
+        args: args.clone(),
+        context: context.clone(),
+    })
+    if is_cancelled(signal) {
+        return Preparation.Immediate { result: error_tool_result("Operation aborted"), is_error: true }
+    }
+    if before.block {
+        let reason = before.reason ?? "Tool execution was blocked"
+        let result = error_tool_result(reason)
+        let blocked = AgentToolResult { terminate: before.terminate, ..result }
+        return Preparation.Immediate { result: blocked, is_error: true }
+    }
+    // pi mutates the validated args in place; a hook returns the replacement instead.
+    let final_args = before.args ?? args
+    Preparation.Prepared { tool_call: call.clone(), args: final_args }
+}
+
+/// Run one prepared call (pi `executePreparedToolCall`). The update channel is closed as soon as
+/// `execute` returns, so partial results sent during the run are drained in order and later ones
+/// are dropped (pi's `acceptingUpdates`).
+fn run_tool(call: ToolCall, args: std.json.Value) -> Executed needs { std.tasks.Tasks, Tools, std.sys.Clock } {
+    let updates: std.sync.Channel<AgentToolResult> = std.sync.Channel.unbounded()
+    let sink = updates.sink()
+    let timer = std.time.Timer.start()
+    let result = try {
+        Tools.execute(call.clone(), args.clone(), sink)?
+    } catch {
+        ToolError { message } => error_tool_result(message),
+    }
+    let duration_ms = timer.elapsed_ms()
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.close(updates)
+    let drained = std.sync.Channel.into_vec(move updates)
+    Executed { result: result.clone(), is_error: result.is_error, duration_ms, updates: drained }
+}
+
+/// `tool_execution_update` for every partial result, in send order (pi `emitToolExecutionUpdate`).
+fn emit_tool_updates(call: ToolCall, executed: Executed, emit: std.sync.Sink<AgentEvent>) {
+    for partial in executed.updates {
+        emit_event(emit, AgentEvent.ToolExecutionUpdate {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            args: call.arguments.clone(),
+            partial_result: partial.clone(),
+        })
+    }
+}
+
+/// Apply `after_tool_call` (pi `finalizeExecutedToolCall`): field-by-field replacement, no deep
+/// merge, and structured content dropped when only `content` is replaced.
+fn finalize_executed(
+    context: AgentContext,
+    assistant: serum.ai.AssistantMessage,
+    call: ToolCall,
+    args: std.json.Value,
+    executed: Executed,
+    index: u64,
+) -> Finalized needs { Hooks } {
+    let after = Hooks.after_tool_call(AfterToolCall {
+        assistant_message: assistant.clone(),
+        tool_call: call.clone(),
+        args: args.clone(),
+        result: executed.result.clone(),
+        is_error: executed.is_error,
+        context: context.clone(),
+    })
+    let content: Vec<serum.ai.UserBlock> = match after.content {
+        .Some(replacement) => replacement.clone(),
+        .None => executed.result.content.clone(),
+    }
+    let details: std.json.Value = match after.details {
+        .Some(replacement) => replacement.clone(),
+        .None => executed.result.details.clone(),
+    }
+    let usage: Option<serum.ai.Usage> = match after.usage {
+        .Some(replacement) => Option.Some(replacement.clone()),
+        .None => executed.result.usage.clone(),
+    }
+    let terminate: bool = match after.terminate {
+        .Some(replacement) => replacement,
+        .None => executed.result.terminate,
+    }
+    let structured = merge_structured(
+        after.replace_structured,
+        after.structured_content.clone(),
+        after.content.is_some(),
+        executed.result.structured_content.clone(),
+    )
+    let is_error: bool = match after.is_error {
+        .Some(replacement) => replacement,
+        .None => executed.is_error,
+    }
+    let result = AgentToolResult {
+        content,
+        details,
+        structured_content: structured,
+        usage,
+        is_error: executed.result.is_error,
+        terminate,
+    }
+    Finalized {
+        index,
+        tool_call: call.clone(),
+        result,
+        is_error,
+        duration_ms: Option.Some(executed.duration_ms),
+    }
+}
+
+/// pi's structured-content merge: an explicit replacement wins; otherwise replacing `content`
+/// drops structured content (it may no longer match) and everything else keeps the original.
+fn merge_structured(
+    replace: bool,
+    move replacement: Option<std.json.Value>,
+    content_replaced: bool,
+    move original: Option<std.json.Value>,
+) -> Option<std.json.Value> {
+    if replace {
+        return replacement
+    }
+    if content_replaced {
+        return Option.None
+    }
+    original
+}
+
+fn emit_tool_execution_end(finalized: Finalized, emit: std.sync.Sink<AgentEvent>) {
+    emit_event(emit, AgentEvent.ToolExecutionEnd {
+        tool_call_id: finalized.tool_call.id.clone(),
+        tool_name: finalized.tool_call.name.clone(),
+        result: finalized.result.clone(),
+        is_error: finalized.is_error,
+        duration_ms: finalized.duration_ms,
+    })
+}
+
+/// The transcript entry for a finalized call (pi `createToolResultMessage`). serum.ai's
+/// `ToolResultMessage` has no `details`/`usage`/`durationMs` fields yet, so those stay on the
+/// `tool_execution_end` event.
+fn create_tool_result_message(finalized: Finalized) -> serum.ai.ToolResultMessage needs { std.sys.Clock } {
+    serum.ai.ToolResultMessage {
+        tool_call_id: finalized.tool_call.id.clone(),
+        tool_name: finalized.tool_call.name.clone(),
+        content: finalized.result.content.clone(),
+        is_error: finalized.is_error,
+        timestamp: now_ms(),
+    }
+}
+
+fn emit_tool_result_message(move message: serum.ai.ToolResultMessage, emit: std.sync.Sink<AgentEvent>) {
+    emit_event(emit, AgentEvent.MessageStart { message: serum.ai.Message.ToolResult(message.clone()) })
+    emit_event(emit, AgentEvent.MessageEnd { message: serum.ai.Message.ToolResult(message) })
+}
+
+/// pi's `shouldTerminateToolBatch`: every finalized result of a non-empty batch asks to stop.
+fn should_terminate(finalized: Vec<Finalized>) -> bool {
+    if finalized.len() == 0 {
+        return false
+    }
+    for entry in finalized {
+        if !entry.result.terminate {
+            return false
+        }
+    }
+    true
+}
+
+/// Fail every call of an assistant message the output token limit truncated (pi
+/// `failToolCallsFromTruncatedMessage`): the salvage parser can yield arguments that validate but
+/// are silently incomplete, so nothing in that message may execute.
+fn fail_truncated_tool_calls(calls: Vec<ToolCall>, emit: std.sync.Sink<AgentEvent>) -> ToolBatch needs { std.sys.Clock } {
+    let messages: Vec<serum.ai.ToolResultMessage> = Vec.new()
+    let index: u64 = 0
+    for call in calls {
+        emit_event(emit, AgentEvent.ToolExecutionStart {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            args: call.arguments.clone(),
+        })
+        let result = error_tool_result(
+            "Tool call ${call.name} was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.",
+        )
+        let finalized = Finalized {
+            index,
+            tool_call: call.clone(),
+            result,
+            is_error: true,
+            duration_ms: Option.None,
+        }
+        emit_tool_execution_end(finalized.clone(), emit)
+        let message = create_tool_result_message(finalized)
+        emit_tool_result_message(message.clone(), emit)
+        messages.push(message)
+        index += 1
+    }
+    ToolBatch { messages, terminate: false }
+}
+
+/// One deferred parallel call: what a fork needs.
+struct Deferred {
+    index: u64,
+    call: ToolCall,
+    args: std.json.Value,
+}
+
+/// Execute the calls of one assistant message (pi `executeToolCalls`).
+fn execute_tool_calls(
+    context: AgentContext,
+    assistant: serum.ai.AssistantMessage,
+    config: LoopConfig,
+    signal: Option<std.tasks.CancelToken>,
+    emit: std.sync.Sink<AgentEvent>,
+) -> ToolBatch needs { std.tasks.Tasks, Tools, Hooks, std.sys.Clock } {
+    let calls = tool_calls(assistant.clone())
+    let has_sequential = false
+    for call in calls {
+        match find_tool(context.tools, call.name) {
+            .Some(tool) => {
+                match tool.execution_mode {
+                    .Some(ToolExecutionMode.Sequential) => has_sequential = true,
+                    _ => (),
+                }
+            }
+            .None => (),
+        }
+    }
+    if config.tool_execution == ToolExecutionMode.Sequential || has_sequential {
+        return execute_tool_calls_sequential(context, assistant, calls, signal, emit)
+    }
+    execute_tool_calls_parallel(context, assistant, calls, signal, emit)
+}
+
+/// pi `executeToolCallsSequential`: prepare, execute and finalize one call before the next starts.
+fn execute_tool_calls_sequential(
+    context: AgentContext,
+    assistant: serum.ai.AssistantMessage,
+    calls: Vec<ToolCall>,
+    signal: Option<std.tasks.CancelToken>,
+    emit: std.sync.Sink<AgentEvent>,
+) -> ToolBatch needs { std.tasks.Tasks, Tools, Hooks, std.sys.Clock } {
+    let finalized_calls: Vec<Finalized> = Vec.new()
+    let messages: Vec<serum.ai.ToolResultMessage> = Vec.new()
+    let index: u64 = 0
+    for call in calls {
+        emit_event(emit, AgentEvent.ToolExecutionStart {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            args: call.arguments.clone(),
+        })
+        let preparation = prepare_tool_call(context, assistant, call, signal)
+        let finalized = match preparation {
+            Preparation.Immediate { result, is_error } => Finalized {
+                index,
+                tool_call: call.clone(),
+                result,
+                is_error,
+                duration_ms: Option.None,
+            },
+            Preparation.Prepared { tool_call, args } => {
+                let executed = run_tool(tool_call.clone(), args.clone())
+                emit_tool_updates(tool_call.clone(), executed.clone(), emit)
+                finalize_executed(context, assistant, tool_call, args, executed, index)
+            }
+        }
+        emit_tool_execution_end(finalized.clone(), emit)
+        let message = create_tool_result_message(finalized.clone())
+        emit_tool_result_message(message.clone(), emit)
+        finalized_calls.push(finalized)
+        messages.push(message)
+        index += 1
+    }
+    ToolBatch { messages, terminate: should_terminate(finalized_calls) }
+}
+
+/// pi `executeToolCallsParallel`: prepare every call in source order, run the allowed ones
+/// concurrently, emit `tool_execution_end` in completion order, then emit the tool-result message
+/// artifacts in assistant source order.
+fn execute_tool_calls_parallel(
+    context: AgentContext,
+    assistant: serum.ai.AssistantMessage,
+    calls: Vec<ToolCall>,
+    signal: Option<std.tasks.CancelToken>,
+    emit: std.sync.Sink<AgentEvent>,
+) -> ToolBatch needs { std.tasks.Tasks, Tools, Hooks, std.sys.Clock } {
+    let finalized_calls: Vec<Finalized> = Vec.new()
+    let deferred: Vec<Deferred> = Vec.new()
+    let index: u64 = 0
+    for call in calls {
+        emit_event(emit, AgentEvent.ToolExecutionStart {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            args: call.arguments.clone(),
+        })
+        let preparation = prepare_tool_call(context, assistant, call, signal)
+        match preparation {
+            Preparation.Immediate { result, is_error } => {
+                let finalized = Finalized {
+                    index,
+                    tool_call: call.clone(),
+                    result,
+                    is_error,
+                    duration_ms: Option.None,
+                }
+                emit_tool_execution_end(finalized.clone(), emit)
+                finalized_calls.push(finalized)
+            }
+            Preparation.Prepared { tool_call, args } => {
+                deferred.push(Deferred { index, call: tool_call, args })
+            }
+        }
+        index += 1
+    }
+
+    // Deferred calls run concurrently; each reports its finalized outcome through a channel, so
+    // the parent can order them by source index without joining in completion order.
+    let outcomes: std.sync.Channel<Finalized> = std.sync.Channel.unbounded()
+    let outcome_sink = outcomes.sink()
+    let handles: Vec<std.tasks.Task<u64, std.tasks.NoError>> = Vec.new()
+    let deferred_count = deferred.len()
+    scope {
+        let at: u64 = 0
+        while at < deferred_count {
+            let handle: std.tasks.Task<u64, std.tasks.NoError> = fork {
+                let events = emit.share()
+                let out = outcome_sink.share()
+                let entry = deferred.get_cloned(at) ?? Deferred { index: at, call: ToolCall {}, args: std.json.Value.Null }
+                let call = entry.call
+                let args = entry.args
+                let index = entry.index
+                let finalized = if is_cancelled(signal) {
+                    Finalized {
+                        index,
+                        tool_call: call.clone(),
+                        result: error_tool_result("Operation aborted"),
+                        is_error: true,
+                        duration_ms: Option.None,
+                    }
+                } else {
+                    let executed = run_tool(call.clone(), args.clone())
+                    emit_tool_updates(call.clone(), executed.clone(), events)
+                    finalize_executed(context, assistant, call, args, executed, index)
+                }
+                emit_tool_execution_end(finalized.clone(), events)
+                let _ = out.try_send(finalized)
+                std.sync.Sink.release(move out)
+                std.sync.Sink.release(move events)
+                index
+            }
+            handles.push(handle)
+            at += 1
+        }
+        handles.drain_with { move handle =>
+            let _ = std.tasks.Task.join_ok(move handle)
+        }
+    }
+    std.sync.Sink.release(move outcome_sink)
+    let collected = std.sync.Channel.into_vec(move outcomes)
+    for finalized in collected {
+        finalized_calls.push(finalized.clone())
+    }
+    finalized_calls.sort_by { a, b => a.index.cmp(b.index) }
+
+    let messages: Vec<serum.ai.ToolResultMessage> = Vec.new()
+    for finalized in finalized_calls.clone() {
+        let message = create_tool_result_message(finalized)
+        emit_tool_result_message(message.clone(), emit)
+        messages.push(message)
+    }
+    ToolBatch { messages, terminate: should_terminate(finalized_calls) }
+}
+
+/// Run one tool call through the same steps as a model-issued call — preparation, validation,
+/// `before_tool_call`, execution, `after_tool_call` — emitting no events and adding no messages
+/// (pi `runToolCall`). Never fails for tool problems: an aborted signal, unknown tools, validation
+/// errors, blocked calls and raised errors all come back as `is_error: true`.
+pub fn run_tool_call(call: ToolCall, options: RunToolCallOptions) -> ToolCallOutcome needs { std.tasks.Tasks, Tools, Hooks, std.sys.Clock } {
+    let context = AgentContext { messages: options.context.messages.clone(), tools: options.tools.clone() }
+    let preparation = prepare_tool_call(context.clone(), options.assistant_message.clone(), call.clone(), options.signal)
+    match preparation {
+        Preparation.Immediate { result, is_error } => ToolCallOutcome {
+            tool_call: call.clone(),
+            result,
+            is_error,
+            duration_ms: Option.None,
+            updates: Vec.new<AgentToolResult>(),
+        },
+        Preparation.Prepared { tool_call, args } => {
+            let executed = run_tool(tool_call.clone(), args.clone())
+            let finalized = finalize_executed(
+                context,
+                options.assistant_message,
+                tool_call,
+                args,
+                executed.clone(),
+                0,
+            )
+            ToolCallOutcome {
+                tool_call: finalized.tool_call,
+                result: finalized.result,
+                is_error: finalized.is_error,
+                duration_ms: finalized.duration_ms,
+                updates: executed.updates,
+            }
+        }
+    }
+}
+
+/// Options for `run_tool_call` (pi `RunToolCallOptions`; hooks come from the `Hooks` service).
+pub struct RunToolCallOptions {
+    pub tools: Vec<AgentTool> = [],
+    pub assistant_message: serum.ai.AssistantMessage = serum.ai.AssistantMessage {},
+    pub context: AgentContext = AgentContext {},
+    pub signal: Option<std.tasks.CancelToken> = Option.None,
+}
+
+/// Outcome of `run_tool_call` (pi `AgentToolCallOutcome`, plus the streamed partial results that
+/// pi's `onUpdate` callback delivered).
+pub struct ToolCallOutcome {
+    pub tool_call: ToolCall = ToolCall {},
+    pub result: AgentToolResult = AgentToolResult {},
+    pub is_error: bool = false,
+    pub duration_ms: Option<u64> = Option.None,
+    pub updates: Vec<AgentToolResult> = [],
+}
+
+// ---------------------------------------------------------------------------
+// Provider requests
+// ---------------------------------------------------------------------------
+
+/// Stream one assistant response (pi `streamAssistantResponse`): transform the transcript, hand it
+/// to the provider, replay the stream as `message_start`/`message_update`/`message_end`.
+fn stream_assistant_response(
+    context: AgentContext,
+    config: LoopConfig,
+    signal: Option<std.tasks.CancelToken>,
+    emit: std.sync.Sink<AgentEvent>,
+) -> serum.ai.AssistantMessage needs { std.tasks.Tasks, Stream, Hooks } {
+    let transformed = Hooks.transform_context(context.messages.clone())
+    let llm_context = serum.ai.normalize_context(serum.ai.Context {
+        system_prompt: Option.None,
+        messages: transformed,
+        tools: Vec.new<serum.ai.Tool>(),
+    })
+    let options = StreamOptions {
+        thinking_level: config.thinking_level,
+        session_id: config.session_id.clone(),
+        api_key: config.api_key.clone(),
+        signal,
+    }
+    let response = Stream.stream(config.model.clone(), llm_context, options)
+
+    let added_partial = false
+    for event in response.events {
+        let owned = event.clone()
+        match owned {
+            serum.ai.AssistantEvent.Start { partial } => {
+                added_partial = true
+                emit_event(emit, AgentEvent.MessageStart { message: serum.ai.Message.Assistant(partial.clone()) })
+            }
+            serum.ai.AssistantEvent.TextStart { content_index, partial } => {
+                if added_partial {
+                    emit_event(emit, AgentEvent.MessageUpdate {
+                        message: serum.ai.Message.Assistant(partial.clone()),
+                        assistant_event: serum.ai.AssistantEvent.TextStart { content_index, partial },
+                    })
+                }
+            }
+            serum.ai.AssistantEvent.TextDelta { content_index, delta, partial } => {
+                if added_partial {
+                    emit_event(emit, AgentEvent.MessageUpdate {
+                        message: serum.ai.Message.Assistant(partial.clone()),
+                        assistant_event: serum.ai.AssistantEvent.TextDelta { content_index, delta, partial },
+                    })
+                }
+            }
+            serum.ai.AssistantEvent.TextEnd { content_index, content, partial } => {
+                if added_partial {
+                    emit_event(emit, AgentEvent.MessageUpdate {
+                        message: serum.ai.Message.Assistant(partial.clone()),
+                        assistant_event: serum.ai.AssistantEvent.TextEnd { content_index, content, partial },
+                    })
+                }
+            }
+            serum.ai.AssistantEvent.ThinkingStart { content_index, partial } => {
+                if added_partial {
+                    emit_event(emit, AgentEvent.MessageUpdate {
+                        message: serum.ai.Message.Assistant(partial.clone()),
+                        assistant_event: serum.ai.AssistantEvent.ThinkingStart { content_index, partial },
+                    })
+                }
+            }
+            serum.ai.AssistantEvent.ThinkingDelta { content_index, delta, partial } => {
+                if added_partial {
+                    emit_event(emit, AgentEvent.MessageUpdate {
+                        message: serum.ai.Message.Assistant(partial.clone()),
+                        assistant_event: serum.ai.AssistantEvent.ThinkingDelta { content_index, delta, partial },
+                    })
+                }
+            }
+            serum.ai.AssistantEvent.ThinkingEnd { content_index, content, partial } => {
+                if added_partial {
+                    emit_event(emit, AgentEvent.MessageUpdate {
+                        message: serum.ai.Message.Assistant(partial.clone()),
+                        assistant_event: serum.ai.AssistantEvent.ThinkingEnd { content_index, content, partial },
+                    })
+                }
+            }
+            serum.ai.AssistantEvent.ToolcallStart { content_index, partial } => {
+                if added_partial {
+                    emit_event(emit, AgentEvent.MessageUpdate {
+                        message: serum.ai.Message.Assistant(partial.clone()),
+                        assistant_event: serum.ai.AssistantEvent.ToolcallStart { content_index, partial },
+                    })
+                }
+            }
+            serum.ai.AssistantEvent.ToolcallDelta { content_index, delta, partial } => {
+                if added_partial {
+                    emit_event(emit, AgentEvent.MessageUpdate {
+                        message: serum.ai.Message.Assistant(partial.clone()),
+                        assistant_event: serum.ai.AssistantEvent.ToolcallDelta { content_index, delta, partial },
+                    })
+                }
+            }
+            serum.ai.AssistantEvent.ToolcallEnd { content_index, tool_call, partial } => {
+                if added_partial {
+                    emit_event(emit, AgentEvent.MessageUpdate {
+                        message: serum.ai.Message.Assistant(partial.clone()),
+                        assistant_event: serum.ai.AssistantEvent.ToolcallEnd { content_index, tool_call, partial },
+                    })
+                }
+            }
+            serum.ai.AssistantEvent.Done { .. } => break,
+            serum.ai.AssistantEvent.Error { .. } => break,
+        }
+    }
+
+    // pi's `stream.result()`; a stream that ended without a terminal event still resolves here.
+    let final_message = response.message.clone()
+    if !added_partial {
+        emit_event(emit, AgentEvent.MessageStart { message: serum.ai.Message.Assistant(final_message.clone()) })
+    }
+    emit_event(emit, AgentEvent.MessageEnd { message: serum.ai.Message.Assistant(final_message.clone()) })
+    final_message
+}
+
+// ---------------------------------------------------------------------------
+// The loop
+// ---------------------------------------------------------------------------
+
+/// Loop failure a caller must handle (pi throws).
+pub struct LoopError {
+    pub message: str = "",
+}
+
+/// The shared loop body (pi `runLoop`).
+fn run_loop(
+    context: AgentContext,
+    new_messages: Vec<serum.ai.Message>,
+    config: LoopConfig,
+    signal: Option<std.tasks.CancelToken>,
+    emit: std.sync.Sink<AgentEvent>,
+) -> Vec<serum.ai.Message> needs { std.tasks.Tasks, Stream, Tools, Hooks, std.sys.Clock } {
+    let current = context.clone()
+    let messages = new_messages.clone()
+    let settings = config.clone()
+    let last_completed_turn: Option<TurnContext> = Option.None
+    let explicit_continuation = false
+    // Check for steering messages at start (the user may have typed while waiting).
+    let pending: Vec<serum.ai.Message> = Hooks.steering_messages()
+
+    // Outer loop: continues when queued follow-up messages arrive after the agent would stop.
+    while true {
+        let has_more_tool_calls = true
+
+        // Inner loop: process tool calls and steering messages.
+        while has_more_tool_calls || pending.len() > 0 {
+            let prepared: Vec<serum.ai.Message> = Vec.new()
+            match last_completed_turn {
+                .Some(turn) => {
+                    let snapshot = Hooks.prepare_next_turn(turn)
+                    match snapshot.context {
+                        .Some(replacement) => current = replacement,
+                        .None => (),
+                    }
+                    for message in snapshot.messages {
+                        prepared.push(message.clone())
+                    }
+                    match snapshot.model {
+                        .Some(model) => settings.model = model,
+                        .None => (),
+                    }
+                    match snapshot.thinking_level {
+                        .Some(level) => settings.thinking_level = level,
+                        .None => (),
+                    }
+                    // Preparation can be long-running (compaction): pick up steering queued while
+                    // it ran, but only when the earlier poll returned nothing.
+                    if pending.len() == 0 {
+                        pending = Hooks.steering_messages()
+                    }
+                    emit_event(emit, AgentEvent.TurnStart)
+                }
+                .None => (),
+            }
+
+            // Process prepared and queued messages before the next assistant response.
+            let incoming: Vec<serum.ai.Message> = Vec.new()
+            for message in prepared {
+                incoming.push(message.clone())
+            }
+            for message in pending.clone() {
+                incoming.push(message.clone())
+            }
+            for message in declare_tool_changes(current.clone(), incoming) {
+                emit_event(emit, AgentEvent.MessageStart { message: message.clone() })
+                emit_event(emit, AgentEvent.MessageEnd { message: message.clone() })
+                current.messages.push(message.clone())
+                messages.push(message.clone())
+            }
+            pending = Vec.new<serum.ai.Message>()
+
+            let request_update = Hooks.prepare_request(current.clone(), settings.model.clone(), settings.thinking_level)
+            match request_update.context {
+                .Some(replacement) => current = replacement,
+                .None => (),
+            }
+            match request_update.model {
+                .Some(model) => settings.model = model,
+                .None => (),
+            }
+            match request_update.thinking_level {
+                .Some(level) => settings.thinking_level = level,
+                .None => (),
+            }
+
+            // Stream the assistant response.
+            let message = stream_assistant_response(current.clone(), settings.clone(), signal, emit)
+            current.messages.push(serum.ai.Message.Assistant(message.clone()))
+            messages.push(serum.ai.Message.Assistant(message.clone()))
+
+            if message.stop_reason == serum.ai.StopReason.Error || message.stop_reason == serum.ai.StopReason.Aborted {
+                let turn = TurnContext {
+                    message: message.clone(),
+                    tool_results: Vec.new<serum.ai.ToolResultMessage>(),
+                    context: current.clone(),
+                    new_messages: messages.clone(),
+                }
+                let _ = Hooks.finish_turn(turn)
+                emit_event(emit, AgentEvent.TurnEnd {
+                    message: serum.ai.Message.Assistant(message.clone()),
+                    tool_results: Vec.new<serum.ai.ToolResultMessage>(),
+                })
+                emit_event(emit, AgentEvent.AgentEnd { messages: messages.clone() })
+                return messages
+            }
+
+            // Tool calls.
+            let calls = tool_calls(message.clone())
+            let tool_results: Vec<serum.ai.ToolResultMessage> = Vec.new()
+            has_more_tool_calls = false
+            if calls.len() > 0 {
+                let batch = if message.stop_reason == serum.ai.StopReason.Length {
+                    fail_truncated_tool_calls(calls, emit)
+                } else {
+                    execute_tool_calls(current.clone(), message.clone(), settings.clone(), signal, emit)
+                }
+                for result in batch.messages {
+                    tool_results.push(result.clone())
+                }
+                has_more_tool_calls = !batch.terminate
+                for result in tool_results.clone() {
+                    current.messages.push(serum.ai.Message.ToolResult(result.clone()))
+                    messages.push(serum.ai.Message.ToolResult(result.clone()))
+                }
+            }
+
+            let turn = TurnContext {
+                message: message.clone(),
+                tool_results: tool_results.clone(),
+                context: current.clone(),
+                new_messages: messages.clone(),
+            }
+            last_completed_turn = .Some(turn)
+            let decision = match last_completed_turn {
+                .Some(completed) => Hooks.finish_turn(completed),
+                .None => TurnDecision.Unset,
+            }
+            emit_event(emit, AgentEvent.TurnEnd {
+                message: serum.ai.Message.Assistant(message.clone()),
+                tool_results,
+            })
+
+            if decision == TurnDecision.End {
+                emit_event(emit, AgentEvent.AgentEnd { messages: messages.clone() })
+                return messages
+            }
+
+            explicit_continuation = decision == TurnDecision.Continue
+            pending = Hooks.steering_messages()
+            if has_more_tool_calls || pending.len() > 0 {
+                explicit_continuation = false
+            }
+        }
+
+        // The agent would stop here: check for follow-up messages.
+        let follow_ups = Hooks.follow_up_messages()
+        if follow_ups.len() > 0 {
+            explicit_continuation = false
+            pending = follow_ups
+            continue
+        }
+
+        // No natural request was selected, so fulfill the continuation decision with one
+        // context-only turn.
+        if explicit_continuation {
+            explicit_continuation = false
+            continue
+        }
+        break
+    }
+
+    emit_event(emit, AgentEvent.AgentEnd { messages: messages.clone() })
+    messages
+}
+
+/// Start an agent loop with new prompt messages; the prompts are appended to `context` and events
+/// are emitted for them (pi `runAgentLoop`).
+pub fn run_agent_loop(
+    move prompts: Vec<serum.ai.Message>,
+    context: AgentContext,
+    config: LoopConfig,
+    emit: std.sync.Sink<AgentEvent>,
+    signal: Option<std.tasks.CancelToken>,
+) -> Vec<serum.ai.Message> needs { std.tasks.Tasks, Stream, Tools, Hooks, std.sys.Clock } {
+    let initial = declare_tool_changes(context.clone(), prompts)
+    let new_messages: Vec<serum.ai.Message> = Vec.new()
+    for message in initial.clone() {
+        new_messages.push(message.clone())
+    }
+    let current = AgentContext { messages: context.messages.clone(), tools: context.tools.clone() }
+    for message in initial.clone() {
+        current.messages.push(message.clone())
+    }
+
+    emit_event(emit, AgentEvent.AgentStart)
+    emit_event(emit, AgentEvent.TurnStart)
+    for message in initial {
+        emit_event(emit, AgentEvent.MessageStart { message: message.clone() })
+        emit_event(emit, AgentEvent.MessageEnd { message: message.clone() })
+    }
+
+    run_loop(current, new_messages, config, signal, emit)
+}
+
+/// Continue from the current context without adding a message (pi `runAgentLoopContinue`).
+///
+/// The last message must convert to a user or tool-result message; that cannot be validated here
+/// because the provider request happens once per turn.
+pub fn run_agent_loop_continue(
+    context: AgentContext,
+    config: LoopConfig,
+    emit: std.sync.Sink<AgentEvent>,
+    signal: Option<std.tasks.CancelToken>,
+) -> Vec<serum.ai.Message> needs { std.tasks.Tasks, Stream, Tools, Hooks, std.sys.Clock } fails { LoopError } {
+    if context.messages.len() == 0 {
+        fail LoopError { message: "Cannot continue: no messages in context" }
+    }
+    let last = context.messages.get_cloned(context.messages.len() - 1) ?? serum.ai.Message.System(serum.ai.SystemMessage {})
+    if message_role(last) == "assistant" {
+        fail LoopError { message: "Cannot continue from message role: assistant" }
+    }
+
+    let new_messages: Vec<serum.ai.Message> = Vec.new()
+    emit_event(emit, AgentEvent.AgentStart)
+    emit_event(emit, AgentEvent.TurnStart)
+    run_loop(context, new_messages, config, signal, emit)
+}

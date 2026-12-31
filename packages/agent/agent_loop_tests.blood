@@ -1,0 +1,1272 @@
+/// Ported assertions from pi `packages/agent/test/agent-loop.test.ts` (the parity oracle).
+///
+/// Every test drives `run_agent_loop` with a scripted `Stream` layer (no network), a scripted
+/// `Tools` layer and a scripted `Hooks` layer. Names mirror pi's `it(...)` titles; adaptations are
+/// noted per test and in docs/CLONE-MAP.md.
+namespace serum.agent
+
+// ---------------------------------------------------------------------------
+// Abort doubles (pi's `AbortController` inside a tool / a hook)
+// ---------------------------------------------------------------------------
+
+pub struct AbortScript {
+    pub executed: Vec<str> = [],
+    pub hook_calls: Vec<str> = [],
+    pub abort_on: str = "",
+}
+
+pub fn abort_script(abort_on: str) -> std.sync.Shared<std.sync.Mutex<AbortScript>> {
+    std.sync.Shared.new_mutex(AbortScript { abort_on: abort_on.clone() })
+}
+
+pub fn AbortScript.record_tool(mut state: AbortScript, call: ToolCall) -> bool {
+    state.executed.push(call.id.clone())
+    state.hook_calls.push(call.id.clone())
+    state.abort_on == call.id
+}
+
+pub fn AbortScript.record_hook(mut state: AbortScript, call: ToolCall) -> bool {
+    state.hook_calls.push(call.id.clone())
+    state.abort_on == call.id
+}
+
+pub fn AbortScript.executed(state: AbortScript) -> Vec<str> {
+    state.executed.clone()
+}
+
+pub fn AbortScript.hook_calls(state: AbortScript) -> Vec<str> {
+    state.hook_calls.clone()
+}
+
+/// pi's tool that aborts the run while it executes and then throws.
+pub layer Tools.AbortOn(
+    move script: std.sync.Shared<std.sync.Mutex<AbortScript>>,
+    move source: std.tasks.CancelSource,
+): Tools needs { std.tasks.Tasks } {
+    defer std.tasks.CancelSource.close(move source)
+
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        args.clone()
+    }
+
+    fn execute(
+        call: ToolCall,
+        args: std.json.Value,
+        updates: std.sync.Sink<AgentToolResult>,
+    ) -> AgentToolResult fails { ToolError } {
+        let should_abort = script.with_mutex { state => state.record_tool(call.clone()) }
+        if should_abort {
+            std.tasks.CancelSource.cancel(source)
+            fail ToolError { message: "interrupted" }
+        }
+        text_result("ok:${call.id}")
+    }
+}
+
+/// pi's `beforeToolCall` that aborts while deciding about one call.
+pub layer Hooks.AbortOnBefore(
+    move script: std.sync.Shared<std.sync.Mutex<AbortScript>>,
+    move source: std.tasks.CancelSource,
+): Hooks needs { Hooks, std.tasks.Tasks } {
+    defer std.tasks.CancelSource.close(move source)
+
+    fn before_tool_call(call: BeforeToolCall) -> BeforeToolCallResult {
+        let should_abort = script.with_mutex { state => state.record_hook(call.tool_call.clone()) }
+        if should_abort {
+            std.tasks.CancelSource.cancel(source)
+        }
+        BeforeToolCallResult {}
+    }
+
+    ..
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+fn tool_use_message(calls: Vec<serum.ai.AssistantContent>) -> serum.ai.AssistantMessage {
+    assistant_message(calls, serum.ai.StopReason.ToolUse)
+}
+
+fn tool_call(id: str, name: str, value: str) -> serum.ai.AssistantContent {
+    tool_call_block(id, name, json("{\"value\":\"${value}\"}"))
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle and context
+// ---------------------------------------------------------------------------
+
+test "should emit events with AgentMessage types" {
+    let stream = stream_script(vec_one(text_turn("Hi there!")))
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, messages) = drive(vec_one(user_message("Hello")), AgentContext {}, LoopConfig {}, Option.None)
+        assert messages.len() == 2
+        assert roles(messages.clone()) == ["user", "assistant"]
+        let names = event_names(events.clone())
+        assert names.contains("agent_start")
+        assert names.contains("turn_start")
+        assert names.contains("message_start")
+        assert names.contains("message_end")
+        assert names.contains("turn_end")
+        assert names.contains("agent_end")
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should build provider context exclusively from transcript messages" {
+    let stream = stream_script(vec_one(text_turn("done")))
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let prompts: Vec<serum.ai.Message> = Vec.new()
+        prompts.push(system_message("Transcript prompt"))
+        prompts.push(user_message("Hello"))
+        let _ = drive(prompts, AgentContext {}, LoopConfig {}, Option.None)
+        let seen = stream.with_mutex { state => state.contexts.get_cloned(0) }
+        let context = seen ?? serum.ai.TranscriptContext {}
+        // The provider receives a transcript: the prompt lives in a leading system message.
+        assert context.messages.len() == 2
+        assert (message_role(context.messages.get_cloned(0) ?? serum.ai.Message.System(serum.ai.SystemMessage {}))) == "system"
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should apply transform_context before the provider request" {
+    let stream = stream_script(vec_one(text_turn("Response")))
+    let tools = tool_script()
+    let hooks = std.sync.Shared.new_mutex(HookScript { transform_keep_last: 2 })
+    let context = AgentContext {
+        messages: vec_one(user_message("old message 1")),
+        tools: Vec.new<AgentTool>(),
+    }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("new message")), context, LoopConfig {}, Option.None)
+        let seen = stream.with_mutex { state => state.contexts.get_cloned(0) }
+        let request = seen ?? serum.ai.TranscriptContext {}
+        // transform_context kept only the last 2 transcript messages.
+        assert request.messages.len() == 2
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+// ---------------------------------------------------------------------------
+// Tool calls
+// ---------------------------------------------------------------------------
+
+test "should handle tool calls and results" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call("tool-1", "echo", "hello")))))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = std.sync.Shared.new_mutex(ToolScript {
+        results: vec_one(AgentToolResult {
+            content: vec_one(serum.ai.UserBlock.Text { text: "echoed: hello" }),
+            details: json("{\"value\":\"hello\"}"),
+            usage: Option.Some(serum.ai.Usage { input: 1, output: 2, total_tokens: 10 }),
+        }),
+    })
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        after_usage: Option.Some(serum.ai.Usage { input: 5, output: 6, total_tokens: 26 }),
+    })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, _messages) = drive(vec_one(user_message("echo something")), context, LoopConfig {}, Option.None)
+        let executed = tools.with_mutex { state => state.executed.clone() }
+        assert executed == ["tool-1|echo"]
+        assert tool_event_ids(events.clone(), true) == ["tool-1"]
+        assert tool_event_ids(events.clone(), false) == ["tool-1"]
+        assert !first_tool_end_is_error(events.clone())
+        // pi asserts the patched usage on the tool-result message; serum.ai's ToolResultMessage has
+        // no usage field yet, so the patched usage is asserted on `tool_execution_end`.
+        for event in events {
+            match event {
+                AgentEvent.ToolExecutionEnd { result, .. } => {
+                    match result.usage {
+                        .Some(usage) => assert usage.input == 5,
+                        .None => assert false,
+                    }
+                }
+                _ => (),
+            }
+        }
+        let after_calls = hooks.with_mutex { state => state.after_calls.clone() }
+        assert after_calls == ["tool-1"]
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should not execute tool calls from a length-truncated assistant message" {
+    let truncated = assistant_message(vec_one(tool_call("tool-1", "echo", "hel")), serum.ai.StopReason.Length)
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(truncated))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = hook_script()
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, messages) = drive(vec_one(user_message("echo something")), context, LoopConfig {}, Option.None)
+        let executed = tools.with_mutex { state => state.executed.clone() }
+        assert executed.len() == 0
+        assert first_tool_end_is_error(events.clone())
+        assert first_tool_end_text(events.clone()).contains("output token limit")
+        // The loop continues so the model can re-issue the tool call.
+        let calls = stream.with_mutex { state => state.calls }
+        assert calls == 2
+        assert (message_role(messages.get_cloned(messages.len() - 1) ?? serum.ai.Message.System(serum.ai.SystemMessage {}))) == "assistant"
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should prepare tool arguments for validation" {
+    // pi's `prepareArguments` shim: the tool declares `{ edits: [...] }`, the model sends flat
+    // `oldText`/`newText`, and the `Tools` service folds them before validation.
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    let flat = tool_call_block("tool-1", "edit", json("{\"oldText\":\"before\",\"newText\":\"after\"}"))
+    responses.push(done_response(tool_use_message(vec_one(flat))))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = std.sync.Shared.new_mutex(ToolScript { fold_edits: true })
+    let hooks = hook_script()
+    let edit_tool = AgentTool {
+        parameters: json("{\"type\":\"object\",\"required\":[\"edits\"],\"properties\":{\"edits\":{\"type\":\"array\"}}}"),
+        ..noop_tool("edit")
+    }
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(edit_tool) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, _messages) = drive(vec_one(user_message("edit something")), context, LoopConfig {}, Option.None)
+        // The executor receives the prepared (and validated) args, not the raw block.
+        let seen = tools.with_mutex { state => state.args.get_cloned(0) }
+        let args = seen ?? std.json.Value.Null
+        let edits = json_field(args, "edits") ?? std.json.Value.Null
+        match edits {
+            std.json.Value.List { items } => assert items.len() == 1,
+            _ => assert false,
+        }
+        assert !first_tool_end_is_error(events.clone())
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should execute mutated beforeToolCall args without revalidation" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call("tool-1", "echo", "hello")))))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = std.sync.Shared.new_mutex(HookScript { arg_override: Option.Some(("tool-1", "{\"value\":123}")) })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, _messages) = drive(vec_one(user_message("echo something")), context, LoopConfig {}, Option.None)
+        // pi mutates the validated args in place; the hook returns replacement args instead, and
+        // the loop uses them without revalidating (the number is not a string).
+        let executed = tools.with_mutex { state => state.executed.clone() }
+        assert executed == ["tool-1|echo"]
+        let seen = tools.with_mutex { state => state.args.get_cloned(0) }
+        let args = seen ?? std.json.Value.Null
+        let value = json_field(args, "value") ?? std.json.Value.Null
+        assert ((value.as_u64() ?? 0)) == 123
+        assert !first_tool_end_is_error(events.clone())
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+// ---------------------------------------------------------------------------
+// Parallel / sequential execution
+// ---------------------------------------------------------------------------
+
+test "should emit tool_execution_end in completion order but persist tool results in source order" {
+    let calls: Vec<serum.ai.AssistantContent> = Vec.new()
+    calls.push(tool_call("tool-1", "echo", "first"))
+    calls.push(tool_call("tool-2", "echo", "second"))
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(calls)))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let sleep_ms: Vec<u64> = Vec.new()
+    sleep_ms.push(60)
+    sleep_ms.push(0)
+    let tools = std.sync.Shared.new_mutex(ToolScript { sleep_ms })
+    let hooks = hook_script()
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, _messages) = drive(vec_one(user_message("echo both")), context, LoopConfig {}, Option.None)
+        let trace = tools.with_mutex { state => state.trace.clone() }
+        // The second call started before the first one finished.
+        assert trace.contains("start:tool-2")
+        assert tool_event_ids(events.clone(), false) == ["tool-2", "tool-1"]
+        assert tool_result_ids(events.clone()) == ["tool-1", "tool-2"]
+        assert turn_end_tool_result_ids(events.clone()) == ["tool-1", "tool-2"]
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should force sequential execution when a tool has executionMode=sequential" {
+    let calls: Vec<serum.ai.AssistantContent> = Vec.new()
+    calls.push(tool_call("tool-1", "slow", "first"))
+    calls.push(tool_call("tool-2", "slow", "second"))
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(calls)))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let sleep_ms: Vec<u64> = Vec.new()
+    sleep_ms.push(40)
+    sleep_ms.push(0)
+    let tools = std.sync.Shared.new_mutex(ToolScript { sleep_ms })
+    let hooks = hook_script()
+    let slow = AgentTool { execution_mode: Option.Some(ToolExecutionMode.Sequential), ..echo_tool("slow") }
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(slow) }
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, _messages) = drive(vec_one(user_message("run both")), context, LoopConfig {}, Option.None)
+        let trace = tools.with_mutex { state => state.trace.clone() }
+        assert trace == ["start:tool-1", "end:tool-1", "start:tool-2", "end:tool-2"]
+        assert tool_result_ids(events.clone()) == ["tool-1", "tool-2"]
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should allow parallel execution when all tools have executionMode=parallel" {
+    let calls: Vec<serum.ai.AssistantContent> = Vec.new()
+    calls.push(tool_call("tool-1", "echo", "first"))
+    calls.push(tool_call("tool-2", "echo", "second"))
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(calls)))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let sleep_ms: Vec<u64> = Vec.new()
+    sleep_ms.push(60)
+    sleep_ms.push(0)
+    let tools = std.sync.Shared.new_mutex(ToolScript { sleep_ms })
+    let hooks = hook_script()
+    let parallel = AgentTool { execution_mode: Option.Some(ToolExecutionMode.Parallel), ..echo_tool("echo") }
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(parallel) }
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("echo both")), context, LoopConfig {}, Option.None)
+        let trace = tools.with_mutex { state => state.trace.clone() }
+        // tool-2 started while tool-1 was still running.
+        let start2 = trace_position(trace.clone(), "start:tool-2")
+        let end1 = trace_position(trace.clone(), "end:tool-1")
+        assert start2 < end1
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+fn trace_position(trace: Vec<str>, needle: str) -> u64 {
+    let index: u64 = 0
+    for entry in trace {
+        if entry == needle {
+            return index
+        }
+        index += 1
+    }
+    std.u64.MAX
+}
+
+// ---------------------------------------------------------------------------
+// Steering and queue drain points
+// ---------------------------------------------------------------------------
+
+test "should inject queued messages after all tool calls complete" {
+    let calls: Vec<serum.ai.AssistantContent> = Vec.new()
+    calls.push(tool_call("tool-1", "echo", "first"))
+    calls.push(tool_call("tool-2", "echo", "second"))
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(calls)))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    // Startup poll returns nothing; the post-turn poll delivers the queued message.
+    let steering: Vec<Vec<serum.ai.Message>> = Vec.new()
+    steering.push(Vec.new<serum.ai.Message>())
+    steering.push(vec_one(user_message("interrupt")))
+    let hooks = std.sync.Shared.new_mutex(HookScript { steering })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    let config = LoopConfig { tool_execution: ToolExecutionMode.Sequential }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, _messages) = drive(vec_one(user_message("start")), context, config, Option.None)
+        let executed = tools.with_mutex { state => state.executed.clone() }
+        assert executed == ["tool-1|echo", "tool-2|echo"]
+        // Both tool results are emitted before the queued message.
+        let sequence = message_start_sequence(events.clone())
+        let first_tool = sequence_position(sequence.clone(), "tool:tool-1")
+        let second_tool = sequence_position(sequence.clone(), "tool:tool-2")
+        let interrupt = sequence_position(sequence.clone(), "interrupt")
+        assert first_tool < interrupt
+        assert second_tool < interrupt
+        // The queued message is in the context of the second request.
+        let second = stream.with_mutex { state => state.contexts.get_cloned(1) }
+        let request = second ?? serum.ai.TranscriptContext {}
+        assert transcript_has_user_text(request, "interrupt")
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+fn message_start_sequence(events: Vec<AgentEvent>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for event in events {
+        match event {
+            AgentEvent.MessageStart { message } => {
+                match message {
+                    serum.ai.Message.ToolResult(result) => out.push("tool:${result.tool_call_id}"),
+                    serum.ai.Message.User(user) => {
+                        match user.content {
+                            serum.ai.UserContent.Plain { text } => out.push(text.clone()),
+                            _ => (),
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+fn sequence_position(sequence: Vec<str>, needle: str) -> u64 {
+    trace_position(sequence, needle)
+}
+
+fn transcript_has_user_text(context: serum.ai.TranscriptContext, needle: str) -> bool {
+    for message in context.messages {
+        match message {
+            serum.ai.Message.User(user) => {
+                match user.content {
+                    serum.ai.UserContent.Plain { text } => {
+                        if text == needle {
+                            return true
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Aborted batches (#9986)
+// ---------------------------------------------------------------------------
+
+test "answers every tool call of a sequential batch aborted mid-batch" {
+    let calls: Vec<serum.ai.AssistantContent> = Vec.new()
+    calls.push(tool_call("tool-1", "slow", "first"))
+    calls.push(tool_call("tool-2", "slow", "second"))
+    calls.push(tool_call("tool-3", "slow", "third"))
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(calls)))
+    responses.push(error_response(assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Aborted)))
+    let stream = stream_script(responses)
+    let script = abort_script("tool-1")
+    let hooks = hook_script()
+    let source = std.tasks.CancelSource.new()
+    let token = source.token()
+    let slow = AgentTool { execution_mode: Option.Some(ToolExecutionMode.Sequential), ..echo_tool("slow") }
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(slow) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.AbortOn(script.share(), source.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, messages) = drive(vec_one(user_message("run three")), context, LoopConfig {}, Option.Some(token))
+        let executed = script.with_mutex { state => state.executed() }
+        assert executed == ["tool-1"]
+        assert tool_event_ids(events.clone(), true) == ["tool-1", "tool-2", "tool-3"]
+        assert tool_event_ids(events.clone(), false) == ["tool-1", "tool-2", "tool-3"]
+        assert tool_result_texts(messages.clone()) == [
+            ("tool-1", "interrupted"),
+            ("tool-2", "Operation aborted"),
+            ("tool-3", "Operation aborted"),
+        ]
+    }
+    std.tasks.CancelSource.close(move source)
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move script)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "answers every tool call of a parallel batch aborted while calls are prepared" {
+    let calls: Vec<serum.ai.AssistantContent> = Vec.new()
+    calls.push(tool_call("tool-1", "slow", "first"))
+    calls.push(tool_call("tool-2", "slow", "second"))
+    calls.push(tool_call("tool-3", "slow", "third"))
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(calls)))
+    responses.push(error_response(assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Aborted)))
+    let stream = stream_script(responses)
+    let script = abort_script("tool-2")
+    let tools = tool_script()
+    let source = std.tasks.CancelSource.new()
+    let token = source.token()
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("slow")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.AbortOnBefore(script.share(), source.share()) } {
+        let (events, messages) = drive(vec_one(user_message("run three")), context, LoopConfig {}, Option.Some(token))
+        let executed = tools.with_mutex { state => state.executed.clone() }
+        assert executed.len() == 0
+        // The hook is not asked about a call that will not run.
+        let hook_calls = script.with_mutex { state => state.hook_calls() }
+        assert hook_calls == ["tool-1", "tool-2"]
+        assert tool_event_ids(events.clone(), true) == ["tool-1", "tool-2", "tool-3"]
+        let ends = tool_event_ids(events.clone(), false)
+        assert ends.len() == 3
+        assert tool_result_texts(messages.clone()) == [
+            ("tool-1", "Operation aborted"),
+            ("tool-2", "Operation aborted"),
+            ("tool-3", "Operation aborted"),
+        ]
+    }
+    std.tasks.CancelSource.close(move source)
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move script)
+    std.sync.Shared.release_mutex(move tools)
+}
+
+fn tool_result_texts(messages: Vec<serum.ai.Message>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    for message in messages {
+        match message {
+            serum.ai.Message.ToolResult(result) => {
+                out.push((result.tool_call_id.clone(), serum.ai.user_block_text(result.content)))
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// finishTurn, continuation and next-turn preparation
+// ---------------------------------------------------------------------------
+
+fn two_decisions(first: TurnDecision, second: TurnDecision) -> Vec<TurnDecision> {
+    let out: Vec<TurnDecision> = Vec.new()
+    out.push(first)
+    out.push(second)
+    out
+}
+
+test "runs finishTurn after tool-result messages and before turn_end" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call("tool-1", "echo", "hello")))))
+    let stream = stream_script(responses)
+    let tools = std.sync.Shared.new_mutex(ToolScript { terminate: true })
+    let hooks = hook_script()
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, _messages) = drive(vec_one(user_message("echo")), context, LoopConfig {}, Option.None)
+        let names = event_names(events.clone())
+        // finish_turn saw the finalized tool result and the context already carries it.
+        let ids = hooks.with_mutex { state => state.finish_tool_result_ids.clone() }
+        assert ids.len() == 1
+        assert (ids.get_cloned(0) ?? Vec.new<str>()) == ["tool-1"]
+        let role_rows = hooks.with_mutex { state => state.finish_context_roles.clone() }
+        let roles_seen = role_rows.get_cloned(0) ?? Vec.new<str>()
+        assert (roles_seen.get_cloned(roles_seen.len() - 1) ?? "") == "toolResult"
+        // The tool-result message and turn_end are both emitted after the hook ran.
+        assert name_position(names.clone(), "turn_end") > name_position(names.clone(), "message_end")
+        assert name_position(names.clone(), "turn_end") == names.len() - 2
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+fn name_position(names: Vec<str>, needle: str) -> u64 {
+    trace_position(names, needle)
+}
+
+test "runs finishTurn for an error assistant before turn_end without changing the hard exit" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(error_response(assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Error)))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let follow_ups: Vec<Vec<serum.ai.Message>> = Vec.new()
+    follow_ups.push(vec_one(user_message("queued")))
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        finish_decisions: vec_one(TurnDecision.Continue),
+        follow_ups,
+    })
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, messages) = drive(vec_one(user_message("run")), AgentContext {}, LoopConfig {}, Option.None)
+        let names = event_names(events.clone())
+        assert (names.get_cloned(names.len() - 1) ?? "") == "agent_end"
+        assert (names.get_cloned(names.len() - 2) ?? "") == "turn_end"
+        assert stream.with_mutex { state => state.calls } == 1
+        assert hooks.with_mutex { state => state.finish_calls } == 1
+        assert hooks.with_mutex { state => state.steering_polls } == 1
+        assert hooks.with_mutex { state => state.follow_up_polls } == 0
+        let stop_reasons = hooks.with_mutex { state => state.finish_stop_reasons.clone() }
+        assert (stop_reasons.get_cloned(0) ?? serum.ai.StopReason.Pending) == serum.ai.StopReason.Error
+        assert (message_role(messages.get_cloned(messages.len() - 1) ?? serum.ai.Message.System(serum.ai.SystemMessage {}))) == "assistant"
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "action:end skips queue polling and next-turn preparation" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call_block("tool-1", "noop", json("{}"))))))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let follow_ups: Vec<Vec<serum.ai.Message>> = Vec.new()
+    follow_ups.push(vec_one(user_message("queued")))
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        finish_decisions: vec_one(TurnDecision.End),
+        follow_ups,
+    })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(noop_tool("noop")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("run")), context, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 1
+        assert hooks.with_mutex { state => state.steering_polls } == 1
+        assert hooks.with_mutex { state => state.follow_up_polls } == 0
+        assert hooks.with_mutex { state => state.prepare_next_turn_calls } == 0
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "makes exactly one context-only request when no natural request satisfies continuation" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(text_turn("response 1"))
+    responses.push(text_turn("response 2"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        finish_decisions: two_decisions(TurnDecision.Continue, TurnDecision.Unset),
+    })
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("run")), AgentContext {}, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 2
+        assert hooks.with_mutex { state => state.finish_calls } == 2
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "lets a natural tool-result request satisfy continuation" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call_block("tool-1", "noop", json("{}"))))))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        finish_decisions: two_decisions(TurnDecision.Continue, TurnDecision.Unset),
+    })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(noop_tool("noop")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("run")), context, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 2
+        assert hooks.with_mutex { state => state.finish_calls } == 2
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "lets a natural steering request satisfy continuation" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(text_turn("done"))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let steering: Vec<Vec<serum.ai.Message>> = Vec.new()
+    steering.push(Vec.new<serum.ai.Message>())
+    steering.push(vec_one(user_message("steering")))
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        finish_decisions: two_decisions(TurnDecision.Continue, TurnDecision.Unset),
+        steering,
+    })
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("run")), AgentContext {}, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 2
+        assert hooks.with_mutex { state => state.finish_calls } == 2
+        let second = stream.with_mutex { state => state.contexts.get_cloned(1) }
+        assert transcript_has_user_text(second ?? serum.ai.TranscriptContext {}, "steering")
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "lets a natural follow-up request satisfy continuation" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(text_turn("done"))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let follow_ups: Vec<Vec<serum.ai.Message>> = Vec.new()
+    follow_ups.push(vec_one(user_message("follow-up")))
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        finish_decisions: two_decisions(TurnDecision.Continue, TurnDecision.Unset),
+        follow_ups,
+    })
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("run")), AgentContext {}, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 2
+        assert hooks.with_mutex { state => state.finish_calls } == 2
+        let second = stream.with_mutex { state => state.contexts.get_cloned(1) }
+        assert transcript_has_user_text(second ?? serum.ai.TranscriptContext {}, "follow-up")
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "prepares the initial request after pending messages and can replace request state" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let replacement_model = serum.ai.Model { id: "replacement", name: "replacement" }
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        steering: vec_one(vec_one(user_message("steering"))),
+        prepare_request_context: Option.Some(AgentContext {
+            messages: vec_one(user_message("canonical projection")),
+            tools: Vec.new<AgentTool>(),
+        }),
+        prepare_request_model: Option.Some(replacement_model),
+        prepare_request_thinking: Option.Some(ThinkingLevel.High),
+    })
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("prompt")), AgentContext {}, LoopConfig {}, Option.None)
+        assert hooks.with_mutex { state => state.prepare_request_calls } == 1
+        // Pending messages are already appended when prepare_request runs.
+        let rows = hooks.with_mutex { state => state.prepare_request_roles.clone() }
+        assert (rows.get_cloned(0) ?? Vec.new<str>()) == ["user", "user"]
+        // The replacement context/model/thinking level reach the provider.
+        let seen = stream.with_mutex { state => state.contexts.get_cloned(0) }
+        let request = seen ?? serum.ai.TranscriptContext {}
+        assert request.messages.len() == 1
+        assert transcript_has_user_text(request, "canonical projection")
+        let levels = stream.with_mutex { state => state.thinking_levels.clone() }
+        assert (levels.get_cloned(0) ?? ThinkingLevel.Off) == ThinkingLevel.High
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "does not poll steering after prepareRequest" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(text_turn("done"))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let steering: Vec<Vec<serum.ai.Message>> = Vec.new()
+    steering.push(Vec.new<serum.ai.Message>())
+    steering.push(vec_one(user_message("late steering")))
+    steering.push(Vec.new<serum.ai.Message>())
+    let hooks = std.sync.Shared.new_mutex(HookScript { steering })
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("run")), AgentContext {}, LoopConfig {}, Option.None)
+        let first = stream.with_mutex { state => state.contexts.get_cloned(0) }
+        let second = stream.with_mutex { state => state.contexts.get_cloned(1) }
+        assert !transcript_has_user_text(first ?? serum.ai.TranscriptContext {}, "late steering")
+        assert transcript_has_user_text(second ?? serum.ai.TranscriptContext {}, "late steering")
+        assert hooks.with_mutex { state => state.prepare_request_calls } == 2
+        // Startup, post-turn delivery, then the final natural-stop check.
+        assert hooks.with_mutex { state => state.steering_polls } == 3
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should use prepareNextTurn snapshot before continuing" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call("tool-1", "echo", "hello")))))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        prepare_next_turn_messages: vec_one(system_message("updated guidance")),
+    })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("echo something")), context, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 2
+        assert hooks.with_mutex { state => state.prepare_next_turn_calls } == 1
+        let second = stream.with_mutex { state => state.contexts.get_cloned(1) }
+        assert transcript_has_system_text(second ?? serum.ai.TranscriptContext {}, "updated guidance")
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "picks up steering queued during prepareNextTurn before the next request" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call_block("tool-1", "noop", json("{}"))))))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let steering: Vec<Vec<serum.ai.Message>> = Vec.new()
+    steering.push(Vec.new<serum.ai.Message>())
+    steering.push(vec_one(user_message("late steering")))
+    let hooks = std.sync.Shared.new_mutex(HookScript { steering })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(noop_tool("noop")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("run")), context, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 2
+        let second = stream.with_mutex { state => state.contexts.get_cloned(1) }
+        assert transcript_has_user_text(second ?? serum.ai.TranscriptContext {}, "late steering")
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "action:end receives finalized turn context and stops before queue polling" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call("tool-1", "echo", "hello")))))
+    responses.push(text_turn("should not run"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let follow_ups: Vec<Vec<serum.ai.Message>> = Vec.new()
+    follow_ups.push(vec_one(user_message("follow up should stay queued")))
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        finish_decisions: vec_one(TurnDecision.End),
+        follow_ups,
+    })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, messages) = drive(vec_one(user_message("echo something")), context, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 1
+        let executed = tools.with_mutex { state => state.executed.clone() }
+        assert executed == ["tool-1|echo"]
+        assert hooks.with_mutex { state => state.steering_polls } == 1
+        assert hooks.with_mutex { state => state.follow_up_polls } == 0
+        let ids = hooks.with_mutex { state => state.finish_tool_result_ids.clone() }
+        assert (ids.get_cloned(0) ?? Vec.new<str>()) == ["tool-1"]
+        let role_rows = hooks.with_mutex { state => state.finish_context_roles.clone() }
+        assert (role_rows.get_cloned(0) ?? Vec.new<str>()) == ["system", "user", "assistant", "toolResult"]
+        // The context declares no tools, so the loop announces the loadout with a system message.
+        assert roles(messages.clone()) == ["system", "user", "assistant", "toolResult"]
+        assert event_names(events.clone()) == [
+            "agent_start",
+            "turn_start",
+            "message_start",
+            "message_end",
+            "message_start",
+            "message_end",
+            "message_start",
+            "message_end",
+            "tool_execution_start",
+            "tool_execution_end",
+            "message_start",
+            "message_end",
+            "turn_end",
+            "agent_end",
+        ]
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+fn transcript_has_system_text(context: serum.ai.TranscriptContext, needle: str) -> bool {
+    for message in context.messages {
+        match message {
+            serum.ai.Message.System(system) => {
+                if system.content == needle {
+                    return true
+                }
+            }
+            _ => (),
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Early termination
+// ---------------------------------------------------------------------------
+
+test "should stop after a tool batch when every tool result sets terminate=true" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call("tool-1", "echo", "hello")))))
+    let stream = stream_script(responses)
+    let tools = std.sync.Shared.new_mutex(ToolScript { terminate: true })
+    let hooks = hook_script()
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, messages) = drive(vec_one(user_message("echo something")), context, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 1
+        assert roles(messages.clone()) == ["system", "user", "assistant", "toolResult"]
+        assert count_name(event_names(events.clone()), "turn_end") == 1
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+fn count_name(names: Vec<str>, needle: str) -> u64 {
+    let count: u64 = 0
+    for name in names {
+        if name == needle {
+            count += 1
+        }
+    }
+    count
+}
+
+test "should stop after a blocked tool call when beforeToolCall sets terminate=true" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call("tool-1", "echo", "hello")))))
+    responses.push(text_turn("should not run"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        block_ids: vec_one("tool-1"),
+        block_reason: Option.Some("Blocked by policy"),
+        block_terminate: true,
+    })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (events, messages) = drive(vec_one(user_message("echo something")), context, LoopConfig {}, Option.None)
+        let executed = tools.with_mutex { state => state.executed.clone() }
+        assert executed.len() == 0
+        assert stream.with_mutex { state => state.calls } == 1
+        assert first_tool_end_is_error(events.clone())
+        assert first_tool_end_text(events.clone()) == "Blocked by policy"
+        assert roles(messages.clone()) == ["system", "user", "assistant", "toolResult"]
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should continue after a mixed batch with one terminating blocked call" {
+    let calls: Vec<serum.ai.AssistantContent> = Vec.new()
+    calls.push(tool_call("tool-1", "echo", "first"))
+    calls.push(tool_call("tool-2", "echo", "second"))
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(calls)))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        block_ids: vec_one("tool-1"),
+        block_reason: Option.Some("Blocked first"),
+        block_terminate: true,
+    })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("echo both")), context, LoopConfig {}, Option.None)
+        let executed = tools.with_mutex { state => state.executed.clone() }
+        assert executed == ["tool-2|echo"]
+        assert stream.with_mutex { state => state.calls } == 2
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should continue after parallel tool calls when not all tool results terminate" {
+    let calls: Vec<serum.ai.AssistantContent> = Vec.new()
+    calls.push(tool_call("tool-1", "echo", "first"))
+    calls.push(tool_call("tool-2", "echo", "second"))
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(calls)))
+    responses.push(text_turn("done"))
+    let stream = stream_script(responses)
+    let results: Vec<AgentToolResult> = Vec.new()
+    results.push(AgentToolResult { terminate: true, ..text_result("first") })
+    results.push(text_result("second"))
+    let tools = std.sync.Shared.new_mutex(ToolScript { results })
+    let hooks = hook_script()
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let (_events, messages) = drive(vec_one(user_message("echo both")), context, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 2
+        assert roles(messages.clone()) == [
+            "system",
+            "user",
+            "assistant",
+            "toolResult",
+            "toolResult",
+            "assistant",
+        ]
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "should allow afterToolCall to mark a tool batch as terminating" {
+    let responses: Vec<serum.ai.StreamResult> = Vec.new()
+    responses.push(done_response(tool_use_message(vec_one(tool_call("tool-1", "echo", "hello")))))
+    let stream = stream_script(responses)
+    let tools = tool_script()
+    let hooks = std.sync.Shared.new_mutex(HookScript { after_terminate: Option.Some(true) })
+    let context = AgentContext { messages: Vec.new<serum.ai.Message>(), tools: vec_one(echo_tool("echo")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let _ = drive(vec_one(user_message("echo something")), context, LoopConfig {}, Option.None)
+        assert stream.with_mutex { state => state.calls } == 1
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+// ---------------------------------------------------------------------------
+// agentLoopContinue
+// ---------------------------------------------------------------------------
+
+test "agentLoopContinue should fail when context has no messages" {
+    let stream = stream_script(Vec.new<serum.ai.StreamResult>())
+    let tools = tool_script()
+    let hooks = hook_script()
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let outcome = drive_continue(AgentContext {}, LoopConfig {}, Option.None)
+        match outcome {
+            .Ok(_) => assert false,
+            .Err(error) => assert error.message == "Cannot continue: no messages in context",
+        }
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "agentLoopContinue should continue from existing context without emitting user message events" {
+    let stream = stream_script(vec_one(text_turn("Response")))
+    let tools = tool_script()
+    let hooks = hook_script()
+    let context = AgentContext { messages: vec_one(user_message("Hello")), tools: Vec.new<AgentTool>() }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let outcome = drive_continue(context, LoopConfig {}, Option.None)
+        match outcome {
+            .Err(_) => assert false,
+            .Ok(pair) => {
+                let (events, messages) = pair
+                // Only the new assistant message is returned.
+                assert messages.len() == 1
+                assert roles(messages.clone()) == ["assistant"]
+                // No user message events.
+                assert count_name(event_names(events.clone()), "message_end") == 1
+                for event in events {
+                    match event {
+                        AgentEvent.MessageEnd { message } => assert message_role(message.clone()) == "assistant",
+                        _ => (),
+                    }
+                }
+            }
+        }
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+// ---------------------------------------------------------------------------
+// runToolCall
+// ---------------------------------------------------------------------------
+
+test "runToolCall validates, runs the hooks, and reports failures as error outcomes" {
+    let stream = stream_script(Vec.new<serum.ai.StreamResult>())
+    // Only two calls reach the executor: `a` (echo) and `e` (failing); `b` fails validation, `c` is
+    // blocked and `d` names an unknown tool, so none of them executes.
+    let results: Vec<AgentToolResult> = Vec.new()
+    results.push(AgentToolResult {
+        content: vec_one(serum.ai.UserBlock.Text { text: "a" }),
+        details: std.json.Value.Null,
+        structured_content: Option.Some(json("{\"value\":\"a\"}")),
+    })
+    results.push(AgentToolResult {
+        content: vec_one(serum.ai.UserBlock.Text { text: "bad" }),
+        details: json("{\"partial\":true}"),
+        is_error: true,
+    })
+    let tools = std.sync.Shared.new_mutex(ToolScript { results, update_text: Option.Some("partial") })
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        block_ids: vec_one("c"),
+        block_reason: Option.Some("nope"),
+    })
+    let declarations: Vec<AgentTool> = Vec.new()
+    declarations.push(echo_tool("echo"))
+    declarations.push(noop_tool("failing"))
+    let options = RunToolCallOptions {
+        tools: declarations,
+        assistant_message: assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Stop),
+        context: AgentContext {},
+        signal: Option.None,
+    }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let ok = run_tool_call(ToolCall { id: "a", name: "echo", arguments: json("{\"value\":\"a\"}") }, options.clone())
+        assert !ok.is_error
+        match ok.result.structured_content {
+            .Some(structured) => assert structured == json("{\"value\":\"a\"}"),
+            .None => assert false,
+        }
+        assert ok.updates.len() == 1
+
+        let invalid = run_tool_call(ToolCall { id: "b", name: "echo", arguments: json("{\"value\":{\"nested\":true}}") }, options.clone())
+        assert invalid.is_error
+
+        let blocked = run_tool_call(ToolCall { id: "c", name: "echo", arguments: json("{\"value\":\"blocked\"}") }, options.clone())
+        assert blocked.is_error
+        assert serum.ai.user_block_text(blocked.result.content.clone()) == "nope"
+
+        let missing = run_tool_call(ToolCall { id: "d", name: "missing", arguments: json("{}") }, options.clone())
+        assert missing.is_error
+        assert serum.ai.user_block_text(missing.result.content.clone()) == "Tool missing not found"
+
+        let failing = run_tool_call(ToolCall { id: "e", name: "failing", arguments: json("{}") }, options)
+        assert failing.is_error
+        // Error results keep their details.
+        assert failing.result.details == json("{\"partial\":true}")
+
+        // Validation failures and unknown tools never reach the hooks; blocked calls skip after.
+        let before = hooks.with_mutex { state => state.before_calls.clone() }
+        let after = hooks.with_mutex { state => state.after_calls.clone() }
+        assert before == ["a", "c", "e"]
+        assert after == ["a", "e"]
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "runToolCall answers a call of a tool it does not have with missingToolError's text" {
+    let stream = stream_script(Vec.new<serum.ai.StreamResult>())
+    let tools = tool_script()
+    let hooks = std.sync.Shared.new_mutex(HookScript { missing_tool_text: Option.Some("Call hidden from a script") })
+    let options = RunToolCallOptions {
+        tools: vec_one(echo_tool("echo")),
+        assistant_message: assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Stop),
+        context: AgentContext {},
+        signal: Option.None,
+    }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let hidden = run_tool_call(ToolCall { id: "a", name: "hidden", arguments: json("{}") }, options.clone())
+        assert hidden.is_error
+        assert serum.ai.user_block_text(hidden.result.content.clone()) == "Call hidden from a script"
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+test "runToolCall answers an unknown tool with not found when missingToolError says nothing" {
+    let stream = stream_script(Vec.new<serum.ai.StreamResult>())
+    let tools = tool_script()
+    let hooks = hook_script()
+    let options = RunToolCallOptions {
+        tools: vec_one(echo_tool("echo")),
+        assistant_message: assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Stop),
+        context: AgentContext {},
+        signal: Option.None,
+    }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let missing = run_tool_call(ToolCall { id: "b", name: "missing", arguments: json("{}") }, options)
+        assert missing.is_error
+        assert serum.ai.user_block_text(missing.result.content.clone()) == "Tool missing not found"
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
+
+/// One `run_tool_call` against the echo tool with a scripted `after_tool_call` override; returns
+/// the finalized structured content.
+fn echo_structured_after(
+    move content: Option<Vec<serum.ai.UserBlock>>,
+    replace_structured: bool,
+    move structured: Option<std.json.Value>,
+) -> Option<std.json.Value> needs { std.tasks.Tasks, Stream, Tools, Hooks, std.sys.Clock } {
+    let stream = stream_script(Vec.new<serum.ai.StreamResult>())
+    let results: Vec<AgentToolResult> = Vec.new()
+    results.push(AgentToolResult {
+        content: vec_one(serum.ai.UserBlock.Text { text: "original" }),
+        details: std.json.Value.Null,
+        structured_content: Option.Some(json("{\"value\":\"original\"}")),
+    })
+    let tools = std.sync.Shared.new_mutex(ToolScript { results })
+    let hooks = std.sync.Shared.new_mutex(HookScript {
+        after_content: content,
+        after_replace_structured: replace_structured,
+        after_structured: structured,
+    })
+    let options = RunToolCallOptions {
+        tools: vec_one(echo_tool("echo")),
+        assistant_message: assistant_message(Vec.new<serum.ai.AssistantContent>(), serum.ai.StopReason.Stop),
+        context: AgentContext {},
+        signal: Option.None,
+    }
+    let outcome = provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        run_tool_call(ToolCall { id: "x", name: "echo", arguments: json("{\"value\":\"original\"}") }, options)
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+    outcome.result.structured_content
+}
+
+test "runToolCall lets afterToolCall replace structured content and drops it when only content is replaced" {
+    let redacted: Vec<serum.ai.UserBlock> = vec_one(serum.ai.UserBlock.Text { text: "redacted" })
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.None, Tools.None, Hooks.None } {
+        // Only content replaced: the structured content may no longer match, so it is dropped.
+        let dropped = echo_structured_after(Option.Some(redacted.clone()), false, Option.None)
+        assert dropped.is_none()
+        // Structured content replaced on its own.
+        let replaced = echo_structured_after(Option.None, true, Option.Some(json("{\"value\":\"replaced\"}")))
+        assert replaced == Option.Some(json("{\"value\":\"replaced\"}"))
+        // Both replaced.
+        let both = echo_structured_after(Option.Some(redacted.clone()), true, Option.Some(json("{\"value\":\"both\"}")))
+        assert both == Option.Some(json("{\"value\":\"both\"}"))
+        // Neither replaced: the original structured content survives.
+        let kept = echo_structured_after(Option.None, false, Option.None)
+        assert kept == Option.Some(json("{\"value\":\"original\"}"))
+    }
+}
+
+test "agentLoopContinue should fail when the last message is an assistant message" {
+    let stream = stream_script(Vec.new<serum.ai.StreamResult>())
+    let tools = tool_script()
+    let hooks = hook_script()
+    let context = AgentContext {
+        messages: vec_one(serum.ai.Message.Assistant(assistant_message(
+            vec_one(text_block("Hello")),
+            serum.ai.StopReason.Stop,
+        ))),
+        tools: Vec.new<AgentTool>(),
+    }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, Stream.Scripted(stream.share()), Tools.Scripted(tools.share()), Hooks.None, Hooks.Scripted(hooks.share()) } {
+        let outcome = drive_continue(context, LoopConfig {}, Option.None)
+        match outcome {
+            .Ok(_) => assert false,
+            .Err(error) => assert error.message == "Cannot continue from message role: assistant",
+        }
+    }
+    std.sync.Shared.release_mutex(move stream)
+    std.sync.Shared.release_mutex(move tools)
+    std.sync.Shared.release_mutex(move hooks)
+}
