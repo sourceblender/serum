@@ -27,6 +27,16 @@ for line — port the behavior, then diverge deliberately (divergences: see docs
 Pi packages we are NOT cloning yet (chord, codemode, durable, env, evals, schema, telemetry):
 decide per-package in docs/CLONE-MAP.md; Blood packages or deliberate omission may win.
 
+## Definition of done (2026-12-31)
+
+**Feature parity with pi, demonstrated — not "we built a harness."** A slice is done only when:
+
+1. It passes tests that **mirror pi's own test suite** (`~/Projects/pi/packages/*/test/*.test.ts`
+   is the parity oracle — port the assertions, not just invent convenient ones).
+2. The user-visible behavior was **run side by side with pi** (or its output compared) at least once.
+3. First demo milestone (Phase 1): `serum run "prompt"` streams tokens end-to-end through the
+   LiteLLM gateway — the same prompt given to pi produces the same streamed transcript.
+
 ## Rules of the house
 
 - **Reference checkout:** `~/Projects/pi` — read-only. Never edit it; it's a git clone we diff
