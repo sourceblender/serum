@@ -1,4 +1,15 @@
-# MCP evaluation — pi `packages/mcp` vs Blood's `mcp` family
+<p align="center">
+  <img src="assets/mcp.png" alt="MCP: the protocol was already in Blood. We're the adapter." width="100%">
+</p>
+
+# MCP: Pi's package or Blood's?
+
+**the short version:** we went to port Pi's MCP client and found that Blood had one, plus prompts, which
+Pi's client doesn't do. so we use Blood's and write a thin adapter.
+
+the adapter exists. nothing is plugged into it yet, so serum can't use MCP tools today.
+
+the long version is the evaluation as we wrote it. it's a record, so it stays as it was.
 
 Date: 2026-12-31. Reference: pi `packages/mcp/src` (~5.9k LOC) + the agent-side bridge in
 pi `coding-agent` (~5.0k LOC, `extensions/mcp/` + `core/mcp-*`). Blood side inspected from the

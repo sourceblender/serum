@@ -1,18 +1,39 @@
+<p align="center">
+  <img src="assets/docs.png" alt="The docs: everything we wrote down while it spun. Some of it is still settling." width="100%">
+</p>
+
 # Serum docs
 
-Start with the [project README](../README.md) for install and the current
-pre-alpha status.
+new here? the [project README](../README.md) has the install steps and an honest list of what works.
+come back when you want to know why.
 
-| Doc | What it is |
-|---|---|
-| [CLONE-MAP.md](CLONE-MAP.md) | Pi → Serum port plan, phases, and the divergence log |
-| [parity/](parity/README.md) | Capability checklist: what Pi can do, and whether Serum matches it |
-| [PROVIDERS.md](PROVIDERS.md) | Pi provider inventory and Serum's Phase 1 LiteLLM path |
-| [BLOOD-FIRST.md](BLOOD-FIRST.md) | Places Blood already ships a library Pi hand-rolls |
-| [tui-evaluation.md](tui-evaluation.md) | Why the terminal UI is a Blood adapter, not a full port |
-| [mcp-evaluation.md](mcp-evaluation.md) | Why MCP uses Blood's packages plus a thin adapter |
-| [CUSTOMIZATIONS.md](CUSTOMIZATIONS.md) | Draft reshape ideas after parity; nothing here is decided |
+## use it
 
-Contributor workflow: [CONTRIBUTING.md](../CONTRIBUTING.md).
-Agent and porting rules: [AGENTS.md](../AGENTS.md).
-Parity evidence from side-by-side runs: [parity/](../parity/README.md).
+- [using serum](USING.md). asking for things, choosing its tools, scripting it, and what to do when it
+  complains.
+- [providers](PROVIDERS.md). which models serum can talk to, which key each one wants, and how to
+  name a model without typing all of it.
+
+## see how far along it is
+
+- [the checklist](parity/README.md). every Pi behavior we could find, one row each, and whether serum
+  matches it.
+- [the evidence](../parity/README.md). the same prompts through Pi and through serum, with the
+  recordings and the diffs.
+- [the clone map](CLONE-MAP.md). what we took from Pi, what we skipped, and a dated log of everything
+  we changed on purpose.
+
+## find out why it's like that
+
+- [blood first](BLOOD-FIRST.md). the things Pi builds by hand that Blood already ships. read it before
+  you write a helper.
+- [the terminal UI](tui-evaluation.md). why we didn't port Pi's.
+- [MCP](mcp-evaluation.md). why we didn't port that either.
+- [the weird part](CUSTOMIZATIONS.md). what serum might become after it matches Pi. almost
+  nothing there is decided.
+
+## work on it
+
+[CONTRIBUTING.md](../CONTRIBUTING.md) has the workflow. [AGENTS.md](../AGENTS.md) has the porting
+rules, for agents and for people who port like one. security reports go through
+[SECURITY.md](../SECURITY.md), never a public issue.

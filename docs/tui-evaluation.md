@@ -1,4 +1,15 @@
-# Serum tui evaluation — adapter vs port (2026-12-31)
+<p align="center">
+  <img src="assets/tui.png" alt="Terminal UI: we could have ported 21,000 lines. We did not." width="100%">
+</p>
+
+# Terminal UI: adapter or port?
+
+**the short version:** Pi's terminal UI is about 21,000 lines of TypeScript. Blood already ships the hard
+half, the part that draws without flickering. so we use Blood's, and only write what makes it feel like
+Pi: the editor and the transcript.
+
+the long version is the evaluation as we wrote it on 2026-12-31. it's a record, so it stays as it was.
+for what works today, see the [terminal checklist](parity/tui.md).
 
 Question (CLONE-MAP): pi's `tui` is ~21k LOC of TS. Should Serum `packages/tui` port it, or
 adapt Blood's own terminal stack? Findings from `blood pkg search`, `blood guide ui`, the

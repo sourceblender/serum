@@ -1,19 +1,23 @@
-# Phase 4 customizations wish-list
+<p align="center">
+  <img src="assets/customizations.png" alt="The weird part: first we match Pi. Then we get weird. Almost nothing here is decided." width="100%">
+</p>
 
-Draft for the reshape after Phase 1 parity. Nothing here is decided. Pi's
-defaults stay the baseline until a choice is logged in `docs/CLONE-MAP.md`.
+# The weird part
 
-CLONE-MAP Phase 4 asks: sub-agents? plan mode? durable sessions? Pi ships
-without the first two by design.
+matching Pi is the first half. this is the pile of ideas for the second half: sub-agents? plan mode?
+sessions that survive a crash? Pi ships without the first two, by design.
 
-## Keep from Pi unless we choose otherwise
+**almost nothing here is decided.** two rows are, and say so. Pi's defaults stay until a choice is logged in the
+[clone map](CLONE-MAP.md), where this is phase 4.
+
+## what we'd be fools to lose
 
 - Minimal core, extensions for optional behavior
 - Skills and prompt templates as files on disk
 - Print / JSON / RPC modes beside the interactive TUI
 - Local trust model: the agent runs as the user who started it
 
-## Candidate divergences
+## the pile
 
 | Idea | Why it might belong in Serum | Cost / risk |
 |---|---|---|
@@ -26,7 +30,7 @@ without the first two by design.
 | MCP via Blood packages | Already decided: adapter, not a protocol port | Phase 3 wiring, not a reshape |
 | TUI via Blood `tui` | Already decided: adapter, not a port | Phase 3 widgets only |
 
-## Open questions for Eric
+## open questions for Eric
 
 1. After `serum run` matches Pi, is the next user-visible goal tools, TUI, or a
    Serum-only feature such as sub-agents?
@@ -36,7 +40,7 @@ without the first two by design.
 5. Which direct providers, if any, matter after LiteLLM (Anthropic, OpenAI,
    Google)?
 
-## Suggested order after Phase 1
+## a sensible order, for once
 
 1. Tools (`read` / `write` / `edit` / `bash`) — CLONE-MAP Phase 2
 2. Print/JSON/RPC parity with the banked `parity/` baselines

@@ -56,6 +56,8 @@ pub fn chat_completions_url(model: Model) -> str {
 pub struct RequestOptions {
     /// Bearer token; empty sends no `Authorization` header.
     pub api_key: str = "",
+    /// Whether `api_key` is a token that Anthropic wants as `Authorization: Bearer`.
+    pub key_is_token: bool = false,
     /// pi `sessionId` (prompt-cache key; phase-2, carried for parity).
     pub session_id: Option<str> = Option.None,
     /// Token ceiling; `0` leaves the field out (pi only sends it when `options.maxTokens` is set).
@@ -759,35 +761,6 @@ pub fn stop_reason_error(reason: str) -> Option<str> {
 }
 
 // ---------------------------------------------------------------------------
-// Tool-call arguments
-// ---------------------------------------------------------------------------
-
-fn arguments_error(text: str, message: str) -> str {
-    let out: str = message.clone()
-    out.push("\n\nReceived arguments:\n")
-    out.push(text)
-    out
-}
-
-/// The complete arguments of a tool call (pi `parseToolCallArguments`): a JSON object, else an
-/// empty object plus `arguments_error`.
-pub fn parse_tool_arguments(text: str) -> (std.json.Value, Option<str>) {
-    if text.trim().len() == 0 {
-        return (litellm_empty_object(), Option.None)
-    }
-    match litellm_parse_json(text) {
-        .Ok(value) => {
-            if value.is_object() {
-                (value, Option.None)
-            } else {
-                (litellm_empty_object(), Option.Some(arguments_error(text.clone(), "Tool arguments must be a JSON object")))
-            }
-        }
-        .Err(_) => (litellm_empty_object(), Option.Some(arguments_error(text.clone(), "Invalid JSON in tool arguments"))),
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Stream accumulation (pi's `output` + block bookkeeping)
 // ---------------------------------------------------------------------------
 
@@ -799,12 +772,15 @@ struct Block {
     text: str = "",
     /// The reasoning field the thinking came from (pi `thinkingSignature`).
     signature: Option<str> = Option.None,
+    redacted: bool = false,
     id: str = "",
     name: str = "",
     args_text: str = "",
     args: std.json.Value = std.json.Value.Null,
     args_error: Option<str> = Option.None,
     stream_index: Option<u64> = Option.None,
+    /// Whether a tool call's arguments are all there.
+    complete: bool = false,
 }
 
 fn block_content(block: Block) -> AssistantContent {
@@ -812,7 +788,11 @@ fn block_content(block: Block) -> AssistantContent {
         return AssistantContent.Text { text: block.text.clone() }
     }
     if block.kind == "thinking" {
-        return AssistantContent.Thinking { thinking: block.text.clone(), signature: block.signature.clone() }
+        return AssistantContent.Thinking {
+            thinking: block.text.clone(),
+            signature: block.signature.clone(),
+            redacted: block.redacted,
+        }
     }
     AssistantContent.ToolCall {
         id: block.id.clone(),
@@ -840,6 +820,9 @@ struct StreamState {
     events: Vec<AssistantEvent> = [],
     started: bool = false,
     has_finish_reason: bool = false,
+    /// Anthropic's `message_start` and `message_stop` have come.
+    message_began: bool = false,
+    message_ended: bool = false,
     /// Set when a chunk could not be parsed; the stream then ends with an error event.
     failure: Option<str> = Option.None,
 }
@@ -1163,11 +1146,11 @@ fn StreamState.finish_block(mut state: StreamState, index: u64) {
         return
     }
     if block.kind == "thinking" {
-        state.events.push(AssistantEvent.ThinkingEnd { content_index: index, content: block.text })
+        state.events.push(AssistantEvent.ThinkingEnd { content_index: index, content: block.text, signature: block.signature })
         return
     }
-    let parsed = parse_tool_arguments(block.args_text.clone())
-    let updated = Block { args: parsed.0, args_error: parsed.1, ..block }
+    let parsed = parse_tool_call_arguments(Option.Some(block.args_text.clone()))
+    let updated = Block { args: parsed.arguments, args_error: parsed.arguments_error, complete: true, ..block }
     state.events.push(AssistantEvent.ToolcallEnd {
         content_index: index,
         tool_call: block_content(updated.clone()),
@@ -1175,7 +1158,20 @@ fn StreamState.finish_block(mut state: StreamState, index: u64) {
     state.blocks[index] = updated
 }
 
+/// A tool call that was cut off keeps as much of its arguments as can be read, as pi shows them.
+fn StreamState.read_cut_off_calls(mut state: StreamState) {
+    for at in 0..state.blocks.len() {
+        let block = state.blocks[at].clone()
+        if block.kind != "toolCall" || block.complete || block.args_text.is_empty() {
+            continue
+        }
+        let arguments = ToolCallArgumentsStream.new()
+        state.blocks[at].args = try { arguments.append(block.args_text)?.to_owned() } catch { std.Malformed { .. } => litellm_empty_object() }
+    }
+}
+
 fn StreamState.fail_event(mut state: StreamState, text: str) {
+    state.read_cut_off_calls()
     state.stop_reason = StopReason.Error
     state.error_message = Option.Some(text.clone())
     let message = state.partial()
@@ -1183,6 +1179,7 @@ fn StreamState.fail_event(mut state: StreamState, text: str) {
 }
 
 fn StreamState.abort_event(mut state: StreamState) {
+    state.read_cut_off_calls()
     state.stop_reason = StopReason.Aborted
     state.error_message = Option.Some("Request was aborted")
     let message = state.partial()

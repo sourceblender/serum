@@ -1,8 +1,14 @@
-# Pi → Serum feature-parity map
+<p align="center">
+  <img src="assets/clone-map.png" alt="Clone map: what we took from Pi, what we left, and what we changed on purpose." width="100%">
+</p>
 
-Serum is an independent implementation in the Blood language. It uses Pi
-(https://pi.dev) as a behavioral reference. The goal is feature parity, not a
-line-for-line clone.
+# Clone map
+
+serum does what [Pi](https://pi.dev) does, written again in Blood. we copy the behavior, not the lines.
+
+this page is how we keep that honest: the plan for each Pi package, the phases, and
+[a dated log](#divergence-log) of every place we differ on purpose. if serum does something Pi doesn't and
+it isn't in the log, it's a bug.
 
 Pi source: `~/Projects/pi` (TypeScript monorepo, read-only reference).
 LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
@@ -367,3 +373,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Anthropic and Responses APIs and comes with them. `content` is one string; pi also allows a list of
   text blocks.
   5,000 random transcripts gave pi's changes, messages and list of tools.
+- 2026-12-31 — `serum.ai` (`packages/ai/{anthropic,transform,claude}.blood`): **Claude, over Anthropic's own
+  API** (pi `api/anthropic-messages.ts`, `api/transform-messages.ts`, `catalog/families/anthropic.ts`). The
+  request, the stream and the repair of a transcript started from
+  [pi-blood's `anthropic.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/anthropic.blood) at
+  `29ad5c4`, and were fitted to Serum's types and streaming. 20,300 random conversations and answers gave
+  pi's URL, headers, body, events, reply and cost, byte for byte, and Anthropic's 18 models pi's prices,
+  limits and levels. Different on purpose:
+  - A Claude plan's token (`sk-ant-oat…`) is refused with a message that says to set `ANTHROPIC_API_KEY`.
+    pi makes them work by sending Claude Code's user agent, prompt and tool names. Serum doesn't pretend to
+    be another app. When a later variable has a key, that is used.
+  - A tool call that was never finished makes the reply an error, unless the reply hit its token limit. pi
+    runs the call with the arguments it has.
+  - No `anthropic-dangerous-direct-browser-access` header: Serum doesn't run in a browser.
+  - An HTTP error is worded as it is for the other providers.
+  - Not here yet: message threads, workload identity federation, one-hour caching, strict tools, changes of
+    effort, prompt or tools in the middle of a conversation, fallback models, `tool_choice`, and the
+    other hosts that speak this API.
+  - A tool call that a failure cut off now keeps the arguments that could be read, as pi's does, for
+    every provider.

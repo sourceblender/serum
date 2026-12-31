@@ -1,6 +1,101 @@
 /// serum.ai — fitting a transcript to the model it goes to (pi `api/transform-messages.ts`).
 namespace serum.ai
 
+/// The transcript as `model` can take it (pi `transformMessages`):
+///
+/// - thinking stays only with the model that thought it, since no other can check its signature;
+/// - calls another model made get ids this one accepts, from `safe_id`;
+/// - replies that failed or were stopped are left out;
+/// - every call has a result, made up when it never got one.
+pub fn transform_messages(messages: Vec<Message>, model: Model, safe_id: |str| -> str) -> Vec<Message> {
+    let out: Vec<Message> = []
+    let ids: std.Map<str, str> = std.Map.new()
+    // The calls of the last reply that have no result yet.
+    let open: Vec<(str, str)> = []
+    // From a call to the next turn, a system message waits: it may not come between call and result.
+    let calling = false
+    let held: Vec<Message> = []
+    for message in downgrade_unsupported_images(messages, model) {
+        match message {
+            .System(_) => {
+                if calling {
+                    held.push(message.clone())
+                } else {
+                    out.push(message.clone())
+                }
+            }
+            .User(_) => {
+                close_calls(mut out, mut open, mut held)
+                calling = false
+                out.push(message.clone())
+            }
+            .Assistant(reply) => {
+                close_calls(mut out, mut open, mut held)
+                calling = false
+                let own = reply.provider == model.provider && reply.api == model.api && reply.model == model.id
+                let content: Vec<AssistantContent> = []
+                for block in reply.content {
+                    match block {
+                        .Text { .. } => content.push(block.clone()),
+                        .Thinking { thinking, signature, redacted } => {
+                            let signed = !(signature ?? "").is_empty()
+                            if own && (redacted || signed || !thinking.trim().is_empty()) {
+                                content.push(block.clone())
+                            }
+                        }
+                        .ToolCall { id, name, arguments, arguments_error } => {
+                            let sent = if own { id.clone() } else { safe_id(id) }
+                            if sent != id {
+                                ids.insert(id.clone(), sent.clone())
+                            }
+                            content.push(AssistantContent.ToolCall {
+                                id: sent,
+                                name: name.clone(),
+                                arguments: arguments.clone(),
+                                arguments_error: arguments_error.clone(),
+                            })
+                        }
+                    }
+                }
+                if reply.stop_reason == StopReason.Error || reply.stop_reason == StopReason.Aborted {
+                    continue
+                }
+                for block in content {
+                    if block is AssistantContent.ToolCall { id, name, .. } {
+                        open.push((id.clone(), name.clone()))
+                        calling = true
+                    }
+                }
+                out.push(Message.Assistant(AssistantMessage { content, ..reply.clone() }))
+            }
+            .ToolResult(result) => {
+                let id = ids.lookup(result.tool_call_id) ?? result.tool_call_id.clone()
+                open = open.filter { call => call.0 != id }
+                out.push(Message.ToolResult(ToolResultMessage { tool_call_id: id, ..result.clone() }))
+            }
+        }
+    }
+    close_calls(mut out, mut open, mut held)
+    out
+}
+
+/// Answers the calls still open, then lets the held system messages go.
+fn close_calls(mut out: Vec<Message>, mut open: Vec<(str, str)>, mut held: Vec<Message>) {
+    for call in open {
+        out.push(Message.ToolResult(ToolResultMessage {
+            tool_call_id: call.0.clone(),
+            tool_name: call.1.clone(),
+            content: [UserBlock.Text { text: "No result provided" }],
+            is_error: true,
+        }))
+    }
+    open.clear()
+    for message in held {
+        out.push(message.clone())
+    }
+    held.clear()
+}
+
 /// For a model that takes no images, puts a note where each image was. Without it the model
 /// doesn't know there was one and invents what it shows. The transcript keeps its images, so
 /// switching to a model that takes them works.

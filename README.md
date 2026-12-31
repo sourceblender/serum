@@ -47,8 +47,8 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 ## what works
 
 - **one prompt, streamed.** `serum run "prompt"`, through any LiteLLM or OpenAI-compatible gateway.
-- **or skip the gateway.** 21 providers, each with its own key. nobody has tried those with a real
-  account yet. you could be first.
+- **or skip the gateway.** 22 providers, Claude among them, each with its own key. nobody has
+  tried those with a real account yet. you could be first.
 - **second chances.** a dropped connection or a busy provider gets asked again, up to three times. an
   empty wallet doesn't.
 - **hands.** `read`, `bash`, `edit` and `write`, available to the model during a run.
@@ -160,6 +160,7 @@ life. (the small helpers are in [`test_support.blood`](packages/agent/test_suppo
 
 more reading:
 
+- [using serum](docs/USING.md), once it's installed
 - [the port plan](docs/CLONE-MAP.md), with a dated log of every place we differ from Pi on purpose
 - [the docs index](docs/README.md)
 - [AGENTS.md](AGENTS.md), if you are an agent. hello.
