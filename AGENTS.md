@@ -1,9 +1,10 @@
 # Serum — agent working notes
 
-**Mission:** clone [Pi](https://pi.dev) (a minimal, extensible coding-agent harness) into the
-[Blood](https://github.com/anomalyco/blood) language, then reshape it heavily for our own
-harness needs. Pi's TypeScript source is the behavioral reference, not a spec to match line
-for line — port the behavior, then diverge deliberately (divergences: see docs/CLONE-MAP.md).
+**Mission:** build an independent implementation of [Pi](https://pi.dev) (a minimal,
+extensible coding-agent harness) in the [Blood](https://github.com/anomalyco/blood)
+language, aiming at feature parity, then reshape it heavily for our own harness needs.
+Pi's TypeScript source is the behavioral reference, not a spec to match line for line —
+port the behavior, then diverge deliberately (divergences: see docs/CLONE-MAP.md).
 
 ## First steps for a fresh session
 
@@ -24,7 +25,7 @@ for line — port the behavior, then diverge deliberately (divergences: see docs
   and `blood guide ui` first — Blood may already have what we need).
 - `packages/mcp` — MCP client. **Check `blood pkg add mcp` before porting anything.**
 
-Pi packages we are NOT cloning yet (chord, codemode, durable, env, evals, schema, telemetry):
+Pi packages we are not implementing yet (chord, codemode, durable, env, evals, schema, telemetry):
 decide per-package in docs/CLONE-MAP.md; Blood packages or deliberate omission may win.
 
 ## Definition of done (2026-12-31)
