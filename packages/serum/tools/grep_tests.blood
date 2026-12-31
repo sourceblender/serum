@@ -1,0 +1,198 @@
+/// Mirrors the grep cases of pi `test/tools.test.ts` and `test/grep-abort-before-spawn.test.ts`.
+/// They run the ripgrep on `PATH`.
+namespace serum.tools
+
+/// The result of `grep` with `args`, given as JSON, in `folder`.
+fn grep_in(folder: str, args: str, signal: Option<std.tasks.CancelToken> = .None) -> std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let given = std.json.Value.parse(args) catch { std.json.Bad { .. } => std.json.Value.Null }
+    try grep_files(given, Place { cwd: folder.clone(), home: "/" }, std.sys.Env.var("PATH") ?? "", signal)
+}
+
+/// What the model sees, or the error.
+fn grep_text(folder: str, args: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    match grep_in(folder, args) {
+        .Ok(result) => serum.ai.user_block_text(result.content),
+        .Err(e) => "error: ${e.message}",
+    }
+}
+
+fn put(folder: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
+    let path = std.path.join(folder, name)
+    std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+    std.sys.write_text(path, text)?
+}
+
+test "grep shows matches and the lines around them" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-grep", { folder =>
+            put(folder, "a.txt", "a\nmatch one\nb\nmatch two\nmatch three\nc\nmatch four")?
+            put(folder, "cr.txt", "one\rtwo needle\r\nnext\r\n")?
+            for (args, want) in [
+                (r#"{"pattern":"match two","path":"a.txt"}"#, "a.txt:4: match two"),
+                (r#"{"pattern":"one","path":"a.txt","context":1}"#, "a.txt-1- a\na.txt:2: match one\na.txt-3- b"),
+                (r#"{"pattern":"four","path":"a.txt","context":1e30,"limit":0}"#, "a.txt-1- a\na.txt-2- match one\na.txt-3- b\na.txt-4- match two\na.txt-5- match three\na.txt-6- c\na.txt:7: match four"),
+                // A match right after the last one allowed is only context.
+                (r#"{"pattern":"match","path":"a.txt","context":1,"limit":2}"#, "a.txt-1- a\na.txt:2: match one\na.txt-3- b\na.txt:4: match two\na.txt-5- match three\n\n[2 matches limit reached. Use limit=4 for more, or refine pattern]"),
+                (r#"{"pattern":"match","path":"a.txt","limit":1.5}"#, "a.txt:2: match one\n\n[1 matches limit reached. Use limit=2 for more, or refine pattern]"),
+                (r#"{"pattern":"match t","path":"a.txt","limit":2}"#, "a.txt:4: match two\na.txt:5: match three"),
+                (r#"{"pattern":"needle","path":"cr.txt","context":1}"#, "cr.txt:1: one\rtwo needle\ncr.txt-2- next"),
+                (r#"{"pattern":"MATCH F","ignoreCase":true}"#, "a.txt:7: match four"),
+                (r#"{"pattern":"nothing here"}"#, "No matches found"),
+            ] {
+                std.test.assert_eq_str(args, grep_text(folder, args), want)
+            }
+        })?
+    }
+}
+
+test "grep takes the pattern as text or as a regular expression, never as an option" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-grep", { folder =>
+            put(folder, "f.txt", "aXb\na.b\n--files\n")?
+            put(folder, "rgconfig", "--fixed-strings\n")?
+            assert grep_text(folder, r#"{"pattern":"a.b","path":"f.txt"}"#) == "f.txt:1: aXb\nf.txt:2: a.b"
+            assert grep_text(folder, r#"{"pattern":"a.b","path":"f.txt","literal":true}"#) == "f.txt:2: a.b"
+            assert grep_text(folder, r#"{"pattern":"--files","path":"f.txt"}"#) == "f.txt:3: --files"
+            assert grep_text(folder, r#"{"pattern":"(","path":"f.txt"}"#).starts_with("error: rg: regex parse error:")
+        })?
+    }
+}
+
+test "grep looks in hidden files, leaves out ignored ones, and matches globs from the searched folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-grep", { folder =>
+            std.sys.Fs.make_dir_all("$folder/repo/.git")?
+            put(folder, "repo/.gitignore", "skip.txt\n")?
+            put(folder, "repo/skip.txt", "hello\n")?
+            put(folder, "repo/.hidden/h.txt", "hello\n")?
+            put(folder, "repo/m/main/a.js", "hello\n")?
+            put(folder, "repo/n/m/main/b.js", "hello\n")?
+            std.sys.Fs.symlink("$folder/repo", "$folder/link")?
+            for path in ["repo", "link"] {
+                for (glob, want) in [
+                    ("m/main/*.js", "m/main/a.js:1: hello"),
+                    ("./m/main/*.js", "m/main/a.js:1: hello"),
+                    ("**/m/main/*.js", "m/main/a.js:1: hello\nn/m/main/b.js:1: hello"),
+                    ("!./m/main/*.js", ".hidden/h.txt:1: hello\nn/m/main/b.js:1: hello"),
+                    ("*.js", "m/main/a.js:1: hello\nn/m/main/b.js:1: hello"),
+                    // Ripgrep's rule: a glob brings ignored files back.
+                    ("*.txt", ".hidden/h.txt:1: hello\nskip.txt:1: hello"),
+                ] {
+                    // Ripgrep searches files side by side, so their order varies.
+                    let lines = grep_text(folder, "{\"pattern\":\"hello\",\"path\":\"$path\",\"glob\":\"$glob\"}").lines()
+                    lines.sort()
+                    std.test.assert_eq_str("$path $glob", std.text.join(lines, "\n"), want)
+                }
+            }
+        })?
+    }
+}
+
+test "grep cuts long lines and long output, and counts what it left out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-grep", { folder =>
+            let line = "match ${std.text.repeat("x", 594)}"
+            put(folder, "wide.txt", line)?
+            assert grep_text(folder, r#"{"pattern":"match"}"#) == "wide.txt:1: ${line[0..500]}... [truncated]\n\n[Some lines truncated to 500 chars. Use read tool to see full lines]"
+
+            put(folder, "many.txt", std.text.repeat("match ${std.text.repeat("x", 400)}\n", 200))?
+            let result = grep_in(folder, r#"{"pattern":"match","path":"many.txt","limit":150}"#)?
+            assert serum.ai.user_block_text(result.content).ends_with("\n\n[150 matches limit reached. Use limit=300 for more, or refine pattern. 50.0KB limit reached]")
+            let details = result.details.encode()
+            assert details.starts_with("{\"matchLimitReached\":150,\"truncation\":{") && details.contains("\"totalLines\":150")
+
+            // 104 lines that fill the limit exactly, and one more.
+            put(folder, "x", "${std.text.repeat("${std.text.repeat("x", 490)}\n", 103)}xxxxxxx\nextra x")?
+            let full = grep_in(folder, r#"{"pattern":"x","path":"x","limit":1000}"#)?
+            assert serum.ai.user_block_text(full.content).ends_with("\n\n[50.0KB limit reached]")
+            assert full.details.encode().contains("\"totalLines\":105")
+        })?
+    }
+}
+
+test "grep reads UTF-16 and shows broken UTF-8 as such" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-grep", { folder =>
+            let wide: Vec<u8> = [0xFF, 0xFE]
+            for byte in std.bytes.of_str("before\nneedle\n") {
+                wide.push(byte)
+                wide.push(0)
+            }
+            std.sys.Fs.write("$folder/wide.txt", wide)?
+            std.sys.Fs.write("$folder/broken.txt", [0xFF, 'x', '\n'])?
+            assert grep_text(folder, r#"{"pattern":"needle","path":"wide.txt","context":1}"#) == "wide.txt-1- before\nwide.txt:2: needle"
+            assert grep_text(folder, r#"{"pattern":"x","path":"broken.txt"}"#) == "broken.txt:1: \u{FFFD}x"
+        })?
+    }
+}
+
+test "grep says why it can't search" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-grep", { folder =>
+            put(folder, "my notes/a.txt", "hello\n")?
+            assert grep_text(folder, r#"{"pattern":"a","path":"gone"}"#) == "error: Path not found: $folder/gone"
+            // A no-break space where the name has a plain one.
+            assert grep_text(folder, "{\"pattern\":\"hello\",\"path\":\"my\u{A0}notes\"}") == "a.txt:1: hello"
+            let none: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try grep_files(schema(r#"{"pattern":"a"}"#), Place { cwd: folder.clone(), home: "/" }, folder, .None)
+            assert none is .Err(e) && e.message == "ripgrep (rg) is not installed"
+        })?
+    }
+}
+
+test "a cancelled grep doesn't start, or stops" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-grep", { folder =>
+            // Stands in for a ripgrep that takes long.
+            put_program(folder, "bin/rg", "touch started\nexec sleep 60")?
+            let args = schema(r#"{"pattern":"a"}"#)
+            let place = Place { cwd: folder.clone(), home: "/" }
+            for before in [true, false] {
+                let source = std.tasks.CancelSource.new()
+                let token = source.token()
+                if before {
+                    std.tasks.CancelSource.cancel(source)
+                }
+                let timer = std.time.Timer.start()
+                let message = scope {
+                    let run = fork {
+                        let ran: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try grep_files(args, place, "$folder/bin", .Some(token))
+                        match ran {
+                            .Ok(_) => "finished",
+                            .Err(e) => e.message.clone(),
+                        }
+                    }
+                    if !before {
+                        wait_for_file("$folder/started")
+                        std.tasks.CancelSource.cancel(source)
+                    }
+                    std.tasks.Task.join_ok(move run)
+                }
+                std.tasks.CancelSource.close(move source)
+                assert message == "Operation aborted"
+                assert timer.elapsed_ms() < 30000
+                assert std.sys.Fs.exists("$folder/started")? == !before
+            }
+        })?
+    }
+}
+
+/// Waits up to ten seconds for a file to appear.
+fn wait_for_file(path: str) needs { std.sys.Clock, std.sys.Fs } {
+    for _ in 0..2000u64 {
+        if present(path) {
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+/// A program that runs the shell commands in `text`.
+///
+/// Another process writes it. A test running beside this one could otherwise start a program while the
+/// file is open here, and that one would hold it open too. Linux doesn't run a file that is being written.
+fn put_program(folder: str, name: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, NotFound } {
+    let path = std.path.join(folder, name)
+    std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+    let script = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#
+    let _ = std.sys.Process.run(std.sys.Command { args: ["-c", script, "sh", path, text.clone()], ..std.sys.command("/bin/sh") })?
+}

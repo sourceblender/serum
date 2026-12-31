@@ -275,3 +275,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     cancelled.
   - Not here yet: the settings for the shell and the prefix (`ShellOptions` takes both), the `PI_*`
     variables, which need sessions, `!` commands and Windows.
+- 2026-12-31 — `serum.tools`: **`grep`** (pi `core/tools/grep.ts`), which runs ripgrep as pi does. 2,000
+  random searches of random folders gave pi's result, details and error. Different on purpose:
+  - `rg` comes from the PATH. Without it the tool says "ripgrep (rg) is not installed"; pi downloads it
+    (W67).
+  - Like pi's, it is off unless asked for. `all_tools()` has every tool, `builtin_tools()` the default ones.
