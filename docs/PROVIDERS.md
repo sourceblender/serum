@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 33 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the 35 direct providers are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -47,6 +47,8 @@ serum run --model groq/gpt-oss "prompt"
 | Anthropic | `anthropic` | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` |
 | Baseten | `baseten` | `BASETEN_API_KEY` |
 | Cerebras | `cerebras` | `CEREBRAS_API_KEY` |
+| Cloudflare AI Gateway | `cloudflare-ai-gateway` | `CLOUDFLARE_API_KEY`, with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_GATEWAY_ID` |
+| Cloudflare Workers AI | `cloudflare-workers-ai` | `CLOUDFLARE_API_KEY`, with `CLOUDFLARE_ACCOUNT_ID` |
 | DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
 | Fireworks | `fireworks` | `FIREWORKS_API_KEY` |
 | Google | `google` | `GEMINI_API_KEY` |
@@ -121,8 +123,8 @@ the gateway's list comes from the gateway. a direct provider's list comes from
 
 Anthropic and MiniMax speak `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, Google
 speaks `google-generative-ai`, and most of the others speak `openai-completions`. Vercel
-speaks the first for every model. Fireworks and OpenRouter speak two of these and OpenCode all four,
-depending on the model. Pi speaks more, and has a few
+speaks the first for every model. Fireworks and OpenRouter speak two of these, Cloudflare's gateway three and
+OpenCode all four, depending on the model. Pi speaks more, and has a few
 providers we haven't wired up. for now these need a gateway in front of them:
 
 | Provider in Pi | Protocol |
@@ -133,8 +135,7 @@ providers we haven't wired up. for now these need a gateway in front of them:
 | `mistral` | `mistral-conversations` |
 | `amazon-bedrock` | `bedrock-converse-stream` |
 | `azure` | `openai-completions`, `azure-openai-responses` |
-| `github-copilot`, `cloudflare-ai-gateway` | `openai-completions`, `openai-responses`, `anthropic-messages` |
-| `cloudflare-workers-ai` | `openai-completions` |
+| `github-copilot` | `openai-completions`, `openai-responses`, `anthropic-messages` |
 
 subscription sign-in (OAuth) isn't here yet either. the [models checklist](parity/models.md) has every
 row.
@@ -148,10 +149,10 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | Pi API | Implementation | In Serum |
 |---|---|---|
 | `openai-completions` | `api/openai-completions.ts` | Yes, for the gateway and most providers above. |
-| `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta and OpenCode. Not yet for the gateways that speak it. |
+| `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta, OpenCode and Cloudflare. Not yet for Copilot. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Not yet. |
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Not yet. ChatGPT OAuth. |
-| `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter and Vercel. Not yet for Cloudflare and Copilot. |
+| `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter, Vercel and Cloudflare. Not yet for Copilot. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |
 | `google-vertex` | `api/google-vertex.ts` | Not yet. |
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |

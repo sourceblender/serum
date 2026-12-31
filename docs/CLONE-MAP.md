@@ -365,6 +365,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A description cut at 60 characters loses a halved emoji instead of keeping half.
   - Not here yet: the project's own files, which wait for the trust question; settings, packages, `/reload`,
     completion, `serum chat` and RPC. A session that is gone on with keeps the skills it started with.
+- 2026-12-31 — `serum.sessions` (`tree_view.blood`): **the session tree as a list, with filters, search and folding**
+  (pi `TreeList` in `modes/interactive/components/tree-selector.ts`). Adapted from pi-blood's `tree_selector.blood`
+  at `29ad5c4`, without its keys, colours and drawing. Compared with pi on 4,262 random trees and 34,304 steps:
+  every row, its lines and tones, the selection and the copied text are the same.
+- 2026-12-31 — `serum.sessions` (`branches.blood`) and `serum` (`leaving.blood`): **a summary of the branch
+  that is left** (pi `core/compaction/branch-summarization.ts` and `navigateTree`). Adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `branch.blood`. Nothing in the program calls it yet: it waits for `/tree`, and extensions
+  can't take part yet.
+  - An input limit below the context window counts, as for compaction.
+  - An earlier branch summary without text is skipped. pi puts an empty one in the request.
 - 2026-12-31 — `serum` (`talk.blood`, `show.blood`): **a conversation of many prompts, apart from what shows it**
   (pi `AgentSession` in `core/agent-session.ts`). `serum run` is one prompt through it. What pi's sessions tell
   their listeners goes through the `Show` service here, with a layer for JSON lines and plain text.
@@ -500,3 +510,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   address gets a `prompt_cache_key`, an answer with nothing in it still starts, several thoughts go back
   with one newline between them, texts beside thinking stay apart, and a message that isn't sent no longer
   counts as the last one.
+- 2026-12-31 — `serum.ai` (`packages/ai/cloudflare.blood`): **Cloudflare Workers AI and AI Gateway** (pi
+  `catalog/providers/cloudflare-*.ts`, `providers/cloudflare-{auth,stream}.ts` and `api/cloudflare.ts`). Our own
+  code. From the same models.dev files pi and Serum make the same 66 models, and all 297 requests to them, at
+  every thinking level, are the same. The account and gateway names come from the environment. Notes:
+  - Different on purpose: the gateway's list needs a second one, of Cloudflare's own models. When that can't be
+    had, the OpenAI and Claude models are still listed, with a warning. pi reads both when it's built.
+  - Not here yet: an account saved at sign-in, a key of OpenAI's or Anthropic's for the gateway to pass on (it
+    goes in `models.json`), the Workers binding, and Cloudflare's classifiers.
