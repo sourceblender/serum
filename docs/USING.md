@@ -152,6 +152,49 @@ yours at home. they count for new conversations: one you go on with using `-c` s
 started with. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
 give your agent instructions without asking you first.
 
+## give it a tool of your own
+
+an **extension** is a TypeScript file that adds to serum. pi's own work here, as they are:
+
+```ts
+// dice.ts
+import { Type } from "typebox";
+
+export default function (pi) {
+  pi.registerTool({
+    name: "roll_dice",
+    label: "Dice",
+    description: "Roll one die",
+    parameters: Type.Object({ sides: Type.Integer({ description: "How many sides" }) }),
+    async execute(id, { sides }) {
+      return { content: [{ type: "text", text: String(1 + Math.floor(Math.random() * sides)) }] };
+    },
+  });
+}
+```
+
+```sh
+serum run -e dice.ts "roll a d20 for me"
+```
+
+there's nothing to install or build, not even node. use something we don't have yet and serum names it.
+
+an extension can also watch what happens and step in. this one keeps your agent off production:
+
+```ts
+export default function (pi) {
+  pi.on("tool_call", (event) => {
+    if (event.toolName === "bash" && event.input.command.includes("prod")) {
+      return { block: true, reason: "not on new year's eve" };
+    }
+  });
+}
+```
+
+`tool_call` can also change the arguments, `tool_result` what the tool said, and `context` what the model is
+sent. if a `tool_call` handler breaks, the tool doesn't run. so far extensions can't read files, run commands
+or wait for a timer themselves, and `serum chat` doesn't load them.
+
 ## choose how hard it thinks
 
 ```sh

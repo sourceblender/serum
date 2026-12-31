@@ -1,0 +1,167 @@
+/// The part of the runtime that is JavaScript: what an extension can import, and `pi`.
+namespace serum.extensions
+
+const RUNTIME: str = r##"(function (send) {
+	"use strict";
+	const tools = new Map();
+	// Event name to its handlers, in the order they were added.
+	const handlers = new Map();
+	// What the host says about the session.
+	let facts = {};
+	let turnIndex = 0;
+	// The call being answered. Whatever an older one still says is dropped.
+	let current = 0;
+
+	// A name we don't have says so when it's used, not as "undefined is not a function".
+	const module = (name, members) => new Proxy(members, {
+		get(target, key) {
+			if (key in target || typeof key === "symbol" || key === "default") return target[key];
+			throw new Error(`Serum doesn't have \`${key}\` from "${name}" yet`);
+		},
+	});
+	const StringEnum = (values, options) => __typebox.Type.Unsafe({
+		type: "string",
+		enum: [...values],
+		...(options?.description && { description: options.description }),
+		...(options?.default && { default: options.default }),
+	});
+	const modules = {
+		"pi-coding-agent": { __esModule: true, defineTool: (tool) => tool },
+		"pi-ai": { __esModule: true, Type: __typebox.Type, StringEnum },
+	};
+	const require = (name) => {
+		if (name === "typebox" || name === "@sinclair/typebox") return __typebox;
+		const own = /^@(?:earendil-works|mariozechner)\/(.+)$/.exec(name)?.[1];
+		if (own && Object.hasOwn(modules, own)) return module(name, modules[own]);
+		throw new Error(`Serum can't import "${name}" yet`);
+	};
+
+	// Without a screen pi's dialogs answer at once and the rest does nothing.
+	const nothing = () => {};
+	const ui = module("ctx.ui", {
+		select: async () => undefined, confirm: async () => false, input: async () => undefined, editor: async () => undefined, custom: async () => undefined,
+		notify: nothing, setStatus: nothing, setWorkingMessage: nothing, setWorkingVisible: nothing, setWorkingIndicator: nothing,
+		setHiddenThinkingLabel: nothing, setWidget: nothing, setFooter: nothing, setHeader: nothing, setTitle: nothing, pasteToEditor: nothing,
+		setEditorText: nothing, getEditorText: () => "", addAutocompleteProvider: nothing, setEditorComponent: nothing, getEditorComponent: nothing,
+		onTerminalInput: () => nothing, getToolsExpanded: () => false, setToolsExpanded: nothing,
+	});
+	const ctx = module("ctx", { ui, hasUI: false, get cwd() { return facts.cwd; }, get mode() { return facts.mode; } });
+
+	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
+		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context"];
+
+	const api = (path, found, heard) => new Proxy({
+		on(event, handler) {
+			if (!EVENTS.includes(event)) throw new Error(`Serum doesn't have the "${event}" event yet`);
+			if (loaded.has(path)) throw new Error("Serum can't add a handler after loading yet");
+			const entry = { path, event, handler };
+			heard.push(entry);
+			return () => {
+				const all = handlers.get(event) ?? heard;
+				if (all.includes(entry)) all.splice(all.indexOf(entry), 1);
+			};
+		},
+		registerTool(tool) {
+			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters))
+				throw new Error(`Tool "${tool.name}" registered by extension "${path}" must define an object parameter schema.`);
+			found.set(tool.name, tool);
+		},
+	}, {
+		get(target, key) {
+			if (key in target || typeof key === "symbol" || key === "then") return target[key];
+			throw new Error(`Serum doesn't have \`pi.${key}\` yet`);
+		},
+	});
+
+	const loaded = new Set();
+	const listen = (entry) => handlers.set(entry.event, [...(handlers.get(entry.event) ?? []), entry]);
+
+	const about = (error) => error instanceof Error ? error.message : String(error);
+	const shown = (tool) => ({
+		name: tool.name, label: tool.label ?? tool.name, description: tool.description ?? "", parameters: tool.parameters,
+		outputSchema: tool.outputSchema, executionMode: tool.executionMode, promptSnippet: tool.promptSnippet, promptGuidelines: tool.promptGuidelines,
+	});
+
+	const load = async (post, path, code) => {
+		const exports = {}, holder = { exports }, found = new Map(), heard = [];
+		const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+		const script = __ts(code, path).replace(/\bimport\.meta\b/g, "__meta");
+		new Function("require", "module", "exports", "__filename", "__dirname", "__meta", script + "\n//# sourceURL=" + path)(
+			require, holder, exports, path, folder, { url: "file://" + encodeURI(path), filename: path, dirname: folder });
+		const factory = holder.exports?.default ?? holder.exports;
+		if (typeof factory !== "function") throw new Error("Extension does not export a valid factory function: " + path);
+		await factory(api(path, found, heard));
+		// Only now, so nothing is left of one that failed halfway.
+		for (const name of found.keys()) if (tools.has(name)) throw new Error(`Tool "${name}" conflicts with ${tools.get(name).path}`);
+		const added = [...found.values()].map(shown);
+		for (const [name, tool] of found) tools.set(name, { tool, path });
+		heard.forEach(listen);
+		loaded.add(path);
+		post("done", { tools: added, events: heard.map((entry) => entry.event) });
+	};
+	const execute = async (post, name, callId, args) =>
+		post("done", await tools.get(name).tool.execute(callId, args, undefined, (partial) => post("update", partial), ctx));
+	const prepare = async (post, name, args) => post("done", tools.get(name).tool.prepareArguments?.(args) ?? args);
+
+	// Handlers run one after another, and each sees what the one before it changed (pi `runner.ts`).
+	const each = async (post, type, run) => {
+		for (const { path, handler } of (handlers.get(type) ?? []).slice()) {
+			try { await run((event) => handler(event, ctx)); }
+			catch (error) { post("trouble", `Extension error (${path}): ${about(error)}`); }
+		}
+	};
+	const events = {
+		// One that throws blocks the call, so it isn't caught here.
+		async tool_call(post, event) {
+			let result;
+			for (const { handler } of (handlers.get("tool_call") ?? []).slice()) {
+				result = (await handler(event, ctx)) || result;
+				if (result?.block) break;
+			}
+			return { block: !!result?.block, reason: result?.reason, terminate: !!result?.terminate, input: event.input };
+		},
+		async tool_result(post, event) {
+			let changed = false;
+			await each(post, "tool_result", async (ask) => {
+				const result = await ask(event);
+				if (!result) return;
+				if (result.content !== undefined && result.structuredContent === undefined) { delete event.structuredContent; }
+				for (const key of ["content", "details", "structuredContent", "isError", "usage"])
+					if (result[key] !== undefined) { event[key] = result[key]; changed = true; }
+			});
+			return changed ? event : null;
+		},
+		// The answer is the new list, with a number for each message that is still what it was.
+		async context(post, event) {
+			const before = event.messages.map((message) => JSON.stringify(message));
+			const at = new Map(event.messages.map((message, index) => [message, index]));
+			let messages = event.messages;
+			await each(post, "context", async (ask) => {
+				const seen = { type: "context", messages: messages.slice() };
+				messages = (await ask(seen))?.messages ?? seen.messages;
+			});
+			const kept = messages.map((message) => at.has(message) && JSON.stringify(message) === before[at.get(message)] ? at.get(message) : message);
+			return kept.length === before.length && kept.every((entry, index) => entry === index) ? null : kept;
+		},
+	};
+	const emit = async (post, event) => {
+		if (event.type === "agent_start") turnIndex = 0;
+		if (event.type === "agent_end") delete event.willRetry;
+		if (event.type === "turn_start") Object.assign(event, { turnIndex, timestamp: Date.now() });
+		if (event.type === "turn_end") event.turnIndex = turnIndex++;
+		if (events[event.type]) return post("done", await events[event.type](post, event));
+		await each(post, event.type, async (ask) => {
+			const answer = await ask(event);
+			if (answer && (event.type === "message_end" || event.type === "turn_end")) throw new Error(`Serum can't use what a "${event.type}" handler returns yet`);
+		});
+		post("done", null);
+	};
+	const session = async (post, about) => { facts = about; post("done", null); };
+
+	globalThis.__recv = (text) => {
+		const [what, ...rest] = JSON.parse(text), call = ++current;
+		const post = (...message) => { if (call === current) send(JSON.stringify(message)); };
+		({ load, execute, prepare, emit, session })[what](post, ...rest).catch((error) => post("failed", about(error)));
+	};
+})(__send);
+"##

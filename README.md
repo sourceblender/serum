@@ -158,6 +158,7 @@ life. (the small helpers are in [`test_support.blood`](packages/agent/test_suppo
 | [`packages/serum`](packages/serum) | CLI entry point, run loop wiring, tools, and RPC |
 | [`packages/agent`](packages/agent) | Agent loop, tools, and events |
 | [`packages/ai`](packages/ai) | Providers, auth, and token/cost tracking |
+| [`packages/signer`](packages/signer) | RS256 signatures for sign-ins, by AWS-LC |
 | [`packages/schema`](packages/schema) | JSON Schema validation used by tools and providers |
 | [`packages/tui`](packages/tui) | Terminal UI adapter over Blood `tui` / `terminal` |
 | [`packages/mcp`](packages/mcp) | MCP adapter over Blood's `mcp` packages |

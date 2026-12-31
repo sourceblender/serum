@@ -522,6 +522,23 @@ What is left, row by row: [docs/parity/](parity/README.md).
     had, the OpenAI and Claude models are still listed, with a warning. pi reads both when it's built.
   - Not here yet: an account saved at sign-in, a key of OpenAI's or Anthropic's for the gateway to pass on (it
     goes in `models.json`), the Workers binding, and Cloudflare's classifiers.
+- 2026-12-31 — `serum.extensions`: **extensions**, the first part (pi `core/extensions/loader.ts`). An extension is
+  the same TypeScript file pi takes. QuickJS runs it, Sucrase takes the types out, and TypeBox is the real one.
+  `engine.blood`, `vendor/quickjs/serum_js.c` and the QuickJS beside it are adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4` (`js.blood`, `pi_js.c`), which takes plain
+  JavaScript; the lock around the VM is ours. pi's `hello.ts` runs unchanged, also with a live model. Notes:
+  - Different on purpose: pi runs extensions in Node. Here they have only what Serum gives them.
+  - A `prepareArguments` that throws leaves the arguments as they were. pi ends the call with the error.
+  - An update arrives when the tool is done, because so far nothing in a tool can wait.
+  - Events (pi `core/extensions/runner.ts`, `core/agent-session.ts`): session, agent, turn, message and tool
+    events, `tool_call`, `tool_result` and `context`. The same extension in pi 1.12.0 and Serum, against the same
+    scripted model, heard the same 19 events in the same order. pi's `permission-gate.ts` runs unchanged. The loop
+    waits for earlier events to be heard before it asks for a tool call, a result or a request, as pi does.
+  - A handler that never finishes is given up at once and reported. pi waits for it.
+  - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
+    handler after loading, everything of `pi` but `registerTool` and `on`, everything of `ctx` but `cwd`, `mode`,
+    `hasUI` and a silent `ui`, a tool's `signal`, Node's modules, npm
+    packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -539,15 +556,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
     its own here.
   - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
   - Not here yet: strict tools and a tool choice.
-- 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`, `packages/ai/rs256.blood`): **Google Vertex AI**, from
+- 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
   pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
-  The sign-in follows pi-blood's `src/vertex.blood` and the signature is its `src/rs256.blood`, both at
-  `29ad5c4` and corrected against Google's library: the `us` and `eu` addresses, the token address, and what
-  is signed. Compared with pi over 11,470 random conversations, without a difference. 31 addresses, sign-ins
+  The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
+  and `eu` addresses, the token address, and what is signed. AWS-LC reads a service account's key and signs
+  with it, through a small C file: Blood's own bindings have no RS256. It's the library TLS already links.
+  So `serum.ai` links C code now, though its TLS is still `main`'s to provide. Compared with pi over 11,470 random conversations, without a difference. 31 addresses, sign-ins
   and sets of headers are the same too, signatures included.
   Different on purpose:
   - A token is kept until five minutes before it runs out, and thrown away when Google refuses it. pi gets a
     new one for every request.
+  - A token only counts in an answer that says it worked (a status from 200 to 299).
   - A login that doesn't work says which file it came from and what to do.
   - Without a key, or a login with a project and a location, Vertex isn't offered. pi says so when a prompt is
     sent, if a placeholder stands where the key would be.

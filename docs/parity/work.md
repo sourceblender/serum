@@ -383,14 +383,14 @@ See [README.md](README.md) for how to read and update a row.
 | W263 | todo | `-e` loads an extension for one run, and settings add extension or package paths | extensions.md:123 | ca/extensions-discovery, ca/resource-loader | - |
 | W264 | todo | Built-in extensions such as codemode can be named as `builtin:<name>` in settings | extensions.md:123 | - | - |
 | W265 | todo | An extension reached through several paths or symlinks loads once | - | ca/extensions-discovery, ca/resource-loader | - |
-| W266 | todo | An extension is a file whose default export receives the `pi` API | extensions.md:68, extensions.md:186 | ca/extensions-discovery | relies on running TypeScript in-process |
-| W267 | todo | TypeScript extensions run without a build step | extensions.md:68, extensions.md:155 | ca/extensions-discovery, ca/suite/regressions/9540-extension-loader-lazy, ca/suite/regressions/8237-node-sea-extension-loading | relies on running TypeScript (jiti) |
+| W266 | matched | An extension is a file whose default export receives the `pi` API | extensions.md:68, extensions.md:186 | ca/extensions-discovery | Serum: `pi's hello.ts loads as it is, and its tool answers` |
+| W267 | matched | TypeScript extensions run without a build step | extensions.md:68, extensions.md:155 | ca/extensions-discovery, ca/suite/regressions/9540-extension-loader-lazy, ca/suite/regressions/8237-node-sea-extension-loading | Sucrase in QuickJS, without Node. Serum: `pi's hello.ts loads as it is, and its tool answers` |
 | W268 | todo | Extensions may be one file, a folder, or a package with its own dependencies | extensions.md:258 | ca/extensions-discovery, ca/suite/regressions/8092-extension-realpath-jiti | relies on node_modules |
 | W269 | todo | Extensions can import Pi's own packages and TypeBox without installing them, also under their old names | extensions.md:155 | ca/extensions-discovery, ca/suite/regressions/11156-pi-ai-models-virtual-module | module aliasing inside the runtime |
 | W270 | todo | An async extension function is awaited before the session starts, so it can fetch model lists | extensions.md:215 | ca/agent-session-dynamic-provider, ca/extensions-discovery | also runs for `--list-models` |
 | W271 | todo | Timers and connections should start in `session_start` and stop in `session_shutdown`, because extension functions can run without a session | extensions.md:252 | - | advice; Pi does not enforce it |
 | W272 | todo | Extension modules are cached for repeated loads in one folder until a reload, while the extension function runs again each time | - | ca/suite/regressions/extension-factory-cache | - |
-| W273 | todo | An extension that fails to load is reported, its registrations are undone, and the others still load | extensions.md:3293 | ca/extensions-discovery, ca/suite/regressions/8423-extension-factory-failure | - |
+| W273 | matched | An extension that fails to load is reported, its registrations are undone, and the others still load | extensions.md:3293 | ca/extensions-discovery, ca/suite/regressions/8423-extension-factory-failure | Serum: `one that can't load says why, and the others still do`. As in pi, the program then stops with code 1 |
 | W274 | todo | SDK users can pass extension functions directly, with an optional display name | - | ca/suite/regressions/6260-inline-extension-naming | - |
 | W275 | todo | Installed extension packages can show their changelog after an update | extensions.md:1826 | ca/interactive-mode-extension-changelog | - |
 | W276 | todo | The bundled example extensions load and work | extensions.md:3316 | ca/git-merge-and-resolve-extension, ca/input-transform-streaming-example, ca/plan-mode-extension, ca/plan-mode-utils, ca/subagent-extension, ca/suite/regressions/8261-subagent-project-trust, ca/jev-router-example, ca/tool-renderer-examples, ca/trigger-compact-extension, ca/compaction-extensions-example | examples are TypeScript |
@@ -400,8 +400,8 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | W277 | todo | Extensions subscribe to events across startup, prompts, turns, tools and shutdown in a fixed order | extensions.md:307, extensions.md:311 | ca/extensions-runner, ca/suite/print-mode-session-start-events | - |
-| W278 | todo | Handlers run in load order, then registration order, and changes made during an event apply from the next one | extensions.md:412 | ca/extensions-runner | - |
-| W279 | todo | Each handler sees earlier handlers' changes, and an ordinary handler error is reported without stopping Pi | extensions.md:412, extensions.md:3293 | ca/extensions-runner, ca/extensions-input-event, ca/compaction-extensions | - |
+| W278 | matched | Handlers run in load order, then registration order, and changes made during an event apply from the next one | extensions.md:412 | ca/extensions-runner | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
+| W279 | matched | Each handler sees earlier handlers' changes, and an ordinary handler error is reported without stopping Pi | extensions.md:412, extensions.md:3293 | ca/extensions-runner, ca/extensions-input-event, ca/compaction-extensions | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W280 | todo | `project_trust` lets user extensions decide whether to trust a project; the first yes or no wins | extensions.md:427 | ca/extensions-runner, ca/resource-loader | - |
 | W281 | todo | `resources_discover` lets an extension add skill, prompt and theme paths at startup and reload | extensions.md:446 | ca/resource-loader | tests cover the resource extension, not the event itself |
 | W282 | todo | `mcp_servers_change` fires when registered MCP servers change | extensions.md:446 | - | - |
@@ -416,14 +416,14 @@ See [README.md](README.md) for how to read and update a row.
 | W291 | todo | `session_tree` fires after tree navigation | extensions.md:469 | ca/suite/regressions/9154-prompt-during-tree-navigation | - |
 | W292 | todo | `session_shutdown` fires before exit, reload or replacement, with the reason and target session file | extensions.md:469 | ca/print-mode, ca/agent-session-runtime-events, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | also on termination signals |
 | W293 | todo | `before_agent_start` can add messages and replace the system prompt for the run | extensions.md:613 | ca/suite/agent-session-model-extension, ca/extensions-runner, ca/suite/agent-session-prompt | - |
-| W294 | todo | `agent_start` and `agent_end` fire around each run | extensions.md:613 | ca/suite/agent-session-retry-events, ca/suite/agent-session-prompt | - |
+| W294 | matched | `agent_start` and `agent_end` fire around each run | extensions.md:613 | ca/suite/agent-session-retry-events, ca/suite/agent-session-prompt | Serum: `every event comes in pi's order, and changes reach the tool and the model`, and side by side with pi 1.12.0 |
 | W295 | todo | `agent_before_settle` can add entries and ask for one more turn before the agent goes idle | extensions.md:613 | ca/suite/agent-session-boundaries, ca/extensions-runner | - |
 | W296 | todo | `agent_settled` fires once when no retry, compaction or queued message is left | extensions.md:613 | ca/suite/regressions/6363-agent-settled-event, ca/suite/agent-session-boundaries | carries an `aborted` flag |
 | W297 | todo | `ui_prompt_start` and `ui_prompt_end` fire while Pi waits for the user in a dialog | extensions.md:613 | - | kinds: select, confirm, input, editor, custom |
 | W298 | todo | `turn_start` and `turn_end` fire around each model response and its tools; `turn_end` can add entries and request another turn | extensions.md:613 | ca/suite/agent-session-boundaries | - |
 | W299 | todo | `message_start`, `message_update` and `message_end` follow each message; `message_end` can replace it with one of the same role | extensions.md:613 | ca/suite/agent-session-runtime, ca/suite/regressions/3982-message-end-cost-override, ca/suite/regressions/1717-2113-agent-session-event-settlement, ca/suite/agent-session-retry-events | - |
 | W300 | todo | `tool_execution_start`, `tool_execution_update` and `tool_execution_end` follow each tool, with its duration and the parent call of nested tools | extensions.md:613 | ca/suite/agent-session-tool-orchestration, ca/nested-tool-calls, ca/suite/agent-session-retry-events | - |
-| W301 | todo | `context` can change the messages sent to the model, without seeing system messages | extensions.md:613 | ca/suite/agent-session-model-extension, ca/suite/regressions/9789-context-handler-system-messages | - |
+| W301 | matched | `context` can change the messages sent to the model, without seeing system messages | extensions.md:613 | ca/suite/agent-session-model-extension, ca/suite/regressions/9789-context-handler-system-messages | Serum: `every event comes in pi's order, and changes reach the tool and the model`, and side by side with pi 1.12.0 |
 | W302 | todo | `context_with_system` can change the whole request transcript, including system messages | extensions.md:613 | ca/suite/regressions/9789-context-handler-system-messages | dropping the first system message is reported but honoured |
 | W303 | todo | `before_provider_headers` can add, change or remove request headers | extensions.md:613 | ca/extensions-runner, ca/sdk-stream-options | a null value removes a header |
 | W304 | todo | `before_provider_request` can inspect or replace the request body | extensions.md:613 | - | body format depends on the provider |
@@ -432,9 +432,9 @@ See [README.md](README.md) for how to read and update a row.
 | W307 | todo | `cache_warming_decision` can force or stop a cache-warming request; the last answer wins | extensions.md:613 | ca/cache-warmer | - |
 | W308 | todo | `model_select` fires when the model is set or cycled | extensions.md:931 | ca/suite/agent-session-model-extension | not on session restore |
 | W309 | todo | `thinking_level_select` fires when the thinking level changes | extensions.md:931 | - | - |
-| W310 | todo | `tool_call` can change a tool's arguments, block it with a reason, or end the run | extensions.md:971 | ca/suite/agent-session-model-extension, ca/suite/regressions/5998-blocked-tool-terminate, ca/suite/regressions/1717-2113-agent-session-event-settlement | changed arguments are not validated again |
-| W311 | todo | If a `tool_call` handler throws, the tool is blocked | extensions.md:971, extensions.md:3293 | - | from src/core/agent-session.ts |
-| W312 | todo | `tool_result` can change a tool's content, details or error state, field by field | extensions.md:971 | ca/extensions-runner, ca/suite/agent-session-model-extension, ca/suite/agent-session-codemode | replacing only content drops structured content |
+| W310 | matched | `tool_call` can change a tool's arguments, block it with a reason, or end the run | extensions.md:971 | ca/suite/agent-session-model-extension, ca/suite/regressions/5998-blocked-tool-terminate, ca/suite/regressions/1717-2113-agent-session-event-settlement | Serum: `every event comes in pi's order, and changes reach the tool and the model`, and side by side with pi 1.12.0. Serum: `pi's permission-gate.ts keeps the model's sudo from running` |
+| W311 | matched | If a `tool_call` handler throws, the tool is blocked | extensions.md:971, extensions.md:3293 | - | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
+| W312 | matched | `tool_result` can change a tool's content, details or error state, field by field | extensions.md:971 | ca/extensions-runner, ca/suite/agent-session-model-extension, ca/suite/agent-session-codemode | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W313 | todo | `user_bash` can run a user's `!` command elsewhere or supply its result | extensions.md:1076 | ca/extensions-runner, ca/suite/regressions/9068-user-bash-fail-closed | - |
 | W314 | todo | If a `user_bash` handler throws or returns an invalid result, the command does not run | extensions.md:1076 | ca/suite/regressions/9068-user-bash-fail-closed, ca/extensions-runner | - |
 | W315 | todo | `input` can pass on, rewrite or fully handle user input before commands and templates expand | extensions.md:1110 | ca/extensions-input-event, ca/suite/agent-session-model-extension, ca/input-transform-streaming-example | reports source and queue mode |
@@ -446,7 +446,7 @@ See [README.md](README.md) for how to read and update a row.
 | W316 | todo | `ctx.ui` gives access to dialogs, status and editor functions | extensions.md:1167 | ca/extensions-runner | - |
 | W317 | todo | `ctx.mode` says whether Pi runs as `tui`, `rpc`, `json` or `print` | extensions.md:1171, extensions.md:3303 | ca/extensions-runner | - |
 | W318 | todo | `ctx.hasUI` is true only in interactive and RPC mode | extensions.md:1175 | ca/extensions-runner | - |
-| W319 | todo | `ctx.cwd` is the session's working folder | extensions.md:1179 | ca/tools | - |
+| W319 | matched | `ctx.cwd` is the session's working folder | extensions.md:1179 | ca/tools | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W320 | todo | `ctx.isProjectTrusted()` reports the trust decision in effect | extensions.md:1197 | ca/extensions-runner, ca/project-trust-saved-decision | - |
 | W321 | todo | `ctx.sessionManager` gives read-only access to entries, the branch, the leaf and the session file | extensions.md:1163, extensions.md:1203 | - | - |
 | W322 | todo | `ctx.modelRegistry` finds models, resolves their login, and makes text, classifier and image requests | extensions.md:1216 | ca/compaction-extensions-example | - |
@@ -516,7 +516,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | W372 | todo | A custom tool returns content for the model and details for display, and can report cost | extensions.md:2211, extensions.md:2251 | ca/agent-session-dynamic-tools, ca/nested-tool-calls | tools without a schema are rejected |
 | W373 | todo | Tool parameters use TypeBox or JSON Schema; near-miss values such as `"5"` for 5 are converted | extensions.md:172 | agent/agent-loop, agent/agent-tool-typebox | no Refine, BigInt, Codec or custom formats |
-| W374 | todo | A tool reports failure by throwing or returning `isError` | extensions.md:2251, extensions.md:3293 | agent/agent-loop | - |
+| W374 | matched | A tool reports failure by throwing or returning `isError` | extensions.md:2251, extensions.md:3293 | agent/agent-loop | Serum: `a tool's updates, errors and endless recursion stay with that call` |
 | W375 | todo | A tool can declare an output schema and return structured content for scripts | extensions.md:2251 | ca/suite/agent-session-codemode, agent/agent-loop | - |
 | W376 | todo | A tool can adjust raw arguments before validation, for example to accept an old format | extensions.md:2251 | agent/agent-loop, ca/edit-tool-legacy-input | `prepareArguments` |
 | W377 | matched | A tool can stream progress updates, which are ignored after it settles | extensions.md:2251 | agent/agent | `partial results arrive while tools run, and a cancelled call ends once with nothing after it` |
