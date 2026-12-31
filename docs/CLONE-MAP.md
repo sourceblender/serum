@@ -119,6 +119,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
   event (`partial`, and `message` on `message_update`) as one shared object; Blood would copy it per
   event. `serum.ai.AssistantFold` rebuilds the message for whoever needs it, tool arguments included.
   The running usage is its own provider event (`UsageUpdate`) and rides on `MessageUpdate.usage`.
+  A tool call's id or name that arrives after the call opened rides on its `ToolcallDelta`.
   `--mode json` keeps pi's lines, which drop the cumulative message too. A mid-stream `responseId` /
   `responseModel` shows only on the final message.
 - 2026-12-31 — `agent`: `Stream.stream` pushes events into a sink and returns the final message; the
