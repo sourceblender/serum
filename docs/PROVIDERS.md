@@ -89,7 +89,7 @@ you don't have to type the whole thing. nobody remembers the whole thing.
 ## seeing what you've got
 
 ```sh
-serum --list-models          # everything your keys can reach
+serum --list-models          # what's listed for every key you've set
 serum --list-models qwen     # only what matches
 ```
 
