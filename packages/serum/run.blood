@@ -214,36 +214,6 @@ fn write_out(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
 }
 
-/// Write while the loop is running. A failed write must not abandon the run (the loop still owns
-/// linear channel handles), so the first one is kept in `lost` and reported when the run ends.
-fn write_live(text: str, mut lost: Option<std.sys.IoError>) needs { std.sys.Stdio } {
-    let failed: Option<std.sys.IoError> = try {
-        write_out(text)?
-        Option.None
-    } catch {
-        error => Option.Some(error),
-    }
-    if lost.is_none() {
-        lost = failed
-    }
-}
-
-fn write_line(text: str, mut lost: Option<std.sys.IoError>) needs { std.sys.Stdio } {
-    write_live("${text}\n", mut lost)
-}
-
-/// Print one loop event as text: the reply on stdout, thinking on stderr.
-fn print_event(event: serum.agent.AgentEvent, mut lost: Option<std.sys.IoError>) needs { std.sys.Stdio } {
-    match event {
-        serum.agent.AgentEvent.MessageUpdate { assistant_event, .. } => match assistant_event {
-            serum.ai.AssistantEvent.TextDelta { delta, .. } => write_live(delta, mut lost),
-            serum.ai.AssistantEvent.ThinkingEnd { content, .. } => std.sys.Stdio.eprintln(content.clone()),
-            _ => (),
-        },
-        _ => (),
-    }
-}
-
 fn says_something(reply: serum.ai.AssistantMessage) -> bool {
     for block in reply.content {
         if block is serum.ai.AssistantContent.Text { text, .. } && !text.is_empty() {
@@ -380,7 +350,6 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
 
     let model = chosen.model.clone()
     let level = run_level(chosen.thinking, model)
-    record.settings(model, effort_of(level, model) ?? "off", !chosen.thinking.is_empty() && !chosen.restored_level)
     let shell = serum.tools.ShellOptions {
         session: .Some(serum.tools.SessionFacts {
             id: record.session.id.clone(),
@@ -397,12 +366,6 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         session_id: .Some(record.session.id.clone()),
     }
 
-    let interrupt = Interrupt.watch()?
-    let lost: Option<std.sys.IoError> = Option.None
-    if json_mode {
-        write_line(record.session.header().encode(), mut lost)
-    }
-
     let talk = Talk {
         config: chosen.config.clone(),
         model: model.clone(),
@@ -410,27 +373,26 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         place,
         shell,
         loop_config,
-        json_mode,
         shortening: Shortening {
             model: model.clone(),
             level,
             retry: options.retry.clone(),
-            json_mode,
             keep: options.keep_tokens,
             reserve: options.reserve_tokens,
         },
         record,
     }
-    let answer = talk.answer(prompts, mut interrupt, mut lost)
-    let stopped = interrupt.close()?
-
-    if json_mode {
-        write_line(agent_settled_line(answer.gave_up_waiting || was_aborted(answer.finished)), mut lost)
-    } else {
-        write_live("\n", mut lost)
+    let lost = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(.None)
+    defer std.sync.Shared.release_mutex(move lost)
+    let interrupt = Interrupt.watch()?
+    let answer = provide { Show.Printed(json_mode, lost) } {
+        talk.record.settings(model, effort_of(level, model) ?? "off", !chosen.thinking.is_empty() && !chosen.restored_level)
+        Show.show(TalkEvent.Started { header: talk.record.session.header() })
+        talk.answer(prompts, mut interrupt)
     }
-    if lost is .Some(error) {
-        fail error.clone()
+    let stopped = interrupt.close()?
+    if lost.with_mutex({ first => first.clone() }) is .Some(error) {
+        fail error
     }
 
     if stopped is .Some(code) {
@@ -442,7 +404,7 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
             1
         }
         .None => {
-            if answer.truncated {
+            if answer.truncated && !json_mode {
                 std.sys.Stdio.eprintln("Response was truncated: the model reached its output token limit.")
                 1
             } else {
