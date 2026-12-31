@@ -25,8 +25,10 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 
 ## Phases
 
-1. **Core loop, one provider, dumb terminal mode.** `agent` port + `ai` single-provider port;
-   `serum run "prompt"` prints streamed tokens. No TUI, no MCP, no extensions.
+1. **Core loop, one provider, dumb terminal mode.** ✅ **DONE 2026-12-31** — live demo passed:
+   `serum run` streams via LiteLLM gateway over audited TLS; JSONL vs pi baseline diff =
+   **structural 0** (evidence banked in `parity/demo/2026-12-31-poem/`; 159/159 tests).
+   Known gap carried into Phase 2: serum sends no system prompt surface (usage.input 44 vs pi's 455).
 2. **Tools.** Port pi's tool surface (read/write/edit/bash) as Blood services under `needs`;
    RPC/print modes from `coding-agent`.
 3. **Interactive UI.** Decide adapter-vs-port for `tui`; skills + prompt templates (Blood
