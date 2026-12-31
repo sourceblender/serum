@@ -1,0 +1,263 @@
+/// Tests for the session tree (pi `test/session-manager/{tree-traversal,labels,save-entry,session-name}.test.ts`
+/// and `test/session-context-edit.test.ts`).
+namespace serum.sessions
+
+fn json(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(text)?
+}
+
+fn user(text: str) -> std.json.Value fails { std.json.Bad } {
+    json("{\"role\":\"user\",\"content\":\"$text\",\"timestamp\":1}")?
+}
+
+fn assistant(text: str) -> std.json.Value fails { std.json.Bad } {
+    json("{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"$text\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}")?
+}
+
+fn tool_result(text: str) -> std.json.Value fails { std.json.Bad } {
+    json("{\"role\":\"toolResult\",\"toolCallId\":\"call-1\",\"toolName\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"$text\"}],\"isError\":false,\"timestamp\":3}")?
+}
+
+fn blank() -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError } {
+    memory_session("/work", NewSession {}, [])?
+}
+
+fn ids(entries: Vec<Entry>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for entry in entries {
+        out.push(entry.id.clone())
+    }
+    out
+}
+
+/// Each message as its role and what it says.
+fn said(session: Session) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for message in session.context().messages {
+        let text = text_at(message, "summary") ?? content_text(message)
+        out.push("${text_at(message, "role") ?? "?"}: $text")
+    }
+    out
+}
+
+fn message_of(result: std.Result<str, SessionError>) -> str {
+    match result {
+        .Ok(id) => "added $id",
+        .Err(e) => e.message,
+    }
+}
+
+test "each entry follows the one before it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = blank()?
+        assert s.leaf == .None
+        let first = s.add_message(user("one")?)?
+        let level = s.add_thinking_level("high")?
+        let model = s.add_model("openai", "gpt-4")?
+        let data = s.add_custom("my_data", .Some(json("{\"foo\":\"bar\"}")?))?
+        let last = s.add_message(assistant("two")?)?
+        assert ids(s.branch_of(s.leaf)) == [first.clone(), level.clone(), model.clone(), data.clone(), last.clone()]
+        assert s.leaf == .Some(last.clone())
+        assert ids(s.branch_of(.Some(level.clone()))) == [first.clone(), level.clone()]
+        assert first.len() == 8
+        // Fields come in pi's order.
+        let kept = s.require(data)?
+        assert kept.value.encode() == "{\"type\":\"custom\",\"customType\":\"my_data\",\"data\":{\"foo\":\"bar\"},\"id\":\"$data\",\"parentId\":\"$model\",\"timestamp\":\"${kept.timestamp}\"}"
+        // The model sees only the messages.
+        assert said(s) == ["user: one", "assistant: two"]
+        assert s.context().thinking_level == "high"
+        assert (s.context().model ?? ModelName { provider: "", id: "" }).id == "test"
+    }
+}
+
+test "going back starts a branch" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = blank()?
+        let one = s.add_message(user("1")?)?
+        let two = s.add_message(assistant("2")?)?
+        let three = s.add_message(user("3")?)?
+        s.go_to(.Some(two.clone()))?
+        let four = s.add_message(user("4")?)?
+        assert ids(s.children(two)) == [three.clone(), four.clone()]
+        assert said(s) == ["user: 1", "assistant: 2", "user: 4"]
+        let tree = s.tree()
+        assert tree.roots == [0u64]
+        assert tree.nodes[1].children == [2u64, 3]
+        // Back to before the first message, and a second root.
+        s.go_to(.None)?
+        assert said(s) == []
+        let root = s.add_message(user("again")?)?
+        assert s.tree().roots == [0u64, 4]
+        assert ids(s.branch_of(s.leaf)) == [root.clone()]
+        let missing = try s.go_to(.Some("nonexistent"))
+        assert missing == .Err(SessionError { message: "Entry nonexistent not found" })
+        assert s.leaf == .Some(root.clone())
+        assert one != root
+    }
+}
+
+test "a summary of the branch that was left" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = blank()?
+        let one = s.add_message(user("1")?)?
+        let _ = s.add_message(assistant("2")?)?
+        let three = s.add_message(user("3")?)?
+        let summary = s.go_to_with_summary(.Some(one.clone()), BranchSummary { summary: "Tried 2 and 3" })?
+        assert s.leaf == .Some(summary.clone())
+        let entry = s.require(summary)?
+        assert entry.parent == .Some(one.clone())
+        assert text_at(entry.value, "fromId") == .Some(three.clone())
+        assert said(s) == ["user: 1", "branchSummary: Tried 2 and 3"]
+        s.go_to(.None)?
+        let from_start = s.go_to_with_summary(.None, BranchSummary { summary: "x" })?
+        assert text_at(s.require(from_start)?.value, "fromId") == .Some("root")
+        let missing = try s.go_to_with_summary(.Some("nonexistent"), BranchSummary { summary: "x" })
+        assert message_of(missing) == "Entry nonexistent not found"
+    }
+}
+
+test "labels" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = blank()?
+        let one = s.add_message(user("1")?)?
+        let two = s.add_message(assistant("2")?)?
+        let _ = s.set_label(one, .Some("start"))?
+        let _ = s.set_label(two, .Some("first try"))?
+        let _ = s.set_label(two, .Some("reply"))?
+        assert (s.label(one) ?? Label { text: "", timestamp: "" }).text == "start"
+        let tree = s.tree()
+        assert (tree.nodes[1].label ?? Label { text: "", timestamp: "" }).text == "reply"
+        let cleared = s.set_label(one, .None)?
+        assert s.label(one).is_none()
+        assert s.require(cleared)?.value.get_view("label").is_none()
+        let _ = s.set_label(two, .Some(""))?
+        assert s.label(two).is_none()
+        assert said(s) == ["user: 1", "assistant: 2"]
+        assert message_of(try s.set_label("non-existent", .Some("x"))) == "Entry non-existent not found"
+    }
+}
+
+test "the name is the last one given" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = blank()?
+        assert s.name == .None
+        let _ = s.rename("first")?
+        let _ = s.add_model("anthropic", "claude")?
+        assert s.name == .Some("first")
+        let _ = s.rename("  ")?
+        assert s.name == .None
+        let id = s.rename("\n Fix\r\n\nthe login \n")?
+        assert s.name == .Some("Fix the login")
+        assert text_at(s.require(id)?.value, "name") == .Some("Fix the login")
+        s.restart(NewSession {})?
+        assert s.name == .None
+    }
+}
+
+test "an edit changes what the model sees and nothing else" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = blank()?
+        let ask = s.add_message(user("ask")?)?
+        let reply = s.add_message(assistant("reply")?)?
+        let output = s.add_message(tool_result("output")?)?
+        let _ = s.edit_context(reply, .Some(json("\"first\"")?))?
+        let _ = s.edit_context(reply, .None)?
+        let hidden = s.edit_context(output, .None)?
+        assert said(s) == ["user: ask"]
+        let edit = s.edit_context(reply, .Some(json("\"short\"")?))?
+        assert said(s) == ["user: ask", "assistant: short"]
+        // Replies hold blocks, so plain text becomes one.
+        let stored = s.require(edit)?.value
+        assert stored.encode().ends_with("\"replacement\":{\"content\":[{\"type\":\"text\",\"text\":\"short\"}]}}")
+        assert s.require(reply)?.value.encode().contains("\"text\":\"reply\"")
+        // Going back to before the edits undoes them.
+        s.go_to(.Some(output.clone()))?
+        assert said(s) == ["user: ask", "assistant: reply", "toolResult: output"]
+
+        assert message_of(try s.edit_context("nope", .None)) == "Entry nope not found"
+        assert message_of(try s.edit_context(hidden, .None)) == "Entry $hidden is not on the active branch"
+        assert message_of(try s.edit_context(ask, .Some(json("3")?))) == "Context edit replacement must be null or contain string/array content"
+        let level = s.add_thinking_level("low")?
+        assert message_of(try s.edit_context(level, .None)) == "Entry $level does not contribute editable model content"
+    }
+}
+
+test "a compaction carries the system prompt and tools" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = blank()?
+        let _ = s.add_message(json("{\"role\":\"system\",\"content\":\"Base\",\"sections\":{\"tools\":\"read\",\"cwd\":\"/a\"},\"toolsAdded\":[{\"name\":\"read\"},{\"name\":\"bash\"}],\"timestamp\":5}")?)?
+        let _ = s.add_message(user("old")?)?
+        let kept = s.add_message(user("kept")?)?
+        let _ = s.add_message(json("{\"role\":\"system\",\"content\":\"More\",\"sections\":{\"tools\":null,\"cwd\":\"/b\",\"skills\":\"x\"},\"toolsRemoved\":[{\"name\":\"read\"}],\"timestamp\":6}")?)?
+        let id = s.add_compaction(Compaction { summary: "Summed up", first_kept: .Some(kept.clone()), tokens_before: 1000 })?
+        let _ = s.add_message(user("new")?)?
+        assert said(s) == ["system: Base\n\nMore", "compactionSummary: Summed up", "user: kept", "user: new"]
+        let entry = s.require(id)?
+        let when = time_ms(entry.timestamp) ?? 0
+        assert entry.value.encode().ends_with("\"summary\":\"Summed up\",\"firstKeptEntryId\":\"$kept\",\"tokensBefore\":1000,\"systemMessage\":{\"role\":\"system\",\"content\":\"Base\\n\\nMore\",\"sections\":{\"cwd\":\"/b\",\"skills\":\"x\"},\"toolsAdded\":[{\"name\":\"bash\"}],\"timestamp\":$when}}")
+        // A compaction that names itself keeps nothing from before.
+        let all = s.add_compaction(Compaction { summary: "Everything", first_kept: .None, tokens_before: 5 })?
+        assert text_at(s.require(all)?.value, "firstKeptEntryId") == .Some(all.clone())
+        assert said(s) == ["system: Base\n\nMore", "compactionSummary: Everything"]
+    }
+}
+
+test "splitting off a branch" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = blank()?
+        let old_id = s.id.clone()
+        let one = s.add_message(user("1")?)?
+        let mark = s.set_label(one, .Some("checkpoint"))?
+        let model = s.add_model("anthropic", "claude-test")?
+        let two = s.add_message(assistant("2")?)?
+        let compaction = s.add_compaction(Compaction { summary: "s", first_kept: .Some(mark.clone()), tokens_before: 1 })?
+        let end = s.add_message(user("end")?)?
+        let _ = s.set_label(two, .Some("reply"))?
+        let beyond = s.add_message(user("beyond")?)?
+        let _ = s.set_label(beyond, .Some("gone"))?
+        let when = (s.label(one) ?? Label { text: "", timestamp: "" }).timestamp
+
+        s.split_off(end)?
+        assert s.id != old_id
+        assert s.file == .None
+        let all = s.all()
+        assert all.len() == 7u64
+        assert ids(all)[0..5].to_vec() == [one.clone(), model.clone(), two.clone(), compaction.clone(), end.clone()]
+        // What followed the label now follows what the label followed.
+        assert all[1].parent == .Some(one.clone())
+        assert text_at(all[3].value, "firstKeptEntryId") == .Some(model.clone())
+        assert all[5].parent == .Some(end.clone())
+        let label = s.label(one) ?? Label { text: "", timestamp: "" }
+        assert label.text == "checkpoint"
+        assert label.timestamp == when
+        assert (s.label(two) ?? label).text == "reply"
+        assert s.label(beyond).is_none()
+        assert said(s) == ["compactionSummary: s", "assistant: 2", "user: end"]
+        assert (try s.split_off("nonexistent")) == .Err(SessionError { message: "Entry nonexistent not found" })
+    }
+}
+
+test "chosen session IDs" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = memory_session("/work", NewSession { id: .Some("abc-123_def.456") }, [])?
+        assert s.id == "abc-123_def.456"
+        assert text_at(s.header(), "id") == .Some("abc-123_def.456")
+        for id in ["", "-abc", "abc-", "_abc", "abc_", ".abc", "abc.", "abc/def", "abc\\def", "abc def", "é"] {
+            let refused = try s.restart(NewSession { id: .Some(id.clone()) })
+            assert refused.is_err()
+        }
+        assert s.id == "abc-123_def.456"
+        s.restart(NewSession { parent_session: .Some("parent.jsonl") })?
+        assert s.id.len() == 36u64
+        assert s.id.byte(14) == '7'
+        assert text_at(s.header(), "parentSession") == .Some("parent.jsonl")
+    }
+}
+
+test "times look as JavaScript writes them" {
+    assert iso_time(0) == "1970-01-01T00:00:00.000Z"
+    assert iso_time(1_733_234_400_050) == "2024-12-03T14:00:00.050Z"
+    assert iso_time(-1) == "1969-12-31T23:59:59.999Z"
+    assert time_ms("2024-12-03T14:00:00.050Z") == .Some(1_733_234_400_050.clone())
+    assert time_ms("yesterday") == .None
+}

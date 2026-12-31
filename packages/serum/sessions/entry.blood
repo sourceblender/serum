@@ -1,0 +1,288 @@
+/// serum.sessions — one line of a session file (pi `core/session-manager.ts`, format version 3).
+///
+/// An entry keeps the whole JSON object it was read from, so fields Serum doesn't know survive a
+/// copy or a migration.
+namespace serum.sessions
+
+/// Something a session can't do, in words for the person using it.
+@derive(std.Eq, std.Show)
+pub struct SessionError {
+    pub message: str,
+}
+
+/// The file format written today. Files of versions 1 and 2 are brought up to it when they are opened.
+const VERSION: u64 = 3
+
+/// How deep one line's JSON may nest. Pi has no limit; past this one a line counts as damaged.
+const MAX_NESTING: u64 = std.json.MAX_VALUE_DEPTH
+
+/// One entry of the conversation tree.
+pub struct Entry {
+    pub id: str,
+    /// The entry this one follows. `None` for a root.
+    pub parent: Option<str>,
+    /// `message`, `compaction`, `label` and so on. One Serum doesn't know is kept and ignored.
+    pub kind: str,
+    /// When it was added, as ISO 8601 text.
+    pub timestamp: str,
+    /// The entry as the file has it.
+    pub value: std.json.Value,
+}
+
+// ---------------------------------------------------------------------------
+// JSON objects
+// ---------------------------------------------------------------------------
+
+/// An object being written, its fields in the order they are set.
+struct Fields {
+    keys: buf<str> = std.buf.new<str>(),
+    values: buf<std.json.Value> = std.buf.new<std.json.Value>(),
+}
+
+fn Fields.set(mut f: Fields, key: str, move value: std.json.Value) {
+    f.keys.push(key.clone())
+    f.values.push(move value)
+}
+
+fn Fields.text(mut f: Fields, key: str, value: str) {
+    f.set(key, text_value(value))
+}
+
+/// Sets `key` when there is a value; an absent one is left out, as `JSON.stringify` does.
+fn Fields.maybe(mut f: Fields, key: str, value: Option<std.json.Value>) {
+    if value is .Some(known) {
+        f.set(key, known.clone())
+    }
+}
+
+fn Fields.object(move f: Fields) -> std.json.Value {
+    std.json.Value.Object { keys: f.keys, values: f.values }
+}
+
+fn text_value(text: str) -> std.json.Value {
+    std.json.Value.Str { value: text.clone() }
+}
+
+fn list_value(items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for item in items {
+        out.push(item.clone())
+    }
+    std.json.Value.List { items: out }
+}
+
+/// The text at `key`, or `None` when it's missing or not text.
+fn text_at(value: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = value.get_view(key) else { return .None }
+    found.as_str()
+}
+
+/// The value at `key`, `null` included, or `None` when it's missing.
+fn field_at(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Some(found) = value.get_view(key) else { return .None }
+    .Some(found.to_owned())
+}
+
+/// `value` with `key` set. A key it already has keeps its place.
+fn with_field(value: std.json.Value, key: str, move field: std.json.Value) -> std.json.Value {
+    let out = Fields {}
+    let placed = false
+    if value is std.json.Value.Object { keys, values } {
+        for i in 0..keys.view_of().len() {
+            if keys.view_of()[i] != key {
+                out.set(keys.view_of()[i], values.view_of()[i].clone())
+            } else if !placed {
+                out.set(key, field.clone())
+                placed = true
+            }
+        }
+    }
+    if !placed {
+        out.set(key, move field)
+    }
+    (move out).object()
+}
+
+fn without_field(value: std.json.Value, key: str) -> std.json.Value {
+    let out = Fields {}
+    if value is std.json.Value.Object { keys, values } {
+        for i in 0..keys.view_of().len() {
+            if keys.view_of()[i] != key {
+                out.set(keys.view_of()[i], values.view_of()[i].clone())
+            }
+        }
+    }
+    (move out).object()
+}
+
+// ---------------------------------------------------------------------------
+// Entries
+// ---------------------------------------------------------------------------
+
+/// Reads one entry. `None` for one without an ID, which nothing could follow.
+fn entry_of(value: std.json.Value) -> Option<Entry> {
+    let .Some(id) = text_at(value, "id") else { return .None }
+    .Some(Entry {
+        id
+        parent: text_at(value, "parentId").filter { parent => !parent.is_empty() }
+        kind: text_at(value, "type") ?? ""
+        timestamp: text_at(value, "timestamp") ?? ""
+        value: value.clone()
+    })
+}
+
+/// `entry` moved under another parent.
+fn under(entry: Entry, parent: Option<str>) -> Entry {
+    Entry {
+        id: entry.id.clone()
+        parent: parent.clone()
+        kind: entry.kind.clone()
+        timestamp: entry.timestamp.clone()
+        value: with_field(entry.value, "parentId", parent_value(parent))
+    }
+}
+
+fn parent_value(parent: Option<str>) -> std.json.Value {
+    if parent is .Some(id) { text_value(id) } else { std.json.Value.Null }
+}
+
+/// The role of the message `entry` holds, or `None` when it holds none.
+fn message_role(entry: Entry) -> Option<str> {
+    if entry.kind != "message" {
+        return .None
+    }
+    let .Some(message) = entry.value.get_view("message") else { return .None }
+    text_at(message, "role")
+}
+
+/// One line of a file. Blank and damaged lines are `None`.
+fn read_line(line: [u8]) -> Option<std.json.Value> {
+    let value = std.json.decode_value_bytes(line, MAX_NESTING) catch {
+        std.json.Bad { .. } => return .None,
+    }
+    if value.is_object() { .Some(value) } else { .None }
+}
+
+/// Whether `value` can be the first line of a session.
+fn is_header(value: std.json.Value) -> bool {
+    text_at(value, "type") == .Some("session") && text_at(value, "id").is_some()
+}
+
+// ---------------------------------------------------------------------------
+// IDs and times
+// ---------------------------------------------------------------------------
+
+/// A new entry ID: eight hex digits that `taken` doesn't have, or a whole UUID after 100 tries.
+fn new_entry_id(taken: Map<str, u64>) -> str needs { std.sys.Random } fails { SessionError } {
+    for _ in 0..100 {
+        let id = random_uuid()?[0..8].clone()
+        if !taken.contains(id) {
+            return id
+        }
+    }
+    random_uuid()?
+}
+
+fn random_uuid() -> str needs { std.sys.Random } fails { SessionError } {
+    let id = std.Uuid.v4() catch {
+        std.os.Errno { .. } => fail SessionError { message: "No random numbers for a new ID" }
+    }
+    id.text()
+}
+
+/// A new session ID, which sorts by when it was made.
+fn new_session_id() -> str needs { std.sys.Random, std.sys.Clock } fails { SessionError } {
+    let id = std.Uuid.v7() catch {
+        std.os.Errno { .. } => fail SessionError { message: "No random numbers for a new session ID" }
+    }
+    id.text()
+}
+
+/// Refuses a session ID that wouldn't be safe in a file name.
+pub fn check_session_id(id: str) fails { SessionError } {
+    let sound = !id.is_empty() && is_alphanumeric(id.byte(0)) && is_alphanumeric(id.byte(id.len() - 1))
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        sound = sound && (is_alphanumeric(c) || c == '-' || c == '_' || c == '.')
+    }
+    if !sound {
+        fail SessionError {
+            message: "Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character"
+        }
+    }
+}
+
+fn is_alphanumeric(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+/// Milliseconds since 1970 as JavaScript's `toISOString` writes them: always three digits after the second.
+pub fn iso_time(ms: i64) -> str {
+    let second = ms.div_floor(1000)
+    let shown = std.time.format_rfc3339(std.time.Timestamp { ns: second * 1_000_000_000 })
+    let thousandths = "${1000 + ms.rem_floor(1000)}"
+    "${shown[0..shown.len() - 1]}.${thousandths[1..]}Z"
+}
+
+/// The milliseconds `text` names, or `None` when it isn't a time.
+fn time_ms(text: str) -> Option<i64> {
+    let at = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => return .None }
+    .Some(at.ns.div_floor(1_000_000))
+}
+
+// ---------------------------------------------------------------------------
+// Older versions
+// ---------------------------------------------------------------------------
+
+/// Brings the lines of a file up to version 3 in place. True when anything had to change.
+fn migrate(mut lines: Vec<std.json.Value>) -> bool needs { std.sys.Random } fails { SessionError } {
+    if lines.is_empty() {
+        return false
+    }
+    // Version 1 didn't write its number.
+    let version = if lines[0].get_view("version") is .Some(number) { number.as_u64() ?? 1 } else { 1 }
+    if version >= VERSION {
+        return false
+    }
+    if version < 2 {
+        link_lines(mut lines)?
+    }
+    for i in 0..lines.len() {
+        if text_at(lines[i], "type") == .Some("session") {
+            lines[i] = with_field(lines[i], "version", std.json.Value.from_u64(VERSION))
+        } else if lines[i].get_view("message") is .Some(message) && text_at(message, "role") == .Some("hookMessage") {
+            // Version 2's name for a message from an extension.
+            let renamed = with_field(message, "role", text_value("custom"))
+            lines[i] = with_field(lines[i], "message", move renamed)
+        }
+    }
+    true
+}
+
+/// Version 1 to 2: a plain list becomes a tree, each entry under the one before it.
+fn link_lines(mut lines: Vec<std.json.Value>) needs { std.sys.Random } fails { SessionError } {
+    let taken: Map<str, u64> = Map.new()
+    let previous: Option<str> = .None
+    for i in 0..lines.len() {
+        if text_at(lines[i], "type") == .Some("session") {
+            continue
+        }
+        let id = new_entry_id(taken)?
+        taken.insert(id.clone(), i)
+        let linked = with_field(with_field(lines[i], "id", text_value(id)), "parentId", parent_value(previous))
+        // A compaction named the first entry it kept by position; now it goes by ID.
+        if linked.get_view("firstKeptEntryIndex") is .Some(position) && text_at(linked, "type") == .Some("compaction") {
+            let kept: Option<str> = if position.as_u64() is .Some(at) && at < i && text_at(lines[at], "type") != .Some("session") {
+                text_at(lines[at], "id")
+            } else {
+                .None
+            }
+            linked = without_field(linked, "firstKeptEntryIndex")
+            if kept is .Some(first) {
+                linked = with_field(linked, "firstKeptEntryId", text_value(first))
+            }
+        }
+        lines[i] = linked
+        previous = .Some(id)
+    }
+}
