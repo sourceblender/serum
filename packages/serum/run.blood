@@ -1,7 +1,7 @@
 /// serum — `serum run "<prompt>"`: one prompt through the LiteLLM gateway, streamed to stdout.
 ///
 /// Wiring (see docs/CLONE-MAP.md): the agent loop declares `needs { Stream, Tools, Hooks }`, so
-/// the CLI provides `Stream.LiteLLM` (serum.ai's provider over the `Wire` seam), `Tools.Builtin`
+/// the CLI provides `Stream.Completions` (serum.ai's provider over the `Wire` seam), `Tools.Builtin`
 /// (serum.tools) and `Hooks.None`. The loop runs in a `fork` while this function prints its events
 /// as they arrive, in both modes.
 namespace serum
@@ -17,8 +17,10 @@ pub struct RunArgs {
     pub prompt: str,
     @cli.Command(long: "mode", help: "Output mode: text streams tokens, json emits pi's JSONL events", default: "text")
     pub mode: str,
-    @cli.Command(long: "model", help: "Model id (default: LITELLM_MODEL)", default: "")
+    @cli.Command(long: "model", help: "Model id, part of one, or provider/id; :high and the like may follow (default: LITELLM_MODEL)", default: "")
     pub model: str,
+    @cli.Command(long: "provider", help: "Only look for the model at this provider", default: "")
+    pub provider: str,
     @cli.Command(long: "api-base", help: "Gateway base URL (default: LITELLM_API_BASE, alias LITELLM_BASE_URL)", default: "")
     pub api_base: str,
     @cli.Command(long: "api-key", help: "Gateway key (default: LITELLM_API_KEY)", default: "")
@@ -38,6 +40,8 @@ pub struct RunOptions {
     pub mode: str = "text",
     /// Reasoning effort; empty means the model's default.
     pub thinking: str = "",
+    /// Only look for the model at this provider; empty means all with a key.
+    pub provider: str = "",
     pub overrides: LiteLLMConfig = LiteLLMConfig {},
 }
 
@@ -46,6 +50,7 @@ pub fn RunArgs.options(args: RunArgs) -> RunOptions {
         prompt: args.prompt.clone(),
         mode: args.mode.clone(),
         thinking: args.thinking.clone(),
+        provider: args.provider.clone(),
         overrides: LiteLLMConfig {
             api_base: args.api_base.clone(),
             api_key: args.api_key.clone(),
@@ -111,7 +116,7 @@ pub fn effort_of(level: serum.agent.ThinkingLevel, model: serum.ai.Model) -> Opt
 // ---------------------------------------------------------------------------
 
 /// `serum.agent.Stream` over serum.ai's LiteLLM provider.
-pub layer Stream.LiteLLM(config: LiteLLMConfig): serum.agent.Stream needs { serum.ai.Wire, std.sys.Clock, std.tasks.Tasks } {
+pub layer Stream.Completions(config: LiteLLMConfig): serum.agent.Stream needs { serum.ai.Wire, std.sys.Clock, std.tasks.Tasks } {
     fn stream(
         model: serum.ai.Model,
         context: serum.ai.TranscriptContext,
@@ -245,10 +250,18 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     }
 
     let config = resolve_config(options.overrides.clone())
-    let problem = config_problem(config.clone())
-    if problem.len() > 0 {
-        std.sys.Stdio.eprintln("serum: ${problem}")
-        return 2
+    let chosen = choose_run_model(config, ModelAsk {
+        model: options.overrides.model.clone(),
+        provider: options.provider.clone(),
+        thinking: options.thinking.clone(),
+    }) catch {
+        NoSuchModel { message } => {
+            std.sys.Stdio.eprintln("serum: ${message}")
+            return 2
+        },
+    }
+    if chosen.warning is .Some(warning) {
+        std.sys.Stdio.eprintln("serum: ${warning}")
     }
 
     let blocks: Vec<serum.ai.UserBlock> = Vec.new()
@@ -271,10 +284,10 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         cwd: std.sys.Fs.resolve(".")?,
         home: std.sys.Env.var("HOME") ?? "/",
     }
-    let model = config_model(config, load_catalog(config, Refresh.WhenOld))
+    let model = chosen.model.clone()
     let shell = serum.tools.ShellOptions.from_env()
     let loop_config = serum.agent.LoopConfig {
-        thinking_level: run_level(options.thinking, model),
+        thinking_level: run_level(chosen.thinking, model),
         model,
     }
 
@@ -295,7 +308,7 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         let handle: std.tasks.Task<Vec<serum.ai.Message>, std.tasks.NoError> = fork {
             let event_out = event_sink.share()
             let messages = provide {
-                Stream.LiteLLM(config.clone()),
+                Stream.Completions(chosen.config.clone()),
                 serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}, shell),
                 serum.agent.Hooks.None,
             } {

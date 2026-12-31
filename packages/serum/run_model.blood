@@ -1,0 +1,102 @@
+/// serum — the model a run uses, and how to reach it (pi `main.ts` and `findInitialModel`).
+namespace serum
+
+pub struct RunModel {
+    pub model: serum.ai.Model,
+    /// The address and the key of the model's own provider. A key never goes to another one.
+    pub config: LiteLLMConfig,
+    /// The level that came with the model's name, or the one asked for.
+    pub thinking: str = "",
+    pub warning: Option<str> = Option.None,
+}
+
+/// Where a run without a model looks for one, in pi's order.
+const USUAL_FIRST: [str; 21] = [
+    "ant-ling", "nvidia", "deepseek", "groq", "cerebras", "zai", "zai-coding-cn", "moonshotai", "moonshotai-cn",
+    "huggingface", "together", "baseten", "kimi-coding", "qwen-token-plan", "qwen-token-plan-cn",
+    "qwen-token-plan-individual", "qwen-token-plan-individual-cn", "xiaomi", "xiaomi-token-plan-cn",
+    "xiaomi-token-plan-ams", "xiaomi-token-plan-sgp",
+]
+
+/// The model `ask` means among all the user has credentials for. Without one it's `LITELLM_MODEL`,
+/// then the usual model of the first provider with a key.
+pub fn choose_run_model(config: LiteLLMConfig, ask: ModelAsk) -> RunModel needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { NoSuchModel } {
+    if ask.model.is_empty() && !ask.provider.is_empty() {
+        fail NoSuchModel { message: "--provider requires --model (for example: --provider ${ask.provider} --model <pattern>)" }
+    }
+    let has_gateway = !config.api_base.is_empty() && !config.api_key.is_empty()
+    if ask.model.is_empty() && has_gateway && !config.model.is_empty() {
+        // `LITELLM_MODEL` is the gateway's own id, whatever else has a model of that name.
+        return RunModel { model: config_model(config, load_catalog(config, Refresh.WhenOld)), config: config.clone(), thinking: ask.thinking.clone() }
+    }
+    let catalogs = load_catalogs(config, Refresh.WhenOld)
+    if catalogs.is_empty() {
+        fail NoSuchModel { message: "${config_problem(config)}, and neither is a provider's key such as GROQ_API_KEY" }
+    }
+    let models: Vec<serum.ai.Model> = []
+    let names: Vec<str> = []
+    let trouble = ""
+    for catalog in catalogs {
+        names.push(catalog.provider.clone())
+        if catalog.failure is .Some(why) {
+            trouble.push(" (${catalog.provider}: ${why})")
+        }
+        for model in catalog.models {
+            models.push(model.clone())
+        }
+    }
+    if ask.model.is_empty() {
+        let usual = usual_run_model(models) ?? fail NoSuchModel { message: "No model given. Use --model, or --list-models to see available models.${trouble}" }
+        return reach(usual, config, ask.thinking)
+    }
+    // With nothing but a gateway, every name is the gateway's.
+    let provider = if ask.provider.is_empty() && names == ["litellm"].to_vec() { "litellm" } else { ask.provider.clone() }
+    let choice = choose_model(models, ModelAsk { model: ask.model.clone(), provider: provider.clone(), thinking: ask.thinking.clone(), with_keys: names }) catch {
+        NoSuchModel { message } => {
+            if has_gateway && std.text.lower(provider) == "litellm" {
+                return unlisted_gateway_model(config, ask.model, ask.thinking)
+            }
+            fail NoSuchModel { message: "${message}${trouble}" }
+        },
+    }
+    // `--thinking` beats the level after a name.
+    let thinking = if ask.thinking.is_empty() { choice.thinking ?? "" } else { ask.thinking.clone() }
+    if choice.warning.is_some() && choice.model.provider == "litellm" {
+        return unlisted_gateway_model(config, choice.model.id, thinking)
+    }
+    RunModel { warning: choice.warning.clone(), ..reach(choice.model, config, thinking) }
+}
+
+/// An id the gateway doesn't list. Its other models say nothing about this one, so nothing is assumed.
+fn unlisted_gateway_model(config: LiteLLMConfig, id: str, thinking: str) -> RunModel {
+    let own = LiteLLMConfig { model: id.clone(), ..config.clone() }
+    RunModel { model: config_model(own, Catalog {}), config: own, thinking: thinking.clone() }
+}
+
+/// `model` with the address and key of the provider it belongs to.
+fn reach(model: serum.ai.Model, config: LiteLLMConfig, thinking: str) -> RunModel needs { std.sys.Env } {
+    let own = if model.provider == "litellm" {
+        LiteLLMConfig { model: model.id.clone(), ..config.clone() }
+    } else {
+        // The gateway's transport exceptions stay the gateway's.
+        LiteLLMConfig { api_base: model.base_url.clone(), api_key: provider_key(model.provider), model: model.id.clone() }
+    }
+    RunModel { model: model.clone(), config: own, thinking: thinking.clone() }
+}
+
+fn usual_run_model(models: Vec<serum.ai.Model>) -> Option<serum.ai.Model> {
+    for name in USUAL_FIRST {
+        for model in models {
+            if model.provider == name && model.id == usual_model(name) {
+                return Option.Some(model.clone())
+            }
+        }
+    }
+    // The usual one may be gone. A gateway has none: which of its models to pay for is the user's call.
+    for model in models {
+        if model.provider != "litellm" {
+            return Option.Some(model.clone())
+        }
+    }
+    Option.None
+}
