@@ -93,6 +93,44 @@ a plain list and the `+`/`-` kind don't mix. serum tells you so and stops.
 
 taking away `write` and `edit` doesn't make it harmless. `bash` can write files too.
 
+## teach it something once
+
+a **skill** is a folder with a `SKILL.md` in it: what it's for at the top, how to do it below. put yours in
+`~/.serum/agent/skills`:
+
+```markdown
+---
+name: house-style
+description: How this team writes commit messages. Use whenever you write one.
+---
+every commit message starts with a verb and fits on one line.
+```
+
+the model only sees the name and the description, and reads the rest when a task calls for it. so the
+description does the work. say when to use it. to skip the guessing, name it:
+
+```sh
+serum run "/skill:house-style write one for the last change"
+```
+
+skills in `~/.agents/skills`, which other agents use too, work as well.
+
+a **prompt file** is a prompt you're tired of typing. save it as `~/.serum/agent/prompts/words.md`:
+
+```markdown
+Read $1 and answer with only the number of words in it.
+```
+
+```sh
+serum run "/words notes.txt"
+```
+
+`$1` is the first word after the name, `$@` is all of them, and `${2:-something}` has a fallback.
+
+`--skill` and `--prompt-template` load one from anywhere. `--no-skills` and `--no-prompt-templates` leave
+yours at home. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
+give your agent instructions without asking you first.
+
 ## choose how hard it thinks
 
 ```sh

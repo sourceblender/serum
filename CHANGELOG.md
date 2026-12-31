@@ -24,6 +24,9 @@ nothing has been released yet, so everything is under "Unreleased", including us
   go on with one; `--name`, `--session-dir` and `--no-session` say how it's kept.
 - `serum run` sums up the older part of a conversation that is nearly too long for its model, and asks
   again when a request was refused for its length.
+- `serum run` tells the model of the skills in `~/.serum/agent/skills` and `~/.agents/skills`, and
+  `/skill:name` puts one in the prompt. `/name` becomes the text of `~/.serum/agent/prompts/name.md`.
+  `--skill` and `--prompt-template` load others; `--no-skills` and `--no-prompt-templates` leave yours out.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
 - Built-in tools: `read`, `bash`, `edit` and `write` by default, plus `grep`, `find`
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.

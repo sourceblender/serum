@@ -123,8 +123,8 @@ See [README.md](README.md) for how to read and update a row.
 | C93 | todo | `-e`, `--extension <path>` loads an extension file, directory, package source or `builtin:<name>`, and can repeat. | cli.md:190, packages.md:7 | ca/args, ca/resource-loader, ca/package-manager | Extensions are TypeScript or JavaScript |
 | C94 | todo | `-ne`, `--no-extensions` disables discovered, configured and built-in extensions while explicit -e paths still load. | cli.md:190 | ca/args, ca/resource-loader | - |
 | C95 | todo | `--no-mcp` turns off built-in MCP for the run: no servers, tools or /mcp. | cli.md:190 | ca/args, ca/resource-loader | - |
-| C96 | todo | `--skill <path>` loads a skill file or directory and can repeat. | cli.md:190 | ca/args, ca/resource-loader | - |
-| C97 | todo | `-ns`, `--no-skills` disables discovered and configured skills while --skill paths still load. | cli.md:190 | ca/args, ca/resource-loader | - |
+| C96 | matched | `--skill <path>` loads a skill file or directory and can repeat. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
+| C97 | matched | `-ns`, `--no-skills` disables discovered and configured skills while --skill paths still load. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
 | C98 | todo | `--prompt-template <path>` loads a template file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |
 | C99 | todo | `-np`, `--no-prompt-templates` disables discovered and configured templates while explicit paths still load. | cli.md:190 | ca/args | Test covers parsing only |
 | C100 | todo | `--theme <path>` loads a theme file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |
