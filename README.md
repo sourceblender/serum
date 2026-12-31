@@ -61,6 +61,8 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 
 - **memory.** `serum run` saves every conversation under `~/.serum/agent/sessions`. `-c` picks up the
   last one in this folder, `--session` any other, `--fork` a copy. `--no-session` leaves no witnesses.
+- **a long memory, summarized.** when a conversation is nearly too long for the model, `serum run` sums up
+  the older part and carries on. so do we, most mornings.
 
 ## what doesn't, yet
 
