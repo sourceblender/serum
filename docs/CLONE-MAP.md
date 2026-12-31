@@ -164,13 +164,28 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `usage.input` (455 vs serum's 44 for PROMPT_1: pi sends its preamble, serum sends nothing).
 - 2026-12-31 — `serum.tools`: **`read` for text files is live in `serum run`** (pi
   `core/tools/{read,truncate,path-utils}.ts`), through the `Tools.Builtin(place)` layer. Images are
-  the next slice: until then an image is read as text, and the description doesn't offer them.
+  covered in the next entry.
   - `offset` and `limit` must be whole numbers and `limit` must not be negative. pi slices with
     whatever it gets (`limit: -1` drops the last line and then suggests `offset=0`); here the model
     gets an error it can act on.
   - File errors keep Node's wording (`ENOENT: no such file or directory, access '…'`).
   - `Tools.execute` has no abort signal yet, so a read can't be cancelled midway.
   - POSIX paths only: pi's Git Bash and WSL drive paths are not ported.
+- 2026-12-31 — `serum.tools`: **`read` attaches images** (pi `utils/{mime,image-process,image-resize-core,exif-orientation}.ts`),
+  on Blood's `image` package. `image.normalize` looked ready-made, but its size rules differ from
+  pi's and it ignores photo rotation, so only the codecs and the resizer are used. Divergences:
+  - PNG or JPEG is still "whichever is smaller", but Blood's PNGs are smaller than pi's, so it picks
+    PNG more often.
+  - A transparent picture sent as JPEG goes on white. Pi shows the colour hidden under the
+    transparency.
+  - A file that is cut off is left out with pi's own "Image omitted" note. Pi's decoder accepts some
+    of these and sends the damaged file on.
+  - A very thin picture is never scaled to a height or width of 0; pi leaves it out.
+  - Not ported yet: a model's own size limits (`inputLimits.images.resize`) and the user-only warning
+    that the model can't see images. Both need a model catalog.
+- 2026-12-31 — `serum.ai`: a model without image input gets pi's "(image omitted: ...)" notes
+  (`api/transform-messages.ts`). `serum run` still treats every model as text-only, because nothing
+  reads what the gateway knows about it, so for now the notes are what models get.
 - 2026-12-31 — `serum.schema`: **JSON Schema (drafts 2020-12 and 7) with pi's messages and argument
   repair** (pi `packages/schema`). `packages/schema/fixtures/` holds pi's answers to the JSON Schema
   project's test suite and to every call pi's own schema tests make. Divergences:

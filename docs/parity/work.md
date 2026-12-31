@@ -14,9 +14,9 @@ See [README.md](README.md) for how to read and update a row.
 | W4 | matched | If the first selected line alone is over 50KB, read returns no text but a notice with its size and a bash `sed \| head -c` command to use instead | - | ca/tools | Serum: `tools/read_tests.blood` |
 | W5 | matched | An `offset` past the end fails with `Offset N is beyond end of file (T lines total)` | - | ca/tools | Serum: `tools/read_tests.blood` |
 | W6 | matched | Read streams large text files with bounded memory instead of loading the whole file | - | ca/read-streaming | Serum: `tools/read_tests.blood`; a 200MB file reads in under 3MB |
-| W7 | todo | Read detects jpg, png, gif, webp and bmp by file content, not extension, and returns the image as an attachment | - | ca/tools | bmp is converted to png |
-| W8 | todo | Read resizes images to the current model's inline limits (2000x2000 by default) unless `images.autoResize` is off | - | ca/image-resize-callers, ca/image-process, ca/image-processing, ca/tools, ca/image-resize-worker-teardown | image codec is a runtime dependency |
-| W9 | todo | Read returns a text note instead of an image when the image cannot be processed | - | ca/tools, ca/image-process | - |
+| W7 | matched | Read detects jpg, png, gif, webp and bmp by file content, not extension, and returns the image as an attachment | - | ca/tools | bmp is converted to png. Serum: `tools/image_tests.blood`, `tools/read_tests.blood`, 40,000 file headers and 119 pictures against pi |
+| W8 | todo | Read resizes images to the current model's inline limits (2000x2000 by default) unless `images.autoResize` is off | - | ca/image-resize-callers, ca/image-process, ca/image-processing, ca/tools, ca/image-resize-worker-teardown | Serum resizes by pi's rules at the default limits; the model's own limits and `images.autoResize` are still missing |
+| W9 | different | Read returns a text note instead of an image when the image cannot be processed | - | ca/tools, ca/image-process | Serum also leaves out some damaged files that pi sends on. Serum: `a damaged image is left out with a note` |
 | W10 | todo | With `images.blockImages` on, images are replaced before they reach the model | - | ca/block-images | setting documented in the settings lane |
 | W11 | todo | Aborting a read rejects it with `Operation aborted` | - | ca/read-streaming | from src/core/tools/read.ts |
 | W12 | todo | The read call display shows the requested line range next to the path | - | ca/read-line-range-display | terminal rendering |

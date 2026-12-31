@@ -1,0 +1,163 @@
+/// Mirrors pi `test/image-process.test.ts`, `test/image-processing.test.ts` and the image cases of
+/// `test/tools.test.ts`. Pictures are made here instead of stored.
+namespace serum.tools
+
+/// A picture of one colour.
+fn plain(w: u32, h: u32, rgba: [u8; 4]) -> image.Image {
+    let pixels: Vec<u8> = []
+    for _ in 0..w.to_u64() * h.to_u64() {
+        for channel in 0..4 {
+            pixels.push(rgba[channel])
+        }
+    }
+    image.Image { w, h, pixels }
+}
+
+/// A picture that PNG cannot make much smaller.
+fn noisy(w: u32, h: u32, alpha: u8) -> image.Image {
+    let picture = plain(w, h, [0, 0, 0, alpha])
+    let seed: u64 = 1
+    for i in 0..picture.pixels.len() {
+        if i % 4 != 3 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            picture.pixels[i] = (seed / 65536 % 256).to_u8()
+        }
+    }
+    picture
+}
+
+/// `"<type> <hints>"`, or the message.
+fn told(prepared: PreparedImage) -> str {
+    match prepared {
+        .Ready { mime_type, hints, .. } => std.text.join([mime_type.clone(), std.text.join(hints, " ")], " ").trim(),
+        .Omitted { message } => message.clone(),
+    }
+}
+
+/// The picture inside a prepared image.
+fn sent(prepared: PreparedImage) -> image.Image fails { image.Error, std.Malformed } {
+    let data = match prepared {
+        .Ready { data, .. } => data.clone(),
+        .Omitted { .. } => "",
+    }
+    decode_image(std.enc.base64_decode_vec(std.bytes.of_str(data), std.enc.Base64.Standard)?)?
+}
+
+/// A JPEG two pixels wide and one high that its camera held sideways. The XMP segment comes first,
+/// as phones write it.
+fn sideways_jpeg(orientation: u8) -> Vec<u8> fails { image.Error } {
+    let picture = plain(2, 1, [255, 0, 0, 255])
+    picture.pixels[4] = 0
+    picture.pixels[6] = 255
+    let jpeg = image.jpeg_encode(picture, 95)?
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(jpeg.view_of()[0..2])
+    file.push_bytes(b"\xFF\xE1\x00\x1Fhttp://ns.adobe.com/xap/1.0/\0")
+    file.push_bytes(b"\xFF\xE1\x00\x22Exif\0\0II\x2A\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0")
+    file.push_bytes([orientation, 0, 0, 0, 0, 0, 0, 0])
+    file.push_bytes(jpeg.view_of()[2..])
+    file.view_of().to_vec()
+}
+
+test "image types come from the first bytes" {
+    assert image_type(b"GIF87a") == .Some("image/gif")
+    assert image_type(b"GIF89a") == .Some("image/gif")
+    assert image_type(b"RIFF\0\0\0\0WEBP") == .Some("image/webp")
+    assert image_type([0xFF, 0xD8, 0xFF, 0xE0]) == .Some("image/jpeg")
+    assert image_type([0xFF, 0xD8, 0xFF, 0xF7]) == .None
+    let red = plain(1, 1, [255, 0, 0, 255])
+    assert image_type(image.png_encode(red)?) == .Some("image/png")
+    assert image_type(image.bmp_encode(red)?) == .Some("image/bmp")
+    assert image_type(b"BMW makes cars, and this is a sentence.") == .None
+    assert image_type(b"definitely not a png") == .None
+    assert image_type([]) == .None
+}
+
+test "an animated PNG is not an image to read" {
+    let png = image.png_encode(plain(1, 1, [255, 0, 0, 255]))?
+    let animated = png.view_of()[0..33].to_vec()
+    for b in b"\0\0\0\x08acTL\0\0\0\x01\0\0\0\0\0\0\0\0" {
+        animated.push(b)
+    }
+    assert image_type(animated) == .None
+}
+
+test "an image within the limits is sent as it is" {
+    let png = image.png_encode(plain(2, 2, [255, 0, 0, 255]))?
+    let expected = base64(png)
+    match prepare_image(png, "image/png", ImageOptions {}) {
+        .Ready { data, mime_type, hints } => {
+            assert data == expected
+            assert mime_type == "image/png"
+            assert hints.is_empty()
+        },
+        .Omitted { message } => fail serum.agent.ToolError { message },
+    }
+}
+
+test "BMP becomes PNG with or without resizing" {
+    let bmp = image.bmp_encode(plain(1, 1, [255, 0, 0, 255]))?
+    let hint = "image/png [Image converted from image/bmp to image/png.]"
+    assert told(prepare_image(bmp.clone(), "image/bmp", ImageOptions {})) == hint
+    assert told(prepare_image(bmp, "image/bmp", ImageOptions { auto_resize: false })) == hint
+    assert told(prepare_image(std.bytes.of_str("BM"), "image/bmp", ImageOptions {})) == "[Image omitted: could not be converted to a supported inline image format.]"
+}
+
+test "an image over the size limits is shrunk and says how to map coordinates" {
+    let wide = image.png_encode(plain(100, 40, [0, 0, 255, 255]))?
+    let prepared = prepare_image(wide, "image/png", ImageOptions { max_width: 50, max_height: 50 })
+    assert told(prepared) == "image/png [Image: original 100x40, displayed at 50x20. Multiply coordinates by 2.00 to map to original image.]"
+    let picture = sent(prepared)?
+    assert picture.w == 50
+    assert picture.h == 20
+    let line = image.png_encode(plain(400, 1, [0, 0, 255, 255]))?
+    assert sent(prepare_image(line, "image/png", ImageOptions { max_width: 50 }))?.h == 1
+}
+
+test "an image over the byte limit is shrunk until it fits or left out" {
+    let png = image.png_encode(noisy(200, 200, 255))?
+    let limit = base64_len(png) / 40
+    let prepared = prepare_image(png.clone(), "image/png", ImageOptions { max_bytes: limit })
+    let picture = sent(prepared)?
+    assert picture.w < 200
+    assert prepared is .Ready { data, .. } && data.len() < limit
+    assert told(prepare_image(png, "image/png", ImageOptions { max_bytes: 1 })) == "[Image omitted: could not be resized below the inline image size limit.]"
+}
+
+test "a resized photo is sent as JPEG when that is smaller" {
+    let photo = image.png_encode(noisy(120, 80, 255))?
+    assert told(prepare_image(photo, "image/png", ImageOptions { max_width: 100 })).starts_with("image/jpeg ")
+}
+
+test "transparency turns white in a JPEG" {
+    let clear = smallest_encoding(noisy(40, 40, 10), ImageOptions { jpeg_quality: 10 })?
+    let .Some(encoded) = clear else { fail serum.agent.ToolError { message: "nothing fits" } }
+    assert encoded.1 == "image/jpeg"
+    assert decode_image(encoded.0)?.pixels[0] > 200
+}
+
+test "a photo is turned the way its camera says" {
+    let upright_photo = upright(decode_image(sideways_jpeg(1)?)?, sideways_jpeg(1)?)
+    assert upright_photo.w == 2
+    let turned = upright(decode_image(sideways_jpeg(6)?)?, sideways_jpeg(6)?)
+    assert turned.w == 1
+    assert turned.h == 2
+}
+
+/// Six pixels numbered in reading order, turned: what each orientation puts where.
+test "every orientation moves pixels to the right place" {
+    let turned: Vec<str> = []
+    for turn in 1..=8 {
+        let numbered = plain(3, 2, [0, 0, 0, 255])
+        for i in 0..6 {
+            numbered.pixels[i * 4] = i.to_u8()
+        }
+        let result = upright(numbered, sideways_jpeg(turn.to_u8())?)
+        let row = "${result.w}x${result.h}:"
+        for i in 0..6 {
+            row.push("${result.pixels[i * 4]}")
+        }
+        turned.push(row)
+    }
+    assert turned == ["3x2:012345", "3x2:210543", "3x2:543210", "3x2:345012", "2x3:031425", "2x3:304152", "2x3:524130", "2x3:251403"]
+}

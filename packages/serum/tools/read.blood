@@ -1,6 +1,6 @@
-/// serum.tools — the `read` tool for text files (pi `core/tools/read.ts`).
+/// serum.tools — the `read` tool (pi `core/tools/read.ts`).
 ///
-/// The file is read in chunks and only what can be shown is kept, so memory does not grow with it.
+/// A text file is read in chunks and only what can be shown is kept, so memory does not grow with it.
 namespace serum.tools
 
 const READ_CHUNK: u64 = 65536
@@ -10,9 +10,11 @@ pub fn read_tool() -> serum.agent.AgentTool {
     serum.agent.AgentTool {
         name: "read",
         label: "read",
-        description: "Read the contents of a file. For text files, output is truncated to $DEFAULT_MAX_LINES lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+        description: "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to $DEFAULT_MAX_LINES lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
         parameters: schema(r#"{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"Path to the file to read (relative or absolute)"},"offset":{"type":"number","description":"Line number to start reading from (1-indexed)"},"limit":{"type":"number","description":"Maximum number of lines to read"}}}"#),
-        output_schema: .Some(schema(r#"{"type":"string"}"#)),
+        output_schema: .Some(schema(r#"{"anyOf":[{"type":"string"},{"type":"object","required":["type","data","mimeType","note"],"properties":{"type":{"type":"string","const":"image"},"data":{"type":"string"},"mimeType":{"type":"string"},"note":{"type":"string"}}}]}"#)),
+        snippet: .Some("Read file contents"),
+        guidelines: ["Use read to examine files instead of cat or sed."],
     }
 }
 
@@ -80,8 +82,8 @@ fn LineSelection.truncated(s: LineSelection) -> TruncationResult {
     TruncationResult { total_lines, total_bytes: s.bytes, ..truncate_head(s.shown, TruncationOptions {}) }
 }
 
-/// Reads one text file (pi `createReadToolDefinition().execute`).
-pub fn read_file(args: std.json.Value, place: Place) -> serum.agent.AgentToolResult needs { std.sys.Fs } fails { serum.agent.ToolError } {
+/// Reads one file (pi `createReadToolDefinition().execute`).
+pub fn read_file(args: std.json.Value, place: Place, images: ImageOptions) -> serum.agent.AgentToolResult needs { std.sys.Fs } fails { serum.agent.ToolError } {
     let path = args.get_first_view("path")
     let written = if path is .Some(v) { v.as_str() ?? "" } else { "" }
     let offset = whole_number(args, "offset")?
@@ -94,6 +96,10 @@ pub fn read_file(args: std.json.Value, place: Place) -> serum.agent.AgentToolRes
     let end: u64 = if limit is .Some(n) { start.saturating_add(n.to_u64()) } else { std.u64.MAX }
 
     let file = find_file(written, place)?
+    if image_type(first_bytes(file.absolute)?) is .Some(mime_type) {
+        let bytes = std.sys.Fs.read(file.absolute) catch { e => fail io_failure(e, "open '${file.absolute}'") }
+        return image_result(prepare_image(move bytes, mime_type, images), file.spelling, mime_type)
+    }
     let selection = LineSelection { start, end }
     select_lines(file.absolute, mut selection)?
 
@@ -129,6 +135,64 @@ pub fn read_file(args: std.json.Value, place: Place) -> serum.agent.AgentToolRes
         },
         structured_content: .Some(std.json.Value.Str { value: text }),
     }
+}
+
+/// What the model gets for an image. The note names the file: after several reads it could not
+/// otherwise tell which image is which.
+fn image_result(prepared: PreparedImage, spelling: str, found_type: str) -> serum.agent.AgentToolResult {
+    match prepared {
+        .Omitted { message } => {
+            let note = "Read image file $spelling [$found_type]\n$message"
+            serum.agent.AgentToolResult {
+                content: [serum.ai.UserBlock.Text { text: note.clone() }],
+                structured_content: .Some(std.json.Value.Str { value: note }),
+            }
+        },
+        .Ready { data, mime_type, hints } => {
+            let note = "Read image file $spelling [$mime_type]"
+            for hint in hints {
+                note.push("\n$hint")
+            }
+            let output = ImageOutput { type_: "image", data: data.clone(), mime_type: mime_type.clone(), note: note.clone() }
+            serum.agent.AgentToolResult {
+                content: [
+                    serum.ai.UserBlock.Text { text: note },
+                    serum.ai.UserBlock.Image { data: data.clone(), mime_type: mime_type.clone() },
+                ],
+                structured_content: .Some(schema(std.json.encode(output))),
+            }
+        },
+    }
+}
+
+/// An image for programmatic callers (pi `ReadToolOutput`).
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ImageOutput {
+    @std.Json(rename: "type")
+    type_: str,
+    data: str,
+    mime_type: str,
+    note: str,
+}
+
+/// Enough of a regular file to tell an image from text; empty for anything else. A pipe isn't even
+/// opened: its writer would send to this reader and be gone before the text is read.
+fn first_bytes(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { serum.agent.ToolError } {
+    let start = std.bytes.Bytes.with_capacity(IMAGE_SNIFF_BYTES)
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { e => fail io_failure(e, "open '$path'") }
+    if stat.kind != std.sys.FileKind.File {
+        return start
+    }
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { e => fail io_failure(e, "open '$path'") }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    while start.len() < IMAGE_SNIFF_BYTES {
+        let read = std.sys.Fs.read_some(fd, mut start) catch { e => fail io_failure(e, "read") }
+        if read == 0 {
+            break
+        }
+    }
+    start
 }
 
 /// An optional whole-number argument. The declared type is `number`, as in pi.
