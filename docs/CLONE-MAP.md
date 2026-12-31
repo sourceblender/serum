@@ -529,3 +529,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   pi's own functions. Notes:
   - A proxy's address with a `?` in it keeps that after the path, for both APIs, as pi does.
   - Not here yet: a Foundry model of your own (it goes in `models.json`) and OpenAI's grammar tools.
+- 2026-12-31 — `serum.ai` (`packages/ai/mistral.blood`): **Mistral**, with an API of its own (pi
+  `api/mistral-conversations.ts` and `catalog/providers/mistral.ts`). The call ids, tool results and thinking
+  settings follow pi-blood's [`mistral.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/mistral.blood)
+  at `29ad5c4`; the stream is on our own stream state. From the same models.dev file pi and Serum make the same
+  24 models, and all 53 requests to them, at every thinking level, are the same. 12,000 random conversations and
+  answers went through both: requests, events and replies are the same. Notes:
+  - An HTTP error reads as it does for our other providers, `HTTP 429 from the provider: …`. pi has a wording of
+    its own here.
+  - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
+  - Not here yet: strict tools and a tool choice.

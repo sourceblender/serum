@@ -1,0 +1,469 @@
+/// serum.ai — Mistral's own chat API (pi `api/mistral-conversations.ts` and `catalog/providers/mistral.ts`).
+///
+/// Part of it is from pi-blood's `src/mistral.blood` (MIT, see NOTICE and docs/CLONE-MAP.md).
+namespace serum.ai
+
+const MISTRAL_API: str = "mistral-conversations"
+
+// ---------------------------------------------------------------------------
+// The catalog
+// ---------------------------------------------------------------------------
+
+/// A model of Mistral's own list. One with efforts takes them; another that thinks is only told to.
+fn mistral_model(move model: Model, effort_levels: Vec<LevelWord>) -> Model {
+    // Cached input costs a tenth, unless models.dev knows better.
+    let cached = model.cost.cache_read ?? (dearer(model.cost.input, 0.1) ?? 0.0)
+    Model { thinking_level_map: effort_levels.clone(), cost: ModelCost { cache_read: Option.Some(cached), ..model.cost }, ..model }
+}
+
+// ---------------------------------------------------------------------------
+// Tool call ids
+// ---------------------------------------------------------------------------
+
+/// Mistral takes only ids of nine letters and digits.
+const MISTRAL_ID_LENGTH: u64 = 9
+
+/// The id Mistral knows `id` by (pi `deriveMistralToolCallId`). Another `attempt` makes another one.
+fn mistral_call_id(id: str, attempt: u64) -> str {
+    let plain = letters_and_digits(id)
+    if attempt == 0 && plain.len() == MISTRAL_ID_LENGTH {
+        return plain
+    }
+    let seed = if plain.is_empty() { id.clone() } else { plain }
+    let hash = short_hash(if attempt == 0 { seed } else { "$seed:$attempt" })
+    hash[0..std.num.min<u64>(MISTRAL_ID_LENGTH, hash.len())].clone()
+}
+
+fn letters_and_digits(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' {
+            out.push(text[i..i + 1])
+        }
+    }
+    out
+}
+
+/// New ids for the calls other models made, no two the same.
+fn mistral_ids(model: Model, messages: Vec<Message>) -> std.Map<str, str> {
+    let ids: std.Map<str, str> = std.Map.new()
+    let taken: std.Set<str> = std.Set.new()
+    for message in messages {
+        let .Assistant(reply) = message else { continue }
+        if reply.provider == model.provider && reply.api == model.api && reply.model == model.id {
+            continue
+        }
+        for block in reply.content {
+            let .ToolCall { id, .. } = block else { continue }
+            if ids.contains(id) {
+                continue
+            }
+            let attempt: u64 = 0
+            while taken.contains(mistral_call_id(id, attempt)) {
+                attempt += 1
+            }
+            let made = mistral_call_id(id, attempt)
+            taken.insert(made.clone())
+            ids.insert(id.clone(), made)
+        }
+    }
+    ids
+}
+
+// ---------------------------------------------------------------------------
+// The request
+// ---------------------------------------------------------------------------
+
+/// Mistral's address has no version, so it's added here. Pi drops what comes after a `?`.
+fn mistral_url(model: Model) -> str {
+    let query_at = model.base_url.find("?") catch { NotFound => model.base_url.len() }
+    with_path(model.base_url[0..query_at], "/v1/chat/completions")
+}
+
+/// The model's own headers, and the session's when it has none by that name.
+fn mistral_headers(model: Model, options: RequestOptions) -> Vec<(str, str)> {
+    let out = model.headers.map { header => (std.text.lower(header.0), header.1.clone()) }
+    let session = options.session() ?? ""
+    if !session.is_empty() && !out.any({ header => header.0 == "x-affinity" }) {
+        out.push(("x-affinity", session))
+    }
+    out
+}
+
+/// The JSON body (pi `buildChatPayload` and `toMistralWirePayload`).
+pub fn build_mistral_body(model: Model, context: TranscriptContext, options: RequestOptions) -> str {
+    // Only a model that says so takes system messages later on.
+    let later = model.compat.supports_later_system_messages == Option.Some(true)
+    let sent = if later { context.messages.clone() } else { collapse_system_messages(context.messages) }
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("stream", "true")
+    body.set("messages", litellm_json_array(convert_to_mistral(model, sent)))
+    let tools = current_tools(context.messages).map { tool =>
+        "{\"type\":\"function\",\"function\":{\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"parameters\":${tool.parameters.encode()},\"strict\":false}}"
+    }
+    if !tools.is_empty() {
+        body.set("tools", litellm_json_array(tools))
+    }
+    if options.temperature is .Some(value) {
+        body.set("temperature", litellm_json_float(value))
+    }
+    let ceiling = if options.max_tokens > 0 { options.max_tokens } else { model.max_tokens ?? 0 }
+    if ceiling > 0 {
+        body.set("max_tokens", litellm_json_number(fit_answer(model, context.messages, ceiling)))
+    }
+    if mistral_thinking(model, options) is .Some((field, word)) {
+        body.set(field, litellm_json_string(word))
+    }
+    let session = options.session() ?? ""
+    if !session.is_empty() {
+        body.set("prompt_cache_key", litellm_json_string(session))
+    }
+    body.text()
+}
+
+/// How `model` is asked to think, or not to: a field and its value.
+fn mistral_thinking(model: Model, options: RequestOptions) -> Option<(str, str)> {
+    if model.abilities.reasoning != Option.Some(true) {
+        return Option.None
+    }
+    let level = match options.reasoning_effort { .Some(asked) => clamp_thinking_level(model, asked), .None => "off" }
+    if model.thinking_level_map.is_empty() {
+        return if level == "off" { Option.None } else { Option.Some(("prompt_mode", "reasoning")) }
+    }
+    let word: Option<str> = match level_entry(model, level) { .Some(entry) => entry.word.clone(), .None => Option.None }
+    match word {
+        .Some(known) => Option.Some(("reasoning_effort", known)),
+        .None => if level == "off" { Option.None } else { Option.Some(("reasoning_effort", "high")) },
+    }
+}
+
+/// The conversation as Mistral's messages (pi `toChatMessages`).
+fn convert_to_mistral(model: Model, messages: Vec<Message>) -> Vec<str> {
+    let out: Vec<str> = []
+    let ids = mistral_ids(model, messages)
+    let first = true
+    // Images are notes by now for a model that can't see them.
+    for message in transform_messages(messages, model, { id, _ => ids.lookup(id) ?? id.clone() }) {
+        let one = ObjBuilder {}
+        match message {
+            .System(system) => {
+                let text = if first { system_message_text(system) } else { system_update_text(system) }
+                if !text.is_empty() {
+                    one.set("role", "\"system\"")
+                    one.set("content", litellm_json_string(text))
+                }
+            }
+            .User(user) => {
+                let content = match user.content {
+                    .Plain { text } => litellm_json_string(text),
+                    .Blocks { blocks } => if blocks.is_empty() { "" } else { litellm_json_array(mistral_parts(blocks)) },
+                }
+                if !content.is_empty() {
+                    one.set("role", "\"user\"")
+                    one.set("content", content)
+                }
+            }
+            .Assistant(reply) => {
+                let (parts, calls) = mistral_reply(reply)
+                if !parts.is_empty() || !calls.is_empty() {
+                    one.set("role", "\"assistant\"")
+                    one.set("prefix", "false")
+                }
+                if !parts.is_empty() {
+                    one.set("content", litellm_json_array(parts))
+                }
+                if !calls.is_empty() {
+                    one.set("tool_calls", litellm_json_array(calls))
+                }
+            }
+            .ToolResult(result) => {
+                let (text, has_images) = tool_result_text(result.content)
+                let said = if !text.trim().is_empty() { text.trim() } else if has_images { "(see attached image)" } else { "(no tool output)" }
+                let parts = [mistral_text("${if result.is_error { "[tool error] " } else { "" }}$said")].to_vec()
+                for image in mistral_parts(result.content.filter { block => block is .Image { .. } }) {
+                    parts.push(image.clone())
+                }
+                one.set("role", "\"tool\"")
+                one.set("name", litellm_json_string(result.tool_name))
+                one.set("content", litellm_json_array(parts))
+                one.set("tool_call_id", litellm_json_string(result.tool_call_id))
+            }
+        }
+        first = false
+        if !one.entries.is_empty() {
+            out.push(one.text())
+        }
+    }
+    out
+}
+
+fn mistral_text(text: str) -> str {
+    "{\"type\":\"text\",\"text\":${litellm_json_string(text)}}"
+}
+
+fn mistral_parts(blocks: Vec<UserBlock>) -> Vec<str> {
+    blocks.map { block =>
+        match block {
+            .Text { text } => mistral_text(text),
+            .Image { data, mime_type } => "{\"type\":\"image_url\",\"image_url\":${litellm_json_string("data:$mime_type;base64,$data")}}",
+        }
+    }
+}
+
+/// What a reply said, and the calls it made.
+fn mistral_reply(reply: AssistantMessage) -> (Vec<str>, Vec<str>) {
+    let parts: Vec<str> = []
+    let calls: Vec<str> = []
+    for block in reply.content {
+        match block {
+            .Text { text, .. } => {
+                if !text.trim().is_empty() {
+                    parts.push(mistral_text(text))
+                }
+            }
+            .Thinking { thinking, .. } => {
+                if !thinking.trim().is_empty() {
+                    parts.push("{\"type\":\"thinking\",\"thinking\":[${mistral_text(thinking)}]}")
+                }
+            }
+            .ToolCall { id, name, arguments, .. } => {
+                let given = if arguments.is_object() { arguments.encode() } else { "{}" }
+                calls.push("{\"id\":${litellm_json_string(id)},\"type\":\"function\",\"function\":{\"name\":${litellm_json_string(name)},\"arguments\":${litellm_json_string(given)}},\"index\":0}")
+            }
+        }
+    }
+    (parts, calls)
+}
+
+// ---------------------------------------------------------------------------
+// The stream
+// ---------------------------------------------------------------------------
+
+/// Takes one piece of the answer. False ends the stream.
+fn StreamState.consume_mistral_event(mut state: StreamState, given: str) -> bool {
+    let data = given.trim()
+    if data.is_empty() {
+        return true
+    }
+    if data == "[DONE]" {
+        return false
+    }
+    state.start_mistral()
+    let event = std.json.Value.parse(data) catch {
+        std.json.Bad { .. } => {
+            state.failure = Option.Some("Invalid JSON in a stream chunk: ${data}")
+            return false
+        },
+    }
+    if !inside(event, "choices").is_array() {
+        state.failure = Option.Some("Invalid Mistral streaming event")
+        return false
+    }
+    if (state.response_id ?? "").is_empty() {
+        state.response_id = litellm_string_field_opt(event, "id")
+    }
+    let usage = inside(event, "usage")
+    if usage.is_object() {
+        state.take_mistral_usage(usage)
+    }
+    let choices = litellm_list_items(inside(event, "choices"))
+    if choices.is_empty() {
+        return true
+    }
+    let reason = litellm_string_field(choices[0], "finish_reason")
+    if !reason.is_empty() {
+        state.raw_stop_reason = Option.Some(reason.clone())
+        state.stop_reason = match reason {
+            "stop" => StopReason.Stop,
+            "length" | "model_length" => StopReason.Length,
+            "tool_calls" => StopReason.ToolUse,
+            _ => StopReason.Error,
+        }
+    }
+    let delta = inside(choices[0], "delta")
+    let content = inside(delta, "content")
+    if content.as_str() is .Some(text) {
+        state.grow_mistral("text", text)
+    }
+    for item in litellm_list_items(content) {
+        if item.as_str() is .Some(text) {
+            state.grow_mistral("text", text)
+        } else if litellm_string_field(item, "type") == "text" {
+            state.grow_mistral("text", litellm_string_field(item, "text"))
+        } else if litellm_string_field(item, "type") == "thinking" {
+            let parts = litellm_list_items(inside(item, "thinking")).map { part => litellm_string_field(part, "text") }
+            state.grow_mistral("thinking", std.text.join(parts, ""))
+        }
+    }
+    for call in litellm_list_items(inside(delta, "tool_calls")) {
+        state.take_mistral_call(call)
+    }
+    true
+}
+
+fn StreamState.start_mistral(mut state: StreamState) {
+    if !state.started {
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
+}
+
+fn StreamState.take_mistral_usage(mut state: StreamState, raw: std.json.Value) {
+    let read = litellm_u64_field(raw, "prompt_tokens")
+    let cached: Option<u64> = Option.None
+    for name in ["prompt_tokens_details", "prompt_token_details"] {
+        if cached.is_none() {
+            cached = litellm_u64_field_opt(inside(raw, name), "cached_tokens")
+        }
+    }
+    let cache_read = std.num.min<u64>(read, cached ?? litellm_u64_field(raw, "num_cached_tokens"))
+    let output = litellm_u64_field(raw, "completion_tokens")
+    let total = litellm_u64_field(raw, "total_tokens")
+    let usage = Usage { input: read - cache_read, output, cache_read, total_tokens: if total > 0 { total } else { read + output } }
+    state.set_usage(Usage { cost: calculate_cost(state.request_model, usage), ..usage })
+}
+
+/// Words go on in the last block while it's open and of their kind. Empty ones are passed over: GLM sends
+/// them around its thinking, and thinking in two pieces is refused when it's sent back.
+fn StreamState.grow_mistral(mut state: StreamState, kind: str, delta: str) {
+    if delta.is_empty() {
+        return
+    }
+    let last = state.blocks.len()
+    if last == 0 || state.blocks[last - 1].kind != kind || state.blocks[last - 1].complete {
+        state.close_mistral_words()
+        last += 1
+        state.blocks.push(Block { kind: kind.clone() })
+        state.events.push(if kind == "text" { AssistantEvent.TextStart { content_index: last - 1 } } else { AssistantEvent.ThinkingStart { content_index: last - 1, signature: Option.None } })
+    }
+    let at = last - 1
+    state.blocks[at].text.push(delta)
+    state.events.push(if kind == "text" { AssistantEvent.TextDelta { content_index: at, delta: delta.clone() } } else { AssistantEvent.ThinkingDelta { content_index: at, delta: delta.clone() } })
+}
+
+/// Ends the last block, if that is open text or thinking. Calls stay open until the stream ends.
+fn StreamState.close_mistral_words(mut state: StreamState) {
+    let count = state.blocks.len()
+    if count > 0 && state.blocks[count - 1].kind != "toolCall" && !state.blocks[count - 1].complete {
+        state.finish_block(count - 1)
+        state.blocks[count - 1].complete = true
+    }
+}
+
+/// A piece of a call. It belongs to the call with its index, or with its id when it has no index.
+fn StreamState.take_mistral_call(mut state: StreamState, call: std.json.Value) {
+    let index = litellm_u64_field_opt(call, "index")
+    let given = litellm_string_field(call, "id")
+    let id = if given.is_empty() || given == "null" { mistral_call_id("toolcall:${index ?? 0}", 0) } else { given }
+    let about = inside(call, "function")
+    let found: Option<u64> = Option.None
+    for at in 0..state.blocks.len() {
+        let block = state.blocks[at].clone()
+        if block.kind == "toolCall" && block.stream_index == index && (index.is_some() || block.id == id) {
+            found = Option.Some(at)
+        }
+    }
+    state.close_mistral_words()
+    if found.is_none() {
+        let name = litellm_string_field(about, "name")
+        state.events.push(AssistantEvent.ToolcallStart { content_index: state.blocks.len(), id: id.clone(), name: name.clone() })
+        state.blocks.push(Block { kind: "toolCall", id, name, args: litellm_empty_object(), stream_index: index })
+    }
+    let at = found ?? state.blocks.len() - 1
+    let arguments = inside(about, "arguments")
+    let delta = arguments.as_str() ?? (if arguments.is_object() { arguments.encode() } else { "{}" })
+    state.blocks[at].args_text.push(delta)
+    state.events.push(AssistantEvent.ToolcallDelta { content_index: at, delta, identity: Option.None })
+}
+
+fn StreamState.push_mistral_event(mut state: StreamState, data: str) -> ChunkOutcome {
+    let keep = state.consume_mistral_event(data)
+    ChunkOutcome { events: state.take_events(), keep }
+}
+
+/// The end of the stream: the last event says how it went.
+fn StreamState.finish_mistral(mut state: StreamState, outcome: WireOutcome, aborted: bool) -> Settled {
+    let answered = outcome.status >= 200 && outcome.status < 300
+    if answered {
+        // It may have answered with nothing to read.
+        state.start_mistral()
+    }
+    if answered && !aborted && outcome.failure.is_none() && state.failure.is_none() {
+        state.close_mistral_words()
+        for at in 0..state.blocks.len() {
+            if state.blocks[at].kind == "toolCall" {
+                state.finish_block(at)
+            }
+        }
+    }
+    let trouble: Option<str> = if outcome.failure.is_some() {
+        outcome.failure.clone()
+    } else if !answered {
+        Option.Some("HTTP ${outcome.status} from the provider")
+    } else if state.failure.is_some() {
+        state.failure.clone()
+    } else if state.stop_reason == StopReason.Pending {
+        Option.Some("Mistral stream ended without a finish reason")
+    } else if state.stop_reason == StopReason.Error {
+        Option.Some("Provider stopped with: ${state.raw_stop_reason ?? ""}")
+    } else {
+        Option.None
+    }
+    if aborted {
+        state.abort_event()
+    } else if trouble is .Some(text) {
+        state.fail_event(text)
+    } else {
+        let message = state.partial()
+        state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
+    }
+    Settled { message: state.partial(), tail: state.take_events() }
+}
+
+/// Streams one reply from Mistral: every event goes into `events` as it happens, and the final message
+/// comes back.
+pub fn stream_mistral(
+    model: Model,
+    context: TranscriptContext,
+    options: RequestOptions,
+    events: std.sync.Sink<AssistantEvent>,
+) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    let state = std.sync.Shared.new_mutex(StreamState {
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        request_model: model.clone(),
+        timestamp: std.time.wall_ns() / 1_000_000,
+    })
+    let outcome = if options.is_cancelled() {
+        WireOutcome {}
+    } else if options.api_key.is_empty() {
+        WireOutcome { failure: Option.Some("No API key for provider: ${model.provider}") }
+    } else {
+        let request = WireRequest {
+            url: mistral_url(model),
+            body: build_mistral_body(model, context, options),
+            api_key: options.api_key.clone(),
+            headers: mistral_headers(model, options),
+            allow_http: options.allow_http,
+            allow_private_ips: options.allow_private_ips,
+        }
+        Wire.send(request, |event: http.SseEvent| -> bool {
+            let produced = state.with_mutex { current => current.push_mistral_event(event.data) }
+            for one in produced.events {
+                let _ = events.try_send(one.clone())
+            }
+            produced.keep && !options.is_cancelled()
+        })
+    }
+    let aborted = options.is_cancelled()
+    let settled = state.with_mutex { current => current.finish_mistral(outcome, aborted) }
+    for one in settled.tail {
+        let _ = events.try_send(one.clone())
+    }
+    std.sync.Shared.release_mutex(move state)
+    settled.message
+}

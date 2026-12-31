@@ -1,0 +1,108 @@
+/// Mistral's API, against pi. `test_data/pi_mistral.jsonl` holds random conversations, the requests pi's own
+/// code made of them, answers, and what it read in those. `mistral_models.json` is a cut of models.dev's file,
+/// `pi_mistral_models.txt` what pi's catalog code makes of it, and `pi_mistral_requests.jsonl` what pi then
+/// sends for one conversation. All are at the pinned commit.
+namespace serum.ai
+
+fn mistral_case_model(m: std.json.Value) -> Model {
+    let headers: Vec<(str, str)> = []
+    for name in ["X-A", "X-Affinity"] {
+        if inside(m, "headers").get_view(name) is .Some(value) {
+            headers.push((name.clone(), value.as_str() ?? ""))
+        }
+    }
+    Model {
+        headers,
+        compat: CompatSettings { supports_later_system_messages: case_bool(inside(m, "compat"), "supportsMidConvoSystemMessages") },
+        ..messages_case_model(m)
+    }
+}
+
+test "mistral: requests, events and replies are pi's" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let count: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_mistral.jsonl")?.lines() {
+            let case = std.json.Value.parse(line)?
+            let (pi, asked) = (inside(case, "pi"), inside(case, "options"))
+            let run = run_provider(
+                [case_text(case, "sse")],
+                mistral_case_model(inside(case, "model")),
+                TranscriptContext { messages: case_list(case, "messages").map { message => case_message(message) } },
+                RequestOptions {
+                    api_key: case_text(asked, "key"),
+                    session_id: case_str(asked, "session"),
+                    one_off: case_bool(asked, "oneOff") ?? false,
+                    reasoning_effort: case_str(asked, "reasoning"),
+                    temperature: inside(asked, "temperature").as_f64(),
+                    max_tokens: case_number(asked, "maxTokens") ?? 0,
+                },
+            )
+            assert run.requests.len() == 1
+            let request = run.requests[0].clone()
+            let headers = ObjBuilder {}
+            headers.set("authorization", litellm_json_string("Bearer ${request.api_key}"))
+            for name in ["x-a", "x-affinity"] {
+                for header in request.headers {
+                    if header.0 == name {
+                        headers.set(name, litellm_json_string(header.1))
+                    }
+                }
+            }
+            // Its words for broken JSON are its engine's.
+            let broken = (run.message.error_message ?? "").starts_with("Invalid JSON in a stream chunk")
+            let reply = if broken { AssistantMessage { error_message: Option.Some("(bad JSON)"), ..run.message.clone() } } else { run.message.clone() }
+            for found in [
+                differs("url", request.url, case_text(pi, "url")),
+                differs("headers", headers.text(), inside(pi, "headers").encode()),
+                differs("body", request.body, case_text(pi, "body")),
+                differs("events", case_events(run.events), inside(pi, "events").encode()),
+                differs("reply", case_reply(reply), inside(pi, "reply").encode()),
+            ] {
+                if found is .Some(text) {
+                    std.sys.Stdio.eprintln("case ${count}: ${text}")
+                    wrong += 1
+                }
+            }
+            count += 1
+        }
+        assert count > 0 && wrong == 0
+    }
+}
+
+fn mistral_models() -> Vec<Model> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, DiscoveryFailed } {
+    let provider = providers().filter({ provider => provider.id == "mistral" })[0].clone()
+    provider_models(provider, ProviderLists { models: std.sys.Fs.read_text("packages/ai/test_data/mistral_models.json")? })?
+}
+
+test "mistral: every model has pi's prices, limits and levels, and is asked as pi asks it" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let models = mistral_models()?
+        assert same_lines(models.map { model => shown_host_model(model) }, "pi_mistral_models.txt")?
+        assert asked_as_pi(models, "pi_mistral_requests.jsonl")? > 40
+    }
+}
+
+test "mistral: calls get other ids when two would be the same" {
+    let (first, second) = (mistral_call_id("a_b", 0), mistral_call_id("ab", 0))
+    assert first == second && first.len() == 9
+    let reply = AssistantMessage { provider: "elsewhere", content: ["a_b", "ab", "a_b", "abc123DEF"].to_vec().map { id => AssistantContent.ToolCall { id: id.clone(), name: "t", arguments: litellm_empty_object(), arguments_error: Option.None, signature: Option.None } } }
+    let ids = mistral_ids(Model { provider: "mistral", api: MISTRAL_API, id: "m" }, [Message.Assistant(reply)])
+    assert ids.lookup("a_b") == Option.Some(first)
+    assert ids.lookup("ab") == Option.Some(mistral_call_id("ab", 1))
+    assert ids.lookup("abc123DEF") == Option.Some("abc123DEF")
+}
+
+test "mistral: nothing is sent without a key, and an HTTP error ends the reply" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let model = Model { id: "m", api: MISTRAL_API, provider: "mistral", base_url: "https://m.test" }
+        let none = run_provider([], model, user_context("hi"), RequestOptions {})
+        assert none.requests.is_empty()
+        std.test.assert_eq_str("no key", none.message.error_message ?? "", "No API key for provider: mistral")
+        let script = wire_script([])
+        script.with_mutex { state => state.set_status(500) }
+        let refused = run_script(script, model, user_context("hi"), RequestOptions { api_key: "k" })
+        std.test.assert_eq_str("refused", refused.message.error_message ?? "", "HTTP 500 from the provider")
+        assert !refused.events.any { event => event is AssistantEvent.Start { .. } }
+    }
+}
