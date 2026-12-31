@@ -1,8 +1,14 @@
-# Pi → Serum feature-parity map
+<p align="center">
+  <img src="assets/clone-map.png" alt="Clone map: what we took from Pi, what we left, and what we changed on purpose." width="100%">
+</p>
 
-Serum is an independent implementation in the Blood language. It uses Pi
-(https://pi.dev) as a behavioral reference. The goal is feature parity, not a
-line-for-line clone.
+# Clone map
+
+serum does what [Pi](https://pi.dev) does, written again in Blood. we copy the behavior, not the lines.
+
+this page is how we keep that honest: the plan for each Pi package, the phases, and
+[a dated log](#divergence-log) of every place we differ on purpose. if serum does something Pi doesn't and
+it isn't in the log, it's a bug.
 
 Pi source: `~/Projects/pi` (TypeScript monorepo, read-only reference).
 LOC counts are pi's `src/**/*.ts`, for scale, not for translation.

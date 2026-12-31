@@ -1,8 +1,12 @@
 # Pi capability checklist
 
-One row for each thing Pi can do, so we can tell when Serum matches it. Built from Pi's docs, tests
-and source at commit `65caf26a5a1b7304253c767b6c214742d8b68a92`. Keep comparing against that commit,
-not a newer one.
+<img src="https://raw.githubusercontent.com/sourceblender/serum/parity-tube/parity.svg" alt="A test tube that fills up as Serum matches more of Pi's behaviors. The rows on these pages are what it counts." width="100%">
+
+one row for each thing Pi can do, so we can tell when serum matches it. this is what fills the tube.
+feelings don't count. tests and side-by-side runs do.
+
+Built from Pi's docs, tests and source at commit `65caf26a5a1b7304253c767b6c214742d8b68a92`. Keep
+comparing against that commit, not a newer one.
 
 | Page | Owner | Rows |
 |---|---|---|

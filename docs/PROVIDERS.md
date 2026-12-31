@@ -1,78 +1,109 @@
-# Pi providers vs Serum Phase 1
+<p align="center">
+  <img src="assets/providers.png" alt="Providers: serum doesn't come with a model. Bring a key, or a gateway. Either works." width="100%">
+</p>
 
-Read-only inventory of the Pi `packages/ai` reference tree as of 2026-12-31. Serum Phase 1
-ports **one** wire API: OpenAI-compatible `/chat/completions`, reached through the
-LiteLLM gateway. Direct provider catalogs are Phase 2.
+# Providers
 
-Pi separates two layers:
+serum is the hands. the brain is somebody else's, and you pick whose.
 
-- **API** (`packages/ai/src/api/`): the wire protocol. Every chat API exports
-  `stream` / `streamSimple` (`ProviderStreams`).
-- **Provider** (`packages/ai/src/providers/`): a named endpoint. Most providers
-  are a base URL, auth env vars, a model catalog, and one or more APIs.
+there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
-LiteLLM is not a Pi built-in provider. Serum treats it as a custom
-`openai-completions` endpoint. Once that streamer exists, every provider below
-that lists `openai-completions` is mostly catalog + auth + compat flags.
+> [!NOTE]
+> our recorded runs all went through a gateway. the 21 direct providers are checked against Pi's own
+> code, but nobody has tried them with a real account yet. if you do,
+> [tell us how it went](https://github.com/sourceblender/serum/issues).
 
-## Chat APIs
+in the examples, `serum` is the binary that `blood build serum.main` writes to `./serum`.
+`blood run serum.main --` works in its place.
 
-| Pi API | Implementation | Serum plan |
-|---|---|---|
-| `openai-completions` | `api/openai-completions.ts` | **Phase 1.** LiteLLM and most third-party hosts. |
-| `openai-responses` | `api/openai-responses.ts` | Phase 2. OpenAI, xAI, Meta. |
-| `azure-openai-responses` | `api/azure-openai-responses.ts` | Phase 2. |
-| `openai-codex-responses` | `api/openai-codex-responses.ts` | Phase 2. ChatGPT OAuth. |
-| `anthropic-messages` | `api/anthropic-messages.ts` | Phase 2. Anthropic and several gateways. |
-| `google-generative-ai` | `api/google-generative-ai.ts` | Phase 2. |
-| `google-vertex` | `api/google-vertex.ts` | Phase 2. |
-| `google-interactions` | `api/google-interactions.ts` | Phase 2. Google AI Ultra. |
-| `mistral-conversations` | `api/mistral-conversations.ts` | Phase 2. |
-| `bedrock-converse-stream` | `api/bedrock-converse-stream.ts` | Phase 2. AWS credentials. |
-| `pi-messages` | `api/pi-messages.ts` | Defer. Pi-native protocol. |
+## through a gateway
 
-Image and classifier APIs (`openrouter-images`, `openai-decisions`,
-`typesafe-system-one`, …) are out of Phase 1.
+any LiteLLM or OpenAI-compatible gateway will do. Export three names:
 
-## Providers by API
-
-### `openai-completions` only
-
-These become thin wrappers after the Phase 1 streamer lands:
-
-`ant-ling`, `baseten`, `cerebras`, `cloudflare-workers-ai`, `deepseek`, `groq`,
-`huggingface`, `kimi-coding`, `moonshotai`, `moonshotai-cn`, `nvidia`,
-`qwen-token-plan`, `qwen-token-plan-cn`, `qwen-token-plan-individual`,
-`qwen-token-plan-individual-cn`, `together`, `xiaomi`, `xiaomi-token-plan-ams`,
-`xiaomi-token-plan-cn`, `xiaomi-token-plan-sgp`, `zai`, `zai-coding-cn`.
-
-Typical shape, from `providers/groq.ts`:
-
-```ts
-createProvider({
-  id: "groq",
-  baseUrl: "https://api.groq.com/openai/v1",
-  auth: { apiKey: envApiKeyAuth("Groq API key", ["GROQ_API_KEY"]) },
-  models: Object.values(GROQ_MODELS),
-  api: openAICompletionsApi(),
-})
+```sh
+export LITELLM_API_BASE="https://<gateway>"
+export LITELLM_API_KEY="sk-..."
+export LITELLM_MODEL="<model-id>"
+serum run "prompt"
 ```
 
-### Mixed APIs
+- `/v1` is added to the address when it's missing. `LITELLM_BASE_URL` also works for the address.
+- `--api-base`, `--api-key` and `--model` override them for one run.
+- `--allow-private` permits a gateway on a private network. `--allow-http` permits a cleartext
+  `http://` one. Neither applies to direct providers.
 
-| Provider | APIs |
+## with a provider's own key
+
+Set the key and name a model:
+
+```sh
+export GROQ_API_KEY="..."
+serum run --model groq/gpt-oss "prompt"
+```
+
+| Provider | Id | Key |
+|---|---|---|
+| Ant Ling | `ant-ling` | `ANT_LING_API_KEY` |
+| Baseten | `baseten` | `BASETEN_API_KEY` |
+| Cerebras | `cerebras` | `CEREBRAS_API_KEY` |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
+| Groq | `groq` | `GROQ_API_KEY` |
+| Hugging Face | `huggingface` | `HF_TOKEN` |
+| Kimi For Coding | `kimi-coding` | `KIMI_API_KEY` |
+| Moonshot AI | `moonshotai` | `MOONSHOT_API_KEY` |
+| Moonshot AI CN | `moonshotai-cn` | `MOONSHOT_API_KEY` |
+| NVIDIA | `nvidia` | `NVIDIA_API_KEY` |
+| Qwen Token Plan Team | `qwen-token-plan` | `QWEN_TOKEN_PLAN_TEAM_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
+| Qwen Token Plan Team CN | `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
+| Qwen Token Plan Individual | `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
+| Qwen Token Plan Individual CN | `qwen-token-plan-individual-cn` | `QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
+| Together | `together` | `TOGETHER_API_KEY` |
+| Xiaomi | `xiaomi` | `XIAOMI_API_KEY` |
+| Xiaomi Token Plan AMS | `xiaomi-token-plan-ams` | `XIAOMI_TOKEN_PLAN_AMS_API_KEY` |
+| Xiaomi Token Plan CN | `xiaomi-token-plan-cn` | `XIAOMI_TOKEN_PLAN_CN_API_KEY` |
+| Xiaomi Token Plan SGP | `xiaomi-token-plan-sgp` | `XIAOMI_TOKEN_PLAN_SGP_API_KEY` |
+| Z.AI | `zai` | `ZAI_API_KEY` |
+| Z.AI Coding CN | `zai-coding-cn` | `ZAI_CODING_CN_API_KEY` |
+
+where two names are listed, the first one wins. each key only goes to its own provider.
+
+## naming a model
+
+you don't have to type the whole thing. nobody remembers the whole thing.
+
+| You type | You get |
 |---|---|
-| `azure` | `openai-completions`, `azure-openai-responses` |
-| `openrouter` | `openai-completions`, `anthropic-messages` (+ images/classifiers) |
-| `fireworks` | `openai-completions`, `anthropic-messages` |
-| `github-copilot` | `openai-completions`, `openai-responses`, `anthropic-messages` |
-| `cloudflare-ai-gateway` | `openai-completions`, `openai-responses`, `anthropic-messages` |
-| `opencode` | `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai` |
-| `opencode-go` | same as `opencode` |
+| `--model groq/gpt-oss` | the Groq model that matches `gpt-oss` |
+| `--model gpt-oss` | the match among everything you have a key for |
+| `--provider groq --model gpt-oss` | the same as the first one, spelled out |
+| `--model gpt-oss:high` | the same model, thinking harder |
 
-### Other chat APIs
+- the thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. `--thinking high`
+  does the same job as `:high`. say nothing and a model known to think gets `medium`.
+- when a name fits several providers and serum can't tell which you meant, it stops and says so. it
+  won't guess with your money.
+- with no `--model`, `LITELLM_MODEL` is used. without that either, serum takes a usual model
+  from a provider you have a key for. it never picks one of your gateway's models for you.
 
-| Provider | API |
+## seeing what you've got
+
+```sh
+serum --list-models          # everything your keys can reach
+serum --list-models qwen     # only what matches
+```
+
+a `-` in the table means nobody told us. we don't fill in a number that sounds right.
+
+the gateway's list comes from the gateway. a direct provider's list comes from
+[models.dev](https://models.dev), which never sees your key. lists are kept in `~/.serum/agent`
+(`SERUM_CODING_AGENT_DIR` moves it) and checked again after four hours. if the host is down, the old list still works.
+
+## what it can't talk to yet
+
+all of the above speak one protocol, `openai-completions`. Pi speaks more, and has a few
+providers we haven't wired up. for now these need a gateway in front of them:
+
+| Provider in Pi | Protocol |
 |---|---|
 | `openai`, `xai`, `meta` | `openai-responses` |
 | `openai-codex` | `openai-codex-responses` |
@@ -82,41 +113,40 @@ createProvider({
 | `google-ai-ultra` | `google-interactions` |
 | `mistral` | `mistral-conversations` |
 | `amazon-bedrock` | `bedrock-converse-stream` |
+| `azure` | `openai-completions`, `azure-openai-responses` |
+| `openrouter`, `fireworks` | `openai-completions`, `anthropic-messages` |
+| `github-copilot`, `cloudflare-ai-gateway` | `openai-completions`, `openai-responses`, `anthropic-messages` |
+| `opencode`, `opencode-go` | `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai` |
+| `cloudflare-workers-ai` | `openai-completions` |
 
-### Not a chat catalog port
+subscription sign-in (OAuth) isn't here yet either. the [models checklist](parity/models.md) has every
+row.
 
-| Provider | Why |
-|---|---|
-| `faux` | Test double. Port when agent e2e tests need a scripted stream. |
-| `radius` | Dynamic gateway catalog + OAuth. |
-| `typesafe` | Classifier API only. |
+## for whoever ports the next one
 
-## Tests to mirror later
+Pi separates two layers. An **API** (`packages/ai/src/api/`) is a wire protocol and exports `stream` and
+`streamSimple`. A **provider** (`packages/ai/src/providers/`) is a named endpoint: a base URL, the names
+of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-12-31.
 
-Phase 1, after the LiteLLM streamer exists:
+| Pi API | Implementation | In Serum |
+|---|---|---|
+| `openai-completions` | `api/openai-completions.ts` | Yes. The gateway and the 21 providers above. |
+| `openai-responses` | `api/openai-responses.ts` | Not yet. OpenAI, xAI, Meta. |
+| `azure-openai-responses` | `api/azure-openai-responses.ts` | Not yet. |
+| `openai-codex-responses` | `api/openai-codex-responses.ts` | Not yet. ChatGPT OAuth. |
+| `anthropic-messages` | `api/anthropic-messages.ts` | Not yet. Anthropic and several gateways. |
+| `google-generative-ai` | `api/google-generative-ai.ts` | Not yet. |
+| `google-vertex` | `api/google-vertex.ts` | Not yet. |
+| `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |
+| `mistral-conversations` | `api/mistral-conversations.ts` | Not yet. |
+| `bedrock-converse-stream` | `api/bedrock-converse-stream.ts` | Not yet. AWS credentials. |
+| `pi-messages` | `api/pi-messages.ts` | Deferred. Pi-native protocol. |
 
-- `packages/ai/test/sse.test.ts`
-- `packages/ai/test/stream.test.ts`
-- `packages/ai/test/tokens.test.ts`
-- `packages/ai/test/retry.test.ts`
-- `packages/ai/test/openai-completions-*.test.ts`
-- `packages/ai/test/faux-provider.test.ts`
-
-Phase 2, per API:
-
-- `anthropic-*.test.ts`
-- `openai-responses-*.test.ts`
-- `google-*.test.ts`
-- `bedrock-*.test.ts`
-- `providers.test.ts`, `preferred-providers.test.ts`
-
-Do not port `models.generated.ts` or the per-provider `*.models.ts` catalogs
-until a direct provider is actually wired. LiteLLM already fronts many of those
-model IDs.
-
-## What Serum should not do yet
-
-- Do not add provider modules under `packages/ai` while the LiteLLM stream
-  contract is still moving.
-- Do not copy Pi's generated catalog.
-- Do not implement OAuth, images, or classifiers in Phase 1.
+- The providers are one list in [`packages/ai/providers.blood`](../packages/ai/providers.blood). Another
+  one that speaks `openai-completions` starts there.
+- Don't copy Pi's generated catalog. Serum reads models.dev and corrects it as Pi does.
+- Pi's `faux` provider is a test double, `radius` is a gateway catalog with OAuth, and `typesafe` is only
+  a classifier. None of them is a chat provider to port.
+- Pi's tests to mirror, by API: `anthropic-*`, `openai-responses-*`, `google-*` and `bedrock-*`, all
+  `.test.ts` in `packages/ai/test`.
+- Log what differs from Pi in the [clone map](CLONE-MAP.md).
