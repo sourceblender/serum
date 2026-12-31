@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 36 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the 37 direct providers are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -59,6 +59,7 @@ serum run --model groq/gpt-oss "prompt"
 | Meta | `meta` | `META_API_KEY` |
 | MiniMax | `minimax` | `MINIMAX_API_KEY` |
 | MiniMax CN | `minimax-cn` | `MINIMAX_CN_API_KEY` |
+| Mistral | `mistral` | `MISTRAL_API_KEY` |
 | Moonshot AI | `moonshotai` | `MOONSHOT_API_KEY` |
 | Moonshot AI CN | `moonshotai-cn` | `MOONSHOT_API_KEY` |
 | NVIDIA | `nvidia` | `NVIDIA_API_KEY` |
@@ -123,7 +124,7 @@ the gateway's list comes from the gateway. a direct provider's list comes from
 ## what it can't talk to yet
 
 Anthropic and MiniMax speak `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, Google
-speaks `google-generative-ai`, and most of the others speak `openai-completions`. Vercel
+speaks `google-generative-ai`, Mistral speaks `mistral-conversations`, and most of the others speak `openai-completions`. Vercel
 speaks the first for every model. Fireworks and OpenRouter speak two of these, Cloudflare's gateway three and
 OpenCode all four, depending on the model. Pi speaks more, and has a few
 providers we haven't wired up. for now these need a gateway in front of them:
@@ -133,7 +134,6 @@ providers we haven't wired up. for now these need a gateway in front of them:
 | `openai-codex` | `openai-codex-responses` |
 | `google-vertex` | `google-vertex` |
 | `google-ai-ultra` | `google-interactions` |
-| `mistral` | `mistral-conversations` |
 | `amazon-bedrock` | `bedrock-converse-stream` |
 | `github-copilot` | `openai-completions`, `openai-responses`, `anthropic-messages` |
 
@@ -156,7 +156,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |
 | `google-vertex` | `api/google-vertex.ts` | Not yet. |
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |
-| `mistral-conversations` | `api/mistral-conversations.ts` | Not yet. |
+| `mistral-conversations` | `api/mistral-conversations.ts` | Yes, for Mistral. |
 | `bedrock-converse-stream` | `api/bedrock-converse-stream.ts` | Not yet. AWS credentials. |
 | `pi-messages` | `api/pi-messages.ts` | Deferred. Pi-native protocol. |
 

@@ -78,7 +78,7 @@ See [README.md](README.md) for how to read and update a row.
 | M58 | todo | Provider meta: API key (META_API_KEY) or Meta device-code sign-in | providers.md:22, subscriptions.md:83, subscriptions.md:28 | ai/meta-oauth, ai/stream | needs an account |
 | M59 | todo | Provider minimax: API key (MINIMAX_API_KEY) | providers.md:22 | ai/stream | needs an account |
 | M60 | todo | Provider minimax-cn: API key (MINIMAX_CN_API_KEY) | providers.md:22 | ai/cross-provider-handoff | needs a China account; live test only |
-| M61 | todo | Provider mistral: API key (MISTRAL_API_KEY) | providers.md:22 | ai/mistral-http-transport, ai/stream | needs an account |
+| M61 | matched | Provider mistral: API key (MISTRAL_API_KEY) | providers.md:22 | ai/mistral-http-transport, ai/stream | needs an account; Serum: `ai/mistral_tests.blood` |
 | M62 | todo | Provider moonshotai: API key (MOONSHOT_API_KEY) | providers.md:22 | ai/providers, ai/openai-completions-tool-choice | needs an account |
 | M63 | todo | Provider moonshotai-cn: the same MOONSHOT_API_KEY against the China endpoint | providers.md:22 | ai/providers, ai/openai-completions-tool-choice | needs a China account |
 | M64 | todo | Provider nvidia: API key (NVIDIA_API_KEY) | providers.md:22 | ai/stream, ai/identity | needs an account |
@@ -317,7 +317,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M253 | todo | Bedrock supportsStrictMode enables strict tool schemas | models-configuration.md:293 | ai/bedrock-convert-messages | - |
 | M254 | todo | Bedrock supportsReasoningReplay false drops earlier reasoning | models-configuration.md:293 | ai/bedrock-convert-messages | - |
-| M255 | todo | Mistral supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:300 | - | - |
+| M255 | todo | Mistral supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:300 | - | request side done and tested; needs `models.json` to be set |
 | M256 | todo | Mistral supportsStrictMode (default false) enables strict tools | models-configuration.md:300 | ai/mistral-tool-schema | - |
 | M257 | todo | Google supportsStrictMode enables validated function calling (detected for Gemini 3 and later) | models-configuration.md:307 | ai/google-shared-convert-tools | - |
 | M258 | matched | Google thinkingConfig sends a thinking level or a token budget | models-configuration.md:307 | ai/google-thinking-level-map | side by side with pi, 10,542 random cases; a varied 174 in google_tests.blood |
@@ -591,7 +591,7 @@ See [README.md](README.md) for how to read and update a row.
 | M461 | matched | Streams over azure-openai-responses | custom-provider.md:168 | ai/azure-openai-base-url, ai/azure-openai-responses-reasoning-replay | Serum: `ai/azure_tests.blood` |
 | M462 | todo | Streams over google-generative-ai and google-vertex | custom-provider.md:168 | ai/google-raw-stop-reason, ai/google-stream-errors, ai/stream | - |
 | M463 | todo | Streams over google-interactions for the AI Ultra plan | - | ai/google-interactions, ai/google-interactions-replay | - |
-| M464 | todo | Streams over mistral-conversations | custom-provider.md:168 | ai/mistral-http-transport | - |
+| M464 | matched | Streams over mistral-conversations | custom-provider.md:168 | ai/mistral-http-transport | Serum: `ai/mistral_tests.blood` |
 | M465 | todo | Streams over bedrock-converse-stream | custom-provider.md:168 | ai/bedrock-raw-stop-reason, ai/bedrock-stream-state | Node only, not in browsers |
 | M466 | todo | Streams over pi-messages, the protocol of Radius and other Pi gateways | - | ai/pi-messages | - |
 | M467 | todo | Parses SSE correctly for any chunking and line ending | - | ai/sse | - |
@@ -614,7 +614,7 @@ See [README.md](README.md) for how to read and update a row.
 | M479 | todo | Claude models that need it use adaptive thinking with an effort value, also on Bedrock and Copilot | - | ai/bedrock-thinking-payload, ai/github-copilot-anthropic, ai/anthropic-force-adaptive-thinking | - |
 | M480 | todo | xhigh works on supporting models and fails on others when called directly | models.md:114 | ai/xhigh | live test |
 | M481 | todo | Claude can think between tool calls | - | ai/interleaved-thinking | live test |
-| M482 | todo | Mistral uses prompt_mode or reasoning_effort depending on the model | - | ai/mistral-reasoning-mode | - |
+| M482 | matched | Mistral uses prompt_mode or reasoning_effort depending on the model | - | ai/mistral-reasoning-mode | Serum: `ai/mistral_tests.blood` |
 | M483 | todo | Thinking and its signature are replayed to the same model across turns | - | ai/openai-completions-reasoning, ai/openai-completions-reasoning-details, ai/openai-completions-reasoning-opaque, ai/bedrock-redacted-reasoning, ai/google-thinking-signature, ai/google-shared-signed-empty-blocks, ai/openai-reasoning-replay-e2e, ai/radius-thinking-replay-e2e | two are live |
 | M484 | todo | Pi can show when a provider dropped reasoning from the context, with the reason | - | ca/interactive-mode-assistant-diagnostics, ai/openai-responses-input-transformations | - |
 
