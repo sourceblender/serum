@@ -1,6 +1,6 @@
 # Serum
 
-Serum is a coding-agent harness written in [Blood](https://github.com/anomalyco/blood). It starts from the behavior of [Pi](https://pi.dev), then diverges toward a harness designed around Blood's packages, effects, and capability model.
+Serum is a coding-agent harness written in [Blood](https://github.com/anomalyco/blood). It is an independent implementation that uses [Pi](https://pi.dev) as a behavioral reference, aiming at feature parity, then diverges toward a harness designed around Blood's packages, effects, and capability model.
 
 **Status: pre-alpha.** The workspace is a package skeleton. APIs, CLI flags, and on-disk formats will change without notice until the first alpha.
 

@@ -1,4 +1,8 @@
-# Pi → Serum clone map
+# Pi → Serum feature-parity map
+
+Serum is an independent implementation in the Blood language. It uses Pi
+(https://pi.dev) as a behavioral reference. The goal is feature parity, not a
+line-for-line clone.
 
 Pi source: `~/Projects/pi` (TypeScript monorepo, read-only reference).
 LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
@@ -14,7 +18,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 | `telemetry` | ~1.6k | — | Maps to `std.Log` + Blood `otel`/`metrics` packages. Add `packages/telemetry` only when wiring spans. |
 | `durable` | ~38k | — | Deferred. If wanted later, maps to Blood `sql`/`bsqlite` + a commit log; big divergence candidate. |
 | `env` | ~3.9k | — | Deferred; remote-exec is a harness decision we haven't made. |
-| `chord` | ~87k | — | **Not cloning.** Distributed-object framework; our harness needs are served by `std.tasks` + channels. Revisit only if multi-process UI appears. |
+| `chord` | ~87k | — | **Not implementing.** Distributed-object framework; our harness needs are served by `std.tasks` + channels. Revisit only if multi-process UI appears. |
 | `codemode` | ~4.3k | — | Deferred. Blood compiles to wasm itself; model-written-code-in-sandbox may be a native Blood design, not a port. |
 | `evals` | ~1.4k | — | Port as `packages/serum` tests + property tests (`blood test --fuzz`) rather than a framework. |
 | `apps/roam*` | — | — | Out of scope. |
