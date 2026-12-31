@@ -1,0 +1,1977 @@
+/// Tests ported from pi's `streaming-json.test.ts` and `json-parse.test.ts` (the parity oracles
+/// for `streaming_json.blood`), plus the cost oracles against the `work_copied` stand-in.
+///
+/// Standing adaptations, recorded in docs/CLONE-MAP.md:
+/// - pi compares JS numbers (`toEqual`); Blood numbers keep their exact text, so every value
+///   comparison here is numeric-aware (`json_num_eq`).
+/// - pi's change-reporting (`JsonChange[]`, the `Mirror` writer) is not ported; the change tests
+///   become snapshot-state tests, and the one report-shape test (32 levels) is skipped.
+/// - pi's `allocatedBytes` GC measurement becomes the parser's `work_copied` counter.
+namespace serum.ai
+
+// ---------------------------------------------------------------------------
+// Value comparison helpers
+// ---------------------------------------------------------------------------
+
+/// Numeric-aware equality: numbers compare by value (pi's `toEqual` on JS numbers; Blood keeps
+/// exact text, so "2.5e3" must equal 2500), everything else compares field for field as derived
+/// (member order counts, as in Blood's objects).
+fn serum.ai.json_num_eq(a: std.json.Value, b: std.json.Value) -> bool {
+    let a_num: bool = a is std.json.Value.Number
+    let b_num: bool = b is std.json.Value.Number
+    if a_num || b_num {
+        if !a_num || !b_num {
+            return false
+        }
+        return a.as_f64() == b.as_f64()
+    }
+    let a_list: bool = a is std.json.Value.List
+    let b_list: bool = b is std.json.Value.List
+    if a_list || b_list {
+        if !a_list || !b_list {
+            return false
+        }
+        if a is std.json.Value.List {
+            items: ga
+        } {
+            if b is std.json.Value.List {
+                items: gb
+            } {
+                if ga.len() != gb.len() {
+                    return false
+                }
+                for i in 0..ga.len() {
+                    if !json_num_eq(ga[i].clone(), gb[i].clone()) {
+                        return false
+                    }
+                }
+                return true
+            }
+        }
+        return false
+    }
+    let a_obj: bool = a is std.json.Value.Object
+    let b_obj: bool = b is std.json.Value.Object
+    if a_obj || b_obj {
+        if !a_obj || !b_obj {
+            return false
+        }
+        if a is std.json.Value.Object {
+            keys: ka, values: va
+        } {
+            if b is std.json.Value.Object {
+                keys: kb, values: vb
+            } {
+                if ka.len() != kb.len() {
+                    return false
+                }
+                for i in 0..ka.len() {
+                    if ka[i] != kb[i] {
+                        return false
+                    }
+                    if !json_num_eq(va[i].clone(), vb[i].clone()) {
+                        return false
+                    }
+                }
+                return true
+            }
+        }
+        return false
+    }
+    return a == b
+}
+
+fn serum.ai.json_num_eq_opt(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    match a {
+        .Some(g) => match b {
+            .Some(w) => json_num_eq(g, w),
+            .None => false,
+        },
+        .None => b is .None,
+    }
+}
+
+/// The value `std.json.Value.parse` gives with JS object semantics: a duplicate key keeps its
+/// first position and its LAST value (pi compares against `JSON.parse`).
+fn serum.ai.json_dedupe(move v: std.json.Value) -> std.json.Value {
+    if v is std.json.Value.Object {
+        keys, values
+    } {
+        let nk: u64 = keys.len()
+        let dk: buf<str> = std.buf.new<str>()
+        let dv: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for j in 0..nk {
+            let found: Option<u64> = Option.None
+            for i in 0..dk.len() {
+                if dk[i] == keys[j] {
+                    found = .Some(i)
+                    break
+                }
+            }
+            if found is .Some(i) {
+                dv[i] = json_dedupe(values[j].clone())
+            } else {
+                dk.push(keys[j].clone())
+                dv.push(json_dedupe(values[j].clone()))
+            }
+        }
+        return std.json.Value.Object { keys: dk, values: dv }
+    }
+    if v is std.json.Value.List {
+        items
+    } {
+        let n: u64 = items.len()
+        let di: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for j in 0..n {
+            di.push(json_dedupe(items[j].clone()))
+        }
+        return std.json.Value.List { items: di }
+    }
+    return v
+}
+
+/// `JSON.parse` of a complete document with JS object semantics (the parity oracle's expectation).
+fn serum.ai.json_parse_expect(text: str) -> std.json.Value {
+    let v: std.json.Value = try {
+        std.json.Value.parse(text)?
+    } catch {
+        err => std.json.Value.Null,
+    }
+    return json_dedupe(v)
+}
+
+fn serum.ai.fuzz_own(v: Option<view std.json.Value>) -> Option<std.json.Value> {
+    match v {
+        .Some(x) => {
+            let o: std.json.Value = x.to_owned()
+            .Some(o)
+        }
+        .None => Option.None,
+    }
+}
+
+fn serum.ai.fuzz_assert_json(
+    label: str,
+    got: Option<std.json.Value>,
+    want: Option<std.json.Value>,
+) needs { std.test.Asserts } {
+    std.test.assert_msg(json_num_eq_opt(got, want), label)
+}
+
+fn serum.ai.fuzz_assert_json_val(label: str, got: std.json.Value, want: std.json.Value) needs { std.test.Asserts } {
+    std.test.assert_msg(json_num_eq(got, want), label)
+}
+
+/// Asserts `value` is plain, finite JSON data (pi `expectJson`): what consumers such as Durable's
+/// strict JSON copy accept. `Option.None` (nothing read) passes.
+fn serum.ai.fuzz_expect_json(v: Option<std.json.Value>, label: str) needs { std.test.Asserts } {
+    if v is .None {
+        return
+    }
+    let x: std.json.Value = match v {
+        .Some(y) => y,
+        .None => std.json.Value.Null,
+    }
+    if x is std.json.Value.Null {
+        return
+    }
+    if x is std.json.Value.Bool {
+        return
+    }
+    if x is std.json.Value.Str {
+        return
+    }
+    if x is std.json.Value.Number {
+        // A number that overflows f64 is pi's Infinity: not plain finite data.
+        let finite: bool = match x.as_f64() {
+            .Some(f) => std.f64.is_finite(f),
+            .None => false,
+        }
+        std.test.assert_msg(finite, label)
+        return
+    }
+    if x is std.json.Value.List {
+        items
+    } {
+        for j in 0..items.len() {
+            fuzz_expect_json(.Some(items[j].clone()), label)
+        }
+        return
+    }
+    if x is std.json.Value.Object {
+        values
+    } {
+        for j in 0..values.len() {
+            fuzz_expect_json(.Some(values[j].clone()), label)
+        }
+    }
+}
+
+/// Compares a `ToolCallArgumentsResult` (pi's `Pick<ToolCall, "arguments" | "argumentsError">`).
+fn serum.ai.assert_tool_result(
+    label: str,
+    got: serum.ai.ToolCallArgumentsResult,
+    want_args: std.json.Value,
+    want_err: Option<str>,
+) needs { std.test.Asserts } {
+    std.test.assert_msg(json_num_eq(got.arguments, want_args), "${label} arguments")
+    let ok_err: bool = match got.arguments_error {
+        .Some(g) => match want_err {
+            .Some(w) => g == w,
+            .None => false,
+        },
+        .None => want_err is .None,
+    }
+    std.test.assert_msg(ok_err, "${label} error")
+}
+
+/// An object value from key/value pairs, in order.
+fn serum.ai.fuzz_obj(keys: buf<str>, values: buf<std.json.Value>) -> std.json.Value {
+    std.json.Value.Object { keys: keys.clone(), values: values.clone() }
+}
+
+fn serum.ai.fuzz_obj1(key: str, value: std.json.Value) -> std.json.Value {
+    let k: buf<str> = std.buf.new<str>()
+    k.push(key.clone())
+    let vs: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    vs.push(value.clone())
+    return std.json.Value.Object { keys: k, values: vs }
+}
+
+// ---------------------------------------------------------------------------
+// Fuzz document generation (pi's seeded randoms)
+// ---------------------------------------------------------------------------
+
+/// Seeded random numbers (pi `random`): the same documents every run. Blood keeps the state
+/// exact in u64 where JS rounds through f64 — the documents differ from pi's, the strength
+/// does not.
+fn serum.ai.fuzz_lcg_next(state: u64) -> (u64, f64) {
+    let ns: u64 = (state * 1103515245 + 12345) & 0x7fffffff
+    (ns, ns.to_f64() / 2147483647.0)
+}
+
+fn serum.ai.fuzz_pick(state: u64, n: u64) -> (u64, u64) {
+    let (s2, r) = fuzz_lcg_next(state)
+    let i: u64 = (r * n.to_f64()).to_u64()
+    // r can be exactly 1 at the mask boundary; clamp instead of pi's undefined pick.
+    let im: u64 = if i < n { i } else { n - 1 }
+    (s2, im)
+}
+
+fn serum.ai.fuzz_string_pieces() -> Vec<str> {
+    let pieces: Vec<str> = []
+    pieces.push("a")
+    pieces.push("b")
+    pieces.push("x y")
+    pieces.push(" ")
+    pieces.push("\\n")
+    pieces.push("\\t")
+    pieces.push("\\\\")
+    pieces.push("\\\"")
+    pieces.push("/")
+    pieces.push("é")
+    pieces.push("😀")
+    pieces.push("\\u{1}")
+    pieces.push("\\u{1f}")
+    pieces.push("\\u{2028}")
+    pieces.push("{")
+    pieces.push("]")
+    pieces.push(",")
+    return pieces
+}
+
+fn serum.ai.fuzz_random_string(state: u64) -> (u64, str) {
+    let (s1, r) = fuzz_lcg_next(state)
+    let length: u64 = (r * 6.0).to_u64()
+    let text: str = ""
+    let pieces: Vec<str> = fuzz_string_pieces()
+    let s: u64 = s1
+    for _ in 0..length {
+        let (s2, i) = fuzz_pick(s, pieces.len())
+        s = s2
+        text.push(pieces[i])
+    }
+    (s, text)
+}
+
+fn serum.ai.fuzz_random_scalar(state: u64) -> (u64, std.json.Value) {
+    let (s1, kind) = fuzz_pick(state, 10)
+    if kind == 0 {
+        let (s2, text) = fuzz_random_string(s1)
+        return (s2, std.json.Value.Str { value: text })
+    }
+    if kind == 1 {
+        let (s2, r) = fuzz_lcg_next(s1)
+        let k: i64 = (r * 2000.0).to_u64().to_i64() - 1000
+        return (s2, std.json.Value.Number { value: std.json.Number { text: std.text.show(k) } })
+    }
+    if kind == 2 {
+        let (s2, r) = fuzz_lcg_next(s1)
+        return (s2, std.json.Value.Number { value: std.json.Number { text: std.text.show(r * 100.0) } })
+    }
+    if kind == 3 {
+        return (s1, std.json.Value.Number { value: std.json.Number { text: "1e+21".clone() } })
+    }
+    if kind == 4 {
+        return (s1, std.json.Value.Number { value: std.json.Number { text: "-5e-8".clone() } })
+    }
+    if kind == 5 {
+        // Keep the sign so the text parses back to the same value (pi's -0 case).
+        return (s1, std.json.Value.Number { value: std.json.Number { text: "-0".clone() } })
+    }
+    if kind == 6 {
+        return (s1, std.json.Value.Number { value: std.json.Number { text: "0".clone() } })
+    }
+    if kind == 7 {
+        return (s1, std.json.Value.Bool { value: true })
+    }
+    if kind == 8 {
+        return (s1, std.json.Value.Bool { value: false })
+    }
+    return (s1, std.json.Value.Null)
+}
+
+fn serum.ai.fuzz_random_value(state: u64, depth: u64) -> (u64, std.json.Value) {
+    let (s1, roll) = fuzz_lcg_next(state)
+    if depth > 3 || roll < 0.3 {
+        return fuzz_random_scalar(s1)
+    }
+    if roll < 0.65 {
+        let (s2, rc) = fuzz_lcg_next(s1)
+        let count: u64 = (rc * 4.0).to_u64()
+        let keys: buf<str> = std.buf.new<str>()
+        let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        let s: u64 = s2
+        for _ in 0..count {
+            let (sk, key) = fuzz_random_string(s)
+            let (sv, val) = fuzz_random_value(sk, depth + 1)
+            s = sv
+            // A duplicate key keeps the first position and the last value (a JS object).
+            let found: Option<u64> = Option.None
+            for j in 0..keys.len() {
+                if keys[j] == key {
+                    found = .Some(j)
+                    break
+                }
+            }
+            if found is .Some(j) {
+                values[j] = val
+            } else {
+                keys.push(key)
+                values.push(val)
+            }
+        }
+        return (s, std.json.Value.Object { keys, values })
+    }
+    let (s2, rc) = fuzz_lcg_next(s1)
+    let count: u64 = (rc * 4.0).to_u64()
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let s: u64 = s2
+    for _ in 0..count {
+        let (sv, val) = fuzz_random_value(s, depth + 1)
+        s = sv
+        items.push(val)
+    }
+    (s, std.json.Value.List { items })
+}
+
+fn serum.ai.fuzz_space(state: u64, spaced: bool) -> (u64, str) {
+    if !spaced {
+        return (state, "")
+    }
+    let (s2, i) = fuzz_pick(state, 6)
+    let spaces: [str] = ["", "", " ", "\n  ", "\t", "\r\n"]
+    (s2, spaces[i].clone())
+}
+
+/// JSON text of `value`, with random insignificant whitespace when `spaced` (pi `render`).
+fn serum.ai.fuzz_render(value: std.json.Value, state: u64, spaced: bool) -> (u64, str) {
+    let s: u64 = state
+    if value is std.json.Value.List {
+        items
+    } {
+        let n: u64 = items.len()
+        let out: str = "["
+        let (s1, sp) = fuzz_space(s, spaced)
+        s = s1
+        out.push(sp)
+        for j in 0..n {
+            if j > 0 {
+                let (s2, c) = fuzz_space(s, spaced)
+                s = s2
+                out.push(c)
+                out.push(",")
+                out.push(c)
+            }
+            let (sj, part) = fuzz_render(items[j].clone(), s, spaced)
+            s = sj
+            out.push(part)
+        }
+        let (s2, sp) = fuzz_space(s, spaced)
+        s = s2
+        out.push(sp)
+        out.push("]")
+        return (s, out)
+    }
+    if value is std.json.Value.Object {
+        keys, values
+    } {
+        let nk: u64 = keys.len()
+        let out: str = "{"
+        let (s1, sp) = fuzz_space(s, spaced)
+        s = s1
+        out.push(sp)
+        for j in 0..nk {
+            if j > 0 {
+                let (s2, c) = fuzz_space(s, spaced)
+                s = s2
+                out.push(c)
+                out.push(",")
+                out.push(c)
+            }
+            let key_text: str = std.json.Value.encode(std.json.Value.Str { value: keys[j].clone() })
+            out.push(key_text)
+            let (s3, c1) = fuzz_space(s, spaced)
+            s = s3
+            out.push(c1)
+            out.push(":")
+            let (s4, c2) = fuzz_space(s, spaced)
+            s = s4
+            out.push(c2)
+            let (sv, part) = fuzz_render(values[j].clone(), s, spaced)
+            s = sv
+            out.push(part)
+        }
+        let (s2, sp) = fuzz_space(s, spaced)
+        s = s2
+        out.push(sp)
+        out.push("}")
+        return (s, out)
+    }
+    // Scalars: the value's own JSON text; a number keeps its exact text.
+    return (s, std.json.Value.encode(value))
+}
+
+fn serum.ai.fuzz_random_documents(seed: u64, count: u64, spaced: bool) -> Vec<str> {
+    let state: u64 = seed
+    let docs: Vec<str> = []
+    for _ in 0..count {
+        let (s1, roll) = fuzz_lcg_next(state)
+        // pi builds the document and renders it on the SAME rand stream; thread the state.
+        let built: (u64, std.json.Value) = if roll < 0.8 {
+            let (s2, path) = fuzz_random_string(s1)
+            let (s3, args) = fuzz_random_value(s2, 0)
+            let keys: buf<str> = std.buf.new<str>()
+            keys.push("path")
+            keys.push("args")
+            let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            values.push(std.json.Value.Str { value: path })
+            values.push(args)
+            (s3, std.json.Value.Object { keys, values })
+        } else {
+            let (s3, v) = fuzz_random_value(s1, 0)
+            (s3, v)
+        }
+        let (s4, doc) = built
+        let (s5, text) = fuzz_render(doc, s4, spaced)
+        state = s5
+        docs.push(text)
+    }
+    return docs
+}
+
+/// A stable seed from the text (pi `read32`): random chunk sizes differ per document. pi hashes
+/// UTF-16 code units; Blood hashes UTF-8 bytes — the seeds differ, the independence does not.
+fn serum.ai.fuzz_read32(text: str) -> u64 {
+    let b: [u8] = text
+    let h: u64 = 7
+    for j in 0..b.len() {
+        h = (h * 31 + b[j].to_u64()) & 0xffff_ffff
+    }
+    let signed: i64 = if h < 0x8000_0000 { h.to_i64() } else { h.to_i64() - 0x1_0000_0000 }
+    let abs: u64 = if signed < 0 { (-signed).to_u64() } else { signed.to_u64() }
+    return abs + 1
+}
+
+// ---------------------------------------------------------------------------
+// Streaming helpers
+// ---------------------------------------------------------------------------
+
+/// The next UTF-8 character boundary at or after `at`. Blood slices trap mid-character, and
+/// pi's UTF-16 chunks can split a surrogate pair: Blood chunks only ever split whole
+/// characters (the escaped-pair case is covered by the strings tests, which are pure ASCII).
+fn serum.ai.fuzz_boundary(text: str, at: u64) -> u64 {
+    let b: [u8] = text
+    let j: u64 = at
+    while j < b.len() && b[j] >= 0x80u8 && b[j] < 0xC0u8 {
+        j += 1
+    }
+    return j
+}
+
+/// Feed `text` in pieces; returns the owned snapshot after each piece and the text read by then
+/// (pi `stream`). A size of 0 means random piece sizes seeded by the text (1..12).
+fn serum.ai.fuzz_stream(text: str, size: u64) -> Vec<(str, Option<std.json.Value>)> fails { std.Malformed } {
+    let parser = StreamingJsonParser.new()
+    let steps: Vec<(str, Option<std.json.Value>)> = []
+    let n: u64 = text.len()
+    let idx: u64 = 0
+    let state: u64 = if size == 0 { fuzz_read32(text) } else { 1 }
+    while idx < n {
+        let chunk: u64 = if size > 0 {
+            size
+        } else {
+            let (s2, r) = fuzz_lcg_next(state)
+            state = s2
+            1 + (r * 12.0).to_u64()
+        }
+        let end: u64 = if idx + chunk < n { idx + chunk } else { n }
+        let end_b: u64 = fuzz_boundary(text, end)
+        let piece: str = text[idx..end_b].clone()
+        parser.append(piece)?
+        idx = end_b
+        let own: Option<std.json.Value> = fuzz_own(parser.snapshot())
+        steps.push((text[0..idx].clone(), own))
+    }
+    return steps
+}
+
+/// The final snapshot after streaming `text` in pieces of `size` (pi `finalSnapshot`).
+fn serum.ai.fuzz_stream_final(text: str, size: u64) -> Option<std.json.Value> fails { std.Malformed } {
+    let parser = StreamingJsonParser.new()
+    let n: u64 = text.len()
+    let idx: u64 = 0
+    let state: u64 = if size == 0 { fuzz_read32(text) } else { 1 }
+    let last: Option<std.json.Value> = Option.None
+    while idx < n {
+        let chunk: u64 = if size > 0 {
+            size
+        } else {
+            let (s2, r) = fuzz_lcg_next(state)
+            state = s2
+            1 + (r * 12.0).to_u64()
+        }
+        let end: u64 = if idx + chunk < n { idx + chunk } else { n }
+        let end_b: u64 = fuzz_boundary(text, end)
+        let piece: str = text[idx..end_b].clone()
+        parser.append(piece)?
+        idx = end_b
+        last = fuzz_own(parser.snapshot())
+    }
+    return last
+}
+
+/// Chunk sizes for the differential tests (pi `CHUNK_SIZES`, with "random" as 0).
+fn serum.ai.fuzz_chunk_sizes() -> Vec<u64> {
+    let sizes: Vec<u64> = []
+    sizes.push(1)
+    sizes.push(2)
+    sizes.push(3)
+    sizes.push(7)
+    sizes.push(0)
+    return sizes
+}
+
+// ---------------------------------------------------------------------------
+// Cost oracles (pi "StreamingJsonParser cost"; allocatedBytes -> work_copied)
+// ---------------------------------------------------------------------------
+
+/// pi's cost content: 20k lines of `const lineN = "value N"; // \ done` plus newline.
+fn serum.ai.cost_content_lines(count: u64) -> str {
+    let content: str = ""
+    for line in 0..count {
+        content.push("const line")
+        content.push(std.text.show(line))
+        content.push(" = \"value ")
+        content.push(std.text.show(line))
+        content.push("\"; // ")
+        content.push("\\")
+        content.push(" done\n")
+    }
+    return content
+}
+
+/// `write`-style arguments with `size` characters of file content (pi `writeArguments`).
+fn serum.ai.cost_write_arguments(size: u64) -> str {
+    let content: str = cost_content_lines(20_000)
+    let sliced: str = if size < content.len() { content[0..size].clone() } else { content }
+    let keys: buf<str> = std.buf.new<str>()
+    keys.push("path")
+    keys.push("content")
+    let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    values.push(std.json.Value.Str { value: "/src/file.ts" })
+    values.push(std.json.Value.Str { value: sliced })
+    return std.json.Value.encode(std.json.Value.Object { keys, values })
+}
+
+/// pi's `elements(count)`: `{"items":[0,...,count-1]}`.
+fn serum.ai.cost_elements(count: u64) -> str {
+    let text: str = "{\"items\":["
+    for k in 0..count {
+        if k > 0 {
+            text.push(",")
+        }
+        text.push(std.text.show(k))
+    }
+    text.push("]}")
+    return text
+}
+
+/// Streams `text` through a `ToolCallArgumentsStream` in `delta`-sized pieces and returns the
+/// parser's work_copied (pi `streamAllocation`'s allocatedBytes stand-in; `finish`'s one full
+/// parse adds no snapshot work).
+fn serum.ai.cost_stream_allocation(text: str, delta: u64) -> u64 fails { std.Malformed } {
+    let a = ToolCallArgumentsStream.new()
+    let n: u64 = text.len()
+    let idx: u64 = 0
+    while idx < n {
+        let end: u64 = if idx + delta < n { idx + delta } else { n }
+        let piece: str = text[idx..end].clone()
+        let _partial: std.json.Value = a.append(piece)?
+        idx = end
+    }
+    let _final: serum.ai.ToolCallArgumentsResult = a.finish()
+    return a.work_copied()
+}
+
+// ---------------------------------------------------------------------------
+// Ported vectors (pi `PARTIAL_JSON_VECTORS` and `FIX_JSON_VECTORS`)
+// ---------------------------------------------------------------------------
+
+/// pi's `PARTIAL_JSON_VECTORS` (streaming-json.test.ts): the expected value as JSON text,
+/// `Option.None` for pi's `undefined` (no value yet).
+/// The `\x12` row keeps the documented difference: an invalid escape stays visible.
+fn serum.ai.partial_json_vectors() -> Vec<(str, Option<str>)> {
+    let v: Vec<(str, Option<str>)> = []
+    v.push(("\"", .Some("\"\"")))
+    v.push(("[\"", .Some("[\"\"]")))
+    v.push(("{\"\": \"", .Some("{\"\":\"\"}")))
+    v.push(("n", .Some("null")))
+    v.push(("t", .Some("true")))
+    v.push(("f", .Some("false")))
+    v.push(("0", .Some("0")))
+    v.push(("-1.25e+4", .Some("-12500")))
+    v.push(("-1.25e+", .Some("-1.25")))
+    v.push(("-1.25e", .Some("-1.25")))
+    v.push(("\" \\x12", .Some("\" \\\\x12\"")))
+    v.push(("I", Option.None))
+    v.push(("-I", Option.None))
+    v.push(("N", Option.None))
+    return v
+}
+
+/// pi's `FIX_JSON_VECTORS` (Vercel AI SDK fixJson, Apache-2.0): the expected value is
+/// `JSON.parse` of the repaired text. `Option.None` where pi says `undefined`.
+/// The last two rows keep the documented difference: fixJson completes `12.` to 12, while
+/// parseStreamingJson omits a number cut after its dot.
+fn serum.ai.fix_json_vectors() -> Vec<(str, Option<str>)> {
+    let v: Vec<(str, Option<str>)> = []
+    v.push(("", Option.None))
+    v.push(("nul", .Some("null")))
+    v.push(("t", .Some("true")))
+    v.push(("fals", .Some("false")))
+    v.push(("12.2", .Some("12.2")))
+    v.push(("-12", .Some("-12")))
+    v.push(("-", Option.None))
+    v.push(("2.5e", .Some("2.5")))
+    v.push(("2.5e-", .Some("2.5")))
+    v.push(("2.5e3", .Some("2500")))
+    v.push(("-2.5e3", .Some("-2500")))
+    v.push(("2.5E", .Some("2.5")))
+    v.push(("2.5E-", .Some("2.5")))
+    v.push(("2.5E3", .Some("2500")))
+    v.push(("-2.5E3", .Some("-2500")))
+    v.push(("12.34e", .Some("12.34")))
+    v.push(("5e", .Some("5")))
+    v.push(("\"abc", .Some("\"abc\"")))
+    v.push(("\"value with \\\"quoted\\\" text and \\\\ escape", .Some("\"value with \\\"quoted\\\" text and \\\\ escape\"")))
+    v.push(("\"value with \\", .Some("\"value with \"")))
+    v.push(("\"\\u", .Some("\"\"")))
+    v.push(("\"\\u12", .Some("\"\"")))
+    v.push(("\"text \\u00", .Some("\"text \"")))
+    v.push(("{\"a\":\"\\u12", .Some("{\"a\":\"\"}")))
+    v.push(("\"value with unicode <\"", .Some("\"value with unicode <\"")))
+    v.push(("[", .Some("[]")))
+    v.push(("[[1], [2", .Some("[[1],[2]]")))
+    v.push(("[[\"1\"], [\"2", .Some("[[\"1\"],[\"2\"]]")))
+    v.push(("[[false], [nu", .Some("[[false],[null]]")))
+    v.push(("[[[]], [[]", .Some("[[[]],[[]]]")))
+    v.push(("[[{}], [{", .Some("[[{}],[{}]]")))
+    v.push(("[1, ", .Some("[1]")))
+    v.push(("[[], 123", .Some("[[],123]")))
+    v.push(("{\"key\":", .Some("{}")))
+    v.push(("{\"a\": {\"b\": 1}, \"c\": {\"d\": 2", .Some("{\"a\":{\"b\":1},\"c\":{\"d\":2}}")))
+    v.push(("{\"a\": {\"b\": \"1\"}, \"c\": {\"d\": 2", .Some("{\"a\":{\"b\":\"1\"},\"c\":{\"d\":2}}")))
+    v.push(("{\"a\": {\"b\": false}, \"c\": {\"d\": 2", .Some("{\"a\":{\"b\":false},\"c\":{\"d\":2}}")))
+    v.push(("{\"a\": {\"b\": []}, \"c\": {\"d\": 2", .Some("{\"a\":{\"b\":[]},\"c\":{\"d\":2}}")))
+    v.push(("{\"a\": {\"b\": {}}, \"c\": {\"d\": 2", .Some("{\"a\":{\"b\":{}},\"c\":{\"d\":2}}")))
+    v.push(("{\"ke", .Some("{}")))
+    v.push(("{\"k1\": 1, \"k2", .Some("{\"k1\":1}")))
+    v.push(("{\"k1\": 1, \"k2\":", .Some("{\"k1\":1}")))
+    v.push(("{\"key\": \"value\"  ", .Some("{\"key\":\"value\"}")))
+    v.push(("{\"a\": {\"b\": {}", .Some("{\"a\":{\"b\":{}}}")))
+    v.push(("[1, [2, 3, [", .Some("[1,[2,3,[]]]")))
+    v.push(("[false, [true, [", .Some("[false,[true,[]]]")))
+    v.push(("{\"key\": {\"subKey\":", .Some("{\"key\":{}}")))
+    v.push(("{\"key\": 123, \"key2\": {\"subKey\":", .Some("{\"key\":123,\"key2\":{}}")))
+    v.push(("{\"key\": null, \"key2\": {\"subKey\":", .Some("{\"key\":null,\"key2\":{}}")))
+    v.push(("{\"key\": [1, 2, {", .Some("{\"key\":[1,2,{}]}")))
+    v.push(("[1, 2, {\"key\": \"value\",", .Some("[1,2,{\"key\":\"value\"}]")))
+    v.push(("{\"a\": {\"b\": [\"c\", {\"d\": \"e\",", .Some("{\"a\":{\"b\":[\"c\",{\"d\":\"e\"}]}}")))
+    v.push(("{\"a\": {\"b\": {\"c\": {\"d\":", .Some("{\"a\":{\"b\":{\"c\":{}}}}")))
+    v.push(("{\"a\": 1, \"b\": [", .Some("{\"a\":1,\"b\":[]}")))
+    v.push(("{\"a\": 1, \"b\": {", .Some("{\"a\":1,\"b\":{}}")))
+    v.push(("{\"a\": 1, \"b\": \"", .Some("{\"a\":1,\"b\":\"\"}")))
+    v.push(("{\n  \"a\": [\n    {\n      \"a1\": \"v1\",\n      \"a2\": \"v2\",\n      \"a3\": \"v3\"\n    }\n  ],\n  \"b\": [\n    {\n      \"b1\": \"n", .Some("{\"a\":[{\"a1\":\"v1\",\"a2\":\"v2\",\"a3\":\"v3\"}],\"b\":[{\"b1\":\"n\"}]}")))
+    v.push(("{\"type\":\"div\",\"children\":[{\"type\":\"Card\",\"props\":{}", .Some("{\"type\":\"div\",\"children\":[{\"type\":\"Card\",\"props\":{}}]}")))
+    v.push(("12.", Option.None))
+    v.push(("12.e", Option.None))
+    return v
+}
+
+// ---------------------------------------------------------------------------
+// JSONTestSuite (pi reads test/data/json-test-suite.json)
+// ---------------------------------------------------------------------------
+
+/// The JSONTestSuite documents (name, base64 text) — generated from pi's
+/// `test/data/json-test-suite.json` (MIT, nst/JSONTestSuite, files up to 2 KB).
+fn serum.ai.suite_documents() -> Vec<(str, str)> {
+    let docs: Vec<(str, str)> = []
+    docs.push(("i_number_double_huge_neg_exp.json", "WzEyMy40NTZlLTc4OV0="))
+    docs.push(("i_number_huge_exp.json", "WzAuNGUwMDY2OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk2OTk5OTk5OTAwNl0="))
+    docs.push(("i_number_neg_int_huge_exp.json", "Wy0xZSs5OTk5XQ=="))
+    docs.push(("i_number_pos_double_huge_exp.json", "WzEuNWUrOTk5OV0="))
+    docs.push(("i_number_real_neg_overflow.json", "Wy0xMjMxMjNlMTAwMDAwXQ=="))
+    docs.push(("i_number_real_pos_overflow.json", "WzEyMzEyM2UxMDAwMDBd"))
+    docs.push(("i_number_real_underflow.json", "WzEyM2UtMTAwMDAwMDBd"))
+    docs.push(("i_number_too_big_neg_int.json", "Wy0xMjMxMjMxMjMxMjMxMjMxMjMxMjMxMjMxMjMxMjNd"))
+    docs.push(("i_number_too_big_pos_int.json", "WzEwMDAwMDAwMDAwMDAwMDAwMDAwMF0="))
+    docs.push(("i_number_very_big_negative_int.json", "Wy0yMzc0NjIzNzQ2NzMyNzY4OTQyNzk4MzI3NDk4MzI0MjM0Nzk4MjMyNDYzMjc4NDZd"))
+    docs.push(("i_object_key_lone_2nd_surrogate.json", "eyJcdURGQUEiOjB9"))
+    docs.push(("i_string_1st_surrogate_but_2nd_missing.json", "WyJcdURBREEiXQ=="))
+    docs.push(("i_string_1st_valid_surrogate_2nd_invalid.json", "WyJcdUQ4ODhcdTEyMzQiXQ=="))
+    docs.push(("i_string_UTF-16LE_with_BOM.json", "//5bACIA6QAiAF0A"))
+    docs.push(("i_string_UTF-8_invalid_sequence.json", "WyLml6XRiPoiXQ=="))
+    docs.push(("i_string_UTF8_surrogate_U+D800.json", "WyLtoIAiXQ=="))
+    docs.push(("i_string_incomplete_surrogate_and_escape_valid.json", "WyJcdUQ4MDBcbiJd"))
+    docs.push(("i_string_incomplete_surrogate_pair.json", "WyJcdURkMWVhIl0="))
+    docs.push(("i_string_incomplete_surrogates_escape_valid.json", "WyJcdUQ4MDBcdUQ4MDBcbiJd"))
+    docs.push(("i_string_invalid_lonely_surrogate.json", "WyJcdWQ4MDAiXQ=="))
+    docs.push(("i_string_invalid_surrogate.json", "WyJcdWQ4MDBhYmMiXQ=="))
+    docs.push(("i_string_invalid_utf-8.json", "WyL/Il0="))
+    docs.push(("i_string_inverted_surrogates_U+1D11E.json", "WyJcdURkMWVcdUQ4MzQiXQ=="))
+    docs.push(("i_string_iso_latin_1.json", "WyLpIl0="))
+    docs.push(("i_string_lone_second_surrogate.json", "WyJcdURGQUEiXQ=="))
+    docs.push(("i_string_lone_utf8_continuation_byte.json", "WyKBIl0="))
+    docs.push(("i_string_not_in_unicode_range.json", "WyL0v7+/Il0="))
+    docs.push(("i_string_overlong_sequence_2_bytes.json", "WyLAryJd"))
+    docs.push(("i_string_overlong_sequence_6_bytes.json", "WyL8g7+/v78iXQ=="))
+    docs.push(("i_string_overlong_sequence_6_bytes_null.json", "WyL8gICAgIAiXQ=="))
+    docs.push(("i_string_truncated-utf-8.json", "WyLg/yJd"))
+    docs.push(("i_string_utf16BE_no_BOM.json", "AFsAIgDpACIAXQ=="))
+    docs.push(("i_string_utf16LE_no_BOM.json", "WwAiAOkAIgBdAA=="))
+    docs.push(("i_structure_500_nested_arrays.json", "W1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tdXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXQ=="))
+    docs.push(("i_structure_UTF-8_BOM_empty_object.json", "77u/e30="))
+    docs.push(("n_array_1_true_without_comma.json", "WzEgdHJ1ZV0="))
+    docs.push(("n_array_a_invalid_utf8.json", "W2HlXQ=="))
+    docs.push(("n_array_colon_instead_of_comma.json", "WyIiOiAxXQ=="))
+    docs.push(("n_array_comma_after_close.json", "WyIiXSw="))
+    docs.push(("n_array_comma_and_number.json", "WywxXQ=="))
+    docs.push(("n_array_double_comma.json", "WzEsLDJd"))
+    docs.push(("n_array_double_extra_comma.json", "WyJ4IiwsXQ=="))
+    docs.push(("n_array_extra_close.json", "WyJ4Il1d"))
+    docs.push(("n_array_extra_comma.json", "WyIiLF0="))
+    docs.push(("n_array_incomplete.json", "WyJ4Ig=="))
+    docs.push(("n_array_incomplete_invalid_value.json", "W3g="))
+    docs.push(("n_array_inner_array_no_comma.json", "WzNbNF1d"))
+    docs.push(("n_array_invalid_utf8.json", "W/9d"))
+    docs.push(("n_array_items_separated_by_semicolon.json", "WzE6Ml0="))
+    docs.push(("n_array_just_comma.json", "Wyxd"))
+    docs.push(("n_array_just_minus.json", "Wy1d"))
+    docs.push(("n_array_missing_value.json", "WyAgICwgIiJd"))
+    docs.push(("n_array_newlines_unclosed.json", "WyJhIiwKNAosMSw="))
+    docs.push(("n_array_number_and_comma.json", "WzEsXQ=="))
+    docs.push(("n_array_number_and_several_commas.json", "WzEsLF0="))
+    docs.push(("n_array_spaces_vertical_tab_formfeed.json", "WyILYSJcZl0="))
+    docs.push(("n_array_star_inside.json", "Wypd"))
+    docs.push(("n_array_unclosed.json", "WyIi"))
+    docs.push(("n_array_unclosed_trailing_comma.json", "WzEs"))
+    docs.push(("n_array_unclosed_with_new_lines.json", "WzEsCjEKLDE="))
+    docs.push(("n_array_unclosed_with_object_inside.json", "W3t9"))
+    docs.push(("n_incomplete_false.json", "W2ZhbHNd"))
+    docs.push(("n_incomplete_null.json", "W251bF0="))
+    docs.push(("n_incomplete_true.json", "W3RydV0="))
+    docs.push(("n_multidigit_number_then_00.json", "MTIzAA=="))
+    docs.push(("n_number_++.json", "WysrMTIzNF0="))
+    docs.push(("n_number_+1.json", "WysxXQ=="))
+    docs.push(("n_number_+Inf.json", "WytJbmZd"))
+    docs.push(("n_number_-01.json", "Wy0wMV0="))
+    docs.push(("n_number_-1.0..json", "Wy0xLjAuXQ=="))
+    docs.push(("n_number_-2..json", "Wy0yLl0="))
+    docs.push(("n_number_-NaN.json", "Wy1OYU5d"))
+    docs.push(("n_number_.-1.json", "Wy4tMV0="))
+    docs.push(("n_number_.2e-3.json", "Wy4yZS0zXQ=="))
+    docs.push(("n_number_0.1.2.json", "WzAuMS4yXQ=="))
+    docs.push(("n_number_0.3e+.json", "WzAuM2UrXQ=="))
+    docs.push(("n_number_0.3e.json", "WzAuM2Vd"))
+    docs.push(("n_number_0.e1.json", "WzAuZTFd"))
+    docs.push(("n_number_0_capital_E+.json", "WzBFK10="))
+    docs.push(("n_number_0_capital_E.json", "WzBFXQ=="))
+    docs.push(("n_number_0e+.json", "WzBlK10="))
+    docs.push(("n_number_0e.json", "WzBlXQ=="))
+    docs.push(("n_number_1.0e+.json", "WzEuMGUrXQ=="))
+    docs.push(("n_number_1.0e-.json", "WzEuMGUtXQ=="))
+    docs.push(("n_number_1.0e.json", "WzEuMGVd"))
+    docs.push(("n_number_1_000.json", "WzEgMDAwLjBd"))
+    docs.push(("n_number_1eE2.json", "WzFlRTJd"))
+    docs.push(("n_number_2.e+3.json", "WzIuZSszXQ=="))
+    docs.push(("n_number_2.e-3.json", "WzIuZS0zXQ=="))
+    docs.push(("n_number_2.e3.json", "WzIuZTNd"))
+    docs.push(("n_number_9.e+.json", "WzkuZStd"))
+    docs.push(("n_number_Inf.json", "W0luZl0="))
+    docs.push(("n_number_NaN.json", "W05hTl0="))
+    docs.push(("n_number_U+FF11_fullwidth_digit_one.json", "W++8kV0="))
+    docs.push(("n_number_expression.json", "WzErMl0="))
+    docs.push(("n_number_hex_1_digit.json", "WzB4MV0="))
+    docs.push(("n_number_hex_2_digits.json", "WzB4NDJd"))
+    docs.push(("n_number_infinity.json", "W0luZmluaXR5XQ=="))
+    docs.push(("n_number_invalid+-.json", "WzBlKy0xXQ=="))
+    docs.push(("n_number_invalid-negative-real.json", "Wy0xMjMuMTIzZm9vXQ=="))
+    docs.push(("n_number_invalid-utf-8-in-bigger-int.json", "WzEyM+Vd"))
+    docs.push(("n_number_invalid-utf-8-in-exponent.json", "WzFlMeVd"))
+    docs.push(("n_number_invalid-utf-8-in-int.json", "WzDlXQo="))
+    docs.push(("n_number_minus_infinity.json", "Wy1JbmZpbml0eV0="))
+    docs.push(("n_number_minus_sign_with_trailing_garbage.json", "Wy1mb29d"))
+    docs.push(("n_number_minus_space_1.json", "Wy0gMV0="))
+    docs.push(("n_number_neg_int_starting_with_zero.json", "Wy0wMTJd"))
+    docs.push(("n_number_neg_real_without_int_part.json", "Wy0uMTIzXQ=="))
+    docs.push(("n_number_neg_with_garbage_at_end.json", "Wy0xeF0="))
+    docs.push(("n_number_real_garbage_after_e.json", "WzFlYV0="))
+    docs.push(("n_number_real_with_invalid_utf8_after_e.json", "WzFl5V0="))
+    docs.push(("n_number_real_without_fractional_part.json", "WzEuXQ=="))
+    docs.push(("n_number_starting_with_dot.json", "Wy4xMjNd"))
+    docs.push(("n_number_with_alpha.json", "WzEuMmEtM10="))
+    docs.push(("n_number_with_alpha_char.json", "WzEuODAxMTY3MDAzMzM3NjUxNEgtMzA4XQ=="))
+    docs.push(("n_number_with_leading_zero.json", "WzAxMl0="))
+    docs.push(("n_object_bad_value.json", "WyJ4IiwgdHJ1dGhd"))
+    docs.push(("n_object_bracket_key.json", "e1s6ICJ4In0K"))
+    docs.push(("n_object_comma_instead_of_colon.json", "eyJ4IiwgbnVsbH0="))
+    docs.push(("n_object_double_colon.json", "eyJ4Ijo6ImIifQ=="))
+    docs.push(("n_object_emoji.json", "e/Cfh6jwn4etfQ=="))
+    docs.push(("n_object_garbage_at_end.json", "eyJhIjoiYSIgMTIzfQ=="))
+    docs.push(("n_object_key_with_single_quotes.json", "e2tleTogJ3ZhbHVlJ30="))
+    docs.push(("n_object_lone_continuation_byte_in_key_and_trailing_comma.json", "eyK5IjoiMCIsfQ=="))
+    docs.push(("n_object_missing_colon.json", "eyJhIiBifQ=="))
+    docs.push(("n_object_missing_key.json", "ezoiYiJ9"))
+    docs.push(("n_object_missing_semicolon.json", "eyJhIiAiYiJ9"))
+    docs.push(("n_object_missing_value.json", "eyJhIjo="))
+    docs.push(("n_object_no-colon.json", "eyJhIg=="))
+    docs.push(("n_object_non_string_key.json", "ezE6MX0="))
+    docs.push(("n_object_non_string_key_but_huge_number_instead.json", "ezk5OTlFOTk5OToxfQ=="))
+    docs.push(("n_object_repeated_null_null.json", "e251bGw6bnVsbCxudWxsOm51bGx9"))
+    docs.push(("n_object_several_trailing_commas.json", "eyJpZCI6MCwsLCwsfQ=="))
+    docs.push(("n_object_single_quote.json", "eydhJzowfQ=="))
+    docs.push(("n_object_trailing_comma.json", "eyJpZCI6MCx9"))
+    docs.push(("n_object_trailing_comment.json", "eyJhIjoiYiJ9LyoqLw=="))
+    docs.push(("n_object_trailing_comment_open.json", "eyJhIjoiYiJ9LyoqLy8="))
+    docs.push(("n_object_trailing_comment_slash_open.json", "eyJhIjoiYiJ9Ly8="))
+    docs.push(("n_object_trailing_comment_slash_open_incomplete.json", "eyJhIjoiYiJ9Lw=="))
+    docs.push(("n_object_two_commas_in_a_row.json", "eyJhIjoiYiIsLCJjIjoiZCJ9"))
+    docs.push(("n_object_unquoted_key.json", "e2E6ICJiIn0="))
+    docs.push(("n_object_unterminated-value.json", "eyJhIjoiYQ=="))
+    docs.push(("n_object_with_single_string.json", "eyAiZm9vIiA6ICJiYXIiLCAiYSIgfQ=="))
+    docs.push(("n_object_with_trailing_garbage.json", "eyJhIjoiYiJ9Iw=="))
+    docs.push(("n_single_space.json", "IA=="))
+    docs.push(("n_string_1_surrogate_then_escape.json", "WyJcdUQ4MDBcIl0="))
+    docs.push(("n_string_1_surrogate_then_escape_u.json", "WyJcdUQ4MDBcdSJd"))
+    docs.push(("n_string_1_surrogate_then_escape_u1.json", "WyJcdUQ4MDBcdTEiXQ=="))
+    docs.push(("n_string_1_surrogate_then_escape_u1x.json", "WyJcdUQ4MDBcdTF4Il0="))
+    docs.push(("n_string_accentuated_char_no_quotes.json", "W8OpXQ=="))
+    docs.push(("n_string_backslash_00.json", "WyJcACJd"))
+    docs.push(("n_string_escape_x.json", "WyJceDAwIl0="))
+    docs.push(("n_string_escaped_backslash_bad.json", "WyJcXFwiXQ=="))
+    docs.push(("n_string_escaped_ctrl_char_tab.json", "WyJcCSJd"))
+    docs.push(("n_string_escaped_emoji.json", "WyJc8J+MgCJd"))
+    docs.push(("n_string_incomplete_escape.json", "WyJcIl0="))
+    docs.push(("n_string_incomplete_escaped_character.json", "WyJcdTAwQSJd"))
+    docs.push(("n_string_incomplete_surrogate.json", "WyJcdUQ4MzRcdURkIl0="))
+    docs.push(("n_string_incomplete_surrogate_escape_invalid.json", "WyJcdUQ4MDBcdUQ4MDBceCJd"))
+    docs.push(("n_string_invalid-utf-8-in-escape.json", "WyJcdeUiXQ=="))
+    docs.push(("n_string_invalid_backslash_esc.json", "WyJcYSJd"))
+    docs.push(("n_string_invalid_unicode_escape.json", "WyJcdXFxcXEiXQ=="))
+    docs.push(("n_string_invalid_utf8_after_escape.json", "WyJc5SJd"))
+    docs.push(("n_string_leading_uescaped_thinspace.json", "W1x1MDAyMCJhc2QiXQ=="))
+    docs.push(("n_string_no_quotes_with_bad_escape.json", "W1xuXQ=="))
+    docs.push(("n_string_single_doublequote.json", "Ig=="))
+    docs.push(("n_string_single_quote.json", "WydzaW5nbGUgcXVvdGUnXQ=="))
+    docs.push(("n_string_single_string_no_double_quotes.json", "YWJj"))
+    docs.push(("n_string_start_escape_unclosed.json", "WyJc"))
+    docs.push(("n_string_unescaped_ctrl_char.json", "WyJhAGEiXQ=="))
+    docs.push(("n_string_unescaped_newline.json", "WyJuZXcKbGluZSJd"))
+    docs.push(("n_string_unescaped_tab.json", "WyIJIl0="))
+    docs.push(("n_string_unicode_CapitalU.json", "IlxVQTY2RCI="))
+    docs.push(("n_string_with_trailing_garbage.json", "IiJ4"))
+    docs.push(("n_structure_U+2060_word_joined.json", "W+KBoF0="))
+    docs.push(("n_structure_UTF8_BOM_no_data.json", "77u/"))
+    docs.push(("n_structure_angle_bracket_..json", "PC4+"))
+    docs.push(("n_structure_angle_bracket_null.json", "WzxudWxsPl0="))
+    docs.push(("n_structure_array_trailing_garbage.json", "WzFdeA=="))
+    docs.push(("n_structure_array_with_extra_array_close.json", "WzFdXQ=="))
+    docs.push(("n_structure_array_with_unclosed_string.json", "WyJhc2Rd"))
+    docs.push(("n_structure_ascii-unicode-identifier.json", "YcOl"))
+    docs.push(("n_structure_capitalized_True.json", "W1RydWVd"))
+    docs.push(("n_structure_close_unopened_array.json", "MV0="))
+    docs.push(("n_structure_comma_instead_of_closing_brace.json", "eyJ4IjogdHJ1ZSw="))
+    docs.push(("n_structure_double_array.json", "W11bXQ=="))
+    docs.push(("n_structure_end_array.json", "XQ=="))
+    docs.push(("n_structure_incomplete_UTF8_BOM.json", "77t7fQ=="))
+    docs.push(("n_structure_lone-invalid-utf-8.json", "5Q=="))
+    docs.push(("n_structure_lone-open-bracket.json", "Ww=="))
+    docs.push(("n_structure_no_data.json", ""))
+    docs.push(("n_structure_null-byte-outside-string.json", "WwBd"))
+    docs.push(("n_structure_number_with_trailing_garbage.json", "MkA="))
+    docs.push(("n_structure_object_followed_by_closing_object.json", "e319"))
+    docs.push(("n_structure_object_unclosed_no_value.json", "eyIiOg=="))
+    docs.push(("n_structure_object_with_comment.json", "eyJhIjovKmNvbW1lbnQqLyJiIn0="))
+    docs.push(("n_structure_object_with_trailing_garbage.json", "eyJhIjogdHJ1ZX0gIngi"))
+    docs.push(("n_structure_open_array_apostrophe.json", "Wyc="))
+    docs.push(("n_structure_open_array_comma.json", "Wyw="))
+    docs.push(("n_structure_open_array_open_object.json", "W3s="))
+    docs.push(("n_structure_open_array_open_string.json", "WyJh"))
+    docs.push(("n_structure_open_array_string.json", "WyJhIg=="))
+    docs.push(("n_structure_open_object.json", "ew=="))
+    docs.push(("n_structure_open_object_close_array.json", "e10="))
+    docs.push(("n_structure_open_object_comma.json", "eyw="))
+    docs.push(("n_structure_open_object_open_array.json", "e1s="))
+    docs.push(("n_structure_open_object_open_string.json", "eyJh"))
+    docs.push(("n_structure_open_object_string_with_apostrophes.json", "eydhJw=="))
+    docs.push(("n_structure_open_open.json", "WyJce1siXHtbIlx7WyJcew=="))
+    docs.push(("n_structure_single_eacute.json", "6Q=="))
+    docs.push(("n_structure_single_star.json", "Kg=="))
+    docs.push(("n_structure_trailing_#.json", "eyJhIjoiYiJ9I3t9"))
+    docs.push(("n_structure_uescaped_LF_before_string.json", "W1x1MDAwQSIiXQ=="))
+    docs.push(("n_structure_unclosed_array.json", "WzE="))
+    docs.push(("n_structure_unclosed_array_partial_null.json", "WyBmYWxzZSwgbnVs"))
+    docs.push(("n_structure_unclosed_array_unfinished_false.json", "WyB0cnVlLCBmYWxz"))
+    docs.push(("n_structure_unclosed_array_unfinished_true.json", "WyBmYWxzZSwgdHJ1"))
+    docs.push(("n_structure_unclosed_object.json", "eyJhc2QiOiJhc2Qi"))
+    docs.push(("n_structure_unicode-identifier.json", "w6U="))
+    docs.push(("n_structure_whitespace_U+2060_word_joiner.json", "W+KBoF0="))
+    docs.push(("n_structure_whitespace_formfeed.json", "Wwxd"))
+    docs.push(("y_array_arraysWithSpaces.json", "W1tdICAgXQ=="))
+    docs.push(("y_array_empty-string.json", "WyIiXQ=="))
+    docs.push(("y_array_empty.json", "W10="))
+    docs.push(("y_array_ending_with_newline.json", "WyJhIl0="))
+    docs.push(("y_array_false.json", "W2ZhbHNlXQ=="))
+    docs.push(("y_array_heterogeneous.json", "W251bGwsIDEsICIxIiwge31d"))
+    docs.push(("y_array_null.json", "W251bGxd"))
+    docs.push(("y_array_with_1_and_newline.json", "WzEKXQ=="))
+    docs.push(("y_array_with_leading_space.json", "IFsxXQ=="))
+    docs.push(("y_array_with_several_null.json", "WzEsbnVsbCxudWxsLG51bGwsMl0="))
+    docs.push(("y_array_with_trailing_space.json", "WzJdIA=="))
+    docs.push(("y_number.json", "WzEyM2U2NV0="))
+    docs.push(("y_number_0e+1.json", "WzBlKzFd"))
+    docs.push(("y_number_0e1.json", "WzBlMV0="))
+    docs.push(("y_number_after_space.json", "WyA0XQ=="))
+    docs.push(("y_number_double_close_to_zero.json", "Wy0wLjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMV0K"))
+    docs.push(("y_number_int_with_exp.json", "WzIwZTFd"))
+    docs.push(("y_number_minus_zero.json", "Wy0wXQ=="))
+    docs.push(("y_number_negative_int.json", "Wy0xMjNd"))
+    docs.push(("y_number_negative_one.json", "Wy0xXQ=="))
+    docs.push(("y_number_negative_zero.json", "Wy0wXQ=="))
+    docs.push(("y_number_real_capital_e.json", "WzFFMjJd"))
+    docs.push(("y_number_real_capital_e_neg_exp.json", "WzFFLTJd"))
+    docs.push(("y_number_real_capital_e_pos_exp.json", "WzFFKzJd"))
+    docs.push(("y_number_real_exponent.json", "WzEyM2U0NV0="))
+    docs.push(("y_number_real_fraction_exponent.json", "WzEyMy40NTZlNzhd"))
+    docs.push(("y_number_real_neg_exp.json", "WzFlLTJd"))
+    docs.push(("y_number_real_pos_exponent.json", "WzFlKzJd"))
+    docs.push(("y_number_simple_int.json", "WzEyM10="))
+    docs.push(("y_number_simple_real.json", "WzEyMy40NTY3ODld"))
+    docs.push(("y_object.json", "eyJhc2QiOiJzZGYiLCAiZGZnIjoiZmdoIn0="))
+    docs.push(("y_object_basic.json", "eyJhc2QiOiJzZGYifQ=="))
+    docs.push(("y_object_duplicated_key.json", "eyJhIjoiYiIsImEiOiJjIn0="))
+    docs.push(("y_object_duplicated_key_and_value.json", "eyJhIjoiYiIsImEiOiJiIn0="))
+    docs.push(("y_object_empty.json", "e30="))
+    docs.push(("y_object_empty_key.json", "eyIiOjB9"))
+    docs.push(("y_object_escaped_null_in_key.json", "eyJmb29cdTAwMDBiYXIiOiA0Mn0="))
+    docs.push(("y_object_extreme_numbers.json", "eyAibWluIjogLTEuMGUrMjgsICJtYXgiOiAxLjBlKzI4IH0="))
+    docs.push(("y_object_long_strings.json", "eyJ4IjpbeyJpZCI6ICJ4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4In1dLCAiaWQiOiAieHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eCJ9"))
+    docs.push(("y_object_simple.json", "eyJhIjpbXX0="))
+    docs.push(("y_object_string_unicode.json", "eyJ0aXRsZSI6Ilx1MDQxZlx1MDQzZVx1MDQzYlx1MDQ0Mlx1MDQzZVx1MDQ0MFx1MDQzMCBcdTA0MTdcdTA0MzVcdTA0M2NcdTA0M2JcdTA0MzVcdTA0M2FcdTA0M2VcdTA0M2ZcdTA0MzAiIH0="))
+    docs.push(("y_object_with_newlines.json", "ewoiYSI6ICJiIgp9"))
+    docs.push(("y_string_1_2_3_bytes_UTF-8_sequences.json", "WyJcdTAwNjBcdTAxMmFcdTEyQUIiXQ=="))
+    docs.push(("y_string_accepted_surrogate_pair.json", "WyJcdUQ4MDFcdWRjMzciXQ=="))
+    docs.push(("y_string_accepted_surrogate_pairs.json", "WyJcdWQ4M2RcdWRlMzlcdWQ4M2RcdWRjOGQiXQ=="))
+    docs.push(("y_string_allowed_escapes.json", "WyJcIlxcXC9cYlxmXG5cclx0Il0="))
+    docs.push(("y_string_backslash_and_u_escaped_zero.json", "WyJcXHUwMDAwIl0="))
+    docs.push(("y_string_backslash_doublequotes.json", "WyJcIiJd"))
+    docs.push(("y_string_comments.json", "WyJhLypiKi9jLypkLy9lIl0="))
+    docs.push(("y_string_double_escape_a.json", "WyJcXGEiXQ=="))
+    docs.push(("y_string_double_escape_n.json", "WyJcXG4iXQ=="))
+    docs.push(("y_string_escaped_control_character.json", "WyJcdTAwMTIiXQ=="))
+    docs.push(("y_string_escaped_noncharacter.json", "WyJcdUZGRkYiXQ=="))
+    docs.push(("y_string_in_array.json", "WyJhc2QiXQ=="))
+    docs.push(("y_string_in_array_with_leading_space.json", "WyAiYXNkIl0="))
+    docs.push(("y_string_last_surrogates_1_and_2.json", "WyJcdURCRkZcdURGRkYiXQ=="))
+    docs.push(("y_string_nbsp_uescaped.json", "WyJuZXdcdTAwQTBsaW5lIl0="))
+    docs.push(("y_string_nonCharacterInUTF-8_U+10FFFF.json", "WyL0j7+/Il0="))
+    docs.push(("y_string_nonCharacterInUTF-8_U+FFFF.json", "WyLvv78iXQ=="))
+    docs.push(("y_string_null_escape.json", "WyJcdTAwMDAiXQ=="))
+    docs.push(("y_string_one-byte-utf-8.json", "WyJcdTAwMmMiXQ=="))
+    docs.push(("y_string_pi.json", "WyLPgCJd"))
+    docs.push(("y_string_reservedCharacterInUTF-8_U+1BFFF.json", "WyLwm7+/Il0="))
+    docs.push(("y_string_simple_ascii.json", "WyJhc2QgIl0="))
+    docs.push(("y_string_space.json", "IiAi"))
+    docs.push(("y_string_surrogates_U+1D11E_MUSICAL_SYMBOL_G_CLEF.json", "WyJcdUQ4MzRcdURkMWUiXQ=="))
+    docs.push(("y_string_three-byte-utf-8.json", "WyJcdTA4MjEiXQ=="))
+    docs.push(("y_string_two-byte-utf-8.json", "WyJcdTAxMjMiXQ=="))
+    docs.push(("y_string_u+2028_line_sep.json", "WyLigKgiXQ=="))
+    docs.push(("y_string_u+2029_par_sep.json", "WyLigKkiXQ=="))
+    docs.push(("y_string_uEscape.json", "WyJcdTAwNjFcdTMwYWZcdTMwRUFcdTMwYjkiXQ=="))
+    docs.push(("y_string_uescaped_newline.json", "WyJuZXdcdTAwMEFsaW5lIl0="))
+    docs.push(("y_string_unescaped_char_delete.json", "WyJ/Il0="))
+    docs.push(("y_string_unicode.json", "WyJcdUE2NkQiXQ=="))
+    docs.push(("y_string_unicodeEscapedBackslash.json", "WyJcdTAwNUMiXQ=="))
+    docs.push(("y_string_unicode_2.json", "WyLijYLjiLTijYIiXQ=="))
+    docs.push(("y_string_unicode_U+10FFFE_nonchar.json", "WyJcdURCRkZcdURGRkUiXQ=="))
+    docs.push(("y_string_unicode_U+1FFFE_nonchar.json", "WyJcdUQ4M0ZcdURGRkUiXQ=="))
+    docs.push(("y_string_unicode_U+200B_ZERO_WIDTH_SPACE.json", "WyJcdTIwMEIiXQ=="))
+    docs.push(("y_string_unicode_U+2064_invisible_plus.json", "WyJcdTIwNjQiXQ=="))
+    docs.push(("y_string_unicode_U+FDD0_nonchar.json", "WyJcdUZERDAiXQ=="))
+    docs.push(("y_string_unicode_U+FFFE_nonchar.json", "WyJcdUZGRkUiXQ=="))
+    docs.push(("y_string_unicode_escaped_double_quote.json", "WyJcdTAwMjIiXQ=="))
+    docs.push(("y_string_utf8.json", "WyLigqzwnYSeIl0="))
+    docs.push(("y_string_with_del_character.json", "WyJhf2EiXQ=="))
+    docs.push(("y_structure_lonely_false.json", "ZmFsc2U="))
+    docs.push(("y_structure_lonely_int.json", "NDI="))
+    docs.push(("y_structure_lonely_negative_real.json", "LTAuMQ=="))
+    docs.push(("y_structure_lonely_null.json", "bnVsbA=="))
+    docs.push(("y_structure_lonely_string.json", "ImFzZCI="))
+    docs.push(("y_structure_lonely_true.json", "dHJ1ZQ=="))
+    docs.push(("y_structure_string_empty.json", "IiI="))
+    docs.push(("y_structure_trailing_newline.json", "WyJhIl0K"))
+    docs.push(("y_structure_true_in_array.json", "W3RydWVd"))
+    docs.push(("y_structure_whitespace_array.json", "IFtdIA=="))
+    return docs
+}
+
+// ---------------------------------------------------------------------------
+// Differential fuzzing (pi "StreamingJsonParser differential fuzzing")
+// ---------------------------------------------------------------------------
+
+test "port fuzz: matches the reference after every piece, at every chunk size, with insignificant whitespace" {
+    provide { std.sys.Host } {
+        let docs: Vec<str> = fuzz_random_documents(1, 250, true)
+        for di in 0..docs.len() {
+            let text: str = docs[di].clone()
+            for size in fuzz_chunk_sizes() {
+                for (read, snapshot) in fuzz_stream(text, size)? {
+                    let want: Option<std.json.Value> = reference_snapshot(read, true)?
+                    fuzz_assert_json("doc ${di} size ${size} read ${read}", snapshot, want)
+                }
+            }
+        }
+    }
+}
+
+test "port fuzz: matches parseStreamingJson at every prefix of compact documents" {
+    provide { std.sys.Host } {
+        let docs: Vec<str> = fuzz_random_documents(2, 400, false)
+        for di in 0..docs.len() {
+            let text: str = docs[di].clone()
+            for (read, snapshot) in fuzz_stream(text, 1)? {
+                // Documented differences: parseStreamingJson trims trailing whitespace, and shows
+                // an unfinished root `null` as {}.
+                let rb: [u8] = read
+                let ends_space: bool = rb.len() > 0
+                    && (rb[rb.len() - 1] == 0x20u8 || rb[rb.len() - 1] == 0x09u8
+                        || rb[rb.len() - 1] == 0x0au8 || rb[rb.len() - 1] == 0x0du8)
+                if ends_space {
+                    continue
+                }
+                if snapshot is .Some(std.json.Value.Null) && json_literal_prefix_of("null", read) {
+                    continue
+                }
+                let expected: std.json.Value = parse_streaming_json(read)
+                let got: std.json.Value = match snapshot {
+                    .Some(v) => v,
+                    .None => json_empty_object(),
+                }
+                fuzz_assert_json_val("doc ${di} read ${read}", got, expected)
+            }
+        }
+    }
+}
+
+test "port fuzz: reads complete documents exactly like JSON.parse" {
+    provide { std.sys.Host } {
+        let docs: Vec<str> = []
+        for t in fuzz_random_documents(3, 300, true) {
+            docs.push(t.clone())
+        }
+        for t in fuzz_random_documents(4, 300, false) {
+            docs.push(t.clone())
+        }
+        for di in 0..docs.len() {
+            let text: str = docs[di].clone()
+            let expected: std.json.Value = json_parse_expect(text)
+            for size in fuzz_chunk_sizes() {
+                // pi uses a fixed 5 for the random size; 1/2/3/7 already cover those chunkings.
+                let snap: Option<std.json.Value> = fuzz_stream_final(text, if size == 0 { 5 } else { size })?
+                fuzz_assert_json("doc ${di} size ${size}", snap, .Some(expected.clone()))
+            }
+        }
+    }
+}
+
+test "port fuzz: never changes a snapshot once it is returned" {
+    provide { std.sys.Host } {
+        // Pi collects live snapshots plus a copy taken right then, and compares them after
+        // streaming; a Blood view borrows the parser, so the owned copy IS the snapshot. The
+        // adaptation checks per step that the owned copy still equals the reference for that
+        // prefix, rechecked after every later piece — a snapshot that shared structure with the
+        // parser's live containers (pi's shallow copies do) would drift.
+        let docs: Vec<str> = fuzz_random_documents(5, 150, true)
+        for di in 0..docs.len() {
+            let text: str = docs[di].clone()
+            let steps: Vec<(str, Option<std.json.Value>)> = fuzz_stream(text, 0)?
+            for (read, snapshot) in steps {
+                fuzz_assert_json("doc ${di} read ${read}", snapshot, reference_snapshot(read, true)?)
+            }
+        }
+    }
+}
+
+test "port fuzz: repairs raw control characters and invalid escapes like parseStreamingJson, and shows them while streaming" {
+    provide { std.sys.Host } {
+        let malformed: [str] = ["\n", "\t", "\u{0}", "\\d", "\\x41", "\\u12", "\\uZZZZ", "\\u00e9", "\\\\", "\\q"]
+        for round in 0..300u64 {
+            // pi: one shared rand across rounds; a per-round seed keeps the documents distinct.
+            let cs: u64 = 6 + round * 7919
+            let content: str = ""
+            for _ in 0..6u64 {
+                let (s2, pi) = fuzz_pick(cs, malformed.len() + 3)
+                cs = s2
+                let piece: str = if pi < malformed.len() {
+                    malformed[pi]
+                } else if pi == 10 {
+                    "a"
+                } else if pi == 11 {
+                    " "
+                } else {
+                    "é"
+                }
+                content.push(piece)
+            }
+            let text: str = "{\"path\":\"p\",\"content\":\""
+            text.push(content)
+            text.push("\",\"n\":")
+            text.push(std.text.show(round))
+            text.push("}")
+            // Complete text: the same repaired value as today's parser.
+            let full: Option<std.json.Value> = fuzz_stream_final(text, 1)?
+            let repaired: std.json.Value = parse_streaming_json(text)
+            fuzz_assert_json("round ${round}", full, .Some(repaired))
+            // Every prefix shows the reference's repair too.
+            for (read, snapshot) in fuzz_stream(text, 1)? {
+                fuzz_assert_json("round ${round} read ${read}", snapshot, reference_snapshot(read, true)?)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Strings (pi "StreamingJsonParser strings")
+// ---------------------------------------------------------------------------
+
+test "port strings: holds an escape back until it is complete, at every split position" {
+    provide { std.sys.Host } {
+        let table: [(str, str)] = [
+            ("{\"a\":\"x\\u00e9y\"}", "xéy"),
+            ("{\"a\":\"x\\ny\"}", "x\ny"),
+            ("{\"a\":\"x\\\\y\"}", "x\\y"),
+            ("{\"a\":\"x\\\"y\"}", "x\"y"),
+            ("{\"a\":\"x\\/y\"}", "x/y"),
+        ]
+        for ti in 0..table.len() {
+            let row: (str, str) = table[ti].clone()
+            let text: str = row.0
+            let value: str = row.1
+            let want_obj: std.json.Value = fuzz_obj1("a", std.json.Value.Str { value: value.clone() })
+            let n: u64 = text.len()
+            for split in 0..=n {
+                let parser = StreamingJsonParser.new()
+                let first: str = text[0..split].clone()
+                parser.append(first)?
+                let mid: Option<std.json.Value> = fuzz_own(parser.snapshot())
+                fuzz_assert_json("escape table ${ti} split ${split} of ${first}", mid, reference_snapshot(first, true)?)
+                let rest: str = text[split..].clone()
+                parser.append(rest)?
+                let fin: Option<std.json.Value> = fuzz_own(parser.snapshot())
+                fuzz_assert_json("escape table ${ti} split ${split} final", fin, .Some(want_obj.clone()))
+            }
+        }
+    }
+}
+
+test "port strings: joins surrogate pairs split across pieces, escaped or raw" {
+    provide { std.sys.Host } {
+        let escaped: str = "{\"a\":\"\\ud83d\\ude00!\"}"
+        let raw: str = "{\"a\":\"😀!\"}"
+        let joined: str = ""
+        joined.push_scalar(0x1f600u32)
+        joined.push("!")
+        let want_obj: std.json.Value = fuzz_obj1("a", std.json.Value.Str { value: joined.clone() })
+        for ti in 0..2u64 {
+            let text: str = if ti == 0 { escaped.clone() } else { raw.clone() }
+            let n: u64 = text.len()
+            for split in 0..=n {
+                // Raw UTF-8 splits only at character boundaries; the escaped row (pure ASCII)
+                // still covers every split between the two halves of the pair.
+                let sp: u64 = fuzz_boundary(text, split)
+                let parser = StreamingJsonParser.new()
+                parser.append(text[0..sp].clone())?
+                let _ = fuzz_own(parser.snapshot())
+                parser.append(text[sp..].clone())?
+                let fin: Option<std.json.Value> = fuzz_own(parser.snapshot())
+                fuzz_assert_json("surrogate table ${ti} split ${sp}", fin, .Some(want_obj.clone()))
+            }
+        }
+        // A high surrogate whose low half has not arrived shows alone, like JSON.parse() of the
+        // escape: Blood has no lone surrogates in UTF-8, so it shows as U+FFFD.
+        let parser = StreamingJsonParser.new()
+        parser.append("{\"a\":\"\\ud83d")?
+        let lone: str = ""
+        lone.push_scalar(0xd83du32)
+        let want_lone: std.json.Value = fuzz_obj1("a", std.json.Value.Str { value: lone })
+        let fin: Option<std.json.Value> = fuzz_own(parser.snapshot())
+        fuzz_assert_json("lone high surrogate", fin, .Some(want_lone))
+    }
+}
+
+test "port strings: keeps trailing whitespace of an unterminated string" {
+    provide { std.sys.Host } {
+        let parser = StreamingJsonParser.new()
+        parser.append("{\"code\":\"x\t\t  ")?
+        let want: str = "x\t\t  "
+        let fin: Option<std.json.Value> = fuzz_own(parser.snapshot())
+        fuzz_assert_json("trailing whitespace", fin, .Some(fuzz_obj1("code", std.json.Value.Str { value: want })))
+    }
+}
+
+test "port strings: keeps raw control characters and invalid escapes visible while streaming" {
+    provide { std.sys.Host } {
+        let parser = StreamingJsonParser.new()
+        parser.append("{\"a\":\"x\ny \\d \\u12\"")?
+        let want: str = "x\ny "
+        want.push("\\")
+        want.push("d ")
+        want.push("\\")
+        want.push("u12")
+        let fin: Option<std.json.Value> = fuzz_own(parser.snapshot())
+        fuzz_assert_json("raw control characters", fin, .Some(fuzz_obj1("a", std.json.Value.Str { value: want })))
+    }
+}
+
+test "port strings: keeps invalid \\u escapes literal without dropping fields (#10868)" {
+    provide { std.sys.Host } {
+        let text1: str = "{\"path\":\"a.tex\",\"content\":\"\\usepackage{x}\",\"mode\":\"w\"}"
+        let full: Option<std.json.Value> = fuzz_stream_final(text1, 1)?
+        let k1: buf<str> = std.buf.new<str>()
+        k1.push("path")
+        k1.push("content")
+        k1.push("mode")
+        let v1: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        v1.push(std.json.Value.Str { value: "a.tex" })
+        v1.push(std.json.Value.Str { value: "\\usepackage{x}" })
+        v1.push(std.json.Value.Str { value: "w" })
+        fuzz_assert_json("#10868 chunk 1", full, .Some(fuzz_obj(k1, v1)))
+        let text2: str = "{\"text\":\"caf\\u00e9 \\url\"}"
+        let full2: Option<std.json.Value> = fuzz_stream_final(text2, 3)?
+        fuzz_assert_json(
+            "#10868 chunk 3",
+            full2,
+            .Some(fuzz_obj1("text", std.json.Value.Str { value: "caf\u{e9} \\url" })),
+        )
+        let parser = StreamingJsonParser.new()
+        parser.append("{\"text\":\"ab\\u00")?
+        let cut: Option<std.json.Value> = fuzz_own(parser.snapshot())
+        fuzz_assert_json("#10868 cut off", cut, .Some(fuzz_obj1("text", std.json.Value.Str { value: "ab" })))
+    }
+}
+
+test "port strings: keeps __proto__ an own member, as JSON.parse does" {
+    provide { std.sys.Host } {
+        // Blood objects have no prototypes: every member is own, so pi's prototype assertions
+        // reduce to "the key is a member" plus the value equality.
+        let text: str = "{\"__proto__\":{\"polluted\":true},\"b\":{\"__proto__\":\"x\"}}"
+        let expected: std.json.Value = json_parse_expect(text)
+        let n: u64 = text.len()
+        for split in 0..=n {
+            let parser = StreamingJsonParser.new()
+            parser.append(text[0..split].clone())?
+            let _ = fuzz_own(parser.snapshot())
+            parser.append(text[split..].clone())?
+            let fin: Option<std.json.Value> = fuzz_own(parser.snapshot())
+            fuzz_assert_json("__proto__ split ${split}", fin, .Some(expected.clone()))
+            let own_proto: bool = false
+            if fin is .Some(v) {
+                if v is std.json.Value.Object {
+                    keys
+                } {
+                    for j in 0..keys.len() {
+                        if keys[j] == "__proto__" {
+                            own_proto = true
+                        }
+                    }
+                }
+            }
+            std.test.assert_msg(own_proto, "__proto__ own member at split ${split}")
+        }
+    }
+}
+
+test "port strings: keeps the last value of a duplicate key in the first key's position" {
+    provide { std.sys.Host } {
+        let text: str = "{\"a\":1,\"b\":2,\"a\":\"three\"}"
+        let full: Option<std.json.Value> = fuzz_stream_final(text, 1)?
+        let expected: std.json.Value = json_parse_expect(text)
+        fuzz_assert_json("duplicate key value", full, .Some(expected))
+        // The key order is [a, b]: the duplicate keeps the FIRST position.
+        let order_ok: bool = false
+        if full is .Some(v) {
+            if v is std.json.Value.Object {
+                keys
+            } {
+                order_ok = keys.len() == 2 && keys[0] == "a" && keys[1] == "b"
+            }
+        }
+        std.test.assert_msg(order_ok, "duplicate key order")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ported vectors (pi "StreamingJsonParser ported test vectors")
+// ---------------------------------------------------------------------------
+
+test "port vectors: reads every PARTIAL_JSON and FIX_JSON vector at chunk sizes len, 1 and 2" {
+    provide { std.sys.Host } {
+        let vectors: Vec<(str, Option<str>)> = []
+        for v in partial_json_vectors() {
+            vectors.push(v.clone())
+        }
+        for v in fix_json_vectors() {
+            vectors.push(v.clone())
+        }
+        for vi in 0..vectors.len() {
+            let row: (str, Option<str>) = vectors[vi].clone()
+            let input: str = row.0
+            let len: u64 = if input.len() == 0 { 1 } else { input.len() }
+            let sizes: [u64] = [len, 1, 2]
+            for size in sizes {
+                let snap: Option<std.json.Value> = fuzz_stream_final(input, size)?
+                let want: Option<std.json.Value> = match row.1 {
+                    .Some(t) => .Some(json_parse_expect(t)),
+                    .None => Option.None,
+                }
+                fuzz_assert_json("vector ${vi} (${input}) size ${size}", snap, want)
+            }
+        }
+    }
+}
+
+test "port vectors: reads every JSONTestSuite document JSON.parse accepts exactly like it, and never throws on the rest" {
+    provide { std.sys.Host } {
+        let suite: Vec<(str, str)> = suite_documents()
+        for fi in 0..suite.len() {
+            let doc: (str, str) = suite[fi].clone()
+            let name: str = doc.0
+            let b64: [u8] = doc.1
+            let decoded: Vec<u8> = std.enc.base64_decode_vec(b64, std.enc.Base64.Standard)?
+            let text: str = std.text.from_utf8_lossy(decoded.view_of())
+            let parsed: Result<std.json.Value, std.json.Bad> = try {
+                .Ok(std.json.Value.parse(text)?)
+            } catch {
+                err => .Err(err),
+            }
+            let len: u64 = if text.len() == 0 { 1 } else { text.len() }
+            let sizes: [u64] = [len, 1, 3]
+            for size in sizes {
+                let snap: Option<std.json.Value> = fuzz_stream_final(text, size)?
+                match parsed {
+                    .Ok(v) => fuzz_assert_json("${name} size ${size}", snap, .Some(json_dedupe(v.clone()))),
+                    .Err(_) => fuzz_expect_json(snap, "${name} size ${size}"),
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Malformed text (pi "StreamingJsonParser malformed text")
+// ---------------------------------------------------------------------------
+
+fn serum.ai.malformed_texts() -> Vec<str> {
+    let texts: Vec<str> = []
+    for t in [
+        "{\"a\":1 \"b\":2}",
+        "{\"a\" 1, \"b\": 2}",
+        "{a:1, 'b': 2}",
+        "{\"a\":1,,\"b\":2,}",
+        "[1 2, , 3,]",
+        "{\"a\":[1,2}, \"b\":3]",
+        "]]]}}}{",
+        "{\"a\":NaN,\"b\":Infinity,\"c\":-Infinity,\"d\":undefined,\"e\":1}",
+        "{\"a\":01,\"b\":1.,\"c\":.5,\"d\":+1,\"e\":0x10,\"f\":1e}",
+        "{\"a\":\"x\"} trailing garbage {\"b\":2}",
+        "{\"a\": tru, \"b\": nulll, \"c\": falsey}",
+        "{\"a\":{\"b\":{\"c\":",
+        "{\"a\\\": 1}",
+        "\"unterminated \\",
+        "// comment\n{\"a\":1}",
+        "\u{0}{\u{1}\"a\"\u{2}:\u{3}1}",
+        "{\"a\":\"x\"}}}]]]",
+    ] {
+        texts.push(t.clone())
+    }
+    return texts
+}
+
+test "port malformed: never throws, keeps snapshots plain JSON and unchanged, at every chunk size" {
+    provide { std.sys.Host } {
+        for text in malformed_texts() {
+            // The whole text in one piece is the reference reading.
+            let whole: Option<std.json.Value> = fuzz_stream_final(text, if text.len() == 0 { 1 } else { text.len() })?
+            for size in fuzz_chunk_sizes() {
+                let steps: Vec<(str, Option<std.json.Value>)> = fuzz_stream(text, size)?
+                for (read, snapshot) in steps {
+                    fuzz_expect_json(snapshot, "malformed ${text} read ${read}")
+                }
+                // Every chunk size reads malformed text the same way.
+                let last: Option<std.json.Value> = if steps.len() > 0 {
+                    let step: (str, Option<std.json.Value>) = steps[steps.len() - 1].clone()
+                    step.1
+                } else {
+                    whole.clone()
+                }
+                fuzz_assert_json("malformed agreement ${text} size ${size}", last, whole.clone())
+            }
+        }
+    }
+}
+
+test "port malformed: tolerates missing commas and colons and drops values in invalid positions" {
+    provide { std.sys.Host } {
+        let rows: [(str, str)] = [
+            ("{\"a\":1 \"b\":2}", "{\"a\":1,\"b\":2}"),
+            ("{\"a\" 1, \"b\": 2}", "{\"a\":1,\"b\":2}"),
+            ("[1 2, , 3,]", "[1,2,3]"),
+            ("{\"a\":NaN,\"b\":Infinity,\"e\":1}", "{\"e\":1}"),
+            ("{\"a\":\"x\"} trailing garbage {\"b\":2}", "{\"a\":\"x\"}"),
+        ]
+        for ri in 0..rows.len() {
+            let row: (str, str) = rows[ri].clone()
+            let snap: Option<std.json.Value> = fuzz_stream_final(row.0, row.0.len())?
+            let expected: std.json.Value = json_parse_expect(row.1)
+            fuzz_assert_json("tolerance ${ri}", snap, .Some(expected))
+        }
+    }
+}
+
+test "port malformed: survives random corruption of valid documents" {
+    provide { std.sys.Host } {
+        // Pi also checks a change-driven `Mirror` writer against the parser; changes are not
+        // ported, so the mirror half becomes a chunking-consistency check (the same corrupted
+        // document read at different chunk sizes must agree).
+        let noise: [str] = ["\"", "\\", "{", "}", "[", "]", ",", ":", "x", "1", "-", "\n", "t"]
+        let docs: Vec<str> = fuzz_random_documents(8, 300, true)
+        for di in 0..docs.len() {
+            let text: str = docs[di].clone()
+            // Split into UTF-8 characters for splicing (pi splices UTF-16 units).
+            let chars: Vec<str> = []
+            let tb: [u8] = text
+            let cur: u64 = 0
+            while cur < tb.len() {
+                let clen: u64 = json_utf8_char_len(tb[cur])
+                let end: u64 = if cur + clen < tb.len() { cur + clen } else { tb.len() }
+                chars.push(text[cur..end].clone())
+                cur = end
+            }
+            let cs: u64 = 7 + di * 104729
+            for _ in 0..3u64 {
+                let (s1, r) = fuzz_lcg_next(cs)
+                let at: u64 = (r * (chars.len() + 1).to_f64()).to_u64()
+                let at_c: u64 = if at <= chars.len() { at } else { chars.len() }
+                let (s2, r2) = fuzz_lcg_next(s1)
+                cs = s2
+                if r2 < 0.5 {
+                    // pi splices at `at` with `splice(at, 1)`: at the end that removes nothing.
+                    if at_c < chars.len() {
+                        chars.remove(at_c)?
+                    }
+                } else {
+                    let (s3, ni) = fuzz_pick(cs, noise.len())
+                    cs = s3
+                    chars.insert(at_c, noise[ni].clone())?
+                }
+            }
+            let corrupted: str = ""
+            for c in chars {
+                corrupted.push(c.clone())
+            }
+            for (read, snapshot) in fuzz_stream(corrupted, 0)? {
+                fuzz_expect_json(snapshot, "corrupted ${di} read ${read}")
+            }
+            // Consistency across chunkings.
+            let s1: Option<std.json.Value> = fuzz_stream_final(corrupted, 1)?
+            let s4: Option<std.json.Value> = fuzz_stream_final(corrupted, 4)?
+            fuzz_assert_json("corrupted consistency ${di}", s1, s4)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Changes, adapted to snapshots (pi "StreamingJsonParser changes")
+// ---------------------------------------------------------------------------
+
+test "port changes: hold split escapes back and report their decoded text once complete" {
+    provide { std.sys.Host } {
+        // pi drives a change-driven Mirror over three-way splits; the snapshot-state port feeds
+        // the same splits and checks the value.
+        let text: str = "{\"a\":\"x\\u00e9\\n\\\\\\\"\\ud83d\\ude00\\q\"}"
+        let expected_a: str = "x"
+        expected_a.push_scalar(0xe9u32)
+        expected_a.push("\n")
+        expected_a.push("\\")
+        expected_a.push("\"")
+        expected_a.push_scalar(0x1f600u32)
+        expected_a.push("\\q")
+        let expected: std.json.Value = fuzz_obj1("a", std.json.Value.Str { value: expected_a })
+        let n: u64 = text.len()
+        for first in 1..n {
+            for second in first..n {
+                let parser = StreamingJsonParser.new()
+                parser.append(text[0..first].clone())?
+                parser.append(text[first..second].clone())?
+                parser.append(text[second..].clone())?
+                let fin: Option<std.json.Value> = fuzz_own(parser.snapshot())
+                fuzz_assert_json("split escapes ${first} ${second}", fin, .Some(expected.clone()))
+            }
+        }
+        // An escape held back shows its decoded text only once complete.
+        let want_held: std.json.Value = fuzz_obj1("a", std.json.Value.Str { value: "x" })
+        let parser2 = StreamingJsonParser.new()
+        parser2.append("{\"a\":\"x")?
+        fuzz_assert_json("escape held", fuzz_own(parser2.snapshot()), .Some(want_held.clone()))
+        parser2.append("\\u00")?
+        fuzz_assert_json("escape still held", fuzz_own(parser2.snapshot()), .Some(want_held.clone()))
+        parser2.append("e9")?
+        let want_decoded: std.json.Value = fuzz_obj1("a", std.json.Value.Str { value: "x\u{e9}" })
+        fuzz_assert_json("escape decoded", fuzz_own(parser2.snapshot()), .Some(want_decoded))
+    }
+}
+
+test "port changes: a number that ends and a string that starts in one piece" {
+    provide { std.sys.Host } {
+        // pi asserts the change list's order; the port asserts the snapshot states, which is
+        // what the changes drive. One piece completes the number 12 AND starts the string "ab".
+        let want2: std.json.Value = json_parse_expect("{\"n\":12,\"s\":\"ab\"}")
+        let want4: std.json.Value = json_parse_expect("{\"n\":12,\"s\":\"abc\",\"t\":true}")
+        let parser = StreamingJsonParser.new()
+        parser.append("{\"n\":1")?
+        fuzz_assert_json("piece 1", fuzz_own(parser.snapshot()), .Some(json_parse_expect("{\"n\":1}")))
+        parser.append("2,\"s\":\"ab")?
+        fuzz_assert_json("piece 2", fuzz_own(parser.snapshot()), .Some(want2))
+        parser.append("c\",\"t\":tru")?
+        fuzz_assert_json("piece 3", fuzz_own(parser.snapshot()), .Some(want4.clone()))
+        parser.append("e}")?
+        fuzz_assert_json("piece 4", fuzz_own(parser.snapshot()), .Some(want4.clone()))
+        // Text after the root is ignored.
+        parser.append(" {\"ignored\":1}")?
+        fuzz_assert_json("piece 5", fuzz_own(parser.snapshot()), .Some(want4.clone()))
+    }
+}
+
+test "port changes: nested objects and arrays show as empty containers, then their members and items" {
+    provide { std.sys.Host } {
+        // pi asserts the change sequence (empty container first, then members); the port asserts
+        // the same progression through snapshots.
+        let parser = StreamingJsonParser.new()
+        parser.append("{\"a\":[1,{\"b\":[\"x\"")?
+        fuzz_assert_json(
+            "nested 1",
+            fuzz_own(parser.snapshot()),
+            .Some(json_parse_expect("{\"a\":[1,{\"b\":[\"x\"]}]}")),
+        )
+        parser.append(",\"y")?
+        fuzz_assert_json(
+            "nested 2",
+            fuzz_own(parser.snapshot()),
+            .Some(json_parse_expect("{\"a\":[1,{\"b\":[\"x\",\"y\"]}]}")),
+        )
+        // A duplicate key replaces the earlier value in the first key's position.
+        parser.append("z\"]}],\"a\":\"again\"}")?
+        fuzz_assert_json("nested 3", fuzz_own(parser.snapshot()), .Some(json_parse_expect("{\"a\":\"again\"}")))
+    }
+}
+
+test "port changes: report nothing for values in invalid positions and text after the root" {
+    provide { std.sys.Host } {
+        let parser = StreamingJsonParser.new()
+        parser.append("{\"a\":1 2, \"b\" \"x\"}")?
+        let s1: Option<std.json.Value> = fuzz_own(parser.snapshot())
+        fuzz_assert_json("invalid positions", s1, .Some(json_parse_expect("{\"a\":1,\"b\":\"x\"}")))
+        // The root value is complete: later text is ignored, the snapshot does not change.
+        parser.append("{\"c\":3}")?
+        fuzz_assert_json("after the root", fuzz_own(parser.snapshot()), s1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cost oracles (pi "StreamingJsonParser cost")
+// ---------------------------------------------------------------------------
+
+test "port cost: allocates linearly in the streamed text, never per accumulated text" {
+    provide { std.sys.Host } {
+        // pi measures allocated bytes around the stream plus finish; Blood's observable
+        // stand-in is the parser's work_copied (fresh-snapshot copy cost). Measured about
+        // 15 bytes per character; re-parsing the accumulated text cost about 1 MB per character.
+        let small_text: str = cost_write_arguments(50_000)
+        let large_text: str = cost_write_arguments(500_000)
+        let small_bytes: u64 = cost_stream_allocation(small_text, 32)?
+        let large_bytes: u64 = cost_stream_allocation(large_text, 32)?
+        let per_char: f64 = large_bytes.to_f64() / large_text.len().to_f64()
+        let ratio: f64 = large_bytes.to_f64() / small_bytes.to_f64()
+        std.test.assert_msg(per_char < 200.0, "oracle1 per-char ${per_char}")
+        // Ten times the text: linear growth is about 10x, quadratic about 100x.
+        std.test.assert_msg(ratio < 20.0, "oracle1 ratio ${ratio}")
+    }
+}
+
+test "port cost: keeps very large open arrays linear by letting their preview lag" {
+    provide { std.sys.Host } {
+        let small_text: str = cost_elements(10_000)
+        let large_text: str = cost_elements(100_000)
+        let small_bytes: u64 = cost_stream_allocation(small_text, 16)?
+        let large_bytes: u64 = cost_stream_allocation(large_text, 16)?
+        let per_char: f64 = large_bytes.to_f64() / large_text.len().to_f64()
+        let ratio: f64 = large_bytes.to_f64() / small_bytes.to_f64()
+        std.test.assert_msg(per_char < 2000.0, "oracle2 per-char ${per_char}")
+        std.test.assert_msg(ratio < 20.0, "oracle2 ratio ${ratio}")
+
+        // The preview only moves forward, and ends exactly right.
+        let parser = StreamingJsonParser.new()
+        let n: u64 = large_text.len()
+        let idx: u64 = 0
+        let shown: u64 = 0
+        while idx < n {
+            let end: u64 = if idx + 16 < n { idx + 16 } else { n }
+            parser.append(large_text[idx..end].clone())?
+            idx = end
+            let items_now: u64 = 0
+            let snap: Option<view std.json.Value> = parser.snapshot()
+            if snap is .Some(v) {
+                if v is std.json.Value.Object {
+                    keys, values
+                } {
+                    let nk: u64 = keys.len()
+                    for ki in 0..nk {
+                        if keys[ki] == "items" {
+                            if values[ki] is std.json.Value.List {
+                                items: its
+                            } {
+                                items_now = its.len()
+                            }
+                        }
+                    }
+                }
+            }
+            std.test.assert_msg(items_now >= shown, "oracle2 preview moved backwards")
+            shown = items_now
+        }
+        std.test.assert_msg(shown == 100_000, "oracle2 shown ${shown}")
+        let fin: Option<std.json.Value> = fuzz_own(parser.snapshot())
+        fuzz_assert_json("oracle2 final", fin, .Some(json_parse_expect(large_text)))
+    }
+}
+
+test "port cost: reads deep nesting without recursion and in linear time" {
+    provide { std.sys.Host } {
+        let depth: u64 = 200_000
+        let text: str = ""
+        for _ in 0..depth {
+            text.push("[")
+        }
+        text.push("1")
+        for _ in 0..depth {
+            text.push("]")
+        }
+        let started: i64 = std.time.wall_ns()
+        let parser = StreamingJsonParser.new()
+        let n: u64 = text.len()
+        let idx: u64 = 0
+        while idx < n {
+            let end: u64 = if idx + 7 < n { idx + 7 } else { n }
+            parser.append(text[idx..end].clone())?
+            let _ = parser.snapshot()
+            idx = end
+        }
+        // Unwind with views: O(1) per level, no owned clones (pi indexes JS arrays in place).
+        let cur: Option<view std.json.Value> = parser.snapshot()
+        let levels: u64 = 0
+        let leaf_text: str = ""
+        let mut_cur: Option<view std.json.Value> = cur
+        loop {
+            let .Some(v) = mut_cur else { break }
+            levels += 1
+            let next: Option<view std.json.Value> = if v is std.json.Value.List {
+                items
+            } {
+                if items.len() > 0 {
+                    .Some(items[0])
+                } else {
+                    Option.None
+                }
+            } else {
+                if v is std.json.Value.Number {
+                    value
+                } {
+                    leaf_text = value.text.clone()
+                }
+                Option.None
+            }
+            mut_cur = next
+        }
+        let elapsed_ms: i64 = (std.time.wall_ns() - started) / 1_000_000
+        std.test.assert_msg(levels == depth + 1, "oracle3 levels ${levels}")
+        std.test.assert_msg(leaf_text == "1", "oracle3 leaf ${leaf_text}")
+        // pi asserts < 5s on V8; Blood's owned frame copies run slower per operation, and the
+        // linearity claim is carried by the ratio oracles above — the wall stays bounded.
+        std.test.assert_msg(elapsed_ms < 15_000, "oracle3 wall ${elapsed_ms}ms")
+    }
+}
+
+test "port cost: reads one huge piece, such as a provider's complete arguments, in linear time" {
+    provide { std.sys.Host } {
+        let text: str = cost_write_arguments(500_000)
+        let parser = StreamingJsonParser.new()
+        parser.append(text)?
+        let _ = parser.snapshot()
+        let work: u64 = parser.work_copied
+        let per_char: f64 = work.to_f64() / text.len().to_f64()
+        std.test.assert_msg(per_char < 100.0, "oracle4 per-char ${per_char}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ToolCallArgumentsStream (pi "ToolCallArgumentsStream")
+// ---------------------------------------------------------------------------
+
+test "port tool stream: shows partial arguments as an object and finishes with one full parse" {
+    provide { std.sys.Host } {
+        let a = ToolCallArgumentsStream.new()
+        let p0: std.json.Value = a.append("  ")?
+        fuzz_assert_json_val("blank shows {}", p0, json_empty_object())
+        let p1: std.json.Value = a.append("{\"path\":\"a.ts\",\"content\":\"x")?
+        fuzz_assert_json_val(
+            "partial shows",
+            p1,
+            fuzz_obj({
+                let k: buf<str> = std.buf.new<str>()
+                k.push("path")
+                k.push("content")
+                k
+            }, {
+                let vs: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                vs.push(std.json.Value.Str { value: "a.ts" })
+                vs.push(std.json.Value.Str { value: "x" })
+                vs
+            }),
+        )
+        let before: std.json.Value = a.append("y")?
+        // pi: expect(args.append("")).toBe(before) — identity; Blood has no identity, so the
+        // empty delta must return the same VALUE (the revision fast-path keeps the shown copy).
+        let again: std.json.Value = a.append("")?
+        fuzz_assert_json_val("empty delta keeps the value", again, before)
+        let t: str = a.text()
+        std.test.assert_eq_str("raw text", t, "  {\"path\":\"a.ts\",\"content\":\"xy")
+        // finish(): one full parse of the complete text.
+        let fin: serum.ai.ToolCallArgumentsResult = a.finish()
+        let expected_fin: serum.ai.ToolCallArgumentsResult =
+            parse_tool_call_arguments(.Some("  {\"path\":\"a.ts\",\"content\":\"xy".clone()))
+        std.test.assert_msg(
+            json_num_eq(fin.arguments, expected_fin.arguments),
+            "finish arguments ${fin.arguments}",
+        )
+        let err_same: bool = match fin.arguments_error {
+            .Some(g) => match expected_fin.arguments_error {
+                .Some(w) => g == w,
+                .None => false,
+            },
+            .None => expected_fin.arguments_error is .None,
+        }
+        std.test.assert_msg(err_same, "finish error")
+        a.append("\"}")?
+        let fin2: serum.ai.ToolCallArgumentsResult = a.finish()
+        assert_tool_result(
+            "finished parse",
+            fin2,
+            fuzz_obj({
+                let k: buf<str> = std.buf.new<str>()
+                k.push("path")
+                k.push("content")
+                k
+            }, {
+                let vs: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                vs.push(std.json.Value.Str { value: "a.ts" })
+                vs.push(std.json.Value.Str { value: "xy" })
+                vs
+            }),
+            Option.None,
+        )
+    }
+}
+
+test "port tool stream: shows non-object roots as no arguments yet" {
+    provide { std.sys.Host } {
+        let a = ToolCallArgumentsStream.new()
+        let p: std.json.Value = a.append("[1,2")?
+        fuzz_assert_json_val("non-object root", p, json_empty_object())
+        let _ = a.append("]")?
+        let fin: serum.ai.ToolCallArgumentsResult = a.finish()
+        let err: Option<str> = fin.arguments_error
+        let starts_ok: bool = match err {
+            .Some(e) => e.starts_with("Tool arguments must be a JSON object"),
+            .None => false,
+        }
+        std.test.assert_msg(starts_ok, "non-object error ${err}")
+    }
+}
+
+test "port tool stream: replaces the text with the provider's complete text, returning the missing piece" {
+    provide { std.sys.Host } {
+        let a = ToolCallArgumentsStream.new()
+        let _ = a.append("{\"a\":\"x")?
+        let r1: (Option<str>, std.json.Value) = a.replace("{\"a\":\"xyz\"}")?
+        let (d1, v1) = r1
+        std.test.assert_msg(d1 is .Some(s) && s == "yz\"}", "replace delta ${d1}")
+        fuzz_assert_json_val("replace value", v1, json_parse_expect("{\"a\":\"xyz\"}"))
+        let r2: (Option<str>, std.json.Value) = a.replace("{\"b\":2}")?
+        let (d2, v2) = r2
+        std.test.assert_msg(d2 is .None, "restart delta ${d2}")
+        fuzz_assert_json_val("restart value", v2, json_parse_expect("{\"b\":2}"))
+        std.test.assert_eq_str("replaced text", a.text(), "{\"b\":2}")
+    }
+}
+
+// pi's "is collected with its snapshots once the stream is dropped" measures GC with WeakRefs;
+// Blood has no GC profiler to observe collection with, so the test is skipped (see the parity
+// table). The shown-copy behavior it protects is checked by the empty-delta assertion above.
+
+// ---------------------------------------------------------------------------
+// json-parse.test.ts (pi)
+// ---------------------------------------------------------------------------
+
+test "port json-parse: keeps invalid \\u escapes as literal text without dropping fields (#10868)" {
+    provide { std.sys.Host } {
+        let v: std.json.Value = parse_streaming_json("{\"text\":\"\\url{x}\"}")
+        fuzz_assert_json_val(
+            "literal \\url{x}",
+            v,
+            fuzz_obj1("text", std.json.Value.Str { value: "\\url{x}" }),
+        )
+        let v2: std.json.Value = parse_streaming_json(
+            "{\"path\":\"a.tex\",\"content\":\"\\usepackage{x}\",\"mode\":\"w\"}",
+        )
+        let k: buf<str> = std.buf.new<str>()
+        k.push("path")
+        k.push("content")
+        k.push("mode")
+        let vs: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        vs.push(std.json.Value.Str { value: "a.tex" })
+        vs.push(std.json.Value.Str { value: "\\usepackage{x}" })
+        vs.push(std.json.Value.Str { value: "w" })
+        fuzz_assert_json_val("a.tex document", v2, fuzz_obj(k, vs))
+    }
+}
+
+test "port json-parse: decodes valid \\u escapes" {
+    provide { std.sys.Host } {
+        let v: std.json.Value = parse_streaming_json("{\"text\":\"caf\\u00e9 \\url\"}")
+        fuzz_assert_json_val(
+            "café \\url",
+            v,
+            fuzz_obj1("text", std.json.Value.Str { value: "caf\u{e9} \\url" }),
+        )
+    }
+}
+
+test "port json-parse: omits a \\u escape that is cut off mid-stream" {
+    provide { std.sys.Host } {
+        let v: std.json.Value = parse_streaming_json("{\"text\":\"ab\\u00")
+        fuzz_assert_json_val("cut off", v, fuzz_obj1("text", std.json.Value.Str { value: "ab" }))
+    }
+}
+
+test "port json-parse: parses complete JSON and repairs invalid escapes" {
+    provide { std.sys.Host } {
+        let r: serum.ai.ToolCallArgumentsResult =
+            parse_tool_call_arguments(.Some("{\"kind\":\"seek\",\"note\":\"\\url\"}"))
+        let k: buf<str> = std.buf.new<str>()
+        k.push("kind")
+        k.push("note")
+        let vs: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        vs.push(std.json.Value.Str { value: "seek" })
+        vs.push(std.json.Value.Str { value: "\\url" })
+        assert_tool_result("repair", r, fuzz_obj(k, vs), Option.None)
+    }
+}
+
+test "port json-parse: uses empty arguments for empty text" {
+    provide { std.sys.Host } {
+        let r: serum.ai.ToolCallArgumentsResult = parse_tool_call_arguments(.Some(""))
+        assert_tool_result("empty text", r, json_empty_object(), Option.None)
+        let r2: serum.ai.ToolCallArgumentsResult = parse_tool_call_arguments(.None)
+        assert_tool_result("undefined text", r2, json_empty_object(), Option.None)
+    }
+}
+
+test "port json-parse: does not keep the valid prefix of malformed JSON" {
+    provide { std.sys.Host } {
+        let raw: str = "{\"action\":\"apply\",\"actions\":[{\"kind\":\"seek\",\"time\":.5}]}"
+        let r: serum.ai.ToolCallArgumentsResult = parse_tool_call_arguments(.Some(raw.clone()))
+        std.test.assert_msg(json_num_eq(r.arguments, json_empty_object()), "malformed arguments")
+        let e: str = match r.arguments_error {
+            .Some(s) => s,
+            .None => "",
+        }
+        std.test.assert_msg(e.contains("\n\nReceived arguments:\n"), "malformed report shape: ${e}")
+        std.test.assert_msg(e.ends_with(raw), "malformed report ends with the raw text")
+    }
+}
+
+test "port json-parse: does not complete cut-off JSON" {
+    provide { std.sys.Host } {
+        let raw: str = "{\"kind\":\"seek\",\"clipId\":\"clip-fl"
+        let r: serum.ai.ToolCallArgumentsResult = parse_tool_call_arguments(.Some(raw.clone()))
+        std.test.assert_msg(json_num_eq(r.arguments, json_empty_object()), "cut-off arguments")
+        let e: str = match r.arguments_error {
+            .Some(s) => s,
+            .None => "",
+        }
+        std.test.assert_msg(e.ends_with(raw), "cut-off report ends with the raw text")
+    }
+}
+
+test "port json-parse: rejects JSON that is not an object" {
+    provide { std.sys.Host } {
+        let r: serum.ai.ToolCallArgumentsResult = parse_tool_call_arguments(.Some("[1,2]"))
+        assert_tool_result(
+            "non-object",
+            r,
+            json_empty_object(),
+            .Some("Tool arguments must be a JSON object\n\nReceived arguments:\n[1,2]"),
+        )
+    }
+}

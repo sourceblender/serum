@@ -96,3 +96,17 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
   `transport`, `maxRetryDelayMs` are not in `StreamOptions` (which carries `thinking_level`,
   `session_id`, `api_key`, `signal`); `agent_settled` is an Agent-wrapper event the low-level loop
   does not emit.
+- 2026-12-31 — `ai` streaming parser: pending scalar rides the innermost **copy** (pi
+  `#copyOpenPath`), not the live frame — fixes a leaked `1` into the next snapshot (found by
+  differential fuzz vs pi oracle).
+- 2026-12-31 — `ai`: `snapshot()` returns a region-borrowed **view** + `revision()` for
+  change-detection (pi returns shared objects / compares identity); callers `.to_owned()`
+  before the next parser call.
+- 2026-12-31 — `ai`: **no `JsonChange[]`/`Mirror` change-reporting** — pi's change tests became
+  snapshot-state tests; one >32-levels report-shape test skipped (unobservable).
+- 2026-12-31 — `ai`: `work_copied` stands in for pi's `allocatedBytes` cost oracle (no GC
+  profiler); close-publish by move makes closing d nested frames O(d), not O(d²).
+- 2026-12-31 — `ai`: fuzz chunking rounds to **UTF-8 char boundaries** (Blood slices trap
+  mid-glyph; pi's UTF-16 can split surrogate pairs — escaped pairs cover the join).
+- 2026-12-31 — `ai`: numbers keep **exact text**; all comparisons numeric-aware
+  (`as_f64() == None` on overflow mirrors JS `Infinity == Infinity`).
