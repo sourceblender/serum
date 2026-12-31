@@ -1,6 +1,6 @@
 # Pi providers vs Serum Phase 1
 
-Read-only inventory of `~/Projects/pi/packages/ai` as of 2026-12-31. Serum Phase 1
+Read-only inventory of the Pi `packages/ai` reference tree as of 2026-12-31. Serum Phase 1
 ports **one** wire API: OpenAI-compatible `/chat/completions`, reached through the
 LiteLLM gateway. Direct provider catalogs are Phase 2.
 

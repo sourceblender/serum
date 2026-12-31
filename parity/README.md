@@ -11,7 +11,7 @@ pi's `<PROVIDER>_API_KEY` pattern); `LITELLM_API_BASE` matches LiteLLM's `api_ba
 
 ```sh
 export LITELLM_API_BASE="https://<gateway>"   # OpenAI-compatible root; note whether yours needs /v1 appended
-export LITELLM_API_KEY="sk-..."              # never committed; injected via 1Password locally
+export LITELLM_API_KEY="sk-..."              # never committed; loaded from the local environment
 export LITELLM_MODEL="<model-id>"            # the demo model
 ```
 
