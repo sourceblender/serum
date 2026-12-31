@@ -15,6 +15,8 @@ once it leaves pre-alpha.
 - `serum run` streams one prompt through a LiteLLM / OpenAI-compatible gateway,
   including `--mode json` for Pi's JSONL event stream.
 - `serum chat` shows one reply in a scrollable terminal view.
+- `--model` and `--provider` pick a model by name, from the gateway or from any of 21
+  providers whose key is set.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
 - Built-in tools: `read`, `bash`, `edit` and `write` by default, plus `grep`, `find`
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.

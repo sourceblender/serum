@@ -290,9 +290,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   out as pi's do. Different on purpose:
   - A price or limit models.dev doesn't give stays unknown. Pi writes 0 and 4096.
   - Audio, video and PDF input and spoken output are kept. Pi only keeps images.
-  - Not here yet: fetching the lists, looking up the keys, the copy for working offline, image size
+  - Not here yet: the copy for working offline before the first fetch, image size
     limits, session-affinity headers, long cache retention, and system messages or tools added
     mid-conversation.
+- 2026-12-31 — `serum` (`packages/serum/provider_catalog.blood`): **fetching those lists** (pi
+  `core/remote-catalog-provider.ts`), for each provider whose key is in the environment. The key itself is
+  never sent to models.dev or saved. As in pi, a list is good for four hours, is then checked with its
+  ETag, and outlives a host in trouble. Different on purpose:
+  - Serum saves what models.dev sent, in `lists/`, and applies its corrections on each read. So a
+    corrected rule also reaches a list that hasn't changed.
+  - A host that can't be reached is tried for one provider, not for each. Serum still waits for the lists,
+    where pi fetches in the background.
+  - A separate limit on what a model reads is kept as `max_input_tokens`. Pi drops it.
+  - `--list-models` shows control characters and marks that turn text around as `?`.
 - 2026-12-31 — `serum.tools`: **`find`** and **`ls`** (pi `core/tools/{find,ls}.ts`), also off unless asked
   for. `find` runs fd as pi does. 1,000 random calls in random folders gave pi's result, details and
   error. Different on purpose:
@@ -300,6 +310,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
   - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
     their code points, and `…` and `·` come after the ASCII signs, where pi puts them before `(`.
+- 2026-12-31 — `serum` (`packages/serum/{model_choice,run_model}.blood`): **choosing a model by name**
+  (pi `core/model-resolver.ts`) and running on any of the 21 providers whose key is in the environment.
+  36,000 made-up names over made-up lists gave pi's model, level, warning and error. Each provider gets
+  its own key at its own address. Different on purpose:
+  - `LITELLM_MODEL` is always the gateway's own id. With only a gateway, so is any other name.
+  - A gateway that's asked for, by `LITELLM_MODEL` or by name, but has no address or key is an error.
+    Serum doesn't use another provider's key instead.
+  - When the gateway's list can't be had, a bare name another provider has is used with a warning.
+  - An id the gateway doesn't list gets no assumed abilities or limits. pi copies another model's.
+  - Without a model, Serum never picks one of the gateway's.
+  - When a model can't be found and a provider's list couldn't be fetched, the error says so.
+  - `--allow-http` and `--allow-private` only apply to the gateway.
+  - Not here yet: `--models`, saved defaults, and `--api-key` for a provider other than the gateway.
 - 2026-12-31 — `serum.sessions`: **saved sessions** (pi `core/session-manager.ts`): the file format, the
   tree, labels, names, context edits, compaction and summary entries, migration, forks, and what the
   model sees of a branch. 2,100 random histories with 34,000 steps, on new, old and damaged files, gave
@@ -314,3 +337,4 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A line nested deeper than 256 levels counts as damaged.
   - Not here yet: saving `serum run` and `chat`, resuming, the list of sessions, and turning these entries
     into requests.
+||||||| 871ff1c
