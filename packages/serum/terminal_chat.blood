@@ -1,0 +1,111 @@
+/// The terminal host for the shared conversation state.
+namespace serum
+
+@derive(cli.Command)
+pub struct ChatArgs {
+    @cli.Command(positional: true, help: "Prompt to open in the terminal view")
+    pub prompt: str,
+    @cli.Command(long: "allow-http", help: "Permit a cleartext http:// gateway")
+    pub allow_http: bool,
+    @cli.Command(long: "allow-private", help: "Permit a non-global gateway address (localhost)")
+    pub allow_private: bool,
+}
+
+fn draw_chat(mut chat: ChatTranscript, mut view: tui.View<serum.agent.AgentEvent>) {
+    view.col(tui.Box { padding: .all(1) }) { mut body =>
+        body.text("Serum", .{ bold: true })
+        for row in chat.rows {
+            match row {
+                TranscriptRow.Message(serum.ai.Message.User(user)) => match user.content {
+                    .Plain { text } => body.text_untrusted(text),
+                    .Blocks { blocks } => body.text_untrusted(serum.ai.user_block_text(blocks)),
+                },
+                TranscriptRow.Message(serum.ai.Message.Assistant(assistant)) => {
+                    body.text_untrusted(serum.ai.content_text(assistant.content))
+                    if assistant.error_message is .Some(error) { body.text_untrusted(error) }
+                },
+                TranscriptRow.Message(serum.ai.Message.ToolResult(result)) => {
+                    body.text_untrusted(serum.ai.user_block_text(result.content))
+                },
+                TranscriptRow.Tool(tool) => {
+                    body.text_untrusted(tool.name)
+                    if tool.result is .Some(result) {
+                        body.text_untrusted(serum.ai.user_block_text(result.content))
+                    }
+                },
+                _ => (),
+            }
+        }
+        if chat.preview() is .Some(assistant) {
+            body.text_untrusted(serum.ai.content_text(assistant.content))
+        }
+        body.text(if chat.running { "Running · q to cancel and close" } else { "q to close" }, .{ dim: true })
+    }
+}
+
+pub fn terminal_chat(args: ChatArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, serum.agent.Tools } fails { std.sys.IoError } {
+    let config = resolve_config(LiteLLMConfig { allow_http: args.allow_http, allow_private_ips: args.allow_private })
+    let problem = config_problem(config)
+    if !problem.is_empty() {
+        std.sys.Stdio.eprintln("serum: ${problem}")
+        return 2
+    }
+    let model = config_model(config, load_catalog(config, Refresh.WhenOld))
+    let starter = serum.ai.Message.User(serum.ai.UserMessage {
+        content: .Plain { text: args.prompt.clone() }, timestamp: serum.agent.now_ms(),
+    })
+    let display = tui.RunConfig { title: "Serum" }
+    let runtime = tui.Runtime.new<serum.agent.AgentEvent>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), display)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    if !wake.is_open() { return 1 }
+    let inbox = std.sync.Channel.unbounded<serum.agent.AgentEvent>()
+    let events = std.sync.Channel.unbounded<serum.agent.AgentEvent>()
+    let sender = events.sink()
+    let inbox_sink = inbox.sink()
+    let waker = wake.waker()
+    let cancel = std.tasks.CancelSource.new()
+    let token = cancel.token()
+    let state = ChatTranscript { running: true }
+    let status = scope {
+        let worker = fork {
+            let emit = sender.share()
+            let _ = provide { Stream.LiteLLM(config), serum.agent.Hooks.None } {
+                serum.agent.run_agent_loop([starter.clone()], serum.agent.AgentContext { tools: serum.tools.builtin_tools() },
+                    serum.agent.LoopConfig { model: model.clone() }, emit, .Some(token))
+            }
+            std.sync.Sink.close(emit)
+            std.sync.Sink.release(move emit)
+        }
+        let forward = fork {
+            let output = inbox_sink.share()
+            loop {
+                let event = events.recv() catch { std.sync.ChannelClosed => break }
+                let _ = output.try_send(event)
+                let _ = waker.wake()
+            }
+            std.sync.Sink.release(move output)
+        }
+        let result = tui.run(mut runtime, mut state, display, wake, inbox,
+            { mut chat, mut view => draw_chat(mut chat, mut view) },
+            { mut chat, move event =>
+                chat.apply(move event)
+                tui.Action.Redraw
+            },
+            { _, event, _ =>
+                if tui.matches_chord(tui.chord('q', 0), event) { .Quit } else { .None }
+            },
+        )
+        std.tasks.CancelSource.cancel(cancel)
+        std.sync.Channel.close(inbox)
+        std.tasks.Task.join_ok(move worker)
+        std.tasks.Task.join_ok(move forward)
+        result
+    }
+    std.tasks.CancelSource.close(move cancel)
+    std.sync.Sink.release(move sender)
+    std.sync.Sink.release(move inbox_sink)
+    std.sync.Channel.release(move events)
+    std.sync.Channel.release(move inbox)
+    if status == 0 { 0 } else { 1 }
+}

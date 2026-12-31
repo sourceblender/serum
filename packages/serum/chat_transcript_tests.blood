@@ -1,0 +1,68 @@
+namespace serum
+
+test "chat transcript exposes a live reply and commits the completed message once" {
+    let chat = ChatTranscript {}
+    chat.apply(serum.agent.AgentEvent.AgentStart)
+    let prompt = serum.ai.Message.User(serum.ai.UserMessage { content: .Plain { text: "hello" } })
+    chat.apply(serum.agent.AgentEvent.MessageEnd { message: prompt })
+    chat.apply(serum.agent.AgentEvent.MessageStart { message: .Assistant(serum.ai.AssistantMessage {}) })
+    chat.apply(serum.agent.AgentEvent.MessageUpdate {
+        usage: serum.ai.Usage {},
+        assistant_event: .TextStart { content_index: 0 },
+    })
+    chat.apply(serum.agent.AgentEvent.MessageUpdate {
+        usage: serum.ai.Usage {},
+        assistant_event: .TextDelta { content_index: 0, delta: "live" },
+    })
+    assert chat.running
+    assert chat.rows.len() == 1
+    let .Some(preview) = chat.preview() else { assert false; return }
+    assert preview.content == [serum.ai.AssistantContent.Text { text: "live" }]
+
+    let finished = serum.ai.Message.Assistant(serum.ai.AssistantMessage {
+        content: [serum.ai.AssistantContent.Text { text: "live reply" }],
+    })
+    chat.apply(serum.agent.AgentEvent.MessageEnd { message: finished })
+    chat.apply(serum.agent.AgentEvent.AgentEnd { messages: [] })
+    assert chat.preview().is_none()
+    assert !chat.running
+    assert chat.rows.len() == 2
+    let TranscriptRow.Message(.Assistant(message)) = chat.rows[1] else { assert false; return }
+    assert message.content == [serum.ai.AssistantContent.Text { text: "live reply" }]
+}
+
+test "chat transcript keeps parallel tool previews separate and retains a cancellation" {
+    let chat = ChatTranscript {}
+    chat.apply(serum.agent.AgentEvent.AgentStart)
+    for id in ["first", "second"] {
+        chat.apply(serum.agent.AgentEvent.ToolExecutionStart {
+            tool_call_id: id.clone(), tool_name: "demo", args: std.json.Value.Null,
+        })
+    }
+    chat.apply(serum.agent.AgentEvent.ToolExecutionUpdate {
+        tool_call_id: "second", tool_name: "demo", args: std.json.Value.Null,
+        partial_result: serum.agent.error_tool_result("second output"),
+    })
+    let TranscriptRow.Tool(first) = chat.rows[0] else { assert false; return }
+    let TranscriptRow.Tool(second) = chat.rows[1] else { assert false; return }
+    assert first.result.is_none()
+    let .Some(partial) = second.result else { assert false; return }
+    assert second.running
+    assert serum.ai.user_block_text(partial.content) == "second output"
+    chat.apply(serum.agent.AgentEvent.ToolExecutionEnd {
+        tool_call_id: "second", tool_name: "demo",
+        result: serum.agent.error_tool_result("Operation aborted"), is_error: true, duration_ms: .None,
+    })
+    chat.apply(serum.agent.AgentEvent.ToolExecutionUpdate {
+        tool_call_id: "second", tool_name: "demo", args: std.json.Value.Null,
+        partial_result: serum.agent.error_tool_result("late update"),
+    })
+    chat.apply(serum.agent.AgentEvent.MessageEnd { message: .ToolResult(serum.ai.ToolResultMessage {
+        tool_call_id: "second", tool_name: "demo", is_error: true,
+    }) })
+    assert chat.rows.len() == 2
+    let TranscriptRow.Tool(cancelled) = chat.rows[1] else { assert false; return }
+    assert !cancelled.running && cancelled.is_error
+    let .Some(result) = cancelled.result else { assert false; return }
+    assert serum.ai.user_block_text(result.content) == "Operation aborted"
+}
