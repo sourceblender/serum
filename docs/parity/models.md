@@ -64,8 +64,8 @@ See [README.md](README.md) for how to read and update a row.
 | M44 | todo | Provider amazon-bedrock: bearer token, AWS profile, IAM keys or the ambient AWS credential chain | providers.md:182 | ai/bedrock-credentials, ai/bedrock-models, ai/providers | needs an AWS account |
 | M45 | todo | Provider baseten: API key (BASETEN_API_KEY) | providers.md:22 | ai/baseten-models, ai/stream | needs an account |
 | M46 | todo | Provider cerebras: API key (CEREBRAS_API_KEY) | providers.md:22 | ai/stream | needs an account |
-| M47 | todo | Provider cloudflare-ai-gateway: token (CLOUDFLARE_API_KEY) plus account ID and gateway ID | providers.md:206 | ai/providers, ai/openai-completions-empty-tools | needs an account |
-| M48 | todo | Provider cloudflare-workers-ai: token (CLOUDFLARE_API_KEY) plus account ID | providers.md:220 | ai/providers, ai/cloudflare-stream | needs an account |
+| M47 | matched | Provider cloudflare-ai-gateway: token (CLOUDFLARE_API_KEY) plus account ID and gateway ID | providers.md:206 | ai/providers, ai/openai-completions-empty-tools | needs an account; Serum: `ai/cloudflare_tests.blood` |
+| M48 | matched | Provider cloudflare-workers-ai: token (CLOUDFLARE_API_KEY) plus account ID | providers.md:220 | ai/providers, ai/cloudflare-stream | needs an account; Serum: `ai/cloudflare_tests.blood` |
 | M49 | todo | Provider deepseek: API key (DEEPSEEK_API_KEY) | providers.md:22 | ai/stream | needs an account |
 | M50 | todo | Provider fireworks: API key (FIREWORKS_API_KEY), models split over Anthropic- and OpenAI-compatible APIs | providers.md:22 | ai/fireworks-models | needs an account |
 | M51 | todo | Provider github-copilot: token (COPILOT_GITHUB_TOKEN) or GitHub device-code sign-in | providers.md:22, subscriptions.md:54, subscriptions.md:28 | ai/env-api-keys, ai/github-copilot-oauth, ai/stream | needs a Copilot plan |
@@ -137,7 +137,7 @@ See [README.md](README.md) for how to read and update a row.
 | M112 | todo | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
 | M113 | todo | Bedrock: failures record status, error code and request ID as a diagnostic | - | ai/bedrock-error-metadata | - |
 | M114 | todo | Bedrock: a custom fetch is rejected | - | ai/fetch-option | - |
-| M115 | todo | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | - |
+| M115 | todo | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | from the environment; a saved credential comes with sign-in |
 | M116 | todo | Cloudflare AI Gateway: upstream access can use an Authorization header set in models.json | providers.md:206 | ai/openai-completions-empty-tools | - |
 | M117 | todo | Cloudflare: requests can go through a Workers AI binding's fetch instead of the network | - | ai/cloudflare-ai-binding | Workers runtime only |
 | M118 | todo | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | - |

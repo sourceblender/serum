@@ -1,0 +1,86 @@
+/// serum.ai — Cloudflare's own models, and its gateway to OpenAI and Anthropic (pi
+/// `catalog/providers/cloudflare-*.ts`, `providers/cloudflare-auth.ts` and `api/cloudflare.ts`).
+///
+/// Their addresses have the account in them, so a model carries a blank until a request is made.
+namespace serum.ai
+
+const CLOUDFLARE_ACCOUNT: str = "CLOUDFLARE_ACCOUNT_ID"
+const CLOUDFLARE_GATEWAY: str = "CLOUDFLARE_GATEWAY_ID"
+const WORKERS_AI_URL: str = "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1"
+/// The gateway's address, before the part for each API.
+const CLOUDFLARE_GATEWAY_URL: str = "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}"
+
+/// They refuse a null where an answer has tool calls and no text.
+const WORKERS_AI_WANTS_TEXT: Vec<str> = [
+    "@cf/ibm-granite/granite-4.0-h-micro", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b",
+]
+
+/// `address` with each `{NAME}` replaced by that setting's value.
+pub fn filled_address(address: str, settings: Vec<(str, str)>) -> str {
+    let out = address.clone()
+    for setting in settings {
+        out = out.replace("{${setting.0}}", setting.1)
+    }
+    out
+}
+
+fn workers_ai_model(move model: Model) -> Model {
+    model.compat = CompatSettings {
+        supports_store: Option.Some(false),
+        supports_strict_mode: Option.Some(true),
+        session_headers: Option.Some(true),
+        requires_non_null_assistant_content: if WORKERS_AI_WANTS_TEXT.contains(model.id) { Option.Some(true) } else { Option.None },
+    }
+    model
+}
+
+/// models.dev has the gateway's models as `<maker>/<id>`. Two makers have an address of their own there, for
+/// their own API and with their own ids. `None` for the makers pi leaves out.
+fn cloudflare_gateway_model(move model: Model) -> Option<Model> {
+    if model.id.starts_with("openai/") {
+        model.id = model.id["openai/".len()..model.id.len()].clone()
+        model.api = "openai-responses"
+        model.base_url = "${CLOUDFLARE_GATEWAY_URL}/openai"
+        model.responses_compat = ResponsesCompat { strict_tools: true }
+        // It passes OpenAI's bill on.
+        if gpt_cost(model.id) is .Some(cost) {
+            model.cost = with_long_prompt_price(cost)
+        }
+        return Option.Some(model)
+    }
+    if model.id.starts_with("anthropic/") {
+        // `claude-opus-5.5` on models.dev. Anthropic only knows it with dashes.
+        model.id = model.id["anthropic/".len()..model.id.len()].clone().replace(".", "-")
+        model.api = "anthropic-messages"
+        model.base_url = "${CLOUDFLARE_GATEWAY_URL}/anthropic"
+        model.messages_compat = MessagesCompat { session_header: true }
+        return Option.Some(model)
+    }
+    if !model.id.starts_with("workers-ai/") {
+        return Option.None
+    }
+    model.compat = CompatSettings {
+        supports_store: Option.Some(false),
+        supports_reasoning_effort: Option.Some(false),
+        max_tokens_field: Option.Some(MaxTokensField.MaxTokens),
+        session_headers: Option.Some(true),
+    }
+    Option.Some(model)
+}
+
+/// Cloudflare's own models as the gateway names them. models.dev often leaves them out of its list.
+fn through_gateway(rows: Vec<Listed>) -> Vec<Listed> {
+    rows.map { row => Listed { id: "workers-ai/${row.id}", ..row.clone() } }
+}
+
+/// The gateway has a header of its own for its key. The usual ones are for a key of OpenAI's or Anthropic's,
+/// which it would pass on.
+fn with_gateway_key(model: Model, options: RequestOptions) -> (Model, RequestOptions) {
+    let headers = model.headers.clone()
+    let moves = model.provider == "cloudflare-ai-gateway" && !options.api_key.is_empty()
+    if moves {
+        headers = headers.filter { header => std.text.lower(header.0) != "cf-aig-authorization" }
+        headers.push(("cf-aig-authorization", "Bearer ${options.api_key}"))
+    }
+    (Model { headers, ..model.clone() }, RequestOptions { api_key: if moves { "" } else { options.api_key.clone() }, ..options.clone() })
+}

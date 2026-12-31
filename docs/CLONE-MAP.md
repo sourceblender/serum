@@ -500,3 +500,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   address gets a `prompt_cache_key`, an answer with nothing in it still starts, several thoughts go back
   with one newline between them, texts beside thinking stay apart, and a message that isn't sent no longer
   counts as the last one.
+- 2026-12-31 — `serum.ai` (`packages/ai/cloudflare.blood`): **Cloudflare Workers AI and AI Gateway** (pi
+  `catalog/providers/cloudflare-*.ts`, `providers/cloudflare-{auth,stream}.ts` and `api/cloudflare.ts`). Our own
+  code. From the same models.dev files pi and Serum make the same 66 models, and all 297 requests to them, at
+  every thinking level, are the same. The account and gateway names come from the environment. Notes:
+  - Different on purpose: the gateway's list needs a second one, of Cloudflare's own models. When that can't be
+    had, the OpenAI and Claude models are still listed, with a warning. pi reads both when it's built.
+  - Not here yet: an account saved at sign-in, a key of OpenAI's or Anthropic's for the gateway to pass on (it
+    goes in `models.json`), the Workers binding, and Cloudflare's classifiers.
