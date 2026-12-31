@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 31 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the 33 direct providers are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -62,11 +62,13 @@ serum run --model groq/gpt-oss "prompt"
 | OpenAI | `openai` | `OPENAI_API_KEY` |
 | OpenCode Go | `opencode-go` | `OPENCODE_API_KEY` |
 | OpenCode Zen | `opencode` | `OPENCODE_API_KEY` |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY` |
 | Qwen Token Plan Team | `qwen-token-plan` | `QWEN_TOKEN_PLAN_TEAM_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan Team CN | `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Qwen Token Plan Individual | `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan Individual CN | `qwen-token-plan-individual-cn` | `QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Together | `together` | `TOGETHER_API_KEY` |
+| Vercel AI Gateway | `vercel-ai-gateway` | `AI_GATEWAY_API_KEY` |
 | xAI | `xai` | `XAI_API_KEY` |
 | Xiaomi | `xiaomi` | `XIAOMI_API_KEY` |
 | Xiaomi Token Plan AMS | `xiaomi-token-plan-ams` | `XIAOMI_TOKEN_PLAN_AMS_API_KEY` |
@@ -112,26 +114,25 @@ serum --list-models qwen     # only what matches
 a `-` in the table means nobody told us. we don't fill in a number that sounds right.
 
 the gateway's list comes from the gateway. a direct provider's list comes from
-[models.dev](https://models.dev), which never sees your key. lists are kept in `~/.serum/agent`
+[models.dev](https://models.dev), or from OpenRouter and Vercel themselves. none of them sees your key for it. lists are kept in `~/.serum/agent`
 (`SERUM_CODING_AGENT_DIR` moves it) and checked again after four hours. if the host is down, the old list still works.
 
 ## what it can't talk to yet
 
 Anthropic and MiniMax speak `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, Google
-speaks `google-generative-ai`, and most of the others speak `openai-completions`. Fireworks speaks two of
-these and OpenCode all four, depending on the model. Pi speaks more, and has a few
+speaks `google-generative-ai`, and most of the others speak `openai-completions`. Vercel
+speaks the first for every model. Fireworks and OpenRouter speak two of these and OpenCode all four,
+depending on the model. Pi speaks more, and has a few
 providers we haven't wired up. for now these need a gateway in front of them:
 
 | Provider in Pi | Protocol |
 |---|---|
 | `openai-codex` | `openai-codex-responses` |
-| `vercel-ai-gateway` | `anthropic-messages` |
 | `google-vertex` | `google-vertex` |
 | `google-ai-ultra` | `google-interactions` |
 | `mistral` | `mistral-conversations` |
 | `amazon-bedrock` | `bedrock-converse-stream` |
 | `azure` | `openai-completions`, `azure-openai-responses` |
-| `openrouter` | `openai-completions`, `anthropic-messages` |
 | `github-copilot`, `cloudflare-ai-gateway` | `openai-completions`, `openai-responses`, `anthropic-messages` |
 | `cloudflare-workers-ai` | `openai-completions` |
 
@@ -150,7 +151,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta and OpenCode. Not yet for the gateways that speak it. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Not yet. |
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Not yet. ChatGPT OAuth. |
-| `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks and OpenCode. Not yet for the gateways that speak it. |
+| `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter and Vercel. Not yet for Cloudflare and Copilot. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |
 | `google-vertex` | `api/google-vertex.ts` | Not yet. |
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |

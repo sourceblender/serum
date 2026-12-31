@@ -1,0 +1,68 @@
+/// OpenRouter and Vercel's AI Gateway, against pi: `test_data/openrouter.json` and `vercel.json` are cuts of
+/// their own lists, and what pi makes of them is beside those, as for the hosts.
+namespace serum.ai
+
+fn routed_models() -> Vec<Model> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, DiscoveryFailed } {
+    let hosts = std.json.Value.parse(std.sys.Fs.read_text("packages/ai/test_data/hosts.json")?)?
+    let claude = inside(hosts, "anthropic").encode()
+    let out: Vec<Model> = []
+    for (id, file) in [("openrouter", "openrouter.json"), ("vercel-ai-gateway", "vercel.json")] {
+        let provider = providers().filter({ provider => provider.id == id })[0].clone()
+        for model in provider_models(provider, ProviderLists { models: std.sys.Fs.read_text("packages/ai/test_data/$file")?, claude: claude.clone() })? {
+            out.push(model.clone())
+        }
+    }
+    out
+}
+
+test "routers: every model has pi's API, address, prices, limits, levels and settings" {
+    provide { std.sys.Host } {
+        let ours = routed_models()?.map { model =>
+            let marks = if model.api == "openai-completions" { " marks=${short(model.compat.cache_marks)}" } else { "" }
+            "${shown_host_model(model)}$marks"
+        }
+        assert ours.len() > 20 && same_lines(ours, "pi_routers.txt")?
+    }
+}
+
+test "routers: each model is asked as pi asks it, at every level" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        assert asked_as_pi(routed_models()?, "pi_routers_requests.jsonl")? > 20
+    }
+}
+
+test "completions: requests, events and replies are pi's, with what a router adds" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        assert replies_as_pi("pi_completions.jsonl")?
+    }
+}
+
+/// What a reply over Anthropic's API cost, in tenths of a cent, and whether the session was named.
+fn claude_bill(provider: str, bill: str) -> (u64, bool) needs { std.sys.Clock, std.tasks.Tasks } {
+    let model = Model {
+        id: "anthropic/claude-x",
+        api: "anthropic-messages",
+        provider: provider.clone(),
+        base_url: "https://h.test",
+        cost: price(3.0, 15.0, 0.3),
+        context_window: Option.Some(9999),
+        max_tokens: Option.Some(100),
+    }
+    let run = run_provider([
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"x\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":1}}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1000$bill}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    ], model, user_context("hi"), RequestOptions { api_key: "k", session_id: Option.Some("s-1") })
+    let named = run.requests[0].headers.any { header => header.0 == "x-session-id" && header.1 == "s-1" }
+    ((run.message.usage.cost.total * 1000.0).round().to_u64(), named)
+}
+
+test "routers: OpenRouter's bill goes over the listed price, also for Claude" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        // Each is what pi makes of the same answer.
+        assert claude_bill("openrouter", ",\"cost\":0.5,\"is_byok\":false") == (500, true)
+        assert claude_bill("openrouter", ",\"cost\":0.25,\"is_byok\":true,\"cost_details\":{\"upstream_inference_cost\":null,\"upstream_inference_prompt_cost\":0.5,\"upstream_inference_completions_cost\":0.125}") == (875, true)
+        assert claude_bill("openrouter", ",\"cost\":0.5") == (18, true)
+        assert claude_bill("other", ",\"cost\":0.5,\"is_byok\":false") == (18, false)
+    }
+}

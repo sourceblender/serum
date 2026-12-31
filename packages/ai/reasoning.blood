@@ -1,0 +1,209 @@
+/// serum.ai — what a model's thinking takes with it when it goes back over `/chat/completions` (pi
+/// `openai-completions-reasoning.ts`). It's kept in the thinking's signature, in one of three forms, and
+/// every form ever saved must stay readable. Adapted from pi-blood's `openai.blood` (see NOTICE).
+namespace serum.ai
+
+enum Replay {
+    /// The field the text came in, and goes back in.
+    Field { name: str },
+    /// OpenRouter's `reasoning_details`, a JSON array that goes back as it is.
+    Details { json: str },
+    /// GitHub Copilot's closed state, beside the text. Without text, `name` is empty.
+    Opaque { name: str, opaque: str },
+}
+
+/// One entry of `reasoning_details`: its keys in order, each with its value in JSON.
+struct Detail {
+    fields: Vec<(str, str)> = [],
+}
+
+fn is_reasoning_field(name: str) -> bool {
+    ["reasoning_content", "reasoning", "reasoning_text"].to_vec().contains(name)
+}
+
+/// `None` when it's empty, or in no form we know.
+fn read_replay(signature: str) -> Option<Replay> {
+    if is_reasoning_field(signature) {
+        return Option.Some(Replay.Field { name: signature.clone() })
+    }
+    if !signature.starts_with("[") && !signature.starts_with("{") {
+        return Option.None
+    }
+    let value = std.json.Value.parse(signature) catch { std.json.Bad { .. } => return Option.None }
+    if value.is_array() {
+        let entries = litellm_list_items(value)
+        let whole = !entries.is_empty() && entries.all { entry => is_detail(entry) }
+        return if whole { Option.Some(Replay.Details { json: signature.clone() }) } else { Option.None }
+    }
+    let opaque = litellm_string_field(value, "reasoning_opaque")
+    let name = litellm_string_field(value, "field")
+    if opaque.is_empty() || (value.get_view("field").is_some() && !is_reasoning_field(name)) {
+        return Option.None
+    }
+    Option.Some(Replay.Opaque { name, opaque })
+}
+
+/// What goes back with a reply (pi `resolveReasoningReplay`).
+fn reply_replay(content: Vec<AssistantContent>) -> Option<Replay> {
+    let opaque: Option<Replay> = Option.None
+    let field: Option<Replay> = Option.None
+    let texts: u64 = 0
+    let older: Vec<str> = []
+    for block in content {
+        match block {
+            .Thinking { thinking, signature, .. } => {
+                let replay = read_replay(signature ?? "")
+                let has_text = !thinking.trim().is_empty()
+                match replay {
+                    .Some(.Details { .. }) => return replay,
+                    .Some(.Opaque { .. }) => opaque = replay,
+                    // Only the first that has text says which field.
+                    .Some(.Field { .. }) if has_text && texts == 0 => field = replay,
+                    _ => (),
+                }
+                if has_text {
+                    texts += 1
+                }
+            }
+            .ToolCall { signature, .. } => {
+                if is_older_detail(signature ?? "") {
+                    older.push((signature ?? "").clone())
+                }
+            }
+            _ => (),
+        }
+    }
+    if !older.is_empty() {
+        return Option.Some(Replay.Details { json: litellm_json_array(older) })
+    }
+    if opaque.is_some() { opaque } else { field }
+}
+
+/// Pi once kept a closed entry on the tool call it belongs to.
+fn is_older_detail(signature: str) -> bool {
+    if !signature.starts_with("{") {
+        return false
+    }
+    let entry = std.json.Value.parse(signature) catch { std.json.Bad { .. } => return false }
+    is_detail(entry) && litellm_string_field(entry, "type") == "reasoning.encrypted" && !litellm_string_field(entry, "id").is_empty() && !litellm_string_field(entry, "data").is_empty()
+}
+
+fn is_detail(entry: std.json.Value) -> bool {
+    let missing = std.json.Value.Null
+    let id = inside(entry, "id")
+    let common = (id == missing || id.is_str()) && (entry.get_view("format").is_none() || inside(entry, "format").is_str()) && (entry.get_view("index").is_none() || inside(entry, "index").is_number())
+    let signature = inside(entry, "signature")
+    common && match litellm_string_field(entry, "type") {
+        "reasoning.summary" => inside(entry, "summary").is_str(),
+        "reasoning.encrypted" => inside(entry, "data").is_str(),
+        "reasoning.text" => inside(entry, "text").is_str() && (signature == missing || signature.is_str()),
+        _ => false,
+    }
+}
+
+/// An entry of the stream, or `None` when it isn't one. A signature may come alone, without its text.
+fn detail_of(entry: std.json.Value) -> Option<Detail> {
+    let .Object { keys, .. } = entry else { return Option.None }
+    let out = Detail {}
+    for i in 0..entry.len() {
+        out.fields.push((keys[i].clone(), inside(entry, keys[i]).encode()))
+    }
+    if is_detail(entry) {
+        return Option.Some(out)
+    }
+    if litellm_string_field(entry, "signature").is_empty() || inside(entry, "text") != std.json.Value.Null {
+        return Option.None
+    }
+    out.put("text", "\"\"")
+    let whole = std.json.Value.parse(out.text()) catch { std.json.Bad { .. } => return Option.None }
+    if is_detail(whole) { Option.Some(out) } else { Option.None }
+}
+
+/// Text and summaries come in pieces, which go together while their `index` is the same.
+fn add_detail(mut details: Vec<Detail>, piece: Detail) {
+    let kind = piece.word("type")
+    let grows = match kind {
+        "reasoning.text" => "text",
+        "reasoning.summary" => "summary",
+        _ => "",
+    }
+    if grows.is_empty() || details.is_empty() {
+        details.push(piece.clone())
+        return
+    }
+    let last = details[details.len() - 1].clone()
+    let (had, index) = (last.json("index"), piece.json("index"))
+    if last.word("type") != kind || (!had.is_empty() && !index.is_empty() && had != index) {
+        details.push(piece.clone())
+        return
+    }
+    last.put(grows, litellm_json_string("${last.word(grows)}${piece.word(grows)}"))
+    for name in ["signature", "id", "format", "index"] {
+        let held = last.json(name)
+        let empty = match name {
+            "id" | "index" => held.is_empty() || held == "null",
+            _ => last.word(name).is_empty(),
+        }
+        let new = piece.json(name)
+        if name != "signature" && empty && new.is_empty() {
+            // An empty value isn't worth its place.
+            last.fields = last.fields.filter { field => field.0 != name }
+        } else if empty && !new.is_empty() && (name != "signature" || (grows == "text" && !piece.word(name).is_empty())) {
+            last.put(name, new)
+        }
+    }
+    details[details.len() - 1] = last
+}
+
+fn Detail.json(detail: Detail, name: str) -> str {
+    for field in detail.fields {
+        if field.0 == name {
+            return field.1.clone()
+        }
+    }
+    ""
+}
+
+fn Detail.word(detail: Detail, name: str) -> str {
+    let value = std.json.Value.parse(detail.json(name)) catch { std.json.Bad { .. } => return "" }
+    (value.as_str() ?? "").clone()
+}
+
+fn Detail.put(mut detail: Detail, name: str, json: str) {
+    for at in 0..detail.fields.len() {
+        if detail.fields[at].0 == name {
+            detail.fields[at] = (name.clone(), json.clone())
+            return
+        }
+    }
+    detail.fields.push((name.clone(), json.clone()))
+}
+
+fn Detail.text(detail: Detail) -> str {
+    let out = ObjBuilder {}
+    for field in detail.fields {
+        out.set(field.0, field.1)
+    }
+    out.text()
+}
+
+/// Gives the thinking what came for it beside its text. Without that, it keeps its field's name.
+fn StreamState.keep_replay(mut state: StreamState) {
+    let signature = if !state.details.is_empty() {
+        litellm_json_array(state.details.map { detail => detail.text() })
+    } else if !state.opaque.is_empty() {
+        let out = ObjBuilder {}
+        if !state.reasoning_name.is_empty() {
+            out.set("field", litellm_json_string(state.reasoning_name))
+        }
+        out.set("reasoning_opaque", litellm_json_string(state.opaque))
+        out.text()
+    } else {
+        return
+    }
+    for at in 0..state.blocks.len() {
+        if state.blocks[at].kind == "thinking" {
+            state.blocks[at].signature = Option.Some(signature.clone())
+        }
+    }
+}

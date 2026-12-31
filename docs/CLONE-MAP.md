@@ -488,3 +488,25 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2026-12-31 — `serum.ai` (`packages/ai/litellm.blood`): **the answer has to fit beside the prompt** on
   chat completions too, for the gateway and every direct provider. Before, a model whose longest answer is
   as big as its window was asked for more than fits.
+- 2026-12-31 — `serum.ai` (`packages/ai/routers.blood`): **OpenRouter and Vercel's AI Gateway** (pi
+  `catalog/providers/{openrouter,vercel-ai-gateway}.ts`, `catalog/sources`, `utils/openrouter-cost.ts` and
+  `utils/openrouter-finish-reason.ts`). Our own code. From the services' own lists pi and Serum make the
+  same 748 models, and every request to 744 of them is the same at every thinking level. OpenRouter's bill
+  goes over the listed price. Notes:
+  - Different on purpose: four models are listed without a limit. pi takes that as 4,096 tokens, we leave
+    it unknown and don't send one where we don't have to.
+  - Which Claude models always think is in Anthropic's list on models.dev. pi reads that when it's built, we do
+    when we run. When it can't be had and no copy is saved, the models are still listed, with a warning, and
+    every Claude that sets its own thinking counts as one that can't stop.
+  - Not here yet: the models your own key may use (`/models/user`), OpenRouter's sign-in, routing
+    preferences, its image and classifier models, and the headers that say which app is asking.
+- 2026-12-31 — `serum.ai` (`packages/ai/reasoning.blood`): **thinking goes back with what came beside it**,
+  OpenRouter's `reasoning_details` and Copilot's `reasoning_opaque` (pi
+  `api/openai-completions-reasoning.ts`). Adapted from
+  [pi-blood's openai.blood at `29ad5c4`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/openai.blood).
+  One change: a signature that comes alone is only kept when the rest of the entry is sound, as in pi.
+- 2026-12-31 — `serum.ai` (`packages/ai/litellm.blood`): **Chat Completions, side by side with pi** for the
+  first time on random conversations and answers, 13,500 of them. It found and fixed five things: OpenAI's own
+  address gets a `prompt_cache_key`, an answer with nothing in it still starts, several thoughts go back
+  with one newline between them, texts beside thinking stay apart, and a message that isn't sent no longer
+  counts as the last one.

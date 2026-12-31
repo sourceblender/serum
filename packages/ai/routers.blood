@@ -1,0 +1,319 @@
+/// serum.ai — services that pass a request on to whoever serves the model: OpenRouter and Vercel's AI
+/// Gateway (pi `catalog/providers/{openrouter,vercel-ai-gateway}.ts` and `catalog/sources`). Each says
+/// itself what it has, with its prices.
+namespace serum.ai
+
+/// Every chat model in the service's own list that can use tools.
+fn router_models(provider: Provider, lists: ProviderLists) -> Vec<Model> fails { DiscoveryFailed } {
+    let answer = std.json.Value.parse(lists.models) catch {
+        std.json.Bad { .. } => fail DiscoveryFailed { message: "${provider.name}'s model list is not JSON" },
+    }
+    let data = inside(answer, "data")
+    if !data.is_array() {
+        fail DiscoveryFailed { message: "${provider.name}'s answer has no model list" }
+    }
+    let claude = claude_rows(lists)?
+    let open = provider.id == "openrouter"
+    let found: Vec<Model> = []
+    for row in litellm_list_items(data) {
+        if (if open { openrouter_model(provider, row) } else { vercel_model(provider, row) }) is .Some(model) {
+            found.push(model.clone())
+        }
+    }
+    if open {
+        found.push(any_model(provider, "auto", "Auto", true, 2_000_000))
+        // Its entry in the list doesn't say that it can use tools.
+        found.push(any_model(provider, "openrouter/fusion", "OpenRouter: Fusion", false, 1_000_000))
+    }
+    let out: Vec<Model> = []
+    for model in found {
+        if !out.any({ other => other.id == model.id }) {
+            let made = family_rules(model.clone(), Listed { ..listed(std.json.Value.Null) }, claude)
+            out.push(if open { openrouter_corrections(move made) } else { made })
+        }
+    }
+    out
+}
+
+/// A name that stands for whichever model OpenRouter picks. What it costs depends on that.
+fn any_model(provider: Provider, id: str, name: str, images: bool, window: u64) -> Model {
+    openrouter_settings(Model {
+        id: id.clone(),
+        name: name.clone(),
+        api: provider.api.clone(),
+        provider: provider.id.clone(),
+        base_url: provider.base_url.clone(),
+        abilities: Abilities { images: Option.Some(images), tools: Option.Some(true), reasoning: Option.Some(true) },
+        cost: price(0.0, 0.0, 0.0),
+        context_window: Option.Some(window),
+        max_tokens: Option.Some(30_000),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouter
+// ---------------------------------------------------------------------------
+
+fn openrouter_model(provider: Provider, row: std.json.Value) -> Option<Model> {
+    let can = words(inside(row, "supported_parameters"))
+    if !can.contains("tools") {
+        return Option.None
+    }
+    let id = litellm_string_field(row, "id")
+    let top = inside(row, "top_provider")
+    let window = token_limit(top, "context_length")
+    // Claude is there over Anthropic's own API, except for the slow, cheap kind.
+    let messages = is_routed_claude(id) && !id.ends_with(":batch")
+    let model = Model {
+        name: litellm_string_field(row, "name"),
+        api: if messages { "anthropic-messages" } else { provider.api.clone() },
+        provider: provider.id.clone(),
+        base_url: if messages { "https://openrouter.ai/api" } else { provider.base_url.clone() },
+        abilities: Abilities {
+            images: Option.Some(litellm_string_field(inside(row, "architecture"), "modality").contains("image")),
+            tools: Option.Some(true),
+            reasoning: Option.Some(can.contains("reasoning")),
+        },
+        thinking_level_map: openrouter_levels(inside(row, "reasoning")),
+        cost: openrouter_cost(inside(row, "pricing")),
+        context_window: if window.is_some() { window } else { token_limit(row, "context_length") },
+        max_tokens: token_limit(top, "max_completion_tokens"),
+        id,
+    }
+    Option.Some(if messages { model } else { openrouter_settings(move model) })
+}
+
+/// `anthropic/…`, and the names with `~` that follow the newest model.
+fn is_routed_claude(id: str) -> bool {
+    id.starts_with("anthropic/") || id.starts_with("~anthropic/")
+}
+
+fn openrouter_settings(move model: Model) -> Model {
+    model.compat = CompatSettings {
+        thinking_format: Option.Some(ThinkingFormat.OpenRouter),
+        supports_strict_mode: Option.Some(true),
+        session_headers: Option.Some(true),
+        cache_marks: if is_routed_claude(model.id) { Option.Some(true) } else { Option.None },
+    }
+    model
+}
+
+fn openrouter_levels(reasoning: std.json.Value) -> Vec<LevelWord> {
+    let always = said(reasoning, "mandatory") == Option.Some(true)
+    let levels = effort_level_map(words(inside(reasoning, "supported_efforts")))
+    if levels.is_empty() {
+        return if always { without_levels(["off"]) } else { [] }
+    }
+    with_levels(levels, [LevelWord { level: "off", word: if always { Option.None } else { Option.Some("none") } }])
+}
+
+/// OpenRouter's prices are for one token, in words. Those that depend on the time of day are left out.
+fn openrouter_cost(prices: std.json.Value) -> ModelCost {
+    let base = ModelCost {
+        input: Option.Some(openrouter_price(prices, "prompt", 0.0)),
+        output: Option.Some(openrouter_price(prices, "completion", 0.0)),
+        cache_read: Option.Some(openrouter_price(prices, "input_cache_read", 0.0)),
+        cache_write: Option.Some(openrouter_price(prices, "input_cache_write", 0.0)),
+    }
+    let tiers: Vec<ModelCostTier> = []
+    for change in litellm_list_items(inside(prices, "overrides")) {
+        let timed = ["utc_start", "utc_end", "utc_days"].to_vec().any { name => change.get_view(name).is_some() }
+        if !timed && number(change, "min_prompt_tokens") is .Some(above) {
+            tiers.push(ModelCostTier {
+                input_tokens_above: above.to_u64(),
+                input: Option.Some(openrouter_price(change, "prompt", base.input ?? 0.0)),
+                output: Option.Some(openrouter_price(change, "completion", base.output ?? 0.0)),
+                cache_read: Option.Some(openrouter_price(change, "input_cache_read", base.cache_read ?? 0.0)),
+                cache_write: Option.Some(openrouter_price(change, "input_cache_write", base.cache_write ?? 0.0)),
+            })
+        }
+    }
+    ModelCost { tiers, ..base }
+}
+
+/// `otherwise` when there's no price, or -1 for one that depends on the model picked.
+fn openrouter_price(prices: std.json.Value, name: str, otherwise: f64) -> f64 {
+    match price_of_one(inside(prices, name)) {
+        .Some(one) if one >= 0.0 => for_a_million(one),
+        _ => otherwise,
+    }
+}
+
+/// What pi corrects in OpenRouter's list.
+fn openrouter_corrections(move model: Model) -> Model {
+    if model.id == "~moonshotai/kimi-latest" || is_routed_kimi_k3(model.id) {
+        model.max_tokens = Option.Some(KIMI_K3_MAX_TOKENS)
+    }
+    if model.id == "moonshotai/kimi-k2.5" {
+        model.cost = ModelCost { input: Option.Some(0.41), output: Option.Some(2.06), cache_read: Option.Some(0.07), ..model.cost }
+        model.max_tokens = Option.Some(4096)
+    }
+    if model.id.starts_with("moonshotai/kimi-k2.6") {
+        model.compat.requires_reasoning_content_on_assistant_messages = Option.Some(true)
+    }
+    if model.id == "z-ai/glm-5" {
+        model.cost = ModelCost { input: Option.Some(0.6), output: Option.Some(1.9), cache_read: Option.Some(0.119), ..model.cost }
+    }
+    // Without thinking Mercury 2 can't use tools, so it's never told to stop.
+    if model.id.starts_with("inception/mercury-2") {
+        model.thinking_level_map = with_levels(model.thinking_level_map, without_levels(["off"]))
+    }
+    if model.id == "z-ai/glm-5.2" {
+        model.thinking_level_map = with_levels(model.thinking_level_map, [LevelWord { level: "xhigh", word: Option.Some("xhigh") }])
+    }
+    if model.api == "openai-completions" && model.id.starts_with("openai/") && GPT_TAKES_LATER_MESSAGES.contains(model.id[7..model.id.len()].clone()) {
+        model.compat.supports_later_system_messages = Option.Some(true)
+    }
+    model
+}
+
+/// Read a system message where it stands, and not only at the start (pi `OPENAI_MID_CONVO_MODEL_IDS`).
+const GPT_TAKES_LATER_MESSAGES: Vec<str> = [
+    "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-pro", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra",
+    "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
+]
+
+/// The routers' lists have this wrong, or not at all.
+const KIMI_K3_MAX_TOKENS: u64 = 131_072
+
+fn is_routed_kimi_k3(id: str) -> bool {
+    id.starts_with("moonshotai/") && is_kimi_k3(id[11..id.len()].clone())
+}
+
+// ---------------------------------------------------------------------------
+// Vercel
+// ---------------------------------------------------------------------------
+
+/// Everything there speaks Anthropic's API, whoever made it.
+fn vercel_model(provider: Provider, row: std.json.Value) -> Option<Model> {
+    let tags = words(inside(row, "tags"))
+    if !tags.contains("tool-use") || litellm_string_field(row, "type") == "evaluation" {
+        return Option.None
+    }
+    let id = litellm_string_field(row, "id")
+    let name = litellm_string_field(row, "name")
+    Option.Some(Model {
+        name: if name.is_empty() { id.clone() } else { name },
+        api: provider.api.clone(),
+        provider: provider.id.clone(),
+        base_url: provider.base_url.clone(),
+        abilities: Abilities {
+            images: Option.Some(tags.contains("vision")),
+            tools: Option.Some(true),
+            reasoning: Option.Some(tags.contains("reasoning")),
+        },
+        messages_compat: MessagesCompat { allow_empty_signature: true },
+        cost: vercel_cost(inside(row, "pricing")),
+        context_window: token_limit(row, "context_window"),
+        max_tokens: if is_routed_kimi_k3(id) { Option.Some(KIMI_K3_MAX_TOKENS) } else { token_limit(row, "max_tokens") },
+        id,
+    })
+}
+
+/// Each price has its own steps by the length of the prompt. Wherever one of them changes, a tier starts.
+fn vercel_cost(prices: std.json.Value) -> ModelCost {
+    let names = ["input", "output", "input_cache_read", "input_cache_write"].to_vec()
+    let base = names.map { name => for_a_million(price_of_one(inside(prices, name)) ?? 0.0) }
+    let steps = names.map { name => litellm_list_items(inside(prices, "${name}_tiers")) }
+    let starts: Vec<u64> = []
+    for list in steps {
+        for step in list {
+            let start = (number(step, "min") ?? 0.0).to_u64()
+            if start > 0 && !starts.contains(start) {
+                starts.push(start)
+            }
+        }
+    }
+    starts.sort()
+    let tiers: Vec<ModelCostTier> = []
+    for start in starts {
+        let rates = base.clone()
+        for i in 0..names.len() {
+            if price_at(steps[i], start) is .Some(rate) {
+                rates[i] = rate
+            }
+        }
+        tiers.push(ModelCostTier {
+            input_tokens_above: start - 1,
+            input: Option.Some(rates[0]),
+            output: Option.Some(rates[1]),
+            cache_read: Option.Some(rates[2]),
+            cache_write: Option.Some(rates[3]),
+        })
+    }
+    ModelCost { input: Option.Some(base[0]), output: Option.Some(base[1]), cache_read: Option.Some(base[2]), cache_write: Option.Some(base[3]), tiers }
+}
+
+/// The price of the first step that has a prompt of `size` tokens in it.
+fn price_at(steps: Vec<std.json.Value>, size: u64) -> Option<f64> {
+    for step in steps {
+        let from = (number(step, "min") ?? 0.0).to_u64()
+        let below = match number(step, "max") {
+            .Some(end) => size < end.to_u64(),
+            .None => true,
+        }
+        if from <= size && below {
+            return price_of_one(inside(step, "cost")).map { move one => for_a_million(one) }
+        }
+    }
+    Option.None
+}
+
+// ---------------------------------------------------------------------------
+// Prices
+// ---------------------------------------------------------------------------
+
+/// A price for one token, as a number or in words.
+fn price_of_one(value: std.json.Value) -> Option<f64> {
+    if value.as_f64() is .Some(price) {
+        return Option.Some(price)
+    }
+    let .Some(text) = value.as_str() else { return Option.None }
+    try {
+        Option.Some(std.num.parse_f64(text)?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+}
+
+/// For a million tokens, to six places.
+fn for_a_million(one: f64) -> f64 {
+    (one * 1_000_000_000_000.0).round() / 1_000_000.0
+}
+
+/// What OpenRouter took for the request, over what the list says it costs (pi
+/// `applyOpenRouterReportedCost`). With the user's own key at the provider, that bill comes on top.
+fn billed_by_router(model: Model, usage: Usage, raw: std.json.Value) -> Usage {
+    if !is_openrouter(model) {
+        return usage.clone()
+    }
+    let .Some(taken) = charge(raw, "cost") else { return usage.clone() }
+    let total = match said(raw, "is_byok") {
+        .Some(false) => taken,
+        .Some(true) => {
+            let details = inside(raw, "cost_details")
+            let whole = "upstream_inference_cost"
+            let elsewhere: Option<f64> = if details.get_view(whole).is_some() && inside(details, whole) == std.json.Value.Null {
+                match (charge(details, "upstream_inference_prompt_cost"), charge(details, "upstream_inference_completions_cost")) {
+                    (.Some(read), .Some(written)) => Option.Some(read + written),
+                    _ => Option.None,
+                }
+            } else {
+                charge(details, whole)
+            }
+            let .Some(more) = elsewhere else { return usage.clone() }
+            taken + more
+        }
+        .None => return usage.clone(),
+    }
+    Usage { cost: UsageCost { total, total_from_provider: true, ..usage.cost }, ..usage.clone() }
+}
+
+fn charge(value: std.json.Value, name: str) -> Option<f64> {
+    // Only a number is an amount.
+    inside(value, name).as_f64().filter { amount => amount >= 0.0 }
+}
+
+fn is_openrouter(model: Model) -> bool {
+    served_by(model, ["openrouter"], ["openrouter.ai"])
+}

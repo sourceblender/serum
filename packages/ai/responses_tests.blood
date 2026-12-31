@@ -17,12 +17,7 @@ fn responses_case_model(m: std.json.Value) -> Model {
             strict_tools: case_bool(quirks, "supportsStrictMode") ?? false,
             max_output_tokens: case_bool(quirks, "supportsMaxOutputTokens") ?? true,
             prompt_cache_key: case_text(quirks, "promptCacheKeyMode") != "disabled",
-            session_headers: match case_text(quirks, "sessionAffinityFormat") {
-                "openai" => Option.Some(SessionHeaders.OpenAi),
-                "openai-nosession" => Option.Some(SessionHeaders.OpenAiNoSession),
-                "openrouter" => Option.Some(SessionHeaders.OpenRouter),
-                _ => Option.None,
-            },
+            session_headers: case_session(quirks),
         },
         ..messages_case_model(m)
     }
@@ -30,50 +25,78 @@ fn responses_case_model(m: std.json.Value) -> Model {
 
 test "responses: requests, events and replies are pi's" {
     provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
-        let count: u64 = 0
-        let wrong: u64 = 0
-        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_responses.jsonl")?.lines() {
-            let case = std.json.Value.parse(line)?
-            let (pi, asked) = (inside(case, "pi"), inside(case, "options"))
-            let run = run_provider(
-                [case_text(case, "sse")],
-                responses_case_model(inside(case, "model")),
-                TranscriptContext { messages: case_list(case, "messages").map { message => case_message(message) } },
-                RequestOptions {
-                    api_key: case_text(asked, "key"),
-                    session_id: case_str(asked, "session"),
-                    reasoning_effort: case_str(asked, "reasoning"),
-                    temperature: inside(asked, "temperature").as_f64(),
-                    max_tokens: case_number(asked, "maxTokens") ?? 0,
-                },
-            )
-            assert run.requests.len() == 1
-            let request = run.requests[0].clone()
-            let headers = ObjBuilder {}
-            for name in ["authorization", "session-id", "x-client-request-id", "x-session-id", "x-a"] {
-                for header in request.headers {
-                    if header.0 == name {
-                        headers.set(name, litellm_json_string(header.1))
-                    }
-                }
-            }
-            assert request.api_key.is_empty()
-            for found in [
-                differs("url", request.url, case_text(pi, "url")),
-                differs("headers", headers.text(), inside(pi, "headers").encode()),
-                differs("body", request.body, case_text(pi, "body")),
-                differs("events", case_events(run.events), inside(pi, "events").encode()),
-                differs("reply", case_reply(run.message), inside(pi, "reply").encode()),
-            ] {
-                if found is .Some(text) {
-                    std.sys.Stdio.eprintln("case ${count}: ${text}")
-                    wrong += 1
-                }
-            }
-            count += 1
-        }
-        assert count > 0 && wrong == 0
+        assert replies_as_pi("pi_responses.jsonl")?
     }
+}
+
+/// Whether each case in pi's `file` has the same request, events and reply here. Prints what differs.
+fn replies_as_pi(file: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let count: u64 = 0
+    let wrong: u64 = 0
+    for line in std.sys.Fs.read_text("packages/ai/test_data/$file")?.lines() {
+        let case = std.json.Value.parse(line)?
+        let given = inside(case, "model")
+        let model = if case_text(given, "api") == "openai-completions" { Model { compat: case_model(given).compat, ..messages_case_model(given) } } else { responses_case_model(given) }
+        let (pi, asked) = (inside(case, "pi"), inside(case, "options"))
+        let run = run_provider(
+            [case_text(case, "sse")],
+            model,
+            TranscriptContext { messages: case_list(case, "messages").map { message => case_message(message) } },
+            RequestOptions {
+                api_key: case_text(asked, "key"),
+                session_id: case_str(asked, "session"),
+                reasoning_effort: case_str(asked, "reasoning"),
+                temperature: inside(asked, "temperature").as_f64(),
+                max_tokens: case_number(asked, "maxTokens") ?? 0,
+            },
+        )
+        if run.requests.len() != 1 {
+            std.sys.Stdio.eprintln("case ${count}: requests ${run.requests.len()} ${run.message.error_message ?? ""}")
+            wrong += 1
+            count += 1
+            continue
+        }
+        let request = run.requests[0].clone()
+        let headers = ObjBuilder {}
+        if !request.api_key.is_empty() {
+            headers.set("authorization", litellm_json_string("Bearer ${request.api_key}"))
+        }
+        for name in ["authorization", "session_id", "session-id", "x-client-request-id", "x-session-affinity", "x-session-id", "x-a"] {
+            for header in request.headers {
+                if std.text.lower(header.0) == name {
+                    headers.set(name, litellm_json_string(header.1))
+                }
+            }
+        }
+        for found in [
+            differs("url", request.url, case_text(pi, "url")),
+            differs("headers", headers.text(), inside(pi, "headers").encode()),
+            differs("body", request.body, case_text(pi, "body")),
+            differs("events", case_events(run.events), inside(pi, "events").encode()),
+            differs("reply", case_reply(details_in_order(run.message)), inside(pi, "reply").encode()),
+        ] {
+            if found is .Some(text) {
+                std.sys.Stdio.eprintln("case ${count}: ${text}")
+                wrong += 1
+            }
+        }
+        count += 1
+    }
+    count > 0 && wrong == 0
+}
+
+/// The keys of `reasoning_details` may come in any order.
+fn details_in_order(reply: AssistantMessage) -> AssistantMessage {
+    let content = reply.content.map { block =>
+        match block {
+            .Thinking { thinking, signature: .Some(text), redacted } if text.starts_with("[") => {
+                let entries = std.json.Value.parse(text) ?? std.json.Value.Null
+                AssistantContent.Thinking { thinking: thinking.clone(), signature: Option.Some(in_order(entries)), redacted }
+            }
+            _ => block.clone(),
+        }
+    }
+    AssistantMessage { content, ..reply.clone() }
 }
 
 /// How pi's catalog code writes one of these models down, one line each.
