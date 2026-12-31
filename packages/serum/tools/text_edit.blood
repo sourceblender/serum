@@ -1,0 +1,325 @@
+/// serum.tools — finding the text an edit names and replacing it (pi `core/tools/edit-diff.ts`).
+///
+/// Matching works on text with every line break as LF. Offsets and lengths are in bytes.
+namespace serum.tools
+
+/// One replacement the model asks for.
+struct TextEdit {
+    old_text: str,
+    new_text: str,
+}
+
+/// Put `text` where `len` bytes at `start` stand.
+struct Replacement {
+    start: u64,
+    len: u64,
+    text: str,
+}
+
+/// What a set of edits does to a text: the result, and the replacements that lead there, in order.
+struct EditedText {
+    text: str,
+    replacements: Vec<Replacement>,
+}
+
+/// A replacement with the number of the edit it came from.
+struct MatchedEdit {
+    edit: u64,
+    at: Replacement,
+}
+
+fn to_lf(text: str) -> str {
+    text.replace("\r\n", "\n").replace("\r", "\n")
+}
+
+/// Applies all `edits` to `content`, which has LF line breaks only. Each must match one place in
+/// `content` itself, not in the result of the others; `path` is what the messages call the file.
+///
+/// Text that isn't there as written is looked for once more with both sides made plainer (see
+/// `plainer`). Lines an edit touches are then rewritten from the plainer text, all others stay.
+fn apply_edits(content: str, edits: Vec<TextEdit>, path: str) -> EditedText fails { serum.agent.ToolError } {
+    let only_one = edits.len() == 1
+    let wanted: Vec<TextEdit> = []
+    for edit in edits {
+        wanted.push(TextEdit { old_text: to_lf(edit.old_text), new_text: to_lf(edit.new_text) })
+    }
+    for i in 0..wanted.len() {
+        if wanted[i].old_text.is_empty() {
+            let name = if only_one { "oldText" } else { "edits[$i].oldText" }
+            fail serum.agent.ToolError { message: "$name must not be empty in $path." }
+        }
+    }
+
+    let plain_content = plainer(content)
+    let any_plainer = wanted.any { edit => !content.contains(edit.old_text) && plain_content.contains(plainer(edit.old_text)) }
+    let base = if any_plainer { plain_content.clone() } else { content.clone() }
+    // Making text plainer twice can change it again, as when an ellipsis ends in a new space.
+    let plain_base = if any_plainer { plainer(base) } else { plain_content }
+
+    let matched: Vec<MatchedEdit> = []
+    for i in 0..wanted.len() {
+        matched.push(MatchedEdit { edit: i, at: match_edit(base, plain_base, wanted[i], i, only_one, path)? })
+    }
+    matched.sort_by { a, b => a.at.start.cmp(b.at.start) }
+    for i in 1..matched.len() {
+        let before = matched[i - 1].at
+        if before.start + before.len > matched[i].at.start {
+            fail serum.agent.ToolError {
+                message: "edits[${matched[i - 1].edit}] and edits[${matched[i].edit}] overlap in $path. Merge them into one edit or target disjoint regions.",
+            }
+        }
+    }
+
+    let exact: Vec<Replacement> = []
+    for one in matched {
+        exact.push(one.at.clone())
+    }
+    let replacements = if any_plainer { widen_to_lines(content, base, exact)? } else { exact }
+    let text = replace_all(content, replacements)
+    if text == content {
+        fail serum.agent.ToolError {
+            message: if only_one {
+                "No changes made to $path. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected."
+            } else {
+                "No changes made to $path. The replacements produced identical content."
+            },
+        }
+    }
+    EditedText { text, replacements }
+}
+
+/// The one place `edit` matches in `base`; `plain_base` is `base` made plainer.
+fn match_edit(base: str, plain_base: str, edit: TextEdit, index: u64, only_one: bool, path: str) -> Replacement fails { serum.agent.ToolError } {
+    let plain_old = plainer(edit.old_text)
+    let exact: Option<u64> = try base.find(edit.old_text)
+    let plain: Option<u64> = try plain_base.find(plain_old)
+    let found: Option<Replacement> = if exact is .Some(start) {
+        .Some(Replacement { start, len: edit.old_text.len(), text: edit.new_text.clone() })
+    } else if plain is .Some(start) {
+        .Some(Replacement { start, len: plain_old.len(), text: edit.new_text.clone() })
+    } else {
+        .None
+    }
+    let .Some(place) = found else {
+        fail serum.agent.ToolError {
+            message: if only_one {
+                "Could not find the exact text in $path. The old text must match exactly including all whitespace and newlines."
+            } else {
+                "Could not find edits[$index] in $path. The oldText must match exactly including all whitespace and newlines."
+            },
+        }
+    }
+    let count = occurrences(plain_base, plain_old)
+    if count > 1 {
+        fail serum.agent.ToolError {
+            message: if only_one {
+                "Found $count occurrences of the text in $path. The text must be unique. Please provide more context to make it unique."
+            } else {
+                "Found $count occurrences of edits[$index] in $path. Each oldText must be unique. Please provide more context to make it unique."
+            },
+        }
+    }
+    place
+}
+
+/// How often `wanted` stands in `text` without overlaps. Text that was only spaces is empty by now
+/// and stands between any two characters.
+fn occurrences(text: str, wanted: str) -> u64 {
+    let count: u64 = 0
+    if wanted.is_empty() {
+        for c in text.chars() {
+            let u: u32 = c
+            count += if u > 0xFFFF { 2 } else { 1 }
+        }
+        return if count == 0 { 0 } else { count - 1 }
+    }
+    let from: u64 = 0
+    loop {
+        from = text.find_from(wanted, from) catch { NotFound => return count }
+        from += wanted.len()
+        count += 1
+    }
+}
+
+/// `text` as models tend to retype it: no spaces at line ends, plain quotes, dashes and spaces, and
+/// lookalike characters as the usual ones (pi `normalizeForFuzzyMatch`).
+fn plainer(text: str) -> str {
+    let normal = if std.text.is_ascii(text) { text.clone() } else { normalize_nfkc(text) }
+    let out = std.text.with_capacity(normal.len())
+    let first = true
+    for line in normal.split("\n") {
+        if !first {
+            out.push("\n")
+        }
+        first = false
+        push_plain_line(mut out, line)
+    }
+    out
+}
+
+fn push_plain_line(mut out: str, line: str) {
+    // Bytes of `line` up to its last character that isn't a space.
+    let end: u64 = 0
+    let at: u64 = 0
+    let special = false
+    while at < line.len() {
+        let decoded = std.text.decode_char(line, at)
+        at += decoded.len
+        let u: u32 = decoded.c
+        if !is_js_space(u) {
+            end = at
+        }
+        special = special || u >= 0xA0
+    }
+    if !special {
+        out.push(line[0..end])
+        return
+    }
+    for c in line[0..end].chars() {
+        let u: u32 = c
+        out.push_scalar(plain_char(u))
+    }
+}
+
+fn plain_char(u: u32) -> u32 {
+    if u >= 0x2018 && u <= 0x201B {
+        0x27
+    } else if u >= 0x201C && u <= 0x201F {
+        0x22
+    } else if (u >= 0x2010 && u <= 0x2015) || u == 0x2212 {
+        0x2D
+    } else if u == 0xA0 || (u >= 0x2002 && u <= 0x200A) || u == 0x202F || u == 0x205F || u == 0x3000 {
+        0x20
+    } else {
+        u
+    }
+}
+
+/// What JavaScript's `trimEnd` removes.
+fn is_js_space(u: u32) -> bool {
+    (u >= 0x09 && u <= 0x0D) || u == 0x20 || u == 0xA0 || u == 0x1680 || (u >= 0x2000 && u <= 0x200A) || u == 0x2028 || u == 0x2029 || u == 0x202F || u == 0x205F || u == 0x3000 || u == 0xFEFF
+}
+
+/// `text` with `replacements`, which are in order and apart, made.
+fn replace_all(text: str, replacements: [Replacement]) -> str {
+    let out = std.text.with_capacity(text.len())
+    let from: u64 = 0
+    for one in replacements {
+        out.push(text[from..one.start])
+        out.push(one.text)
+        from = one.start + one.len
+    }
+    out.push(text[from..])
+    out
+}
+
+/// Start of each line of `text`, then its end. A line includes its line break.
+fn line_starts(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        starts.push(at)
+        at = (text.find_from("\n", at) catch { NotFound => text.len() - 1 }) + 1
+    }
+    starts.push(text.len())
+    starts
+}
+
+/// Turns replacements in `base`, the plainer view of `content`, into replacements of whole lines of
+/// `content`, so that every line they don't touch keeps its bytes.
+fn widen_to_lines(content: str, base: str, replacements: [Replacement]) -> Vec<Replacement> fails { serum.agent.ToolError } {
+    let lines = line_starts(content)
+    let base_lines = line_starts(base)
+    if lines.len() != base_lines.len() {
+        fail serum.agent.ToolError { message: "Cannot preserve unchanged lines because the base content has a different line count." }
+    }
+    let widened: Vec<Replacement> = []
+    let line: u64 = 0
+    let next: u64 = 0
+    while next < replacements.len() {
+        while line + 1 < base_lines.len() && base_lines[line + 1] <= replacements[next].start {
+            line += 1
+        }
+        if line + 1 >= base_lines.len() {
+            fail serum.agent.ToolError { message: "Replacement range is outside the base content." }
+        }
+        // Every replacement that starts on the lines covered so far belongs to the same block.
+        let end_line = line + 1
+        let inside: Vec<Replacement> = []
+        while next < replacements.len() && (inside.is_empty() || replacements[next].start < base_lines[end_line]) {
+            let one = replacements[next]
+            while base_lines[end_line] < one.start + one.len {
+                end_line += 1
+            }
+            inside.push(Replacement { start: one.start - base_lines[line], len: one.len, text: one.text.clone() })
+            next += 1
+        }
+        widened.push(Replacement {
+            start: lines[line],
+            len: lines[end_line] - lines[line],
+            text: replace_all(base[base_lines[line]..base_lines[end_line]], inside),
+        })
+        line = end_line - 1
+    }
+    widened
+}
+
+/// Makes replacements found in `to_lf(original)` in `original` itself. Text outside them keeps its
+/// line breaks; new text takes those of the line it starts on.
+fn replace_in_original(original: str, replacements: [Replacement]) -> str {
+    let out = std.text.with_capacity(original.len())
+    // Each CRLF before a place moves it one byte further.
+    let crlfs: u64 = 0
+    let next_crlf: Option<u64> = try original.find("\r\n")
+    let from: u64 = 0
+    for one in replacements {
+        for (offset, is_start) in [(one.start, true), (one.start + one.len, false)] {
+            while next_crlf is .Some(at) && at - crlfs < offset {
+                crlfs += 1
+                next_crlf = try original.find_from("\r\n", at + 2)
+            }
+            let place = offset + crlfs
+            if is_start {
+                push_apart(mut out, original[from..place])
+                let ending = line_ending_at(original, place)
+                if ending == "\n" {
+                    push_apart(mut out, one.text)
+                } else {
+                    push_apart(mut out, one.text.replace("\n", ending))
+                }
+            } else {
+                from = place
+            }
+        }
+    }
+    push_apart(mut out, original[from..])
+    out
+}
+
+/// Adds `part`. A CR before it and an LF at its start were two line breaks and would become one, so
+/// the CR gets an LF of its own.
+fn push_apart(mut out: str, part: str) {
+    if out.ends_with("\r") && part.starts_with("\n") {
+        out.push("\n")
+    }
+    out.push(part)
+}
+
+/// The line break of the line at `offset`, or of the one before for a last line without any. A lone
+/// CR counts only in a file without LF; elsewhere it is more likely part of a line.
+fn line_ending_at(text: str, offset: u64) -> str {
+    let after: Option<u64> = try text.find_from("\n", offset)
+    let feed = after
+    if after is .None {
+        for at in 0..offset {
+            if text.byte(offset - 1 - at) == '\n' {
+                feed = .Some(offset - 1 - at)
+                break
+            }
+        }
+    }
+    match feed {
+        .Some(at) => if at > 0 && text.byte(at - 1) == '\r' { "\r\n" } else { "\n" },
+        .None => if text.contains("\r") { "\r" } else { "\n" },
+    }
+}

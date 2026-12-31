@@ -1,0 +1,381 @@
+/// serum.tools — what an edit changed, line by line (pi `core/tools/edit-diff.ts`).
+///
+/// `line_runs` follows the `diff` package pi uses (8.0.4) step by step. A shortest diff is rarely the
+/// only one, and following it picks the same one.
+namespace serum.tools
+
+/// Lines shown around a change.
+const CONTEXT_LINES: u64 = 4
+
+/// Lines compared on each side of a replacement, so time and memory follow the size of the change and
+/// not of the file. Well above `CONTEXT_LINES`, so a change lines up as it would in the whole file.
+const WINDOW_MARGIN_LINES: u64 = 32
+
+/// Details of an edit's result.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct EditDiff {
+    /// For people: changed lines with their numbers, and a few around them.
+    diff: str,
+    /// The same as a unified patch.
+    patch: str,
+    /// The first changed line, as numbered after the edit.
+    first_changed_line: u64,
+}
+
+@derive(Copy, std.Eq)
+enum RunKind {
+    Same,
+    Added,
+    Removed,
+}
+
+/// Lines in a row that were all kept, added or removed.
+struct Run {
+    kind: RunKind,
+    lines: Vec<str>,
+}
+
+/// Whole lines of the old and new text around one or more replacements. Line numbers count from 0.
+struct Window {
+    old_start: u64,
+    old_end: u64,
+    old_line: u64,
+    new_start: u64,
+    new_end: u64,
+    new_line: u64,
+}
+
+/// The diff of `replacements`, which turn `old` into `new`; `path` is what the patch calls the file.
+fn diff_edit(path: str, old: str, new: str, replacements: [Replacement]) -> EditDiff {
+    let width = "${std.num.max(count_feeds(old), count_feeds(new)) + 1}".len()
+    let skipped = std.text.with_capacity(width + 5)
+    push_numbered(mut skipped, " ", "", width, "...")
+    let shown: Vec<str> = []
+    let patch = "--- $path\n+++ $path\n"
+    let first_changed_line: u64 = 0
+    for window in diff_windows(old, replacements) {
+        let runs = line_runs(split_lines(old[window.old_start..window.old_end]), split_lines(new[window.new_start..window.new_end]))
+        let lines = show_runs(runs, window, width, skipped)
+        // An edit may put back what was there; its window then has no change.
+        if first_changed_line == 0 && runs.any({ run => run.kind != .Same }) {
+            first_changed_line = window.new_line + 1 + (if runs[0].kind == .Same { runs[0].lines.len() } else { 0 })
+        }
+        // Two windows both mark the lines between them as left out; one mark is enough.
+        let repeated = shown.len() > 0 && shown[shown.len() - 1] == skipped && lines.len() > 0 && lines[0] == skipped
+        let from: u64 = if repeated { 1 } else { 0 }
+        for i in from..lines.len() {
+            shown.push(lines[i].clone())
+        }
+        push_hunks(mut patch, runs, window)
+    }
+    EditDiff { diff: std.text.join(shown, "\n"), patch, first_changed_line }
+}
+
+fn count_feeds(text: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            count += 1
+        }
+    }
+    count
+}
+
+/// The lines of `text`, each with its line break.
+fn split_lines(text: str) -> Vec<str> {
+    let starts = line_starts(text)
+    let lines: Vec<str> = []
+    for i in 1..starts.len() {
+        lines.push(text[starts[i - 1]..starts[i]].clone())
+    }
+    lines
+}
+
+fn diff_windows(old: str, replacements: [Replacement]) -> Vec<Window> {
+    let starts = line_starts(old)
+    let lines = starts.len() - 1
+    let windows: Vec<Window> = []
+    // How far the replacements so far moved the text after them.
+    let grown: i64 = 0
+    let grown_lines: i64 = 0
+    let line: u64 = 0
+    for one in replacements {
+        while line + 1 < lines && starts[line + 1] <= one.start {
+            line += 1
+        }
+        let first = std.u64.saturating_sub(line, WINDOW_MARGIN_LINES)
+        let end = one.start + one.len
+        let last = line
+        while last < lines && starts[last + 1] < end {
+            last += 1
+        }
+        let old_end = starts[std.num.min(last + 1 + WINDOW_MARGIN_LINES, lines)]
+        let old_start = starts[first]
+        let growth = one.text.len().to_i64() - one.len.to_i64()
+        let new_end = (old_end.to_i64() + grown + growth).to_u64()
+        let joins = windows.len() > 0 && old_start <= windows[windows.len() - 1].old_end
+        if joins {
+            let at = windows.len() - 1
+            if old_end > windows[at].old_end {
+                windows[at].old_end = old_end
+            }
+            windows[at].new_end = (windows[at].old_end.to_i64() + grown + growth).to_u64()
+        } else {
+            windows.push(Window {
+                old_start,
+                old_end,
+                old_line: first,
+                new_start: (old_start.to_i64() + grown).to_u64(),
+                new_end,
+                new_line: (first.to_i64() + grown_lines).to_u64(),
+            })
+        }
+        grown += growth
+        grown_lines += count_feeds(one.text).to_i64() - count_feeds(old[one.start..end]).to_i64()
+    }
+    windows
+}
+
+/// A path through the two texts that has used up the old lines before `old_at`.
+struct DiffPath {
+    old_at: i64,
+    /// The run the path is in, and how long it is so far. A length of 0 means none yet.
+    kind: RunKind,
+    len: u64,
+    /// The runs before it: a place in `closed`, or -1.
+    before: i64,
+}
+
+/// A finished run of a path, linked to the one before it.
+@derive(Copy)
+struct ClosedRun {
+    kind: RunKind,
+    len: u64,
+    before: i64,
+}
+
+/// `path` with `len` more lines of `kind`.
+fn extended(path: DiffPath, kind: RunKind, len: u64, mut closed: Vec<ClosedRun>) -> DiffPath {
+    let old_at = path.old_at + (if kind == .Added { 0 } else { len.to_i64() })
+    if path.len == 0 || path.kind == kind {
+        return DiffPath { old_at, kind, len: path.len + len, before: path.before }
+    }
+    closed.push(ClosedRun { kind: path.kind, len: path.len, before: path.before })
+    DiffPath { old_at, kind, len, before: closed.len().to_i64() - 1 }
+}
+
+/// `path` with every line the two texts share from where it stands. `diagonal` is the number of
+/// lines it removed minus those it added.
+fn along_common(path: DiffPath, old: Vec<str>, new: Vec<str>, diagonal: i64, mut closed: Vec<ClosedRun>) -> DiffPath {
+    let old_at = path.old_at.to_u64()
+    let new_at = (path.old_at - diagonal).to_u64()
+    let common: u64 = 0
+    while old_at + common < old.len() && new_at + common < new.len() && old[old_at + common] == new[new_at + common] {
+        common += 1
+    }
+    if common == 0 { path.clone() } else { extended(path, .Same, common, mut closed) }
+}
+
+/// The shortest way from `old` to `new`, as runs of lines (Myers' algorithm).
+fn line_runs(old: Vec<str>, new: Vec<str>) -> Vec<Run> {
+    let old_len = old.len().to_i64()
+    let new_len = new.len().to_i64()
+    let closed: Vec<ClosedRun> = []
+    let first = along_common(DiffPath { old_at: 0, kind: .Same, len: 0, before: -1 }, old, new, 0, mut closed)
+    if first.old_at >= old_len && first.old_at >= new_len {
+        return runs_of(first, closed, old, new)
+    }
+    // The furthest path on each diagonal, `middle` being diagonal 0.
+    let middle = old_len + new_len + 1
+    let best: Vec<Option<DiffPath>> = Vec.filled((middle * 2 + 1).to_u64(), .None)
+    best[middle.to_u64()] = .Some(first)
+    // Diagonals outside these have reached the end of one text.
+    let lowest = -middle
+    let highest = middle
+    for edits in 1..middle {
+        let diagonal = std.num.max(lowest, -edits)
+        // As in the package, the lower limit counts only for where a round starts.
+        while diagonal <= std.num.min(highest, edits) {
+            let here = (middle + diagonal).to_u64()
+            let remove_from = best[here - 1].clone()
+            let add_from = best[here + 1].clone()
+            best[here - 1] = .None
+            let can_add = if add_from is .Some(p) { p.old_at - diagonal > 0 && p.old_at - diagonal <= new_len } else { false }
+            let can_remove = if remove_from is .Some(p) { p.old_at < old_len } else { false }
+            let next: Option<DiffPath> = .None
+            if remove_from is .Some(removing) && can_remove {
+                let adds_further = if add_from is .Some(adding) { can_add && removing.old_at < adding.old_at } else { false }
+                if !adds_further {
+                    next = .Some(extended(removing, .Removed, 1, mut closed))
+                }
+            }
+            if next is .None && can_add && add_from is .Some(adding) {
+                next = .Some(extended(adding, .Added, 1, mut closed))
+            }
+            if next is .Some(stepped) {
+                let path = along_common(stepped, old, new, diagonal, mut closed)
+                let old_done = path.old_at >= old_len
+                let new_done = path.old_at - diagonal >= new_len
+                if old_done && new_done {
+                    return runs_of(path, closed, old, new)
+                }
+                if old_done {
+                    highest = std.num.min(highest, diagonal - 1)
+                }
+                if new_done {
+                    lowest = std.num.max(lowest, diagonal + 1)
+                }
+                best[here] = .Some(path)
+            } else {
+                best[here] = .None
+            }
+            diagonal += 2
+        }
+    }
+    []
+}
+
+fn runs_of(path: DiffPath, closed: Vec<ClosedRun>, old: Vec<str>, new: Vec<str>) -> Vec<Run> {
+    let backwards: Vec<ClosedRun> = []
+    if path.len > 0 {
+        backwards.push(ClosedRun { kind: path.kind, len: path.len, before: path.before })
+    }
+    let at = path.before
+    while at >= 0 {
+        let one = closed[at.to_u64()]
+        backwards.push(one)
+        at = one.before
+    }
+    let runs: Vec<Run> = []
+    let old_at: u64 = 0
+    let new_at: u64 = 0
+    for i in 0..backwards.len() {
+        let one = backwards[backwards.len() - 1 - i]
+        let lines = if one.kind == .Removed { old.slice(old_at, old_at + one.len) } else { new.slice(new_at, new_at + one.len) }
+        if one.kind != .Added {
+            old_at += one.len
+        }
+        if one.kind != .Removed {
+            new_at += one.len
+        }
+        runs.push(Run { kind: one.kind, lines })
+    }
+    runs
+}
+
+fn push_numbered(mut out: str, mark: str, number: str, width: u64, line: str) {
+    out.push(mark)
+    std.text.push_pad_start(mut out, number, width, std.text.Char(0x20))
+    out.push(" ")
+    out.push(if line.ends_with("\n") { line[0..line.len() - 1] } else { line })
+}
+
+/// The runs of one window for people to read. `skipped` is the line that stands for lines left out.
+fn show_runs(runs: Vec<Run>, window: Window, width: u64, skipped: str) -> Vec<str> {
+    let shown: Vec<str> = []
+    let old_line = window.old_line + 1
+    let new_line = window.new_line + 1
+    for i in 0..runs.len() {
+        let run = runs[i]
+        let count = run.lines.len()
+        let (mark, first) = match run.kind {
+            .Added => ("+", new_line),
+            .Removed => ("-", old_line),
+            .Same => (" ", old_line),
+        }
+        // Kept lines are shown after a change and before one; `head..tail` is left out.
+        let head = if run.kind != .Same { count } else if i > 0 { std.num.min(CONTEXT_LINES, count) } else { 0 }
+        let tail = if i + 1 < runs.len() { std.num.max(head, std.u64.saturating_sub(count, CONTEXT_LINES)) } else { count }
+        let only_same = runs.len() == 1 && run.kind == .Same
+        for at in 0..count {
+            if at >= head && at < tail {
+                if at == head && !only_same {
+                    shown.push(skipped.clone())
+                }
+                continue
+            }
+            let line = std.text.with_capacity(run.lines[at].len() + width + 2)
+            push_numbered(mut line, mark, "${first + at}", width, run.lines[at])
+            shown.push(line)
+        }
+        if run.kind != .Added {
+            old_line += count
+        }
+        if run.kind != .Removed {
+            new_line += count
+        }
+    }
+    shown
+}
+
+/// Adds the runs of one window to a unified patch. Changes with few lines between them share a hunk.
+fn push_hunks(mut patch: str, runs: Vec<Run>, window: Window) {
+    let old_line = window.old_line + 1
+    let new_line = window.new_line + 1
+    let body = ""
+    let old_count: u64 = 0
+    let new_count: u64 = 0
+    for i in 0..runs.len() {
+        let run = runs[i]
+        let count = run.lines.len()
+        let last = i + 1 == runs.len()
+        if run.kind != .Same {
+            let mark = if run.kind == .Added { "+" } else { "-" }
+            push_patch_lines(mut body, mark, run.lines, 0, count)
+        } else if i > 0 {
+            let joins = !last && count <= CONTEXT_LINES * 2
+            let kept = if joins { count } else { std.num.min(count, CONTEXT_LINES) }
+            push_patch_lines(mut body, " ", run.lines, 0, kept)
+            old_count += kept
+            new_count += kept
+            if !joins {
+                push_hunk(mut patch, old_line, old_count, new_line, new_count, body)
+                body = ""
+                old_line += old_count + count - kept
+                new_line += new_count + count - kept
+                old_count = 0
+                new_count = 0
+            }
+        } else {
+            old_line += count
+            new_line += count
+        }
+        if run.kind == .Removed {
+            old_count += count
+        }
+        if run.kind == .Added {
+            new_count += count
+        }
+        let opens = run.kind == .Same && body.is_empty() && !last
+        if opens {
+            let kept = std.num.min(count, CONTEXT_LINES)
+            push_patch_lines(mut body, " ", run.lines, count - kept, count)
+            old_line -= kept
+            new_line -= kept
+            old_count = kept
+            new_count = kept
+        }
+    }
+    if old_count + new_count > 0 {
+        push_hunk(mut patch, old_line, old_count, new_line, new_count, body)
+    }
+}
+
+fn push_patch_lines(mut body: str, mark: str, lines: Vec<str>, from: u64, to: u64) {
+    for at in from..to {
+        body.push(mark)
+        body.push(lines[at])
+        if !lines[at].ends_with("\n") {
+            body.push("\n\\ No newline at end of file\n")
+        }
+    }
+}
+
+/// A side without lines names the line before it.
+fn push_hunk(mut patch: str, old_line: u64, old_count: u64, new_line: u64, new_count: u64, body: str) {
+    let old_first = if old_count == 0 { old_line - 1 } else { old_line }
+    let new_first = if new_count == 0 { new_line - 1 } else { new_line }
+    patch.push("@@ -$old_first,$old_count +$new_first,$new_count @@\n")
+    patch.push(body)
+}
