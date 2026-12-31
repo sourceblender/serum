@@ -519,7 +519,7 @@ See [README.md](README.md) for how to read and update a row.
 | W374 | todo | A tool reports failure by throwing or returning `isError` | extensions.md:2251, extensions.md:3293 | agent/agent-loop | - |
 | W375 | todo | A tool can declare an output schema and return structured content for scripts | extensions.md:2251 | ca/suite/agent-session-codemode, agent/agent-loop | - |
 | W376 | todo | A tool can adjust raw arguments before validation, for example to accept an old format | extensions.md:2251 | agent/agent-loop, ca/edit-tool-legacy-input | `prepareArguments` |
-| W377 | todo | A tool can stream progress updates, which are ignored after it settles | extensions.md:2251 | agent/agent | - |
+| W377 | matched | A tool can stream progress updates, which are ignored after it settles | extensions.md:2251 | agent/agent | `partial results arrive while tools run, and a cancelled call ends once with nothing after it` |
 | W378 | todo | One extension can register several tools that share state | extensions.md:2534 | ca/extensions-discovery | - |
 | W379 | todo | Registering a tool with a built-in's name replaces it, keeping the built-in drawing where none is given | extensions.md:2387 | ca/tool-execution-component | prompt text is not inherited |
 | W380 | todo | Built-in tools accept replacement file and process operations, so they can work over SSH or in containers | extensions.md:2420 | ca/tools, ca/grep-operations, ca/suite/agent-session-bash-persistence | SDK and extension option |

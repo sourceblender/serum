@@ -56,7 +56,8 @@ pub layer Tools.AbortOn(
     fn execute(
         call: ToolCall,
         args: std.json.Value,
-        updates: std.sync.Sink<AgentToolResult>,
+        signal: Option<std.tasks.CancelToken>,
+        updates: ToolUpdates,
     ) -> AgentToolResult fails { ToolError } {
         let should_abort = script.with_mutex { state => state.record_tool(call.clone()) }
         if should_abort {
@@ -64,6 +65,30 @@ pub layer Tools.AbortOn(
             fail ToolError { message: "interrupted" }
         }
         text_result("ok:${call.id}")
+    }
+}
+
+/// Sends one partial result, then works until the run is cancelled. Gives up after five seconds.
+layer Tools.WaitsForCancel: Tools needs { std.tasks.Tasks } {
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        args.clone()
+    }
+
+    fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
+        []
+    }
+
+    fn execute(
+        call: ToolCall,
+        args: std.json.Value,
+        signal: Option<std.tasks.CancelToken>,
+        updates: ToolUpdates,
+    ) -> AgentToolResult fails { ToolError } {
+        updates.send(text_result("${call.id} started"))
+        if signal is .Some(token) && token.wait_timeout(5_000_000_000) {
+            fail ToolError { message: "Operation aborted" }
+        }
+        text_result("nobody cancelled ${call.id}")
     }
 }
 
@@ -544,6 +569,70 @@ test "answers every tool call of a sequential batch aborted mid-batch" {
     std.sync.Shared.release_mutex(move stream)
     std.sync.Shared.release_mutex(move script)
     std.sync.Shared.release_mutex(move hooks)
+}
+
+/// The host cancels only once it has seen a partial result of every running call, so an update that
+/// waits for the tool to end never comes, and the tools run into their time limit.
+test "partial results arrive while tools run, and a cancelled call ends once with nothing after it" {
+    for (mode, running, updates) in [
+        (ToolExecutionMode.Parallel, 2u64, ["tool-1 started", "tool-2 started"].to_vec()),
+        (ToolExecutionMode.Sequential, 1, ["tool-1 started"].to_vec()),
+    ] {
+        let calls: Vec<serum.ai.AssistantContent> = [tool_call("tool-1", "slow", "a"), tool_call("tool-2", "slow", "b")]
+        let responses: Vec<serum.ai.StreamResult> = [done_response(tool_use_message(calls)), text_turn("done")]
+        let stream = stream_script(responses)
+        let hooks = hook_script()
+        let source = std.tasks.CancelSource.new()
+        let token = source.token()
+        let context = AgentContext { messages: [], tools: vec_one(echo_tool("slow")) }
+        let events: std.sync.Channel<AgentEvent> = std.sync.Channel.unbounded()
+        let sink = events.sink()
+        let seen: Vec<AgentEvent> = []
+        provide { std.tasks.PoolTasks, std.sys.Clock.Live, Stream.Scripted(stream.share()), Tools.WaitsForCancel, Hooks.None, Hooks.Scripted(hooks.share()) } {
+            scope {
+                let run = fork {
+                    let out = sink.share()
+                    let messages = run_agent_loop(vec_one(user_message("go")), context, LoopConfig { tool_execution: mode }, out, .Some(token))
+                    std.sync.Sink.close(out)
+                    std.sync.Sink.release(move out)
+                    messages.len()
+                }
+                let started: u64 = 0
+                loop {
+                    let event = events.recv() catch { std.sync.ChannelClosed => break }
+                    if event is AgentEvent.ToolExecutionUpdate { .. } {
+                        started += 1
+                        if started == running {
+                            std.tasks.CancelSource.cancel(source)
+                        }
+                    }
+                    seen.push(event)
+                }
+                let _ = std.tasks.Task.join_ok(move run)
+            }
+        }
+        let told: Vec<str> = []
+        let ended: Vec<str> = []
+        for event in seen {
+            if event is AgentEvent.ToolExecutionUpdate { tool_call_id, partial_result, .. } {
+                assert !ended.contains(tool_call_id)
+                told.push(serum.ai.user_block_text(partial_result.content))
+            }
+            if event is AgentEvent.ToolExecutionEnd { tool_call_id, result, is_error, .. } {
+                assert is_error && serum.ai.user_block_text(result.content) == "Operation aborted"
+                ended.push(tool_call_id.clone())
+            }
+        }
+        told.sort()
+        ended.sort()
+        assert told == updates
+        assert ended == ["tool-1", "tool-2"]
+        std.sync.Sink.release(move sink)
+        std.sync.Channel.release(move events)
+        std.tasks.CancelSource.close(move source)
+        std.sync.Shared.release_mutex(move stream)
+        std.sync.Shared.release_mutex(move hooks)
+    }
 }
 
 test "answers every tool call of a parallel batch aborted while calls are prepared" {
