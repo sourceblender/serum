@@ -559,13 +559,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
-  and 3,000 changes between them are pi's word for word, but for the two texts below. 400 random folder trees, with
+  and 3,000 changes between them are pi's word for word, but for the two texts below. 600 random folder trees, with
   worktrees, bare repositories, submodules and links, give the same files as pi's own loader. Notes:
   - Different on purpose: it says "inside Serum", and where pi names the docs installed beside it, Serum gives the
     addresses of ours on GitHub. Serum is one file and brings no docs.
   - `SYSTEM.md` and `APPEND_SYSTEM.md` of a project are read once it's trusted, and nothing can trust one yet.
   - Not here yet: a prompt forced by an extension, tools hidden from the list, sections of an extension's own, and
-    the flags in `serum chat` and `--mode rpc`. Those two have the prompt itself.
+    the flags in `serum chat`, which has the prompt itself. `--mode rpc` doesn't run prompts yet.
 - 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
   pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
   The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
