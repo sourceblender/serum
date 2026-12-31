@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 25 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the 26 direct providers are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -48,6 +48,7 @@ serum run --model groq/gpt-oss "prompt"
 | Baseten | `baseten` | `BASETEN_API_KEY` |
 | Cerebras | `cerebras` | `CEREBRAS_API_KEY` |
 | DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
+| Google | `google` | `GEMINI_API_KEY` |
 | Groq | `groq` | `GROQ_API_KEY` |
 | Hugging Face | `huggingface` | `HF_TOKEN` |
 | Kimi For Coding | `kimi-coding` | `KIMI_API_KEY` |
@@ -108,14 +109,14 @@ the gateway's list comes from the gateway. a direct provider's list comes from
 
 ## what it can't talk to yet
 
-Anthropic speaks `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, and everyone else
-above speaks `openai-completions`. Pi speaks more, and has a few providers we haven't wired up. for now these need a gateway in front of them:
+Anthropic speaks `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, Google speaks
+`google-generative-ai`, and everyone else above speaks `openai-completions`. Pi speaks more, and has a few
+providers we haven't wired up. for now these need a gateway in front of them:
 
 | Provider in Pi | Protocol |
 |---|---|
 | `openai-codex` | `openai-codex-responses` |
 | `minimax`, `minimax-cn`, `vercel-ai-gateway` | `anthropic-messages` |
-| `google` | `google-generative-ai` |
 | `google-vertex` | `google-vertex` |
 | `google-ai-ultra` | `google-interactions` |
 | `mistral` | `mistral-conversations` |
@@ -137,12 +138,12 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 
 | Pi API | Implementation | In Serum |
 |---|---|---|
-| `openai-completions` | `api/openai-completions.ts` | Yes. The gateway and every provider above but Anthropic, OpenAI, xAI and Meta. |
+| `openai-completions` | `api/openai-completions.ts` | Yes. The gateway and every provider above but Anthropic, Google, OpenAI, xAI and Meta. |
 | `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI and Meta. Not yet for the gateways that speak it. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Not yet. |
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Not yet. ChatGPT OAuth. |
 | `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic. Not yet for the gateways that speak it. |
-| `google-generative-ai` | `api/google-generative-ai.ts` | Not yet. |
+| `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google. Not yet for the gateways that speak it. |
 | `google-vertex` | `api/google-vertex.ts` | Not yet. |
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |
 | `mistral-conversations` | `api/mistral-conversations.ts` | Not yet. |

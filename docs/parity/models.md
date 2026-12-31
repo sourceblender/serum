@@ -320,8 +320,8 @@ See [README.md](README.md) for how to read and update a row.
 | M255 | todo | Mistral supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:300 | - | - |
 | M256 | todo | Mistral supportsStrictMode (default false) enables strict tools | models-configuration.md:300 | ai/mistral-tool-schema | - |
 | M257 | todo | Google supportsStrictMode enables validated function calling (detected for Gemini 3 and later) | models-configuration.md:307 | ai/google-shared-convert-tools | - |
-| M258 | todo | Google thinkingConfig sends a thinking level or a token budget | models-configuration.md:307 | ai/google-thinking-level-map | - |
-| M259 | todo | Google requiresToolCallId sends tool call IDs on calls and responses | models-configuration.md:307 | ai/google-shared-gemini3-unsigned-tool-call | - |
+| M258 | matched | Google thinkingConfig sends a thinking level or a token budget | models-configuration.md:307 | ai/google-thinking-level-map | side by side with pi, 10,542 random cases; a varied 174 in google_tests.blood |
+| M259 | matched | Google requiresToolCallId sends tool call IDs on calls and responses | models-configuration.md:307 | ai/google-shared-gemini3-unsigned-tool-call | side by side with pi, 10,542 random cases; a varied 174 in google_tests.blood |
 | M260 | todo | System One imageInput chooses assets, images or state-image-urls as the image form | models-configuration.md:317, models.md:158 | ai/typesafe-system-one, ai/cloudflare-workers-ai-system-one, ca/model-runtime-classifiers | - |
 | M261 | todo | System One sendImageOptInHeader sends TypeSafe's experimental-image header | models-configuration.md:317 | ai/typesafe-system-one | - |
 
