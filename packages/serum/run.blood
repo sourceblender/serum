@@ -231,9 +231,13 @@ pub fn new_session_id() -> str needs { std.sys.Clock } {
 // The run
 // ---------------------------------------------------------------------------
 
+/// Longest wait for an event before looking for a signal again.
+const LOOK_NS: u64 = 50_000_000
+
 /// One prompt through the loop. Returns `1` on provider failure or truncated text output,
-/// `2` for usage or configuration errors, and `0` otherwise.
-pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+/// `2` for usage or configuration errors, 128 and the signal's number when a signal ended it, and
+/// `0` otherwise.
+pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let json_mode = options.mode == "json"
     if !json_mode && options.mode != "text" {
         std.sys.Stdio.eprintln("serum: unknown --mode ${options.mode} (expected text or json)")
@@ -268,11 +272,15 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         home: std.sys.Env.var("HOME") ?? "/",
     }
     let model = config_model(config, load_catalog(config, Refresh.WhenOld))
+    let shell = serum.tools.ShellOptions.from_env()
     let loop_config = serum.agent.LoopConfig {
         thinking_level: run_level(options.thinking, model),
         model,
     }
 
+    let interrupt = Interrupt.watch()?
+    let cancel = interrupt.run.share()
+    let token = cancel.token()
     let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
     let event_sink = events.sink()
     let lost: Option<std.sys.IoError> = Option.None
@@ -288,7 +296,7 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
             let event_out = event_sink.share()
             let messages = provide {
                 Stream.LiteLLM(config.clone()),
-                serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}),
+                serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}, shell),
                 serum.agent.Hooks.None,
             } {
                 serum.agent.run_agent_loop(
@@ -296,7 +304,7 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
                     serum.agent.AgentContext { tools: serum.tools.builtin_tools() },
                     loop_config.clone(),
                     event_out,
-                    Option.None,
+                    .Some(token),
                 )
             }
             // Closing the channel ends the drain loop below.
@@ -307,13 +315,12 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
 
         let open = true
         while open {
-            let event = events.recv() catch {
-                std.sync.ChannelClosed => {
-                    open = false
-                    serum.agent.AgentEvent.AgentStart
-                }
+            let received = events.recv_timeout(LOOK_NS)
+            interrupt.look()
+            if received is .Err(std.sync.RecvTimeoutError.Closed) {
+                open = false
             }
-            if open {
+            if received is .Ok(event) {
                 if json_mode {
                     write_line(event_line(event.clone()), mut lost)
                 } else {
@@ -333,6 +340,8 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     }
     std.sync.Sink.release(move event_sink)
     std.sync.Channel.release(move events)
+    std.tasks.CancelSource.close(move cancel)
+    let stopped = interrupt.close()?
 
     if json_mode {
         write_line(agent_settled_line(was_aborted(finished)), mut lost)
@@ -343,6 +352,9 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         fail error.clone()
     }
 
+    if stopped is .Some(code) {
+        return code
+    }
     match first_error(finished) {
         .Some(text) => {
             std.sys.Stdio.eprintln("serum: ${text}")

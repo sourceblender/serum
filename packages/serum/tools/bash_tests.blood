@@ -1,0 +1,258 @@
+/// Mirrors the bash cases of pi `test/tools.test.ts`, `test/output-file-failures.test.ts` and the
+/// regression tests for #5303, #11252 and #11613. The commands are real.
+namespace serum.tools
+
+struct BashRun {
+    options: ShellOptions = ShellOptions {},
+    /// Given as JSON.
+    timeout: str = "null",
+    signal: Option<std.tasks.CancelToken> = .None,
+}
+
+fn bash_in(folder: str, command: str, run: BashRun) -> serum.agent.ToolCallOutcome needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let arguments = std.json.Value.parse("{\"command\":${std.json.encode(command)},\"timeout\":${run.timeout}}") catch {
+        std.json.Bad { .. } => std.json.Value.Null
+    }
+    let call = serum.agent.ToolCall { id: "call", name: "bash", arguments }
+    let options = serum.agent.RunToolCallOptions { tools: [bash_tool()], signal: run.signal }
+    // Output files go to the command's folder unless a test names another.
+    let shell = if run.options.temp_folder == "/tmp" { ShellOptions { temp_folder: folder.clone(), ..run.options.clone() } } else { run.options.clone() }
+    provide {
+        Tools.Builtin(Place { cwd: folder.clone(), home: "/" }, ImageOptions {}, shell),
+        serum.agent.Hooks.None,
+    } {
+        serum.agent.run_tool_call(call, options)
+    }
+}
+
+fn text_of_run(outcome: serum.agent.ToolCallOutcome) -> str {
+    serum.ai.user_block_text(outcome.result.content)
+}
+
+fn detail(outcome: serum.agent.ToolCallOutcome, name: str) -> str {
+    if outcome.result.details.get_view(name) is .Some(value) { value.as_str() ?? value.encode() } else { "" }
+}
+
+/// One field of what scripts get.
+fn script_field(outcome: serum.agent.ToolCallOutcome, name: str) -> str {
+    let .Some(result) = outcome.result.structured_content else { return "nothing" }
+    if result.get_view(name) is .Some(value) { value.as_str() ?? value.encode() } else { "" }
+}
+
+test "bash returns what a command printed, and how it ended" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            for (command, want, failed, code) in [
+                ("echo 'test output'", "test output\n", false, "0"),
+                ("true", "(no output)", false, "0"),
+                ("echo out; exit 3", "out\n\n\nCommand exited with code 3", true, "3"),
+                ("exit 3", "(no output)\n\nCommand exited with code 3", true, "3"),
+                ("printf 'before-kill\\n'; kill -TERM $$$$", "before-kill\n\n\nCommand exited with code 143", true, "143"),
+                ("printf 'before-kill\\n'; kill -KILL $$$$", "before-kill\n\n\nCommand exited with code 137", true, "137"),
+                ("for i in 1 2 3; do echo out$$i; echo err$$i >&2; done", "out1\nerr1\nout2\nerr2\nout3\nerr3\n", false, "0"),
+                // Nothing is waiting on stdin, and the shell may close its output before it ends.
+                ("cat; echo done", "done\n", false, "0"),
+                ("echo early; exec >&- 2>&-; sleep 0.2; exit 4", "early\n\n\nCommand exited with code 4", true, "4"),
+                ("printf '\\xe2'; sleep 0.1; printf '\\x82\\xac'", "€", false, "0"),
+                ("printf 'a\\xffb\\xe2\\x82'", "a\u{FFFD}b\u{FFFD}", false, "0"),
+            ] {
+                let outcome = bash_in(folder, command, BashRun {})
+                std.test.assert_eq_str(command, text_of_run(outcome), want)
+                std.test.assert_eq_str(command, script_field(outcome, "exit_code"), code)
+                assert outcome.is_error == failed
+                assert outcome.result.details == std.json.Value.Null
+            }
+            assert std.sys.Fs.list(folder)?.is_empty()
+        })?
+    }
+}
+
+test "bash says why it could not run a command" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            let gone = "$folder/gone"
+            assert text_of_run(bash_in(gone, "echo test", BashRun {})) == "Working directory does not exist: $gone\nCannot execute bash commands."
+            let custom = ShellOptions { shell_path: .Some("/custom/bash") }
+            assert text_of_run(bash_in(folder, "echo test", BashRun { options: custom })) == "Custom shell path not found: /custom/bash"
+            let not_a_program = ShellOptions { shell_path: .Some(folder.clone()) }
+            assert text_of_run(bash_in(folder, "echo test", BashRun { options: not_a_program })) == "Could not run $folder: EACCES: permission denied"
+            for (timeout, want) in [
+                ("0", "Invalid timeout: must be a finite number of seconds"),
+                ("-1", "Invalid timeout: must be a finite number of seconds"),
+                ("2147483.648", "Invalid timeout: maximum is 2147483.647 seconds"),
+            ] {
+                assert text_of_run(bash_in(folder, "echo test", BashRun { timeout: timeout.clone() })) == want
+            }
+        })?
+    }
+}
+
+test "bash uses the shell and the prefix from the settings" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            let prefixed = BashRun { options: ShellOptions { command_prefix: .Some("echo first; VALUE=hello") } }
+            assert text_of_run(bash_in(folder, "echo $$VALUE", prefixed)) == "first\nhello\n"
+            let plain = BashRun { options: ShellOptions { shell_path: .Some("/bin/sh") } }
+            assert text_of_run(bash_in(folder, "echo $$0", plain)) == "/bin/sh\n"
+        })?
+    }
+}
+
+test "long output keeps its end for the model and all of it in a private file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            let outcome = bash_in(folder, "seq 1 3000", BashRun {})
+            let path = detail(outcome, "fullOutputPath")
+            let text = text_of_run(outcome)
+            assert text.starts_with("1001\n1002\n")
+            assert text.ends_with("\n3000\n\n[Showing lines 1001-3000 of 3000. Full output: $path]")
+            assert path.starts_with("$folder/serum-bash-") && path.ends_with(".log")
+            let all = std.sys.Fs.read_text(path)?
+            assert all.starts_with("1\n2\n") && all.ends_with("\n3000\n")
+            assert std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.mode & 0o777 == 0o600
+            // Scripts still get everything.
+            assert script_field(outcome, "output") == all
+            assert script_field(outcome, "truncated") == "false"
+            assert script_field(outcome, "full_output_path") == ""
+
+            let wide = text_of_run(bash_in(folder, "for i in $$(seq 1 1000); do printf '%0100d\\n' $$i; done", BashRun {}))
+            assert wide.contains("\n\n[Showing lines 495-1000 of 1000 (50.0KB limit). Full output: ")
+            for end in ["", "\\n", "\\n\\n  \\n"] {
+                let line = bash_in(folder, "echo short; printf '%070000d$end' 7", BashRun {})
+                assert text_of_run(line).contains("7")
+                assert text_of_run(line).contains("[Showing last 50.0KB of line 2 (line is 68.4KB). Full output: ")
+            }
+        })?
+    }
+}
+
+test "a script gets the first and last half of a megabyte" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            let outcome = bash_in(folder, "seq 1 300000", BashRun {})
+            let output = script_field(outcome, "output")
+            assert output.starts_with("1\n2\n3\n") && output.ends_with("299999\n300000\n")
+            assert output.contains("\n\n[... 940319 bytes omitted ...]\n\n")
+            assert output.len() < 1048576 + 100
+            assert script_field(outcome, "truncated") == "true"
+            assert script_field(outcome, "full_output_path") == detail(outcome, "fullOutputPath")
+        })?
+    }
+}
+
+test "output that can't be saved is still shown, with the reason" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            let outcome = bash_in(folder, "seq 1 300000", BashRun { options: ShellOptions { temp_folder: "$folder/gone" } })
+            let reason = "ENOENT: no such file or directory, open"
+            assert text_of_run(outcome).ends_with("\n300000\n\n[Showing lines 298001-300000 of 300000. Could not save the full output: $reason]")
+            assert detail(outcome, "fullOutputError") == reason
+            assert detail(outcome, "fullOutputPath") == ""
+            assert script_field(outcome, "full_output_error") == reason
+            assert script_field(outcome, "output").starts_with("[... ")
+            assert script_field(outcome, "output").ends_with("\n300000\n")
+        })?
+    }
+}
+
+/// How many of the processes that wrote their number to `pids` are still there.
+fn running(folder: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let count: u64 = 0
+    for pid in std.sys.Fs.read_text("$folder/pids")?.lines() {
+        let look = std.sys.Command { args: ["-o", "stat=", "-p", pid.trim().clone()], ..std.sys.command("ps") }
+        let state = std.sys.Process.run_status(look)?.stdout
+        // A killed process can wait a moment for its parent to take note.
+        if !state.trim().is_empty() && !state.trim().starts_with("Z") {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Until both processes of `TWO_WAIT` have noted their numbers, and `more_ms` longer.
+fn wait_for_both(folder: str, more_ms: u64) needs { std.sys.Clock, std.sys.Fs } {
+    for _ in 0..2000u64 {
+        let noted: std.Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read("$folder/pids")
+        if noted is .Ok(bytes) && std.text.from_utf8_lossy(bytes).lines().len() == 2 {
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    std.sys.Clock.sleep(std.time.millis(more_ms.to_i64()))
+}
+
+/// Two processes, one of them in the background, that note their numbers and then wait.
+const TWO_WAIT: str = "echo started; sh -c 'echo $$$$ >> pids; exec sleep 60' & sh -c 'echo $$$$ >> pids; exec sleep 60'; touch after"
+
+test "a timeout kills everything the command started and keeps its output" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            let outcome = bash_in(folder, TWO_WAIT, BashRun { timeout: "1.5" })
+            assert outcome.is_error
+            assert text_of_run(outcome) == "started\n\n\nCommand timed out after 1.5 seconds"
+            assert running(folder)? == 0
+            assert !std.sys.Fs.exists("$folder/after")?
+            let long = text_of_run(bash_in(folder, "seq 1 3000; sleep 60", BashRun { timeout: "1.0" }))
+            assert long.contains("[Showing lines 1001-3000 of 3000. Full output: ")
+            assert long.ends_with("]\n\nCommand timed out after 1 seconds")
+        })?
+    }
+}
+
+test "background processes don't hold a finished command, unless they keep writing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            // A quiet one is left running.
+            let timer = std.time.Timer.start()
+            assert text_of_run(bash_in(folder, "sleep 9 & echo $$! > pids; echo done", BashRun {})) == "done\n"
+            assert timer.elapsed_ms() < 6000
+            assert running(folder)? == 1
+            // Output soon after the shell's end still counts.
+            let late = "(for i in 1 2 3 4; do sleep 0.02; echo tick$$i; done) & echo head"
+            assert text_of_run(bash_in(folder, late, BashRun {})) == "head\ntick1\ntick2\ntick3\ntick4\n"
+            let busy = text_of_run(bash_in(folder, "yes tick & sleep 0.2; exit 3", BashRun { timeout: "1.5" }))
+            assert busy.contains("Command timed out after 1.5 seconds. The shell exited with code 3 after ")
+            assert busy.ends_with(" seconds, but background processes it started kept writing output until the timeout.")
+        })?
+    }
+}
+
+test "cancelling kills everything the command started, and nothing after it runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            for round in 0..8u64 {
+                let source = std.tasks.CancelSource.new()
+                let token = source.token()
+                let outcome = scope {
+                    let run = fork {
+                        bash_in(folder, TWO_WAIT, BashRun { signal: .Some(token) })
+                    }
+                    wait_for_both(folder, round * 7)
+                    std.tasks.CancelSource.cancel(source)
+                    std.tasks.Task.join_ok(move run)
+                }
+                std.tasks.CancelSource.close(move source)
+                assert outcome.is_error
+                assert text_of_run(outcome) == "started\n\n\nCommand aborted"
+                assert running(folder)? == 0
+                assert !std.sys.Fs.exists("$folder/after")?
+                std.sys.Fs.remove("$folder/pids")?
+            }
+        })?
+    }
+}
+
+test "partial results show the output so far, a few times a second" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.test.with_temp_dir("serum-bash", { folder =>
+            let outcome = bash_in(folder, "echo one; sleep 0.3; for i in $$(seq 1 5000); do echo $$i; done; echo end", BashRun {})
+            let updates = outcome.updates
+            assert updates[0].content.is_empty()
+            assert serum.ai.user_block_text(updates[1].content) == "one\n"
+            assert updates.len() >= 3 && updates.len() < 25
+            let last = updates[updates.len() - 1]
+            assert serum.ai.user_block_text(last.content).ends_with("\n5000\nend")
+            assert last.details == outcome.result.details
+        })?
+    }
+}
