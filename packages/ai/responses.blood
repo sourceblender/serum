@@ -1,0 +1,813 @@
+/// serum.ai — OpenAI's Responses API, which xAI and Meta speak too (pi `api/openai-responses.ts` and
+/// `api/openai-responses-shared.ts`).
+///
+/// The request, the reading of its stream and the hash of long ids are borrowed from pi-blood's
+/// [responses.blood](https://github.com/arhen/pi-blood/blob/29ad5c4/src/responses.blood) and
+/// [openai.blood](https://github.com/arhen/pi-blood/blob/29ad5c4/src/openai.blood) (MIT, see
+/// `LICENSE-Pi`), and refitted to this package's types and checked against pi. What Pi has and this
+/// doesn't yet is in docs/CLONE-MAP.md.
+///
+/// Nothing is stored at the provider. A thinking block's signature is the whole reasoning item, a
+/// text's is its item id and phase, and a tool call's id is `call_id|item_id`.
+namespace serum.ai
+
+/// Which headers keep a session on one machine, where its cache is (pi `sessionAffinityFormat`).
+@derive(Copy, std.Eq)
+pub enum SessionHeaders {
+    /// `session-id` and `x-client-request-id`.
+    OpenAi,
+    /// Only `x-client-request-id`.
+    OpenAiNoSession,
+    /// `x-session-id`.
+    OpenRouter,
+}
+
+/// What a model or its host needs done differently (pi `OpenAIResponsesCompat`).
+@derive(Copy, std.Eq)
+pub struct ResponsesCompat {
+    /// The prompt of a model that thinks goes out as `developer`, not `system`.
+    pub developer_role: bool = true,
+    /// Tools say whether they are strict.
+    pub strict_tools: bool = false,
+    pub max_output_tokens: bool = true,
+    pub prompt_cache_key: bool = true,
+    /// `None` goes by the provider and address.
+    pub session_headers: Option<SessionHeaders> = Option.None,
+}
+
+/// OpenAI refuses to be asked for fewer.
+const MIN_OUTPUT_TOKENS: u64 = 16
+
+/// The slot of an event without an `output_index`: some servers leave it out, and then all items share one.
+const NO_OUTPUT_INDEX: u64 = 18_446_744_073_709_551_615
+
+// ---------------------------------------------------------------------------
+// The request
+// ---------------------------------------------------------------------------
+
+fn responses_url(model: Model) -> str {
+    let end = model.base_url.len()
+    while end > 0 && model.base_url.byte(end - 1) == '/' {
+        end -= 1
+    }
+    "${model.base_url[0..end]}/responses"
+}
+
+/// Whether `key` is from Sign in with ChatGPT. OpenAI refuses some request fields with one.
+fn is_chatgpt_token(model: Model, key: str) -> bool {
+    model.provider == "openai" && model.base_url == "https://api.openai.com/v1" && !key.is_empty() && !key.starts_with("sk-")
+}
+
+fn responses_key_problem(model: Model, options: RequestOptions) -> Option<str> {
+    for header in model.headers {
+        let name = std.text.lower(header.0)
+        if (name == "authorization" || name == "cf-aig-authorization") && !header.1.trim().is_empty() {
+            return Option.None
+        }
+    }
+    if options.api_key.is_empty() { Option.Some("No API key for provider: ${model.provider}") } else { Option.None }
+}
+
+/// Every header of the request: a model's own over the key, the session's over both.
+fn responses_headers(model: Model, options: RequestOptions) -> Vec<(str, str)> {
+    let wanted: Vec<(str, str)> = []
+    if !options.api_key.is_empty() {
+        wanted.push(("authorization", "Bearer ${options.api_key}"))
+    }
+    for header in model.headers {
+        wanted.push((std.text.lower(header.0), header.1.clone()))
+    }
+    let session = options.session_id.clone() ?? ""
+    if !session.is_empty() {
+        let openrouter = model.provider == "openrouter" || model.base_url.contains("openrouter.ai")
+        match model.responses_compat.session_headers ?? (if openrouter { SessionHeaders.OpenRouter } else { SessionHeaders.OpenAi }) {
+            .OpenRouter => wanted.push(("x-session-id", session)),
+            .OpenAiNoSession => wanted.push(("x-client-request-id", session)),
+            .OpenAi => {
+                wanted.push(("session-id", session.clone()))
+                wanted.push(("x-client-request-id", session))
+            }
+        }
+    }
+    let out: Vec<(str, str)> = []
+    for header in wanted {
+        out = out.filter { other => other.0 != header.0 }
+        if !header.1.trim().is_empty() {
+            out.push(header.clone())
+        }
+    }
+    out
+}
+
+/// The JSON body (pi `buildParams`).
+pub fn build_responses_body(model: Model, context: TranscriptContext, options: RequestOptions) -> str {
+    let quirks = model.responses_compat
+    let signed_in = is_chatgpt_token(model, options.api_key)
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("input", litellm_json_array(convert_to_items(model, collapse_system_messages(context.messages))))
+    body.set("stream", "true")
+    if options.session_id is .Some(session) {
+        if quirks.prompt_cache_key {
+            body.set("prompt_cache_key", litellm_json_string(first_chars(session, 64)))
+        }
+    }
+    body.set("store", "false")
+    let ceiling = if options.max_tokens > 0 { options.max_tokens } else { model.max_tokens ?? 0 }
+    if ceiling > 0 && quirks.max_output_tokens && !signed_in {
+        body.set("max_output_tokens", litellm_json_number(std.num.max<u64>(fit_answer(model, context.messages, ceiling), MIN_OUTPUT_TOKENS)))
+    }
+    if options.temperature is .Some(value) {
+        if !signed_in {
+            body.set("temperature", litellm_json_float(value))
+        }
+    }
+    let tools = current_tools(context.messages).map { tool => responses_tool(tool, quirks) }
+    if !tools.is_empty() {
+        body.set("tools", litellm_json_array(tools))
+    }
+    if model.abilities.reasoning == Option.Some(true) {
+        if options.reasoning_effort is .Some(level) {
+            body.set("reasoning", "{\"effort\":${litellm_json_string(level_word(model, level))},\"summary\":\"auto\"}")
+        } else {
+            // A model that can't stop thinking has no word for `off`, and must not be told to.
+            let off = match level_entry(model, "off") { .Some(entry) => entry.word, .None => Option.Some("none") }
+            if off is .Some(word) {
+                body.set("reasoning", "{\"effort\":${litellm_json_string(word)}}")
+            }
+        }
+        if options.reasoning_effort.is_some() || model.provider == "xai" {
+            body.set("include", "[\"reasoning.encrypted_content\"]")
+        }
+    }
+    body.text()
+}
+
+fn responses_tool(tool: Tool, quirks: ResponsesCompat) -> str {
+    let out = ObjBuilder {}
+    out.set("type", "\"function\"")
+    out.set("name", litellm_json_string(tool.name))
+    out.set("description", litellm_json_string(tool.description))
+    out.set("parameters", tool.parameters.encode())
+    if quirks.strict_tools {
+        out.set("strict", "false")
+    }
+    out.text()
+}
+
+fn first_chars(text: str, most: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    for char in text.chars() {
+        if count == most {
+            break
+        }
+        std.text.push_char(mut out, char)
+        count += 1
+    }
+    out
+}
+
+/// The conversation as input items (pi `convertResponsesMessages`).
+fn convert_to_items(model: Model, messages: Vec<Message>) -> Vec<str> {
+    let out: Vec<str> = []
+    let thinks = model.abilities.reasoning == Option.Some(true)
+    let role = if thinks && model.responses_compat.developer_role { "developer" } else { "system" }
+    // Counts the messages that were sent, for ids of our own.
+    let place: u64 = 0
+    for message in transform_messages(messages, model, { id, source => responses_call_id(model, id, source) }) {
+        match message {
+            .System(system) => {
+                let prompt = system_message_text(system)
+                if !prompt.is_empty() {
+                    out.push("{\"role\":\"$role\",\"content\":${litellm_json_string(prompt)}}")
+                }
+                continue
+            }
+            .User(user) => {
+                let parts: Vec<str> = match user.content {
+                    .Plain { text } => [input_text(text)],
+                    .Blocks { blocks } => input_parts(blocks),
+                }
+                if parts.is_empty() {
+                    continue
+                }
+                out.push("{\"role\":\"user\",\"content\":${litellm_json_array(parts)}}")
+            }
+            .Assistant(reply) => {
+                let items = reply_items(model, reply, place)
+                if items.is_empty() {
+                    continue
+                }
+                for item in items {
+                    out.push(item.clone())
+                }
+            }
+            .ToolResult(result) => {
+                let item = ObjBuilder {}
+                item.set("type", "\"function_call_output\"")
+                item.set("call_id", litellm_json_string(split_call_id(result.tool_call_id).0))
+                item.set("output", result_output(result.content))
+                out.push(item.text())
+            }
+        }
+        place += 1
+    }
+    out
+}
+
+fn input_text(text: str) -> str {
+    "{\"type\":\"input_text\",\"text\":${litellm_json_string(text)}}"
+}
+
+fn input_parts(blocks: Vec<UserBlock>) -> Vec<str> {
+    blocks.map { block =>
+        match block {
+            .Text { text } => input_text(text),
+            .Image { data, mime_type } => "{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":${litellm_json_string("data:${mime_type};base64,${data}")}}",
+        }
+    }
+}
+
+/// Text alone goes as one string, and an image makes it a list (pi `convertToolResultOutput`).
+fn result_output(content: Vec<UserBlock>) -> str {
+    let text = tool_result_text(content).0
+    let images = content.filter { block => block is UserBlock.Image { .. } }
+    let has_text = !text.trim().is_empty()
+    if images.is_empty() {
+        return litellm_json_string(if has_text { text } else { "(no tool output)" })
+    }
+    let parts: Vec<str> = if has_text { [input_text(text)] } else { [] }
+    for part in input_parts(images) {
+        parts.push(part.clone())
+    }
+    litellm_json_array(parts)
+}
+
+/// One reply as the items it came in.
+fn reply_items(model: Model, reply: AssistantMessage, place: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    // OpenAI remembers which call came with which thinking. Another of its models never had that
+    // thinking, so its calls go without their item ids.
+    let sibling = reply.provider == model.provider && reply.api == model.api && reply.model != model.id
+    let texts: u64 = 0
+    for block in reply.content {
+        match block {
+            .Thinking { signature, .. } => {
+                let item = std.json.Value.parse(signature ?? "") ?? std.json.Value.Null
+                if item.is_object() {
+                    out.push(item.encode())
+                }
+            }
+            .Text { text, signature } => {
+                let (own_id, phase) = read_text_signature(signature ?? "")
+                let id = if own_id.is_empty() {
+                    if texts == 0 { "msg_pi_$place" } else { "msg_pi_${place}_$texts" }
+                } else if own_id.len() > 64 {
+                    "msg_${short_hash(own_id)}"
+                } else {
+                    own_id
+                }
+                texts += 1
+                let item = ObjBuilder {}
+                item.set("type", "\"message\"")
+                item.set("role", "\"assistant\"")
+                item.set("content", "[{\"type\":\"output_text\",\"text\":${litellm_json_string(text)},\"annotations\":[]}]")
+                item.set("status", "\"completed\"")
+                item.set("id", litellm_json_string(id))
+                if !phase.is_empty() {
+                    item.set("phase", litellm_json_string(phase))
+                }
+                out.push(item.text())
+            }
+            .ToolCall { id, name, arguments, .. } => {
+                let (call_id, item_id) = split_call_id(id)
+                let item = ObjBuilder {}
+                item.set("type", "\"function_call\"")
+                if item_id.starts_with("fc_") && !sibling {
+                    item.set("id", litellm_json_string(item_id))
+                }
+                item.set("call_id", litellm_json_string(call_id))
+                item.set("name", litellm_json_string(name))
+                // As OpenAI sent it. Left out, the history looks edited and it drops the thinking after it.
+                item.set("status", "\"completed\"")
+                item.set("arguments", litellm_json_string(if arguments.is_object() { arguments.encode() } else { "{}" }))
+                out.push(item.text())
+            }
+        }
+    }
+    out
+}
+
+/// `call_id|item_id`, apart. The second is empty when there is none.
+fn split_call_id(id: str) -> (str, str) {
+    let parts = id.split("|")
+    (parts[0].clone(), if parts.len() > 1 { parts[1].clone() } else { "" })
+}
+
+/// A call id another model made, as this one takes it (pi `normalizeToolCallId`).
+fn responses_call_id(model: Model, id: str, source: AssistantMessage) -> str {
+    let two_part = ["openai", "openai-codex", "opencode"].to_vec().contains(model.provider)
+    if !two_part || !id.contains("|") {
+        return id_part(id)
+    }
+    let (call_id, item_id) = split_call_id(id)
+    let foreign = source.provider != model.provider || source.api != model.api
+    let item = if foreign { "fc_${short_hash(item_id)}" } else { id_part(item_id) }
+    if !item.starts_with("fc_") {
+        item = id_part("fc_$item")
+    }
+    "${id_part(call_id)}|$item"
+}
+
+fn id_part(part: str) -> str {
+    let safe = messages_safe_id(part)
+    let end = safe.len()
+    while end > 0 && safe.byte(end - 1) == '_' {
+        end -= 1
+    }
+    safe[0..end].clone()
+}
+
+/// The item id and phase a text came with (pi `parseTextSignature`). Older sessions hold a bare id.
+fn read_text_signature(signature: str) -> (str, str) {
+    if signature.starts_with("{") {
+        let read = std.json.Value.parse(signature) ?? std.json.Value.Null
+        if litellm_u64_field(read, "v") == 1 {
+            if litellm_string_field_opt(read, "id") is .Some(id) {
+                let phase = litellm_string_field(read, "phase")
+                return (id, if phase == "commentary" || phase == "final_answer" { phase } else { "" })
+            }
+        }
+    }
+    (signature.clone(), "")
+}
+
+fn text_signature(id: str, phase: str) -> str {
+    let out = ObjBuilder {}
+    out.set("v", "1")
+    out.set("id", litellm_json_string(id))
+    if !phase.is_empty() {
+        out.set("phase", litellm_json_string(phase))
+    }
+    out.text()
+}
+
+@overflow(wrap)
+fn mix(a: u32, b: u32) -> u32 {
+    a * b
+}
+
+/// A short name for a long id (pi `shortHash`), over UTF-16 units as JavaScript has them.
+fn short_hash(text: str) -> str {
+    let h1: u32 = 0xdeadbeef
+    let h2: u32 = 0x41c6ce57
+    let units: Vec<u32> = []
+    for char in text.chars() {
+        let code: u32 = char
+        if code > 0xFFFF {
+            units.push(0xD800 + ((code - 0x10000) >> 10))
+            units.push(0xDC00 + ((code - 0x10000) & 0x3FF))
+        } else {
+            units.push(code)
+        }
+    }
+    for unit in units {
+        h1 = mix(h1 ^ unit, 2654435761)
+        h2 = mix(h2 ^ unit, 1597334677)
+    }
+    h1 = mix(h1 ^ (h1 >> 16), 2246822507) ^ mix(h2 ^ (h2 >> 13), 3266489909)
+    h2 = mix(h2 ^ (h2 >> 16), 2246822507) ^ mix(h1 ^ (h1 >> 13), 3266489909)
+    "${base36(h2)}${base36(h1)}"
+}
+
+fn base36(number: u32) -> str {
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let out = ""
+    let left = number
+    loop {
+        let digit = (left % 36).to_u64()
+        out = "${digits[digit..digit + 1]}$out"
+        left = left / 36
+        if left == 0 {
+            break out
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The stream
+// ---------------------------------------------------------------------------
+
+/// Takes one event (pi `processResponsesStream`). False ends the stream.
+fn StreamState.consume_response_event(mut state: StreamState, name: str, data: str) -> bool {
+    if data.trim() == "[DONE]" {
+        return false
+    }
+    let event = std.json.Value.parse(data) catch {
+        std.json.Bad { .. } => {
+            state.failure = Option.Some("Error reading response: malformed server-sent event JSON.")
+            return false
+        },
+    }
+    if !state.started {
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
+    let problem = inside(event, "error")
+    if name == "error" || problem.is_object() {
+        let about = if problem.is_object() { problem } else { event }
+        let said = litellm_string_field(about, "message")
+        state.failure = Option.Some(if said.is_empty() { about.encode() } else { said })
+        return false
+    }
+    let slot = litellm_u64_field_opt(event, "output_index") ?? NO_OUTPUT_INDEX
+    match litellm_string_field(event, "type") {
+        "response.created" => state.response_id = litellm_string_field_opt(inside(event, "response"), "id"),
+        "response.output_item.added" => {
+            let _ = state.open_item(slot, inside(event, "item"))
+        }
+        "response.output_text.delta" | "response.refusal.delta" => state.grow_text(slot, litellm_string_field(event, "delta")),
+        "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+            state.grow_thinking(slot, litellm_string_field(event, "delta"))
+        }
+        "response.reasoning_summary_part.done" => state.grow_thinking(slot, "\n\n"),
+        "response.function_call_arguments.delta" => {
+            if state.open_block_of(slot, "toolCall") is .Some(at) {
+                state.grow_arguments(at, litellm_string_field(event, "delta"))
+            }
+        }
+        "response.function_call_arguments.done" => {
+            if state.open_block_of(slot, "toolCall") is .Some(at) {
+                let missing = state.settle_arguments(at, litellm_string_field(event, "arguments"))
+                if !missing.is_empty() {
+                    state.grow_arguments(at, missing)
+                }
+            }
+        }
+        "response.output_item.done" => {
+            state.close_item(slot, inside(event, "item"))
+            return state.failure.is_none()
+        }
+        "response.completed" | "response.incomplete" => return state.end_response(inside(event, "response")),
+        "response.failed" => {
+            let response = inside(event, "response")
+            state.raw_stop_reason = litellm_string_field_opt(response, "status")
+            state.failure = Option.Some(failed_because(response))
+            return false
+        }
+        "error" => {
+            state.failure = Option.Some("Error Code ${litellm_string_field_opt(event, "code") ?? "unknown"}: ${litellm_string_field(event, "message")}")
+            return false
+        }
+        _ => (),
+    }
+    true
+}
+
+fn StreamState.open_block_of(state: StreamState, slot: u64, kind: str) -> Option<u64> {
+    let at = state.open_block_at(slot)
+    if at is .Some(index) && state.blocks[index].kind == kind { at } else { Option.None }
+}
+
+/// Starts the block of an item. Kinds of items we never ask for are passed over.
+fn StreamState.open_item(mut state: StreamState, slot: u64, item: std.json.Value) -> Option<u64> {
+    let kind = match litellm_string_field(item, "type") {
+        "message" => "text",
+        "reasoning" => "thinking",
+        "function_call" => "toolCall",
+        _ => return Option.None,
+    }
+    // An item takes its slot from whatever was there.
+    for at in 0..state.blocks.len() {
+        if state.blocks[at].stream_index == Option.Some(slot) {
+            state.blocks[at].stream_index = Option.None
+        }
+    }
+    let at = state.blocks.len()
+    let stream_index = Option.Some(slot)
+    match kind {
+        "text" => {
+            state.blocks.push(Block { kind, stream_index })
+            state.events.push(AssistantEvent.TextStart { content_index: at })
+        }
+        "thinking" => {
+            state.blocks.push(Block { kind, stream_index })
+            state.events.push(AssistantEvent.ThinkingStart { content_index: at, signature: Option.None })
+        }
+        _ => {
+            let id = "${litellm_string_field(item, "call_id")}|${litellm_string_field(item, "id")}"
+            let name = litellm_string_field(item, "name")
+            state.blocks.push(Block {
+                kind,
+                id: id.clone(),
+                name: name.clone(),
+                args: litellm_empty_object(),
+                args_text: litellm_string_field(item, "arguments"),
+                stream_index,
+            })
+            state.events.push(AssistantEvent.ToolcallStart { content_index: at, id, name })
+        }
+    }
+    Option.Some(at)
+}
+
+fn StreamState.grow_text(mut state: StreamState, slot: u64, delta: str) {
+    if state.open_block_of(slot, "text") is .Some(at) {
+        state.blocks[at].text.push(delta)
+        state.events.push(AssistantEvent.TextDelta { content_index: at, delta: delta.clone() })
+    }
+}
+
+fn StreamState.grow_thinking(mut state: StreamState, slot: u64, delta: str) {
+    if state.open_block_of(slot, "thinking") is .Some(at) {
+        state.blocks[at].text.push(delta)
+        state.events.push(AssistantEvent.ThinkingDelta { content_index: at, delta: delta.clone() })
+    }
+}
+
+fn StreamState.grow_arguments(mut state: StreamState, at: u64, delta: str) {
+    state.blocks[at].args_text.push(delta)
+    state.events.push(AssistantEvent.ToolcallDelta { content_index: at, delta: delta.clone(), identity: Option.None })
+}
+
+/// Holds the arguments so far against the whole of them. Gives back what is still missing; when `full`
+/// says something else, it replaces them.
+fn StreamState.settle_arguments(mut state: StreamState, at: u64, full: str) -> str {
+    if full.starts_with(state.blocks[at].args_text) {
+        return full[state.blocks[at].args_text.len()..].clone()
+    }
+    state.blocks[at].args_text = full.clone()
+    ""
+}
+
+/// The finished item: what it says replaces what was streamed.
+fn StreamState.close_item(mut state: StreamState, slot: u64, item: std.json.Value) {
+    let open = state.open_block_at(slot)
+    let .Some(at) = (if open.is_some() { open } else { state.open_item(slot, item) }) else { return }
+    match litellm_string_field(item, "type") {
+        "reasoning" if state.blocks[at].kind == "thinking" => {
+            for list in ["summary", "content"] {
+                let said = std.text.join(litellm_list_items(inside(item, list)).map { part => litellm_string_field(part, "text") }, "\n\n")
+                if !said.is_empty() {
+                    state.blocks[at].text = said
+                    break
+                }
+            }
+            state.blocks[at].signature = Option.Some(item.encode())
+        }
+        "message" if state.blocks[at].kind == "text" => {
+            let said = litellm_list_items(inside(item, "content")).map { part =>
+                litellm_string_field(part, if litellm_string_field(part, "type") == "output_text" { "text" } else { "refusal" })
+            }
+            state.blocks[at].text = std.text.join(said, "")
+            state.blocks[at].signature = Option.Some(text_signature(litellm_string_field(item, "id"), litellm_string_field(item, "phase")))
+        }
+        "function_call" if state.blocks[at].kind == "toolCall" => {
+            // Servers that leave out `output_index` mix their calls up, and one must never run with
+            // another's arguments.
+            let (call_id, name) = (litellm_string_field(item, "call_id"), litellm_string_field(item, "name"))
+            let open_id = split_call_id(state.blocks[at].id).0
+            if call_id != open_id || name != state.blocks[at].name {
+                state.failure = Option.Some("OpenAI Responses stream mixed up its tool calls: ${state.blocks[at].name} (${open_id}) ended as ${name} (${call_id})")
+                return
+            }
+            let full = litellm_string_field(item, "arguments")
+            if !full.is_empty() {
+                let missing = state.settle_arguments(at, full)
+                state.blocks[at].args_text.push(missing)
+            }
+        }
+        _ => return,
+    }
+    state.finish_block(at)
+    state.blocks[at].stream_index = Option.None
+}
+
+/// The end of the response: its usage and why it stopped.
+fn StreamState.end_response(mut state: StreamState, response: std.json.Value) -> bool {
+    state.message_ended = true
+    for item in litellm_list_items(inside(response, "output")) {
+        state.add_encrypted_thinking(item)
+    }
+    if litellm_string_field_opt(response, "id") is .Some(id) {
+        state.response_id = Option.Some(id)
+    }
+    let raw = inside(response, "usage")
+    if raw.is_object() {
+        let details = inside(raw, "input_tokens_details")
+        let cache_read = litellm_u64_field(details, "cached_tokens")
+        let cache_write = litellm_u64_field(details, "cache_write_tokens")
+        let cached = cache_read + cache_write
+        let read = litellm_u64_field(raw, "input_tokens")
+        let usage = Usage {
+            // OpenAI counts cached tokens as input too.
+            input: if read > cached { read - cached } else { 0 },
+            output: litellm_u64_field(raw, "output_tokens"),
+            cache_read,
+            cache_write,
+            reasoning: Option.Some(litellm_u64_field(inside(raw, "output_tokens_details"), "reasoning_tokens")),
+            total_tokens: litellm_u64_field(raw, "total_tokens"),
+        }
+        let cost = tier_cost(state.model, calculate_cost(state.request_model, usage), litellm_string_field(response, "service_tier"))
+        state.set_usage(Usage { cost, ..usage })
+    }
+    let status = litellm_string_field(response, "status")
+    let reason = litellm_string_field(inside(response, "incomplete_details"), "reason")
+    state.raw_stop_reason = if !reason.is_empty() {
+        Option.Some("${status}.${reason}")
+    } else if status.is_empty() {
+        Option.None
+    } else {
+        Option.Some(status.clone())
+    }
+    state.error_message = Option.None
+    match status {
+        "incomplete" if reason == "max_output_tokens" => state.stop_reason = StopReason.Length,
+        "incomplete" => {
+            state.stop_reason = StopReason.Error
+            state.error_message = Option.Some(if reason.is_empty() { "Response incomplete without a provider reason" } else { "Response incomplete: ${reason}" })
+        }
+        "failed" | "cancelled" => state.stop_reason = StopReason.Error,
+        "" | "completed" | "in_progress" | "queued" => state.stop_reason = if state.has_tool_call() { StopReason.ToolUse } else { StopReason.Stop },
+        _ => {
+            state.failure = Option.Some("Unhandled stop reason: ${status}")
+            return false
+        }
+    }
+    true
+}
+
+/// Azure may send the encrypted thinking only at the end, and without it the thinking can't be sent back.
+fn StreamState.add_encrypted_thinking(mut state: StreamState, item: std.json.Value) {
+    let secret = litellm_string_field(item, "encrypted_content")
+    if litellm_string_field(item, "type") != "reasoning" || secret.is_empty() {
+        return
+    }
+    let id = litellm_string_field(item, "id")
+    for back in 1..=state.blocks.len() {
+        let at = state.blocks.len() - back
+        if state.blocks[at].kind != "thinking" {
+            continue
+        }
+        let stored = std.json.Value.parse(state.blocks[at].signature ?? "") ?? std.json.Value.Null
+        if !stored.is_object() || litellm_string_field(stored, "id") != id {
+            continue
+        }
+        if litellm_string_field(stored, "encrypted_content").is_empty() {
+            state.blocks[at].signature = Option.Some(with_field(stored, "encrypted_content", litellm_json_string(secret)))
+        }
+        return
+    }
+}
+
+/// `object` with `key` set, in its place when it has one.
+fn with_field(object: std.json.Value, key: str, value: str) -> str {
+    let out = ObjBuilder {}
+    let found = false
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                found = true
+                out.set(key, value)
+            } else {
+                out.set(keys[i], values[i].encode())
+            }
+        }
+    }
+    if !found {
+        out.set(key, value)
+    }
+    out.text()
+}
+
+/// Flex processing costs half, and priority twice or more (pi `applyServiceTierPricing`).
+fn tier_cost(model: str, cost: UsageCost, tier: str) -> UsageCost {
+    let times = match tier {
+        "flex" => 0.5,
+        "priority" | "fast" => if model == "gpt-5.5" { 2.5 } else { 2.0 },
+        _ => return cost.clone(),
+    }
+    let (input, output) = (cost.input * times, cost.output * times)
+    let (cache_read, cache_write) = (cost.cache_read * times, cost.cache_write * times)
+    UsageCost { input, output, cache_read, cache_write, total: input + output + cache_read + cache_write }
+}
+
+fn failed_because(response: std.json.Value) -> str {
+    let error = inside(response, "error")
+    if error.is_object() {
+        let code = litellm_string_field(error, "code")
+        let said = litellm_string_field(error, "message")
+        return "${if code.is_empty() { "unknown" } else { code }}: ${if said.is_empty() { "no message" } else { said }}"
+    }
+    let reason = litellm_string_field(inside(response, "incomplete_details"), "reason")
+    if reason.is_empty() { "Unknown error (no error details in response)" } else { "incomplete: ${reason}" }
+}
+
+/// Where to look when a ChatGPT plan is used up: it is shared with other apps.
+fn with_plan_hint(problem: str) -> str {
+    if problem.contains("subscription_sharing_usage_limit_exceeded") {
+        return "${problem}\nCheck your ChatGPT usage: https://chatgpt.com/settings/usage"
+    }
+    if problem.contains("subscription_sharing_workplace_individual_usage_limit_exceeded") {
+        return "${problem}\nYou've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits."
+    }
+    problem.clone()
+}
+
+fn StreamState.push_response_event(mut state: StreamState, name: str, data: str) -> ChunkOutcome {
+    let keep = state.consume_response_event(name, data)
+    ChunkOutcome { events: state.take_events(), keep }
+}
+
+/// The end of the stream: the last event says how it went.
+fn StreamState.finish_response(mut state: StreamState, outcome: WireOutcome, aborted: bool) -> Settled {
+    let answered = outcome.status >= 200 && outcome.status < 300
+    let trouble: Option<str> = if outcome.failure.is_some() {
+        outcome.failure.clone()
+    } else if !answered {
+        Option.Some("HTTP ${outcome.status} from the provider")
+    } else if state.failure.is_some() {
+        state.failure.clone()
+    } else if !state.message_ended {
+        Option.Some("OpenAI Responses stream ended before a terminal response event")
+    } else if state.stop_reason == StopReason.Error {
+        Option.Some(state.error_message.clone() ?? "An unknown error occurred")
+    } else if state.stop_reason == StopReason.ToolUse {
+        // Its arguments may be cut off, so it must not run.
+        state.unfinished_call()
+    } else {
+        Option.None
+    }
+    if !state.started && answered {
+        // It answered, though with nothing to read.
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
+    if aborted {
+        state.abort_event()
+    } else if trouble is .Some(text) {
+        state.fail_event(with_plan_hint(text))
+    } else {
+        state.read_cut_off_calls()
+        let message = state.partial()
+        state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
+    }
+    Settled { message: state.partial(), tail: state.take_events() }
+}
+
+fn StreamState.unfinished_call(state: StreamState) -> Option<str> {
+    for block in state.blocks {
+        if block.kind == "toolCall" && !block.complete {
+            return Option.Some("OpenAI Responses stream completed with an unfinished tool call: ${block.name} (${block.id})")
+        }
+    }
+    Option.None
+}
+
+/// Streams one reply from the Responses API: every event goes into `events` as it happens, and the final
+/// message comes back.
+pub fn stream_responses(
+    model: Model,
+    context: TranscriptContext,
+    options: RequestOptions,
+    events: std.sync.Sink<AssistantEvent>,
+) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    let state = std.sync.Shared.new_mutex(StreamState {
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        request_model: model.clone(),
+        timestamp: std.time.wall_ns() / 1_000_000,
+    })
+    let problem = responses_key_problem(model, options)
+    let outcome = if options.is_cancelled() {
+        WireOutcome {}
+    } else if problem.is_some() {
+        WireOutcome { failure: problem }
+    } else {
+        let request = WireRequest {
+            url: responses_url(model),
+            body: build_responses_body(model, context, options),
+            headers: responses_headers(model, options),
+            allow_http: options.allow_http,
+            allow_private_ips: options.allow_private_ips,
+        }
+        Wire.send(request, |event: http.SseEvent| -> bool {
+            let produced = state.with_mutex { current => current.push_response_event(event.event, event.data) }
+            for one in produced.events {
+                let _ = events.try_send(one.clone())
+            }
+            produced.keep && !options.is_cancelled()
+        })
+    }
+    let aborted = options.is_cancelled()
+    let settled = state.with_mutex { current => current.finish_response(outcome, aborted) }
+    for one in settled.tail {
+        let _ = events.try_send(one.clone())
+    }
+    std.sync.Shared.release_mutex(move state)
+    settled.message
+}

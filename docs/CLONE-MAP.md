@@ -416,6 +416,25 @@ What is left, row by row: [docs/parity/](parity/README.md).
     other hosts that speak this API.
   - A tool call that a failure cut off now keeps the arguments that could be read, as pi's does, for
     every provider.
+- 2026-12-31 — `serum.ai` (`packages/ai/{responses,gpt,estimate}.blood`): **OpenAI, xAI and Meta, over
+  OpenAI's Responses API** (pi `api/openai-responses.ts`, `api/openai-responses-shared.ts`,
+  `catalog/families/openai.ts`). The request, the stream and the hash of long ids started from
+  [pi-blood's `responses.blood` and `openai.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/responses.blood)
+  at `29ad5c4`. 36,000 random conversations and answers gave pi's URL, headers, body, events, reply and
+  cost, byte for byte, and the 49 models of the three pi's prices, limits and levels. Different on purpose:
+  - An HTTP error is worded as it is for the other providers.
+  - A tool call that ends with another call's id or name is an error. pi gives the first call the
+    second one's arguments and runs it. A server that leaves out `output_index`, as llama.cpp has, can
+    cause that.
+  - Not here yet: signing in with ChatGPT, SuperGrok or Meta, a service tier, `tool_choice`, long caching,
+    changes of effort, prompt or tools in the middle of a conversation, grammar tools, tool namespaces,
+    the notice that a provider dropped reasoning, and the gateways that speak this API.
+  - A text block keeps pi's `textSignature`, also in saved chats. A chat that was saved and opened again
+    now also knows which thinking was redacted; before, Claude would have been sent it wrong.
+- 2026-12-31 — `serum.ai` (`packages/ai/estimate.blood`): **the answer has to fit beside the prompt** (pi
+  `utils/estimate.ts`, `clampMaxTokensToContext`), for the Responses API and for Claude. The requests of
+  the other providers are not limited yet. Pi lets the answer be one token when the prompt fills the
+  window, and so do we.
 
 - 2026-12-31 — `serum chat` without a prompt opens a terminal editor for the first message.
   Submission trims the draft and backslash followed by Enter inserts a newline, adapted from
