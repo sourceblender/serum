@@ -113,6 +113,28 @@ a plain list and the `+`/`-` kind don't mix. serum tells you so and stops.
 
 taking away `write` and `edit` doesn't make it harmless. `bash` can write files too.
 
+## tell it how you work
+
+put it in `AGENTS.md`: how to run the tests, what not to touch, how you like your commits. serum reads one from
+the folder you're in and from every folder above it, and one for all your work from
+`~/.serum/agent/AGENTS.md`. `CLAUDE.md` works too. an `AGENTS.override.md` stands in for the one beside it.
+
+**this counts in every folder, also in a repo you just cloned.** what's in there goes to the model as
+instructions, and it has your `bash`. `--no-context-files` leaves them all out.
+
+you can change serum's own prompt too:
+
+```sh
+serum run --append-system-prompt "Answer in French." "what does this repo do?"
+serum run --system-prompt reviewer.md "look at the last commit"
+```
+
+both take text or a file. `~/.serum/agent/SYSTEM.md` and `~/.serum/agent/APPEND_SYSTEM.md` do the same for every
+conversation. with a prompt of your own serum leaves out its list of tools and its rules, but not your
+`AGENTS.md`.
+
+go on with an old conversation after changing any of this, and the model hears what changed.
+
 ## teach it something once
 
 a **skill** is a folder with a `SKILL.md` in it: what it's for at the top, how to do it below. put yours in
@@ -148,8 +170,7 @@ serum run "/words notes.txt"
 `$1` is the first word after the name, `$@` is all of them, and `${2:-something}` has a fallback.
 
 `--skill` and `--prompt-template` load one from anywhere. `--no-skills` and `--no-prompt-templates` leave
-yours at home. they count for new conversations: one you go on with using `-c` still knows the skills it
-started with. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
+yours at home. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
 give your agent instructions without asking you first.
 
 ## give it a tool of your own
@@ -192,8 +213,16 @@ export default function (pi) {
 ```
 
 `tool_call` can also change the arguments, `tool_result` what the tool said, and `context` what the model is
-sent. if a `tool_call` handler breaks, the tool doesn't run. so far extensions can't read files, run commands
-or wait for a timer themselves, and `serum chat` doesn't load them.
+sent. if a `tool_call` handler breaks, the tool doesn't run.
+
+to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
+
+```ts
+const { stdout } = await pi.exec("git", ["status", "--short"], { timeout: 5000 });
+```
+
+`setTimeout`, `AbortController` and `console.log` work too. what you log goes to stderr, so it never ends up in
+the answer. so far extensions can't import node's modules, and `serum chat` doesn't load them.
 
 ## choose how hard it thinks
 
