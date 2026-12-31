@@ -85,7 +85,7 @@ See [README.md](README.md) for how to read and update a row.
 | C55 | todo | `-p`, `--print` runs the prompts, prints the final assistant text and exits; it also takes the next argument as a prompt, even one starting with `---`. | cli.md:23, cli-integration.md:20 | ca/args, ca/print-mode | - |
 | C56 | todo | `--mode text` selects text output but still opens the terminal UI when both streams are terminals. | cli.md:23 | ca/args | - |
 | C57 | todo | `--mode json` runs the prompts, writes JSONL events to stdout and exits. | cli.md:23, cli-integration.md:34, json.md:21 | ca/args, ca/print-mode, ca/suite/print-mode-session-start-events | - |
-| C58 | todo | `--mode rpc` reads JSONL commands from stdin and writes responses and events until shutdown. | cli.md:23, cli-integration.md:54, rpc.md:12 | ca/args, ca/rpc | rpc.test.ts needs an Anthropic key and is skipped without one |
+| C58 | todo | `--mode rpc` reads JSONL commands from stdin and writes responses and events until shutdown. | cli.md:23, cli-integration.md:54, rpc.md:12 | ca/args, ca/rpc | rpc.test.ts needs an Anthropic key and is skipped without one. Stdio transport and idle get_messages are implemented. Prompt and live events are pending. |
 | C59 | todo | `--mode` with a missing or unknown value reports an error naming text, json and rpc. | - | ca/args | - |
 | C60 | todo | `--mode rpc` rejects `@file` arguments. | cli.md:23, rpc.md:12 | - | - |
 | C61 | todo | `--export <input> [output]` converts a session file to HTML and exits, deriving the output path when omitted. | cli.md:23 | ca/args | Test covers parsing only |
@@ -317,12 +317,12 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | C234 | todo | Every command may carry a string `id` that its response repeats, and clients must match by ID rather than order. | rpc.md:35, rpc.md:22, cli-integration.md:54 | ca/rpc-prompt-response-semantics, ca/suite/regressions/5868-rpc-unknown-command-id | - |
-| C235 | todo | Input accepts LF or CRLF framing, splits only on LF and handles a last line without LF. | rpc.md:50 | ca/rpc-jsonl | - |
-| C236 | todo | A failing line handler does not join that line with the next. | - | ca/rpc-jsonl | - |
+| C235 | different | Input accepts LF or CRLF framing, splits only on LF and handles a last line without LF. | rpc.md:50 | ca/rpc-jsonl | RPC stdio test covers framing. Serum closes on a record over 16 MiB. |
+| C236 | matched | A failing line handler does not join that line with the next. | - | ca/rpc-jsonl | Serum RPC stdio test sends valid input after a malformed line. |
 | C237 | todo | Keeps stdout for protocol records and honours backpressure, with diagnostics on stderr. | rpc.md:50 | ca/models-json-error-diagnostic, ca/rpc-replacement-diagnostics, ca/model-fallback-diagnostic | Backpressure itself is not tested |
 | C238 | todo | A failed command returns one response with success false and an error string. | rpc.md:73 | ca/rpc-prompt-response-semantics | - |
-| C239 | todo | An unknown command returns an error that keeps the request ID. | - | ca/suite/regressions/5868-rpc-unknown-command-id | - |
-| C240 | todo | Malformed JSON returns a response with command `parse`, success false and no ID. | rpc.md:73 | - | - |
+| C239 | matched | An unknown command returns an error that keeps the request ID. | - | ca/suite/regressions/5868-rpc-unknown-command-id | Serum RPC stdio test verifies the ID and error text. |
+| C240 | matched | Malformed JSON returns a response with command `parse`, success false and no ID. | rpc.md:73 | - | Serum RPC stdio test verifies the parse envelope. Parser detail differs. |
 | C241 | todo | Failures after a prompt is accepted arrive as events and never as a second response. | rpc.md:73, rpc.md:58 | ca/rpc-prompt-response-semantics | - |
 | C242 | todo | Closing stdin shuts down in order, disposing the runtime and killing tracked shells before exit. | rpc.md:91 | ca/rpc-prompt-response-semantics | - |
 | C243 | todo | SIGTERM and SIGHUP start the same shutdown, one signal plus stdin EOF is safe, and a second signal exits at once. | rpc.md:91 | ca/rpc-prompt-response-semantics | SIGHUP is not tested in RPC mode |
@@ -352,7 +352,7 @@ See [README.md](README.md) for how to read and update a row.
 | C257 | todo | `clear_queue` removes queued messages and returns their text as steering and followUp. | rpc-commands.md:107 | ca/rpc-client-clear-queue, ca/rpc-prompt-response-semantics | - |
 | C258 | todo | `new_session` starts a fresh session with an optional parentSession and reports cancelled when an extension blocks it. | rpc-commands.md:130 | ca/rpc, ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
 | C259 | todo | `get_state` returns model, thinking level, streaming and compacting flags, queue modes, session file, ID and name, and message counts. | rpc-commands.md:155 | ca/rpc | rpc.test.ts needs an Anthropic key |
-| C260 | todo | `get_messages` returns all messages of the conversation. | rpc-commands.md:188 | - | - |
+| C260 | todo | `get_messages` returns all messages of the conversation. | rpc-commands.md:188 | - | An idle RPC process returns an empty messages array. Session and prompt wiring are pending. |
 | C261 | todo | `set_model` switches to provider and modelId and returns the full model, or an error when not found. | rpc-commands.md:210 | - | - |
 | C262 | todo | `cycle_model` moves to the next model and returns null data when only one is available. | rpc-commands.md:228 | ca/suite/agent-session-model-extension | Tested at session level only |
 | C263 | todo | `get_available_models` returns all configured models. | rpc-commands.md:252 | ca/rpc | rpc.test.ts needs an Anthropic key |
