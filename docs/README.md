@@ -14,6 +14,11 @@ come back when you want to know why.
 - [providers](PROVIDERS.md). which models serum can talk to, which key each one wants, and how to
   name a model without typing all of it.
 
+## build on it
+
+- [your first tool](FIRST-TOOL.md). give the model something new to do. it takes one small file, two edits
+  and a test that fails on purpose.
+
 ## see how far along it is
 
 - [the checklist](parity/README.md). every Pi behavior we could find, one row each, and whether serum

@@ -10,6 +10,8 @@ questions.
 you don't need permission to be curious. in rough order of effort:
 
 - **fix a sentence.** if the docs confused you, they were confusing.
+- **build a tool.** [the tutorial](docs/FIRST-TOOL.md) ends with a centrifuge. it's yours to keep, and a
+  quick way to see how the pieces fit before you change one of ours.
 - **try a provider.** Serum knows 35 of them by name and nobody has checked one with a real account.
   if you have a key, you have a contribution.
   [tell us how it went](https://github.com/sourceblender/serum/issues/new?template=provider_report.yml).
