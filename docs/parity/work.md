@@ -66,7 +66,7 @@ See [README.md](README.md) for how to read and update a row.
 | W41 | todo | Bash finds the shell from the `shellPath` setting, then the platform default, and reports a custom path that does not exist | - | ca/shell-path-exists, ca/shell-config-cache, ca/windows-shell-config | Git Bash lookup on Windows |
 | W42 | todo | On Windows, Pi kills process trees with `taskkill` and survives `taskkill` being missing | - | ca/suite/regressions/6596-taskkill-enoent | Windows only |
 | W43 | todo | Commands started by the packaged Bun binary get the user's original environment back | - | ca/restore-sandbox-env | only for the Bun binary under a sandbox |
-| W44 | todo | Bash commands receive PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL | extensions.md:2387 | ca/tools | `exposeSessionEnvironment: false` turns this off |
+| W44 | different | Bash commands receive PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL | extensions.md:2387 | ca/tools | `exposeSessionEnvironment: false` turns this off. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
 | W45 | todo | Bash output is wrapped to the display width and shortened in the collapsed view | - | ca/bash-execution-width, ca/truncate-to-width | terminal rendering |
 | W46 | todo | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | - |
 | W47 | todo | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | `!!` results are excluded from the model context |

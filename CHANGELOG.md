@@ -24,6 +24,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
   go on with one; `--name`, `--session-dir` and `--no-session` say how it's kept.
 - `serum run` sums up the older part of a conversation that is nearly too long for its model, and asks
   again when a request was refused for its length.
+- Commands the model runs can read `SERUM_SESSION_ID`, `SERUM_SESSION_FILE`, `SERUM_PROVIDER`,
+  `SERUM_MODEL` and `SERUM_REASONING_LEVEL`.
 - `serum run` tells the model of the skills in `~/.serum/agent/skills` and `~/.agents/skills`, and
   `/skill:name` puts one in the prompt. `/name` becomes the text of `~/.serum/agent/prompts/name.md`.
   `--skill` and `--prompt-template` load others; `--no-skills` and `--no-prompt-templates` leave yours out.
