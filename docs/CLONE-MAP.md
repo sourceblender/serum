@@ -315,6 +315,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   36,000 made-up names over made-up lists gave pi's model, level, warning and error. Each provider gets
   its own key at its own address. Different on purpose:
   - `LITELLM_MODEL` is always the gateway's own id. With only a gateway, so is any other name.
+  - A gateway that's asked for, by `LITELLM_MODEL` or by name, but has no address or key is an error.
+    Serum doesn't use another provider's key instead.
+  - When the gateway's list can't be had, a bare name another provider has is used with a warning.
   - An id the gateway doesn't list gets no assumed abilities or limits. pi copies another model's.
   - Without a model, Serum never picks one of the gateway's.
   - When a model can't be found and a provider's list couldn't be fetched, the error says so.
