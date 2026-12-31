@@ -1,0 +1,267 @@
+/// Tests for session files (pi `test/session-manager/{file-operations,load-entries,migration,custom-session-id}.test.ts`).
+namespace serum.sessions
+
+const HEADER: str = "{\"type\":\"session\",\"version\":3,\"id\":\"abc\",\"timestamp\":\"2025-01-01T00:00:00Z\",\"cwd\":\"/tmp\"}\n"
+
+const HI: str = "{\"type\":\"message\",\"id\":\"1\",\"parentId\":null,\"timestamp\":\"2025-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}}"
+
+/// Sessions of `/work`, with Serum's folder at `/agent`.
+fn standard(cwd: str) -> Folders {
+    Folders { place: serum.tools.Place { cwd: cwd.clone(), home: "/home/me" }, agent: "/agent" }
+}
+
+/// Sessions of `cwd` in a folder shared with others.
+fn shared(cwd: str, custom: str) -> Folders {
+    Folders { custom: .Some(custom.clone()), ..standard(cwd) }
+}
+
+/// A saved session in `folders` with one message.
+fn saved(folders: Folders, text: str) -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError, std.json.Bad } {
+    let s = create_session(folders, NewSession {})?
+    let _ = s.add_message(user(text)?)?
+    s
+}
+
+/// How many lines loading `text` gives, and the file afterwards.
+fn loaded(text: str) -> (u64, str) needs { std.sys.Fs } fails { SessionError, std.sys.IoError, std.Malformed } {
+    std.sys.write_text("/one.jsonl", text)?
+    (load_lines("/one.jsonl")?.len(), std.sys.Fs.read_text("/one.jsonl")?)
+}
+
+fn header_line(id: str, cwd: str) -> str {
+    "{\"type\":\"session\",\"id\":\"$id\",\"timestamp\":\"2025-01-01T00:00:00Z\",\"cwd\":\"$cwd\"}\n"
+}
+
+fn refused(result: std.Result<Session, SessionError>) -> str {
+    match result {
+        .Ok(s) => "opened ${s.id}",
+        .Err(e) => e.message,
+    }
+}
+
+test "loading skips damaged lines and closes an unfinished one" {
+    provide { std.sys.MemFs } {
+        assert load_lines("/missing.jsonl")?.is_empty()
+        for (text, count) in [
+            ("", 0u64),
+            ("not json\n", 0),
+            ("{\"type\":\"message\",\"id\":\"1\"}", 0),
+            ("[]\n$HEADER", 0),
+            ("$HEADER$HI\n", 2),
+            ("${HEADER}not valid json\n\n$HI\n", 2),
+            ("\n  \nnot json\n$HEADER", 1),
+            ("${HEADER}7\nnull\n[1]\n$HI\n", 2),
+        ] {
+            assert loaded(text)? == (count, text.clone())
+        }
+        assert loaded("$HEADER$HI")? == (2, "$HEADER$HI\n")
+        assert loaded("$HEADER{\"type\":\"message\"")? == (1, "$HEADER{\"type\":\"message\"\n")
+    }
+}
+
+test "a session opens in the folder it was started in, however far down its header is" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let long = "a".repeat(HEADER_SCAN + 1)
+        for (prefix, id) in [("\n  \n", "blank"), ("not json\n{broken json\n", "broken"), ("", "a".repeat(8192)), ("", long.clone()), ("$long\n", "far")] {
+            std.sys.write_text("/s.jsonl", "$prefix${header_line(id, "/stored")}")?
+            let s = open_session("/s.jsonl", standard("/work"), .None)?
+            assert s.id == id && s.cwd == "/stored"
+            assert open_session("/s.jsonl", standard("/work"), .Some("/other"))?.cwd == "/other"
+        }
+    }
+}
+
+test "a session file of a gigabyte opens" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("serum-large")?
+        defer { (move dir).close_quiet() }
+        let path = std.path.join(dir.path(), "large.jsonl")
+        std.sys.write_text(path, HEADER)?
+        // 64 lines of 16 MiB of zeros, which take no room on disk.
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+        for i in 1..=64u64 {
+            std.sys.Fs.write_at(fd, i * 16 * 1024 * 1024, std.bytes.of_str("\n"))?
+        }
+        append(path, "$HI\n")?
+        let s = open_session(path, standard("/work"), .None)?
+        let kept = s.all().len()
+        let heard = said(s)
+        assert kept == 1 && heard == ["user: hi"]
+    }
+}
+
+test "the newest session is the one written to last, and only of this folder when others share it" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("serum-newest")?
+        defer { (move dir).close_quiet() }
+        let place = dir.path().clone()
+        assert most_recent(place, .None) == .None
+        assert most_recent(std.path.join(place, "none"), .None) == .None
+        for (name, text) in [("a.txt", HEADER), ("b.json", "{}"), ("c.jsonl", "{\"type\":\"message\"}\n"), ("d.jsonl", "x".repeat(HEADER_SCAN + 1))] {
+            std.sys.write_text(std.path.join(place, name), text)?
+        }
+        assert most_recent(place, .None) == .None
+        let from_a = saved(shared("/a", place), "from A")?
+        let from_b = saved(shared("/b", place), "from B")?
+        // Two writes can share a time stamp, so the first one is made older.
+        make_old(from_a.file ?? "")?
+        assert most_recent(place, .None) == from_b.file
+        assert most_recent(place, .Some("/a")) == from_a.file
+        assert most_recent(place, .Some("/b")) == from_b.file
+        let continued = continue_session(shared("/a", place))?
+        let fresh = continue_session(shared("/c", place))?
+        assert continued.file == from_a.file && said(continued) == ["user: from A"]
+        assert fresh.all().is_empty()
+    }
+}
+
+/// Makes `path` look as if it was last written to in 2020.
+fn make_old(path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = std.sys.Process.run(std.sys.Command { args: ["-t", "202001010000", path.clone()], ..std.sys.command("touch") })?
+}
+
+test "a session opened for another folder starts new ones there" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let first = saved(standard("/work/a"), "hello")?
+        assert (first.file ?? "").starts_with("/agent/sessions/--work-a--/")
+        let reopened = open_session(first.file ?? "", standard("/work/a"), .Some("/work/b"))?
+        assert reopened.folder == .Some("/agent/sessions/--work-b--")
+        // The folder appears with the first file in it.
+        reopened.restart(NewSession {})?
+        assert !std.sys.Fs.exists("/agent/sessions/--work-b--")?
+        let _ = reopened.add_message(user("new")?)?
+        assert std.path.parent(reopened.file ?? "")? == "/agent/sessions/--work-b--"
+        assert std.sys.Fs.exists(reopened.file ?? "")?
+        // A chosen folder stays.
+        let kept = open_session(first.file ?? "", shared("/work/a", "~/mine"), .Some("/work/b"))?
+        assert kept.folder == .Some("/home/me/mine")
+    }
+}
+
+test "an empty file becomes a session, and any other file that is not one is left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        std.sys.write_text("/empty.jsonl", "")?
+        let s = open_session("/empty.jsonl", standard("/work"), .None)?
+        assert s.file == .Some("/empty.jsonl")
+        assert std.sys.Fs.read_text("/empty.jsonl")? == "${s.header().encode()}\n"
+        assert open_session("/empty.jsonl", standard("/work"), .None)?.id == s.id
+        for text in ["some garbage\n", "{\"type\":\"other\"}\n", "\n"] {
+            std.sys.write_text("/odd.jsonl", text)?
+            assert refused(try open_session("/odd.jsonl", standard("/work"), .None)) == "Session file is not a valid serum session: /odd.jsonl"
+            assert std.sys.Fs.read_text("/odd.jsonl")? == text
+        }
+        // A failed move to another file leaves the session where it was.
+        let moving = try s.load_file("/odd.jsonl")
+        assert moving.is_err() && s.file == .Some("/empty.jsonl")
+    }
+}
+
+test "the file appears with the first message and only grows" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = create_session(standard("/work"), NewSession {})?
+        let path = (s.file ?? "").clone()
+        let _ = s.add_model("openai", "gpt-4")?
+        let _ = s.add_thinking_level("high")?
+        assert !std.sys.Fs.exists(path)?
+        let _ = s.add_message(user("hello")?)?
+        let before = std.sys.Fs.read_text(path)?
+        assert before == s.text() && before.lines().len() == 4
+        let _ = s.add_message(assistant("hi")?)?
+        assert std.sys.Fs.read_text(path)? == s.text() && s.text().starts_with(before)
+        assert open_session(path, standard("/work"), .None)?.text() == s.text()
+    }
+}
+
+test "an entry that can not be written is not kept" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("serum-failed")?
+        defer { (move dir).close_quiet() }
+        // The folder for the file is a file.
+        let blocked = std.path.join(dir.path(), "blocked")
+        std.sys.write_text(blocked, "")?
+        let s = create_session(shared("/work", blocked), NewSession {})?
+        let _ = s.add_model("openai", "gpt-4")?
+        let leaf = s.leaf.clone()
+        let first = try s.add_message(user("lost")?)
+        assert first.is_err() && s.leaf == leaf && s.all().len() == 1
+        std.sys.Fs.remove(blocked)?
+        let _ = s.add_message(user("kept")?)?
+        // The file turns into a folder.
+        let path = (s.file ?? "").clone()
+        let text = s.text()
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.make_dir_all(path)?
+        let second = try s.add_message(user("lost")?)
+        assert second.is_err() && s.text() == text
+        std.sys.Fs.remove(path)?
+        // Whatever part of the line was written stays apart from the next one.
+        std.sys.write_text(path, "$text{\"type\":\"mess")?
+        let _ = s.add_message(user("after")?)?
+        let reopened = open_session(path, standard("/work"), .None)?
+        assert said(reopened) == ["user: kept", "user: after"]
+    }
+}
+
+test "an old session is brought up to date in its file" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let old = "{\"type\":\"session\",\"id\":\"old\",\"timestamp\":\"2025-01-01T00:00:00Z\",\"cwd\":\"/tmp\"}\n{\"type\":\"message\",\"timestamp\":\"2025-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":\"one\",\"timestamp\":1}}\n{\"type\":\"message\",\"timestamp\":\"2025-01-01T00:00:02Z\",\"message\":{\"role\":\"hookMessage\",\"customType\":\"note\",\"content\":\"two\",\"display\":true,\"timestamp\":2}}\n{\"type\":\"compaction\",\"timestamp\":\"2025-01-01T00:00:03Z\",\"summary\":\"short\",\"firstKeptEntryIndex\":2,\"tokensBefore\":5}\n"
+        std.sys.write_text("/old.jsonl", old)?
+        let s = open_session("/old.jsonl", standard("/work"), .None)?
+        let entries = s.all()
+        assert s.header().get_view("version") is .Some(version) && version.as_u64() == .Some(3)
+        assert entries[0].parent == .None && entries[1].parent == .Some(entries[0].id.clone())
+        assert message_role(entries[1]) == .Some("custom")
+        assert text_at(entries[2].value, "firstKeptEntryId") == .Some(entries[1].id.clone())
+        assert field_at(entries[2].value, "firstKeptEntryIndex") is .None
+        assert said(s) == ["compactionSummary: short", "custom: two"]
+        let text = std.sys.Fs.read_text("/old.jsonl")?
+        assert text == s.text()
+        // Once is enough: the IDs stay.
+        assert open_session("/old.jsonl", standard("/work"), .None)?.text() == text
+        // A compaction can name itself, which keeps nothing.
+        std.sys.write_text("/old.jsonl", old.replace("Index\":2", "Index\":3"))?
+        let itself = open_session("/old.jsonl", standard("/work"), .None)?.all()[2].clone()
+        assert text_at(itself.value, "firstKeptEntryId") == .Some(itself.id.clone())
+    }
+}
+
+test "a fork copies the whole history into the new folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = saved(standard("/a"), "one")?
+        let _ = s.add_message(assistant("two")?)?
+        let _ = s.set_label(s.all()[0].id, .Some("mark"))?
+        let fork = fork_session(s.file ?? "", standard("/b"), NewSession {})?
+        assert fork.id != s.id && fork.cwd == "/b"
+        assert text_at(fork.header(), "parentSession") == s.file
+        assert std.sys.Fs.read_text(fork.file ?? "")? == fork.text()
+        assert fork.text().lines().slice(1, 4) == s.text().lines().slice(1, 4)
+        let named = fork_session(s.file ?? "", standard("/b"), NewSession { id: .Some("my-fork") })?
+        assert named.id == "my-fork" && (named.file ?? "").ends_with("_my-fork.jsonl")
+        assert refused(try fork_session(s.file ?? "", standard("/b"), NewSession { id: .Some("bad/id") })).starts_with("Session id must be")
+        assert refused(try fork_session("/none.jsonl", standard("/b"), NewSession {})) == "Cannot fork: source session file is empty or invalid: /none.jsonl"
+    }
+}
+
+test "a session in memory takes entries from elsewhere and saves nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        std.sys.write_text("/one.jsonl", "$HEADER$HI\n")?
+        let lines = load_lines("/one.jsonl")?
+        let s = memory_session("/work", NewSession {}, lines)?
+        let added = s.add_message(assistant("two")?)?
+        assert s.id == "abc" && s.file == .None
+        assert s.require(added)?.parent == .Some("1")
+        // Without a header the chosen ID counts.
+        let bare = memory_session("/work", NewSession { id: .Some("chosen") }, lines.slice(1, 2))?
+        assert bare.id == "chosen" && said(bare) == ["user: hi"]
+        assert std.sys.Fs.list("/")?.len() == 1
+    }
+}
+
+test "a name is trimmed as JavaScript does" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = blank()?
+        let _ = s.rename("\u{2028}\u{FEFF} a\r\n\nb \u{A0}")?
+        assert s.name == .Some("a b")
+    }
+}
