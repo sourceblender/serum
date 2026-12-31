@@ -182,13 +182,42 @@ pub fn first_error(events: Vec<serum.agent.AgentEvent>) -> Option<str> {
     found
 }
 
+/// Whether any assistant message of the run ended aborted (pi's `agent_settled.aborted`).
+pub fn was_aborted(events: [serum.agent.AgentEvent]) -> bool {
+    let aborted = false
+    for event in events {
+        match event {
+            serum.agent.AgentEvent.MessageEnd { message } => {
+                match message {
+                    serum.ai.Message.Assistant(assistant) => {
+                        if assistant.stop_reason == serum.ai.StopReason.Aborted {
+                            aborted = true
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+    }
+    aborted
+}
+
+/// A session id for the JSONL header: unique per process and run (pi writes a UUID; the parity
+/// harness masks ids, so the shape only has to be a stable opaque string).
+pub fn new_session_id() -> str needs { std.sys.Clock } {
+    let stamp = std.text.show(std.time.wall_ns())
+    let unique = std.text.show(std.sync.next_unique_id())
+    "serum-${stamp}-${unique}"
+}
+
 // ---------------------------------------------------------------------------
 // The run
 // ---------------------------------------------------------------------------
 
 /// One prompt through the loop; `0` on success, `1` when the provider failed, `2` on a usage or
 /// configuration problem.
-pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, Config, serum.ai.Wire, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, Config, serum.ai.Wire, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let json_mode = options.mode == "json"
     if !json_mode && options.mode != "text" {
         std.sys.Stdio.eprintln("serum: unknown --mode ${options.mode} (expected text or json)")
@@ -205,6 +234,14 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, Config, serum.ai.Wi
     let blocks: Vec<serum.ai.UserBlock> = Vec.new()
     blocks.push(serum.ai.UserBlock.Text { text: options.prompt.clone() })
     let prompts: Vec<serum.ai.Message> = Vec.new()
+    // pi always opens the transcript with a system message (its prompt surface). Serum's is empty
+    // until that surface is ported, and `convert_messages` skips an empty one, so the provider
+    // request is unchanged while the emitted stream keeps pi's event sequence.
+    prompts.push(serum.ai.Message.System(serum.ai.SystemMessage {
+        content: "",
+        tools: Vec.new<serum.ai.Tool>(),
+        timestamp: serum.agent.now_ms(),
+    }))
     prompts.push(serum.ai.Message.User(serum.ai.UserMessage {
         content: serum.ai.UserContent.Blocks { blocks },
         timestamp: serum.agent.now_ms(),
@@ -265,8 +302,12 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, Config, serum.ai.Wi
     let collected = std.sync.Channel.into_vec(move events)
     let _leftovers = std.sync.Channel.into_vec(move tokens)
 
+    let aborted = was_aborted(collected)
     if json_mode {
-        for line in event_lines(collected.clone()) {
+        let session_id = new_session_id()
+        let cwd = std.sys.Env.var("PWD") ?? ""
+        let lines = stream_lines(session_id, serum.agent.now_ms(), cwd, aborted, collected.clone())
+        for line in lines {
             let text: str = line.clone()
             text.push("\n")
             write_out(text)?
