@@ -62,4 +62,4 @@ Serum is a local coding agent. It runs with the permissions of the user who star
 
 ## License
 
-[MIT](LICENSE). Serum is an independent Blood implementation inspired by Pi. Pi remains copyright Earendil Inc. and is also MIT-licensed. See [NOTICE](NOTICE).
+[MIT](LICENSE). Serum is a port of Pi to Blood, and not affiliated with it. Pi is copyright Earendil Inc. and [MIT-licensed](LICENSE-Pi). See [NOTICE](NOTICE).
