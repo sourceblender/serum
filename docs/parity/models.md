@@ -167,7 +167,7 @@ See [README.md](README.md) for how to read and update a row.
 | M137 | todo | Ctrl+S in /model saves the highlighted model as the default for new sessions; a plain selection does not | models.md:27 | ca/model-selector, ca/suite/agent-session-model-extension | - |
 | M138 | todo | /thinking selects the thinking level, limited to levels the model supports; Ctrl+S saves the startup level | models.md:27 | ca/thinking-selector, ca/suite/agent-session-model-extension | - |
 | M139 | matched | Unsupported thinking levels are clamped to a supported one | models.md:128 | ca/suite/agent-session-model-extension, ai/sampling-options | serum/catalog_tests "effort" |
-| M140 | todo | Thinking levels are off, minimal, low, medium, high, xhigh and max; xhigh and max are offered only by models that opt in | models.md:114 | ai/supports-xhigh, ai/max-thinking, ca/max-thinking | - |
+| M140 | matched | Thinking levels are off, minimal, low, medium, high, xhigh and max; xhigh and max are offered only by models that opt in | models.md:114 | ai/supports-xhigh, ai/max-thinking, ca/max-thinking | ai/compat_tests "compat: hosts, levels" |
 | M141 | todo | Ctrl+P cycles through available models | models.md:27 | ca/suite/agent-session-model-extension | - |
 | M142 | todo | /scoped-models picks which models the cycle uses and in what order, and saves it | models.md:27 | ca/scoped-models-selector, ca/suite/regressions/3217-scoped-model-order | - |
 | M143 | todo | Scoped models that are unavailable are shown and can be removed | - | ca/suite/regressions/6949-unavailable-scoped-model, ca/interactive-mode-model-scope, ca/model-scope-session-replacement | - |
@@ -244,26 +244,26 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M197 | todo | supportsStore controls whether the store field is sent (auto-detected from the URL) | models-configuration.md:220 | - | - |
-| M198 | todo | supportsDeveloperRole sends system messages of reasoning models as developer (default only for api.openai.com) | models-configuration.md:220 | ai/openai-completions-tool-choice | - |
-| M199 | todo | supportsReasoningEffort controls whether reasoning_effort is sent | models-configuration.md:220 | ai/openai-completions-tool-choice | - |
+| M197 | todo | supportsStore controls whether the store field is sent (auto-detected from the URL) | models-configuration.md:220 | - | requests are right (ai/compat_tests); can't be set until models.json is read |
+| M198 | todo | supportsDeveloperRole sends system messages of reasoning models as developer (default only for api.openai.com) | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
+| M199 | todo | supportsReasoningEffort controls whether reasoning_effort is sent | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
 | M200 | todo | supportsUsageInStreaming (default true) asks for token usage in the stream | models-configuration.md:220 | - | - |
 | M201 | todo | supportsFinishReason false lets Pi infer stop or toolUse when the stream ends without a finish reason | models-configuration.md:220 | ai/openai-completions-tool-choice, ca/model-registry | - |
-| M202 | todo | maxTokensField chooses max_tokens or max_completion_tokens | models-configuration.md:220 | ai/openai-completions-tool-choice | - |
+| M202 | todo | maxTokensField chooses max_tokens or max_completion_tokens | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
 | M203 | todo | requiresToolResultName adds the name field to tool results | models-configuration.md:220 | - | - |
 | M204 | todo | requiresAssistantAfterToolResult inserts an assistant message between tool results and a user message | models-configuration.md:220 | ai/openai-completions-non-null-assistant-content | - |
 | M205 | todo | requiresNonNullAssistantContent sends "" instead of null for tool-call-only replies | models-configuration.md:220 | ai/openai-completions-non-null-assistant-content | - |
 | M206 | todo | requiresToolsWithToolHistory sends an empty tools list when history has tool calls | models-configuration.md:220 | ai/openai-completions-empty-tools | - |
 | M207 | todo | requiresThinkingAsText replays thinking as delimited text | models-configuration.md:220 | ai/openai-completions-thinking-as-text | - |
-| M208 | todo | requiresReasoningContentOnAssistantMessages adds empty reasoning_content to replayed replies | models-configuration.md:220 | ai/openai-completions-tool-choice | - |
-| M209 | todo | thinkingFormat selects how thinking is requested: openai, openrouter, deepseek, ant-ling, together, baseten, zai, qwen, qwen-chat-template, chat-template or string-thinking | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/together-models, ai/baseten-models, ai/qwen-token-plan-models, ai/openrouter-reasoning-options | string-thinking not seen in tests |
-| M210 | todo | chatTemplateKwargs sends custom chat_template_kwargs with $var thinking.enabled, thinking.effort or thinking.budget | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/openai-completions-thinking-token-budget | - |
-| M211 | todo | chatTemplateArgs sends chat_template_args for the baseten format | models-configuration.md:220 | ai/baseten-models | - |
+| M208 | todo | requiresReasoningContentOnAssistantMessages adds empty reasoning_content to replayed replies | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
+| M209 | todo | thinkingFormat selects how thinking is requested: openai, openrouter, deepseek, ant-ling, together, baseten, zai, qwen, qwen-chat-template, chat-template or string-thinking | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/together-models, ai/baseten-models, ai/qwen-token-plan-models, ai/openrouter-reasoning-options | string-thinking not seen in tests; requests are right (ai/compat_tests); can't be set until models.json is read |
+| M210 | todo | chatTemplateKwargs sends custom chat_template_kwargs with $var thinking.enabled, thinking.effort or thinking.budget | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/openai-completions-thinking-token-budget | requests are right (ai/compat_tests); can't be set until models.json is read |
+| M211 | todo | chatTemplateArgs sends chat_template_args for the baseten format | models-configuration.md:220 | ai/baseten-models | requests are right (ai/compat_tests); can't be set until models.json is read |
 | M212 | todo | openRouterRouting sends OpenRouter provider routing preferences | models-configuration.md:220 | ca/model-registry | test covers the merged config, not the wire request |
 | M213 | todo | vercelGatewayRouting sends Vercel gateway routing preferences | models-configuration.md:220 | - | - |
-| M214 | todo | zaiToolStream streams tool-call deltas on z.ai | models-configuration.md:220 | ai/openai-completions-tool-choice | - |
-| M215 | todo | thinkingTokenBudgetField caps reasoning tokens with the vLLM, Qwen/SGLang or llama.cpp field name | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | - |
-| M216 | todo | supportsThinkingTokenBudget is an alias for the vLLM budget field | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | - |
+| M214 | todo | zaiToolStream streams tool-call deltas on z.ai | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
+| M215 | todo | thinkingTokenBudgetField caps reasoning tokens with the vLLM, Qwen/SGLang or llama.cpp field name | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | requests are right (ai/compat_tests); can't be set until models.json is read |
+| M216 | todo | supportsThinkingTokenBudget is an alias for the vLLM budget field | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | requests are right (ai/compat_tests); can't be set until models.json is read |
 | M217 | todo | supportsOpenAIGrammarTools sends Lark or regex grammar tools; otherwise they become function tools | models-configuration.md:220 | ai/constrained-sampling | - |
 | M218 | todo | supportsMidConvoSystemMessages sends later system messages in place; otherwise they fold into the first one | models-configuration.md:220 | ai/transcript-tool-changes, ai/providers | - |
 | M219 | todo | supportsMidConvoToolAdditions lets later system messages introduce tools | models-configuration.md:220 | ai/transcript-tool-changes | - |

@@ -1,0 +1,423 @@
+/// serum.ai — what each OpenAI-compatible host needs done differently (pi `detectCompat` and
+/// `getCompat` in `api/openai-completions.ts`), and which thinking levels a model takes (pi
+/// `getSupportedThinkingLevels` and `clampThinkingLevel` in `models.ts`).
+namespace serum.ai
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+/// Which request field carries the token ceiling (pi `maxTokensField`). OpenAI deprecated
+/// `max_tokens` for `max_completion_tokens`; some OpenAI-compatible servers only accept the former.
+@derive(std.Eq, std.Show)
+pub enum serum.ai.MaxTokensField {
+    MaxTokens,
+    MaxCompletionTokens,
+}
+
+/// How a host is asked to think (pi `thinkingFormat`).
+@derive(std.Eq, std.Show)
+pub enum serum.ai.ThinkingFormat {
+    /// `reasoning_effort`.
+    OpenAi,
+    /// `reasoning.effort`.
+    OpenRouter,
+    /// `thinking.type`, and `reasoning_effort` where it's supported (pi also calls this `ant-ling`).
+    DeepSeek,
+    /// `reasoning.enabled`, and `reasoning_effort` where it's supported.
+    Together,
+    /// `chat_template_args` from the settings, and `reasoning_effort` where it's supported.
+    Baseten,
+    /// `thinking.type` that keeps earlier thinking, and `reasoning_effort` where it's supported.
+    Zai,
+    /// `enable_thinking`, and `reasoning_effort` where it's supported.
+    Qwen,
+    /// `chat_template_kwargs` with `enable_thinking` and `preserve_thinking`.
+    QwenChatTemplate,
+    /// `chat_template_kwargs` from the settings.
+    ChatTemplate,
+    /// `thinking` as a word.
+    StringThinking,
+}
+
+/// One value for a chat template (pi `ChatTemplateKwargValue`).
+@derive(std.Eq)
+pub enum serum.ai.TemplateValue {
+    /// Sent as it is.
+    Fixed { value: std.json.Value },
+    /// Whether thinking is on (pi `$var: "thinking.enabled"`).
+    ThinkingEnabled { omit_when_off: bool },
+    /// The host's word for the level (pi `$var: "thinking.effort"`).
+    ThinkingEffort { omit_when_off: bool },
+    /// The thinking token budget (pi `$var: "thinking.budget"`).
+    ThinkingBudget { omit_when_off: bool },
+}
+
+/// How to talk to one host, with everything decided (pi `ResolvedOpenAICompletionsCompat`).
+pub struct serum.ai.Compat {
+    pub max_tokens_field: MaxTokensField = MaxTokensField.MaxCompletionTokens,
+    /// Send `store: false` (OpenAI and most gateways accept it).
+    pub supports_store: bool = true,
+    /// Use the `developer` role for the system prompt (OpenAI's own API only; others reject it).
+    pub supports_developer_role: bool = false,
+    pub supports_reasoning_effort: bool = true,
+    /// Request `stream_options: { include_usage: true }` so the final chunk carries usage.
+    pub supports_usage_in_streaming: bool = true,
+    /// The stream always sends a `finish_reason`; when false, a missing one is not an error.
+    pub supports_finish_reason: bool = true,
+    /// `strict` json-schema tool mode (some servers reject unknown fields).
+    pub supports_strict_mode: bool = false,
+    /// Tool-result messages carry a `name` field.
+    pub requires_tool_result_name: bool = false,
+    /// Insert a synthetic assistant bridge between tool results and the next user message.
+    pub requires_assistant_after_tool_result: bool = false,
+    /// Tool-call-only assistant messages send `""` content instead of `null`.
+    pub requires_non_null_assistant_content: bool = false,
+    /// Send `tools: []` when history has tool calls but the request declares no tools.
+    pub requires_tools_with_tool_history: bool = false,
+    /// Convert thinking blocks to plain text on replay (no reasoning field).
+    pub requires_thinking_as_text: bool = false,
+    /// Always send `reasoning_content: ""` on assistant messages (DeepSeek-style).
+    pub requires_reasoning_content_on_assistant_messages: bool = false,
+    pub thinking_format: ThinkingFormat = ThinkingFormat.OpenAi,
+    /// Sent as `chat_template_kwargs` by [`ThinkingFormat.ChatTemplate`].
+    pub chat_template_kwargs: Vec<(str, TemplateValue)> = [],
+    /// Sent as `chat_template_args` by [`ThinkingFormat.Baseten`].
+    pub chat_template_args: Vec<(str, TemplateValue)> = [],
+    /// Ask Z.AI to stream tool calls (`tool_stream`).
+    pub zai_tool_stream: bool = false,
+    /// The field that caps thinking tokens, for a host that has one. vLLM's is
+    /// `thinking_token_budget` (pi's alias for it is `supportsThinkingTokenBudget`).
+    pub thinking_token_budget_field: Option<str> = Option.None,
+}
+
+/// What is known about one model's host. Anything left out comes from the host's name and address
+/// (pi `OpenAICompletionsCompat`).
+pub struct serum.ai.CompatSettings {
+    pub max_tokens_field: Option<MaxTokensField> = Option.None,
+    pub supports_store: Option<bool> = Option.None,
+    pub supports_developer_role: Option<bool> = Option.None,
+    pub supports_reasoning_effort: Option<bool> = Option.None,
+    pub supports_usage_in_streaming: Option<bool> = Option.None,
+    pub supports_finish_reason: Option<bool> = Option.None,
+    pub supports_strict_mode: Option<bool> = Option.None,
+    pub requires_tool_result_name: Option<bool> = Option.None,
+    pub requires_assistant_after_tool_result: Option<bool> = Option.None,
+    pub requires_non_null_assistant_content: Option<bool> = Option.None,
+    pub requires_tools_with_tool_history: Option<bool> = Option.None,
+    pub requires_thinking_as_text: Option<bool> = Option.None,
+    pub requires_reasoning_content_on_assistant_messages: Option<bool> = Option.None,
+    pub thinking_format: Option<ThinkingFormat> = Option.None,
+    pub chat_template_kwargs: Option<Vec<(str, TemplateValue)>> = Option.None,
+    pub chat_template_args: Option<Vec<(str, TemplateValue)>> = Option.None,
+    pub zai_tool_stream: Option<bool> = Option.None,
+    pub thinking_token_budget_field: Option<str> = Option.None,
+}
+
+/// What a model's provider and address say about its host (pi `detectCompat`).
+pub fn detect_compat(model: Model) -> Compat {
+    let zai = served_by(model, ["zai", "zai-coding-cn"], ["api.z.ai", "open.bigmodel.cn"])
+    let together = served_by(model, ["together"], ["api.together.ai", "api.together.xyz"])
+    let moonshot = served_by(model, ["moonshotai", "moonshotai-cn"], ["api.moonshot."])
+    let openrouter = served_by(model, ["openrouter"], ["openrouter.ai"])
+    let workers = served_by(model, ["cloudflare-workers-ai"], ["api.cloudflare.com"])
+    let ai_gateway = served_by(model, ["cloudflare-ai-gateway"], ["gateway.ai.cloudflare.com"])
+    let nvidia = served_by(model, ["nvidia"], ["integrate.api.nvidia.com"])
+    let ant_ling = served_by(model, ["ant-ling"], ["api.ant-ling.com"])
+    let cerebras = served_by(model, ["cerebras"], ["cerebras.ai"])
+    let deepseek = model.provider == "deepseek" || std.text.ascii_lower_str(model.base_url).contains("deepseek.com")
+    let grok = served_by(model, ["xai"], ["api.x.ai"])
+    let chutes = model.base_url.contains("chutes.ai")
+    let opencode = served_by(model, ["opencode"], ["opencode.ai"])
+    let no_store = nvidia || cerebras || grok || together || chutes || deepseek || zai || moonshot || opencode || workers || ai_gateway || ant_ling
+    let old_ceiling = chutes || deepseek || moonshot || ai_gateway || together || nvidia || ant_ling || zai
+    Compat {
+        supports_store: !no_store,
+        // The developer role is OpenAI's. Other hosts' chat templates often reject it.
+        supports_developer_role: served_by(model, ["openai"], ["api.openai.com"]),
+        supports_reasoning_effort: !(grok || zai || moonshot || together || ai_gateway || nvidia || ant_ling),
+        max_tokens_field: if old_ceiling { MaxTokensField.MaxTokens } else { MaxTokensField.MaxCompletionTokens },
+        requires_reasoning_content_on_assistant_messages: deepseek,
+        thinking_format: if deepseek || ant_ling {
+            ThinkingFormat.DeepSeek
+        } else if zai {
+            ThinkingFormat.Zai
+        } else if together {
+            ThinkingFormat.Together
+        } else if openrouter {
+            ThinkingFormat.OpenRouter
+        } else {
+            ThinkingFormat.OpenAi
+        },
+    }
+}
+
+fn served_by(model: Model, providers: Vec<str>, hosts: Vec<str>) -> bool {
+    if providers.contains(model.provider) {
+        return true
+    }
+    for host in hosts {
+        if model.base_url.contains(host) {
+            return true
+        }
+    }
+    false
+}
+
+/// How to talk to a model's host: what the model says, and the rest from its host (pi `getCompat`).
+pub fn resolve_compat(model: Model) -> Compat {
+    let known = model.compat.clone()
+    let host = detect_compat(model)
+    Compat {
+        max_tokens_field: known.max_tokens_field ?? host.max_tokens_field,
+        supports_store: known.supports_store ?? host.supports_store,
+        supports_developer_role: known.supports_developer_role ?? host.supports_developer_role,
+        supports_reasoning_effort: known.supports_reasoning_effort ?? host.supports_reasoning_effort,
+        supports_usage_in_streaming: known.supports_usage_in_streaming ?? host.supports_usage_in_streaming,
+        supports_finish_reason: known.supports_finish_reason ?? host.supports_finish_reason,
+        supports_strict_mode: known.supports_strict_mode ?? host.supports_strict_mode,
+        requires_tool_result_name: known.requires_tool_result_name ?? host.requires_tool_result_name,
+        requires_assistant_after_tool_result: known.requires_assistant_after_tool_result ?? host.requires_assistant_after_tool_result,
+        requires_non_null_assistant_content: known.requires_non_null_assistant_content ?? host.requires_non_null_assistant_content,
+        requires_tools_with_tool_history: known.requires_tools_with_tool_history ?? host.requires_tools_with_tool_history,
+        requires_thinking_as_text: known.requires_thinking_as_text ?? host.requires_thinking_as_text,
+        requires_reasoning_content_on_assistant_messages: known.requires_reasoning_content_on_assistant_messages ?? host.requires_reasoning_content_on_assistant_messages,
+        thinking_format: known.thinking_format ?? host.thinking_format,
+        chat_template_kwargs: known.chat_template_kwargs ?? host.chat_template_kwargs,
+        chat_template_args: known.chat_template_args ?? host.chat_template_args,
+        zai_tool_stream: known.zai_tool_stream ?? host.zai_tool_stream,
+        thinking_token_budget_field: known.thinking_token_budget_field,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Thinking levels
+// ---------------------------------------------------------------------------
+
+/// Every level, least thinking first (pi `ModelThinkingLevel`).
+const THINKING_LEVELS: Vec<str> = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+/// What a model does with one level (an entry of pi's `thinkingLevelMap`).
+@derive(std.Eq, std.Json)
+pub struct serum.ai.LevelWord {
+    pub level: str,
+    /// The host's word for the level. `None` when the model doesn't take it (pi's `null`).
+    pub word: Option<str>,
+}
+
+/// The entry for `level`, when the model has one.
+fn level_entry(model: Model, level: str) -> Option<LevelWord> {
+    for entry in model.thinking_level_map {
+        if entry.level == level {
+            return Option.Some(entry.clone())
+        }
+    }
+    Option.None
+}
+
+/// The host's word for `level`: the model's own, or the level's name when it has none or doesn't
+/// take the level (pi `thinkingLevelMap?.[level] ?? level`).
+fn level_word(model: Model, level: str) -> str {
+    match level_entry(model, level) {
+        .Some(entry) => entry.word ?? level.clone(),
+        .None => level.clone(),
+    }
+}
+
+/// The level map for a list of efforts a host says it takes, or none when it lists nothing we know
+/// (pi `getEffortThinkingLevelMap`).
+pub fn effort_level_map(efforts: Vec<str>) -> Vec<LevelWord> {
+    let out: Vec<LevelWord> = []
+    let known = false
+    for level in THINKING_LEVELS {
+        let word = if level == "off" { "none" } else { level.clone() }
+        let taken = efforts.contains(word)
+        known = known || taken
+        out.push(LevelWord { level: level.clone(), word: if taken { Option.Some(word) } else { Option.None } })
+    }
+    if known { out } else { [] }
+}
+
+/// The levels a model takes, least thinking first (pi `getSupportedThinkingLevels`). `xhigh` and
+/// `max` only count when the model lists them. A model that doesn't say whether it can think gets
+/// the usual levels: only a plain no leaves just `off`.
+pub fn supported_thinking_levels(model: Model) -> Vec<str> {
+    if model.abilities.reasoning == Option.Some(false) {
+        return ["off"]
+    }
+    THINKING_LEVELS.filter { level =>
+        match level_entry(model, level) {
+            .Some(entry) => entry.word.is_some(),
+            .None => level != "xhigh" && level != "max",
+        }
+    }
+}
+
+/// The nearest level the model takes: more thinking before less (pi `clampThinkingLevel`).
+pub fn clamp_thinking_level(model: Model, level: str) -> str {
+    let taken = supported_thinking_levels(model)
+    let first = if taken.is_empty() { "off" } else { taken[0].clone() }
+    let asked: Option<u64> = Option.None
+    for i in 0..THINKING_LEVELS.len() {
+        if THINKING_LEVELS[i] == level {
+            asked = Option.Some(i)
+        }
+    }
+    let .Some(place) = asked else { return first }
+    for i in place..THINKING_LEVELS.len() {
+        if taken.contains(THINKING_LEVELS[i]) {
+            return THINKING_LEVELS[i].clone()
+        }
+    }
+    for back in 1..=place {
+        if taken.contains(THINKING_LEVELS[place - back]) {
+            return THINKING_LEVELS[place - back].clone()
+        }
+    }
+    first
+}
+
+// ---------------------------------------------------------------------------
+// Asking for thinking
+// ---------------------------------------------------------------------------
+
+/// Tokens always left for the answer when thinking shares its ceiling (pi `MIN_ANSWER_TOKENS`).
+const MIN_ANSWER_TOKENS: u64 = 1024
+
+/// The thinking tokens for `level` (pi `DEFAULT_THINKING_BUDGETS`), leaving room for an answer under
+/// `ceiling`. `None` when there's no room to think at all.
+fn thinking_budget(level: str, ceiling: Option<u64>) -> Option<u64> {
+    let wanted: u64 = match level {
+        "minimal" => 1024,
+        "low" => 2048,
+        "medium" => 8192,
+        _ => 16384,
+    }
+    let .Some(most) = ceiling else { return Option.Some(wanted) }
+    let room: u64 = if most > MIN_ANSWER_TOKENS { most - MIN_ANSWER_TOKENS } else { 0 }
+    let budget = std.num.min<u64>(wanted, room)
+    if budget > 0 { Option.Some(budget) } else { Option.None }
+}
+
+/// The request fields that ask for `level`, or for no thinking when it's `None` (the thinking part of
+/// pi `buildParams`). `ceiling` is the answer's token limit.
+///
+/// A level someone asked for goes out unless the model is known not to think. Switching thinking off
+/// is only said to a model known to think.
+fn thinking_fields(model: Model, level: Option<str>, compat: Compat, ceiling: Option<u64>) -> Vec<str> {
+    let out = ObjBuilder {}
+    let can = if level.is_some() { model.abilities.reasoning != Option.Some(false) } else { model.abilities.reasoning == Option.Some(true) }
+    if !can {
+        return out.entries.clone()
+    }
+    let on = if level.is_some() { "true" } else { "false" }
+    let budget: Option<u64> = match level {
+        .Some(asked) => thinking_budget(asked, ceiling),
+        .None => Option.None,
+    }
+    // A model whose map leaves out `off` can't stop thinking.
+    let always_thinks = match level_entry(model, "off") {
+        .Some(entry) => entry.word.is_none(),
+        .None => false,
+    }
+    // What the model's own map says about the level, with a level it doesn't take left out.
+    let mapped: Option<str> = match level_entry(model, level ?? "off") {
+        .Some(entry) => entry.word,
+        .None => level.clone(),
+    }
+    // The same, with the level's own name instead of leaving it out.
+    let word: Option<str> = match level {
+        .Some(asked) => Option.Some(level_word(model, asked)),
+        .None => Option.None,
+    }
+    let effort: Option<str> = Option.None
+    match compat.thinking_format {
+        ThinkingFormat.Zai => {
+            out.set("thinking", if level.is_some() { r#"{"type":"enabled","clear_thinking":false}"# } else { r#"{"type":"disabled"}"# })
+            effort = if level.is_some() { mapped } else { Option.None }
+        }
+        ThinkingFormat.Qwen => {
+            out.set("enable_thinking", on)
+            effort = word
+        }
+        ThinkingFormat.QwenChatTemplate => {
+            out.set("chat_template_kwargs", "{\"enable_thinking\":${on},\"preserve_thinking\":true}")
+        }
+        ThinkingFormat.ChatTemplate => {
+            if template_values(compat.chat_template_kwargs, level, mapped, budget) is .Some(values) {
+                out.set("chat_template_kwargs", values)
+            }
+        }
+        ThinkingFormat.Baseten => {
+            if template_values(compat.chat_template_args, level, mapped, budget) is .Some(values) {
+                out.set("chat_template_args", values)
+            }
+            effort = mapped
+        }
+        ThinkingFormat.DeepSeek => {
+            if level.is_some() {
+                out.set("thinking", r#"{"type":"enabled"}"#)
+            } else if !always_thinks {
+                out.set("thinking", r#"{"type":"disabled"}"#)
+            }
+            effort = word
+        }
+        ThinkingFormat.OpenRouter => {
+            if word.is_some() || !always_thinks {
+                let asked = litellm_json_string(word ?? mapped ?? "none")
+                out.set("reasoning", "{\"effort\":${asked}}")
+            }
+        }
+        ThinkingFormat.Together => {
+            out.set("reasoning", "{\"enabled\":${on}}")
+            effort = word
+        }
+        ThinkingFormat.StringThinking => {
+            if word.is_some() || !always_thinks {
+                out.set("thinking", litellm_json_string(word ?? mapped ?? "none"))
+            }
+        }
+        ThinkingFormat.OpenAi => {
+            effort = if level.is_some() { word } else { mapped }
+        }
+    }
+    if effort is .Some(said) && compat.supports_reasoning_effort {
+        out.set("reasoning_effort", litellm_json_string(said))
+    }
+    if compat.thinking_token_budget_field is .Some(field) && budget is .Some(tokens) {
+        out.set(field, litellm_json_number(tokens))
+    }
+    out.entries.clone()
+}
+
+/// Template values with thinking filled in, or `None` when there are none to send (pi
+/// `buildChatTemplateValues`).
+fn template_values(values: Vec<(str, TemplateValue)>, level: Option<str>, mapped: Option<str>, budget: Option<u64>) -> Option<str> {
+    let out = ObjBuilder {}
+    for (key, value) in values {
+        let omit = match value {
+            TemplateValue.Fixed { .. } => false,
+            TemplateValue.ThinkingEnabled { omit_when_off } => omit_when_off,
+            TemplateValue.ThinkingEffort { omit_when_off } => omit_when_off,
+            TemplateValue.ThinkingBudget { omit_when_off } => omit_when_off,
+        }
+        if omit && level.is_none() {
+            continue
+        }
+        match value {
+            TemplateValue.Fixed { value: fixed } => out.set(key, fixed.encode()),
+            TemplateValue.ThinkingEnabled { .. } => out.set(key, if level.is_some() { "true" } else { "false" }),
+            TemplateValue.ThinkingEffort { .. } => {
+                if mapped is .Some(said) {
+                    out.set(key, litellm_json_string(said))
+                }
+            }
+            TemplateValue.ThinkingBudget { .. } => {
+                if budget is .Some(tokens) {
+                    out.set(key, litellm_json_number(tokens))
+                }
+            }
+        }
+    }
+    if out.entries.is_empty() { Option.None } else { Option.Some(out.text()) }
+}
