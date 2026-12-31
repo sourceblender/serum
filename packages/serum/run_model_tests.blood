@@ -155,13 +155,16 @@ test "run: each provider gets the prompt at its own address, with its own key" {
             let script = serum.ai.wire_script(match api {
                 "anthropic-messages" => canned_claude_turn(),
                 "openai-responses" | "azure-openai-responses" => canned_responses_turn(),
-                "google-generative-ai" => canned_gemini_turn(),
+                "google-generative-ai" | "google-vertex" => canned_gemini_turn(),
                 "mistral-conversations" => canned_mistral_turn(),
                 _ => canned_text_turn(),
             })
             let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
-            let model = if provider.id == "deepseek" || provider.id.starts_with("qwen-token-plan-individual") { usual_model(provider.id) } else if gateway { "workers-ai/b" } else { "b" }
-            let code = provide { serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned(any_list(), asked.share()), serum.extensions.Engine.None, Config.Fixed(own_gateway("b")), std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Signals.Test } {
+            // Vertex only offers Gemini here.
+            let vertex = provider.id == "google-vertex"
+            let lists = if vertex { [serum.ai.Fetched { status: 200, body: ANY_LIST.replace("\"b\"", "\"gemini-b\"") }].to_vec() } else { any_list() }
+            let model = if vertex { "gemini-b" } else if provider.id == "deepseek" || provider.id.starts_with("qwen-token-plan-individual") { usual_model(provider.id) } else if gateway { "workers-ai/b" } else { "b" }
+            let code = provide { serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned(lists, asked.share()), serum.extensions.Engine.None, Config.Fixed(own_gateway("b")), std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Signals.Test } {
                 run(RunOptions { prompt: "say hi", provider: provider.id.clone(), overrides: LiteLLMConfig { model: model.clone(), allow_private_ips: true } }) catch { std.sys.IoError { .. } => 99u8 }
             }
             let sent = script.with_mutex { state => state.requests.clone() }
@@ -177,8 +180,9 @@ test "run: each provider gets the prompt at its own address, with its own key" {
                 assert sent[0].url == "https://acc.openai.azure.com/openai/v1/responses?api-version=v1"
                 assert sent[0].headers.contains(("api-key", "key-for-azure"))
                 assert !sent[0].headers.any { header => header.0 == "authorization" }
-            } else if api == "google-generative-ai" {
-                assert sent[0].url == "${provider.base_url}/models/${model}:streamGenerateContent?alt=sse"
+            } else if api.starts_with("google-") {
+                let at = if api == "google-vertex" { "https://aiplatform.googleapis.com/v1/publishers/google" } else { provider.base_url.clone() }
+                assert sent[0].url == "${at}/models/${model}:streamGenerateContent?alt=sse"
                 assert sent[0].api_key.is_empty()
                 assert sent[0].headers.contains(("x-goog-api-key", "key-for-${provider.id}"))
             } else if api == "anthropic-messages" {
@@ -195,7 +199,7 @@ test "run: each provider gets the prompt at its own address, with its own key" {
             // `--allow-private` was for the gateway.
             assert !sent[0].allow_private_ips
             // Gemini has the model in the address.
-            assert api == "google-generative-ai" || sent[0].body.contains("\"model\":\"${if azure { "mine" } else { model }}\"")
+            assert api.starts_with("google-") || sent[0].body.contains("\"model\":\"${if azure { "mine" } else { model }}\"")
         }
     }
 }
@@ -244,6 +248,42 @@ fn canned_claude_turn() -> Vec<str> {
     }
 }
 
+test "keys: Google Cloud takes an API key, or a login with a project and a location" {
+    let place = [("HOME", "/home/me"), ("GOOGLE_CLOUD_PROJECT", "p"), ("GOOGLE_CLOUD_LOCATION", "us")].to_vec()
+    let own = "/home/me/.config/gcloud/application_default_credentials.json"
+    let login = serum.ai.GOOGLE_LOGIN
+    let express = "https://aiplatform.googleapis.com/v1/publishers/google"
+    let at_us = "https://aiplatform.us.rep.googleapis.com/v1/projects/p/locations/us/publishers/google"
+    let cases: Vec<(Vec<(str, str)>, bool, str, str, str)> = [
+        // What is set, whether `place` is too, the login file there is, the key, and the address.
+        ([("GOOGLE_CLOUD_API_KEY", " k ")], false, "", "k", express.clone()),
+        ([("GOOGLE_CLOUD_API_KEY", "k")], true, own.clone(), "k", express.clone()),
+        ([("GOOGLE_CLOUD_API_KEY", "<authenticated>")], true, own.clone(), login.clone(), at_us.clone()),
+        ([], true, own.clone(), login.clone(), at_us.clone()),
+        ([], true, "", "", at_us.clone()),
+        ([], true, "/elsewhere.json", "", at_us.clone()),
+        ([("GOOGLE_APPLICATION_CREDENTIALS", "/elsewhere.json")], true, "/elsewhere.json", login.clone(), at_us.clone()),
+        ([("CLOUDSDK_CONFIG", "/cloud")], true, "/cloud/application_default_credentials.json", login.clone(), at_us.clone()),
+        ([("HOME", "/home/me"), ("GCLOUD_PROJECT", "p"), ("GOOGLE_CLOUD_LOCATION", "us")], false, own.clone(), login.clone(), at_us.clone()),
+        ([("HOME", "/home/me"), ("GOOGLE_CLOUD_LOCATION", "us")], false, own.clone(), "", "https://aiplatform.us.rep.googleapis.com/v1/projects//locations/us/publishers/google"),
+        ([("HOME", "/home/me"), ("GOOGLE_CLOUD_PROJECT", "p")], false, own.clone(), "", "https://-aiplatform.googleapis.com/v1/projects/p/locations//publishers/google"),
+    ]
+    for (own_vars, placed, file, key, address) in cases {
+        let vars = own_vars.clone()
+        if placed {
+            vars.append_cloned(place)
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?), std.sys.MemFs } {
+            if !file.is_empty() {
+                std.sys.Fs.make_dir_all(std.path.parent(file)?)?
+                std.sys.write_text(file, "{}")?
+            }
+            std.test.assert_eq_str(file, provider_key("google-vertex").key, key)
+            std.test.assert_eq_str(file, located(serum.ai.Model { provider: "google-vertex" }).base_url, address)
+        }
+    }
+}
+
 test "keys: Anthropic's token comes first, and a Claude plan's token only when there is nothing else" {
     let cases: Vec<(Vec<(str, str)>, str, bool)> = [
         ([("ANTHROPIC_API_KEY", "k")], "k", false),
@@ -254,7 +294,7 @@ test "keys: Anthropic's token comes first, and a Claude plan's token only when t
         ([], "", false),
     ]
     for (vars, key, is_token) in cases {
-        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?), std.sys.MemFs } {
             let found = provider_key("anthropic")
             assert found.key == key && found.is_token == is_token
         }

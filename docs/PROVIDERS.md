@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 37 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the 38 direct providers are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -53,6 +53,7 @@ serum run --model groq/gpt-oss "prompt"
 | DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
 | Fireworks | `fireworks` | `FIREWORKS_API_KEY` |
 | Google | `google` | `GEMINI_API_KEY` |
+| Google Vertex AI | `google-vertex` | `GOOGLE_CLOUD_API_KEY`, or a Google Cloud login (below) |
 | Groq | `groq` | `GROQ_API_KEY` |
 | Hugging Face | `huggingface` | `HF_TOKEN` |
 | Kimi For Coding | `kimi-coding` | `KIMI_API_KEY` |
@@ -89,6 +90,20 @@ where more than one name is listed, the first one wins. each key only goes to it
 a Claude Pro or Max plan won't work here, only an API key. Pi gets those plans through by dressing up as
 Claude Code. we'd rather go as ourselves.
 
+### Google Vertex AI
+
+an API key is enough. without one serum uses the Google login on this machine:
+
+```sh
+gcloud auth application-default login
+export GOOGLE_CLOUD_PROJECT=your-project     # or GCLOUD_PROJECT
+export GOOGLE_CLOUD_LOCATION=us-central1     # or global, us, eu
+serum run --provider google-vertex --model gemini-4-argon "hi"
+```
+
+for a service account, put the path of its key file in `GOOGLE_APPLICATION_CREDENTIALS`. serum gets a
+token from Google that lasts an hour, gets another when it's about to run out, and never writes one down.
+
 ## naming a model
 
 you don't have to type the whole thing. nobody remembers the whole thing.
@@ -124,7 +139,7 @@ the gateway's list comes from the gateway. a direct provider's list comes from
 ## what it can't talk to yet
 
 Anthropic and MiniMax speak `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, Google
-speaks `google-generative-ai`, Mistral speaks `mistral-conversations`, and most of the others speak `openai-completions`. Vercel
+speaks `google-generative-ai` (`google-vertex` in its cloud), Mistral speaks `mistral-conversations`, and most of the others speak `openai-completions`. Vercel
 speaks the first for every model. Fireworks and OpenRouter speak two of these, Cloudflare's gateway three and
 OpenCode all four, depending on the model. Pi speaks more, and has a few
 providers we haven't wired up. for now these need a gateway in front of them:
@@ -132,7 +147,6 @@ providers we haven't wired up. for now these need a gateway in front of them:
 | Provider in Pi | Protocol |
 |---|---|
 | `openai-codex` | `openai-codex-responses` |
-| `google-vertex` | `google-vertex` |
 | `google-ai-ultra` | `google-interactions` |
 | `amazon-bedrock` | `bedrock-converse-stream` |
 | `github-copilot` | `openai-completions`, `openai-responses`, `anthropic-messages` |
@@ -154,7 +168,7 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Not yet. ChatGPT OAuth. |
 | `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter, Vercel and Cloudflare. Not yet for Copilot. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |
-| `google-vertex` | `api/google-vertex.ts` | Not yet. |
+| `google-vertex` | `api/google-vertex.ts` | Yes, for Google Vertex AI. |
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |
 | `mistral-conversations` | `api/mistral-conversations.ts` | Yes, for Mistral. |
 | `bedrock-converse-stream` | `api/bedrock-converse-stream.ts` | Not yet. AWS credentials. |
