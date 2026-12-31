@@ -1,0 +1,218 @@
+/// Gemini on Google Cloud, against pi: its models, conversations, addresses and sign-ins.
+/// `pi_vertex_logins.jsonl` holds what pi's own code and Google's library asked for at a fixed time. The keys
+/// in it were made for these tests and open nothing.
+namespace serum.ai
+
+test "vertex: every model has pi's prices, limits, levels and settings" {
+    provide { std.sys.Host } {
+        let provider = providers().filter({ provider => provider.id == "google-vertex" })[0].clone()
+        let models = provider_models(provider, ProviderLists { models: std.sys.Fs.read_text("packages/ai/test_data/vertex_models.json")? })?
+        assert models.len() == 15 && models.all { model => model.api == VERTEX_API }
+        assert same_lines(models.map { model => shown_gemini(model) }, "pi_vertex_models.txt")?
+    }
+}
+
+test "vertex: requests, events and replies are pi's" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        gemini_as_pi("pi_vertex.jsonl")?
+    }
+}
+
+struct LoginRun {
+    message: AssistantMessage,
+    sent: Vec<WireRequest>,
+    asked: Vec<FetchRequest>,
+}
+
+const HI: str = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+
+/// The last reply to `prompts` prompts, sent `wait_s` apart.
+fn signed_in(model: Model, key: str, prompts: u64, wait_s: u64) -> AssistantMessage needs { Wire, Fetch, std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, std.tasks.Tasks } {
+    let last = AssistantMessage {}
+    provide { Wire.SignedIn("/login.json") } {
+        for i in 0..prompts {
+            if i > 0 {
+                std.sys.Clock.Test.advance(std.time.seconds(wait_s.to_i64()))
+            }
+            let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
+            let sink = channel.sink()
+            last = stream_reply(model, user_context("hi"), RequestOptions { api_key: key.clone() }, sink)
+            std.sync.Sink.release(move sink)
+            std.sync.Channel.release(move channel)
+        }
+    }
+    last
+}
+
+/// Prompts sent one after another with one login, `wait_s` apart.
+fn with_login(login: str, model: Model, key: str, answers: Vec<Fetched>, now_s: u64, prompts: u64, wait_s: u64, status: u16) -> LoginRun needs { std.tasks.Tasks } {
+    let script = wire_script([HI])
+    script.with_mutex { state => state.status = status }
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let last = AssistantMessage {}
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire.Canned(script.share()), Fetch.Canned(answers.clone(), asked.share()) } {
+        std.sys.Clock.Test.advance(std.time.seconds(now_s.to_i64()))
+        if !login.is_empty() {
+            let _ = try std.sys.write_text("/login.json", login)
+        }
+        last = signed_in(model, key, prompts, wait_s)
+    }
+    let run = LoginRun { message: last, sent: script.with_mutex { state => state.requests.clone() }, asked: asked.with_mutex { seen => seen.clone() } }
+    std.sync.Shared.release_mutex(move script)
+    std.sync.Shared.release_mutex(move asked)
+    run
+}
+
+fn token(text: str) -> Fetched {
+    Fetched { status: 200, body: "{\"access_token\":\"${text}\",\"expires_in\":3599,\"token_type\":\"Bearer\"}" }
+}
+
+/// The login file of a case. The keys are kept without the lines that make them look like real ones.
+fn login_file(case: std.json.Value) -> str {
+    let file = inside(case, "file")
+    if !file.is_object() {
+        return ""
+    }
+    let out = ObjBuilder {}
+    for name in ["type", "client_id", "client_secret", "refresh_token", "quota_project_id", "client_email", "private_key_id", "token_uri"] {
+        if case_str(file, name) is .Some(value) {
+            out.set(name, litellm_json_string(value))
+        }
+    }
+    if case_str(file, "made_up_key") is .Some(key) {
+        let name = "${case_text(file, "pem_name")} KEY-----"
+        out.set("private_key", litellm_json_string("-----BEGIN ${name}\n${key}\n-----END ${name}\n"))
+    }
+    out.text()
+}
+
+test "vertex: addresses, sign-ins and headers are pi's" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let count: u64 = 0
+        for line in (provide { std.sys.Host } { std.sys.Fs.read_text("packages/ai/test_data/pi_vertex_logins.jsonl")? }).lines() {
+            let case = std.json.Value.parse(line)?
+            let name = case_text(case, "name")
+            let address = case_text(case, "url")
+            // Pi asks for these when a prompt is sent. Serum doesn't offer the models without them. And in a
+            // proxy's address the query stays behind the path here, and extra slashes go.
+            if case_text(case, "error").contains("Vertex AI requires") || address.contains("route=") || address.contains("a//") {
+                continue
+            }
+            let given = case_text(case, "key")
+            let with_key = is_google_key(given)
+            let headers: Vec<(str, str)> = litellm_list_items(inside(case, "own")).map { pair =>
+                let both = litellm_list_items(pair)
+                (both[0].as_str() ?? "", both[1].as_str() ?? "")
+            }
+            let model = on_vertex(
+                Model { id: "gemini-3-flash-preview", api: VERTEX_API, provider: "google-vertex", base_url: case_text(case, "base"), headers },
+                VertexSettings { project: case_text(case, "project"), location: case_text(case, "location"), with_key },
+            )
+            let answers: Vec<Fetched> = match name {
+                "bad grant" => [Fetched { status: 400, body: r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"# }],
+                "html" => [Fetched { status: 502, body: "<html>" }],
+                _ => [token("tok-1")],
+            }
+            let run = with_login(login_file(case), model, if with_key { given.trim() } else { GOOGLE_LOGIN }, answers, case_number(case, "now") ?? 0, 1, 0, 200)
+            let tokens = litellm_list_items(inside(case, "tokens"))
+            if address.is_empty() {
+                assert run.sent.is_empty() && run.message.stop_reason == StopReason.Error
+                count += 1
+                continue
+            }
+            std.test.assert_eq_str(name, run.sent[0].url, address)
+            let wanted = inside(case, "headers")
+            for header in ["authorization", "x-goog-api-key", "x-goog-user-project"] {
+                let found = run.sent[0].headers.filter({ one => one.0 == header }).map({ one => one.1.clone() })
+                std.test.assert_eq_str("$name $header", std.text.join(found, " and "), case_text(wanted, header))
+            }
+            assert run.asked.len() == tokens.len()
+            if !tokens.is_empty() {
+                assert run.asked[0].url == case_text(tokens[0], "url")
+                std.test.assert_eq_str(name, run.asked[0].form, case_text(tokens[0], "body"))
+            }
+            count += 1
+        }
+        assert count == 31
+    }
+}
+
+const A_LOGIN: str = r#"{"type":"authorized_user","client_id":"c","client_secret":"s","refresh_token":"r"}"#
+
+fn cloud_model() -> Model {
+    on_vertex(Model { id: "gemini-4-argon", api: VERTEX_API, provider: "google-vertex" }, VertexSettings { project: "p", location: "global" })
+}
+
+test "vertex: a token serves until five minutes before it runs out" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let answers = [token("one"), token("two")].to_vec()
+        let soon = with_login(A_LOGIN, cloud_model(), GOOGLE_LOGIN, answers, 1000, 2, 3298, 200)
+        assert soon.asked.len() == 1 && soon.sent[1].headers.contains(("authorization", "Bearer one"))
+        let later = with_login(A_LOGIN, cloud_model(), GOOGLE_LOGIN, answers, 1000, 2, 3299, 200)
+        assert later.asked.len() == 2 && later.sent[1].headers.contains(("authorization", "Bearer two"))
+        // Google took it back early.
+        let refused = with_login(A_LOGIN, cloud_model(), GOOGLE_LOGIN, answers, 1000, 2, 1, 401)
+        assert refused.asked.len() == 2 && refused.sent[1].headers.contains(("authorization", "Bearer two"))
+    }
+}
+
+test "vertex: a login that doesn't work says why, and no prompt is sent" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let again = " Run `gcloud auth application-default login` to sign in again."
+        let revoked = Fetched { status: 400, body: r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"# }
+        let cases = [
+            ("", token("t"), "Can't read the Google login in /login.json.${again}"),
+            ("{", token("t"), "The Google login in /login.json is not JSON."),
+            ("{}", token("t"), "Can't use the Google login in /login.json: it doesn't say what kind of login it is."),
+            (r#"{"type":"external_account"}"#, token("t"), "Can't use the Google login in /login.json: Serum can't use a login of the kind external_account yet."),
+            (r#"{"type":"authorized_user","client_id":"c"}"#, token("t"), "Can't use the Google login in /login.json: it has no refresh_token."),
+            (r#"{"type":"service_account","client_email":"a"}"#, token("t"), "Can't use the Google login in /login.json: it has no private_key."),
+            (r#"{"type":"service_account","client_email":"a","private_key":"AAAA"}"#, token("t"), "Can't use the Google login in /login.json: its private_key can't be read."),
+            (A_LOGIN, revoked, "Google refused the login in /login.json (invalid_grant: Token has been expired or revoked.).${again}"),
+            (A_LOGIN, Fetched { status: 502, body: "<html>" }, "Google refused the login in /login.json (HTTP 502)."),
+            (A_LOGIN, Fetched { failure: Option.Some("timed out") }, "Connection error: Google's sign-in didn't answer (timed out)"),
+        ]
+        for (login, answer, wanted) in cases {
+            let run = with_login(login, cloud_model(), GOOGLE_LOGIN, [answer.clone()], 1000, 1, 0, 200)
+            assert run.sent.is_empty()
+            std.test.assert_eq_str(login, run.message.error_message ?? "", wanted)
+        }
+    }
+}
+
+test "vertex: an API key asks for no login" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let run = with_login("", on_vertex(cloud_model(), VertexSettings { with_key: true }), "k", [], 1000, 1, 0, 200)
+        assert run.asked.is_empty() && run.message.stop_reason == StopReason.Stop
+    }
+}
+
+test "vertex: a proxy's address says its version, by pi's rule" {
+    for (path, wanted) in [
+        ("/v1", true),
+        ("/v1beta", true),
+        ("/v1beta2/x", true),
+        ("/v1betax", false),
+        ("/v", false),
+        ("/vbeta", false),
+        ("/v1alpha", false),
+        ("/x/v12/y", true),
+        ("/v1?v2", true),
+        ("/xv1", false),
+        ("/V1", false),
+        ("/a?b=/v1/", false),
+    ] {
+        assert names_api_version("https://h${path}") == wanted
+    }
+}
+
+test "rs256: a signature that starts with a zero keeps it" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("packages/ai/test_data/pi_vertex_logins.jsonl")? }).lines()
+    for line in lines.filter({ line => line.contains("\"name\":\"sa8\"") }) {
+        let login = std.json.Value.parse(login_file(std.json.Value.parse(line)?))?
+        let signature = rs256_sign(litellm_string_field(login, "private_key"), "m2") ?? []
+        assert signature.len() == 256 && signature[0] == 0
+        // The mark is of the signature Node's own crypto makes.
+        std.test.assert_eq_str("mark", std.enc.hex_32(std.crypto.sha256(signature.view_of())), "02c148099f1ecfebb2d9bf27233a8b8aef8ad7e68015bbbc962e5ab0efd9433a")
+    }
+}

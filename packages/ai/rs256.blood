@@ -1,0 +1,108 @@
+/// serum.ai — RS256 signatures, for the token request of a Google service account.
+///
+/// Blood's `jwt` signs with Ed25519 and shared secrets only, and its `tls` doesn't sign this way. Borrowed
+/// from pi-blood's [rs256.blood](https://github.com/arhen/pi-blood/blob/29ad5c4/src/rs256.blood) (MIT, see
+/// `LICENSE-Pi`).
+///
+/// The arithmetic takes longer for some keys than for others, so nobody else may choose what is signed or
+/// time it. Here it's one request an hour that Serum writes itself.
+namespace serum.ai
+
+/// One DER value: its tag, and where its content starts and ends.
+@derive(Copy)
+struct DerValue {
+    tag: u8,
+    from: u64,
+    end: u64,
+}
+
+fn der_value(der: [u8], at: u64) -> Option<DerValue> {
+    if at + 2 > der.len() {
+        return Option.None
+    }
+    let size = der[at + 1].to_u64()
+    let from = at + 2
+    if size > 127 {
+        let width = size - 128
+        if width == 0 || width > 4 || from + width > der.len() {
+            return Option.None
+        }
+        size = 0
+        for i in 0..width {
+            size = size * 256 + der[from + i].to_u64()
+        }
+        from += width
+    }
+    if from + size > der.len() {
+        return Option.None
+    }
+    Option.Some(DerValue { tag: der[at], from, end: from + size })
+}
+
+fn big_number(bytes: [u8]) -> Option<std.bigint.BigInt> {
+    let hex = std.enc.hex_str(bytes)
+    if hex.is_empty() { Option.None } else { (try std.bigint.BigInt.parse_radix(hex, 16)).ok() }
+}
+
+/// The modulus and the private exponent of a key in PEM, PKCS#8 or PKCS#1.
+fn rsa_numbers(pem: str) -> Option<(std.bigint.BigInt, std.bigint.BigInt)> {
+    let text = ""
+    for line in pem.lines() {
+        if !line.trim().starts_with("-----") {
+            text.push(line.trim())
+        }
+    }
+    let read: Option<Vec<u8>> = (try std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), std.enc.Base64.Standard)).ok()
+    let der = read ?? return Option.None
+    let outer = der_value(der, 0) ?? return Option.None
+    let version = der_value(der, outer.from) ?? return Option.None
+    let modulus = der_value(der, version.end) ?? return Option.None
+    if modulus.tag == 0x30 {
+        // PKCS#8 has the PKCS#1 key inside, after the name of the algorithm.
+        let wrapped = der_value(der, modulus.end) ?? return Option.None
+        outer = der_value(der, wrapped.from) ?? return Option.None
+        version = der_value(der, outer.from) ?? return Option.None
+        modulus = der_value(der, version.end) ?? return Option.None
+    }
+    let public = der_value(der, modulus.end) ?? return Option.None
+    let private = der_value(der, public.end) ?? return Option.None
+    if outer.tag != 0x30 || modulus.tag != 2 || public.tag != 2 || private.tag != 2 {
+        return Option.None
+    }
+    Option.Some((
+        big_number(der[modulus.from..modulus.end]) ?? return Option.None,
+        big_number(der[private.from..private.end]) ?? return Option.None,
+    ))
+}
+
+/// What comes before the hash in a signature: the DER name of SHA-256.
+const SHA256_NAME: str = "003031300d060960864801650304020105000420"
+
+/// The signature of `message` (RSASSA-PKCS1-v1_5 with SHA-256). `None` when the key can't be read.
+fn rs256_sign(pem: str, message: str) -> Option<Vec<u8>> {
+    let (modulus, exponent) = rsa_numbers(pem) ?? return Option.None
+    let size = (modulus.bit_len() + 7) / 8
+    let tail = "${SHA256_NAME}${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(message).view_of()))}"
+    if size * 2 < tail.len() + 22 {
+        return Option.None
+    }
+    let padded = "0001"
+    for _ in 0..size - 2 - tail.len() / 2 {
+        padded.push("ff")
+    }
+    padded.push(tail)
+    let base = (try std.bigint.BigInt.parse_radix(padded, 16)).ok() ?? return Option.None
+    let bits = exponent.to_str_radix(2)
+    let out = std.bigint.BigInt.one()
+    for i in 0..bits.len() {
+        out = out.mul(out).rem(modulus) ?? return Option.None
+        if bits.byte(i) == '1' {
+            out = out.mul(base).rem(modulus) ?? return Option.None
+        }
+    }
+    let hex = out.to_str_radix(16)
+    while hex.len() < size * 2 {
+        hex = "0$hex"
+    }
+    (try std.enc.hex_decode_vec(hex)).ok()
+}

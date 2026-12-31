@@ -71,7 +71,7 @@ See [README.md](README.md) for how to read and update a row.
 | M51 | todo | Provider github-copilot: token (COPILOT_GITHUB_TOKEN) or GitHub device-code sign-in | providers.md:22, subscriptions.md:54, subscriptions.md:28 | ai/env-api-keys, ai/github-copilot-oauth, ai/stream | needs a Copilot plan |
 | M52 | todo | Provider google: API key (GEMINI_API_KEY) | providers.md:22, subscriptions.md:60 | ai/stream | needs an account |
 | M53 | todo | Provider google-ai-ultra: Google account sign-in only | subscriptions.md:60, subscriptions.md:28 | ai/google-ai-ultra-oauth | needs the plan and an OAuth client Google approved for the app; not in builtinProviders() (packages/ai/README.md, OAuth Providers) |
-| M54 | todo | Provider google-vertex: API key (GOOGLE_CLOUD_API_KEY), or Application Default Credentials or a service-account file | providers.md:231 | ai/google-vertex-api-key-resolution, ai/providers, ai/stream | needs a Google Cloud account |
+| M54 | matched | Provider google-vertex: API key (GOOGLE_CLOUD_API_KEY), or Application Default Credentials or a service-account file | providers.md:231 | ai/google-vertex-api-key-resolution, ai/providers, ai/stream | Serum: `ai/vertex_tests.blood`; no real account tried |
 | M55 | todo | Provider groq: API key (GROQ_API_KEY) | providers.md:22 | ai/stream | needs an account |
 | M56 | todo | Provider huggingface: token (HF_TOKEN) | providers.md:22 | ai/stream | needs an account |
 | M57 | todo | Provider kimi-coding: API key (KIMI_API_KEY) or Kimi Code device-code sign-in | providers.md:22, subscriptions.md:79, subscriptions.md:28 | ai/kimi-coding-oauth, ai/stream | needs a membership |
@@ -140,8 +140,8 @@ See [README.md](README.md) for how to read and update a row.
 | M115 | todo | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | from the environment; a saved credential comes with sign-in |
 | M116 | todo | Cloudflare AI Gateway: upstream access can use an Authorization header set in models.json | providers.md:206 | ai/openai-completions-empty-tools | - |
 | M117 | todo | Cloudflare: requests can go through a Workers AI binding's fetch instead of the network | - | ai/cloudflare-ai-binding | Workers runtime only |
-| M118 | todo | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | - |
-| M119 | todo | Vertex: GOOGLE_APPLICATION_CREDENTIALS selects a service-account key file | providers.md:231 | - | needs a Google Cloud account |
+| M118 | matched | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | Serum: `serum/run_model_tests.blood` |
+| M119 | matched | Vertex: GOOGLE_APPLICATION_CREDENTIALS selects a service-account key file | providers.md:231 | - | Serum: `ai/vertex_tests.blood`; no real account tried |
 | M120 | todo | OpenAI: a ChatGPT sign-in hides decision models and links to ChatGPT usage when a plan limit is hit | subscriptions.md:45, models.md:158 | ai/classifier-models, ai/openai-responses-usage-limit | - |
 | M121 | matched | OpenAI: request fields the ChatGPT sign-in rejects are left out | - | ai/openai-responses-chatgpt-sign-in | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M122 | todo | GitHub Copilot: sign-in asks for an optional GitHub Enterprise domain | subscriptions.md:54 | ai/oauth-auth | test covers the domain's use, not the prompt |
@@ -589,7 +589,7 @@ See [README.md](README.md) for how to read and update a row.
 | M459 | matched | Streams over openai-responses and rejects a stream that ends before its terminal event | custom-provider.md:168 | ai/openai-responses-terminal-event, ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M460 | todo | Streams over openai-codex-responses by WebSocket or SSE, reusing sockets and falling back to SSE | - | ai/openai-codex-stream | packages/ai/README.md, Programmatic OAuth provider notes |
 | M461 | matched | Streams over azure-openai-responses | custom-provider.md:168 | ai/azure-openai-base-url, ai/azure-openai-responses-reasoning-replay | Serum: `ai/azure_tests.blood` |
-| M462 | todo | Streams over google-generative-ai and google-vertex | custom-provider.md:168 | ai/google-raw-stop-reason, ai/google-stream-errors, ai/stream | - |
+| M462 | matched | Streams over google-generative-ai and google-vertex | custom-provider.md:168 | ai/google-raw-stop-reason, ai/google-stream-errors, ai/stream | Serum: `ai/google_tests.blood`, `ai/vertex_tests.blood` |
 | M463 | todo | Streams over google-interactions for the AI Ultra plan | - | ai/google-interactions, ai/google-interactions-replay | - |
 | M464 | matched | Streams over mistral-conversations | custom-provider.md:168 | ai/mistral-http-transport | Serum: `ai/mistral_tests.blood` |
 | M465 | todo | Streams over bedrock-converse-stream | custom-provider.md:168 | ai/bedrock-raw-stop-reason, ai/bedrock-stream-state | Node only, not in browsers |

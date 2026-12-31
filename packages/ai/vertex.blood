@@ -1,0 +1,217 @@
+/// serum.ai — Gemini on Google Cloud (pi `api/google-vertex.ts` and `providers/google-vertex.ts`).
+///
+/// The requests and the answers are the Gemini API's (`google.blood`). The address and the sign-in are not:
+/// a Google Cloud API key, or the login that `gcloud auth application-default login` or a service account
+/// leaves in a file. That file only gives a token for an hour, so [`Wire.SignedIn`] gets one when a request
+/// needs it. The sign-in follows pi-blood's
+/// [vertex.blood](https://github.com/arhen/pi-blood/blob/29ad5c4/src/vertex.blood) (MIT, see `LICENSE-Pi`),
+/// checked against Google's own library.
+namespace serum.ai
+
+const VERTEX_API: str = "google-vertex"
+
+/// Stands where a key would be: sign in with the Google login on this machine. Pi's own word for it.
+pub const GOOGLE_LOGIN: str = "gcp-vertex-credentials"
+
+/// What the environment says about Google Cloud.
+pub struct VertexSettings {
+    pub project: str = "",
+    pub location: str = "",
+    /// Whether there's an API key. It needs no project or location.
+    pub with_key: bool = false,
+}
+
+/// Whether `key` can be one. Some tools put a note such as `<authenticated>` in its place.
+pub fn is_google_key(key: str) -> bool {
+    let word = key.trim()
+    !word.is_empty() && word != GOOGLE_LOGIN && !(word.starts_with("<") && word.ends_with(">"))
+}
+
+/// `model` at its address in Google Cloud.
+pub fn on_vertex(model: Model, settings: VertexSettings) -> Model {
+    let own = model.base_url.trim()
+    let base = if !own.is_empty() && !own.contains("{location}") {
+        // An address of the user's own already stands for the project.
+        with_path(own, if names_api_version(own) { "/publishers/google" } else { "/v1/publishers/google" })
+    } else if settings.with_key {
+        "https://aiplatform.googleapis.com/v1/publishers/google"
+    } else {
+        let host = match settings.location {
+            "global" => "aiplatform.googleapis.com",
+            "us" | "eu" => "aiplatform.${settings.location}.rep.googleapis.com",
+            _ => "${settings.location}-aiplatform.googleapis.com",
+        }
+        "https://${host}/v1/projects/${settings.project}/locations/${settings.location}/publishers/google"
+    }
+    Model { base_url: base, ..model.clone() }
+}
+
+/// Whether part of the path is a version, such as `v1` or `v1beta1`.
+fn names_api_version(address: str) -> bool {
+    let path = address.split("?")[0].clone()
+    for part in path.split("/") {
+        let end = if part.starts_with("v") { digits_end(part, 1) } else { 0 }
+        if end > 1 && (end == part.len() || (part[end..].starts_with("beta") && digits_end(part, end + 4) == part.len())) {
+            return true
+        }
+    }
+    false
+}
+
+/// Models served on Vertex that speak the Gemini API. models.dev also lists Claude and others.
+fn vertex_model(move model: Model, efforts: Vec<LevelWord>) -> Option<Model> {
+    if !model.id.starts_with("gemini-") {
+        return Option.None
+    }
+    let levels = gemini_levels(model.id, efforts)
+    let cost = ModelCost { cache_write: Option.Some(0.0), tiers: [], ..model.cost.clone() }
+    Option.Some(Model { thinking_level_map: levels, cost, ..model })
+}
+
+// ---------------------------------------------------------------------------
+// The login
+// ---------------------------------------------------------------------------
+
+/// Where Google's library gets its tokens. A login file can name another address, which that library
+/// doesn't use either: whoever wrote the file would get the login.
+const GOOGLE_TOKEN_URL: str = "https://oauth2.googleapis.com/token"
+
+/// A token is replaced this long before it runs out (`DEFAULT_EAGER_REFRESH_THRESHOLD_MILLIS`).
+const TOKEN_MARGIN_S: u64 = 300
+
+const LOGIN_AGAIN: str = "Run `gcloud auth application-default login` to sign in again."
+
+/// A token for the requests of one login.
+pub struct GoogleToken {
+    /// The file it came from, and a mark of what was in it.
+    login: str = "",
+    token: str = "",
+    /// Seconds since 1970.
+    ends_at: u64 = 0,
+    /// The project that pays, when the login names one.
+    pays: str = "",
+}
+
+/// The body that asks for a token with the login in a file, or what is wrong with the file.
+fn google_token_form(login: std.json.Value, now_s: u64) -> Result<str, str> {
+    let kind = litellm_string_field(login, "type")
+    if kind == "authorized_user" {
+        let form = ""
+        for name in ["refresh_token", "client_id", "client_secret"] {
+            let value = litellm_string_field(login, name)
+            if value.is_empty() {
+                return Result.Err("it has no ${name}")
+            }
+            form.push("${name}=${form_value(value)}&")
+        }
+        return Result.Ok("${form}grant_type=refresh_token")
+    }
+    if kind != "service_account" {
+        return Result.Err(if kind.is_empty() { "it doesn't say what kind of login it is" } else { "Serum can't use a login of the kind ${kind} yet" })
+    }
+    let (email, key) = (litellm_string_field(login, "client_email"), litellm_string_field(login, "private_key"))
+    if email.is_empty() || key.is_empty() {
+        return Result.Err("it has no ${if email.is_empty() { "client_email" } else { "private_key" }}")
+    }
+    let claims = "{\"iss\":${litellm_json_string(email)},\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"aud\":\"${GOOGLE_TOKEN_URL}\",\"exp\":${now_s + 3600},\"iat\":${now_s}}"
+    let unsigned = "${url_base64("{\"alg\":\"RS256\"}")}.${url_base64(claims)}"
+    let .Some(signature) = rs256_sign(key, unsigned) else { return Result.Err("its private_key can't be read") }
+    Result.Ok("grant_type=${form_value("urn:ietf:params:oauth:grant-type:jwt-bearer")}&assertion=${unsigned}.${std.enc.base64_str(signature.view_of(), std.enc.Base64.UrlNoPad)}")
+}
+
+fn url_base64(text: str) -> str {
+    std.enc.base64_str(std.bytes.of_str(text).view_of(), std.enc.Base64.UrlNoPad)
+}
+
+fn form_value(text: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, text, std.enc.PercentSet.Component)
+    // Forms write a space as a plus, and these four aren't left alone as in an address.
+    out.replace("%20", "+").replace("!", "%21").replace("'", "%27").replace("(", "%28").replace(")", "%29").replace("~", "%7E")
+}
+
+/// Where the login is: the file named in the environment, or the one gcloud writes.
+pub fn google_login_file() -> str needs { std.sys.Env } {
+    let named = std.sys.Env.var("GOOGLE_APPLICATION_CREDENTIALS") ?? ""
+    if !named.is_empty() {
+        return named
+    }
+    let folder = std.sys.Env.var("CLOUDSDK_CONFIG") ?? ""
+    if folder.is_empty() {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home.is_empty() {
+            return ""
+        }
+        folder = "${home}/.config/gcloud"
+    }
+    "${folder}/application_default_credentials.json"
+}
+
+/// A token for the login in `file`: the one in `kept` while it's good, or a new one.
+fn google_token(file: str, kept: GoogleToken) -> Result<GoogleToken, str> needs { Fetch, std.sys.Fs, std.sys.Clock } {
+    let text = std.sys.Fs.read_text(file) ?? return Result.Err("Can't read the Google login in ${file}. ${LOGIN_AGAIN}")
+    let login = std.json.Value.parse(text) ?? return Result.Err("The Google login in ${file} is not JSON.")
+    let mark = "${file} ${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text).view_of()))}"
+    let now_s = (std.time.wall_ns() / 1_000_000_000).to_u64()
+    if kept.login == mark && kept.ends_at > now_s + TOKEN_MARGIN_S {
+        return Result.Ok(kept.clone())
+    }
+    let form = match google_token_form(login, now_s) {
+        .Ok(form) => form.clone(),
+        .Err(why) => return Result.Err("Can't use the Google login in ${file}: ${why}."),
+    }
+    let answer = fetch_with_retry(FetchRequest { url: GOOGLE_TOKEN_URL, form })
+    if answer.failure is .Some(why) {
+        // In these words a prompt is tried again.
+        return Result.Err("Connection error: Google's sign-in didn't answer (${why})")
+    }
+    let said = std.json.Value.parse(answer.body) ?? std.json.Value.Null
+    let token = litellm_string_field(said, "access_token")
+    if token.is_empty() {
+        let (problem, more) = (litellm_string_field(said, "error"), litellm_string_field(said, "error_description"))
+        let why = if problem.is_empty() { "HTTP ${answer.status}" } else if more.is_empty() { problem } else { "${problem}: ${more}" }
+        let again = if problem == "invalid_grant" && litellm_string_field(login, "type") == "authorized_user" { " ${LOGIN_AGAIN}" } else { "" }
+        return Result.Err("Google refused the login in ${file} (${why}).${again}")
+    }
+    Result.Ok(GoogleToken {
+        login: mark,
+        token,
+        ends_at: now_s + litellm_u64_field(said, "expires_in"),
+        pays: litellm_string_field(login, "quota_project_id"),
+    })
+}
+
+/// Puts a token into each request that asks for a login, and sends it on. A token serves until shortly
+/// before it runs out, and is never written down. `file` is from [`google_login_file`]: a
+/// request can be on another thread, where the environment can't be read.
+pub layer Wire.SignedIn(file: str): Wire needs { Wire, Fetch, std.sys.Fs, std.sys.Clock } {
+    let kept: std.sync.Shared<std.sync.Mutex<GoogleToken>> = std.sync.Shared.new_mutex(GoogleToken {})
+
+    fn send(request: WireRequest, on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        if !request.google_login {
+            return Wire.send(request, on_event)
+        }
+        let found = match google_token(file, kept.with_mutex { one => one.clone() }) {
+            .Ok(token) => token.clone(),
+            .Err(why) => return WireOutcome { failure: Option.Some(why) },
+        }
+        kept.with_mutex { one => one = found.clone() }
+        let headers = request.headers.clone()
+        if !has_header(headers, "authorization") {
+            headers.push(("authorization", "Bearer ${found.token}"))
+        }
+        if !found.pays.is_empty() && !has_header(headers, "x-goog-user-project") {
+            headers.push(("x-goog-user-project", found.pays))
+        }
+        let outcome = Wire.send(WireRequest { headers, ..request.clone() }, on_event)
+        if outcome.status == 401 {
+            // Taken back early. The next request gets another.
+            kept.with_mutex { one => one = GoogleToken {} }
+        }
+        outcome
+    }
+}
+
+fn has_header(headers: Vec<(str, str)>, name: str) -> bool {
+    headers.any({ header => std.text.lower(header.0) == name })
+}
