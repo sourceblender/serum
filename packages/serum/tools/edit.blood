@@ -1,0 +1,140 @@
+/// serum.tools — the `edit` tool (pi `core/tools/edit.ts`).
+namespace serum.tools
+
+/// The declaration the model sees.
+pub fn edit_tool() -> serum.agent.AgentTool {
+    serum.agent.AgentTool {
+        name: "edit",
+        label: "edit",
+        description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+        parameters: schema(r#"{"type":"object","required":["path","edits"],"properties":{"path":{"type":"string","description":"Path to the file to edit (relative or absolute)"},"edits":{"type":"array","items":{"type":"object","required":["oldText","newText"],"properties":{"oldText":{"type":"string","description":"Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."},"newText":{"type":"string","description":"Replacement text for this targeted edit."}}},"description":"One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."}}}"#),
+        snippet: .Some("Make precise file edits with exact text replacement, including multiple disjoint edits in one call"),
+        guidelines: [
+            "Use edit for targeted changes. Batch changes to one file in a single call.",
+            "Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+        ],
+    }
+}
+
+/// Folds the other shapes models send into `edits`: the list as JSON text, one edit without a list,
+/// and `oldText`/`newText` beside `path`, as in old sessions.
+pub fn prepare_edit(args: std.json.Value) -> std.json.Value {
+    let std.json.Value.Object { keys, values } = args else { return args.clone() }
+    let edits: Option<std.json.Value> = .None
+    if args.get_first_view("edits") is .Some(given) {
+        edits = .Some(edit_list(given))
+    }
+    let loose = is_edit(args)
+    if loose {
+        let list = if edits is .Some(std.json.Value.List { items }) { items.clone() } else { std.buf.new<std.json.Value>() }
+        let one_keys: buf<str> = std.buf.new<str>()
+        let one_values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for name in ["oldText", "newText"] {
+            one_keys.push(name.clone())
+            one_values.push(std.json.Value.Str { value: text_argument(args, name) })
+        }
+        list.push(std.json.Value.Object { keys: one_keys, values: one_values })
+        edits = .Some(std.json.Value.List { items: list })
+    }
+    let out_keys: buf<str> = std.buf.new<str>()
+    let out_values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        if keys[i] != "edits" && !(loose && (keys[i] == "oldText" || keys[i] == "newText")) {
+            out_keys.push(keys[i].clone())
+            out_values.push(values[i].clone())
+        }
+    }
+    if edits is .Some(list) {
+        out_keys.push("edits")
+        out_values.push(list.clone())
+    }
+    std.json.Value.Object { keys: out_keys, values: out_values }
+}
+
+fn edit_list(given: std.json.Value) -> std.json.Value {
+    let parsed = if given.as_str() is .Some(text) {
+        std.json.Value.parse(text) catch { std.json.Bad { .. } => given.clone() }
+    } else {
+        given.clone()
+    }
+    if parsed.is_array() {
+        return parsed
+    }
+    if !is_edit(parsed) {
+        return given.clone()
+    }
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    items.push(parsed)
+    std.json.Value.List { items }
+}
+
+fn is_edit(value: std.json.Value) -> bool {
+    for name in ["oldText", "newText"] {
+        let is_text = if value.get_first_view(name) is .Some(text) { text.is_str() } else { false }
+        if !is_text {
+            return false
+        }
+    }
+    true
+}
+
+/// Makes every edit of the call, or none.
+pub fn edit_file(args: std.json.Value, place: Place) -> serum.agent.AgentToolResult needs { std.sys.Fs } fails { serum.agent.ToolError } {
+    let edits: Vec<TextEdit> = []
+    if args.get_first_view("edits") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(one) {
+                edits.push(TextEdit { old_text: text_argument(one, "oldText"), new_text: text_argument(one, "newText") })
+            }
+        }
+    }
+    if edits.is_empty() {
+        fail serum.agent.ToolError { message: "Edit tool input is invalid. edits must contain at least one replacement." }
+    }
+
+    let file = find_editable(text_argument(args, "path"), place)?
+    let bytes = std.sys.Fs.read(file.absolute) catch { e => fail io_failure(e, "read") }
+    // Pi decodes such a file with replacement characters and writes those back over the original bytes.
+    let raw = std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => fail serum.agent.ToolError {
+            message: "Could not edit file: ${file.spelling}. It is not UTF-8 text.",
+        }
+    }
+    let mark = if raw.starts_with("\u{FEFF}") { "\u{FEFF}" } else { "" }
+    let original = raw[mark.len()..].clone()
+    let content = to_lf(original)
+    let edited = apply_edits(content, edits, file.spelling)?
+    // Before writing, so nothing can fail once the file has changed.
+    let details = schema(std.json.encode(diff_edit(file.spelling, content, edited.text, edited.replacements)))
+    let text = if original == content { edited.text.clone() } else { replace_in_original(original, edited.replacements) }
+    write_in_place(file.absolute, "$mark$text")?
+    serum.agent.AgentToolResult {
+        content: [serum.ai.UserBlock.Text { text: "Successfully replaced ${edits.len()} block(s) in ${file.spelling}." }],
+        details,
+    }
+}
+
+/// The first of `path`'s candidates that names an entry, if it can be read and written.
+fn find_editable(path: str, place: Place) -> PathCandidate needs { std.sys.Fs } fails { serum.agent.ToolError } {
+    let candidates = read_candidates(path, place)?
+    let file = find_entry(candidates) catch {
+        Unreachable { candidate, error } => fail not_editable(candidate, error)
+    }
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file.absolute)) catch { e => fail not_editable(file, e) }
+    if stat.kind == std.sys.FileKind.Dir {
+        fail io_failure(std.sys.IoError { kind: std.sys.IoKind.IsDir, path: "" }, "read")
+    }
+    if stat.kind != std.sys.FileKind.File {
+        fail serum.agent.ToolError { message: "Could not edit file: ${file.spelling}. It is not a regular file." }
+    }
+    // Opens without changing anything, to learn whether it may.
+    let fd = std.sys.Fs.open(file.absolute, std.sys.OpenHow.ReadWrite) catch { e => fail not_editable(file, e) }
+    let _ = try std.sys.Fs.close(move fd)
+    file
+}
+
+fn not_editable(file: PathCandidate, error: std.sys.IoError) -> serum.agent.ToolError {
+    let reason = io_reason(error)
+    let code = reason[0..reason.find(":") catch { NotFound => reason.len() }]
+    serum.agent.ToolError { message: "Could not edit file: ${file.spelling}. Error code: $code." }
+}

@@ -32,18 +32,18 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W15 | todo | The edit tool takes `path` and an `edits` list of `oldText`/`newText` pairs and applies them all in one call | - | ca/tools | - |
-| W16 | todo | Every edit is matched against the original file, not against the result of earlier edits in the same call | - | ca/tools | - |
-| W17 | todo | Edit is all-or-nothing: if any edit fails, the file is left unchanged | - | ca/tools | - |
-| W18 | todo | Edit fails with a specific message when `oldText` is missing from the file, occurs more than once, is empty, overlaps another edit, or changes nothing | - | ca/tools | - |
-| W19 | todo | Edit fails with `Could not edit file: PATH` and the error code when the file is missing or not accessible | - | ca/tools, ca/edit-tool-diff-before-write | - |
-| W20 | todo | When no exact match exists, edit retries with fuzzy matching that ignores trailing whitespace, smart quotes, dash variants, Unicode spaces and compatibility forms | - | ca/tools | Unicode NFKC normalisation |
-| W21 | todo | Edit keeps a byte order mark and the file's CRLF or LF line endings | - | ca/tools | - |
-| W22 | todo | Edit still accepts old call shapes: top-level `oldText`/`newText`, a single edit object, or `edits` as a JSON string | - | ca/edit-tool-legacy-input, ca/tools | needed for resumed old sessions |
-| W23 | todo | A successful edit answers `Successfully replaced N block(s) in PATH.` and carries a display diff, a unified patch and the first changed line in details | - | ca/tools, ca/edit-diff-window | - |
-| W24 | todo | The edit diff is computed before the file is written | - | ca/edit-tool-diff-before-write | - |
+| W15 | matched | The edit tool takes `path` and an `edits` list of `oldText`/`newText` pairs and applies them all in one call | - | ca/tools | `edits all match the file as it was, and the rest keeps its bytes` |
+| W16 | matched | Every edit is matched against the original file, not against the result of earlier edits in the same call | - | ca/tools | `edits all match the file as it was, and the rest keeps its bytes` |
+| W17 | matched | Edit is all-or-nothing: if any edit fails, the file is left unchanged | - | ca/tools | `an edit that can't be made says why`; the file is written once, after every edit matched |
+| W18 | matched | Edit fails with a specific message when `oldText` is missing from the file, occurs more than once, is empty, overlaps another edit, or changes nothing | - | ca/tools | `an edit that can't be made says why` |
+| W19 | different | Edit fails with `Could not edit file: PATH` and the error code when the file is missing or not accessible | - | ca/tools, ca/edit-tool-diff-before-write | `a file that can't be edited is left alone, with the reason`; also refuses files that aren't UTF-8, see CLONE-MAP |
+| W20 | matched | When no exact match exists, edit retries with fuzzy matching that ignores trailing whitespace, smart quotes, dash variants, Unicode spaces and compatibility forms | - | ca/tools | `text that is only nearly there is found, and only its lines change` |
+| W21 | matched | Edit keeps a byte order mark and the file's CRLF or LF line endings | - | ca/tools | `edits all match the file as it was, and the rest keeps its bytes`; `the edit tool changes the file, keeps its byte order mark and reports the diff` |
+| W22 | matched | Edit still accepts old call shapes: top-level `oldText`/`newText`, a single edit object, or `edits` as a JSON string | - | ca/edit-tool-legacy-input, ca/tools | `other shapes models send become a list of edits` |
+| W23 | matched | A successful edit answers `Successfully replaced N block(s) in PATH.` and carries a display diff, a unified patch and the first changed line in details | - | ca/tools, ca/edit-diff-window | `the edit tool changes the file, keeps its byte order mark and reports the diff` |
+| W24 | matched | The edit diff is computed before the file is written | - | ca/edit-tool-diff-before-write | the diff is made before the write in `edit_file` |
 | W25 | todo | The edit display shows a diff preview while arguments stream and does not force a full screen redraw when the result arrives | - | ca/edit-tool-no-full-redraw, ca/tool-execution-component | terminal rendering |
-| W26 | todo | Edit diffs show changed lines with limited surrounding context and stay correct in large files | - | ca/edit-diff-window, ca/diff | - |
+| W26 | matched | Edit diffs show changed lines with limited surrounding context and stay correct in large files | - | ca/edit-diff-window, ca/diff | `the diff shows changes with four lines around them, and one mark for lines left out` |
 
 ## Tool bash
 

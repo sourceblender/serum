@@ -194,6 +194,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   loop runs calls that share one in order. Two divergences:
   - A call waits as a whole, so it also starts looking its file up only when its turn comes.
   - Two calls that share no file still wait for each other when a third shares a file with both.
+  - pi's queue covers every session in the process; this order covers the calls of one message. It
+    matters once one process runs several sessions.
 - 2026-12-31 — `serum.schema`: **JSON Schema (drafts 2020-12 and 7) with pi's messages and argument
   repair** (pi `packages/schema`). `packages/schema/fixtures/` holds pi's answers to the JSON Schema
   project's test suite and to every call pi's own schema tests make. Divergences:
@@ -208,3 +210,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Patterns are JavaScript's, translated for Blood's `regex`. One that needs lookaround or a
     back-reference stops at a step limit and then doesn't match, where JavaScript would hang. The reason
     given for a malformed pattern is in Blood's words.
+- 2026-12-31 — `serum.tools`: **`edit`** (pi `core/tools/{edit,edit-diff}.ts`). 30,000 random edits gave
+  pi's result, diff, patch or error, byte for byte. The line diff follows the `diff` package pi uses,
+  since another shortest diff can line up differently. Blood has no NFKC, so
+  `tools/unicode_table.blood` is generated. Divergences:
+  - A file that isn't UTF-8 is refused. Pi writes replacement characters over the bytes it can't read.
+  - A pipe or device is refused; pi tries to read it.
+  - The streaming preview belongs to the TUI and isn't here yet.

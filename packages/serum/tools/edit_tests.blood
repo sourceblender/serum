@@ -1,0 +1,169 @@
+/// Mirrors the edit cases of pi `test/tools.test.ts`, `test/edit-tool-legacy-input.test.ts` and
+/// `test/edit-diff-window.test.ts`.
+namespace serum.tools
+
+struct EditCase {
+    file: str,
+    edits: Vec<(str, str)>,
+    want: str,
+}
+
+fn edits_of(pairs: Vec<(str, str)>) -> Vec<TextEdit> {
+    let edits: Vec<TextEdit> = []
+    for (old_text, new_text) in pairs {
+        edits.push(TextEdit { old_text: old_text.clone(), new_text: new_text.clone() })
+    }
+    edits
+}
+
+/// What the file holds after the edits, or the error text.
+fn after_edits(file: str, pairs: Vec<(str, str)>) -> str {
+    let content = to_lf(file)
+    let edited: std.Result<EditedText, serum.agent.ToolError> = try apply_edits(content, edits_of(pairs), "a.txt")
+    match edited {
+        .Ok(e) => replace_in_original(file, e.replacements),
+        .Err(e) => "error: ${e.message}",
+    }
+}
+
+fn assert_edits(rows: Vec<EditCase>) needs { std.test.Asserts } {
+    for row in rows {
+        std.test.assert_eq_str(row.file, after_edits(row.file, row.edits), row.want)
+    }
+}
+
+test "edits all match the file as it was, and the rest keeps its bytes" {
+    assert_edits([
+        EditCase { file: "alpha\nbeta\ngamma\n", edits: [("gamma\n", "GAMMA\n"), ("alpha\n", "ALPHA\n")], want: "ALPHA\nbeta\nGAMMA\n" },
+        EditCase { file: "foo\nbar\nbaz\n", edits: [("foo\n", "foo bar\n"), ("bar\n", "BAR\n")], want: "foo bar\nBAR\nbaz\n" },
+        EditCase { file: "one\r\ntwo\r\nthree\n", edits: [("two", "2\n2b")], want: "one\r\n2\r\n2b\r\nthree\n" },
+        EditCase { file: "one\rtwo\r", edits: [("two\n", "2\n3\n")], want: "one\r2\r3\r" },
+        EditCase { file: "a\rb\nc\n", edits: [("b", "\nb")], want: "a\r\n\nb\nc\n" },
+    ])
+}
+
+test "text that is only nearly there is found, and only its lines change" {
+    assert_edits([
+        EditCase { file: "x = 1;  \ny = 2;  \n", edits: [("x = 1;\ny", "z")], want: "z = 2;\n" },
+        EditCase { file: "keep “this”  \nsay “hi”\n", edits: [("say \"hi\"", "say \"yo\"")], want: "keep “this”  \nsay \"yo\"\n" },
+        EditCase { file: "a — b\u{A0}c…\n", edits: [("a - b c...", "d")], want: "d\n" },
+        EditCase { file: "ｆｕｌｌ ①\n", edits: [("full 1", "done")], want: "done\n" },
+    ])
+}
+
+test "an edit that can't be made says why" {
+    let more = "Please provide more context to make it unique."
+    assert_edits([
+        EditCase { file: "Hello\n", edits: [("nothing", "x")], want: "error: Could not find the exact text in a.txt. The old text must match exactly including all whitespace and newlines." },
+        EditCase { file: "a\nb\n", edits: [("a", "A"), ("zz", "Z")], want: "error: Could not find edits[1] in a.txt. The oldText must match exactly including all whitespace and newlines." },
+        EditCase { file: "foo foo foo", edits: [("foo", "bar")], want: "error: Found 3 occurrences of the text in a.txt. The text must be unique. $more" },
+        // Counted as loosely as text is looked for.
+        EditCase { file: "say \"hi\"\nsay “hi”\n", edits: [("say \"hi\"", "x"), ("zz", "")], want: "error: Found 2 occurrences of edits[0] in a.txt. Each oldText must be unique. $more" },
+        EditCase { file: "a", edits: [("", "x")], want: "error: oldText must not be empty in a.txt." },
+        EditCase { file: "a", edits: [("a", "b"), ("", "x")], want: "error: edits[1].oldText must not be empty in a.txt." },
+        EditCase { file: "one\ntwo\nthree\n", edits: [("two\nthree\n", "x"), ("one\ntwo\n", "y")], want: "error: edits[1] and edits[0] overlap in a.txt. Merge them into one edit or target disjoint regions." },
+        EditCase { file: "a\n", edits: [("a", "a")], want: "error: No changes made to a.txt. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected." },
+    ])
+}
+
+test "the diff shows changes with four lines around them, and one mark for lines left out" {
+    let file = "${numbered(120)}\n"
+    let edited = apply_edits(file, edits_of([("Line 10\n", "ten\n"), ("Line 100\n", "")]), "a.txt")?
+    let d = diff_edit("a.txt", file, edited.text, edited.replacements)
+    assert d.first_changed_line == 10
+    assert d.diff == """
+             ...
+           6 Line 6
+           7 Line 7
+           8 Line 8
+           9 Line 9
+        - 10 Line 10
+        + 10 ten
+          11 Line 11
+          12 Line 12
+          13 Line 13
+          14 Line 14
+             ...
+          96 Line 96
+          97 Line 97
+          98 Line 98
+          99 Line 99
+        -100 Line 100
+         101 Line 101
+         102 Line 102
+         103 Line 103
+         104 Line 104
+             ...
+        """.trim_end()
+    let lines = d.patch.split("\n")
+    assert lines[0] == "--- a.txt" && lines[1] == "+++ a.txt"
+    assert lines.filter { line => line.starts_with("@@") } == ["@@ -6,9 +6,9 @@", "@@ -96,9 +96,8 @@"]
+}
+
+test "a patch says when a file has no line break at its end" {
+    let edited = apply_edits("a", edits_of([("a", "b\n")]), "a.txt")?
+    let d = diff_edit("a.txt", "a", edited.text, edited.replacements)
+    assert d.patch == "--- a.txt\n+++ a.txt\n@@ -1,1 +1,1 @@\n-a\n\\ No newline at end of file\n+b\n"
+}
+
+test "other shapes models send become a list of edits" {
+    let one = r#"{"oldText":"a","newText":"b"}"#
+    let two = r#"{"oldText":"c","newText":"d"}"#
+    let quoted = std.json.encode("[$one]")
+    let rows = [
+        ("{\"path\":\"f\",\"oldText\":\"a\",\"newText\":\"b\"}", "{\"path\":\"f\",\"edits\":[$one]}"),
+        ("{\"path\":\"f\",\"edits\":[$one],\"oldText\":\"c\",\"newText\":\"d\"}", "{\"path\":\"f\",\"edits\":[$one,$two]}"),
+        ("{\"path\":\"f\",\"edits\":$quoted}", "{\"path\":\"f\",\"edits\":[$one]}"),
+        ("{\"path\":\"f\",\"edits\":$one}", "{\"path\":\"f\",\"edits\":[$one]}"),
+        ("{\"path\":\"f\",\"edits\":${std.json.encode(one)}}", "{\"path\":\"f\",\"edits\":[$one]}"),
+        ("{\"path\":\"f\",\"edits\":\"not json\"}", "{\"path\":\"f\",\"edits\":\"not json\"}"),
+        ("{\"path\":\"f\",\"edits\":[$one]}", "{\"path\":\"f\",\"edits\":[$one]}"),
+        ("null", "null"),
+        ("\"garbage\"", "\"garbage\""),
+    ]
+    for (given, want) in rows {
+        std.test.assert_eq_str(given, prepare_edit(schema(given)).encode(), want)
+    }
+}
+
+/// Runs an edit of `path` in `place` that turns `a` into `b`.
+fn edit_a(path: str, place: Place) -> std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> needs { std.sys.Fs } {
+    try edit_file(schema("{\"path\":${std.json.encode(path)},\"edits\":[{\"oldText\":\"a\",\"newText\":\"b\"}]}"), place)
+}
+
+test "the edit tool changes the file, keeps its byte order mark and reports the diff" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.write_text("/work/it\u{2019}s.txt", "\u{FEFF}a\r\nc\r\n")?
+        let place = Place { cwd: "/work", home: "/home/me" }
+        let result = edit_a("it's.txt", place)?
+        assert serum.ai.user_block_text(result.content) == "Successfully replaced 1 block(s) in it\u{2019}s.txt."
+        assert std.sys.Fs.read_text("/work/it\u{2019}s.txt")? == "\u{FEFF}b\r\nc\r\n"
+        let patch = "--- it\u{2019}s.txt\n+++ it\u{2019}s.txt\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n"
+        assert result.details.encode() == "{\"diff\":\"-1 a\\n+1 b\\n 2 c\",\"patch\":${std.json.encode(patch)},\"firstChangedLine\":1}"
+        let empty: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError> = try edit_file(schema(r#"{"path":"x","edits":[]}"#), place)
+        assert shown(empty) == "error: Edit tool input is invalid. edits must contain at least one replacement."
+    }
+}
+
+test "a file that can't be edited is left alone, with the reason" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("serum-edit")?
+        let place = Place { cwd: dir.path(), home: "/nowhere" }
+        let latin = std.path.join(dir.path(), "latin.txt")
+        let made: Option<()> = try std.sys.Fs.write(latin, [0x61u8, 0x20, 0xE9].to_vec())
+        let missing = shown(edit_a("missing.txt", place))
+        let folder = shown(edit_a(".", place))
+        let not_utf8 = shown(edit_a("latin.txt", place))
+        let still: Option<Vec<u8>> = try std.sys.Fs.read(latin)
+        let locked: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command { args: ["444", latin], ..std.sys.command("chmod") })
+        let read_only = shown(edit_a("latin.txt", place))
+        dir.close_quiet()
+        assert made is .Some(_) && locked is .Some(_)
+        assert missing == "error: Could not edit file: missing.txt. Error code: ENOENT."
+        assert folder == "error: EISDIR: illegal operation on a directory, read"
+        assert not_utf8 == "error: Could not edit file: latin.txt. It is not UTF-8 text."
+        assert still is .Some(bytes) && bytes == [0x61u8, 0x20, 0xE9]
+        assert read_only == "error: Could not edit file: latin.txt. Error code: EACCES."
+    }
+}
