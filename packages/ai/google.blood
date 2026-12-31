@@ -1,0 +1,603 @@
+/// serum.ai — Google's Gemini API (pi `api/google-generative-ai.ts`, `api/google-shared.ts` and
+/// `api/google-model-id.ts`).
+///
+/// The request, the rules for each model and the reading of a stream are borrowed from pi-blood's
+/// [google.blood](https://github.com/arhen/pi-blood/blob/29ad5c4/src/google.blood) (MIT, see
+/// `LICENSE-Pi`), and refitted to this package's types and checked against pi. What Pi has and this
+/// doesn't yet is in docs/CLONE-MAP.md.
+///
+/// Gemini signs its texts, its thinking and its tool calls, and wants each signature back in its place.
+namespace serum.ai
+
+/// What a model takes (pi `GoogleCompat`). `None` goes by the model's id.
+@derive(Copy, std.Eq)
+pub struct GeminiCompat {
+    /// Thinking is a level, not a number of tokens.
+    pub thinking_level: Option<bool> = Option.None,
+    /// Calls and their results carry the call's id.
+    pub call_ids: Option<bool> = Option.None,
+}
+
+// ---------------------------------------------------------------------------
+// What each model takes
+// ---------------------------------------------------------------------------
+
+/// The major version in a Gemini model's id: 4 for `gemini-4-argon`, also behind a host's prefix.
+fn gemini_version(id: str) -> Option<u64> {
+    let low = std.text.lower(id)
+    let from: u64 = 0
+    loop {
+        let found = low.find_from("gemini", from) catch { std.NotFound => return Option.None }
+        from = found + 6
+        let at = if low[from..].starts_with("-live") { from + 5 } else { from }
+        if at >= low.len() || low.byte(at) != '-' {
+            continue
+        }
+        let end = digits_end(low, at + 1)
+        if end > at + 1 {
+            // A version too long for a number is a new one all the same.
+            return Option.Some(std.num.parse_u64(low[at + 1..end]) ?? std.u64.MAX)
+        }
+    }
+}
+
+fn digits_end(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' {
+        end += 1
+    }
+    end
+}
+
+fn is_gemini_3_or_later(id: str) -> bool {
+    (gemini_version(id) ?? 0) >= 3
+}
+
+/// Whether the id names a model that takes a thinking level: Gemini 3 Pro and Flash, Gemini 4 and later,
+/// and Gemma 4.
+fn named_for_levels(id: str) -> bool {
+    let low = std.text.lower(id)
+    if (gemini_version(low) ?? 0) >= 4 || names_any(low, ["gemma-4", "gemma4"]) || low == "gemini-flash-latest" || low == "gemini-flash-lite-latest" {
+        return true
+    }
+    let from: u64 = 0
+    loop {
+        let found = low.find_from("gemini-3", from) catch { std.NotFound => return false }
+        from = found + 8
+        let rest = if from < low.len() && low.byte(from) == '.' && digits_end(low, from + 1) > from + 1 { digits_end(low, from + 1) } else { from }
+        if low[rest..].starts_with("-pro") || low[rest..].starts_with("-flash") {
+            return true
+        }
+    }
+}
+
+fn takes_levels(model: Model) -> bool {
+    model.gemini_compat.thinking_level ?? named_for_levels(model.id)
+}
+
+fn takes_call_ids(model: Model) -> bool {
+    model.gemini_compat.call_ids ?? (model.id.starts_with("claude-") || model.id.starts_with("gpt-oss-") || is_gemini_3_or_later(model.id))
+}
+
+/// The thinking levels models.dev lists, and Gemma 4's own (pi `googleThinkingLevels`).
+fn gemini_levels(id: str, efforts: Vec<LevelWord>) -> Vec<LevelWord> {
+    if !efforts.is_empty() || !names_any(std.text.lower(id), ["gemma-4", "gemma4"]) {
+        return efforts.clone()
+    }
+    with_levels(without_levels(["off", "low", "medium"]), [
+        LevelWord { level: "minimal", word: Option.Some("MINIMAL") },
+        LevelWord { level: "high", word: Option.Some("HIGH") },
+    ])
+}
+
+/// Some ids have no version, such as `gemini-helium`. Levels on models.dev give those away.
+fn gemini_compat(model: Model) -> GeminiCompat {
+    let has_levels = !model.thinking_level_map.is_empty()
+    GeminiCompat {
+        thinking_level: Option.Some(has_levels || named_for_levels(model.id)),
+        call_ids: Option.Some(is_gemini_3_or_later(model.id) || (has_levels && std.text.lower(model.id).contains("gemini"))),
+    }
+}
+
+/// The most tokens to think with, or -1 to leave it to the model.
+fn gemini_budget(id: str, level: str) -> i64 {
+    let (lite, pro) = (id.contains("2.5-flash-lite"), id.contains("2.5-pro"))
+    if !pro && !id.contains("2.5-flash") {
+        return -1
+    }
+    match level {
+        "minimal" => if lite && !pro { 512 } else { 128 },
+        "low" => 2048,
+        "medium" => 8192,
+        _ => if pro { 32_768 } else { 24_576 },
+    }
+}
+
+/// `thinkingConfig`. `None` for a model that doesn't think.
+fn gemini_thinking(model: Model, options: RequestOptions) -> Option<str> {
+    if model.abilities.reasoning != Option.Some(true) {
+        return Option.None
+    }
+    let asked = clamp_thinking_level(model, options.reasoning_effort ?? "off")
+    let level = std.text.lower(level_word(model, asked))
+    if options.reasoning_effort.is_none() {
+        // One that always thinks gets its lowest level.
+        return Option.Some(if asked == "off" || !takes_levels(model) { "{\"thinkingBudget\":0}" } else { "{\"thinkingLevel\":\"${std.text.upper(level)}\"}" })
+    }
+    if asked == "off" {
+        return Option.Some("{\"thinkingBudget\":0}")
+    }
+    Option.Some(if takes_levels(model) {
+        "{\"includeThoughts\":true,\"thinkingLevel\":\"${std.text.upper(level)}\"}"
+    } else {
+        "{\"includeThoughts\":true,\"thinkingBudget\":${gemini_budget(model.id, level)}}"
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The request
+// ---------------------------------------------------------------------------
+
+fn gemini_headers(model: Model, options: RequestOptions) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("x-goog-api-key", options.api_key.clone())]
+    for header in model.headers {
+        let name = std.text.lower(header.0)
+        out = out.filter { other => other.0 != name }
+        out.push((name, header.1.clone()))
+    }
+    out
+}
+
+/// The JSON body (pi `buildParams`, as Google's SDK sends it).
+pub fn build_gemini_body(model: Model, context: TranscriptContext, options: RequestOptions) -> str {
+    let sent = collapse_system_messages(context.messages)
+    let body = ObjBuilder {}
+    body.set("contents", litellm_json_array(convert_to_contents(model, sent)))
+    if !sent.is_empty() {
+        if sent[0] is Message.System(system) {
+            let prompt = system_message_text(system)
+            if !prompt.is_empty() {
+                body.set("systemInstruction", "{\"parts\":[${gemini_text(prompt)}],\"role\":\"user\"}")
+            }
+        }
+    }
+    let tools = current_tools(context.messages).map { tool =>
+        "{\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"parametersJsonSchema\":${const_as_enum(tool.parameters, false)}}"
+    }
+    if !tools.is_empty() {
+        body.set("tools", "[{\"functionDeclarations\":${litellm_json_array(tools)}}]")
+    }
+    let settings = ObjBuilder {}
+    if options.temperature is .Some(value) {
+        settings.set("temperature", litellm_json_float(value))
+    }
+    let ceiling = if options.max_tokens > 0 { options.max_tokens } else { model.max_tokens ?? 0 }
+    if ceiling > 0 {
+        settings.set("maxOutputTokens", litellm_json_number(fit_answer(model, context.messages, ceiling)))
+    }
+    if gemini_thinking(model, options) is .Some(thinking) {
+        settings.set("thinkingConfig", thinking)
+    }
+    body.set("generationConfig", settings.text())
+    body.text()
+}
+
+/// Keywords that hold a schema, or a list of them.
+const SCHEMA_KEYS: Vec<str> = [
+    "additionalProperties", "unevaluatedProperties", "propertyNames", "items", "prefixItems", "additionalItems", "unevaluatedItems",
+    "contains", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contentSchema",
+]
+
+/// Keywords that hold schemas by name, so the names in them are no keywords.
+const NAMED_SCHEMA_KEYS: Vec<str> = ["properties", "patternProperties", "$$defs", "definitions", "dependentSchemas", "dependencies"]
+
+/// Gemini ignores `const`, but listens to an `enum` of one (pi `rewriteConstAsEnum`).
+fn const_as_enum(schema: std.json.Value, names: bool) -> str {
+    if schema.is_array() {
+        return litellm_json_array(litellm_list_items(schema).map { item => const_as_enum(item, false) })
+    }
+    let .Object { keys, values } = schema else { return schema.encode() }
+    let single = match schema.get_view("const") {
+        .Some(only) => !names && schema.get_view("enum").is_none() && (only.is_str() || only.is_number()),
+        .None => false,
+    }
+    let out = ObjBuilder {}
+    for i in 0..keys.len() {
+        if single && keys[i] == "const" {
+            continue
+        }
+        out.set(keys[i], if names || SCHEMA_KEYS.contains(keys[i]) {
+            const_as_enum(values[i], false)
+        } else if NAMED_SCHEMA_KEYS.contains(keys[i]) {
+            const_as_enum(values[i], true)
+        } else {
+            values[i].encode()
+        })
+    }
+    if single {
+        out.set("enum", "[${inside(schema, "const").encode()}]")
+    }
+    out.text()
+}
+
+fn gemini_text(text: str) -> str {
+    "{\"text\":${litellm_json_string(text)}}"
+}
+
+fn gemini_image(data: str, mime_type: str) -> str {
+    "{\"inlineData\":{\"mimeType\":${litellm_json_string(mime_type)},\"data\":${litellm_json_string(data)}}}"
+}
+
+fn gemini_images(content: Vec<UserBlock>) -> Vec<str> {
+    let out: Vec<str> = []
+    for block in content {
+        if block is .Image { data, mime_type } {
+            out.push(gemini_image(data, mime_type))
+        }
+    }
+    out
+}
+
+/// One turn. `answers` marks the one that takes all results of a reply's calls.
+struct GeminiTurn {
+    role: str,
+    parts: Vec<str>,
+    answers: bool = false,
+}
+
+/// The conversation as `contents` (pi `convertMessages`).
+fn convert_to_contents(model: Model, messages: Vec<Message>) -> Vec<str> {
+    let turns: Vec<GeminiTurn> = []
+    let with_ids = takes_call_ids(model)
+    // Before Gemini 3, a result can't hold an image.
+    let images_inside = match gemini_version(model.id) { .Some(version) => version >= 3, .None => true }
+    for message in transform_messages(messages, model, { id, _ => if with_ids { messages_safe_id(id) } else { id.clone() } }) {
+        match message {
+            .System(_) => (),
+            .User(user) => {
+                let parts: Vec<str> = match user.content {
+                    .Plain { text } => [gemini_text(text)],
+                    .Blocks { blocks } => blocks.map { block =>
+                        match block {
+                            .Text { text } => gemini_text(text),
+                            .Image { data, mime_type } => gemini_image(data, mime_type),
+                        }
+                    },
+                }
+                if !parts.is_empty() {
+                    turns.push(GeminiTurn { role: "user", parts })
+                }
+            }
+            .Assistant(reply) => {
+                let parts = gemini_reply(reply, with_ids)
+                if !parts.is_empty() {
+                    turns.push(GeminiTurn { role: "model", parts })
+                }
+            }
+            .ToolResult(result) => {
+                let text = tool_result_text(result.content).0
+                let images = gemini_images(result.content)
+                let said = if !text.trim().is_empty() { text } else if images.is_empty() { "" } else { "(see attached image)" }
+                let answer = ObjBuilder {}
+                answer.set("name", litellm_json_string(result.tool_name))
+                answer.set("response", "{\"${if result.is_error { "error" } else { "output" }}\":${litellm_json_string(said)}}")
+                if !images.is_empty() && images_inside {
+                    answer.set("parts", litellm_json_array(images))
+                }
+                if with_ids {
+                    answer.set("id", litellm_json_string(result.tool_call_id))
+                }
+                let part = "{\"functionResponse\":${answer.text()}}"
+                let last = turns.len()
+                if last > 0 && turns[last - 1].answers {
+                    turns[last - 1].parts.push(part)
+                } else {
+                    turns.push(GeminiTurn { role: "user", parts: [part], answers: true })
+                }
+                if !images.is_empty() && !images_inside {
+                    let parts: Vec<str> = [gemini_text("Tool result image:")]
+                    for image in images {
+                        parts.push(image.clone())
+                    }
+                    turns.push(GeminiTurn { role: "user", parts })
+                }
+            }
+        }
+    }
+    turns.map { turn => "{\"parts\":${litellm_json_array(turn.parts)},\"role\":\"${turn.role}\"}" }
+}
+
+/// A reply's parts. One without words is left out, unless it is signed: without its signature Gemini
+/// loses its train of thought.
+fn gemini_reply(reply: AssistantMessage, with_ids: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for block in reply.content {
+        let part = ObjBuilder {}
+        let signature = gemini_signature(block)
+        match block {
+            .Text { text, .. } => {
+                if text.trim().is_empty() && signature.is_none() {
+                    continue
+                }
+                part.set("text", litellm_json_string(text))
+            }
+            .Thinking { thinking, .. } => {
+                if thinking.trim().is_empty() && signature.is_none() {
+                    continue
+                }
+                part.set("text", litellm_json_string(thinking))
+                part.set("thought", "true")
+            }
+            .ToolCall { id, name, arguments, .. } => {
+                let call = ObjBuilder {}
+                call.set("args", if arguments.is_object() { arguments.encode() } else { "{}" })
+                if with_ids {
+                    call.set("id", litellm_json_string(id))
+                }
+                call.set("name", litellm_json_string(name))
+                part.set("functionCall", call.text())
+            }
+        }
+        if signature is .Some(proof) {
+            part.set("thoughtSignature", litellm_json_string(proof))
+        }
+        out.push(part.text())
+    }
+    out
+}
+
+/// The block's signature, when it is one: Google refuses anything but base64, standard or URL-safe.
+fn gemini_signature(block: AssistantContent) -> Option<str> {
+    let found = match block {
+        .Text { signature, .. } => signature.clone(),
+        .Thinking { signature, .. } => signature.clone(),
+        .ToolCall { signature, .. } => signature.clone(),
+    }
+    let .Some(text) = found else { return Option.None }
+    if text.is_empty() || text.len() % 4 != 0 {
+        return Option.None
+    }
+    let end = text.len()
+    while end > text.len() - 2 && text.byte(end - 1) == '=' {
+        end -= 1
+    }
+    for i in 0..end {
+        let byte = text.byte(i)
+        let letter = byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9'
+        if !letter && byte != '+' && byte != '/' && byte != '_' && byte != '-' {
+            return Option.None
+        }
+    }
+    Option.Some(text)
+}
+
+// ---------------------------------------------------------------------------
+// The stream
+// ---------------------------------------------------------------------------
+
+/// The one block that can still grow has this slot.
+const GEMINI_OPEN: u64 = 0
+
+/// Why Gemini gave up. Anything not here or in `consume_gemini_event` is new to us.
+const GEMINI_FAILURES: Vec<str> = [
+    "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "SAFETY", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "IMAGE_OTHER",
+    "RECITATION", "FINISH_REASON_UNSPECIFIED", "OTHER", "LANGUAGE", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL",
+    "TOO_MANY_TOOL_CALLS", "NO_IMAGE", "MISSING_THOUGHT_SIGNATURE", "MALFORMED_RESPONSE", "ESCALATION", "PUP_LIMITED_DISABLED", "MODEL_ARMOR",
+]
+
+/// Takes one piece of the answer. False ends the stream.
+fn StreamState.consume_gemini_event(mut state: StreamState, data: str) -> bool {
+    let event = std.json.Value.parse(data) catch {
+        std.json.Bad { .. } => {
+            state.failure = Option.Some("Error reading response: malformed server-sent event JSON.")
+            return false
+        },
+    }
+    if !state.started {
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
+    let problem = inside(event, "error")
+    if problem.is_object() {
+        state.failure = Option.Some("got status: ${litellm_string_field(problem, "status")}. ${event.encode()}")
+        return false
+    }
+    state.pieces += 1
+    let feedback = inside(event, "promptFeedback")
+    if state.blocked.is_none() && !litellm_string_field(feedback, "blockReason").is_empty() {
+        state.blocked = Option.Some(prompt_blocked(feedback))
+    }
+    if (state.response_id ?? "").is_empty() {
+        state.response_id = litellm_string_field_opt(event, "responseId")
+    }
+    let candidates = litellm_list_items(inside(event, "candidates"))
+    if !candidates.is_empty() {
+        for part in litellm_list_items(inside(inside(candidates[0], "content"), "parts")) {
+            state.take_gemini_part(part)
+        }
+        let reason = litellm_string_field(candidates[0], "finishReason")
+        if !reason.is_empty() {
+            state.raw_stop_reason = Option.Some(reason.clone())
+            state.stop_reason = match reason {
+                "STOP" => if state.has_tool_call() { StopReason.ToolUse } else { StopReason.Stop },
+                "MAX_TOKENS" | "CONTINUATION" => StopReason.Length,
+                _ => StopReason.Error,
+            }
+            if state.stop_reason == StopReason.Error && !GEMINI_FAILURES.contains(reason) {
+                state.failure = Option.Some("Unhandled stop reason: ${reason}")
+                return false
+            }
+        }
+    }
+    let raw = inside(event, "usageMetadata")
+    if raw.is_object() {
+        let read = litellm_u64_field(raw, "promptTokenCount")
+        let cache_read = litellm_u64_field(raw, "cachedContentTokenCount")
+        let thoughts = litellm_u64_field(raw, "thoughtsTokenCount")
+        let usage = Usage {
+            // Google counts cached tokens as input too.
+            input: if read > cache_read { read - cache_read } else { 0 },
+            output: litellm_u64_field(raw, "candidatesTokenCount") + thoughts,
+            cache_read,
+            reasoning: Option.Some(thoughts),
+            total_tokens: litellm_u64_field(raw, "totalTokenCount"),
+        }
+        state.set_usage(Usage { cost: calculate_cost(state.request_model, usage), ..usage })
+    }
+    true
+}
+
+/// Text goes on in the open block of its kind. A call comes whole.
+fn StreamState.take_gemini_part(mut state: StreamState, part: std.json.Value) {
+    let signature = litellm_string_field_opt(part, "thoughtSignature").filter({ proof => !proof.is_empty() })
+    if litellm_string_field_opt(part, "text") is .Some(delta) {
+        let kind = if said(part, "thought") == Option.Some(true) { "thinking" } else { "text" }
+        let at = state.gemini_block(kind)
+        state.blocks[at].text.push(delta)
+        if signature.is_some() {
+            state.blocks[at].signature = signature.clone()
+        }
+        state.events.push(if kind == "text" { AssistantEvent.TextDelta { content_index: at, delta } } else { AssistantEvent.ThinkingDelta { content_index: at, delta } })
+    }
+    let call = inside(part, "functionCall")
+    if call.is_object() {
+        state.close_gemini_block()
+        let at = state.blocks.len()
+        let name = litellm_string_field(call, "name")
+        let id = litellm_string_field(call, "id")
+        // Older models give no ids, and some hosts repeat one.
+        if id.is_empty() || state.blocks.any({ block => block.kind == "toolCall" && block.id == id }) {
+            id = "${name}_${state.timestamp}_$at"
+        }
+        let given = inside(call, "args")
+        let args_text = if given.is_object() { given.encode() } else { "{}" }
+        state.blocks.push(Block { kind: "toolCall", id: id.clone(), name: name.clone(), args: litellm_empty_object(), args_text: args_text.clone(), signature })
+        state.events.push(AssistantEvent.ToolcallStart { content_index: at, id, name })
+        state.events.push(AssistantEvent.ToolcallDelta { content_index: at, delta: args_text, identity: Option.None })
+        state.finish_block(at)
+    }
+}
+
+/// Where words of this kind go. Opens a block when the open one is of the other kind.
+fn StreamState.gemini_block(mut state: StreamState, kind: str) -> u64 {
+    if state.open_block_at(GEMINI_OPEN) is .Some(at) && state.blocks[at].kind == kind {
+        return at
+    }
+    state.close_gemini_block()
+    let at = state.blocks.len()
+    state.blocks.push(Block { kind: kind.clone(), stream_index: Option.Some(GEMINI_OPEN) })
+    state.events.push(if kind == "text" { AssistantEvent.TextStart { content_index: at } } else { AssistantEvent.ThinkingStart { content_index: at, signature: Option.None } })
+    at
+}
+
+fn StreamState.close_gemini_block(mut state: StreamState) {
+    if state.open_block_at(GEMINI_OPEN) is .Some(at) {
+        state.finish_block(at)
+        state.blocks[at].stream_index = Option.None
+    }
+}
+
+fn prompt_blocked(feedback: std.json.Value) -> str {
+    let out = "Google prompt blocked: ${litellm_string_field(feedback, "blockReason")}"
+    let more = litellm_string_field(feedback, "blockReasonMessage")
+    if !more.is_empty() {
+        out.push(". $more")
+    }
+    let ratings: Vec<str> = []
+    for rating in litellm_list_items(inside(feedback, "safetyRatings")) {
+        let (category, chance) = (litellm_string_field(rating, "category"), litellm_string_field(rating, "probability"))
+        if !category.is_empty() {
+            ratings.push(if chance.is_empty() { category } else { "$category ($chance)" })
+        }
+    }
+    if !ratings.is_empty() {
+        out.push(". Safety rating${if ratings.len() == 1 { "" } else { "s" }}: ${std.text.join(ratings, ", ")}")
+    }
+    out
+}
+
+fn StreamState.push_gemini_event(mut state: StreamState, data: str) -> ChunkOutcome {
+    let keep = state.consume_gemini_event(data)
+    ChunkOutcome { events: state.take_events(), keep }
+}
+
+/// The end of the stream: the last event says how it went.
+fn StreamState.finish_gemini(mut state: StreamState, outcome: WireOutcome, aborted: bool) -> Settled {
+    let answered = outcome.status >= 200 && outcome.status < 300
+    if !state.started && answered {
+        // It answered, though with nothing to read.
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
+    if answered && !aborted && outcome.failure.is_none() && state.failure.is_none() {
+        state.close_gemini_block()
+    }
+    let trouble: Option<str> = if outcome.failure.is_some() {
+        outcome.failure.clone()
+    } else if !answered {
+        Option.Some("HTTP ${outcome.status} from the provider")
+    } else if state.failure.is_some() {
+        state.failure.clone()
+    } else if state.stop_reason == StopReason.Pending {
+        Option.Some(state.blocked.clone() ?? "Google stream ended without a finish reason after receiving ${state.pieces} ${if state.pieces == 1 { "chunk" } else { "chunks" }}")
+    } else if state.stop_reason == StopReason.Error {
+        Option.Some("Provider stopped with: ${state.raw_stop_reason ?? ""}")
+    } else {
+        Option.None
+    }
+    if aborted {
+        state.abort_event()
+    } else if trouble is .Some(text) {
+        state.fail_event(text)
+    } else {
+        let message = state.partial()
+        state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
+    }
+    Settled { message: state.partial(), tail: state.take_events() }
+}
+
+/// Streams one reply from the Gemini API: every event goes into `events` as it happens, and the final
+/// message comes back.
+pub fn stream_gemini(
+    model: Model,
+    context: TranscriptContext,
+    options: RequestOptions,
+    events: std.sync.Sink<AssistantEvent>,
+) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    let state = std.sync.Shared.new_mutex(StreamState {
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        request_model: model.clone(),
+        timestamp: std.time.wall_ns() / 1_000_000,
+    })
+    let outcome = if options.is_cancelled() {
+        WireOutcome {}
+    } else if options.api_key.is_empty() {
+        WireOutcome { failure: Option.Some("No API key for provider: ${model.provider}") }
+    } else {
+        let request = WireRequest {
+            url: "${model.base_url}/models/${model.id}:streamGenerateContent?alt=sse",
+            body: build_gemini_body(model, context, options),
+            headers: gemini_headers(model, options),
+            allow_http: options.allow_http,
+            allow_private_ips: options.allow_private_ips,
+        }
+        Wire.send(request, |event: http.SseEvent| -> bool {
+            let produced = state.with_mutex { current => current.push_gemini_event(event.data) }
+            for one in produced.events {
+                let _ = events.try_send(one.clone())
+            }
+            produced.keep && !options.is_cancelled()
+        })
+    }
+    let aborted = options.is_cancelled()
+    let settled = state.with_mutex { current => current.finish_gemini(outcome, aborted) }
+    for one in settled.tail {
+        let _ = events.try_send(one.clone())
+    }
+    std.sync.Shared.release_mutex(move state)
+    settled.message
+}
