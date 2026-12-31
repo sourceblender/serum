@@ -1,0 +1,300 @@
+/// serum — a conversation that is going on: one prompt at a time through the agent loop, with everything it
+/// says saved, failed replies asked for again, and the older part summed up when it gets long.
+namespace serum
+
+/// Longest wait for an event before looking for a signal again.
+const LOOK_NS: u64 = 50_000_000
+
+/// The same between two turns, when the loop is about to ask for the conversation.
+const ASK_NS: u64 = 1_000_000
+
+/// A session, and the model and tools that answer in it.
+struct Talk {
+    record: Record,
+    config: LiteLLMConfig,
+    model: serum.ai.Model,
+    tools: Vec<serum.agent.AgentTool>,
+    place: serum.tools.Place,
+    shell: serum.tools.ShellOptions,
+    loop_config: serum.agent.LoopConfig,
+    shortening: Shortening,
+    resources: serum.resources.Resources,
+    /// The user asked for this level now, so it holds from here on in an old session too.
+    level_asked: bool,
+    /// What the user should know about how it was opened.
+    warnings: Vec<str>,
+}
+
+/// Why there is no conversation. The code is for the shell.
+struct NoTalk {
+    message: str,
+    code: u8,
+}
+
+/// Opens the session `options` means, with its model, tools, skills and prompt files. Nothing is sent yet.
+fn open_talk(options: RunOptions) -> Talk needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoTalk, std.sys.IoError } {
+    let tools = selected_tools(options.tool_selection) catch {
+        ToolSelectionError { message } => fail NoTalk { message: "serum: --tools: ${message}", code: 2 },
+    }
+    let here = serum.tools.Place {
+        cwd: std.sys.Fs.resolve(".")?,
+        home: std.sys.Env.var("HOME") ?? "/",
+    }
+    let picked = pick_session(options.session, here) catch {
+        NoSession { message, code } => fail NoTalk { message: if code == 0 { message } else { "serum: ${message}" }, code },
+        error => fail error,
+    }
+    let record = Record { session: picked }
+
+    let config = resolve_config(options.overrides.clone())
+    let asked = ModelAsk {
+        model: options.overrides.model.clone(),
+        provider: options.provider.clone(),
+        thinking: options.thinking.clone(),
+    }
+    let chosen = choose_session_model(config, asked, record.session) catch {
+        NoSuchModel { message } => fail NoTalk { message: "serum: ${message}", code: 2 },
+    }
+    let warnings: Vec<str> = []
+    if chosen.warning is .Some(warning) {
+        warnings.push(warning.clone())
+    }
+
+    // A session keeps working where it was started.
+    let place = serum.tools.Place { cwd: record.session.cwd.clone(), home: here.home }
+    // A path someone typed is from where they are now.
+    let resources = serum.resources.load_resources(options.resources, place, here.cwd, agent_dir())
+    for warning in resources.warnings {
+        warnings.push(warning.clone())
+    }
+
+    let model = chosen.model.clone()
+    let level = run_level(chosen.thinking, model)
+    let shell = serum.tools.ShellOptions {
+        session: .Some(serum.tools.SessionFacts {
+            id: record.session.id.clone(),
+            file: record.session.file.clone(),
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            level: effort_of(level, model) ?? "off",
+        }),
+        ..serum.tools.ShellOptions.from_env()
+    }
+    Talk {
+        config: chosen.config.clone(),
+        model: model.clone(),
+        tools,
+        place,
+        shell,
+        loop_config: serum.agent.LoopConfig {
+            thinking_level: level,
+            model: model.clone(),
+            session_id: .Some(record.session.id.clone()),
+        },
+        shortening: Shortening {
+            model,
+            level,
+            retry: options.retry.clone(),
+            keep: options.keep_tokens,
+            reserve: options.reserve_tokens,
+        },
+        record,
+        resources,
+        level_asked: !chosen.thinking.is_empty() && !chosen.restored_level,
+        warnings,
+    }
+}
+
+/// Notes the model and level in the session and says that it's open. Once, before the first prompt.
+fn Talk.start(mut t: Talk) needs { Show, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let level = effort_of(t.shortening.level, t.model) ?? "off"
+    t.record.settings(t.model, level, t.level_asked)
+    Show.show(TalkEvent.Started { header: t.record.session.header() })
+}
+
+/// Answers what the user typed: a skill or prompt file it names is put in first. Returns when the reply is
+/// there, or won't come. After that the next prompt can be sent.
+fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt) -> Answer needs { serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+    let prompt = serum.resources.with_skill(typed, t.resources.skills.skills) catch {
+        std.sys.IoError { .. } => {
+            Show.show(TalkEvent.Trouble { message: "the skill's file can't be read, so the prompt goes as it is" })
+            typed.clone()
+        }
+    }
+    prompt = serum.resources.with_prompt_file(prompt, t.resources.prompts.prompts)
+
+    let prompts: Vec<serum.ai.Message> = Vec.new()
+    // pi always opens the transcript with a system message (its prompt surface). Until that surface is
+    // ported, Serum's only tells of the skills, and an empty one isn't sent.
+    if t.record.session.context().messages.is_empty() {
+        let sections: Vec<serum.ai.PromptSection> = []
+        if serum.resources.skills_section(t.resources.skills.skills, t.tools.map({ tool => tool.name.clone() })) is .Some(text) {
+            sections.push(serum.ai.PromptSection { name: "skills", text: .Some("<skills>\n$text\n</skills>") })
+        }
+        prompts.push(serum.ai.Message.System(serum.ai.SystemMessage { sections, timestamp: serum.agent.now_ms() }))
+    }
+    prompts.push(serum.ai.Message.User(serum.ai.UserMessage {
+        content: serum.ai.UserContent.Blocks { blocks: [serum.ai.UserBlock.Text { text: prompt }] },
+        timestamp: serum.agent.now_ms(),
+    }))
+    t.answer(prompts, mut interrupt)
+}
+
+/// How a prompt was answered.
+struct Answer {
+    /// The finished messages of the last try.
+    finished: Vec<serum.agent.AgentEvent>,
+    /// The reply was cut off for its length.
+    truncated: bool,
+}
+
+/// Sends `prompts` and stays until the reply is there, or there won't be one.
+fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Interrupt) -> Answer needs { serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+    let cancel = interrupt.run.share()
+    let token = cancel.token()
+    // The loop runs on a thread of its own, while this one saves what it says.
+    let (config, tools, place) = (t.config.clone(), t.tools.clone(), t.place.clone())
+    let (shell, loop_config) = (t.shell.clone(), t.loop_config.clone())
+    let finished: Vec<serum.agent.AgentEvent> = Vec.new()
+    let truncated = false
+    let retries = Retries { policy: t.shortening.retry.clone(), limit: input_limit(t.model) }
+    provide { Stream.Completions(t.config) } {
+        let _ = t.shortening.settle(mut t.record, true, mut interrupt)
+    }
+    t.shortening.recovered = false
+    // What was said so far, without the replies that failed and were asked for again.
+    let transcript = model_messages(t.record.session.context().messages)
+    let started = false
+    loop {
+        let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
+        let event_sink = events.sink()
+        let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+        let ask_sink = asks.sink()
+        let answers: std.sync.Channel<Option<Vec<serum.ai.Message>>> = std.sync.Channel.unbounded()
+        // After a turn the loop asks for the conversation before it goes on.
+        let between_turns = false
+        let retry: Option<Retry> = .None
+        // What the next try goes on from: all that was said, or what a shortening made of it.
+        let said = transcript.clone()
+        scope {
+            let handle: std.tasks.Task<Vec<serum.ai.Message>, std.tasks.NoError> = fork {
+                let event_out = event_sink.share()
+                let context = serum.agent.AgentContext { messages: transcript.clone(), tools: tools.clone() }
+                let messages = provide {
+                    Stream.Completions(config),
+                    serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}, shell),
+                    serum.agent.Hooks.None,
+                    Hooks.Shortened(ask_sink, answers),
+                } {
+                    if !started {
+                        serum.agent.run_agent_loop(prompts.clone(), context, loop_config.clone(), event_out, .Some(token))
+                    } else {
+                        serum.agent.run_agent_loop_continue(context, loop_config.clone(), event_out, .Some(token)) catch {
+                            serum.agent.LoopError { message } => {
+                                let failed = serum.ai.Message.Assistant(serum.ai.AssistantMessage {
+                                    stop_reason: serum.ai.StopReason.Error,
+                                    error_message: .Some(message),
+                                })
+                                let _ = event_out.try_send(serum.agent.AgentEvent.MessageEnd { message: failed.clone() })
+                                [failed].to_vec()
+                            }
+                        }
+                    }
+                }
+                // Closing the channel ends the drain loop below.
+                std.sync.Sink.close(event_out)
+                std.sync.Sink.release(move event_out)
+                messages
+            }
+
+            let open = true
+            while open {
+                let received = events.recv_timeout(if between_turns { ASK_NS } else { LOOK_NS })
+                interrupt.look()
+                // The loop asks after its last event, so by now everything it said is saved.
+                if between_turns && received is .Err(std.sync.RecvTimeoutError.Timeout) && asks.try_recv() is .Ok(_) {
+                    between_turns = false
+                    let shorter = provide { Stream.Completions(t.config) } {
+                        t.shortening.between_turns(mut t.record, mut interrupt)
+                    }
+                    if shorter is .Some(messages) {
+                        said = messages.clone()
+                    }
+                    let _ = answers.try_send(shorter)
+                }
+                if received is .Err(std.sync.RecvTimeoutError.Closed) {
+                    open = false
+                }
+                if received is .Ok(event) {
+                    between_turns = event is serum.agent.AgentEvent.TurnEnd { .. }
+                    if event is serum.agent.AgentEvent.AgentEnd { messages } {
+                        if !interrupt.stopped {
+                            retry = retries.after(messages)
+                        }
+                        Show.show(TalkEvent.AgentEnd { messages: messages.clone(), will_retry: retry.is_some() })
+                    } else {
+                        Show.show(TalkEvent.Agent { event: event.clone() })
+                    }
+                    if event is serum.agent.AgentEvent.MessageEnd { message } {
+                        t.record.message(message)
+                        said.push(message.clone())
+                        if message is serum.ai.Message.Assistant(reply) && reply.stop_reason != serum.ai.StopReason.Error {
+                            if reply.stop_reason != serum.ai.StopReason.Length {
+                                t.shortening.recovered = false
+                            }
+                            if retries.end() is .Some(attempt) {
+                                Show.show(TalkEvent.RetryEnd { attempt: attempt, error: .None })
+                            }
+                        }
+                        finished.push(event)
+                    }
+                }
+            }
+            let _ = std.tasks.Task.join_ok(move handle)
+        }
+        std.sync.Sink.release(move event_sink)
+        std.sync.Channel.release(move events)
+        std.sync.Sink.release(move ask_sink)
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move answers)
+        started = true
+        transcript = said
+
+        let .Some(again) = retry else {
+            let why = first_error(finished)
+            if why.is_some() && retries.end() is .Some(attempt) {
+                Show.show(TalkEvent.RetryEnd { attempt: attempt, error: why })
+            }
+            let ask_again = !interrupt.stopped && provide { Stream.Completions(t.config) } {
+                t.shortening.settle(mut t.record, false, mut interrupt)
+            }
+            if !ask_again || interrupt.stopped {
+                break
+            }
+            finished.clear()
+            transcript = model_messages(t.record.session.context().messages)
+            continue
+        }
+        // The failed reply is the last message. The model isn't shown it.
+        let failed = transcript.pop() catch { NotFound => break }
+        finished.clear()
+        Show.show(TalkEvent.RetryStart { retry: again.clone(), spoke: failed is serum.ai.Message.Assistant(reply) && says_something(reply) })
+        if t.record.hide_reply() is .Some(entry) {
+            Show.show(TalkEvent.EntryAdded { entry })
+        }
+        if !interrupt.wait(again.delay_ms) {
+            if retries.end() is .Some(attempt) {
+                Show.show(TalkEvent.RetryEnd { attempt: attempt, error: .Some("Retry cancelled") })
+            }
+            break
+        }
+    }
+    if !transcript.is_empty() {
+        if transcript[transcript.len() - 1] is serum.ai.Message.Assistant(assistant) {
+            truncated = assistant.stop_reason == serum.ai.StopReason.Length
+        }
+    }
+    std.tasks.CancelSource.close(move cancel)
+    Show.show(TalkEvent.Settled { aborted: interrupt.stopped || was_aborted(finished) })
+    Answer { finished, truncated }
+}

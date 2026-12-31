@@ -9,28 +9,49 @@ namespace serum
 const STOP_GRACE_NS: u64 = 2_000_000_000
 
 linear struct Interrupt {
-    watcher: std.sys.SignalWatcher,
+    /// `None` when a token stops the run.
+    watcher: Option<std.sys.SignalWatcher>,
+    asked: Option<std.tasks.CancelToken>,
     /// Cancels the run.
     run: std.tasks.CancelSource,
     /// The first signal, and when it came.
     got: Option<(std.sys.Signal, u64)>,
+    /// The run has been told to stop.
+    stopped: bool = false,
 }
 
-fn Interrupt.watch() -> Interrupt needs { std.sys.Signals } fails { std.sys.IoError } {
+/// What stops a run.
+enum StopOn {
+    /// Ctrl+C, and a request to end the program.
+    Signals,
+    /// Someone else watches the keys and signals, and cancels this.
+    Token { token: std.tasks.CancelToken },
+}
+
+fn Interrupt.watch(on: StopOn = StopOn.Signals) -> Interrupt needs { std.sys.Signals } fails { std.sys.IoError } {
+    if on is StopOn.Token { token } {
+        return Interrupt { watcher: .None, asked: .Some(token), run: std.tasks.CancelSource.new(), got: .None }
+    }
     let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
-    Interrupt { watcher, run: std.tasks.CancelSource.new(), got: .None }
+    Interrupt { watcher: .Some(move watcher), asked: .None, run: std.tasks.CancelSource.new(), got: .None }
 }
 
 /// Cancels the run at the first signal. Exits at the second, or when the run doesn't finish in time.
-fn Interrupt.look(mut i: Interrupt) needs { std.sys.Clock, std.sys.Process, std.sys.Signals } {
+fn Interrupt.look(mut i: Interrupt) needs { std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
     let now = std.sys.Clock.now()
-    let arrived = std.sys.Signals.try_recv(i.watcher) catch { std.sys.IoError { .. } => .None }
+    if i.asked is .Some(token) && !i.stopped && token.is_cancelled() {
+        i.stopped = true
+        i.run.cancel()
+    }
+    let .Some(watcher) = i.watcher else { return }
+    let arrived = std.sys.Signals.try_recv(watcher) catch { std.sys.IoError { .. } => .None }
     if i.got is .Some((first, at)) {
         if arrived.is_some() || now - at >= STOP_GRACE_NS {
             std.sys.Process.exit(exit_code_of(first))
         }
     } else if arrived is .Some(signal) {
         i.got = .Some((signal, now))
+        i.stopped = true
         i.run.cancel()
     }
 }
@@ -41,8 +62,8 @@ fn Interrupt.wait(mut i: Interrupt, ms: u64) -> bool needs { std.sys.Clock, std.
     loop {
         i.look()
         let now = std.sys.Clock.now()
-        if i.got.is_some() || now >= end {
-            return i.got.is_none()
+        if i.stopped || now >= end {
+            return !i.stopped
         }
         std.tasks.sleep(std.time.Duration { ns: std.num.min(LOOK_NS, end - now).to_i64() }) catch {
             std.tasks.Cancelled => return false,
@@ -52,9 +73,12 @@ fn Interrupt.wait(mut i: Interrupt, ms: u64) -> bool needs { std.sys.Clock, std.
 
 /// Stops watching. The exit code to use when a signal ended the run.
 fn Interrupt.close(move i: Interrupt) -> Option<u8> needs { std.sys.Signals } fails { std.sys.IoError } {
-    let Interrupt { watcher, run, got } = move i
+    let Interrupt { watcher, asked: _, run, got, stopped: _ } = move i
     std.tasks.CancelSource.close(move run)
-    std.sys.Signals.close(move watcher)?
+    match move watcher {
+        .Some(open) => std.sys.Signals.close(move open)?,
+        .None => (),
+    }
     if got is .Some((signal, _)) { .Some(exit_code_of(signal)) } else { .None }
 }
 
