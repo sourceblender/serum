@@ -99,7 +99,7 @@ fn Shortening.look(how: Shortening, session: serum.sessions.Session, prompting: 
     }
     if reply.provider == how.model.provider && reply.model == how.model.id {
         // A count from before an edit says nothing about now. A plain refusal does.
-        let limit = if edited_since { .None } else { input_limit(how.model) }
+        let limit: Option<u64> = if edited_since { .None } else { input_limit(how.model) }
         let too_long = serum.ai.is_context_overflow(reply, limit)
         if too_long || serum.ai.is_recoverable_length(reply, how.model.max_tokens) {
             if reply.stop_reason == serum.ai.StopReason.Stop {
@@ -133,13 +133,8 @@ fn counted_before_summary(context: serum.sessions.Context, index: u64) -> bool {
     if context.entries[0].entry.kind != "compaction" {
         return false
     }
-    let made = saved_time_text(context.entries[0].entry.timestamp)
+    let .Some(made) = serum.sessions.time_ms(context.entries[0].entry.timestamp) else { return false }
     saved_time(context.messages[index]) <= made
-}
-
-fn saved_time_text(text: str) -> i64 {
-    let when = std.time.parse_rfc3339(text) catch { _ => return 0 }
-    when.unix_ns() / 1_000_000
 }
 
 // ---------------------------------------------------------------------------
@@ -276,10 +271,10 @@ fn both_counts(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 }
 
 /// One request for a summary, without tools. Asks again as often as a reply is. `label` starts the errors.
-fn Shortening.ask(how: Shortening, prompt: str, label: str, reason: str, session_id: str, mut interrupt: Interrupt, mut lost: Option<std.sys.IoError>) -> (str, serum.ai.Usage) needs { serum.agent.Stream, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoSummary } {
+fn Shortening.ask(how: Shortening, prompt: str, label: str, reason: str, mut interrupt: Interrupt, mut lost: Option<std.sys.IoError>) -> (str, serum.ai.Usage) needs { serum.agent.Stream, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoSummary } {
     let retries = Retries { policy: how.retry.clone(), limit: input_limit(how.model) }
     loop {
-        let reply = one_reply(how, prompt, session_id, mut interrupt)
+        let reply = one_reply(how, prompt, mut interrupt)
         if reply.stop_reason == serum.ai.StopReason.Aborted || interrupt.got.is_some() {
             fail NoSummary { message: "Compaction cancelled", stopped: true }
         }
@@ -321,7 +316,7 @@ fn Shortening.ask(how: Shortening, prompt: str, label: str, reason: str, session
     }
 }
 
-fn one_reply(how: Shortening, prompt: str, session_id: str, mut interrupt: Interrupt) -> serum.ai.AssistantMessage needs { serum.agent.Stream, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+fn one_reply(how: Shortening, prompt: str, mut interrupt: Interrupt) -> serum.ai.AssistantMessage needs { serum.agent.Stream, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
     let context = serum.ai.normalize_context(serum.ai.Context {
         system_prompt: .Some(SUMMARY_SYSTEM),
         messages: [serum.ai.Message.User(serum.ai.UserMessage {
@@ -330,7 +325,7 @@ fn one_reply(how: Shortening, prompt: str, session_id: str, mut interrupt: Inter
         })],
         tools: [],
     })
-    let options = serum.agent.StreamOptions { thinking_level: how.level, session_id: .Some(session_id.clone()), signal: .Some(interrupt.run.token()) }
+    let options = serum.agent.StreamOptions { thinking_level: how.level, signal: .Some(interrupt.run.token()) }
     let model = how.model.clone()
     let events: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
     let sink = events.sink()
@@ -358,21 +353,21 @@ fn one_reply(how: Shortening, prompt: str, session_id: str, mut interrupt: Inter
 }
 
 /// Writes the summary `plan` asks for, with the files it touched at the end.
-fn Shortening.summary(how: Shortening, plan: serum.sessions.CompactionPlan, focus: Option<str>, reason: str, session_id: str, mut interrupt: Interrupt, mut lost: Option<std.sys.IoError>) -> (str, serum.ai.Usage) needs { serum.agent.Stream, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoSummary } {
-    let text = plan.previous ?? "No prior history."
+fn Shortening.summary(how: Shortening, plan: serum.sessions.CompactionPlan, focus: Option<str>, reason: str, mut interrupt: Interrupt, mut lost: Option<std.sys.IoError>) -> (str, serum.ai.Usage) needs { serum.agent.Stream, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoSummary } {
+    let text: str = plan.previous.clone() ?? "No prior history."
     let usage: Option<serum.ai.Usage> = .None
     if !plan.to_sum_up.is_empty() || plan.turn_start.is_empty() {
-        let (history, spent) = how.ask(summary_prompt(model_messages(plan.to_sum_up), plan.previous, focus), "Summarization", reason, session_id, mut interrupt, mut lost)?
+        let (history, spent) = how.ask(summary_prompt(model_messages(plan.to_sum_up), plan.previous, focus), "Summarization", reason, mut interrupt, mut lost)?
         text = history
         usage = .Some(spent)
     }
     if !plan.turn_start.is_empty() {
-        let (start, spent) = how.ask(turn_start_prompt(model_messages(plan.turn_start), focus), "Turn prefix summarization", reason, session_id, mut interrupt, mut lost)?
+        let (start, spent) = how.ask(turn_start_prompt(model_messages(plan.turn_start), focus), "Turn prefix summarization", reason, mut interrupt, mut lost)?
         text = "$text\n\n---\n\n**Turn Context (split turn):**\n\n$start"
         usage = .Some(if usage is .Some(first) { both_usages(first, spent) } else { spent })
     }
     text.push(file_lists(plan.read_files, plan.modified_files))
-    (text, usage ?? serum.ai.Usage {})
+    (text.clone(), usage.clone() ?? serum.ai.Usage {})
 }
 
 // ---------------------------------------------------------------------------
@@ -381,18 +376,21 @@ fn Shortening.summary(how: Shortening, plan: serum.sessions.CompactionPlan, focu
 
 /// Shortens the conversation of `record`, and says so. `false` when it stayed as it was.
 fn Shortening.run(how: Shortening, mut record: Record, reason: str, will_retry: bool, mut interrupt: Interrupt, mut lost: Option<std.sys.IoError>) -> bool needs { serum.agent.Stream, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    // What couldn't be saved isn't in the session. A shorter conversation made from it would have a hole.
+    if record.failed {
+        return false
+    }
     let .Some(plan) = record.session.plan_compaction(how.keep) else { return false }
     if how.json_mode {
         write_line("{\"type\":\"compaction_start\",\"reason\":${json_string(reason)}}", mut lost)
     } else {
         std.sys.Stdio.eprintln("serum: this conversation is getting long. Summing up the older part.")
     }
-    let session_id = record.session.id.clone()
     let done = Obj {}
     done.set("type", json_string("compaction_end"))
     done.set("reason", json_string(reason))
     let shortened = try {
-        let (summary, usage) = how.summary(plan, .None, reason, session_id, mut interrupt, mut lost)?
+        let (summary, usage) = how.summary(plan, .None, reason, mut interrupt, mut lost)?
         let details = Obj {}
         details.set("readFiles", json_array(plan.read_files.map({ path => json_string(path) })))
         details.set("modifiedFiles", json_array(plan.modified_files.map({ path => json_string(path) })))
@@ -447,6 +445,50 @@ fn Shortening.failed(how: Shortening, mut done: Obj, reason: str, message: str, 
     }
 }
 
+/// Shortens the conversation when it's nearly full. `None` when it stays as it is.
+fn Shortening.between_turns(how: Shortening, mut record: Record, mut interrupt: Interrupt, mut lost: Option<std.sys.IoError>) -> Option<Vec<serum.ai.Message>> needs { serum.agent.Stream, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if interrupt.got.is_some() || !how.is_full(record.session.context_size().tokens) {
+        return .None
+    }
+    let shorter = how.run(mut record, "threshold", false, mut interrupt, mut lost)
+    if shorter { .Some(model_messages(record.session.context().messages)) } else { .None }
+}
+
+/// Looks at the conversation before a prompt or after a run, and shortens it when it has to be. `true` when the
+/// last reply has to be asked for again.
+fn Shortening.settle(mut how: Shortening, mut record: Record, prompting: bool, mut interrupt: Interrupt, mut lost: Option<std.sys.IoError>) -> bool needs { serum.agent.Stream, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    match how.look(record.session, prompting) {
+        Length.Fine => false,
+        Length.Shorten { reason } => {
+            let _ = how.run(mut record, reason, false, mut interrupt, mut lost)
+            false
+        }
+        Length.AskAgain => {
+            how.recovered = true
+            for entry in record.hide_last_reply() {
+                if how.json_mode {
+                    write_line(entry_appended_line(entry), mut lost)
+                }
+            }
+            how.run(mut record, "overflow", true, mut interrupt, mut lost)
+        }
+        Length.GiveUp { message } => {
+            if how.json_mode {
+                let line = Obj {}
+                line.set("type", json_string("compaction_end"))
+                line.set("reason", json_string("overflow"))
+                line.set("aborted", "false")
+                line.set("willRetry", "false")
+                line.set("errorMessage", json_string(message))
+                write_line(line.text(), mut lost)
+            } else {
+                std.sys.Stdio.eprintln("serum: $message")
+            }
+            false
+        }
+    }
+}
+
 /// `text`, which this file has just written.
 fn parsed(text: str) -> std.json.Value {
     std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }
@@ -464,11 +506,12 @@ fn summary_retry_line(retry: Retry) -> str {
 
 /// Lets the run's owner shorten the conversation between two turns: asks, and waits for the messages to go
 /// on with.
-layer Hooks.Shortened(asks: std.sync.Sink<bool>, answers: std.sync.Channel<Vec<serum.ai.Message>>): serum.agent.Hooks needs { serum.agent.Hooks } {
+layer Hooks.Shortened(asks: std.sync.Sink<bool>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks } {
     fn prepare_next_turn(turn: serum.agent.TurnContext) -> serum.agent.TurnUpdate {
         let _ = asks.try_send(true)
-        let messages = answers.recv() catch { std.sync.ChannelClosed => return serum.agent.TurnUpdate {} }
-        serum.agent.TurnUpdate { context: .Some(serum.agent.AgentContext { messages, tools: turn.context.tools }) }
+        let answer = answers.recv() catch { std.sync.ChannelClosed => return serum.agent.TurnUpdate {} }
+        let .Some(messages) = answer else { return serum.agent.TurnUpdate {} }
+        serum.agent.TurnUpdate { context: .Some(serum.agent.AgentContext { messages, tools: turn.context.tools.clone() }) }
     }
 
     ..

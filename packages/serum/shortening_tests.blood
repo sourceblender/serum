@@ -1,0 +1,161 @@
+/// serum — shortening a long conversation: when, what the model is asked, and what's left.
+namespace serum
+
+/// A gateway whose model takes 10,000 tokens.
+layer Fetch.SmallModel: serum.ai.Fetch {
+    fn get(request: serum.ai.FetchRequest) -> serum.ai.Fetched {
+        let _ = request
+        serum.ai.Fetched { status: 200, body: "{\"data\":[{\"model_name\":\"test-model\",\"model_info\":{\"max_input_tokens\":10000,\"max_output_tokens\":4000}}]}" }
+    }
+}
+
+const FULL: u64 = 9_500
+
+/// Runs `asks` one after another with a small model. Turn N of `turns` answers request N.
+fn run_small(asks: Vec<RunOptions>, turns: Vec<Vec<str>>, keep: u64 = 1, mode: str = "json") -> Vec<Shown> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let out: Vec<Shown> = []
+    let script = serum.ai.wire_script_turns(turns.clone())
+    let config = LiteLLMConfig { api_base: BASE, api_key: KEY, model: "test-model" }
+    for ask in asks {
+        let before = script.with_mutex { state => state.requests.len() }
+        let shown = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, Wire.Breaking(script.share()), Fetch.SmallModel, Config.Fixed(config.clone()), std.sys.Process.Test } {
+            let options = RunOptions { overrides: config.clone(), retry: QUICK, mode: mode.clone(), keep_tokens: keep, reserve_tokens: 1000, ..ask.clone() }
+            let code = run(options) catch { std.sys.IoError { .. } => 99u8 }
+            Shown { code, out: std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), err: std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), requests: [] }
+        }
+        let requests = script.with_mutex { state => state.requests.slice(before, state.requests.len()) }
+        out.push(Shown { requests, ..shown })
+    }
+    std.sync.Shared.release_mutex(move script)
+    out
+}
+
+/// One reply of `text`, after a conversation of `tokens`.
+fn reply_turn(text: str, tokens: u64, finish_reason: str = "stop") -> Vec<str> {
+    let finish = "{\"id\":\"c\",\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":${json_string(finish_reason)}}]}"
+    [
+        sse(chunk_with_delta("c", "test-model", "{\"content\":${json_string(text)}}")),
+        sse(finish),
+        sse("{\"id\":\"c\",\"model\":\"test-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":${tokens},\"completion_tokens\":10}}"),
+        sse("[DONE]"),
+    ]
+}
+
+/// What the run said about shortening, one word for each line.
+fn shortening_lines(out: str) -> Vec<str> {
+    let said: Vec<str> = []
+    for line in out.trim().lines() {
+        let event = json(line)
+        let kind = field_str(event, "type")
+        if kind == "compaction_start" {
+            said.push("start ${field_str(event, "reason")}")
+        }
+        if kind == "compaction_end" {
+            let after = if field_opt(event, "result").is_some() { "done" } else { field_str(event, "errorMessage") }
+            said.push("end ${field_str(event, "reason")}: ${after}${if field_bool(event, "willRetry") { ", again" } else { "" }}")
+        }
+        if kind.starts_with("summarization_retry") {
+            said.push(kind)
+        }
+    }
+    said
+}
+
+const AGAIN: SessionAsk = SessionAsk { continue_last: true }
+
+test "a conversation that is nearly full is shortened after the reply" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let runs = run_small([asking("first question", SessionAsk {}), asking("second question", AGAIN)], [
+            reply_turn("first answer", FULL), reply_turn("what came before", 100), reply_turn("second answer", 200),
+        ])
+        assert runs.map({ one => one.code }) == [0, 0]
+        assert shortening_lines(runs[0].out) == ["start threshold", "end threshold: done"]
+        let asked = conversation(runs[0].requests[1])
+        assert asked.contains("You are a context summarization assistant.")
+        assert asked.contains("[User]: first question")
+        assert field_opt(json(runs[0].requests[1].body), "tools").is_none()
+        assert shortening_lines(runs[1].out).is_empty()
+        let next = conversation(runs[1].requests[0])
+        assert next.contains("what came before") && next.contains("first answer") && next.contains("second question")
+        assert !next.contains("first question")
+    } }
+}
+
+test "a conversation is shortened between two tool calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let call = "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"nothing\",\"arguments\":\"{}\"}}]}"
+        let calling: Vec<str> = [sse(chunk_with_delta("c", "test-model", call))]
+        for chunk in reply_turn("", FULL, "tool_calls") {
+            calling.push(chunk.clone())
+        }
+        let runs = run_small([asking("look it up", SessionAsk {})], [calling, reply_turn("the start", 100), reply_turn("found it", 200)])
+        assert runs[0].code == 0
+        assert shortening_lines(runs[0].out) == ["start threshold", "end threshold: done"]
+        assert runs[0].requests.len() == 3
+        let after = conversation(runs[0].requests[2])
+        assert after.contains("the start") && !after.contains("user: look it up")
+        assert runs[0].requests[2].body.contains("\"tool_call_id\":\"c1\"")
+        assert emitted_types(runs[0].out.trim().lines()).filter({ kind => kind == "agent_start" }).len() == 1
+    } }
+}
+
+const TOO_LONG: str = "fail: HTTP 400 from the provider: This model's maximum context length is 10000 tokens"
+
+test "a request that was too long is made again with a shorter conversation" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let runs = run_small([asking("one", SessionAsk {}), asking("two", AGAIN)], [
+            reply_turn("first", 100), [TOO_LONG], reply_turn("summed up", 100), reply_turn("second", 100),
+        ], 2)
+        assert runs[1].code == 0
+        assert shortening_lines(runs[1].out) == ["start overflow", "end overflow: done, again"]
+        let after = conversation(runs[1].requests[2])
+        assert after.contains("summed up") && after.contains("user: two") && !after.contains("user: one")
+        let saved = kinds(saved_files()?[0])
+        assert saved.slice(saved.len() - 5, saved.len()) == ["user", "assistant", "context_edit", "compaction", "assistant"]
+    } }
+}
+
+test "a request that stays too long is given up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let runs = run_small([asking("one", SessionAsk {}), asking("two", AGAIN)], [
+            reply_turn("first", 100), [TOO_LONG], reply_turn("summed up", 100), [TOO_LONG],
+        ], 2)
+        assert runs[1].code == 1
+        assert runs[1].requests.len() == 3
+        assert shortening_lines(runs[1].out) == ["start overflow", "end overflow: done, again", "end overflow: Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."]
+    } }
+}
+
+test "without a summary the conversation stays as it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let runs = run_small([asking("first question", SessionAsk {}), asking("more", SessionAsk { unsaved: true })], [
+            reply_turn("first answer", FULL), ["fail: HTTP 400 from the provider: no"],
+            reply_turn("fine", FULL), reply_turn("cut o", 100, "length"),
+        ])
+        assert runs.map({ one => one.code }) == [0, 0]
+        assert shortening_lines(runs[0].out) == ["start threshold", "end threshold: Auto-compaction failed: Turn prefix summarization failed: HTTP 400 from the provider: no"]
+        assert !kinds(saved_files()?[0]).contains("compaction")
+        assert runs[1].out.contains("the summary is incomplete")
+    } }
+}
+
+test "a summary is asked for again when the provider has a moment" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let runs = run_small([asking("one", SessionAsk {})], [
+            reply_turn("first", FULL), ["fail: HTTP 503 from the provider: overloaded"], reply_turn("summed up", 100),
+        ])
+        assert shortening_lines(runs[0].out) == ["start threshold", "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished", "end threshold: done"]
+    } }
+}
+
+test "in text mode shortening is told on stderr" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let runs = run_small([asking("one", SessionAsk {}), asking("two", AGAIN)], [
+            reply_turn("first", FULL), reply_turn("summed up", 100), reply_turn("second", FULL), ["fail: no"],
+        ], 1, "text")
+        assert runs.map({ one => one.code }) == [0, 0]
+        assert runs.map({ one => one.out.trim() }) == ["first", "second"]
+        assert runs[0].err == "serum: this conversation is getting long. Summing up the older part.\n"
+        assert runs[1].err.contains("serum: Auto-compaction failed: ")
+    } }
+}
