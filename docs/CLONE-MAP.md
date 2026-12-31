@@ -518,3 +518,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     had, the OpenAI and Claude models are still listed, with a warning. pi reads both when it's built.
   - Not here yet: an account saved at sign-in, a key of OpenAI's or Anthropic's for the gateway to pass on (it
     goes in `models.json`), the Workers binding, and Cloudflare's classifiers.
+- 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
+  `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
+  Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
+  requests to them, at every thinking level, are the same. Addresses and deployment names were checked against
+  pi's own functions. Notes:
+  - Different on purpose: a proxy's address with a `?` in it keeps that after the path. pi puts the path behind it.
+  - Not here yet: a Foundry model of your own (it goes in `models.json`) and OpenAI's grammar tools.
