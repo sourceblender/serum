@@ -556,3 +556,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
     its own here.
   - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
   - Not here yet: strict tools and a tool choice.
+- 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
+  system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
+  of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
+  and 3,000 changes between them are pi's word for word, but for the two texts below. 400 random folder trees, with
+  worktrees, bare repositories, submodules and links, give the same files as pi's own loader. Notes:
+  - Different on purpose: it says "inside Serum", and where pi names the docs installed beside it, Serum gives the
+    addresses of ours on GitHub. Serum is one file and brings no docs.
+  - `SYSTEM.md` and `APPEND_SYSTEM.md` of a project are read once it's trusted, and nothing can trust one yet.
+  - Not here yet: a prompt forced by an extension, tools hidden from the list, sections of an extension's own, and
+    the flags in `serum chat` and `--mode rpc`. Those two have the prompt itself.

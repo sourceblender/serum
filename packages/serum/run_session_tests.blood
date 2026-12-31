@@ -51,10 +51,13 @@ fn kinds(entries: Vec<std.json.Value>) -> Vec<str> {
     }
 }
 
-/// The roles and texts a request carried.
+/// The roles and texts a request carried, after its prompt.
 fn conversation(request: serum.ai.WireRequest) -> str {
     let parts: Vec<str> = []
     for message in list_items(field_value(json(request.body), "messages")) {
+        if field_str(message, "role") == "system" {
+            continue
+        }
         let content = field_value(message, "content")
         let text = content.as_str() ?? std.text.join(list_items(content).map({ block => field_str(block, "text") }), "")
         parts.push("${field_str(message, "role")}: ${text}")
@@ -64,6 +67,12 @@ fn conversation(request: serum.ai.WireRequest) -> str {
 
 fn in_home() -> std.sys.EnvMap fails { std.Malformed } {
     std.sys.EnvMap.from([("HOME", "/home/me")])?
+}
+
+/// The system prompt a request carried.
+fn prompt_sent(request: serum.ai.WireRequest) -> str {
+    let said = list_items(field_value(json(request.body), "messages")).filter { message => field_str(message, "role") == "system" }
+    std.text.join(said.map({ message => field_str(message, "content") }), "\n---\n")
 }
 
 test "a run is saved, and --continue sends it back with the new prompt" {
@@ -131,7 +140,7 @@ test "a reply that was asked for again stays in the file, and out of the resumed
             let runs = run_sessions([json_mode, asking("two", SessionAsk { continue_last: true })], [["fail: Connection error: reset"], canned_text_turn(), canned_text_turn()])
             assert lines_after_first_try(runs[0].out).slice(0, 3) == ["agent_end", "auto_retry_start", "entry_appended"]
             assert conversation(runs[1].requests[0]) == "user: one | assistant: Hi there! | user: two"
-            let entries = kinds(saved_files()?[0])
+            let entries = kinds(saved_files()? [0])
             assert entries.slice(4, 8) == ["user", "assistant", "context_edit", "assistant"]
         }
     }
@@ -158,7 +167,7 @@ test "a level given with a resumed conversation wins, and stays" {
         ], [canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn()])
         assert runs.map({ one => field_str(json(one.requests[0].body), "reasoning_effort") }) == ["high", "low", "low", "medium", "medium"]
         assert field_str(json(runs[1].requests[0].body), "model") == "other"
-        assert kinds(saved_files()?[0]).filter({ kind => kind == "thinking_level_change" }).len() == 3
+        assert kinds(saved_files()? [0]).filter({ kind => kind == "thinking_level_change" }).len() == 3
     }
 }
 
@@ -230,9 +239,39 @@ test "a run tells the model of the user's skills, and a prompt file replaces its
         let runs = run_sessions([
             asking("/fix a.txt", SessionAsk {}), asking("/skill:tidy", SessionAsk {}), RunOptions { resources: plain, ..asking("/skill:tidy", SessionAsk {}) },
         ], [canned_text_turn(), canned_text_turn(), canned_text_turn()])
-        let first = conversation(runs[0].requests[0])
-        assert first.starts_with("system: <skills>\n") && first.contains("<name>tidy</name>") && first.ends_with("</skills> | user: Fix a.txt.")
+        let first = prompt_sent(runs[0].requests[0])
+        assert first.contains("\n<skills>\n") && first.contains("<name>tidy</name>")
+        assert conversation(runs[0].requests[0]) == "user: Fix a.txt."
         assert conversation(runs[1].requests[0]).contains("user: <skill name=\"tidy\"") && conversation(runs[1].requests[0]).contains("Sweep.")
-        assert conversation(runs[2].requests[0]) == "user: /skill:tidy"
+        assert conversation(runs[2].requests[0]) == "user: /skill:tidy" && !prompt_sent(runs[2].requests[0]).contains("<skills>")
+    }
+}
+
+test "the prompt goes out once, and later only what changed" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+        let notes = "/home/me/.serum/agent/AGENTS.md"
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        std.sys.write_text(notes, "Say please.")?
+        let on = SessionAsk { continue_last: true }
+        let first = run_sessions([asking("one", SessionAsk {}), asking("two", on)], [canned_text_turn(), canned_text_turn()])
+        let prompt = prompt_sent(first[0].requests[0])
+        assert prompt.starts_with("You are a coding assistant running inside Serum") && prompt.contains("\n- read: Read file contents\n") && prompt.contains("\nSay please.\n")
+        assert prompt.contains("You are powered by the model test-model (provider: litellm).")
+        // The same words again, or the provider would have to read it all anew.
+        std.test.assert_eq_str("unchanged", prompt_sent(first[1].requests[0]), prompt)
+
+        std.sys.write_text(notes, "Say thanks.")?
+        let other = RunOptions { overrides: LiteLLMConfig { model: "other-model" }, ..asking("three", on) }
+        let bare = RunOptions { resources: serum.resources.ResourceAsk { no_context_files: true }, ..asking("four", on) }
+        let later = run_sessions([other, bare], [canned_text_turn(), canned_text_turn()])
+        assert later[0].code == 0 && later[1].code == 0
+        let saved = saved_files()? [0].filter { entry => field_str(field_value(entry, "message"), "role") == "system" }
+        let changed = saved.map { entry =>
+            match field_value(field_value(entry, "message"), "sections") {
+                std.json.Value.Object { keys, .. } => std.text.join(keys.view_of().to_vec(), " "),
+                _ => "",
+            }
+        }
+        assert changed == ["preamble tools rules docs project_context model cwd", "project_context model", "project_context"]
     }
 }
