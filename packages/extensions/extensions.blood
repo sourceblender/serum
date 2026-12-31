@@ -1,0 +1,153 @@
+/// serum.extensions — Pi's extensions, unchanged TypeScript files (pi `core/extensions/loader.ts`).
+///
+/// All run in one JavaScript VM without Node: Sucrase takes the types out, and the runtime gives them `pi`.
+/// So far they can add tools. What Serum doesn't have yet is an error that names it.
+namespace serum.extensions
+
+const MEMORY: u64 = 268_435_456
+const QUEUE: u64 = 67_108_864
+/// The longest an extension may compute without waiting for something.
+const SLICE_MS: u64 = 10_000
+
+/// The VM and what loaded into it. Close it once.
+pub linear struct Extensions {
+    priv vm: Vm,
+    pub tools: Vec<serum.agent.AgentTool>,
+    /// Why an extension isn't here, one line each.
+    pub problems: Vec<str>,
+}
+
+/// An answer from the VM, after what it sent on the way.
+struct Answer {
+    value: std.json.Value,
+    updates: Vec<std.json.Value> = [],
+}
+
+/// Loads `files` in order. One that fails is a problem, and the others still load.
+pub fn load_extensions(files: Vec<str>) -> Extensions needs { JsSys, std.sys.Fs } fails { serum.agent.ToolError } {
+    let vm = Vm.new(MEMORY, QUEUE) ?? fail serum.agent.ToolError { message: "No memory for extensions" }
+    let tools: Vec<serum.agent.AgentTool> = []
+    let problems: Vec<str> = []
+    try {
+        vm.eval(SUCRASE, "sucrase.js")?
+        vm.eval(TYPEBOX, "typebox.js")?
+        vm.eval(RUNTIME, "extensions.js")?
+    } catch {
+        Threw { text, .. } => problems.push("Extensions can't start: $text"),
+    }
+    for path in files {
+        let why = try {
+            let code = std.sys.Fs.read_text(path)?
+            for tool in elements(ask(vm, "load", [text_value(path), text_value(code)])?.value) {
+                tools.push(tool_from(tool))
+            }
+            ""
+        } catch {
+            std.sys.IoError { .. } => "can't read the file",
+            std.Malformed { .. } => "it isn't UTF-8 text",
+            Threw { text, .. } => text,
+        }
+        if !why.is_empty() {
+            problems.push("Failed to load extension \"$path\": $why")
+        }
+    }
+    Extensions { vm, tools, problems }
+}
+
+pub fn Extensions.close(move all: Extensions) needs { JsSys } {
+    let Extensions { vm, tools: _, problems: _ } = move all
+    vm.free()
+}
+
+/// Runs an extension's tool. `args` are what validation left.
+pub fn Extensions.execute(all: Extensions, call: serum.agent.ToolCall, args: std.json.Value, updates: serum.agent.ToolUpdates) -> serum.agent.AgentToolResult needs { JsSys } fails { serum.agent.ToolError } {
+    let answer = ask(all.vm, "execute", [text_value(call.name), text_value(call.id), args.clone()]) catch {
+        Threw { text, .. } => fail serum.agent.ToolError { message: text },
+    }
+    for partial in answer.updates {
+        updates.send(result_from(partial))
+    }
+    result_from(answer.value)
+}
+
+fn text_value(text: str) -> std.json.Value {
+    std.json.Value.Str { value: text.clone() }
+}
+
+/// Calls into the VM and waits until it answers. Its promises have all run when `receive` returns, so one
+/// that didn't answer waits for something nobody will give it.
+fn ask(vm: Vm, what: str, rest: Vec<std.json.Value>) -> Answer needs { JsSys } fails { Threw } {
+    let parts = ["\"$what\"", "1"].to_vec().map { part => part.clone() }
+    for value in rest {
+        parts.push(value.encode())
+    }
+    vm.deadline(SLICE_MS)
+    vm.receive("[${std.text.join(parts, ",")}]")?
+    let updates: Vec<std.json.Value> = []
+    while vm.next() is .Some(text) {
+        let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
+        let value = if message.len() > 2 { message[2].clone() } else { std.json.Value.Null }
+        let kind = if message.is_empty() { "" } else { message[0].as_str() ?? "" }
+        match kind {
+            "done" => return Answer { value, updates },
+            "failed" => fail Threw { text: value.as_str() ?? "" },
+            _ => updates.push(value),
+        }
+    }
+    fail Threw { text: "It waits for something Serum doesn't have yet" }
+}
+
+fn elements(value: std.json.Value) -> Vec<std.json.Value> {
+    if value is .List { items } { items.view_of().to_vec() } else { [] }
+}
+
+fn field(value: std.json.Value, key: str) -> std.json.Value {
+    let .Some(found) = value.get_view(key) else { return std.json.Value.Null }
+    found.to_owned()
+}
+
+fn present(value: std.json.Value) -> Option<std.json.Value> {
+    if value.is_null() { Option.None } else { Option.Some(value.clone()) }
+}
+
+fn tool_from(tool: std.json.Value) -> serum.agent.AgentTool {
+    let guidelines: Vec<str> = []
+    for line in elements(field(tool, "promptGuidelines")) {
+        if line.as_str() is .Some(text) {
+            guidelines.push(text)
+        }
+    }
+    let mode: Option<serum.agent.ToolExecutionMode> = match field(tool, "executionMode").as_str() ?? "" {
+        "sequential" => .Some(serum.agent.ToolExecutionMode.Sequential),
+        "parallel" => .Some(serum.agent.ToolExecutionMode.Parallel),
+        _ => .None,
+    }
+    serum.agent.AgentTool {
+        name: field(tool, "name").as_str() ?? "",
+        label: field(tool, "label").as_str() ?? "",
+        description: field(tool, "description").as_str() ?? "",
+        parameters: field(tool, "parameters"),
+        output_schema: present(field(tool, "outputSchema")),
+        execution_mode: mode,
+        snippet: field(tool, "promptSnippet").as_str(),
+        guidelines,
+    }
+}
+
+fn result_from(value: std.json.Value) -> serum.agent.AgentToolResult {
+    let content: Vec<serum.ai.UserBlock> = []
+    for block in elements(field(value, "content")) {
+        match field(block, "type").as_str() ?? "" {
+            "text" => content.push(serum.ai.UserBlock.Text { text: field(block, "text").as_str() ?? "" }),
+            "image" => content.push(serum.ai.UserBlock.Image { data: field(block, "data").as_str() ?? "", mime_type: field(block, "mimeType").as_str() ?? "" }),
+            _ => (),
+        }
+    }
+    serum.agent.AgentToolResult {
+        content,
+        details: field(value, "details"),
+        structured_content: present(field(value, "structuredContent")),
+        is_error: field(value, "isError").as_bool() ?? false,
+        terminate: field(value, "terminate").as_bool() ?? false,
+    }
+}
