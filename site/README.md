@@ -14,8 +14,14 @@ then open <http://localhost:8000>.
 - **The first words** are the recorded stream in
   [`parity/demo/2026-12-31-poem`](../parity/demo/2026-12-31-poem/).
 - **The switches** follow the tool rules in [`docs/USING.md`](../docs/USING.md#choose-its-tools).
+- **The flask** reads the table under "the pile" in [`docs/CUSTOMIZATIONS.md`](../docs/CUSTOMIZATIONS.md) and
+  leaves out the rows already decided. The one-line asides are in `ASIDE` in `site.js`.
+- **The donor card** picks a `todo` row. The letter is the row's page and the sign is whether its Docs column
+  is filled in.
 - **What works, what doesn't and how to install** are shortened from the main [README](../README.md). When
   that changes, change this.
 
 A preview that can't reach GitHub can carry copies of the parity pages as `rows/models.txt`, `rows/cli.txt`,
-`rows/tui.txt` and `rows/work.txt`. The page then says when it was counted. Don't commit them.
+`rows/tui.txt` and `rows/work.txt`, and the pile as `rows/weird.txt`. The page then says when it was counted. Don't commit them.
+
+there is one more thing in there. hold the centrifuge for longer than you should.

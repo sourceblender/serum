@@ -53,7 +53,7 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
   empty wallet doesn't.
 - **hands.** `read`, `bash`, `edit` and `write`, available to the model during a run.
 - **Pi's JSONL events.** `--mode json`, for when your program wants to watch.
-- **a terminal view.** `serum chat "prompt"` shows one reply you can scroll.
+- **a terminal view.** `serum chat` is a conversation you can scroll. it lets you have more than one turn now.
 - **a model list.** `--list-models` shows what your keys can reach.
 - **picking the tools.** `grep`, `find` and `ls` stay off until you ask. `--tools +grep,-write` changes
   the defaults, `--tools read,grep,find,ls` replaces them, `--exclude-tools 'w*'` filters what's left,
@@ -68,7 +68,6 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 
 ## what doesn't, yet
 
-- **a second prompt in the terminal view.** you get one. choose well.
 - **MCP tools.** the adapter exists. nothing is plugged into it.
 - **RPC.** `--mode rpc` answers `get_messages` on an idle process, and that's the whole conversation.
 - **most of Pi's other flags.** see tube.

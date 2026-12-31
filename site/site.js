@@ -30,14 +30,14 @@ const dot = (image, x, y, [r, g, b]) => {
 // ---- the tube: every group of pixels is one row of docs/parity ----
 
 const PAGES = ["models", "cli", "tui", "work"];
-const ROW = /^\| ([MCTW]\d+) \| (todo|matched|different) \| ((?:\\\||[^|])*) \|/;
+const ROW = /^\| ([MCTW]\d+) \| (todo|matched|different) \| ((?:\\\||[^|])*) \| ([^|]*) \|/;
 const WORD = { matched: "matched", different: "different on purpose", todo: "to go" };
 const tube = $("tube"), pen = tube.getContext("2d");
 let rows = [], picked = -1, fill = 1, cols = 0, lines = 30, cells = [], owner = new Int32Array();
 
 const parse = (text, page) => text.split("\n").flatMap(line => {
   const row = ROW.exec(line);
-  return row ? [{ id: row[1], state: row[2], text: row[3].replaceAll("\\|", "|").replaceAll("`", ""), page }] : [];
+  return row ? [{ id: row[1], state: row[2], text: row[3].replaceAll("\\|", "|").replaceAll("`", ""), told: row[4].trim() !== "-", page }] : [];
 });
 
 function measure() {
@@ -113,12 +113,12 @@ $("picks").addEventListener("click", e => {
   if (choices.length) pick(choices[Math.floor(Math.random() * choices.length)]);
 });
 
+const get = async url => {
+  const answer = await fetch(url);
+  if (!answer.ok) throw new Error(`${answer.status} ${url}`);
+  return answer.text();
+};
 async function readRows() {
-  const get = async url => {
-    const answer = await fetch(url);
-    if (!answer.ok) throw new Error(`${answer.status} ${url}`);
-    return answer.text();
-  };
   // A preview that can't reach GitHub may carry its own copy of the four pages in rows/.
   for (const [base, ending, note] of [[RAW, ".md", "counted just now, from the checklist on main."], ["rows/", ".txt", "counted when this preview was made. the real site counts on every visit."]]) {
     try {
@@ -141,6 +141,7 @@ async function fillTube() {
   $("counted").textContent = read.note;
   for (const state in WORD) $(`pick-${state}`).textContent = `${count(state).toLocaleString("en")} ${WORD[state]}`;
   $("picks").hidden = false;
+  donate();
   measure();
   const full = rows.length - count("todo"), began = performance.now();
   if (still.matches) return drawTube();
@@ -160,6 +161,7 @@ fillTube();
 
 const rotor = $("rotor"), rotorPen = rotor.getContext("2d");
 const SIZE = 124, MID = SIZE / 2, TOP = 4000;
+let lost = false, rattle = 0;
 let angle = .2, speed = 0, settled = 0, holding = false, ticking = false, last = 0, extra = 0, said = "";
 const grain = Array.from({ length: SIZE * SIZE }, (_, i) => Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1);
 
@@ -176,8 +178,8 @@ function drawRotor() {
     let color = shade(GLASS, .3 + .1 * Math.sin(d * .9) + .15 * lit, x, y);
     // Which of the eight tubes is here? Speed smears the answer.
     const turn = Math.PI / 4, a = Math.atan2(dy, dx) - angle + (Math.random() - .5) * smear;
-    const off = a - Math.round(a / turn) * turn, along = d * Math.cos(off), side = d * Math.sin(off);
-    if (along > 14 && along < 49) {
+    const slot = Math.round(a / turn), off = a - slot * turn, along = d * Math.cos(off), side = d * Math.sin(off);
+    if (along > 14 && along < 49 && !(lost && slot % 8 === 0)) {
       let r = along < 20 ? 7 : 5.8;
       if (along > 43) r = Math.sqrt(Math.max(0, r * r - (along - 43) ** 2));
       if (Math.abs(side) < r) {
@@ -193,14 +195,16 @@ function drawRotor() {
 }
 
 function tellRotor() {
-  const says = settled >= 1
-    ? extra > 5 ? "it's done. you're just playing now."
+  const says = lost ? "one of them got out. seven is plenty."
+    : settled >= 1
+    ? extra > 5.5 ? "that's more rpm than it says on the label."
+      : extra > 2.5 ? "it's done. you're just playing now."
       : "clear. the amber part is the name. the red part is Blood, and we kept that too."
     : holding ? settled > .5 ? "there it goes. keep holding." : "spinning up."
     : settled > .05 ? "you let go too early. it's still cloudy."
     : "whole blood. eight tubes. nobody's watching.";
   if (says !== said) $("spin-says").textContent = said = says;
-  $("rpm").textContent = `${(Math.round(speed * TOP / 10) * 10).toLocaleString("en")} rpm`;
+  $("rpm").textContent = `${(Math.round(speed * (TOP + Math.max(0, extra - 2.5) * 900) / 10) * 10).toLocaleString("en")} rpm`;
 }
 
 function tick(now) {
@@ -209,7 +213,12 @@ function tick(now) {
   speed = Math.max(0, Math.min(1, speed + (holding ? dt / 1.6 : -dt / 2.2)));
   settled = Math.min(1, settled + Math.max(0, speed - .3) * dt * .5);
   if (settled >= 1 && holding) extra += dt;
-  if (!still.matches) angle += speed * 16 * dt;
+  if (extra > 8.5 && !lost) escape();
+  if (!still.matches) {
+    angle += speed * 16 * dt;
+    rattle = lost ? speed * 5 : Math.max(0, extra - 4) * speed;
+    rotor.style.transform = rattle ? `translate(${(Math.random() - .5) * rattle * 2}px,${(Math.random() - .5) * rattle * 2}px)` : "";
+  }
   drawRotor(); tellRotor();
   ticking = holding || speed > 0;
   if (ticking) requestAnimationFrame(tick);
@@ -227,8 +236,46 @@ hold.addEventListener("keydown", e => { if ((e.key === " " || e.key === "Enter")
 hold.addEventListener("keyup", () => holding && spin(false));
 // Screen readers press buttons without a pointer or a key. Give them the whole ride.
 hold.addEventListener("click", e => { if (e.detail === 0 && !holding) { spin(true); setTimeout(() => spin(false), 5000); } });
-$("shake").addEventListener("click", () => { settled = extra = 0; drawRotor(); tellRotor(); });
+$("shake").addEventListener("click", () => { settled = extra = 0; said = ""; drawRotor(); tellRotor(); });
 drawRotor();
+
+// Hold it far too long and a tube leaves. It turns up at the bottom of the page.
+function drawStray(canvas) {
+  const pen = canvas.getContext("2d"), image = pen.createImageData(16, 42);
+  for (let y = 0; y < 42; y++) for (let x = 0; x < 16; x++) {
+    let r = y < 7 ? 8 : 6.5;
+    if (y > 35) r = Math.sqrt(Math.max(0, r * r - (y + .5 - 35.5) ** 2));
+    const a = (x + .5 - 8) / r;
+    if (Math.abs(a) <= 1) dot(image, x, y, shade(y < 7 ? STEEL : y < 25 ? AMBER : RED, round(a), x, y));
+  }
+  pen.putImageData(image, 0, 0);
+}
+function escape() {
+  lost = true;
+  $("found").hidden = false;
+  drawStray($("stray"));
+  if (still.matches) return;
+  const loose = document.createElement("canvas");
+  loose.width = 16; loose.height = 42; loose.className = "flying"; loose.setAttribute("aria-hidden", "true");
+  drawStray(loose);
+  document.body.append(loose);
+  const from = rotor.getBoundingClientRect(), x = from.left + from.width / 2, y = from.top + from.height / 2;
+  const at = (dx, dy, turn) => `translate(${x + dx * innerWidth}px,${y + dy * innerHeight}px) rotate(${turn}deg)`;
+  loose.animate([
+    { transform: at(0, 0, 0), easing: "cubic-bezier(.2,.6,.6,1)" },
+    { transform: at(.22, -.45, 620), easing: "cubic-bezier(.5,0,.9,.5)" },
+    { transform: at(.5, 1.2, 1500) },
+  ], { duration: 1900 }).finished.finally(() => loose.remove());
+}
+$("found").addEventListener("click", () => {
+  lost = false; settled = extra = 0;
+  $("found").hidden = true;
+  drawRotor();
+  tellRotor();
+  $("spin-says").textContent = "eight tubes. we won't mention it.";
+  rotor.scrollIntoView({ block: "center", behavior: still.matches ? "auto" : "smooth" });
+  hold.focus({ preventScroll: true });
+});
 
 // ---- the first words, from parity/demo/2026-12-31-poem/poem-run.jsonl ----
 
@@ -290,6 +337,142 @@ function flip() {
 }
 $("switches").addEventListener("change", flip);
 flip();
+
+// ---- the flask: ideas come from the pile in docs/CUSTOMIZATIONS.md ----
+
+const flask = $("flask"), flaskPen = flask.getContext("2d");
+const ASIDE = {
+  "Sub-agents": "it could have meetings without you.",
+  "Plan mode": "it would have to say what it's about to do. out loud. first.",
+  "Durable sessions": "it crashes. it gets up. it remembers what you said.",
+  "Stronger sandbox": "a smaller room, with softer walls.",
+};
+let pile, drops = 0, stir = 0, boil = 0, stirred = 0, stirring = false;
+let bubbles = Array.from({ length: 7 }, (_, i) => ({ x: 40 + i * 7, y: 72 + i * 11 % 26, r: 1 + i % 3 }));
+
+function drawFlask() {
+  const image = flaskPen.createImageData(124, 104), MIDDLE = 62, UP = 32;
+  for (let y = UP + 4; y < 104; y++) {
+    const v = y - UP;
+    let wide = v < 26 ? 8 : 8 + (v - 26) * 1.12;
+    if (v > 66) wide -= (v - 66) * 2;
+    if (v < 8) wide = 11;
+    for (let x = Math.floor(MIDDLE - wide); x < MIDDLE + wide; x++) {
+      const a = (x + .5 - MIDDLE) / wide;
+      if (x < 0 || x > 123 || Math.abs(a) > 1) continue;
+      let color;
+      if (v < 8) color = shade(GLASS, .95 - .2 * Math.abs(a), x, y);
+      else if (v < 36) color = shade(GLASS, Math.abs(a) > 1 - 1.5 / wide ? .75 : round(a) * .55, x, y);
+      else if (v === 36) color = AMBER[3];
+      else {
+        const swirl = Math.sin(x * .13 + stir + 2.2 * Math.sin(v * .17 - stir * .6));
+        color = shade(swirl > 1.05 - drops * .3 ? RED : AMBER, round(a), x, y);
+      }
+      dot(image, x, y, color);
+    }
+  }
+  for (const b of bubbles) for (let y = Math.floor(b.y - b.r); y <= b.y + b.r; y++) for (let x = Math.floor(b.x - b.r); x <= b.x + b.r; x++) {
+    const d = Math.hypot(x - b.x, y - b.y);
+    if (d <= b.r + .2 && x >= 0 && y >= 0 && x < 124 && y < 104 && (d > b.r - 1 || (x < b.x && y < b.y))) dot(image, x, y, CREAM);
+  }
+  flaskPen.putImageData(image, 0, 0);
+}
+function bubble(now) {
+  const dt = Math.min(.05, (now - stirred) / 1000);
+  stirred = now; boil = Math.max(0, boil - dt); stir += dt * Math.min(1, boil) * 2.5;
+  if (boil > .4 && bubbles.length < 12 + drops * 10) bubbles.push({ x: 34 + Math.random() * 56, y: 98, r: 1 + Math.floor(Math.random() * 3.5) });
+  for (const b of bubbles) {
+    b.y -= dt * (16 + b.r * 7) * Math.min(1, boil + .15);
+    if (b.y < 66 && b.y > 34) b.x += (62 + Math.sin(b.y) * 4 - b.x) * dt * 4; // Into the neck.
+    else b.x += Math.sin(b.y * .3 + b.r) * dt * 9;
+    const room = Math.max(3, b.y < 58 ? 8 : 8 + (b.y - 58) * 1.12) - b.r - 1; // Stay inside the glass.
+    if (b.y > 32) b.x = Math.max(62 - room, Math.min(62 + room, b.x));
+  }
+  bubbles = bubbles.filter(b => b.y > -4);
+  drawFlask();
+  stirring = boil > 0;
+  if (stirring) requestAnimationFrame(bubble);
+}
+async function readPile() {
+  for (const url of [RAW + "../CUSTOMIZATIONS.md", "rows/weird.txt"]) try {
+    const table = (await get(url)).split("## the pile")[1].split("\n## ")[0];
+    const ideas = table.split("\n").filter(line => line.startsWith("| ")).slice(1)
+      .map(line => line.split("|").slice(1, 4).map(cell => cell.trim().replaceAll("`", "")))
+      .filter(([, why, cost]) => !/already|chosen direction/i.test(why + cost));
+    if (ideas.length) return ideas;
+  } catch { /* try the next place */ }
+}
+const line = (text, name) => Object.assign(document.createElement("p"), { textContent: text, className: name || "" });
+$("drop").addEventListener("click", async () => {
+  pile ??= await readPile();
+  if (!pile) return $("brew").replaceChildren(line("the pile won't load right now. it's in the docs, being a pile."));
+  if (drops >= pile.length) {
+    drops = 0; $("drop").textContent = "add a drop";
+    $("brew").replaceChildren(line("fresh flask. it's just serum again. for now.", "dim"));
+  } else {
+    const [idea, why, cost] = pile[drops++];
+    const more = [line(idea.toLowerCase(), "idea"), line(ASIDE[idea] || why), line(`the catch: ${cost[0].toLowerCase()}${cost.slice(1)}.`, "dim")];
+    if (drops === pile.length) {
+      const last = line("that's the whole pile. "), link = document.createElement("a");
+      link.href = `${REPO}/issues/new?template=feature_request.yml`;
+      link.textContent = "got something weirder?";
+      last.append(link); more.push(last);
+      $("drop").textContent = "rinse the flask";
+    } else $("drop").textContent = "another drop";
+    $("brew").replaceChildren(...more);
+  }
+  if (still.matches) return drawFlask();
+  boil = 2 + drops * .8;
+  if (!stirring) { stirring = true; stirred = performance.now(); requestAnimationFrame(bubble); }
+});
+drawFlask();
+
+// ---- the donor card: your letter is a checklist page, your sign is whether Pi documents it ----
+
+const AREA = { M: "models", C: "the command line", T: "the terminal view", W: "tools and sessions" };
+let match = -1;
+function drawBag(full) {
+  const pen = $("bag").getContext("2d"), image = pen.createImageData(44, 60);
+  for (let y = 0; y < 60; y++) {
+    let wide = 21;
+    if (y < 10) wide = 21 - (10 - y) ** 1.4 * .7;
+    if (y > 44) wide = 21 - (y - 44) ** 1.3;
+    if (y < 4 || y > 53) wide = 3;
+    for (let x = Math.ceil(22 - wide); x < 22 + wide; x++) {
+      const a = (x + .5 - 22) / wide;
+      if (Math.abs(a) > 1) continue;
+      const paper = y > 25 && y < 45 && x > 6 && x < 37;
+      const color = y < 4 ? shade(STEEL, .7, x, y) : paper ? CREAM
+        : y > 53 ? shade(full ? AMBER : GLASS, .8, x, y)
+        : Math.abs(a) > .93 ? shade(GLASS, .75, x, y)
+        : shade(full && y > 13 ? AMBER : GLASS, full && y > 13 ? round(a) : round(a) * .55, x, y);
+      dot(image, x, y, color);
+    }
+  }
+  pen.putImageData(image, 0, 0);
+}
+function donate() {
+  const letter = document.querySelector("[name=look]:checked")?.value, sign = document.querySelector("[name=docs]:checked")?.value;
+  if (!letter || !sign) return;
+  $("type").textContent = letter + sign;
+  $("card-title").textContent = `type ${letter} ${sign === "+" ? "positive" : "negative"}`;
+  drawBag(true);
+  const gaps = rows.flatMap((row, i) => row.state === "todo" && row.id[0] === letter && row.told === (sign === "+") && i !== match ? [i] : []);
+  $("card-does").hidden = !gaps.length;
+  if (!gaps.length) {
+    $("card-text").textContent = rows.length ? "nothing left to fill for your type. we're as surprised as you are." : "we know your type, but the checklist won't load right now.";
+    $("card-small").textContent = "";
+    return;
+  }
+  match = gaps[Math.floor(Math.random() * gaps.length)];
+  const row = rows[match];
+  $("card-text").textContent = `you could give us ${row.id}: ${row.text}`;
+  $("claim").href = `${REPO}/issues/new?${new URLSearchParams({ template: "feature_request.yml", title: `parity: ${row.id}`, problem: `Pi does this and Serum doesn't yet: ${row.text}`, proposal: `I'd like to port ${row.id} from docs/parity/${row.page}.md.` })}`;
+  $("card-small").textContent = `${gaps.length.toLocaleString("en")} more gaps in ${AREA[letter]} suit you. ${sign === "+" ? "Pi's docs cover all of them." : "Pi's docs don't mention any of them, so you'll feel at home."}`;
+}
+for (const name of ["ask-look", "ask-docs"]) $(name).addEventListener("change", donate);
+$("another").addEventListener("click", donate);
+drawBag(false);
 
 // ---- copy buttons ----
 
