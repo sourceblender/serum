@@ -80,8 +80,9 @@ you don't have to type the whole thing. nobody remembers the whole thing.
 
 - the thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. `--thinking high`
   does the same job as `:high`. say nothing and a model known to think gets `medium`.
-- when a name fits several providers and serum can't tell which you meant, it stops and says so. it
-  won't guess with your money.
+- when a name fits several providers and serum can't tell which you meant, it stops and says so.
+- if your gateway's list can't be fetched, a bare name may go to a direct provider you have a key for.
+  serum warns you when it does. write `litellm/<name>` to stay on the gateway.
 - with no `--model`, `LITELLM_MODEL` is used. without that either, serum takes a usual model
   from a provider you have a key for. it never picks one of your gateway's models for you.
 
