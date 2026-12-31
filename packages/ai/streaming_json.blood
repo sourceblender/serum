@@ -1,0 +1,1792 @@
+/// Incremental, tolerant JSON parsing of streamed tool-call arguments, ported from pi
+/// `packages/ai/src/utils/streaming-json.ts` (`StreamingJsonParser`, `ToolCallArgumentsStream`) and
+/// `utils/json-parse.ts` (`repairJson`, `parseJsonWithRepair`, `parseToolCallArguments`).
+///
+/// `StreamingJsonParser.append()` reads each piece once, so a stream costs time and memory linear
+/// in its length, and `snapshot()` returns the value of the text read so far. Snapshots are plain
+/// JSON values and never change once returned: the parser copies the containers that are still
+/// open (the "open path") into every new snapshot and shares completed values. The rules for
+/// incomplete text follow pi: an unterminated string shows the characters read so far; an
+/// unterminated escape is held back until complete; an unterminated container shows the members
+/// and elements read so far; a member whose key or value has not started is omitted; an
+/// unterminated literal shows its value once it is a prefix of `true`/`false`/`null`; an
+/// unterminated number shows its value when the digits read so far form a number.
+///
+/// Divergences from pi (see docs/CLONE-MAP.md):
+/// - Pi's change reporting (`JsonChange` paths, consumed by the anthropic/responses writers) is
+///   not ported; the openai-completions slice only needs `append`/`snapshot`.
+/// - Pi's copy credit counts members and elements only (JS snapshots copy strings by reference).
+///   Blood strings are owned, so the snapshot cost also counts the bytes of strings on the open
+///   path; the credit economics stay the same and the linear-allocation oracle holds.
+/// - Numbers stay exact text (`std.json.Number { text }`) instead of parsed floats.
+/// - `append` can fail with `std.Malformed` when a piece carries invalid UTF-8 into a string
+///   position (pi's UTF-16 strings cannot); the stream treats it like any other provider error.
+namespace serum.ai
+
+// ---------------------------------------------------------------------------
+// Slots and parser state (pi `Slot`, `Frame`, `OpenString`)
+// ---------------------------------------------------------------------------
+
+/// Where a value sits in its parent; absent for a value in an invalid position, which is read but
+/// dropped (pi `Slot`).
+@derive(std.Eq, std.Show)
+pub enum serum.ai.JsonSlot {
+    Root,
+    Member(str),
+    Element(u64),
+}
+
+/// An open object or array's read position (pi `Frame.phase`).
+@derive(std.Eq, std.Show)
+pub enum serum.ai.JsonPhase {
+    Key,
+    Colon,
+    Value,
+    Comma,
+}
+
+/// An open object or array. Pi keeps one live container per frame and copies it per snapshot; the
+/// Blood port keeps the member/element buffers as frame state and builds the `Value` copies from
+/// them. The buffers are `buf`s so a closing frame can move them into its published value.
+struct serum.ai.JsonFrame {
+    is_array: bool = false,
+    keys: buf<str> = std.buf.new<str>(),
+    values: buf<std.json.Value> = std.buf.new<std.json.Value>(),
+    /// Where the container sits, when its parent recorded it (pi `Frame.slot`).
+    slot: Option<JsonSlot> = Option.None,
+    /// Objects: the key read last, where the member value goes (pi `Frame.key`).
+    key: Option<str> = Option.None,
+    phase: JsonPhase = JsonPhase.Key,
+}
+
+/// An unterminated string (pi `OpenString`; `path`/`change` reporting is not ported).
+struct serum.ai.OpenString {
+    active: bool = false,
+    is_key: bool = false,
+    slot: Option<JsonSlot> = Option.None,
+    text: str = "",
+    /// Escape read so far: "" for none, otherwise a backslash and up to five more characters.
+    escape: str = "",
+    /// A high surrogate read as an escape and shown as U+FFFD (Blood has no lone surrogates in
+    /// UTF-8); a low surrogate escape joining it replaces those three bytes with the pair.
+    pending_high: Option<u32> = Option.None,
+}
+
+/// Copy credit per append and per appended character (pi `CREDIT_PER_APPEND`/`CREDIT_PER_CHARACTER`).
+/// The floor keeps small documents fresh at every snapshot.
+const serum.ai.JSON_CREDIT_PER_APPEND: i64 = 256
+const serum.ai.JSON_CREDIT_PER_CHARACTER: i64 = 8
+
+/// An unterminated number longer than this is not shown until it ends, so `snapshot()` stays cheap.
+const serum.ai.JSON_MAX_PENDING_SCALAR_LENGTH: u64 = 64
+
+// ---------------------------------------------------------------------------
+// Byte-level helpers
+// ---------------------------------------------------------------------------
+
+/// The UTF-8 length of the character led by `b` (a continuation or stray lead counts as one byte,
+/// which the lenient parser then drops).
+fn serum.ai.json_utf8_char_len(b: u8) -> u64 {
+    if b < 0x80u8 {
+        1
+    } else if b >= 0xC0u8 && b <= 0xDFu8 {
+        2
+    } else if b >= 0xE0u8 && b <= 0xEFu8 {
+        3
+    } else if b >= 0xF0u8 && b <= 0xF7u8 {
+        4
+    } else {
+        1
+    }
+}
+
+fn serum.ai.json_is_hex_digit(b: u8) -> bool {
+    (b >= 0x30u8 && b <= 0x39u8) || (b >= 0x61u8 && b <= 0x66u8) || (b >= 0x41u8 && b <= 0x46u8)
+}
+
+fn serum.ai.json_hex_digit_value(b: u8) -> u64 {
+    if b >= 0x30u8 && b <= 0x39u8 {
+        (b - 0x30u8).to_u64()
+    } else if b >= 0x61u8 && b <= 0x66u8 {
+        (b - 0x61u8).to_u64() + 10
+    } else {
+        (b - 0x41u8).to_u64() + 10
+    }
+}
+
+fn serum.ai.json_hex_byte(nibble: u8) -> u8 {
+    if nibble < 10u8 {
+        0x30u8 + nibble
+    } else {
+        0x61u8 + (nibble - 10u8)
+    }
+}
+
+/// True when `token` is a non-empty prefix of `literal` (pi's `literal.startsWith(token)`).
+fn serum.ai.json_literal_prefix_of(literal: str, token: str) -> bool {
+    token.len() > 0 && token.len() <= literal.len() && literal[0..token.len()] == token
+}
+
+/// A complete JSON number token: `-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?`.
+fn serum.ai.json_is_number_token(token: str) -> bool {
+    let bytes: [u8] = token
+    let n: u64 = bytes.len()
+    let i: u64 = 0
+    if n > 0 && bytes[0] == 0x2Du8 {
+        i = 1
+    }
+    // Integer part: a lone `0` or a nonzero-led run of digits.
+    if i >= n {
+        return false
+    }
+    if bytes[i] == 0x30u8 {
+        i += 1
+    } else if bytes[i] >= 0x31u8 && bytes[i] <= 0x39u8 {
+        i += 1
+        while i < n && bytes[i] >= 0x30u8 && bytes[i] <= 0x39u8 {
+            i += 1
+        }
+    } else {
+        return false
+    }
+    // Optional fraction: at least one digit.
+    if i < n && bytes[i] == 0x2Eu8 {
+        i += 1
+        let digits_at: u64 = i
+        while i < n && bytes[i] >= 0x30u8 && bytes[i] <= 0x39u8 {
+            i += 1
+        }
+        if i == digits_at {
+            return false
+        }
+    }
+    // Optional exponent: at least one digit.
+    if i < n && (bytes[i] == 0x65u8 || bytes[i] == 0x45u8) {
+        i += 1
+        if i < n && (bytes[i] == 0x2Bu8 || bytes[i] == 0x2Du8) {
+            i += 1
+        }
+        let digits_at: u64 = i
+        while i < n && bytes[i] >= 0x30u8 && bytes[i] <= 0x39u8 {
+            i += 1
+        }
+        if i == digits_at {
+            return false
+        }
+    }
+    i == n
+}
+
+/// An unterminated number that still shows: the mantissa of
+/// `(-?(0|[1-9]\d*)(\.\d+)?)[eE][+-]?$` — pi `NUMBER_WITHOUT_EXPONENT_DIGITS`. Returns `true` when
+/// `token` is such a token and appends the mantissa to `mantissa`.
+fn serum.ai.json_pending_number_token(token: str, mut mantissa: str) -> bool {
+    let bytes: [u8] = token
+    let n: u64 = bytes.len()
+    if n == 0 {
+        return false
+    }
+    let i: u64 = 0
+    if bytes[0] == 0x2Du8 {
+        i = 1
+    }
+    if i >= n {
+        return false
+    }
+    if bytes[i] == 0x30u8 {
+        i += 1
+    } else if bytes[i] >= 0x31u8 && bytes[i] <= 0x39u8 {
+        i += 1
+        while i < n && bytes[i] >= 0x30u8 && bytes[i] <= 0x39u8 {
+            i += 1
+        }
+    } else {
+        return false
+    }
+    if i < n && bytes[i] == 0x2Eu8 {
+        i += 1
+        let digits_at: u64 = i
+        while i < n && bytes[i] >= 0x30u8 && bytes[i] <= 0x39u8 {
+            i += 1
+        }
+        if i == digits_at {
+            return false
+        }
+    }
+    // The exponent marker with no digits after it: `1e`, `1e+`, `1E-`.
+    if i >= n {
+        return false
+    }
+    let marker_at: u64 = i
+    if bytes[i] != 0x65u8 && bytes[i] != 0x45u8 {
+        return false
+    }
+    i += 1
+    if i < n && (bytes[i] == 0x2Bu8 || bytes[i] == 0x2Du8) {
+        i += 1
+    }
+    if i != n {
+        return false
+    }
+    mantissa.push(token[0..marker_at])
+    true
+}
+
+/// A scalar token outside strings: whitespace and the structural punctuation are delimiters
+/// (pi `isDelimiter`).
+fn serum.ai.json_is_delimiter(b: u8) -> bool {
+    b == 0x20u8 || b == 0x09u8 || b == 0x0Au8 || b == 0x0Du8 || b == 0x2Cu8 || b == 0x3Au8
+        || b == 0x7Bu8 || b == 0x7Du8 || b == 0x5Bu8 || b == 0x5Du8 || b == 0x22u8
+}
+
+/// The value of a complete number or literal token; `Option.None` for anything else, which is
+/// dropped (pi `scalarValue`).
+fn serum.ai.json_scalar_value(token: str) -> Option<std.json.Value> {
+    if token == "true" {
+        .Some(std.json.Value.Bool { value: true })
+    } else if token == "false" {
+        .Some(std.json.Value.Bool { value: false })
+    } else if token == "null" {
+        .Some(std.json.Value.Null)
+    } else if json_is_number_token(token) {
+        .Some(std.json.Value.Number { value: std.json.Number { text: token.clone() } })
+    } else {
+        Option.None
+    }
+}
+
+/// The value an unterminated number or literal token shows; `Option.None` when it shows nothing
+/// (pi `pendingScalarValue`).
+fn serum.ai.json_pending_scalar_value(token: str) -> Option<std.json.Value> {
+    if token.len() == 0 {
+        return Option.None
+    }
+    // A literal prefix shows its value: "t", "tr", "tru" -> true, and likewise false/null.
+    if json_literal_prefix_of("true", token) {
+        .Some(std.json.Value.Bool { value: true })
+    } else if json_literal_prefix_of("false", token) {
+        .Some(std.json.Value.Bool { value: false })
+    } else if json_literal_prefix_of("null", token) {
+        .Some(std.json.Value.Null)
+    } else if json_is_number_token(token) {
+        .Some(std.json.Value.Number { value: std.json.Number { text: token.clone() } })
+    } else {
+        let mantissa: str = ""
+        if json_pending_number_token(token, mut mantissa) {
+            .Some(std.json.Value.Number { value: std.json.Number { text: mantissa } })
+        } else {
+            Option.None
+        }
+    }
+}
+
+/// An empty JSON object value (pi's `{}` default for tool arguments).
+fn serum.ai.json_empty_object() -> std.json.Value {
+    std.json.Value.Object {
+        keys: std.buf.new<str>(),
+        values: std.buf.new<std.json.Value>(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// StreamingJsonParser (pi `StreamingJsonParser`)
+// ---------------------------------------------------------------------------
+
+/// Incremental, tolerant JSON parser; see the module comment for its rules and costs. One parser
+/// per tool call, kept in the provider's stream state and never on the content block, so the raw
+/// text never reaches partial messages or transcripts.
+pub struct serum.ai.StreamingJsonParser {
+    root: Option<std.json.Value> = Option.None,
+    done: bool = false,
+    stack: Vec<JsonFrame> = [],
+    open_string: OpenString = OpenString {},
+    scalar: str = "",
+    scalar_slot: Option<JsonSlot> = Option.None,
+    credit: i64 = 0,
+    dirty: bool = false,
+    /// The open path's copy price, maintained incrementally (pi `#pathCost`): one per open frame
+    /// plus one per member or element it gained, minus the same on close. `snapshot()` stays O(1)
+    /// in the open path.
+    path_cost: i64 = 0,
+    /// Owned-string bytes of the open path (the Blood tax pi's shared strings don't pay): the
+    /// string bytes of the values sitting directly in an open frame's members, kept current by
+    /// `place` and `place_in_frame`. Without it a fresh snapshot under-prices the open string and
+    /// re-copies it per append.
+    open_str_bytes: i64 = 0,
+    snapshot: Option<std.json.Value> = Option.None,
+    /// Incremented when a fresh snapshot is built; callers notice a changed value without
+    /// comparing it (pi compares object identity).
+    revision: u64 = 0,
+    /// Total cost paid for fresh snapshots — the port's observable stand-in for pi's allocated
+    /// bytes in the linear-allocation oracle (Blood has no GC profiler).
+    pub work_copied: u64 = 0,
+}
+
+pub fn serum.ai.StreamingJsonParser.new() -> serum.ai.StreamingJsonParser {
+    StreamingJsonParser {}
+}
+
+/// Where a value starting now goes, or `Option.None` when this position takes no value
+/// (pi `#valueSlot`).
+fn serum.ai.StreamingJsonParser.value_slot(p: StreamingJsonParser) -> Option<JsonSlot> {
+    let n: u64 = p.stack.len()
+    if n == 0 {
+        return match p.root {
+            .Some(_) => Option.None,
+            .None => .Some(JsonSlot.Root),
+        }
+    }
+    let top: u64 = n - 1
+    if p.stack[top].is_array {
+        return .Some(JsonSlot.Element(p.stack[top].values.len()))
+    }
+    // A missing colon is tolerated: `{"a" 1}` reads as `{"a": 1}`.
+    let phase: JsonPhase = p.stack[top].phase
+    match p.stack[top].key.clone() {
+        .Some(k) => {
+            match phase {
+                JsonPhase.Value | JsonPhase.Colon => .Some(JsonSlot.Member(k)),
+                _ => Option.None,
+            }
+        }
+        .None => Option.None,
+    }
+}
+
+/// Sets `value` at `slot` inside the live frame `d`; same price maintenance as `place`.
+fn serum.ai.StreamingJsonParser.place_in_frame(
+    mut p: StreamingJsonParser,
+    d: u64,
+    move slot: JsonSlot,
+    move value: std.json.Value,
+) {
+    match slot {
+        JsonSlot.Element(i) => {
+            if i < p.stack[d].values.len() {
+                let old_bytes: i64 = if p.stack[d].values[i] is std.json.Value.Str { value: old } {
+                    old.len().to_i64()
+                } else {
+                    0
+                }
+                let new_bytes: i64 = if value is std.json.Value.Str { value: fresh } {
+                    fresh.len().to_i64()
+                } else {
+                    0
+                }
+                p.stack[d].values[i] = value
+                p.open_str_bytes += new_bytes - old_bytes
+            } else {
+                let new_bytes: i64 = if value is std.json.Value.Str { value: fresh } {
+                    fresh.len().to_i64()
+                } else {
+                    0
+                }
+                p.stack[d].values.push(value.clone())
+                p.path_cost += 1
+                p.open_str_bytes += new_bytes
+            }
+        }
+        JsonSlot.Member(k) => {
+            let nkeys: u64 = p.stack[d].keys.len()
+            let found: Option<u64> = Option.None
+            for j in 0..nkeys {
+                if p.stack[d].keys[j] == k {
+                    found = .Some(j)
+                    break
+                }
+            }
+            if found is .Some(j) {
+                let old_bytes: i64 = if p.stack[d].values[j] is std.json.Value.Str { value: old } {
+                    old.len().to_i64()
+                } else {
+                    0
+                }
+                let new_bytes: i64 = if value is std.json.Value.Str { value: fresh } {
+                    fresh.len().to_i64()
+                } else {
+                    0
+                }
+                p.stack[d].values[j] = value
+                p.open_str_bytes += new_bytes - old_bytes
+            } else {
+                let new_bytes: i64 = if value is std.json.Value.Str { value: fresh } {
+                    fresh.len().to_i64()
+                } else {
+                    0
+                }
+                p.stack[d].keys.push(k)
+                p.stack[d].values.push(value.clone())
+                p.path_cost += 1
+                p.open_str_bytes += new_bytes
+            }
+        }
+        JsonSlot.Root => (),
+    }
+}
+
+/// Sets the value at `slot` in the open path; nothing for a value in an invalid position
+/// (pi `#place`). Maintains the open path's price: every member or element the path gains costs
+/// one (pi `frame.size++; #pathCost++`), and the owned-string bytes it carries cost themselves —
+/// the tax pi's shared strings don't pay.
+fn serum.ai.StreamingJsonParser.place(
+    mut p: StreamingJsonParser,
+    slot: Option<JsonSlot>,
+    move value: std.json.Value,
+) {
+    if slot is .None {
+        return
+    }
+    p.dirty = true
+    let s: JsonSlot = match slot {
+        .Some(x) => x,
+        .None => return,
+    }
+    if s is JsonSlot.Root {
+        p.root = .Some(value)
+        return
+    }
+    let n: u64 = p.stack.len()
+    if n == 0 {
+        return
+    }
+    let top: u64 = n - 1
+    if s is JsonSlot.Element(i) {
+        if i < p.stack[top].values.len() {
+            let old_bytes: i64 = if p.stack[top].values[i] is std.json.Value.Str { value: old } {
+                old.len().to_i64()
+            } else {
+                0
+            }
+            let new_bytes: i64 = if value is std.json.Value.Str { value: fresh } {
+                fresh.len().to_i64()
+            } else {
+                0
+            }
+            p.stack[top].values[i] = value
+            p.open_str_bytes += new_bytes - old_bytes
+        } else {
+            let new_bytes: i64 = if value is std.json.Value.Str { value: fresh } {
+                fresh.len().to_i64()
+            } else {
+                0
+            }
+            p.stack[top].values.push(value.clone())
+            p.path_cost += 1
+            p.open_str_bytes += new_bytes
+        }
+    } else if s is JsonSlot.Member(k) {
+        let nkeys: u64 = p.stack[top].keys.len()
+        let found: Option<u64> = Option.None
+        for j in 0..nkeys {
+            if p.stack[top].keys[j] == k {
+                found = .Some(j)
+                break
+            }
+        }
+        if found is .Some(j) {
+            let old_bytes: i64 = if p.stack[top].values[j] is std.json.Value.Str { value: old } {
+                old.len().to_i64()
+            } else {
+                0
+            }
+            let new_bytes: i64 = if value is std.json.Value.Str { value: fresh } {
+                fresh.len().to_i64()
+            } else {
+                0
+            }
+            p.stack[top].values[j] = value
+            p.open_str_bytes += new_bytes - old_bytes
+        } else {
+            let new_bytes: i64 = if value is std.json.Value.Str { value: fresh } {
+                fresh.len().to_i64()
+            } else {
+                0
+            }
+            p.stack[top].keys.push(k.clone())
+            p.stack[top].values.push(value.clone())
+            p.path_cost += 1
+            p.open_str_bytes += new_bytes
+        }
+    }
+}
+
+/// Builds the snapshot `Value` of one live frame (pi `#copyOpenPath`'s container copy).
+/// A copy of frame `d`'s container: clones of the frame's own members, with the open child's
+/// copy placed at its slot instead of the frame's stale empty container — pi `#copyOpenPath`'s
+/// `setSlot(copy, childSlot, child)`. The child moves in; it is never cloned, so a fresh
+/// snapshot costs the open path's member and element count, not its depth squared.
+fn serum.ai.StreamingJsonParser.frame_copy_at(
+    p: StreamingJsonParser,
+    d: u64,
+    child_slot: Option<JsonSlot>,
+    move child: Option<std.json.Value>,
+) -> std.json.Value {
+    // Take the child out once (a move). The dummy never lands in the copy: a child without a
+    // slot sits in an invalid position and is dropped, like the child's slot itself.
+    let child_value: std.json.Value = match child {
+        .Some(v) => v,
+        .None => std.json.Value.Null,
+    }
+    if p.stack[d].is_array {
+        let n: u64 = p.stack[d].values.len()
+        let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for j in 0..n {
+            items.push(p.stack[d].values[j].clone())
+        }
+        match child_slot {
+            .Some(s) => {
+                match s {
+                    JsonSlot.Element(i) => {
+                        if i < n {
+                            items[i] = child_value
+                        } else {
+                            items.push(child_value)
+                        }
+                    }
+                    JsonSlot.Root | JsonSlot.Member(_) => (),
+                }
+            }
+            .None => (),
+        }
+        std.json.Value.List { items }
+    } else {
+        let n: u64 = p.stack[d].keys.len()
+        let keys: buf<str> = std.buf.new<str>()
+        let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for j in 0..n {
+            keys.push(p.stack[d].keys[j].clone())
+            values.push(p.stack[d].values[j].clone())
+        }
+        match child_slot {
+            .Some(s) => {
+                match s {
+                    JsonSlot.Member(k) => {
+                        let key: str = k.clone()
+                        let found: Option<u64> = Option.None
+                        for j in 0..n {
+                            if keys[j] == key {
+                                found = .Some(j)
+                                break
+                            }
+                        }
+                        if found is .Some(j) {
+                            values[j] = child_value
+                        } else {
+                            keys.push(key)
+                            values.push(child_value)
+                        }
+                    }
+                    JsonSlot.Root | JsonSlot.Element(_) => (),
+                }
+            }
+            .None => (),
+        }
+        std.json.Value.Object { keys, values }
+    }
+}
+
+/// The cost a fresh snapshot pays: the open path's price, maintained incrementally as the text
+/// arrives — pi's `#pathCost` (one per open frame plus one per member or element it gained) plus
+/// the owned-string bytes sitting directly among them (the Blood tax pi's shared strings don't
+/// pay). O(1) per snapshot: the old per-snapshot scan of the open path made deep documents and
+/// huge arrays quadratic in wall time.
+fn serum.ai.StreamingJsonParser.snapshot_cost(p: StreamingJsonParser) -> i64 {
+    p.path_cost + p.open_str_bytes
+}
+
+/// The value of the unterminated scalar at the end of the text, if it shows
+/// (pi `#pendingScalar`).
+fn serum.ai.StreamingJsonParser.pending_scalar(p: StreamingJsonParser) -> Option<(JsonSlot, std.json.Value)> {
+    let token: str = p.scalar.clone()
+    if token.len() == 0 || token.len() > JSON_MAX_PENDING_SCALAR_LENGTH {
+        return Option.None
+    }
+    match p.scalar_slot.clone() {
+        .Some(s) => {
+            match json_pending_scalar_value(token) {
+                .Some(v) => .Some((s, v)),
+                .None => Option.None,
+            }
+        }
+        .None => Option.None,
+    }
+}
+
+/// A fresh snapshot: copies of the open containers, innermost first, each holding the copy of its
+/// open child (pi `#copyOpenPath`).
+fn serum.ai.StreamingJsonParser.copy_open_path(
+    mut p: StreamingJsonParser,
+    move pending: Option<(JsonSlot, std.json.Value)>,
+) -> Option<std.json.Value> {
+    let n: u64 = p.stack.len()
+    if n == 0 {
+        return match pending {
+            .Some((slot, value)) => {
+                match slot {
+                    JsonSlot.Root => .Some(value.clone()),
+                    _ => p.root.clone(),
+                }
+            }
+            .None => p.root.clone(),
+        }
+    }
+    // The pending scalar rides on the innermost COPY (pi `setSlot(copy, ...)`), never on the
+    // live frame: a snapshot must not leak its pending value into the next one — a `1` shown
+    // while the token is `1` must not still show when the token has grown to `1.`.
+    let pending_slot: Option<JsonSlot> = match pending {
+        .Some((slot, _)) => .Some(slot.clone()),
+        .None => Option.None,
+    }
+    let pending_value: Option<std.json.Value> = match pending {
+        .Some((_, value)) => .Some(value.clone()),
+        .None => Option.None,
+    }
+    let child: Option<std.json.Value> = Option.None
+    let child_slot: Option<JsonSlot> = Option.None
+    for di in 0..n {
+        let d: u64 = n - 1 - di
+        // The innermost copy carries the pending scalar; every other frame's copy takes the
+        // inner frame's copy at its slot — a move, never a clone — as pi's `#copyOpenPath`
+        // threads the copies through `setSlot`.
+        let (slot_at, value_at): (Option<JsonSlot>, Option<std.json.Value>) = if di == 0 {
+            (pending_slot.clone(), pending_value.clone())
+        } else {
+            (child_slot.clone(), child)
+        }
+        let copy: std.json.Value = p.frame_copy_at(d, slot_at, value_at)
+        child = .Some(copy)
+        child_slot = p.stack[d].slot.clone()
+    }
+    match child_slot {
+        .Some(s) => {
+            match s {
+                JsonSlot.Root => child,
+                _ => p.root.clone(),
+            }
+        }
+        .None => p.root.clone(),
+    }
+}
+
+/// The parser's snapshot revision: incremented when a fresh snapshot is built.
+pub fn serum.ai.StreamingJsonParser.revision(p: serum.ai.StreamingJsonParser) -> u64 {
+    p.revision
+}
+
+/// A view of the parser's current snapshot. The view borrows the parser and stays valid until
+/// the next parser call; callers that keep a snapshot clone it.
+fn serum.ai.StreamingJsonParser.snapshot_view(p: StreamingJsonParser) -> Option<view std.json.Value> {
+    match p.snapshot {
+        .Some(v) => .Some(v),
+        .None => Option.None,
+    }
+}
+
+/// The value of the text read so far: `Option.None` before a value starts, otherwise a plain JSON
+/// value that never changes afterwards. Returns the previous snapshot while the text read since
+/// did not change the value, or while a fresh copy of the open path is not yet paid for
+/// (pi `snapshot()`). The result is a view of the parser's stored snapshot — the stale path costs
+/// nothing to return (pi shares the same object), where an owned return would copy the whole open
+/// path on every call.
+pub fn serum.ai.StreamingJsonParser.snapshot(mut p: StreamingJsonParser) -> Option<view std.json.Value> {
+    if !p.dirty {
+        return p.snapshot_view()
+    }
+    let pending: Option<(JsonSlot, std.json.Value)> = p.pending_scalar()
+    let cost: i64 = p.snapshot_cost() + (if pending is .Some(_) { 1 } else { 0 })
+    if cost > p.credit {
+        return p.snapshot_view()
+    }
+    p.credit -= cost
+    p.dirty = false
+    p.work_copied += cost.to_u64()
+    p.revision += 1
+    let fresh: Option<std.json.Value> = p.copy_open_path(move pending)
+    p.snapshot = fresh
+    p.snapshot_view()
+}
+
+/// Re-places the open value string after text was pushed into it (pi `#appendString` places on
+/// every escape; a snapshot between escape characters must show the text read so far).
+fn serum.ai.StreamingJsonParser.replace_open_value(mut p: StreamingJsonParser) {
+    if p.open_string.is_key {
+        return
+    }
+    let slot: Option<JsonSlot> = p.open_string.slot.clone()
+    let text: str = p.open_string.text.clone()
+    p.place(slot, move std.json.Value.Str { value: text })
+}
+
+/// Appends the run of text characters to the open string and re-places it in its slot
+/// (pi `#appendString`).
+fn serum.ai.StreamingJsonParser.append_string(mut p: StreamingJsonParser, run: [u8]) fails { std.Malformed } {
+    p.open_string.text.push_utf8(run)?
+    p.open_string.pending_high = Option.None
+    p.replace_open_value()
+}
+
+/// Continues an escape with `code`; returns false when `code` is not part of it and must be read
+/// normally (pi `#continueEscape`).
+fn serum.ai.StreamingJsonParser.continue_escape(mut p: StreamingJsonParser, code: u8) -> bool {
+    if p.open_string.escape == "\\" {
+        match code {
+            0x22u8 => {
+                p.open_string.escape = ""
+                p.open_string.text.push("\"")
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return true
+            }
+            0x5Cu8 => {
+                p.open_string.escape = ""
+                p.open_string.text.push("\\")
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return true
+            }
+            0x2Fu8 => {
+                p.open_string.escape = ""
+                p.open_string.text.push("/")
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return true
+            }
+            0x62u8 => {
+                p.open_string.escape = ""
+                p.open_string.text.push("\u{8}")
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return true
+            }
+            0x66u8 => {
+                p.open_string.escape = ""
+                p.open_string.text.push("\u{c}")
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return true
+            }
+            0x6Eu8 => {
+                p.open_string.escape = ""
+                p.open_string.text.push("\n")
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return true
+            }
+            0x72u8 => {
+                p.open_string.escape = ""
+                p.open_string.text.push("\r")
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return true
+            }
+            0x74u8 => {
+                p.open_string.escape = ""
+                p.open_string.text.push("\t")
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return true
+            }
+            0x75u8 => {
+                p.open_string.escape = "\\u"
+                return true
+            }
+            _ => {
+                // Invalid escape: keep the backslash as text and read the character normally, as
+                // repairJson() does.
+                p.open_string.escape = ""
+                p.open_string.text.push("\\")
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return false
+            }
+        }
+    }
+    if json_is_hex_digit(code) {
+        p.open_string.escape.push_byte(code)
+        if p.open_string.escape.len() < 6 {
+            return true
+        }
+        // Four hex digits complete: decode and append the character.
+        let eb: [u8] = p.open_string.escape
+        let cp: u32 = (json_hex_digit_value(eb[2]) * 4096 + json_hex_digit_value(eb[3]) * 256
+            + json_hex_digit_value(eb[4]) * 16 + json_hex_digit_value(eb[5])).to_u32()
+        p.open_string.escape = ""
+        // A low surrogate following a pending high surrogate joins with it: the high surrogate
+        // shows as U+FFFD (Blood has no lone surrogates in UTF-8), and its three bytes are
+        // replaced with the joined scalar (pi's UTF-16 strings join code units naturally).
+        if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
+            if p.open_string.pending_high is .Some(high) {
+                let hi: u32 = high
+                let joined: u32 = 0x10000u32 + (hi - 0xD800u32) * 1024u32 + (cp - 0xDC00u32)
+                let tv: [u8] = p.open_string.text
+                let n: u64 = tv.len()
+                let head: [u8] = tv[0..n - 3u64]
+                let joined_text: str = ""
+                joined_text.push_scalar(joined)
+                let jb: [u8] = joined_text
+                let out: std.bytes.Bytes = std.bytes.Bytes.new()
+                out.push_bytes(head)
+                out.push_bytes(jb)
+                p.open_string.text = out.into_str_lossy()
+                p.open_string.pending_high = Option.None
+                p.replace_open_value()
+                return true
+            }
+        }
+        if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
+            p.open_string.pending_high = .Some(cp)
+            p.open_string.text.push_scalar(cp)
+            p.replace_open_value()
+            return true
+        }
+        p.open_string.pending_high = Option.None
+        p.open_string.text.push_scalar(cp)
+        p.replace_open_value()
+        return true
+    }
+    // `\u` without four hex digits: keep it as text and read the character normally.
+    let literal: str = p.open_string.escape.clone()
+    p.open_string.escape = ""
+    p.open_string.text.push(literal)
+    p.open_string.pending_high = Option.None
+    p.replace_open_value()
+    false
+}
+
+/// Ends the open string: a key becomes the frame's current key, a value ends the frame position
+/// (pi `#endString`).
+fn serum.ai.StreamingJsonParser.end_string(mut p: StreamingJsonParser) {
+    let is_key: bool = p.open_string.is_key
+    let text: str = p.open_string.text.clone()
+    p.open_string = OpenString {}
+    let n: u64 = p.stack.len()
+    if is_key {
+        if n == 0 {
+            return
+        }
+        p.stack[n - 1].key = .Some(text)
+        p.stack[n - 1].phase = JsonPhase.Colon
+        return
+    }
+    p.value_ended()
+}
+
+/// A value in the innermost frame, or the root value when there is no frame, has ended
+/// (pi `#valueEnded`).
+fn serum.ai.StreamingJsonParser.value_ended(mut p: StreamingJsonParser) {
+    let n: u64 = p.stack.len()
+    if n == 0 {
+        // Text after the root value is ignored, but only once a root value exists.
+        if p.root is .Some(_) {
+            p.done = true
+        }
+        return
+    }
+    p.stack[n - 1].phase = JsonPhase.Comma
+}
+
+/// Places a completed scalar token and ends the frame position (pi `#endScalar`).
+fn serum.ai.StreamingJsonParser.end_scalar(mut p: StreamingJsonParser) {
+    let token: str = p.scalar.clone()
+    let slot: Option<JsonSlot> = p.scalar_slot.clone()
+    p.scalar = ""
+    p.scalar_slot = Option.None
+    match json_scalar_value(token) {
+        .Some(v) => p.place(slot, move v),
+        .None => (),
+    }
+    p.value_ended()
+}
+
+/// Reads number or literal characters from `start` up to the next delimiter; returns the
+/// delimiter's index (pi `#readScalar`).
+fn serum.ai.StreamingJsonParser.read_scalar(
+    mut p: StreamingJsonParser,
+    bytes: [u8],
+    start: u64,
+) -> u64 fails { std.Malformed } {
+    let n: u64 = bytes.len()
+    let end: u64 = start
+    while end < n && !json_is_delimiter(bytes[end]) {
+        end += 1
+    }
+    if end > start {
+        p.scalar.push_utf8(bytes[start..end])?
+        if p.scalar_slot is .Some(_) {
+            p.dirty = true
+        }
+    }
+    if end < n {
+        p.end_scalar()
+    }
+    end
+}
+
+/// Starts a string at a `"` outside any string (pi `#startString`).
+fn serum.ai.StreamingJsonParser.start_string(mut p: StreamingJsonParser) {
+    let n: u64 = p.stack.len()
+    if n > 0 {
+        let top: u64 = n - 1
+        if !p.stack[top].is_array {
+            let phase: JsonPhase = p.stack[top].phase
+            // A missing comma is tolerated: `{"a": 1 "b": 2}` reads the second member.
+            if phase == JsonPhase.Key || phase == JsonPhase.Comma {
+                p.open_string = OpenString { active: true, is_key: true, slot: Option.None, text: "", escape: "" }
+                return
+            }
+        }
+    }
+    let slot: Option<JsonSlot> = p.value_slot()
+    p.open_string = OpenString { active: true, is_key: false, slot: slot.clone(), text: "", escape: "" }
+    p.place(slot, move std.json.Value.Str { value: "" })
+}
+
+/// Handles one character outside strings (pi `#structural`); returns the next index. A multi-byte
+/// UTF-8 lead byte takes its whole character with it.
+fn serum.ai.StreamingJsonParser.structural(
+    mut p: StreamingJsonParser,
+    bytes: [u8],
+    index: u64,
+) -> u64 fails { std.Malformed } {
+    let n: u64 = bytes.len()
+    let c: u8 = bytes[index]
+    match c {
+        0x20u8 | 0x09u8 | 0x0Au8 | 0x0Du8 => index + 1,
+        0x22u8 => {
+            p.start_string()
+            index + 1
+        }
+        0x7Bu8 => {
+            p.open_container(false)
+            index + 1
+        }
+        0x5Bu8 => {
+            p.open_container(true)
+            index + 1
+        }
+        0x7Du8 | 0x5Du8 => {
+            p.close_container()
+            index + 1
+        }
+        0x3Au8 => {
+            // A colon completes a missing-colon-tolerant member.
+            let ns: u64 = p.stack.len()
+            if ns > 0 && !p.stack[ns - 1].is_array {
+                if p.stack[ns - 1].phase == JsonPhase.Colon {
+                    p.stack[ns - 1].phase = JsonPhase.Value
+                }
+            }
+            index + 1
+        }
+        0x2Cu8 => {
+            let ns: u64 = p.stack.len()
+            if ns > 0 {
+                p.stack[ns - 1].phase = if p.stack[ns - 1].is_array { JsonPhase.Value } else { JsonPhase.Key }
+            }
+            index + 1
+        }
+        _ => {
+            // A scalar start.
+            let clen: u64 = json_utf8_char_len(c)
+            let end: u64 = if index + clen < n { index + clen } else { n }
+            p.scalar.push_utf8(bytes[index..end])?
+            let slot: Option<JsonSlot> = p.value_slot()
+            if slot is .Some(_) {
+                p.dirty = true
+            }
+            p.scalar_slot = slot
+            end
+        }
+    }
+}
+
+/// Opens an object or array at the current value position (pi `#openContainer`).
+fn serum.ai.StreamingJsonParser.open_container(mut p: StreamingJsonParser, is_array: bool) {
+    let slot: Option<JsonSlot> = p.value_slot()
+    let empty: std.json.Value = if is_array {
+        std.json.Value.List { items: std.buf.new<std.json.Value>() }
+    } else {
+        std.json.Value.Object {
+            keys: std.buf.new<str>(),
+            values: std.buf.new<std.json.Value>(),
+        }
+    }
+    p.place(slot, move empty)
+    p.stack.push(JsonFrame {
+        is_array,
+        keys: std.buf.new<str>(),
+        values: std.buf.new<std.json.Value>(),
+        slot,
+        key: Option.None,
+        phase: if is_array { JsonPhase.Value } else { JsonPhase.Key },
+    })
+    p.dirty = true
+    p.path_cost += 1
+}
+
+/// Closes the innermost container; a stray closer outside any container is ignored
+/// (pi `#closeContainer`).
+fn serum.ai.StreamingJsonParser.close_container(mut p: StreamingJsonParser) {
+    if p.stack.len() == 0 {
+        return
+    }
+    let frame: JsonFrame = try { p.stack.pop()? } catch { std.NotFound {} => JsonFrame {} }
+    p.dirty = true
+    // Leave the open path's price: the frame itself and its members (pi `#pathCost -=
+    // frame.size + 1`), plus the owned strings sitting directly among them. The scan is O(the
+    // frame's members), and each value is scanned once in its lifetime, so closes stay linear.
+    let frame_size: u64 = frame.values.len()
+    let frame_str_bytes: i64 = 0
+    for j in 0..frame_size {
+        if frame.values[j] is std.json.Value.Str { value: s } {
+            frame_str_bytes += s.len().to_i64()
+        }
+    }
+    p.path_cost -= frame_size.to_i64() + 1
+    p.open_str_bytes -= frame_str_bytes
+    // Publish the closed frame's contents at its slot. Pi keeps the container live inside its
+    // parent (a JS reference), so a closed frame's members are already in the parent's tree;
+    // Blood frames own their buffers, so the contents move up on close — into the parent
+    // frame's slot, or the root for the outermost frame. The buffers move: closing d nested
+    // frames costs d, not d squared.
+    let is_array: bool = frame.is_array
+    let slot: Option<JsonSlot> = frame.slot
+    let published: std.json.Value = if is_array {
+        std.json.Value.List { items: frame.values }
+    } else {
+        std.json.Value.Object { keys: frame.keys, values: frame.values }
+    }
+    p.place(slot, published)
+    p.value_ended()
+}
+
+/// Reads the next piece of text. Costs time linear in `text.length`.
+pub fn serum.ai.StreamingJsonParser.append(mut p: StreamingJsonParser, text: str) fails { std.Malformed } {
+    p.credit += JSON_CREDIT_PER_APPEND + JSON_CREDIT_PER_CHARACTER * text.len().to_i64()
+    let bytes: [u8] = text
+    let n: u64 = bytes.len()
+    let index: u64 = 0
+    while index < n && !p.done {
+        if p.open_string.active {
+            index = p.read_string(bytes, index)?
+        } else if p.scalar.len() > 0 {
+            index = p.read_scalar(bytes, index)?
+        } else {
+            index = p.structural(bytes, index)?
+        }
+    }
+}
+
+/// Reads string characters from `start` until the string ends or the text does; returns the next
+/// index (pi `#readString`).
+fn serum.ai.StreamingJsonParser.read_string(mut p: StreamingJsonParser, bytes: [u8], start: u64) -> u64 fails { std.Malformed } {
+    let n: u64 = bytes.len()
+    let run_start: u64 = start
+    let index: u64 = start
+    while index < n {
+        let code: u8 = bytes[index]
+        if p.open_string.escape.len() > 0 {
+            if p.continue_escape(code) {
+                run_start = index + 1
+                index += 1
+                continue
+            }
+            // Not part of the escape: read it as a normal string character below.
+            run_start = index
+        }
+        if code == 0x22u8 {
+            if index > run_start {
+                p.append_string(bytes[run_start..index])?
+            }
+            p.end_string()
+            return index + 1
+        }
+        if code == 0x5Cu8 {
+            if index > run_start {
+                p.append_string(bytes[run_start..index])?
+            }
+            p.open_string.escape = "\\"
+            run_start = index + 1
+        }
+        index += 1
+    }
+    if n > run_start {
+        p.append_string(bytes[run_start..n])?
+    }
+    n
+}
+
+// ---------------------------------------------------------------------------
+// repairJson / parseJsonWithRepair / parseToolCallArguments (pi `json-parse.ts`)
+// ---------------------------------------------------------------------------
+
+/// Repairs malformed JSON string literals by escaping raw control characters inside strings and
+/// doubling backslashes before invalid escape characters (pi `repairJson`).
+pub fn serum.ai.repair_json(text: str) -> str {
+    let bytes: [u8] = text
+    let n: u64 = bytes.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let in_string: bool = false
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = bytes[i]
+        if !in_string {
+            let clen: u64 = json_utf8_char_len(c)
+            let end: u64 = if i + clen < n { i + clen } else { n }
+            out.push_bytes(bytes[i..end])
+            i = end
+            if c == 0x22u8 {
+                in_string = true
+            }
+            continue
+        }
+        if c == 0x22u8 {
+            out.push_byte(0x22u8)
+            in_string = false
+            i += 1
+            continue
+        }
+        if c == 0x5Cu8 {
+            if i + 1 >= n {
+                // A trailing lone backslash: double it.
+                out.push_byte(0x5Cu8)
+                out.push_byte(0x5Cu8)
+                i += 1
+                continue
+            }
+            let next: u8 = bytes[i + 1]
+            if next == 0x75u8 && i + 6 <= n {
+                // `\uXXXX` with four hex digits is kept as-is.
+                let ok: bool = json_is_hex_digit(bytes[i + 2]) && json_is_hex_digit(bytes[i + 3])
+                    && json_is_hex_digit(bytes[i + 4]) && json_is_hex_digit(bytes[i + 5])
+                if ok {
+                    out.push_byte(0x5Cu8)
+                    out.push_byte(0x75u8)
+                    out.push_bytes(bytes[i + 2..i + 6])
+                    i += 6
+                    continue
+                }
+            }
+            if next == 0x22u8 || next == 0x5Cu8 || next == 0x2Fu8 || next == 0x62u8 || next == 0x66u8
+                || next == 0x6Eu8 || next == 0x72u8 || next == 0x74u8
+            {
+                out.push_byte(0x5Cu8)
+                out.push_byte(next)
+                i += 2
+                continue
+            }
+            // Invalid escape: double the backslash; the next character is read normally.
+            out.push_byte(0x5Cu8)
+            out.push_byte(0x5Cu8)
+            i += 1
+            continue
+        }
+        if c < 0x20u8 {
+            // A raw control character inside a string: escape it.
+            match c {
+                0x08u8 => out.push_str("\\b"),
+                0x0Cu8 => out.push_str("\\f"),
+                0x0Au8 => out.push_str("\\n"),
+                0x0Du8 => out.push_str("\\r"),
+                0x09u8 => out.push_str("\\t"),
+                _ => {
+                    out.push_str("\\u00")
+                    let hi: u8 = (c >> 4u8) & 0x0Fu8
+                    let lo: u8 = c & 0x0Fu8
+                    out.push_byte(json_hex_byte(hi))
+                    out.push_byte(json_hex_byte(lo))
+                }
+            }
+            i += 1
+            continue
+        }
+        let clen: u64 = json_utf8_char_len(c)
+        let end: u64 = if i + clen < n { i + clen } else { n }
+        out.push_bytes(bytes[i..end])
+        i = end
+    }
+    out.into_str_lossy()
+}
+
+/// Parses `text`, retrying once with `repair_json` when the first parse fails and the repair
+/// changed the text (pi `parseJsonWithRepair`).
+pub fn serum.ai.parse_json_with_repair(text: str) -> std.json.Value fails { std.json.Bad } {
+    let first: Result<std.json.Value, std.json.Bad> = try {
+        .Ok(std.json.Value.parse(text)?)
+    } catch {
+        err => .Err(err),
+    }
+    match first {
+        .Ok(v) => v,
+        .Err(e) => {
+            let repaired: str = repair_json(text)
+            if repaired == text {
+                fail e
+            }
+            std.json.Value.parse(repaired)?
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// parseStreamingJson and its reference descent (pi `json-parse.ts` + the test oracle)
+// ---------------------------------------------------------------------------
+
+/// A reference read of a JSON prefix (pi's test `Read`): the value, whether the text completed
+/// it, and where the value ended.
+struct serum.ai.JsonRead {
+    value: std.json.Value = std.json.Value.Null,
+    complete: bool = false,
+    end: u64 = 0,
+}
+
+fn serum.ai.ref_is_space(b: u8) -> bool {
+    b == 0x20u8 || b == 0x09u8 || b == 0x0au8 || b == 0x0du8
+}
+
+fn serum.ai.ref_skip_space(text: str, start: u64) -> u64 {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let index: u64 = start
+    while index < n && ref_is_space(b[index]) {
+        index += 1
+    }
+    index
+}
+
+/// When the `\uXXXX` escape starting at `from` decodes a low surrogate that joins `hi` (a high
+/// surrogate), the joined scalar. Pi's UTF-16 strings join code units naturally; Blood strings
+/// are UTF-8, so the reference joins explicitly.
+fn serum.ai.ref_joined_surrogate(text: str, from: u64, hi: u32) -> Option<u32> {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    if from + 6u64 > n || b[from] != 0x5Cu8 || b[from + 1] != 0x75u8 {
+        return Option.None
+    }
+    let cp: u32 = (json_hex_digit_value(b[from + 2]) * 4096 + json_hex_digit_value(b[from + 3]) * 256
+        + json_hex_digit_value(b[from + 4]) * 16 + json_hex_digit_value(b[from + 5])).to_u32()
+    if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
+        .Some(0x10000u32 + (hi - 0xD800u32) * 1024u32 + (cp - 0xDC00u32))
+    } else {
+        Option.None
+    }
+}
+
+/// Reads the string whose opening quote is at `start` (pi `readString`): raw characters copy
+/// through, escapes decode, a `\u` that is cut off is omitted, an invalid escape stays literal,
+/// and a high surrogate joinable with a following low-surrogate escape shows as the pair.
+fn serum.ai.ref_read_string(text: str, start: u64) -> serum.ai.JsonRead {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let value: str = ""
+    let index: u64 = start + 1
+    loop {
+        if index >= n {
+            return JsonRead { value: std.json.Value.Str { value }, complete: false, end: n }
+        }
+        let c: u8 = b[index]
+        if c == 0x22u8 {
+            return JsonRead { value: std.json.Value.Str { value }, complete: true, end: index + 1 }
+        }
+        if c != 0x5Cu8 {
+            // A raw run: copy the whole character; raw UTF-8 survives untouched.
+            let clen: u64 = json_utf8_char_len(c)
+            let rend: u64 = if index + clen < n { index + clen } else { n }
+            value.push(text[index..rend].clone())
+            index = rend
+            continue
+        }
+        let next: u64 = index + 1
+        if next >= n {
+            return JsonRead { value: std.json.Value.Str { value }, complete: false, end: n }
+        }
+        let e: u8 = b[next]
+        let simple: Option<u32> = match e {
+            0x22u8 => .Some(0x22u32),
+            0x5Cu8 => .Some(0x5Cu32),
+            0x2Fu8 => .Some(0x2Fu32),
+            0x62u8 => .Some(0x8u32),
+            0x66u8 => .Some(0xCu32),
+            0x6Eu8 => .Some(0xAu32),
+            0x72u8 => .Some(0xDu32),
+            0x74u8 => .Some(0x9u32),
+            _ => Option.None,
+        }
+        if simple is .Some(cp) {
+            value.push_scalar(cp)
+            index = next + 1
+            continue
+        }
+        if e == 0x75u8 {
+            let hex_end: u64 = next + 1
+            while hex_end < next + 5 && hex_end < n && json_is_hex_digit(b[hex_end]) {
+                hex_end += 1
+            }
+            if hex_end == next + 5 {
+                // Four hex digits: decode; a high surrogate joins a following low-surrogate escape.
+                let cp: u32 = (json_hex_digit_value(b[index + 2]) * 4096
+                    + json_hex_digit_value(b[index + 3]) * 256
+                    + json_hex_digit_value(b[index + 4]) * 16
+                    + json_hex_digit_value(b[index + 5]))
+                    .to_u32()
+                index = hex_end
+                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
+                    if ref_joined_surrogate(text, hex_end, cp) is .Some(joined) {
+                        value.push_scalar(joined)
+                        index = hex_end + 6
+                        continue
+                    }
+                }
+                value.push_scalar(cp)
+                continue
+            }
+            if hex_end == n {
+                return JsonRead { value: std.json.Value.Str { value }, complete: false, end: hex_end }
+            }
+            // Not four hex digits: the escape stays literal and the next character reads normally.
+            value.push(text[index..hex_end].clone())
+            index = hex_end
+            continue
+        }
+        // Invalid escape: the backslash stays literal and the next character reads normally.
+        value.push("\\")
+        index = next
+        continue
+    }
+}
+
+/// Reads the value at `start` (pi `readValue`); `Option.None` when the text has no value left.
+fn serum.ai.ref_read_value(text: str, start: u64, pending: bool) -> Option<serum.ai.JsonRead> fails { std.json.Bad } {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    if start >= n {
+        return Option.None
+    }
+    let c: u8 = b[start]
+    if c == 0x22u8 {
+        return .Some(ref_read_string(text, start))
+    }
+    if c == 0x7Bu8 {
+        return ref_read_object(text, start, pending)?
+    }
+    if c == 0x5Bu8 {
+        return ref_read_array(text, start, pending)?
+    }
+    return ref_read_scalar(text, start, pending)?
+}
+
+/// Sets the member `key` to `value`, replacing an existing key in place (pi `setOwn` — an own
+/// member even for `__proto__`; Blood objects have no prototypes, so every member is own).
+fn serum.ai.ref_set_member(
+    mut keys: buf<str>,
+    mut values: buf<std.json.Value>,
+    move key: str,
+    move value: std.json.Value,
+) {
+    let nk: u64 = keys.len()
+    for j in 0..nk {
+        if keys[j] == key {
+            values[j] = value
+            return
+        }
+    }
+    keys.push(key)
+    values.push(value)
+}
+
+/// Reads the object at `{` (pi `readObject`). Structural garbage pi throws on becomes an
+/// incomplete partial: the reference only ever sees valid documents and control-char repair
+/// cases, and `parse_streaming_json` maps a failure to `{}` like partial-json's throw.
+fn serum.ai.ref_read_object(text: str, start: u64, pending: bool) -> Option<serum.ai.JsonRead> fails { std.json.Bad } {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let keys: buf<str> = std.buf.new<str>()
+    let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let first: u64 = ref_skip_space(text, start + 1)
+    if first >= n {
+        return .Some(JsonRead {
+            value: std.json.Value.Object { keys, values },
+            complete: false,
+            end: n,
+        })
+    }
+    if b[first] == 0x7Du8 {
+        return .Some(JsonRead {
+            value: std.json.Value.Object { keys, values },
+            complete: true,
+            end: first + 1,
+        })
+    }
+    let index: u64 = first
+    loop {
+        if index >= n || b[index] != 0x22u8 {
+            return .Some(JsonRead {
+                value: std.json.Value.Object { keys, values },
+                complete: false,
+                end: n,
+            })
+        }
+        let key: serum.ai.JsonRead = ref_read_string(text, index)
+        if !key.complete {
+            return .Some(JsonRead {
+                value: std.json.Value.Object { keys, values },
+                complete: false,
+                end: n,
+            })
+        }
+        let key_text: str = match key.value {
+            .Str(s) => s,
+            _ => "",
+        }
+        let at: u64 = ref_skip_space(text, key.end)
+        if at >= n {
+            return .Some(JsonRead {
+                value: std.json.Value.Object { keys, values },
+                complete: false,
+                end: n,
+            })
+        }
+        // The colon, whatever stands in for it, and any whitespace.
+        at = ref_skip_space(text, at + 1)
+        let member: Option<serum.ai.JsonRead> = ref_read_value(text, at, pending)?
+        if member is .None {
+            return .Some(JsonRead {
+                value: std.json.Value.Object { keys, values },
+                complete: false,
+                end: n,
+            })
+        }
+        let mr: serum.ai.JsonRead = match member {
+            .Some(m) => m,
+            .None => JsonRead {},
+        }
+        ref_set_member(mut keys, mut values, key_text, mr.value.clone())
+        if !mr.complete {
+            return .Some(JsonRead {
+                value: std.json.Value.Object { keys, values },
+                complete: false,
+                end: n,
+            })
+        }
+        at = ref_skip_space(text, mr.end)
+        if at >= n {
+            return .Some(JsonRead {
+                value: std.json.Value.Object { keys, values },
+                complete: false,
+                end: n,
+            })
+        }
+        if b[at] == 0x7Du8 {
+            return .Some(JsonRead {
+                value: std.json.Value.Object { keys, values },
+                complete: true,
+                end: at + 1,
+            })
+        }
+        at = ref_skip_space(text, at + 1)
+        if at >= n {
+            return .Some(JsonRead {
+                value: std.json.Value.Object { keys, values },
+                complete: false,
+                end: n,
+            })
+        }
+        index = at
+    }
+}
+
+/// Reads the array at `[` (pi `readArray`).
+fn serum.ai.ref_read_array(text: str, start: u64, pending: bool) -> Option<serum.ai.JsonRead> fails { std.json.Bad } {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let first: u64 = ref_skip_space(text, start + 1)
+    if first >= n {
+        return .Some(JsonRead { value: std.json.Value.List { items }, complete: false, end: n })
+    }
+    if b[first] == 0x5Du8 {
+        return .Some(JsonRead { value: std.json.Value.List { items }, complete: true, end: first + 1 })
+    }
+    let index: u64 = first
+    loop {
+        let element: Option<serum.ai.JsonRead> = ref_read_value(text, index, pending)?
+        if element is .None {
+            return .Some(JsonRead { value: std.json.Value.List { items }, complete: false, end: n })
+        }
+        let er: serum.ai.JsonRead = match element {
+            .Some(e) => e,
+            .None => JsonRead {},
+        }
+        items.push(er.value.clone())
+        if !er.complete {
+            return .Some(JsonRead { value: std.json.Value.List { items }, complete: false, end: n })
+        }
+        let at: u64 = ref_skip_space(text, er.end)
+        if at >= n {
+            return .Some(JsonRead { value: std.json.Value.List { items }, complete: false, end: n })
+        }
+        if b[at] == 0x5Du8 {
+            return .Some(JsonRead { value: std.json.Value.List { items }, complete: true, end: at + 1 })
+        }
+        // The comma, whatever stands in for it, and any whitespace.
+        at = ref_skip_space(text, at + 1)
+        if at >= n {
+            return .Some(JsonRead { value: std.json.Value.List { items }, complete: false, end: n })
+        }
+        index = at
+    }
+}
+
+/// Reads the number or literal at `start` (pi `readScalar`): a complete token parses as JSON; at
+/// the end of the text a literal prefix, a number, or an exponent-less mantissa shows when
+/// `pending`, as snapshots do.
+fn serum.ai.ref_read_scalar(text: str, start: u64, pending: bool) -> Option<serum.ai.JsonRead> fails { std.json.Bad } {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let end: u64 = start
+    while end < n && !json_is_delimiter(b[end]) {
+        end += 1
+    }
+    let token: str = text[start..end].clone()
+    if end < n {
+        let v: std.json.Value = std.json.Value.parse(token)?
+        return .Some(JsonRead { value: v, complete: true, end })
+    }
+    if !pending {
+        return Option.None
+    }
+    if json_literal_prefix_of("true", token) {
+        return .Some(JsonRead { value: std.json.Value.Bool { value: true }, complete: false, end })
+    }
+    if json_literal_prefix_of("false", token) {
+        return .Some(JsonRead { value: std.json.Value.Bool { value: false }, complete: false, end })
+    }
+    if json_literal_prefix_of("null", token) {
+        return .Some(JsonRead { value: std.json.Value.Null, complete: false, end })
+    }
+    if json_is_number_token(token) {
+        return .Some(JsonRead {
+            value: std.json.Value.Number { value: std.json.Number { text: token.clone() } },
+            complete: false,
+            end,
+        })
+    }
+    let mantissa: str = ""
+    if json_pending_number_token(token, mut mantissa) {
+        return .Some(JsonRead {
+            value: std.json.Value.Number { value: std.json.Number { text: mantissa } },
+            complete: false,
+            end,
+        })
+    }
+    Option.None
+}
+
+/// The reference value of a JSON prefix (pi `referenceSnapshot`): a plain recursive descent of
+/// the whole prefix, written independently of the incremental parser so the two check each
+/// other. `Option.None` when the text holds no value at all.
+pub fn serum.ai.reference_snapshot(text: str, pending: bool) -> Option<std.json.Value> fails { std.json.Bad } {
+    let start: u64 = ref_skip_space(text, 0)
+    match ref_read_value(text, start, pending)? {
+        .Some(read) => .Some(read.value),
+        .None => Option.None,
+    }
+}
+
+/// Parses potentially incomplete JSON during streaming (pi `parseStreamingJson`): the repaired
+/// full parse when the text parses, otherwise the reference descent's partial value — standing
+/// in for the partial-json library, with the repaired text as its second chance — otherwise `{}`.
+pub fn serum.ai.parse_streaming_json(text: str) -> std.json.Value {
+    if std.text.trim(text).len() == 0 {
+        return json_empty_object()
+    }
+    let full: Result<std.json.Value, std.json.Bad> = try {
+        .Ok(parse_json_with_repair(text)?)
+    } catch {
+        err => .Err(err),
+    }
+    let full_value: Option<std.json.Value> = match full {
+        .Ok(v) => .Some(v),
+        .Err(_) => Option.None,
+    }
+    if full_value is .Some(v) {
+        return v
+    }
+    // The partial path: an unfinished root `null` shows as `{}` (pi `result ?? {}`), and garbage
+    // the descent cannot read falls back to the repaired text, then to `{}`.
+    let first: Result<Option<std.json.Value>, std.json.Bad> = try {
+        .Ok(reference_snapshot(text, true)?)
+    } catch {
+        err => .Err(err),
+    }
+    let second: Result<Option<std.json.Value>, std.json.Bad> = match first {
+        .Err(_) => try {
+            .Ok(reference_snapshot(repair_json(text), true)?)
+        } catch {
+            err => .Err(err),
+        },
+        ok => ok,
+    }
+    let partial: Option<std.json.Value> = match second {
+        .Ok(v) => v,
+        .Err(_) => Option.None,
+    }
+    return match partial {
+        .Some(v) => {
+            if v is std.json.Value.Null {
+                json_empty_object()
+            } else {
+                v
+            }
+        }
+        .None => json_empty_object(),
+    }
+}
+
+/// The parsed arguments of one tool call plus the malformed-arguments report.
+pub struct serum.ai.ToolCallArgumentsResult {
+    pub arguments: std.json.Value = std.json.Value.Null,
+    pub arguments_error: Option<str> = Option.None,
+}
+
+/// Parses the model's complete arguments text of a finished tool call (pi
+/// `parseToolCallArguments`).
+///
+/// Unlike the streaming parser, this never keeps a partially parsed prefix: once the call is
+/// finished, text that is not a valid JSON object means the model sent malformed arguments. In
+/// that case `arguments` is `{}` and `arguments_error` describes the problem, including the text
+/// the model sent, so tool validation can report it back to the model.
+pub fn serum.ai.parse_tool_call_arguments(json: Option<str>) -> serum.ai.ToolCallArgumentsResult {
+    let text: str = json ?? ""
+    if std.text.trim(text).len() == 0 {
+        return ToolCallArgumentsResult { arguments: json_empty_object(), arguments_error: Option.None }
+    }
+    let parsed: Result<std.json.Value, std.json.Bad> = try {
+        .Ok(parse_json_with_repair(text)?)
+    } catch {
+        err => .Err(err),
+    }
+    match parsed {
+        .Ok(v) => {
+            if v is std.json.Value.Object {
+                ToolCallArgumentsResult { arguments: v, arguments_error: Option.None }
+            } else {
+                ToolCallArgumentsResult {
+                    arguments: json_empty_object(),
+                    arguments_error: .Some("Tool arguments must be a JSON object\n\nReceived arguments:\n${text}"),
+                }
+            }
+        }
+        .Err(_) => ToolCallArgumentsResult {
+            arguments: json_empty_object(),
+            arguments_error: .Some("Invalid JSON\n\nReceived arguments:\n${text}"),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ToolCallArgumentsStream (pi `ToolCallArgumentsStream`)
+// ---------------------------------------------------------------------------
+
+/// The arguments of one streaming tool call: the raw text, for the one full parse when the call
+/// ends, and a `StreamingJsonParser` for the partial arguments in between. Providers keep one per
+/// call in their own stream state, never on the content block, so the raw text never reaches
+/// partial messages or transcripts.
+pub struct serum.ai.ToolCallArgumentsStream {
+    text: str = "",
+    parser: StreamingJsonParser = StreamingJsonParser {},
+    last_revision: u64 = 0,
+    shown: Option<std.json.Value> = Option.None,
+}
+
+pub fn serum.ai.ToolCallArgumentsStream.new() -> serum.ai.ToolCallArgumentsStream {
+    ToolCallArgumentsStream {}
+}
+
+/// The raw argument text received so far.
+pub fn serum.ai.ToolCallArgumentsStream.text(s: serum.ai.ToolCallArgumentsStream) -> str {
+    s.text.clone()
+}
+
+/// Total fresh-snapshot copy cost paid so far — the port's observable stand-in for pi's
+/// allocated-bytes oracle in the linear-allocation tests (Blood has no GC profiler; see the
+/// module comment on the credit model).
+pub fn serum.ai.ToolCallArgumentsStream.work_copied(s: serum.ai.ToolCallArgumentsStream) -> u64 {
+    s.parser.work_copied
+}
+
+/// The partial arguments shown so far (pi `#partial`): the parser snapshot when it is an object,
+/// `{}` otherwise; the previous value while the snapshot did not change.
+fn serum.ai.ToolCallArgumentsStream.partial(mut s: serum.ai.ToolCallArgumentsStream) -> std.json.Value {
+    let last_revision: u64 = s.last_revision
+    let snapshot: Option<view std.json.Value> = s.parser.snapshot()
+    let revision: u64 = s.parser.revision()
+    if revision == last_revision {
+        return match s.shown.clone() {
+            .Some(v) => v,
+            .None => json_empty_object(),
+        }
+    }
+    // The snapshot changed: own the new value (this ends the view), then update the copy.
+    let fresh: Option<std.json.Value> = match snapshot {
+        .Some(v) => {
+            let owned: std.json.Value = v.to_owned()
+            .Some(owned)
+        }
+        .None => Option.None,
+    }
+    s.last_revision = revision
+    s.shown = match fresh {
+        .Some(v) => {
+            if v is std.json.Value.Object {
+                .Some(v)
+            } else {
+                Option.None
+            }
+        }
+        .None => Option.None,
+    }
+    match s.shown.clone() {
+        .Some(v) => v,
+        .None => json_empty_object(),
+    }
+}
+
+/// Appends a piece of argument text; returns the partial arguments (a new value whenever they
+/// changed; `{}` until an object value shows).
+pub fn serum.ai.ToolCallArgumentsStream.append(
+    mut s: serum.ai.ToolCallArgumentsStream,
+    delta: str,
+) -> std.json.Value fails { std.Malformed } {
+    s.text.push(delta)
+    s.parser.append(delta)?
+    s.partial()
+}
+
+/// Takes the provider's complete argument text (pi `replace`): when it continues the text so far,
+/// returns the missing piece as `delta`; otherwise starts over with `text`. Either way returns the
+/// partial arguments of `text`.
+pub fn serum.ai.ToolCallArgumentsStream.replace(
+    mut s: serum.ai.ToolCallArgumentsStream,
+    text: str,
+) -> (Option<str>, std.json.Value) fails { std.Malformed } {
+    if text.starts_with(s.text) {
+        let delta: str = text[s.text.len()..].clone()
+        if delta.len() == 0 {
+            return (Option.None, s.partial())
+        }
+        let args: std.json.Value = s.append(delta)?
+        return (.Some(delta), args)
+    }
+    s.text = ""
+    s.parser = StreamingJsonParser {}
+    s.last_revision = 0
+    s.shown = Option.None
+    (Option.None, s.append(text)?)
+}
+
+/// The final arguments: one full parse of the complete text, which reports malformed arguments
+/// (pi `finish`).
+pub fn serum.ai.ToolCallArgumentsStream.finish(s: serum.ai.ToolCallArgumentsStream) -> serum.ai.ToolCallArgumentsResult {
+    parse_tool_call_arguments(.Some(s.text.clone()))
+}
