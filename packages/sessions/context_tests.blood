@@ -1,0 +1,96 @@
+/// Tests for what the model gets to see (pi `test/session-manager/build-context.test.ts`).
+namespace serum.sessions
+
+/// A session of `lines`, each an entry's `id parent` and its other fields.
+fn told(lines: Vec<(str, str)>) -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { SessionError, std.json.Bad } {
+    let entries: Vec<std.json.Value> = Vec.new()
+    for (link, fields) in lines {
+        let ends = link.split(" ")
+        let parent = if ends[1] == "-" { "null" } else { "\"${ends[1]}\"" }
+        entries.push(json("{\"id\":\"${ends[0]}\",\"parentId\":$parent,\"timestamp\":\"2025-01-01T00:00:00Z\",$fields}")?)
+    }
+    memory_session("/work", NewSession {}, entries)?
+}
+
+fn says(text: str) -> str {
+    "\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"$text\",\"timestamp\":1}"
+}
+
+fn answers(text: str) -> str {
+    "\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"provider\":\"anthropic\",\"model\":\"claude\",\"content\":[{\"type\":\"text\",\"text\":\"$text\"}],\"timestamp\":1}"
+}
+
+fn compacts(summary: str, first: str) -> str {
+    "\"type\":\"compaction\",\"summary\":\"$summary\",\"firstKeptEntryId\":\"$first\",\"tokensBefore\":1000"
+}
+
+test "settings follow the branch" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let empty = blank()?.context()
+        assert empty.messages.is_empty() && empty.thinking_level == "off" && empty.model is .None
+        let s = told([
+            ("1 -", says("hi")),
+            ("2 1", "\"type\":\"model_change\",\"provider\":\"openai\",\"modelId\":\"gpt-4\""),
+            ("3 2", "\"type\":\"thinking_level_change\",\"thinkingLevel\":\"high\""),
+            ("4 3", compacts("short", "3")),
+            ("5 4", says("more")),
+        ])?
+        let context = s.context()
+        // Both changes came before the compaction and still count.
+        assert context.thinking_level == "high"
+        assert context.model is .Some(model) && model.provider == "openai" && model.id == "gpt-4"
+        s.go_to(.Some("1"))?
+        assert s.context().thinking_level == "off" && s.context().model is .None
+        // A reply says which model gave it.
+        let _ = s.add_message(assistant("hello")?)?
+        assert s.context().model is .Some(used) && used.id == "test"
+    }
+}
+
+test "a summary replaces what came before the entries that were kept" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = told([
+            ("1 -", says("first")),
+            ("2 1", answers("response1")),
+            ("3 2", says("second")),
+            ("4 3", answers("response2")),
+            ("5 4", compacts("Summary one", "3")),
+            ("6 5", "\"type\":\"custom\",\"customType\":\"state\",\"data\":{}"),
+            ("7 6", says("third")),
+        ])?
+        assert said(s) == ["compactionSummary: Summary one", "user: second", "assistant: response2", "user: third"]
+        assert ids(s.context_entries()) == ["5", "3", "4", "6", "7"]
+        // Only the last compaction counts, and what an older one said is gone.
+        let _ = s.add_compaction(Compaction { summary: "Summary two", first_kept: .Some("7"), tokens_before: 9 })?
+        assert said(s) == ["compactionSummary: Summary two", "user: third"]
+        // One that kept everything, and one whose first entry is missing.
+        for (first, kept) in [("1", 4u64), ("gone", 0)] {
+            let other = told([("1 -", says("a")), ("2 1", says("b")), ("3 2", says("c")), ("4 3", says("d")), ("5 4", compacts("All", first))])?
+            assert said(other).len() == kept + 1
+        }
+    }
+}
+
+test "each branch has its own context" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = told([
+            ("1 -", says("start")),
+            ("2 1", answers("r1")),
+            ("3 2", says("q2")),
+            ("4 3", answers("r2")),
+            ("5 4", compacts("Compacted history", "3")),
+            ("6 5", says("q3")),
+            ("7 6", answers("r3")),
+            ("8 3", answers("wrong path")),
+            ("9 8", says("wrong continue")),
+            ("10 3", "\"type\":\"branch_summary\",\"fromId\":\"9\",\"summary\":\"Tried wrong approach\""),
+            ("11 10", says("better approach")),
+        ])?
+        assert said(s) == ["user: start", "assistant: r1", "user: q2", "branchSummary: Tried wrong approach", "user: better approach"]
+        s.go_to(.Some("7"))?
+        assert said(s) == ["compactionSummary: Compacted history", "user: q2", "assistant: r2", "user: q3", "assistant: r3"]
+        // An entry whose parent is missing starts its own branch.
+        let orphan = told([("1 -", says("hello")), ("2 missing", answers("orphan"))])?
+        assert said(orphan) == ["assistant: orphan"]
+    }
+}

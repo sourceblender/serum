@@ -1,0 +1,230 @@
+/// serum — the messages of a saved session, as the model gets them (pi `core/messages.ts` `convertToLlm`).
+/// The other way round is [[serum.message_json]]. Adapted from pi-blood, see NOTICE.
+namespace serum
+
+const COMPACTION_BEFORE: str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
+
+const BRANCH_BEFORE: str = "The following is a summary of a branch that this conversation came back from:\n\n<summary>\n"
+
+/// The messages of `saved` the model gets, in order. Kinds Serum doesn't know are left out.
+pub fn model_messages(saved: Vec<std.json.Value>) -> Vec<serum.ai.Message> {
+    let out: Vec<serum.ai.Message> = []
+    for value in saved {
+        if model_message(value) is .Some(message) {
+            out.push(message)
+        }
+    }
+    out
+}
+
+fn model_message(value: std.json.Value) -> Option<serum.ai.Message> {
+    let when = saved_time(value)
+    match saved_text(value, "role") {
+        "system" => .Some(serum.ai.Message.System(saved_system(value, when))),
+        "user" => .Some(serum.ai.Message.User(serum.ai.UserMessage { content: saved_user_content(value), timestamp: when })),
+        "custom" => .Some(serum.ai.Message.User(serum.ai.UserMessage { content: serum.ai.UserContent.Blocks { blocks: saved_blocks(value) }, timestamp: when })),
+        "assistant" => .Some(serum.ai.Message.Assistant(saved_assistant(value, when))),
+        "toolResult" => .Some(serum.ai.Message.ToolResult(serum.ai.ToolResultMessage {
+            tool_call_id: saved_text(value, "toolCallId"),
+            tool_name: saved_text(value, "toolName"),
+            content: saved_blocks(value),
+            details: saved_field(value, "details") ?? std.json.Value.Null,
+            usage: if value.get_view("usage") is .Some(usage) { .Some(saved_usage(usage)) } else { .None },
+            is_error: saved_flag(value, "isError"),
+            duration_ms: saved_count(value, "durationMs"),
+            timestamp: when,
+        })),
+        "bashExecution" => if saved_flag(value, "excludeFromContext") { .None } else { .Some(note(command_text(value), when)) },
+        "branchSummary" => .Some(note("$BRANCH_BEFORE${saved_text(value, "summary")}</summary>", when)),
+        "compactionSummary" => .Some(note("$COMPACTION_BEFORE${saved_text(value, "summary")}\n</summary>", when)),
+        _ => .None,
+    }
+}
+
+/// Something the model is told as if the user had said it.
+fn note(text: str, when: i64) -> serum.ai.Message {
+    serum.ai.Message.User(serum.ai.UserMessage {
+        content: serum.ai.UserContent.Blocks { blocks: [serum.ai.UserBlock.Text { text: text.clone() }] },
+        timestamp: when,
+    })
+}
+
+/// What the model is told about a command the user ran.
+fn command_text(value: std.json.Value) -> str {
+    let output = saved_text(value, "output")
+    let text = "Ran `${saved_text(value, "command")}`\n"
+    text.push(if output.is_empty() { "(no output)" } else { "```\n$output\n```" })
+    let code = (saved_field(value, "exitCode") ?? std.json.Value.Null).as_i64() ?? 0
+    if saved_flag(value, "cancelled") {
+        text.push("\n\n(command cancelled)")
+    } else if code != 0 {
+        text.push("\n\nCommand exited with code $code")
+    }
+    if saved_flag(value, "truncated") {
+        let full = saved_text(value, "fullOutputPath")
+        let failed = saved_text(value, "fullOutputError")
+        text.push("\n\n[Output truncated")
+        if !full.is_empty() {
+            text.push(". Full output: $full")
+        } else if !failed.is_empty() {
+            text.push(". Could not save the full output: $failed")
+        }
+        text.push("]")
+    }
+    text
+}
+
+fn saved_system(value: std.json.Value, when: i64) -> serum.ai.SystemMessage {
+    let system = serum.ai.SystemMessage { content: saved_content_text(value), timestamp: when }
+    if value.get_view("sections") is .Some(std.json.Value.Object { keys, values }) {
+        for i in 0..keys.view_of().len() {
+            system.sections.push(serum.ai.PromptSection { name: keys.view_of()[i].clone(), text: values.view_of()[i].as_str() })
+        }
+    }
+    for tool in saved_items(value, "toolsAdded") {
+        system.tools_added.push(serum.ai.Tool {
+            name: saved_text(tool, "name"),
+            description: saved_text(tool, "description"),
+            parameters: saved_field(tool, "parameters") ?? std.json.Value.Null,
+        })
+    }
+    for tool in saved_items(value, "toolsRemoved") {
+        system.tools_removed.push(serum.ai.ToolReference { name: saved_text(tool, "name") })
+    }
+    system
+}
+
+fn saved_assistant(value: std.json.Value, when: i64) -> serum.ai.AssistantMessage {
+    let blocks: Vec<serum.ai.AssistantContent> = []
+    if saved_field(value, "content") is .Some(std.json.Value.Str { value: text }) {
+        blocks.push(serum.ai.AssistantContent.Text { text })
+    }
+    for block in saved_items(value, "content") {
+        match saved_text(block, "type") {
+            "text" => blocks.push(serum.ai.AssistantContent.Text { text: saved_text(block, "text") }),
+            "thinking" => blocks.push(serum.ai.AssistantContent.Thinking {
+                thinking: saved_text(block, "thinking"),
+                signature: saved_word(block, "thinkingSignature"),
+            }),
+            "toolCall" => blocks.push(serum.ai.AssistantContent.ToolCall {
+                id: saved_text(block, "id"),
+                name: saved_text(block, "name"),
+                arguments: saved_field(block, "arguments") ?? std.json.Value.Null,
+                arguments_error: saved_word(block, "argumentsError"),
+            }),
+            _ => (),
+        }
+    }
+    serum.ai.AssistantMessage {
+        content: blocks,
+        api: saved_text(value, "api"),
+        provider: saved_text(value, "provider"),
+        model: saved_text(value, "model"),
+        response_model: saved_word(value, "responseModel"),
+        response_id: saved_word(value, "responseId"),
+        usage: if value.get_view("usage") is .Some(usage) { saved_usage(usage) } else { serum.ai.Usage {} },
+        stop_reason: saved_stop_reason(saved_text(value, "stopReason")),
+        error_message: saved_word(value, "errorMessage"),
+        raw_stop_reason: saved_word(value, "rawStopReason"),
+        timestamp: when,
+    }
+}
+
+fn saved_stop_reason(name: str) -> serum.ai.StopReason {
+    match name {
+        "pending" => serum.ai.StopReason.Pending,
+        "length" => serum.ai.StopReason.Length,
+        "toolUse" => serum.ai.StopReason.ToolUse,
+        "error" => serum.ai.StopReason.Error,
+        "aborted" => serum.ai.StopReason.Aborted,
+        "deferred" => serum.ai.StopReason.Deferred,
+        _ => serum.ai.StopReason.Stop,
+    }
+}
+
+fn saved_usage(value: std.json.Value) -> serum.ai.Usage {
+    let cost = saved_field(value, "cost") ?? std.json.Value.Null
+    serum.ai.Usage {
+        input: saved_count(value, "input") ?? 0,
+        output: saved_count(value, "output") ?? 0,
+        cache_read: saved_count(value, "cacheRead") ?? 0,
+        cache_write: saved_count(value, "cacheWrite") ?? 0,
+        cache_write_1h: saved_count(value, "cacheWrite1h"),
+        reasoning: saved_count(value, "reasoning"),
+        image_output: saved_count(value, "imageOutput"),
+        total_tokens: saved_count(value, "totalTokens") ?? 0,
+        cost: serum.ai.UsageCost {
+            input: saved_dollars(cost, "input"),
+            output: saved_dollars(cost, "output"),
+            cache_read: saved_dollars(cost, "cacheRead"),
+            cache_write: saved_dollars(cost, "cacheWrite"),
+            total: saved_dollars(cost, "total"),
+            total_from_provider: saved_flag(cost, "totalFromProvider"),
+        },
+    }
+}
+
+fn saved_user_content(value: std.json.Value) -> serum.ai.UserContent {
+    if saved_field(value, "content") is .Some(std.json.Value.Str { value: text }) {
+        return serum.ai.UserContent.Plain { text }
+    }
+    serum.ai.UserContent.Blocks { blocks: saved_blocks(value) }
+}
+
+/// Text and images. A block of any other kind can't be sent.
+fn saved_blocks(value: std.json.Value) -> Vec<serum.ai.UserBlock> {
+    let blocks: Vec<serum.ai.UserBlock> = []
+    if saved_field(value, "content") is .Some(std.json.Value.Str { value: text }) {
+        blocks.push(serum.ai.UserBlock.Text { text })
+    }
+    for block in saved_items(value, "content") {
+        match saved_text(block, "type") {
+            "text" => blocks.push(serum.ai.UserBlock.Text { text: saved_text(block, "text") }),
+            "image" => blocks.push(serum.ai.UserBlock.Image { data: saved_text(block, "data"), mime_type: saved_text(block, "mimeType") }),
+            _ => (),
+        }
+    }
+    blocks
+}
+
+fn saved_content_text(value: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    for block in saved_blocks(value) {
+        if block is serum.ai.UserBlock.Text { text } {
+            parts.push(text.clone())
+        }
+    }
+    std.text.join(parts, "\n")
+}
+
+fn saved_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    if value.get_view(key) is .Some(found) { .Some(found.to_owned()) } else { .None }
+}
+
+fn saved_word(value: std.json.Value, key: str) -> Option<str> {
+    if value.get_view(key) is .Some(found) { found.as_str() } else { .None }
+}
+
+fn saved_text(value: std.json.Value, key: str) -> str {
+    saved_word(value, key) ?? ""
+}
+
+fn saved_count(value: std.json.Value, key: str) -> Option<u64> {
+    if value.get_view(key) is .Some(found) { found.as_u64() } else { .None }
+}
+
+fn saved_dollars(value: std.json.Value, key: str) -> f64 {
+    if value.get_view(key) is .Some(found) { found.as_f64() ?? 0.0 } else { 0.0 }
+}
+
+fn saved_flag(value: std.json.Value, key: str) -> bool {
+    if value.get_view(key) is .Some(found) { found.as_bool() ?? false } else { false }
+}
+
+fn saved_time(value: std.json.Value) -> i64 {
+    saved_dollars(value, "timestamp").to_i64()
+}
+
+fn saved_items(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+    if saved_field(value, key) is .Some(std.json.Value.List { items }) { items.view_of().to_vec() } else { [] }
+}

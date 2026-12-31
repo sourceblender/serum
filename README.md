@@ -59,6 +59,9 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
   the defaults, `--tools read,grep,find,ls` replaces them, `--exclude-tools 'w*'` filters what's left,
   and `--no-tools` takes everything away. for `serum run` only.
 
+- **memory.** `serum run` saves every conversation under `~/.serum/agent/sessions`. `-c` picks up the
+  last one in this folder, `--session` any other, `--fork` a copy. `--no-session` leaves no witnesses.
+
 ## what doesn't, yet
 
 - **a second prompt in the terminal view.** you get one. choose well.

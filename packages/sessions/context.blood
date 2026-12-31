@@ -1,0 +1,249 @@
+/// serum.sessions — what the model gets to see of a session (pi `buildSessionProjection`).
+namespace serum.sessions
+
+pub struct ModelName {
+    pub provider: str,
+    pub id: str,
+}
+
+/// An entry and the messages it stands for. Most entries that aren't messages stand for none.
+pub struct ContextEntry {
+    pub entry: Entry,
+    pub messages: Vec<std.json.Value>,
+}
+
+/// The conversation from the root to the leaf, as the model sees it.
+pub struct Context {
+    pub entries: Vec<ContextEntry>,
+    /// Every message, in pi's JSON shape.
+    pub messages: Vec<std.json.Value>,
+    pub thinking_level: str,
+    /// The model last chosen or last heard from.
+    pub model: Option<ModelName>,
+}
+
+/// The entries the model's context is made of. After a compaction that's the compaction, then what it kept,
+/// then everything since. Older compactions among the kept entries stay in the list.
+fn Session.context_entries(s: Session) -> Vec<Entry> {
+    shortened(s.branch_of(s.leaf))
+}
+
+fn shortened(path: Vec<Entry>) -> Vec<Entry> {
+    let last: Option<u64> = .None
+    for i in 0..path.len() {
+        if path[i].kind == "compaction" {
+            last = .Some(i)
+        }
+    }
+    let .Some(at) = last else { return path.clone() }
+    let first_kept = text_at(path[at].value, "firstKeptEntryId") ?? ""
+    let out: Vec<Entry> = [path[at].clone()]
+    let keeping = false
+    for i in 0..at {
+        keeping = keeping || path[i].id == first_kept
+        // The compaction carries the system prompt itself.
+        if keeping && message_role(path[i]) != .Some("system") {
+            out.push(path[i].clone())
+        }
+    }
+    for i in at + 1..path.len() {
+        out.push(path[i].clone())
+    }
+    out
+}
+
+pub fn Session.context(s: Session) -> Context {
+    let path = s.branch_of(s.leaf)
+    let context = Context { entries: [], messages: [], thinking_level: "off", model: .None }
+    // Settings hold from where they were made, even when a compaction summed that part up.
+    for entry in path {
+        match entry.kind {
+            "thinking_level_change" => context.thinking_level = text_at(entry.value, "thinkingLevel") ?? "off",
+            "model_change" => context.model = .Some(ModelName {
+                provider: text_at(entry.value, "provider") ?? ""
+                id: text_at(entry.value, "modelId") ?? ""
+            }),
+            "message" => if message_role(entry) == .Some("assistant") && entry.value.get_view("message") is .Some(message) {
+                context.model = .Some(ModelName {
+                    provider: text_at(message, "provider") ?? ""
+                    id: text_at(message, "model") ?? ""
+                })
+            },
+            _ => (),
+        }
+    }
+    let entries = shortened(path)
+    // The last edit of an entry wins.
+    let edits: Map<str, u64> = Map.new()
+    for i in 0..entries.len() {
+        if entries[i].kind == "context_edit" {
+            edits.insert(text_at(entries[i].value, "targetId") ?? "", i)
+        }
+    }
+    for i in 0..entries.len() {
+        let messages: Vec<std.json.Value> = Vec.new()
+        // Only the newest compaction, which is first, still says something.
+        if entries[i].kind != "compaction" || i == 0 {
+            messages = messages_of(entries[i])
+            if edits.lookup(entries[i].id) is .Some(edit) {
+                messages = edited(messages, entries[edit].value)
+            }
+        }
+        for message in messages {
+            context.messages.push(message.clone())
+        }
+        context.entries.push(ContextEntry { entry: entries[i].clone(), messages })
+    }
+    context
+}
+
+/// `messages` with a `context_edit` applied.
+fn edited(messages: Vec<std.json.Value>, edit: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = Vec.new()
+    let .Some(replacement) = edit.get_view("replacement") else { return messages.clone() }
+    if replacement.is_null() {
+        return out
+    }
+    for message in messages {
+        let role = text_at(message, "role") ?? ""
+        match role {
+            "user" | "assistant" | "toolResult" | "custom" => {
+                let content = replacement.get_view("content") ?? std.json.Value.Null
+                out.push(with_field(message, "content", content_for(role, content)))
+            }
+            _ => out.push(message.clone()),
+        }
+    }
+    out
+}
+
+/// The messages one entry stands for.
+fn messages_of(entry: Entry) -> Vec<std.json.Value> {
+    let when = if time_ms(entry.timestamp) is .Some(ms) { std.json.Value.from_i64(ms) } else { std.json.Value.Null }
+    let summary = text_at(entry.value, "summary") ?? ""
+    let out = Fields {}
+    match entry.kind {
+        "message" => {
+            if entry.value.get_view("message") is .Some(message) {
+                return [mended(message)]
+            }
+            return []
+        }
+        "custom_message" => {
+            out.text("role", "custom")
+            for key in ["customType", "content", "display", "details"] {
+                let field = field_at(entry.value, key)
+                if key == "content" && (field.is_none() || field == .Some(std.json.Value.Null)) {
+                    field = .Some(list_value([]))
+                }
+                out.maybe(key, field)
+            }
+            out.set("timestamp", when)
+            return [(move out).object()]
+        }
+        "branch_summary" if !summary.is_empty() => {
+            out.text("role", "branchSummary")
+            out.text("summary", summary)
+            out.maybe("fromId", field_at(entry.value, "fromId"))
+            out.set("timestamp", when)
+            return [(move out).object()]
+        }
+        "compaction" => {
+            out.text("role", "compactionSummary")
+            out.text("summary", summary)
+            out.maybe("tokensBefore", field_at(entry.value, "tokensBefore"))
+            out.set("timestamp", when)
+            let shown = (move out).object()
+            if field_at(entry.value, "systemMessage") is .Some(system) && !system.is_null() {
+                return [system, shown]
+            }
+            return [shown]
+        }
+        _ => return [],
+    }
+}
+
+/// `message` with content, which old or hand-edited files may lack.
+fn mended(message: std.json.Value) -> std.json.Value {
+    if message.get_view("content") is .Some(content) && !content.is_null() {
+        return message.clone()
+    }
+    match text_at(message, "role") ?? "" {
+        "system" => with_field(message, "content", text_value("")),
+        "user" | "assistant" | "toolResult" => with_field(message, "content", list_value([])),
+        _ => message.clone(),
+    }
+}
+
+/// The system prompt and tools after every system message so far, as one message (pi
+/// `getCurrentSystemMessage`). Text adds up, a section replaces the one of the same name or takes it away
+/// with `null`, and tools come and go by name.
+fn current_system(messages: Vec<std.json.Value>) -> Option<std.json.Value> {
+    let texts: Vec<str> = Vec.new()
+    let sections: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+    let tools: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+    let first: Option<std.json.Value> = .None
+    for message in messages {
+        if text_at(message, "role") != .Some("system") {
+            continue
+        }
+        if first.is_none() {
+            first = field_at(message, "timestamp")
+        }
+        let text = content_text(message)
+        if !text.is_empty() {
+            texts.push(text)
+        }
+        if message.get_view("sections") is .Some(std.json.Value.Object { keys, values }) {
+            for i in 0..keys.view_of().len() {
+                if values.view_of()[i].is_null() {
+                    let _ = sections.remove(keys.view_of()[i])
+                } else {
+                    sections.insert(keys.view_of()[i].clone(), values.view_of()[i].clone())
+                }
+            }
+        }
+        for tool in items_at(message, "toolsRemoved") {
+            let _ = tools.remove(text_at(tool, "name") ?? "")
+        }
+        for tool in items_at(message, "toolsAdded") {
+            tools.insert(text_at(tool, "name") ?? "", tool.clone())
+        }
+    }
+    if first.is_none() && tools.is_empty() {
+        return .None
+    }
+    let out = Fields {}
+    out.text("role", "system")
+    out.text("content", std.text.join(texts, "\n\n"))
+    if !sections.is_empty() {
+        let named = Fields {}
+        for (name, section) in sections.entries() {
+            named.set(name, section.clone())
+        }
+        out.set("sections", (move named).object())
+    }
+    if !tools.is_empty() {
+        out.set("toolsAdded", list_value(tools.values()))
+    }
+    out.set("timestamp", first ?? std.json.Value.from_u64(0))
+    .Some((move out).object())
+}
+
+fn items_at(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+    if value.get_view(key) is .Some(std.json.Value.List { items }) { items.view_of().to_vec() } else { [] }
+}
+
+/// The text of a message, its blocks joined by line breaks.
+fn content_text(message: std.json.Value) -> str {
+    if text_at(message, "content") is .Some(text) {
+        return text
+    }
+    let texts: Vec<str> = Vec.new()
+    for block in items_at(message, "content") {
+        if text_at(block, "type") == .Some("text") {
+            texts.push(text_at(block, "text") ?? "")
+        }
+    }
+    std.text.join(texts, "\n")
+}

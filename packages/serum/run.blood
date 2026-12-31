@@ -35,6 +35,20 @@ pub struct RunArgs {
     pub no_tools: bool,
     @cli.Command(long: "no-builtin-tools", alias: "-nbt", help: "Start with built-in tools disabled")
     pub no_builtin_tools: bool,
+    @cli.Command(long: "continue", short: "c", help: "Go on with the latest session of this folder")
+    pub continue_last: bool,
+    @cli.Command(long: "session", last_wins: true, help: "Open a session by its path, ID or the start of its ID")
+    pub session: Option<str>,
+    @cli.Command(long: "session-id", last_wins: true, help: "Use the session with exactly this ID, or start one with it")
+    pub session_id: Option<str>,
+    @cli.Command(long: "fork", last_wins: true, help: "Go on with a copy of a session, given by its path or ID")
+    pub fork: Option<str>,
+    @cli.Command(long: "session-dir", last_wins: true, help: "Keep and look for sessions in this folder")
+    pub session_dir: Option<str>,
+    @cli.Command(long: "no-session", help: "Don't save this conversation")
+    pub no_session: bool,
+    @cli.Command(long: "name", short: "n", last_wins: true, help: "Name the session")
+    pub name: Option<str>,
     @cli.Command(long: "allow-http", help: "Permit a cleartext http:// gateway")
     pub allow_http: bool,
     @cli.Command(long: "allow-private", help: "Permit a non-global gateway address (localhost)")
@@ -54,6 +68,7 @@ pub struct RunOptions {
     pub tool_selection: ToolSelection = ToolSelection {},
     /// How often a reply that failed is asked for again.
     pub retry: serum.ai.RetryPolicy = serum.ai.RetryPolicy {},
+    pub session: SessionAsk = SessionAsk {},
 }
 
 pub fn RunArgs.options(args: RunArgs) -> RunOptions {
@@ -67,6 +82,15 @@ pub fn RunArgs.options(args: RunArgs) -> RunOptions {
             exclude: args.exclude_tools.clone(),
             no_tools: args.no_tools,
             no_builtin_tools: args.no_builtin_tools,
+        },
+        session: SessionAsk {
+            continue_last: args.continue_last,
+            open: args.session.clone(),
+            id: args.session_id.clone(),
+            fork: args.fork.clone(),
+            folder: args.session_dir.clone(),
+            unsaved: args.no_session,
+            name: args.name.clone(),
         },
         overrides: LiteLLMConfig {
             api_base: args.api_base.clone(),
@@ -250,14 +274,6 @@ pub fn was_aborted(events: [serum.agent.AgentEvent]) -> bool {
     aborted
 }
 
-/// A session id for the JSONL header: unique per process and run (pi writes a UUID; the parity
-/// harness masks ids, so the shape only has to be a stable opaque string).
-pub fn new_session_id() -> str needs { std.sys.Clock } {
-    let stamp = std.text.show(std.time.wall_ns())
-    let unique = std.text.show(std.sync.next_unique_id())
-    "serum-${stamp}-${unique}"
-}
-
 // ---------------------------------------------------------------------------
 // The run
 // ---------------------------------------------------------------------------
@@ -282,12 +298,26 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         }
     }
 
+    let here = serum.tools.Place {
+        cwd: std.sys.Fs.resolve(".")?,
+        home: std.sys.Env.var("HOME") ?? "/",
+    }
+    let picked = pick_session(options.session, here) catch {
+        NoSession { message, code } => {
+            std.sys.Stdio.eprintln(if code == 0 { message } else { "serum: ${message}" })
+            return code
+        }
+        error => fail error,
+    }
+    let record = Record { session: picked }
+
     let config = resolve_config(options.overrides.clone())
-    let chosen = choose_run_model(config, ModelAsk {
+    let asked = ModelAsk {
         model: options.overrides.model.clone(),
         provider: options.provider.clone(),
         thinking: options.thinking.clone(),
-    }) catch {
+    }
+    let chosen = choose_session_model(config, asked, record.session) catch {
         NoSuchModel { message } => {
             std.sys.Stdio.eprintln("serum: ${message}")
             return 2
@@ -303,25 +333,25 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     // pi always opens the transcript with a system message (its prompt surface). Serum's is empty
     // until that surface is ported, and `convert_messages` skips an empty one, so the provider
     // request is unchanged while the emitted stream keeps pi's event sequence.
-    prompts.push(serum.ai.Message.System(serum.ai.SystemMessage {
-        content: "",
-        tools_added: Vec.new<serum.ai.Tool>(),
-        timestamp: serum.agent.now_ms(),
-    }))
+    let history = model_messages(record.session.context().messages)
+    if history.is_empty() {
+        prompts.push(serum.ai.Message.System(serum.ai.SystemMessage { timestamp: serum.agent.now_ms() }))
+    }
     prompts.push(serum.ai.Message.User(serum.ai.UserMessage {
         content: serum.ai.UserContent.Blocks { blocks },
         timestamp: serum.agent.now_ms(),
     }))
 
-    let place = serum.tools.Place {
-        cwd: std.sys.Fs.resolve(".")?,
-        home: std.sys.Env.var("HOME") ?? "/",
-    }
+    // A session keeps working where it was started.
+    let place = serum.tools.Place { cwd: record.session.cwd.clone(), home: here.home }
     let model = chosen.model.clone()
     let shell = serum.tools.ShellOptions.from_env()
+    let level = run_level(chosen.thinking, model)
+    record.settings(model, effort_of(level, model) ?? "off", !chosen.thinking.is_empty() && !chosen.restored_level)
     let loop_config = serum.agent.LoopConfig {
-        thinking_level: run_level(chosen.thinking, model),
+        thinking_level: level,
         model,
+        session_id: .Some(record.session.id.clone()),
     }
 
     let interrupt = Interrupt.watch()?
@@ -329,7 +359,7 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     let token = cancel.token()
     let lost: Option<std.sys.IoError> = Option.None
     if json_mode {
-        write_line(session_line(new_session_id(), serum.agent.now_ms(), place.cwd), mut lost)
+        write_line(record.session.header().encode(), mut lost)
     }
 
     // The finished messages: all that is left to look at once the run is over.
@@ -337,7 +367,8 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
     let truncated = false
     let retries = Retries { policy: options.retry.clone() }
     // What was said so far, without the replies that failed and were asked for again.
-    let transcript: Vec<serum.ai.Message> = []
+    let transcript = history
+    let started = false
     let gave_up_waiting = false
     loop {
         let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
@@ -353,7 +384,7 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
                     serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}, shell),
                     serum.agent.Hooks.None,
                 } {
-                    if transcript.is_empty() {
+                    if !started {
                         serum.agent.run_agent_loop(prompts.clone(), context, loop_config.clone(), event_out, .Some(token))
                     } else {
                         serum.agent.run_agent_loop_continue(context, loop_config.clone(), event_out, .Some(token)) catch {
@@ -395,6 +426,7 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
                         print_event(event.clone(), mut lost)
                     }
                     if event is serum.agent.AgentEvent.MessageEnd { message } {
+                        record.message(message)
                         if message is serum.ai.Message.Assistant(reply) && reply.stop_reason != serum.ai.StopReason.Error {
                             if retries.end() is .Some(attempt) && json_mode {
                                 write_line(retry_end_line(attempt, .None), mut lost)
@@ -408,6 +440,7 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
         }
         std.sync.Sink.release(move event_sink)
         std.sync.Channel.release(move events)
+        started = true
         for message in added {
             transcript.push(message.clone())
         }
@@ -430,6 +463,9 @@ pub fn run(options: RunOptions) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sy
                 write_live("\n", mut lost)
             }
             std.sys.Stdio.eprintln(retry_notice(again))
+        }
+        if record.hide_reply() is .Some(entry) && json_mode {
+            write_line(entry_appended_line(entry), mut lost)
         }
         if !interrupt.wait(again.delay_ms) {
             gave_up_waiting = true

@@ -1,0 +1,202 @@
+/// serum.sessions — which sessions there are, and finding one (pi `SessionManager.list`, `listAll` and
+/// `findById`, `main.ts` `resolveSessionPath`). Adapted from pi-blood, see NOTICE.
+namespace serum.sessions
+
+/// What a list shows of a saved session.
+pub struct SessionInfo {
+    pub path: str,
+    pub id: str,
+    /// The working folder. Empty in files from before it was kept.
+    pub cwd: str,
+    pub name: Option<str>,
+    /// The file of the session this one came from.
+    pub parent_session: Option<str>,
+    /// Milliseconds since 1970. `None` when the file doesn't say.
+    pub created: Option<i64>,
+    /// When something was last said, in milliseconds since 1970.
+    pub modified: i64,
+    pub message_count: u64,
+    pub first_message: str,
+    /// Everything said, for searching.
+    pub text: str,
+}
+
+/// Where a session named by a path or an ID is.
+@derive(std.Eq, std.Show)
+pub enum FoundSession {
+    /// In this working folder, or at a path.
+    Here { path: str },
+    /// Started in another working folder.
+    Elsewhere { path: str, cwd: str },
+    Nowhere,
+}
+
+/// What the file at `path` holds, or `None` when it's no session or can't be read.
+pub fn session_info(path: str) -> Option<SessionInfo> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
+    let lines: Vec<std.json.Value> = []
+    let _ = read_lines(path, mut lines) catch { SessionError { .. } => return .None }
+    if lines.is_empty() || !is_header(lines[0]) {
+        return .None
+    }
+    let created = time_ms(text_at(lines[0], "timestamp") ?? "")
+    let info = SessionInfo {
+        path: path.clone(),
+        id: text_at(lines[0], "id") ?? "",
+        cwd: text_at(lines[0], "cwd") ?? "",
+        name: .None,
+        parent_session: text_at(lines[0], "parentSession"),
+        created,
+        modified: 0,
+        message_count: 0,
+        first_message: "",
+        text: "",
+    }
+    let said: Vec<str> = []
+    for line in lines {
+        let kind = text_at(line, "type") ?? ""
+        if kind == "session_info" {
+            let name = serum.schema.js_trimmed(text_at(line, "name") ?? "")
+            info.name = if name.is_empty() { .None } else { .Some(name) }
+        }
+        if kind != "message" {
+            continue
+        }
+        info.message_count += 1
+        let .Some(message) = line.get_view("message") else { continue }
+        let role = text_at(message, "role") ?? ""
+        if (role != "user" && role != "assistant") || message.get_view("content").is_none() {
+            continue
+        }
+        let at = if message.get_view("timestamp") is .Some(std.json.Value.Number { .. }) {
+            (field_at(message, "timestamp") ?? std.json.Value.Null).as_f64() ?? 0.0
+        } else {
+            (time_ms(text_at(line, "timestamp") ?? "") ?? 0).to_f64()
+        }
+        info.modified = std.num.max(info.modified, at.to_i64())
+        let text = spoken_text(message)
+        if text.is_empty() {
+            continue
+        }
+        if info.first_message.is_empty() && role == "user" {
+            info.first_message = text.clone()
+        }
+        said.push(text)
+    }
+    if info.first_message.is_empty() {
+        info.first_message = "(no messages)"
+    }
+    info.text = std.text.join(said, " ")
+    if info.modified <= 0 {
+        info.modified = created ?? stat.modified.ns / 1_000_000
+    }
+    .Some(info)
+}
+
+fn spoken_text(message: std.json.Value) -> str {
+    if text_at(message, "content") is .Some(text) {
+        return text
+    }
+    let parts: Vec<str> = []
+    for block in items_at(message, "content") {
+        if text_at(block, "type") == .Some("text") {
+            parts.push(text_at(block, "text") ?? "")
+        }
+    }
+    std.text.join(parts, " ")
+}
+
+/// The session files in `folder`, by name, the last one first. Names begin with the time.
+fn session_files(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return [] }
+    let names: Vec<str> = []
+    for entry in entries {
+        if entry.name.ends_with(".jsonl") {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort_by() { a, b => std.text.cmp(b, a) }
+    names.map { name => std.path.join(folder, name) }
+}
+
+/// The folder the sessions of the working folder are in, and whether others share it.
+fn own_folder(folders: Folders) -> (str, bool) {
+    let standard = default_folder(folders.cwd, absolute(folders.agent, folders.cwd))
+    let folder = if folders.custom is .Some(custom) { absolute(custom, folders.cwd) } else { standard.clone() }
+    let shared = folder != standard
+    (folder, shared)
+}
+
+fn infos_of(files: Vec<str>) -> Vec<SessionInfo> needs { std.sys.Fs } {
+    let found: Vec<SessionInfo> = []
+    for file in files {
+        if session_info(file) is .Some(info) {
+            found.push(info)
+        }
+    }
+    found.sort_by() { a, b => std.Ord.cmp(b.modified, a.modified) }
+    found
+}
+
+/// The sessions started in the working folder, the latest first.
+pub fn list_sessions(folders: Folders) -> Vec<SessionInfo> needs { std.sys.Fs } {
+    let (folder, shared) = own_folder(folders)
+    let wanted = std.path.normalize(folders.cwd)
+    infos_of(session_files(folder)).filter { info => !shared || (!info.cwd.is_empty() && std.path.normalize(info.cwd) == wanted) }
+}
+
+/// Every session, of every working folder, the latest first.
+pub fn list_all_sessions(folders: Folders) -> Vec<SessionInfo> needs { std.sys.Fs } {
+    if folders.custom is .Some(custom) {
+        return infos_of(session_files(absolute(custom, folders.cwd)))
+    }
+    let root = std.path.join(absolute(folders.agent, folders.cwd), "sessions")
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return [] }
+    let files: Vec<str> = []
+    for entry in entries {
+        for file in session_files(std.path.join(root, entry.name)) {
+            files.push(file.clone())
+        }
+    }
+    infos_of(files)
+}
+
+/// The file of the working folder's session with exactly this ID. Reads no more than each file's start.
+pub fn find_session(folders: Folders, id: str) -> Option<str> needs { std.sys.Fs } {
+    let (folder, shared) = own_folder(folders)
+    for file in session_files(folder) {
+        let .Some(header) = header_or_none(file) else { continue }
+        if text_at(header, "id") == .Some(id.clone()) && (!shared || started_in(header, folders.cwd)) {
+            return .Some(file.clone())
+        }
+    }
+    .None
+}
+
+/// Finds the session `wanted` names: a path, an ID, or the start of one. The working folder's own sessions
+/// come first.
+pub fn locate_session(folders: Folders, wanted: str) -> FoundSession needs { std.sys.Fs } {
+    if wanted.contains("/") || wanted.contains("\\") || wanted.ends_with(".jsonl") {
+        return FoundSession.Here { path: absolute(wanted, folders.cwd) }
+    }
+    if find_session(folders, wanted) is .Some(path) {
+        return FoundSession.Here { path }
+    }
+    for info in list_sessions(folders) {
+        if info.id.starts_with(wanted) {
+            return FoundSession.Here { path: info.path.clone() }
+        }
+    }
+    let everywhere = list_all_sessions(folders)
+    for info in everywhere {
+        if info.id == wanted {
+            return FoundSession.Elsewhere { path: info.path.clone(), cwd: info.cwd.clone() }
+        }
+    }
+    for info in everywhere {
+        if info.id.starts_with(wanted) {
+            return FoundSession.Elsewhere { path: info.path.clone(), cwd: info.cwd.clone() }
+        }
+    }
+    FoundSession.Nowhere
+}
