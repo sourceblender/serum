@@ -56,10 +56,14 @@ it's finished. "fix the bug" is a wish.
 ## watch it work
 
 ```sh
+serum chat
+# Or send a prompt immediately:
 serum chat "find the failing test and fix it"
 ```
 
-same agent, in a full-screen view you can scroll, with each command's output in it.
+in the editor, Enter sends the prompt, Alt+Enter or a trailing backslash and Enter adds a line, and
+Esc closes the view. Ctrl+C clears the draft. Press it twice within half a second to close.
+after you send, you can scroll through the reply and tool output.
 
 | Key | What it does |
 |---|---|

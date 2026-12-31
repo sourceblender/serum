@@ -86,8 +86,8 @@ See [README.md](README.md) for how to read and update a row.
 | T66 | todo | `tui.editor.yank` (`ctrl+y`) pastes the most recently deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T67 | todo | `tui.editor.yankPop` (`alt+y`) right after a yank cycles through older deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | - |
-| T69 | todo | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
-| T70 | todo | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
+| T69 | matched | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
+| T70 | matched | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
 | T71 | todo | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | in the session picker it switches between current folder and all sessions |
 | T72 | todo | `tui.input.copy` (`ctrl+c`) is the copy-selection key. | keybindings.md:47 | - | in source the editor only passes this key on to the app (clear or exit); no copy was found behind it |
 | T73 | todo | `tui.select.up` (`up`) moves a list selection up. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | - |
@@ -111,7 +111,7 @@ See [README.md](README.md) for how to read and update a row.
 | T91 | todo | `tui.altScreen.top` (`ctrl+home`) scrolls to the start of the transcript. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | plain Home stays with the editor |
 | T92 | todo | `tui.altScreen.bottom` (`ctrl+end`) scrolls to the end and follows new output again. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/interactive-tui | plain End stays with the editor |
 | T93 | todo | `app.interrupt` (`escape`) aborts the response or running bash command; queued messages return to the editor. | keybindings.md:120 | ca/interactive-mode-compaction, ca/bash-execution-width | - |
-| T94 | todo | `app.clear` (`ctrl+c`) clears the editor, and exits when pressed again within 500 ms. | keybindings.md:120 | - | 500 ms comes from source |
+| T94 | matched | `app.clear` (`ctrl+c`) clears the editor, and exits when pressed again within 500 ms. | keybindings.md:120 | - | 500 ms comes from source |
 | T95 | todo | `app.exit` (`ctrl+d`) exits when the editor is empty. | keybindings.md:120 | ca/keybindings | test covers the default key only |
 | T96 | todo | `app.suspend` (`ctrl+z`) suspends Pi to the background and restores the screen on `fg`. | keybindings.md:120 | ca/interactive-mode-suspend, tui/suspend-signal | Unix job control; also reacts to an external SIGTSTP |
 | T97 | todo | On native Windows `app.suspend` has no default key and only shows a status message when bound. | keybindings.md:120 | ca/interactive-mode-suspend | Windows only |
