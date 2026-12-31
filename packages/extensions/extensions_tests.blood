@@ -1,45 +1,112 @@
 /// Pi's own example extensions run here as they are.
 namespace serum.extensions
 
-fn loaded(files: Vec<(str, str)>) -> Extensions needs { JsSys, std.sys.Fs } fails { std.sys.IoError, serum.agent.ToolError } {
+fn loaded(files: Vec<(str, str)>) -> Loaded needs { Engine, std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/x")?
     let paths: Vec<str> = []
     for (name, code) in files {
         std.sys.write_text("/x/$name", code)?
         paths.push("/x/$name")
     }
-    load_extensions(paths)?
+    load_extensions(paths)
+}
+
+/// What the tool `name` answers, its updates before it, or what it threw.
+fn answered(all: Loaded, name: str, args: str) -> str needs { Engine } fails { std.json.Bad } {
+    let .Some(vm) = all.extensions.vm else { return "no VM" }
+    let answer = try { vm.ask("execute", [text_value(name), text_value("c1"), std.json.Value.parse(args)?])? } catch {
+        Threw { text, .. } => return "threw: $text",
+        error => fail error,
+    }
+    let said = answer.updates.map { partial => serum.ai.user_block_text(result_from(partial).content) }
+    said.push(serum.ai.user_block_text(result_from(answer.value).content))
+    std.text.join(said, "|")
 }
 
 test "extensions: pi's hello.ts loads as it is, and its tool answers" {
-    provide { std.sys.Host, JsSys } {
-        let all = load_extensions(["packages/extensions/fixtures/hello.ts"])?
-        defer all.close()
+    provide { std.sys.Host, JsSys, Engine.QuickJs } {
+        let all = load_extensions(["packages/extensions/fixtures/hello.ts"])
         assert all.problems.is_empty() && all.tools.len() == 1
         std.test.assert_eq_str("name", all.tools[0].name, "hello")
         std.test.assert_eq_str("schema", all.tools[0].parameters.encode(), r#"{"type":"object","required":["name"],"properties":{"name":{"type":"string","description":"Name to greet"}}}"#)
-        let answer = ask(all.vm, "execute", [text_value("hello"), text_value("c1"), std.json.Value.parse(r#"{"name":"Mary"}"#)?])?
-        std.test.assert_eq_str("text", serum.ai.user_block_text(result_from(answer.value).content), "Hello, Mary!")
+        std.test.assert_eq_str("text", answered(all, "hello", r#"{"name":"Mary"}"#)?, "Hello, Mary!")
     }
 }
 
 test "extensions: one that can't load says why, and the others still do" {
-    provide { std.sys.MemFs, JsSys } {
-        let tool = "pi.registerTool({ name: 'half', execute() {} });"
-        let all = loaded([
-            ("syntax.ts", "export default function ("),
-            ("nothing.ts", "export const a = 1;"),
-            ("half.ts", "export default (pi: any) => { $tool throw new Error('no'); }"),
-            ("node.ts", "import fs from 'node:fs'; export default () => fs;"),
-            ("later.ts", "export default (pi: any) => pi.somethingNew();"),
-            ("stuck.ts", "export default () => new Promise(() => {});"),
-            ("good.ts", "export default async (pi: any) => { await 0; pi.registerTool({ name: 'good', execute: async () => ({ content: [] }) }); }"),
-        ])?
-        defer all.close()
-        assert all.tools.len() == 1 && all.tools[0].name == "good"
-        for problem in all.problems {
-            let _ = dbg(problem.clone())
+    provide { std.sys.MemFs, JsSys, Engine.QuickJs } {
+        let good = "export default async (pi: any) => { await 0; pi.registerTool({ name: 'good', parameters: {}, execute: async () => ({ content: [] }) }); }"
+        let cases = [
+            ("syntax.ts", "export default function (", "Error transforming /x/syntax.ts: Unexpected token (1:26)"),
+            ("nothing.ts", "export const a = 1;", "Extension does not export a valid factory function: /x/nothing.ts"),
+            ("half.ts", "export default (pi: any) => { pi.registerTool({ name: 'half', parameters: {} }); throw new Error('no'); }", "no"),
+            ("schema.ts", "export default (pi: any) => pi.registerTool({ name: 'a' });", "Tool \"a\" registered by extension \"/x/schema.ts\" must define an object parameter schema."),
+            ("node.ts", "import fs from 'node:fs'; export default () => fs;", "Serum can't import \"node:fs\" yet"),
+            ("later.ts", "export default (pi: any) => pi.somethingNew();", "Serum doesn't have `pi.somethingNew` yet"),
+            ("stuck.ts", "export default () => new Promise(() => {});", "It waits for something Serum doesn't have yet"),
+        ]
+        let files = cases.to_vec().map { case => (case.0.clone(), case.1.clone()) }
+        files.push(("good.ts", good.clone()))
+        files.push(("again.ts", good))
+        let all = loaded(files)?
+        assert all.tools.len() == 1 && all.tools[0].name == "good" && all.problems.len() == 8
+        for i in 0..cases.len() {
+            let (name, _, why) = cases[i]
+            std.test.assert_eq_str(name, all.problems[i], "Failed to load extension \"/x/$name\": $why")
         }
-        assert all.problems.len() == 6
+        std.test.assert_eq_str("again.ts", all.problems[7], "Failed to load extension \"/x/again.ts\": Tool \"good\" conflicts with /x/good.ts")
+    }
+}
+
+test "extensions: a tool's updates, errors and endless recursion stay with that call" {
+    provide { std.sys.MemFs, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", """
+            const text = (text: string) => ({ content: [{ type: "text", text }] });
+            let late: any;
+            export default (pi: any) => {
+                const add = (name: string, execute: any) => pi.registerTool({ name, parameters: {}, execute });
+                add("steps", async (_id: string, _args: any, _signal: any, update: any) => { late = update; update(text("one")); await 0; update(text("two")); return text("done"); });
+                add("late", async () => { late(text("from before")); return text(import.meta.filename); });
+                add("throws", async () => { throw new Error("broken"); });
+                add("refuses", async () => ({ ...text("not today"), isError: true }));
+                add("deep", async () => { const down = (n: number): number => 1 + down(n + 1); return text(String(down(0))); });
+            };
+            """)])?
+        assert all.problems.is_empty()
+        let .Some(vm) = all.extensions.vm else { assert false; return }
+        let refused = result_from(vm.ask("execute", [text_value("refuses"), text_value("c1"), std.json.Value.Null])?.value)
+        assert refused.is_error && serum.ai.user_block_text(refused.content) == "not today"
+        for (name, wanted) in [
+            ("steps", "one|two|done"), ("late", "/x/t.ts"), ("throws", "threw: broken"),
+            ("deep", "threw: Maximum call stack size exceeded"), ("steps", "one|two|done"),
+        ] {
+            std.test.assert_eq_str(name, answered(all, name, "{}")?, wanted)
+        }
+    }
+}
+
+test "extensions: calls from many threads take turns" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = load_extensions(["packages/extensions/fixtures/hello.ts"])
+        let deep = provide { std.sys.MemFs } { loaded([("d.ts", "export default (pi: any) => pi.registerTool({ name: 'deep', parameters: {}, execute() { return this.execute(); } });")])? }
+        let wrong = 0u64
+        scope {
+            let handles = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+            for i in 0..8 {
+                handles.push_linear(fork {
+                    let bad = 0u64
+                    for _ in 0..25 {
+                        let said = answered(all, "hello", "{\"name\":\"$i\"}") catch { std.json.Bad { .. } => "bad JSON" }
+                        let threw = answered(deep, "deep", "{}") catch { std.json.Bad { .. } => "bad JSON" }
+                        if said != "Hello, $i!" || !threw.starts_with("threw: Maximum call stack") {
+                            bad += 1
+                        }
+                    }
+                    bad
+                })
+            }
+            handles.drain_with { move handle => wrong += std.tasks.Task.join_ok(move handle) }
+        }
+        assert wrong == 0
     }
 }

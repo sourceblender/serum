@@ -8,6 +8,16 @@
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>
+typedef SRWLOCK Lock;
+#define lock_init(l) InitializeSRWLock(l)
+#define lock_take(l) AcquireSRWLockExclusive(l)
+#define lock_give(l) ReleaseSRWLockExclusive(l)
+#else
+#include <pthread.h>
+typedef pthread_mutex_t Lock;
+#define lock_init(l) pthread_mutex_init(l, NULL)
+#define lock_take(l) pthread_mutex_lock(l)
+#define lock_give(l) pthread_mutex_unlock(l)
 #endif
 
 typedef struct Msg {
@@ -17,6 +27,7 @@ typedef struct Msg {
 } Msg;
 
 typedef struct {
+    Lock lock;             /* held for one whole exchange */
     JSRuntime *rt;
     JSContext *ctx;
     Msg *head, *tail;
@@ -123,6 +134,7 @@ void serum_js_free(uint64_t h) {
 uint64_t serum_js_new(uint64_t memory, uint64_t max_queued) {
     Vm *vm = calloc(1, sizeof *vm);
     if (!vm) return 0;
+    lock_init(&vm->lock);
     vm->max_queued = max_queued;
     vm->rt = JS_NewRuntime();
     vm->ctx = vm->rt ? JS_NewContext(vm->rt) : NULL;
@@ -179,10 +191,13 @@ int32_t serum_js_recv(uint64_t h, const char *text, size_t len) {
     return settle(vm, v);
 }
 
-/* Interrupts the running script for good. The one call that is safe from another thread. */
-void serum_js_abort(uint64_t h) {
-    Vm *vm = (Vm *)(uintptr_t)h;
-    atomic_store(&vm->aborted, 1);
+/* Whoever sends something holds the lock until they've read what came back. */
+void serum_js_lock(uint64_t h) {
+    lock_take(&((Vm *)(uintptr_t)h)->lock);
+}
+
+void serum_js_unlock(uint64_t h) {
+    lock_give(&((Vm *)(uintptr_t)h)->lock);
 }
 
 /* Puts the last exception at the head of the queue. */

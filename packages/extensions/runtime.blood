@@ -3,8 +3,9 @@ namespace serum.extensions
 
 const RUNTIME: str = r##"(function (send) {
 	"use strict";
-	const post = (...message) => send(JSON.stringify(message));
 	const tools = new Map();
+	// The call being answered. Whatever an older one still says is dropped.
+	let current = 0;
 
 	// A name we don't have says so when it's used, not as "undefined is not a function".
 	const module = (name, members) => new Proxy(members, {
@@ -32,7 +33,8 @@ const RUNTIME: str = r##"(function (send) {
 
 	const api = (path, found) => new Proxy({
 		registerTool(tool) {
-			if (typeof tool?.name !== "string" || typeof tool.execute !== "function") throw new TypeError("a tool needs a name and execute()");
+			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters))
+				throw new Error(`Tool "${tool.name}" registered by extension "${path}" must define an object parameter schema.`);
 			found.set(tool.name, tool);
 		},
 	}, {
@@ -44,11 +46,11 @@ const RUNTIME: str = r##"(function (send) {
 
 	const about = (error) => error instanceof Error ? error.message : String(error);
 	const shown = (tool) => ({
-		name: tool.name, label: tool.label ?? tool.name, description: tool.description ?? "", parameters: tool.parameters ?? {},
+		name: tool.name, label: tool.label ?? tool.name, description: tool.description ?? "", parameters: tool.parameters,
 		outputSchema: tool.outputSchema, executionMode: tool.executionMode, promptSnippet: tool.promptSnippet, promptGuidelines: tool.promptGuidelines,
 	});
 
-	const load = async (id, path, code) => {
+	const load = async (post, path, code) => {
 		const exports = {}, holder = { exports }, found = new Map();
 		const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
 		const script = __ts(code, path).replace(/\bimport\.meta\b/g, "__meta");
@@ -57,21 +59,20 @@ const RUNTIME: str = r##"(function (send) {
 		const factory = holder.exports?.default ?? holder.exports;
 		if (typeof factory !== "function") throw new Error("Extension does not export a valid factory function: " + path);
 		await factory(api(path, found));
-		// Only now, so nothing is left of one that failed halfway. The first file to name a tool keeps it.
-		const added = [];
-		for (const [name, tool] of found) if (!tools.has(name)) { tools.set(name, tool); added.push(shown(tool)); }
-		post("done", id, added);
+		// Only now, so nothing is left of one that failed halfway.
+		for (const name of found.keys()) if (tools.has(name)) throw new Error(`Tool "${name}" conflicts with ${tools.get(name).path}`);
+		const added = [...found.values()].map(shown);
+		for (const [name, tool] of found) tools.set(name, { tool, path });
+		post("done", added);
 	};
-	const execute = async (id, name, callId, args) => {
-		const update = (partial) => post("update", id, partial);
-		post("done", id, await tools.get(name).execute(callId, args, undefined, update, {}));
-	};
-	const prepare = (id, name, args) => post("done", id, tools.get(name).prepareArguments?.(args) ?? args);
+	const execute = async (post, name, callId, args) =>
+		post("done", await tools.get(name).tool.execute(callId, args, undefined, (partial) => post("update", partial), {}));
+	const prepare = async (post, name, args) => post("done", tools.get(name).tool.prepareArguments?.(args) ?? args);
 
 	globalThis.__recv = (text) => {
-		const [what, id, ...rest] = JSON.parse(text);
-		const failed = (error) => post("failed", id, about(error));
-		try { Promise.resolve(({ load, execute, prepare })[what](id, ...rest)).catch(failed); } catch (error) { failed(error); }
+		const [what, ...rest] = JSON.parse(text), call = ++current;
+		const post = (...message) => { if (call === current) send(JSON.stringify(message)); };
+		({ load, execute, prepare })[what](post, ...rest).catch((error) => post("failed", about(error)));
 	};
 })(__send);
 "##

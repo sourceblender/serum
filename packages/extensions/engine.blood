@@ -1,10 +1,17 @@
-/// serum.extensions — one isolated JavaScript VM (QuickJS). Adapted from pi-blood's `js.blood`, `pi_js.c`
+/// serum.extensions — isolated JavaScript VMs (QuickJS). Adapted from pi-blood's `js.blood`, `pi_js.c`
 /// and vendored QuickJS at `29ad5c4`.
 namespace serum.extensions
 
-shareable extern service JsSys {
+const MEMORY: u64 = 268_435_456
+const QUEUE: u64 = 67_108_864
+/// The longest an extension may compute without waiting for something.
+const SLICE_MS: u64 = 10_000
+
+/// QuickJS itself. `main` provides it.
+pub shareable extern service JsSys {
     priv fn vm_new(memory: u64, max_queued: u64) -> u64 = "serum_js_new";
-    priv fn vm_free(h: u64) -> () = "serum_js_free";
+    priv fn vm_lock(h: u64) -> () = "serum_js_lock";
+    priv fn vm_unlock(h: u64) -> () = "serum_js_unlock";
     priv fn vm_deadline(h: u64, ms: u64) -> () = "serum_js_deadline";
     priv fn vm_eval(h: u64, code: [u8], name: [u8]) -> i32 = "serum_js_eval";
     priv fn vm_recv(h: u64, text: [u8]) -> i32 = "serum_js_recv";
@@ -13,31 +20,66 @@ shareable extern service JsSys {
     priv fn vm_failure(h: u64) -> () = "serum_js_failure";
 }
 
+/// Runs JavaScript.
+pub service Engine {
+    /// A new VM that has run `scripts`, each a name and its code. It lives as long as the program.
+    fn start(scripts: Vec<(str, str)>) -> Vm fails { Threw };
+    /// Gives `text` to the VM, and all it sent by the time it had nothing left to do. Callers take turns.
+    fn exchange(vm: Vm, text: str) -> Vec<str> fails { Threw };
+}
+
+/// A build or a test without extensions.
+pub layer Engine.None: Engine {
+    fn start(scripts: Vec<(str, str)>) -> Vm fails { Threw } {
+        fail Threw { text: "there is no JavaScript engine" }
+    }
+
+    fn exchange(vm: Vm, text: str) -> Vec<str> fails { Threw } {
+        fail Threw { text: "there is no JavaScript engine" }
+    }
+}
+
+pub layer Engine.QuickJs: Engine needs { JsSys } {
+    fn start(scripts: Vec<(str, str)>) -> Vm fails { Threw } {
+        let h = JsSys.vm_new(MEMORY, QUEUE)
+        if h == 0 {
+            fail Threw { text: "there is no memory for them" }
+        }
+        let vm = Vm { h }
+        for (name, code) in scripts {
+            if JsSys.vm_eval(h, std.bytes.of_str(code).view_of(), std.bytes.of_str(name).view_of()) < 0 {
+                fail vm.thrown()
+            }
+        }
+        vm
+    }
+
+    fn exchange(vm: Vm, text: str) -> Vec<str> fails { Threw } {
+        JsSys.vm_lock(vm.h)
+        defer JsSys.vm_unlock(vm.h)
+        JsSys.vm_deadline(vm.h, SLICE_MS)
+        let went = JsSys.vm_recv(vm.h, std.bytes.of_str(text).view_of())
+        if went < 0 {
+            fail vm.thrown()
+        }
+        let sent: Vec<str> = []
+        while vm.next() is .Some(message) {
+            sent.push(message)
+        }
+        sent
+    }
+}
+
 /// What a script threw.
-struct Threw {
-    text: str,
-    stack: str = "",
+pub struct Threw {
+    pub text: str,
+    pub stack: str = "",
 }
 
 /// It reaches the host only through `__send(text)`, and is reached through `globalThis.__recv(text)`.
-/// One thread at a time, and `free` once.
 @derive(Copy)
-struct Vm {
+pub struct Vm {
     priv h: u64,
-}
-
-fn Vm.new(memory: u64, max_queued: u64) -> Option<Vm> needs { JsSys } {
-    let h = JsSys.vm_new(memory, max_queued)
-    if h == 0 { Option.None } else { Option.Some(Vm { h }) }
-}
-
-fn Vm.free(vm: Vm) needs { JsSys } {
-    JsSys.vm_free(vm.h)
-}
-
-/// Interrupts a script that runs past `ms` from now.
-fn Vm.deadline(vm: Vm, ms: u64) needs { JsSys } {
-    JsSys.vm_deadline(vm.h, ms)
 }
 
 /// The oldest text the VM sent, taken from its queue.
@@ -56,16 +98,4 @@ fn Vm.thrown(vm: Vm) -> Threw needs { JsSys } {
     let raw = vm.next() ?? "JavaScript failed"
     let at = raw.find("\x01") catch { NotFound => return Threw { text: raw } }
     Threw { text: raw[0..at].clone(), stack: raw[at + 1..raw.len()].clone() }
-}
-
-fn Vm.eval(vm: Vm, code: str, name: str) needs { JsSys } fails { Threw } {
-    if JsSys.vm_eval(vm.h, std.bytes.of_str(code).view_of(), std.bytes.of_str(name).view_of()) < 0 {
-        fail vm.thrown()
-    }
-}
-
-fn Vm.receive(vm: Vm, text: str) needs { JsSys } fails { Threw } {
-    if JsSys.vm_recv(vm.h, std.bytes.of_str(text).view_of()) < 0 {
-        fail vm.thrown()
-    }
 }

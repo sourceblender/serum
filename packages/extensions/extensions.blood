@@ -4,17 +4,17 @@
 /// So far they can add tools. What Serum doesn't have yet is an error that names it.
 namespace serum.extensions
 
-const MEMORY: u64 = 268_435_456
-const QUEUE: u64 = 67_108_864
-/// The longest an extension may compute without waiting for something.
-const SLICE_MS: u64 = 10_000
+/// The extensions that are running, or none. They run until the program ends.
+@derive(Copy)
+pub struct Extensions {
+    priv vm: Option<Vm> = Option.None,
+}
 
-/// The VM and what loaded into it. Close it once.
-pub linear struct Extensions {
-    priv vm: Vm,
-    pub tools: Vec<serum.agent.AgentTool>,
+pub struct Loaded {
+    pub extensions: Extensions = Extensions {},
+    pub tools: Vec<serum.agent.AgentTool> = [],
     /// Why an extension isn't here, one line each.
-    pub problems: Vec<str>,
+    pub problems: Vec<str> = [],
 }
 
 /// An answer from the VM, after what it sent on the way.
@@ -24,21 +24,19 @@ struct Answer {
 }
 
 /// Loads `files` in order. One that fails is a problem, and the others still load.
-pub fn load_extensions(files: Vec<str>) -> Extensions needs { JsSys, std.sys.Fs } fails { serum.agent.ToolError } {
-    let vm = Vm.new(MEMORY, QUEUE) ?? fail serum.agent.ToolError { message: "No memory for extensions" }
+pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Fs } {
+    if files.is_empty() {
+        return Loaded {}
+    }
+    let vm = Engine.start([("sucrase.js", SUCRASE.clone()), ("typebox.js", TYPEBOX.clone()), ("extensions.js", RUNTIME.clone())]) catch {
+        Threw { text, .. } => return Loaded { problems: ["Extensions can't start: $text"] },
+    }
     let tools: Vec<serum.agent.AgentTool> = []
     let problems: Vec<str> = []
-    try {
-        vm.eval(SUCRASE, "sucrase.js")?
-        vm.eval(TYPEBOX, "typebox.js")?
-        vm.eval(RUNTIME, "extensions.js")?
-    } catch {
-        Threw { text, .. } => problems.push("Extensions can't start: $text"),
-    }
     for path in files {
         let why = try {
             let code = std.sys.Fs.read_text(path)?
-            for tool in elements(ask(vm, "load", [text_value(path), text_value(code)])?.value) {
+            for tool in elements(vm.ask("load", [text_value(path), text_value(code)])?.value) {
                 tools.push(tool_from(tool))
             }
             ""
@@ -51,23 +49,43 @@ pub fn load_extensions(files: Vec<str>) -> Extensions needs { JsSys, std.sys.Fs 
             problems.push("Failed to load extension \"$path\": $why")
         }
     }
-    Extensions { vm, tools, problems }
+    Loaded { extensions: Extensions { vm: .Some(vm) }, tools, problems }
 }
 
-pub fn Extensions.close(move all: Extensions) needs { JsSys } {
-    let Extensions { vm, tools: _, problems: _ } = move all
-    vm.free()
-}
+/// Runs the tools in `names` in their extension, and every other as before. A built-in one with the same
+/// name is replaced.
+pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.Tools needs { serum.agent.Tools, Engine } {
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        if extensions.vm is .Some(vm) && names.contains(tool_name) {
+            // One that throws leaves them as they came, and the schema says what's wrong.
+            try { vm.ask("prepare", [text_value(tool_name), args.clone()])?.value } catch { Threw { .. } => args.clone() }
+        } else {
+            serum.agent.Tools.prepare_arguments(tool_name, args)
+        }
+    }
 
-/// Runs an extension's tool. `args` are what validation left.
-pub fn Extensions.execute(all: Extensions, call: serum.agent.ToolCall, args: std.json.Value, updates: serum.agent.ToolUpdates) -> serum.agent.AgentToolResult needs { JsSys } fails { serum.agent.ToolError } {
-    let answer = ask(all.vm, "execute", [text_value(call.name), text_value(call.id), args.clone()]) catch {
-        Threw { text, .. } => fail serum.agent.ToolError { message: text },
+    fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
+        if names.contains(tool_name) { [] } else { serum.agent.Tools.changed_files(tool_name, args) }
     }
-    for partial in answer.updates {
-        updates.send(result_from(partial))
+
+    fn execute(
+        call: serum.agent.ToolCall,
+        args: std.json.Value,
+        signal: Option<std.tasks.CancelToken>,
+        updates: serum.agent.ToolUpdates,
+    ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
+        if extensions.vm is .Some(vm) && names.contains(call.name) {
+            let answer = vm.ask("execute", [text_value(call.name), text_value(call.id), args.clone()]) catch {
+                Threw { text, .. } => fail serum.agent.ToolError { message: text },
+            }
+            for partial in answer.updates {
+                updates.send(result_from(partial))
+            }
+            result_from(answer.value)
+        } else {
+            serum.agent.Tools.execute(call, args, signal, updates)?
+        }
     }
-    result_from(answer.value)
 }
 
 fn text_value(text: str) -> std.json.Value {
@@ -76,17 +94,15 @@ fn text_value(text: str) -> std.json.Value {
 
 /// Calls into the VM and waits until it answers. Its promises have all run when `receive` returns, so one
 /// that didn't answer waits for something nobody will give it.
-fn ask(vm: Vm, what: str, rest: Vec<std.json.Value>) -> Answer needs { JsSys } fails { Threw } {
-    let parts = ["\"$what\"", "1"].to_vec().map { part => part.clone() }
+fn Vm.ask(vm: Vm, what: str, rest: Vec<std.json.Value>) -> Answer needs { Engine } fails { Threw } {
+    let parts: Vec<str> = ["\"$what\""]
     for value in rest {
         parts.push(value.encode())
     }
-    vm.deadline(SLICE_MS)
-    vm.receive("[${std.text.join(parts, ",")}]")?
     let updates: Vec<std.json.Value> = []
-    while vm.next() is .Some(text) {
+    for text in Engine.exchange(vm, "[${std.text.join(parts, ",")}]")? {
         let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
-        let value = if message.len() > 2 { message[2].clone() } else { std.json.Value.Null }
+        let value = if message.len() > 1 { message[1].clone() } else { std.json.Value.Null }
         let kind = if message.is_empty() { "" } else { message[0].as_str() ?? "" }
         match kind {
             "done" => return Answer { value, updates },
