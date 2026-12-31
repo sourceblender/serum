@@ -222,6 +222,17 @@ fn turned_down(why: str) -> Result<AwsKeys, NoKeys> {
     Result.Err(NoKeys { why: why.clone(), is_final: true })
 }
 
+/// `keys` as they came from `who`, unless half of them is missing or they have already run out.
+fn fresh_keys(keys: AwsKeys, who: str, now_s: u64) -> Result<AwsKeys, NoKeys> {
+    if keys.secret.is_empty() {
+        return turned_down("$who gave an access key without its secret.")
+    }
+    if keys.ends_at is .Some(end) && end <= now_s {
+        return turned_down("$who gave keys that have already run out. Is this machine's clock right?")
+    }
+    Result.Ok(keys.clone())
+}
+
 /// China has an Amazon of its own.
 fn amazon_host(service: str, area: str) -> str {
     "$service.$area.amazonaws.com${if area.starts_with("cn-") { ".cn" } else { "" }}"
@@ -250,12 +261,13 @@ fn aws_role(given: str, form: str, keys: Option<AwsKeys>, now_s: u64) -> Result<
         let why = xml_text(answer.body, "Message")
         return turned_down("Amazon refused the role (${if why.is_empty() { "HTTP ${answer.status}" } else { why }}).")
     }
-    Result.Ok(AwsKeys {
+    let keys = AwsKeys {
         id,
         secret: xml_text(answer.body, "SecretAccessKey"),
         session: xml_text(answer.body, "SessionToken"),
         ends_at: seconds_at(xml_text(answer.body, "Expiration")),
-    })
+    }
+    fresh_keys(keys, "Amazon", now_s)
 }
 
 fn role_form(action: str, role: str, session: str) -> str {
@@ -294,15 +306,16 @@ fn sso_keys(settings: AwsSettings, name: str, profile: std.Map<str, str>, now_s:
     }
     let role = inside(std.json.Value.parse(answer.body) ?? std.json.Value.Null, "roleCredentials")
     let id = litellm_string_field(role, "accessKeyId")
-    if id.is_empty() {
+    if answer.status != 200 || id.is_empty() {
         return turned_down("Amazon refused the sign-in of the AWS profile $name (HTTP ${answer.status}). $again")
     }
-    Result.Ok(AwsKeys {
+    let keys = AwsKeys {
         id,
         secret: litellm_string_field(role, "secretAccessKey"),
         session: litellm_string_field(role, "sessionToken"),
         ends_at: litellm_u64_field_opt(role, "expiration").map { move ms => ms / 1000 },
-    })
+    }
+    fresh_keys(keys, "Amazon", now_s)
 }
 
 /// What a program named in the profile prints.
@@ -317,7 +330,7 @@ fn process_keys(name: str, command: str, now_s: u64) -> Result<AwsKeys, NoKeys> 
     if version != 1 {
         return no_keys("The credential_process of the AWS profile $name printed keys in a form Serum doesn't know.")
     }
-    if keys.ends_at is .Some(end) && end < now_s {
+    if keys.ends_at is .Some(end) && end <= now_s {
         return no_keys("The credential_process of the AWS profile $name printed keys that have run out.")
     }
     Result.Ok(keys)
@@ -333,7 +346,7 @@ fn is_loopback(host: str) -> bool {
 }
 
 /// The keys Amazon gives a container.
-fn container_keys(settings: AwsSettings) -> Result<AwsKeys, NoKeys> needs { Fetch, std.sys.Fs } {
+fn container_keys(settings: AwsSettings, now_s: u64) -> Result<AwsKeys, NoKeys> needs { Fetch, std.sys.Fs } {
     let relative = settings.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
     let url = if relative.is_empty() { settings.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") } else { "http://169.254.170.2$relative" }
     if url.is_empty() {
@@ -357,7 +370,7 @@ fn container_keys(settings: AwsSettings) -> Result<AwsKeys, NoKeys> needs { Fetc
         return turned_down("Connection error: the container's sign-in didn't answer (${why})")
     }
     match aws_json_keys(answer.body, "Token") {
-        .Some(keys) if answer.status == 200 => Result.Ok(keys.clone()),
+        .Some(keys) if answer.status == 200 => fresh_keys(keys, "The container's sign-in", now_s),
         _ => turned_down("The container's sign-in gave no keys (HTTP ${answer.status})."),
     }
 }
@@ -399,7 +412,7 @@ fn profile_keys(settings: AwsSettings, name: str, through: Vec<str>, at: str, no
                 .Some(found) => Result.Ok(found.clone()),
                 .None => no_keys("The AWS profile $name wants the keys in the environment, and there are none."),
             },
-            _ => container_keys(settings),
+            _ => container_keys(settings, now_s),
         }
         let keys = match before {
             .Ok(found) => found.clone(),
@@ -452,7 +465,7 @@ fn aws_keys(settings: AwsSettings, now_s: u64) -> Result<AwsKeys, NoKeys> needs 
         return web_identity_keys(settings, file, role, settings.get("AWS_ROLE_SESSION_NAME"), now_s)
     }
     if !settings.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI").is_empty() || !settings.get("AWS_CONTAINER_CREDENTIALS_FULL_URI").is_empty() {
-        return container_keys(settings)
+        return container_keys(settings, now_s)
     }
     found
 }

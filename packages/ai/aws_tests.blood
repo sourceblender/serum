@@ -247,3 +247,58 @@ test "aws: a proxy that signs by itself gets made-up keys" {
         assert signed_by(run, 0) == "dummy-access-key" && run.asked.is_empty()
     }
 }
+
+fn sso_body(ends: str) -> str {
+    "{\"roleCredentials\":{\"accessKeyId\":\"K\",\"secretAccessKey\":\"s\",\"sessionToken\":\"t\",\"expiration\":$ends}}"
+}
+
+fn sts_body(ends: str) -> str {
+    "<R><Credentials><AccessKeyId>K</AccessKeyId><SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken><Expiration>$ends</Expiration></Credentials></R>"
+}
+
+fn box_body(ends: str) -> str {
+    "{\"AccessKeyId\":\"K\",\"SecretAccessKey\":\"s\",\"Token\":\"t\",\"Expiration\":\"$ends\"}"
+}
+
+/// How it goes with a profile `work` made of `lines`, and a web identity to fall back on by mistake.
+fn stopped(lines: str, answer: Fetched) -> str {
+    let settings = AwsSettings {}
+    for (name, value) in [("HOME", "/home/me"), ("AWS_PROFILE", "work"), ("AWS_REGION", "us-east-1"), ("AWS_WEB_IDENTITY_TOKEN_FILE", "/token"), ("AWS_ROLE_ARN", "arn:other"), ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/keys")] {
+        settings.values.insert(name.clone(), value.clone())
+    }
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let found = provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Process.Test, crypto.Unaudited, Fetch.Canned([answer.clone()], asked.share()) } {
+        keep_file("/home/me/.aws/config", "[profile work]\n$lines\n")
+        keep_file("/token", "jwt")
+        keep_file("/home/me/.aws/sso/cache/${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str("https://corp.test").view_of()))}.json", r#"{"accessToken":"t","expiresAt":"2027-01-01T00:00:00Z"}"#)
+        aws_keys(settings, 1_798_758_000)
+    }
+    let count = asked.with_mutex { seen => seen.len() }
+    std.sync.Shared.release_mutex(move asked)
+    let said = match found {
+        .Ok(keys) => "keys ${keys.id}",
+        .Err(none) => none.why.clone(),
+    }
+    "$count: $said"
+}
+
+test "aws: an answer that isn't a yes, or with keys that have run out, ends it" {
+    let sso = "sso_account_id = 1\nsso_role_name = r\nsso_region = us-east-1\nsso_start_url = https://corp.test"
+    let role = "role_arn = arn:mine\nweb_identity_token_file = /token"
+    let container = "role_arn = arn:mine\ncredential_source = EcsContainer"
+    let late = "Is this machine's clock right?"
+    for (lines, status, body, wanted) in [
+        (sso.clone(), 200u16, sso_body("1798761600000"), "1: keys K"),
+        (sso.clone(), 401, sso_body("1798761600000"), "1: Amazon refused the sign-in of the AWS profile work (HTTP 401). Run `aws sso login --profile work` to sign in again."),
+        (sso.clone(), 200, sso_body("1798758000000"), "1: Amazon gave keys that have already run out. $late"),
+        (sso.clone(), 200, sso_body("1798761600000").replace("\"s\"", "\"\""), "1: Amazon gave an access key without its secret."),
+        (role.clone(), 200, sts_body("2027-01-01T00:00:00Z"), "1: keys K"),
+        (role.clone(), 403, sts_body("2027-01-01T00:00:00Z"), "1: Amazon refused the role (HTTP 403)."),
+        (role.clone(), 200, sts_body("2026-01-01T00:00:00Z"), "1: Amazon gave keys that have already run out. $late"),
+        // A server in trouble is asked again.
+        (container.clone(), 500, box_body("2027-01-01T00:00:00Z"), "3: The container's sign-in gave no keys (HTTP 500)."),
+        (container.clone(), 200, box_body("2026-01-01T00:00:00Z"), "1: The container's sign-in gave keys that have already run out. $late"),
+    ] {
+        std.test.assert_eq_str("$status", stopped(lines, Fetched { status, body: body.clone() }), wanted)
+    }
+}
