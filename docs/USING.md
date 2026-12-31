@@ -128,7 +128,8 @@ serum run "/words notes.txt"
 `$1` is the first word after the name, `$@` is all of them, and `${2:-something}` has a fallback.
 
 `--skill` and `--prompt-template` load one from anywhere. `--no-skills` and `--no-prompt-templates` leave
-yours at home. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
+yours at home. they count for new conversations: one you go on with using `-c` still knows the skills it
+started with. serum doesn't load the ones inside a project yet, because a stranger's repo shouldn't get to
 give your agent instructions without asking you first.
 
 ## choose how hard it thinks

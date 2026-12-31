@@ -357,7 +357,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A link back to a folder above is followed once. pi goes round until the system stops it.
   - `\!name` in an ignore file is a file called `!name`, as in git. pi takes it for `!name`, the opposite.
   - A YAML error is in Serum's words. `serum run` warns on stderr about paths that were named; pi says nothing
-    outside its own screen.
+    outside its own screen, and nothing at all about a named prompt that isn't a `.md` file.
   - A description cut at 60 characters loses a halved emoji instead of keeping half.
   - Not here yet: the project's own files, which wait for the trust question; settings, packages, `/reload`,
     completion, `serum chat` and RPC. A session that is gone on with keeps the skills it started with.
