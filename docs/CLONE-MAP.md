@@ -231,6 +231,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A model listed once for each machine is one model, with what holds on all of them.
   - `serum run` refreshes a list that's missing or four hours old. Pi's print mode never does, so a new
     model there has no details until you open the interactive app. A failed refresh doesn't stop the run.
+  - A run's cost is still a number, so an unknown price adds 0 to it, as in pi. Whoever shows a cost has
+    to check `model.cost` for prices that are unknown.
+  - The saved list belongs to one gateway and one key; the key itself isn't in it, only a keyed hash.
   - The saved list (`~/.serum/agent/models-store.json`) has no addresses or headers. They come from the
     settings each time, so editing the file can't send the key elsewhere.
   - `--thinking max` goes out as `max` when the model lists it, and as `high` when it lists nothing.
