@@ -9,6 +9,8 @@ come back when you want to know why.
 
 ## use it
 
+- [using serum](USING.md). asking for things, choosing its tools, scripting it, and what to do when it
+  complains.
 - [providers](PROVIDERS.md). which models serum can talk to, which key each one wants, and how to
   name a model without typing all of it.
 
