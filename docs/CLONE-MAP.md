@@ -348,6 +348,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When an entry can't be saved, the run goes on and says so once. pi stops.
   - Without a home folder nothing is saved.
   - Not here yet: `--resume`, the `sessionDir` setting, and sessions in `serum chat` and RPC.
+- 2026-12-31 — `serum.tools` (`bash.blood`): **commands can see the session they're part of** (pi
+  `resolveSpawnContext` in `core/tools/bash.ts`). pi's `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`,
+  `PI_MODEL` and `PI_REASONING_LEVEL` are `SERUM_*` here. Serum doesn't set pi's names, or take them away.
+  `serum chat` has no session yet, so its commands get none of them.
 - 2026-12-31 — `serum.resources`: **skills and prompt files** (pi `core/skills.ts`, `core/prompt-templates.ts`,
   `utils/frontmatter.ts`, and the finders in `core/package-manager.ts`). Adapted from
   [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `skills.blood`, `prompts.blood` and
@@ -440,8 +444,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   model and the reading of a stream are borrowed from pi-blood `29ad5c4` (`src/google.blood`, MIT) and
   refitted to our types. pi sends through Google's SDK; we write the same request ourselves. Compared with
   pi over 10,542 random conversations: address, key, body, events and reply were the same in all of them,
-  except that a made-up call id holds the time. The 25 models have pi's prices, limits and levels.
+  except that a made-up call id holds the time. 11,521 more after the change for signed parts below. The 25 models have pi's prices, limits and levels.
   Different on purpose:
+  - A signed part of the answer stays a part of its own, as
+    [Google asks](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures).
+    pi adds it to the text before it and sends both back as one, and of two signatures it keeps the last.
   - An HTTP error is worded as it is for the other providers.
   - The SDK's own `user-agent` and `x-goog-api-client` headers aren't sent.
   - A call the provider gave no id is named after its time and place in the reply; pi counts calls instead.
