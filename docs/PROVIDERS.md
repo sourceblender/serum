@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 22 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the 25 direct providers are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -51,14 +51,17 @@ serum run --model groq/gpt-oss "prompt"
 | Groq | `groq` | `GROQ_API_KEY` |
 | Hugging Face | `huggingface` | `HF_TOKEN` |
 | Kimi For Coding | `kimi-coding` | `KIMI_API_KEY` |
+| Meta | `meta` | `META_API_KEY` |
 | Moonshot AI | `moonshotai` | `MOONSHOT_API_KEY` |
 | Moonshot AI CN | `moonshotai-cn` | `MOONSHOT_API_KEY` |
 | NVIDIA | `nvidia` | `NVIDIA_API_KEY` |
+| OpenAI | `openai` | `OPENAI_API_KEY` |
 | Qwen Token Plan Team | `qwen-token-plan` | `QWEN_TOKEN_PLAN_TEAM_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan Team CN | `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Qwen Token Plan Individual | `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan Individual CN | `qwen-token-plan-individual-cn` | `QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Together | `together` | `TOGETHER_API_KEY` |
+| xAI | `xai` | `XAI_API_KEY` |
 | Xiaomi | `xiaomi` | `XIAOMI_API_KEY` |
 | Xiaomi Token Plan AMS | `xiaomi-token-plan-ams` | `XIAOMI_TOKEN_PLAN_AMS_API_KEY` |
 | Xiaomi Token Plan CN | `xiaomi-token-plan-cn` | `XIAOMI_TOKEN_PLAN_CN_API_KEY` |
@@ -105,12 +108,11 @@ the gateway's list comes from the gateway. a direct provider's list comes from
 
 ## what it can't talk to yet
 
-Anthropic speaks `anthropic-messages`, and everyone else above speaks `openai-completions`. Pi speaks
-more, and has a few providers we haven't wired up. for now these need a gateway in front of them:
+Anthropic speaks `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, and everyone else
+above speaks `openai-completions`. Pi speaks more, and has a few providers we haven't wired up. for now these need a gateway in front of them:
 
 | Provider in Pi | Protocol |
 |---|---|
-| `openai`, `xai`, `meta` | `openai-responses` |
 | `openai-codex` | `openai-codex-responses` |
 | `minimax`, `minimax-cn`, `vercel-ai-gateway` | `anthropic-messages` |
 | `google` | `google-generative-ai` |
@@ -135,8 +137,8 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 
 | Pi API | Implementation | In Serum |
 |---|---|---|
-| `openai-completions` | `api/openai-completions.ts` | Yes. The gateway and every provider above but Anthropic. |
-| `openai-responses` | `api/openai-responses.ts` | Not yet. OpenAI, xAI, Meta. |
+| `openai-completions` | `api/openai-completions.ts` | Yes. The gateway and every provider above but Anthropic, OpenAI, xAI and Meta. |
+| `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI and Meta. Not yet for the gateways that speak it. |
 | `azure-openai-responses` | `api/azure-openai-responses.ts` | Not yet. |
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Not yet. ChatGPT OAuth. |
 | `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic. Not yet for the gateways that speak it. |

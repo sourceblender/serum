@@ -1,0 +1,148 @@
+/// serum.ai — how many tokens a conversation is, before the provider has counted them (pi
+/// `utils/estimate.ts`, and `clampMaxTokensToContext` in `api/simple-options.ts`).
+namespace serum.ai
+
+/// What an image counts as, in characters.
+const IMAGE_CHARS: u64 = 4800
+
+/// Kept free however short the prompt is.
+const CONTEXT_SPARE: i64 = 4096
+
+/// Providers may count more than we guess, so a share of the prompt is kept free too, as long as this
+/// much is left for the answer.
+const ROOMY_ANSWER: i64 = 32_768
+
+/// How full the context is.
+@derive(Copy, std.Eq)
+pub struct ContextEstimate {
+    pub tokens: u64 = 0,
+    /// What the provider counted for the last reply that still says something about this context.
+    pub counted: u64 = 0,
+    /// Our guess for everything after that reply.
+    pub guessed: u64 = 0,
+    /// Where that reply is.
+    pub counted_at: Option<u64> = Option.None,
+}
+
+/// The length JavaScript gives `text`: a character past U+FFFF counts twice.
+fn utf16_length(text: str) -> u64 {
+    let out: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        // Every character has one byte that isn't a continuation, and only a long one starts at F0.
+        if byte < 0x80u8 || byte >= 0xC0u8 {
+            out += if byte >= 0xF0u8 { 2 } else { 1 }
+        }
+    }
+    out
+}
+
+/// A token is about three and a half characters.
+fn tokens_of(chars: u64) -> u64 {
+    (chars * 2 + 6) / 7
+}
+
+pub fn estimate_text_tokens(text: str) -> u64 {
+    tokens_of(utf16_length(text))
+}
+
+fn blocks_length(blocks: Vec<UserBlock>) -> u64 {
+    let out: u64 = 0
+    for block in blocks {
+        out += match block {
+            .Text { text } => utf16_length(text),
+            .Image { .. } => IMAGE_CHARS,
+        }
+    }
+    out
+}
+
+/// A list, as JSON.
+fn listed_tokens(items: Vec<str>) -> u64 {
+    if items.is_empty() { 0 } else { estimate_text_tokens(litellm_json_array(items)) }
+}
+
+pub fn estimate_message_tokens(message: Message) -> u64 {
+    match message {
+        .System(system) => {
+            let added = system.tools_added.map { tool =>
+                "{\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"parameters\":${tool.parameters.encode()}}"
+            }
+            let removed = system.tools_removed.map { tool => "{\"name\":${litellm_json_string(tool.name)}}" }
+            estimate_text_tokens(system_message_text(system)) + listed_tokens(added) + listed_tokens(removed)
+        }
+        .User(user) => match user.content {
+            .Plain { text } => estimate_text_tokens(text),
+            .Blocks { blocks } => tokens_of(blocks_length(blocks)),
+        },
+        .ToolResult(result) => tokens_of(blocks_length(result.content)),
+        .Assistant(reply) => {
+            let chars: u64 = 0
+            for block in reply.content {
+                chars += match block {
+                    .Text { text, .. } => utf16_length(text),
+                    .Thinking { thinking, .. } => utf16_length(thinking),
+                    .ToolCall { name, arguments, .. } => utf16_length(name) + utf16_length(arguments.encode()),
+                }
+            }
+            tokens_of(chars)
+        }
+    }
+}
+
+fn sent_at(message: Message) -> i64 {
+    match message {
+        .System(system) => system.timestamp,
+        .User(user) => user.timestamp,
+        .Assistant(reply) => reply.timestamp,
+        .ToolResult(result) => result.timestamp,
+    }
+}
+
+/// How many tokens `messages` are: the provider's count for the last reply, and a guess for what came
+/// after it (pi `estimateContextTokens`).
+pub fn estimate_context_tokens(messages: Vec<Message>) -> ContextEstimate {
+    let counted: u64 = 0
+    let counted_at: Option<u64> = Option.None
+    let newest: Option<i64> = Option.None
+    for i in 0..messages.len() {
+        if messages[i] is .Assistant(reply) {
+            let used = reply.usage.clone()
+            let total = if used.total_tokens > 0 { used.total_tokens } else { used.input + used.output + used.cache_read + used.cache_write }
+            // A newer message before it, such as a summary, was put there later: the count is of another prompt.
+            let current = match newest { .Some(at) => reply.timestamp >= at, .None => true }
+            if current && total > 0 && reply.stop_reason != StopReason.Aborted && reply.stop_reason != StopReason.Error {
+                counted = total
+                counted_at = Option.Some(i)
+            }
+        }
+        let at = sent_at(messages[i])
+        newest = Option.Some(match newest { .Some(before) => std.num.max<i64>(before, at), .None => at })
+    }
+    let guessed: u64 = 0
+    let from = match counted_at { .Some(at) => at + 1, .None => 0 }
+    for i in from..messages.len() {
+        guessed += estimate_message_tokens(messages[i])
+    }
+    ContextEstimate { tokens: counted + guessed, counted, guessed, counted_at }
+}
+
+/// `wanted` answer tokens, or as many as fit in the window next to the conversation.
+fn fit_answer(model: Model, messages: Vec<Message>, wanted: u64) -> u64 {
+    let window = (model.context_window ?? 0).to_i64()
+    if window == 0 {
+        return std.num.max<u64>(wanted, 1)
+    }
+    let prompt = estimate_context_tokens(messages).tokens
+    let share = prompt.to_f64() * 0.15
+    let margin = share.to_u64()
+    if margin.to_f64() < share {
+        margin += 1
+    }
+    let left = window - prompt.to_i64()
+    let room = left - std.num.max<i64>(CONTEXT_SPARE, margin.to_i64())
+    if room < ROOMY_ANSWER {
+        room = std.num.min<i64>(ROOMY_ANSWER, left - CONTEXT_SPARE)
+    }
+    std.num.min<u64>(wanted, std.num.max<i64>(room, 1).to_u64())
+}
