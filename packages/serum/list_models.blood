@@ -1,0 +1,116 @@
+/// The model listing reads the same credential-scoped catalog as the run and picker.
+namespace serum
+
+@derive(cli.Command)
+pub struct ListModelsArgs {
+    @cli.Command(positional: true, default: "", help: "Filter by provider, model id or label")
+    pub search: str,
+    @cli.Command(long: "api-base", default: "", help: "Gateway base URL")
+    pub api_base: str,
+    @cli.Command(long: "api-key", default: "", help: "Gateway key")
+    pub api_key: str,
+    @cli.Command(long: "allow-http", help: "Permit a cleartext http:// gateway")
+    pub allow_http: bool,
+    @cli.Command(long: "allow-private", help: "Permit a non-global gateway address")
+    pub allow_private: bool,
+}
+
+pub fn list_models(args: ListModelsArgs) -> u8 needs { Config, serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let config = resolve_config(LiteLLMConfig {
+        api_base: args.api_base.clone(),
+        api_key: args.api_key.clone(),
+        allow_http: args.allow_http,
+        allow_private_ips: args.allow_private,
+    })
+    let catalog = load_catalog(config, Refresh.WhenOld)
+    if catalog.failure is .Some(error) {
+        std.sys.Stdio.eprintln("serum: ${error}")
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(model_listing(catalog.models, args.search)).view_of())?
+    0
+}
+
+fn model_listing(models: Vec<serum.ai.Model>, search: str) -> str {
+    if models.is_empty() {
+        return "No models available. Set LITELLM_API_BASE and LITELLM_API_KEY to list gateway models.\n"
+    }
+    let terms = std.text.split_whitespace(search.replace("/", " "))
+    let rows: Vec<Vec<str>> = [["provider", "model", "context", "max-in", "max-out", "thinking", "images", "audio"]]
+    let matcher = fuzzy.Matcher.new(.Insensitive)
+    for model in models {
+        let label = model.label ?? ""
+        let searchable = std.bytes.of_str("${model.provider} ${model.id} ${label}")
+        let matched = true
+        for term in terms {
+            if matcher.score_only(std.bytes.of_str(term.trim()).view_of(), searchable.view_of()).is_none() {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            rows.push([
+                model.provider.clone(), model.id.clone(), token_count(model.context_window),
+                token_count(model.max_input_tokens), token_count(model.max_tokens),
+                capability(model.abilities.reasoning), capability(model.abilities.images), capability(model.abilities.audio),
+            ])
+        }
+    }
+    if rows.len() == 1 {
+        return "No models matching \"${search}\"\n"
+    }
+
+    let widths: Vec<u64> = Vec.filled(rows[0].len(), 0)
+    for row in rows {
+        for column in 0..row.len() {
+            widths[column] = std.num.max(widths[column], row[column].len())
+        }
+    }
+    let out = ""
+    for row in rows {
+        for column in 0..row.len() {
+            let cell = row[column]
+            out.push(cell)
+            if column + 1 < row.len() {
+                for _ in cell.len()..widths[column] + 2 {
+                    out.push(" ")
+                }
+            }
+        }
+        out.push("\n")
+    }
+    out
+}
+
+fn token_count(count: Option<u64>) -> str {
+    let .Some(n) = count else { return "-" }
+    let unit: u64 = if n >= 1_000_000 { 1_000_000 } else { 1_000 }
+    if n < unit {
+        return std.text.show(n)
+    }
+    let suffix = if unit == 1_000 { "K" } else { "M" }
+    let number = if n % unit == 0 {
+        std.text.show(n / unit)
+    } else {
+        std.text.fmt_f64_fixed(n.to_f64() / unit.to_f64(), 1)
+    }
+    "${number}${suffix}"
+}
+
+fn capability(value: Option<bool>) -> str {
+    match value {
+        .Some(true) => "yes",
+        .Some(false) => "no",
+        .None => "-",
+    }
+}
+
+test "model list filters by provider, id and label and shows unknown metadata" {
+    let models: Vec<serum.ai.Model> = [
+        serum.ai.Model { id: "Qwen/first", provider: "litellm", label: Option.Some("Night Shift"), max_input_tokens: Option.Some(360000), max_tokens: Option.Some(32768), abilities: serum.ai.Abilities { images: Option.Some(true), audio: Option.Some(false) } },
+        serum.ai.Model { id: "Qwen/second", provider: "litellm" },
+    ]
+    let listing = model_listing(models, "LITELLM/qwn shift")
+    assert listing.lines().len() == 2
+    assert std.text.split_whitespace(listing.lines()[1]) == ["litellm", "Qwen/first", "-", "360K", "32.8K", "-", "yes", "no"]
+    assert model_listing(models, "not-here") == "No models matching \"not-here\"\n"
+}

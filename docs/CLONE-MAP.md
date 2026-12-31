@@ -239,3 +239,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `--thinking max` goes out as `max` when the model lists it, and as `high` when it lists nothing.
   - Not here yet: the other providers' lists, ETags, one refresh shared by several callers, and
     cancelling one.
+
+- 2026-12-31 — `serum --list-models [search]` lists the credential-scoped LiteLLM catalog.
+  The table includes separate input and output limits and audio input support. Unreported values
+  are shown as `-`, and refresh failures go to stderr while cached rows stay on stdout. Search
+  follows the provider, ID and label token filter using Blood's fuzzy package. Pi's special
+  letter/number query reversal is not implemented in this slice.
