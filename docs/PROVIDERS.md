@@ -105,8 +105,8 @@ the gateway's list comes from the gateway. a direct provider's list comes from
 
 ## what it can't talk to yet
 
-Anthropic speaks `anthropic-messages`, and everyone else above speaks `openai-completions`. Pi speaks more, and has a few
-providers we haven't wired up. for now these need a gateway in front of them:
+Anthropic speaks `anthropic-messages`, and everyone else above speaks `openai-completions`. Pi speaks
+more, and has a few providers we haven't wired up. for now these need a gateway in front of them:
 
 | Provider in Pi | Protocol |
 |---|---|
