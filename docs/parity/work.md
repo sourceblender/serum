@@ -231,17 +231,17 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W154 | todo | Sessions are JSONL files under `~/.pi/agent/sessions/`, grouped in a folder named after the working folder | sessions.md:64, session-format.md:8 | ca/session-manager/file-operations | path separators and `:` become `-` |
+| W154 | todo | Sessions are JSONL files under `~/.pi/agent/sessions/`, grouped in a folder named after the working folder | sessions.md:64, session-format.md:8 | ca/session-manager/file-operations | path separators and `:` become `-`. The store does this. Saving a run is next |
 | W155 | todo | `--session-dir` wins over PI_CODING_AGENT_SESSION_DIR, which wins over the `sessionDir` setting | sessions.md:64 | ca/session-manager/file-operations | - |
-| W156 | todo | A custom session folder is flat, and listings still show only the current folder's sessions | sessions.md:64 | ca/session-manager/file-operations | - |
-| W157 | todo | The session file is created when the first user message is saved, so a session with only setup entries leaves no file | - | ca/session-manager/file-operations | - |
-| W158 | todo | Session IDs are UUIDs by default, or a caller-chosen valid ID with `--session-id` | session-format.md:8 | ca/session-manager/custom-session-id | - |
+| W156 | todo | A custom session folder is flat, and listings still show only the current folder's sessions | sessions.md:64 | ca/session-manager/file-operations | The store picks the newest one of the folder. Listing is next |
+| W157 | todo | The session file is created when the first user message is saved, so a session with only setup entries leaves no file | - | ca/session-manager/file-operations | The store does this. Saving a run is next |
+| W158 | todo | Session IDs are UUIDs by default, or a caller-chosen valid ID with `--session-id` | session-format.md:8 | ca/session-manager/custom-session-id | The store does this. The flag is pending |
 | W159 | todo | `--session-id` reopens the session with exactly that ID in the current folder, or creates it when missing | session-format.md:8 | ca/session-id-readonly | an existing ID is rejected as a fork target |
-| W160 | todo | Malformed lines are skipped when loading, and a last line without a newline is completed before appending | session-format.md:250 | ca/session-manager/file-operations | - |
-| W161 | todo | Opening a file that is not a Pi session fails without overwriting it | - | ca/session-manager/file-operations, ca/session-file-invalid | - |
-| W162 | todo | Very large session files load without hitting string size limits | - | ca/session-manager/file-operations | limit is specific to JavaScript engines |
+| W160 | matched | Malformed lines are skipped when loading, and a last line without a newline is completed before appending | session-format.md:250 | ca/session-manager/file-operations | `loading skips damaged lines and closes an unfinished one` |
+| W161 | matched | Opening a file that is not a Pi session fails without overwriting it | - | ca/session-manager/file-operations, ca/session-file-invalid | `an empty file becomes a session, and any other file that is not one is left alone` |
+| W162 | matched | Very large session files load without hitting string size limits | - | ca/session-manager/file-operations | `a session file of a gigabyte opens` |
 | W163 | todo | Session discovery follows symlinked session folders | - | ca/suite/regressions/7497-session-discovery-symlink | - |
-| W164 | todo | SDK users can keep a session in memory only | - | ca/session-manager/load-entries, ca/sdk-session-manager, ca/suite/regressions/8724-in-memory-fork-active-tool | - |
+| W164 | todo | SDK users can keep a session in memory only | - | ca/session-manager/load-entries, ca/sdk-session-manager, ca/suite/regressions/8724-in-memory-fork-active-tool | The store does this. The fork during a tool call (W172) is pending |
 | W165 | todo | SDK users can list sessions for one folder or for all folders | extensions.md:1428 | ca/session-manager/file-operations, ca/suite/regressions/7497-session-discovery-symlink | `SessionManager.list` and `listAll` |
 
 ## Session tree
@@ -253,38 +253,38 @@ See [README.md](README.md) for how to read and update a row.
 | W168 | todo | Leaving a branch through `/tree` can add a summary of it, with optional custom instructions | sessions.md:36, compaction.md:169 | ca/agent-session-tree-navigation, ca/suite/regressions/12576-tree-summary-selected-user-message | - |
 | W169 | todo | `/fork` starts a new session from before an earlier user message | sessions.md:36 | ca/agent-session-branching, ca/suite/agent-session-runtime | works in memory with `--no-session` |
 | W170 | todo | `/clone` copies the current branch into a new session | sessions.md:36 | ca/interactive-mode-clone-command, ca/suite/agent-session-runtime | reports when there is nothing to clone |
-| W171 | todo | A forked or cloned session holds only the entries on its branch, keeps their labels and usage, and records its parent session | session-format.md:64, session-format.md:209 | ca/session-manager/tree-traversal, ca/session-manager/labels, ca/session-manager/custom-session-id | - |
+| W171 | matched | A forked or cloned session holds only the entries on its branch, keeps their labels and usage, and records its parent session | session-format.md:64, session-format.md:209 | ca/session-manager/tree-traversal, ca/session-manager/labels, ca/session-manager/custom-session-id | `splitting off a branch`, `a fork copies the whole history into the new folder` |
 | W172 | todo | Forking during a tool call in an in-memory session does not carry the aborted turn over | - | ca/suite/regressions/8724-in-memory-fork-active-tool | - |
-| W173 | todo | Forking keeps the compacted context intact when the first kept entry was a label that the fork drops | - | ca/suite/regressions/8989-fork-compaction-label-boundary | - |
+| W173 | matched | Forking keeps the compacted context intact when the first kept entry was a label that the fork drops | - | ca/suite/regressions/8989-fork-compaction-label-boundary | `splitting off a branch` |
 | W174 | todo | The tree view filters entries, searches, folds branches and shows labels with optional times | sessions.md:36, session-format.md:189 | ca/tree-selector | keys are in the keybindings lane |
 | W175 | todo | In interactive mode, choosing a tree entry while a response is streaming stops the response, then moves | - | ca/interactive-mode-tree-navigation | - |
 | W176 | todo | The SDK call that moves in the tree is refused while a response is streaming | - | ca/suite/regressions/tree-during-streaming | - |
 | W177 | todo | Tree navigation is refused while compaction runs, and prompts are refused while a branch summary runs | - | ca/suite/regressions/9178-tree-during-compaction, ca/suite/regressions/9154-prompt-during-tree-navigation | - |
 | W178 | todo | Cancelling a branch summary or tree navigation leaves the session at its old position | - | ca/agent-session-tree-navigation, ca/suite/regressions/3688-tree-cancel-compacting | - |
 | W179 | todo | Moving in the tree restores the branch's tools and thinking level | session-format.md:105 | ca/default-tools-setting, ca/suite/regressions/11451-thinking-level-after-tree-navigation | - |
-| W180 | todo | A session may have several roots, for example after navigating before the first message | session-format.md:209 | ca/session-manager/tree-traversal, ca/tree-selector | - |
+| W180 | matched | A session may have several roots, for example after navigating before the first message | session-format.md:209 | ca/session-manager/tree-traversal, ca/tree-selector | `going back starts a branch` |
 
 ## Session format
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W181 | todo | The first line is a `session` header with version, ID, timestamp, working folder and optional parent session | session-format.md:64 | ca/session-manager/custom-session-id, ca/session-manager/file-operations | - |
-| W182 | todo | Every other line is an entry with `type`, `id`, `parentId` and an ISO `timestamp` | session-format.md:49, session-format.md:62 | ca/session-manager/tree-traversal | IDs are 8 hex characters; message timestamps are milliseconds |
-| W183 | todo | Version 1 and 2 session files are migrated to version 3 when loaded | session-format.md:22 | ca/session-manager/migration, ca/session-manager/load-entries | v1 linear, v2 tree, v3 custom role |
+| W181 | matched | The first line is a `session` header with version, ID, timestamp, working folder and optional parent session | session-format.md:64 | ca/session-manager/custom-session-id, ca/session-manager/file-operations | `a fork copies the whole history into the new folder` |
+| W182 | matched | Every other line is an entry with `type`, `id`, `parentId` and an ISO `timestamp` | session-format.md:49, session-format.md:62 | ca/session-manager/tree-traversal | `each entry follows the one before it`; IDs are 8 hex characters, message timestamps are milliseconds |
+| W183 | matched | Version 1 and 2 session files are migrated to version 3 when loaded | session-format.md:22 | ca/session-manager/migration, ca/session-manager/load-entries | `an old session is brought up to date in its file` |
 | W184 | todo | Message entries store system, user, assistant, tool result, bash execution, custom and summary messages | session-format.md:43, session-format.md:78 | ca/suite/agent-session-bash-persistence, ca/session-manager/tree-traversal | - |
 | W185 | todo | System messages store the prompt in named sections; later ones patch single sections and list tools added or removed | session-format.md:78 | ca/system-prompt-updates, ca/suite/agent-session-compaction | a null section removes it |
-| W186 | todo | Model changes are saved as `model_change` entries and restored on resume | session-format.md:97 | ca/session-manager/tree-traversal, ca/session-manager/build-context, ca/suite/agent-session-runtime | - |
-| W187 | todo | Thinking level changes are saved as `thinking_level_change` entries and restored on resume | session-format.md:105 | ca/session-manager/tree-traversal, ca/session-manager/build-context, ca/suite/regressions/11451-thinking-level-after-tree-navigation | - |
+| W186 | todo | Model changes are saved as `model_change` entries and restored on resume | session-format.md:97 | ca/session-manager/tree-traversal, ca/session-manager/build-context, ca/suite/agent-session-runtime | Saved and read back by the store. Resuming is pending |
+| W187 | todo | Thinking level changes are saved as `thinking_level_change` entries and restored on resume | session-format.md:105 | ca/session-manager/tree-traversal, ca/session-manager/build-context, ca/suite/regressions/11451-thinking-level-after-tree-navigation | Saved and read back by the store. Resuming is pending |
 | W188 | todo | `usage` entries record paid requests that are not replies; they count in totals and are hidden from the tree | session-format.md:113 | ca/usage-totals, ca/suite/agent-session-extension-usage, ca/cache-warmer | `kind` is free text |
-| W189 | todo | `compaction` entries store the summary, tokens before, first kept entry, system state, usage and details | session-format.md:123, compaction.md:140 | ca/session-manager/tree-traversal, ca/session-manager/build-context, ca/suite/agent-session-compaction | pointing at itself keeps no earlier entries |
-| W190 | todo | `context_edit` entries replace or omit an earlier entry's content for the model only, on that branch, and the latest edit wins | session-format.md:139 | ca/session-context-edit | the original entry stays on disk |
-| W191 | todo | `branch_summary` entries store a summary of the abandoned branch and the entry it came from | session-format.md:149, compaction.md:206 | ca/session-manager/tree-traversal, ca/session-manager/build-context | - |
-| W192 | todo | `custom` entries store extension data that the model never sees | session-format.md:164 | ca/session-manager/save-entry, ca/session-manager/tree-traversal | - |
+| W189 | matched | `compaction` entries store the summary, tokens before, first kept entry, system state, usage and details | session-format.md:123, compaction.md:140 | ca/session-manager/tree-traversal, ca/session-manager/build-context, ca/suite/agent-session-compaction | `a compaction carries the system prompt and tools`; pointing at itself keeps no earlier entries |
+| W190 | matched | `context_edit` entries replace or omit an earlier entry's content for the model only, on that branch, and the latest edit wins | session-format.md:139 | ca/session-context-edit | `an edit changes what the model sees and nothing else` |
+| W191 | matched | `branch_summary` entries store a summary of the abandoned branch and the entry it came from | session-format.md:149, compaction.md:206 | ca/session-manager/tree-traversal, ca/session-manager/build-context | `a summary of the branch that was left` |
+| W192 | matched | `custom` entries store extension data that the model never sees | session-format.md:164 | ca/session-manager/save-entry, ca/session-manager/tree-traversal | `each entry follows the one before it` |
 | W193 | todo | `custom_message` entries store extension messages the model sees; `display` controls whether the user sees them | session-format.md:176 | ca/compaction, ca/suite/agent-session-prompt | `details` is not sent to the model |
-| W194 | todo | `label` entries bookmark another entry; an empty label clears it | session-format.md:189 | ca/session-manager/labels | - |
-| W195 | todo | `session_info` entries store the display name; the latest one wins | session-format.md:199 | ca/session-manager/session-name | - |
-| W196 | todo | The model's context is built from the current leaf to the root, using only the latest compaction plus the entries it kept | session-format.md:224 | ca/session-manager/build-context, ca/compaction, ca/session-context-edit | - |
-| W197 | todo | Session files can be read line by line by outside tools, switching on the `type` field | session-format.md:250 | ca/session-manager/file-operations | - |
+| W194 | matched | `label` entries bookmark another entry; an empty label clears it | session-format.md:189 | ca/session-manager/labels | `labels` |
+| W195 | matched | `session_info` entries store the display name; the latest one wins | session-format.md:199 | ca/session-manager/session-name | `the name is the last one given` |
+| W196 | matched | The model's context is built from the current leaf to the root, using only the latest compaction plus the entries it kept | session-format.md:224 | ca/session-manager/build-context, ca/compaction, ca/session-context-edit | `a summary replaces what came before the entries that were kept`, `each branch has its own context` |
+| W197 | matched | Session files can be read line by line by outside tools, switching on the `type` field | session-format.md:250 | ca/session-manager/file-operations | `the file appears with the first message and only grows` |
 | W198 | todo | Messages with missing or null content from old files or extensions are repaired on load | - | ca/suite/lax-message-content | - |
 | W199 | todo | Custom messages sent during tool calls are stored after the turn's tool results, never between a call and its result | - | ca/suite/regressions/8537-custom-message-tool-result-ordering | required by providers |
 

@@ -300,3 +300,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - pi drops spaces at the end of a name that `find` lists. Here the name stays whole.
   - `ls` sorts as `localeCompare` does for signs, digits, Latin letters and accents. Other scripts go by
     their code points, and `…` and `·` come after the ASCII signs, where pi puts them before `(`.
+- 2026-12-31 — `serum.sessions`: **saved sessions** (pi `core/session-manager.ts`): the file format, the
+  tree, labels, names, context edits, compaction and summary entries, migration, forks, and what the
+  model sees of a branch. 2,100 random histories with 34,000 steps, on new, old and damaged files, gave
+  pi's files, trees, contexts and refusals. Pi's and Serum's files are interchangeable. Different on purpose:
+  - The refusal of a file that isn't a session says "serum session".
+  - Bringing an old file up to date replaces it in one step. Pi writes over it, so a crash there can lose it.
+    `fork` brings its copy up to date before writing it.
+  - A failed write can leave part of a line. The next entry then starts on a line of its own, where pi's
+    runs on and both are lost. A new file that can't be written is removed.
+  - Entries without an ID, or that aren't objects, are left out of the tree. Parents that form a circle end
+    the branch, where pi never returns.
+  - A line nested deeper than 256 levels counts as damaged.
+  - Not here yet: saving `serum run` and `chat`, resuming, the list of sessions, and turning these entries
+    into requests.
