@@ -97,22 +97,22 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W60 | todo | The find tool takes a glob `pattern` with optional `path` and `limit` and returns paths relative to the search folder with `/` separators | - | ca/tools, ca/suite/regressions/6104-find-root-relativization | runs fd |
-| W61 | todo | Find marks folders with a trailing `/` and includes hidden files | - | ca/tools | - |
-| W62 | todo | Find respects .gitignore files only within their own folders and handles nested repositories | - | ca/suite/regressions/3303-find-nested-gitignore, ca/tools | - |
-| W63 | todo | Glob patterns containing a folder part match relative to the search folder, even when a parent folder's name also matches | - | ca/suite/regressions/3302-find-path-glob, ca/suite/regressions/12066-find-ancestor-glob | - |
-| W64 | todo | Find returns at most 1000 results by default and adds a notice only when more exist | - | ca/tools | minimum limit is 1; output also capped at 50KB |
-| W65 | todo | Find answers `No files found matching pattern` when nothing matches | - | ca/tools | - |
-| W66 | todo | Find aborted before it starts never launches fd | - | ca/find-abort-before-spawn | - |
-| W67 | todo | Pi uses fd and ripgrep from its own folder or the PATH, and otherwise downloads them on first use unless offline | - | ca/tools-manager | downloads from GitHub releases; per-platform assets; `grep` uses `rg` from the PATH so far |
+| W60 | matched | The find tool takes a glob `pattern` with optional `path` and `limit` and returns paths relative to the search folder with `/` separators | - | ca/tools, ca/suite/regressions/6104-find-root-relativization | runs fd; not in the default set, `all_tools()` has it; `find matches names at any depth, and paths from the searched folder` |
+| W61 | matched | Find marks folders with a trailing `/` and includes hidden files | - | ca/tools | `find matches names at any depth, and paths from the searched folder` |
+| W62 | matched | Find respects .gitignore files only within their own folders and handles nested repositories | - | ca/suite/regressions/3303-find-nested-gitignore, ca/tools | `find leaves out what a .gitignore names, each in its own folder` |
+| W63 | matched | Glob patterns containing a folder part match relative to the search folder, even when a parent folder's name also matches | - | ca/suite/regressions/3302-find-path-glob, ca/suite/regressions/12066-find-ancestor-glob | `find matches names at any depth, and paths from the searched folder` |
+| W64 | matched | Find returns at most 1000 results by default and adds a notice only when more exist | - | ca/tools | minimum limit is 1; output also capped at 50KB; `find says when there is more` |
+| W65 | matched | Find answers `No files found matching pattern` when nothing matches | - | ca/tools | `find matches names at any depth, and paths from the searched folder` |
+| W66 | matched | Find aborted before it starts never launches fd | - | ca/find-abort-before-spawn | `a cancelled find or ls doesn't start` |
+| W67 | todo | Pi uses fd and ripgrep from its own folder or the PATH, and otherwise downloads them on first use unless offline | - | ca/tools-manager | downloads from GitHub releases; per-platform assets; `grep` and `find` use `rg` and `fd` from the PATH so far |
 
 ## Tool ls
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W68 | todo | The ls tool lists a folder (default: the session folder) sorted case-insensitively, including dotfiles, with `/` after folders | - | ca/tools | - |
-| W69 | todo | Ls returns at most 500 entries by default, is capped at 50KB, and says how to see more | - | ca/tools | - |
-| W70 | todo | Ls answers `(empty directory)` for an empty folder and fails with `Path not found` or `Not a directory` | - | ca/tools | from src/core/tools/ls.ts |
+| W68 | matched | The ls tool lists a folder (default: the session folder) sorted case-insensitively, including dotfiles, with `/` after folders | - | ca/tools | `ls lists files and folders by name, dotfiles too` |
+| W69 | matched | Ls returns at most 500 entries by default, is capped at 50KB, and says how to see more | - | ca/tools | `ls says when there is more` |
+| W70 | matched | Ls answers `(empty directory)` for an empty folder and fails with `Path not found` or `Not a directory` | - | ca/tools | `ls says why there is nothing to list` |
 
 ## Tools common
 
