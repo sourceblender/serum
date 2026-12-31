@@ -1,0 +1,88 @@
+/// serum.tools — running a helper program, such as ripgrep, and reading its lines as they come.
+namespace serum.tools
+
+/// How a program ended.
+struct ProgramEnd {
+    /// `.None` when it was stopped because no more lines were wanted.
+    code: Option<u64>,
+    errors: str,
+}
+
+/// The program called `name` in the first folder of `search_path` that has it.
+fn find_program(name: str, search_path: str) -> Option<str> needs { std.sys.Fs } {
+    for folder in search_path.split(":") {
+        let candidate = std.path.join(folder, name)
+        if !folder.is_empty() && present(candidate) {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
+/// Runs `program` in `cwd` and hands each line of its output to `on_line`, until that answers
+/// `false`. `label` is the program's name in errors.
+fn run_program(
+    label: str,
+    program: str,
+    args: Vec<str>,
+    cwd: str,
+    signal: Option<std.tasks.CancelToken>,
+    on_line: str -> bool,
+) -> ProgramEnd needs { std.sys.Process, std.tasks.Tasks } fails { serum.agent.ToolError } {
+    let start = std.sys.Command { cwd: cwd.clone(), args: args.clone(), ..std.sys.command(program) }
+    let child = std.sys.spawn_io(start, std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        ..std.sys.SpawnOptions.piped()
+    }) catch { e => fail not_run(label, e) }
+    let buffer = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    let open = true
+    while open {
+        if signal is .Some(token) && token.is_cancelled() {
+            child.abort()
+            fail aborted()
+        }
+        buffer.clear()
+        let read: std.Result<u64, std.sys.IoError> = try child.read_stdout_within(mut buffer, LOOK_NS)
+        match read {
+            .Ok(0) => open = false,
+            .Ok(_) => {}
+            .Err(e) => {
+                if e.kind != std.sys.IoKind.TimedOut {
+                    child.abort()
+                    fail not_run(label, e)
+                }
+            }
+        }
+        let from: u64 = 0
+        let bytes = buffer.view_of()
+        for i in 0..bytes.len() {
+            if bytes[i] == '\n' {
+                line.push_bytes(bytes[from..i])
+                from = i + 1
+                if !on_line(std.text.from_utf8_lossy(line.view_of())) {
+                    child.abort()
+                    return ProgramEnd { code: .None, errors: "" }
+                }
+                line.clear()
+            }
+        }
+        line.push_bytes(bytes[from..])
+    }
+    if !line.is_empty() {
+        on_line(std.text.from_utf8_lossy(line.view_of()))
+    }
+    let ended = child.close() catch { e => fail not_run(label, e) }
+    ProgramEnd { code: .Some(exit_code(ended.status)), errors: ended.stderr }
+}
+
+fn not_run(label: str, error: std.sys.IoError) -> serum.agent.ToolError {
+    serum.agent.ToolError { message: "Failed to run $label: ${io_reason(error)}" }
+}
+
+fn aborted() -> serum.agent.ToolError {
+    serum.agent.ToolError { message: "Operation aborted" }
+}
