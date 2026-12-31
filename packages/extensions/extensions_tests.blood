@@ -341,3 +341,108 @@ test "exec: a cancelled program ends even when the tool didn't wait for it" {
         }
     }
 }
+
+test "commands: the last of one extension counts, and those of two are numbered" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([
+            ("a.ts", """
+                export default (pi: any) => {
+                    pi.registerCommand("same", { handler: () => { throw new Error("replaced"); } });
+                    pi.registerCommand("same", { handler: (args: string) => pi.sendUserMessage("a" + args) });
+                    pi.registerCommand("same:2", { handler: () => pi.sendUserMessage([{ type: "text", text: "x" }, { type: "text", text: "y" }], { expandPromptTemplates: true }) });
+                    pi.registerCommand("bad", { handler: () => { pi.sendUserMessage("still"); throw new Error("oops"); } });
+                    pi.registerCommand("names", { handler: () => pi.sendUserMessage(pi.getCommands().map((c: any) => c.name + "/" + c.source).join(" ")) });
+                    pi.registerCommand("late", { handler: async (_a: any, ctx: any) => { await ctx.waitForIdle(); ctx.newSession(); } });
+                    pi.on("agent_start", () => pi.sendUserMessage("no"));
+                };
+                """),
+            ("b.ts", "export default (pi: any) => pi.registerCommand('same', { handler: () => pi.sendUserMessage('b') });"),
+            ("early.ts", "export default (pi: any) => pi.getCommands();"),
+            ("none.ts", "export default (pi: any) => pi.registerCommand('x', {});"),
+        ])?
+        assert all.problems.len() == 2 && all.problems[0].contains("cannot be called during extension loading") && all.problems[1].contains("Command \"/x\" registered by extension \"/x/none.ts\" must define handler().")
+        all.extensions.session(r#"{"cwd":"/w","mode":"print","commands":[{"name":"skill:s","description":"","source":"skill","path":"/s"}]}"#)
+        for (typed, wanted) in [
+            ("/same", "no command"),
+            ("/same:1  b c", "a b c"),
+            ("/same:3", "b"),
+            ("/same:2", "x\ny (more)"),
+            ("/bad", "Extension error (command:bad): oops|still"),
+            ("/names", "same:1/extension same:2/extension bad/extension names/extension late/extension same:3/extension skill:s/skill"),
+            ("/late", "Extension error (command:late): Serum doesn't have `newSession` from \"ctx\" yet"),
+        ] {
+            let said: Vec<str> = []
+            if all.extensions.command(typed, .None) is .Some(ran) {
+                for trouble in ran.troubles { said.push(trouble.clone()) }
+                for (text, more) in ran.prompts { said.push(if more { "$text (more)" } else { text.clone() }) }
+            } else {
+                said.push("no command")
+            }
+            std.test.assert_eq_str(typed, std.text.join(said, "|"), wanted)
+        }
+        std.test.assert_eq_str("event", made(all.extensions, "agent_start", r#"{"type":"agent_start"}"#), "Extension error (/x/a.ts): Serum can only use `pi.sendUserMessage` in a command so far|null")
+    }
+}
+
+test "commands: none runs while one that Serum gave up on could wake up" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        // It wakes up before or after the next command speaks, and says when its message is meant, or doesn't.
+        for (order, how) in [("before", ""), ("after", ""), ("before", ", { deliverAs: 'followUp' }"), ("after", ", { deliverAs: 'followUp' }")] {
+            let all = loaded([("t.ts", """
+                export default (pi: any) => {
+                    let release: any;
+                    const speak = () => pi.sendUserMessage("wanted");
+                    pi.registerCommand("park", { handler: async () => { pi.sendUserMessage("lost"); await new Promise((r) => { release = r; }); pi.sendUserMessage("stale"$how); } });
+                    pi.registerCommand("next", { handler: async () => { if ("$order" === "after") speak(); release(); await Promise.resolve(); await Promise.resolve(); if ("$order" === "before") speak(); } });
+                    pi.registerCommand("fine", { handler: () => speak() });
+                    pi.on("agent_end", () => release());
+                };
+                """)])?
+            let .Some(parked) = all.extensions.command("/park", .None) else { fail std.NotFound {} }
+            assert parked.prompts.is_empty() && parked.troubles.len() == 1 && parked.troubles[0].contains("It waits for something")
+            for typed in ["/next", "/fine"] {
+                let .Some(refused) = all.extensions.command(typed, .None) else { fail std.NotFound {} }
+                std.test.assert_eq_str(typed, std.text.join(refused.troubles, "|"), "Extension error (command:${typed[1..5]}): Serum can't run it, because /park never finished")
+                assert refused.prompts.is_empty()
+            }
+            // Once it is through, commands run again, and its message went nowhere.
+            let _ = made(all.extensions, "agent_end", r#"{"type":"agent_end"}"#)
+            let .Some(ran) = all.extensions.command("/fine", .None) else { fail std.NotFound {} }
+            assert ran.troubles.is_empty() && ran.prompts.len() == 1 && ran.prompts[0].0 == "wanted"
+        }
+    }
+}
+
+test "commands: a handler that Serum gave up on keeps them from running too" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", """
+            export default (pi: any) => {
+                pi.on("agent_start", () => new Promise(() => {}));
+                pi.registerCommand("ask", { handler: () => pi.sendUserMessage("a") });
+            };
+            """)])?
+        let _ = all.extensions.emit("agent_start", r#"{"type":"agent_start"}"#, .None)
+        let .Some(refused) = all.extensions.command("/ask", .None) else { fail std.NotFound {} }
+        assert refused.prompts.is_empty() && refused.troubles.len() == 1 && refused.troubles[0].contains("because another handler never finished")
+    }
+}
+
+test "commands: a second message has to say when it is meant, as in pi" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let refused = "Extension error (<runtime>): Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
+        for (body, wanted) in [
+            ("pi.sendUserMessage('a'); pi.sendUserMessage('b')", "a|$refused"),
+            ("pi.sendUserMessage('a'); pi.sendUserMessage('b', { deliverAs: 'followUp' }); pi.sendUserMessage('c', { deliverAs: 'steer' })", "a|b|c"),
+            ("pi.sendUserMessage('/t', { expandPromptTemplates: true }); pi.sendUserMessage('b')", "/t|b"),
+            // As plain text it is for the model.
+            ("pi.sendUserMessage('/t'); pi.sendUserMessage('b')", "/t|$refused"),
+            ("const before = ctx.isIdle(); pi.sendUserMessage('' + before); pi.sendUserMessage('' + ctx.isIdle(), { deliverAs: 'steer' })", "true|false"),
+        ] {
+            let all = loaded([("t.ts", "export default (pi: any) => pi.registerCommand('t', { handler: async (_args: any, ctx: any) => { $body } });")])?
+            let .Some(ran) = all.extensions.command("/t", .None) else { fail std.NotFound {} }
+            let said = ran.prompts.map({ prompt => prompt.0.clone() })
+            for trouble in ran.troubles { said.push(trouble.clone()) }
+            std.test.assert_eq_str(body, std.text.join(said, "|"), wanted)
+        }
+    }
+}
