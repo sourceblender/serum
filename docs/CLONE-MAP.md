@@ -121,3 +121,33 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 - 2026-12-31 — `serum` JSONL: no `session`/`agent_settled` events; system message carries
   `content`+`tools` (not `sections`/`toolsAdded`); no `durationMs`/`thinkingLevel`;
   `totalFromProvider` only post-usage-chunk. Diff harness masks these classes.
+  *(Superseded by the 2026-12-31 live-demo entries below for `session`/`agent_settled` and the
+  system message event pair.)*
+- 2026-12-31 — **TLS is real, and it lives in `serum.main`, not in `serum.ai`.** `packages/serum`
+  gained `Dep { name: "http.tls", … }` + `Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs,
+  .Random] }`; `main` provides `serum.ai.Wire.Host` (machine layers + DNS + `Wire.Live`, no TLS
+  layer) together with `http.tls.Live`, `tls.awslc.Sys` and `tls.awslc.Live` — Blood's `http.Tls`
+  seam over the audited AWS-LC backend, as AGENTS.md's TLS/crypto rule asks. `serum.ai` stays
+  FFI-free: the TLS backend is a host/deployment choice, and `Wire.CleartextHost` (`http.TlsNone`)
+  is kept for a local `http://` gateway. **No new root `Grant` was needed** — `workspace.blood`'s
+  existing `via: ["http", "tls"]` / `["http", "tls.io"]` grants already approve the shared
+  transitive deps, and the new caps were approved on the direct `serum` dep edges.
+- 2026-12-31 — **`crypto.awslc` deliberately not wired.** The skill's "real apps" recipe names
+  `crypto.awslc` + `tls.awslc`, but nothing on the HTTPS path requests `crypto.Crypto` (the locked
+  `http` package has zero `crypto.Crypto` references and `tls.awslc` depends only on `tls`), so
+  adding it would be an unused FFI link. Revisit when a `crypto.Crypto` consumer appears.
+- 2026-12-31 — **live demo needs `--allow-private`.** `litellm.sourceblender.network` resolves to
+  `10.0.20.10`, so `http`'s fail-closed egress policy refuses it unless `--allow-private` is
+  passed; the demo command is
+  `serum run --allow-private [--mode json] "<PROMPT_1>"` with `LITELLM_API_BASE/_API_KEY/_MODEL`.
+- 2026-12-31 — **`serum` JSONL now carries pi's `session` header and `agent_settled` tail**
+  (`stream_lines` in `packages/serum/jsonl.blood`): `session` is `{type, version: 3, id, timestamp,
+  cwd}`, `agent_settled` is `{type, aborted}`. Both are pi's session-layer / `Agent`-wrapper lines
+  the low-level loop never emits, so `run` writes them around the agent events — the event
+  sequence now matches pi's baseline exactly (`--stream` structural divergences: 0). The session
+  `timestamp` is epoch milliseconds where pi writes an ISO string (the harness masks the field).
+- 2026-12-31 — **`serum run` seeds an empty system message** so the transcript opens like pi's
+  (system `message_start`/`message_end` before the prompt). Its prompt surface is still empty —
+  no `sections` (preamble/tools/rules/docs/model/cwd) — and `convert_messages` skips an empty
+  system message, so the provider request is unchanged. Visible as content drift, plus pi's larger
+  `usage.input` (455 vs serum's 44 for PROMPT_1: pi sends its preamble, serum sends nothing).
