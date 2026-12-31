@@ -37,7 +37,7 @@ fn shown_host_model(model: Model) -> str {
         "openai-responses" => "${if model.responses_compat.session_headers == Option.Some(SessionHeaders.OpenAiNoSession) { "openai-nosession" } else { "-" }} strict=${short(Option.Some(model.responses_compat.strict_tools))}",
         _ => {
             let quirks = model.compat.clone()
-            let format = match quirks.thinking_format { .Some(.OpenAi) => "openai", .Some(.DeepSeek) => "deepseek", .Some(_) => "other", .None => "-" }
+            let format = match quirks.thinking_format { .Some(.OpenAi) => "openai", .Some(.DeepSeek) => "deepseek", .Some(.OpenRouter) => "openrouter", .Some(_) => "other", .None => "-" }
             let ceiling = match quirks.max_tokens_field { .Some(.MaxTokens) => "max_tokens", .Some(_) => "max_completion_tokens", .None => "-" }
             "format=$format store=${short(quirks.supports_store)} strict=${short(quirks.supports_strict_mode)} max=$ceiling effort=${short(quirks.supports_reasoning_effort)} back=${short(quirks.requires_reasoning_content_on_assistant_messages)} later=${short(quirks.supports_later_system_messages)} latertools=${short(quirks.supports_tools_in_messages)} session=${short(quirks.session_headers)}"
         },
@@ -53,22 +53,27 @@ fn shown_host_model(model: Model) -> str {
 test "hosts: every model has pi's API, address, prices, limits, levels and settings" {
     provide { std.sys.Host } {
         let ours = host_models()?.map { model => shown_host_model(model) }
-        let pis = std.sys.Fs.read_text("packages/ai/test_data/pi_hosts.txt")?.lines()
-        let wrong: u64 = 0
-        for line in pis {
-            if !ours.contains(line) {
-                std.sys.Stdio.eprintln("pi's: $line")
-                wrong += 1
-            }
-        }
-        for line in ours {
-            if !pis.contains(line) {
-                std.sys.Stdio.eprintln("ours: $line")
-                wrong += 1
-            }
-        }
-        assert wrong == 0 && ours.len() == pis.len() && ours.len() > 200
+        assert ours.len() > 200 && same_lines(ours, "pi_hosts.txt")?
     }
+}
+
+/// Whether `ours` are the lines of pi's file. Prints those that only one of them has.
+fn same_lines(ours: Vec<str>, file: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let pis = std.sys.Fs.read_text("packages/ai/test_data/$file")?.lines()
+    let same = ours.len() == pis.len()
+    for line in pis {
+        if !ours.contains(line) {
+            std.sys.Stdio.eprintln("pi's: $line")
+            same = false
+        }
+    }
+    for line in ours {
+        if !pis.contains(line) {
+            std.sys.Stdio.eprintln("ours: $line")
+            same = false
+        }
+    }
+    same
 }
 
 /// With every object's keys in order: hosts don't mind which comes first.
@@ -91,50 +96,54 @@ fn in_order(value: std.json.Value) -> str {
 
 test "hosts: each model is asked as pi asks it, at every level" {
     provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
-        let models = host_models()?
-        let lines = std.sys.Fs.read_text("packages/ai/test_data/pi_hosts_requests.jsonl")?.lines()
-        let conversation = std.json.Value.parse(lines[0])?
-        let wrong: u64 = 0
-        for at in 1..lines.len() {
-            let case = std.json.Value.parse(lines[at])?
-            let (provider, id) = (case_text(case, "provider"), case_text(case, "id"))
-            let model = models.filter({ model => model.provider == provider && model.id == id })[0].clone()
-            let messages = case_list(conversation, "messages").map { message =>
-                match case_message(message) {
-                    .Assistant(reply) => Message.Assistant(AssistantMessage { provider: model.provider.clone(), api: model.api.clone(), model: model.id.clone(), ..reply }),
-                    other => other.clone(),
-                }
-            }
-            let run = run_provider([], model, TranscriptContext { messages }, RequestOptions {
-                api_key: "k1",
-                session_id: Option.Some("s-1"),
-                temperature: Option.Some(0.5),
-                reasoning_effort: case_str(case, "reasoning"),
-            })
-            assert run.requests.len() == 1
-            let request = run.requests[0].clone()
-            let headers = ObjBuilder {}
-            for header in request.headers {
-                if header.0 != "anthropic-version" {
-                    headers.set(header.0, litellm_json_string(header.1))
-                }
-            }
-            if !request.api_key.is_empty() {
-                headers.set("authorization", litellm_json_string("Bearer ${request.api_key}"))
-            }
-            for found in [
-                differs("url", request.url, case_text(case, "url")),
-                differs("headers", in_order(std.json.Value.parse(headers.text())?), in_order(inside(case, "headers"))),
-                differs("body", in_order(std.json.Value.parse(request.body)?), in_order(std.json.Value.parse(case_text(case, "body"))?)),
-            ] {
-                if found is .Some(text) {
-                    std.sys.Stdio.eprintln("$provider $id ${case_text(case, "reasoning")}: ${text}")
-                    wrong += 1
-                }
+        assert asked_as_pi(host_models()?, "pi_hosts_requests.jsonl")? > 20
+    }
+}
+
+/// How many of pi's requests in `file` we send too, or 0 when one is different. It prints those.
+fn asked_as_pi(models: Vec<Model>, file: str) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let lines = std.sys.Fs.read_text("packages/ai/test_data/$file")?.lines()
+    let conversation = std.json.Value.parse(lines[0])?
+    let wrong: u64 = 0
+    for at in 1..lines.len() {
+        let case = std.json.Value.parse(lines[at])?
+        let (provider, id) = (case_text(case, "provider"), case_text(case, "id"))
+        let model = models.filter({ model => model.provider == provider && model.id == id })[0].clone()
+        let messages = case_list(conversation, "messages").map { message =>
+            match case_message(message) {
+                .Assistant(reply) => Message.Assistant(AssistantMessage { provider: model.provider.clone(), api: model.api.clone(), model: model.id.clone(), ..reply }),
+                other => other.clone(),
             }
         }
-        assert lines.len() > 20 && wrong == 0
+        let run = run_provider([], model, TranscriptContext { messages }, RequestOptions {
+            api_key: "k1",
+            session_id: Option.Some("s-1"),
+            temperature: Option.Some(0.5),
+            reasoning_effort: case_str(case, "reasoning"),
+        })
+        assert run.requests.len() == 1
+        let request = run.requests[0].clone()
+        let headers = ObjBuilder {}
+        for header in request.headers {
+            if header.0 != "anthropic-version" {
+                headers.set(header.0, litellm_json_string(header.1))
+            }
+        }
+        if !request.api_key.is_empty() {
+            headers.set("authorization", litellm_json_string("Bearer ${request.api_key}"))
+        }
+        for found in [
+            differs("url", request.url, case_text(case, "url")),
+            differs("headers", in_order(std.json.Value.parse(headers.text())?), in_order(inside(case, "headers"))),
+            differs("body", in_order(std.json.Value.parse(request.body)?), in_order(std.json.Value.parse(case_text(case, "body"))?)),
+        ] {
+            if found is .Some(text) {
+                std.sys.Stdio.eprintln("$provider $id ${case_text(case, "reasoning")}: ${text}")
+                wrong += 1
+            }
+        }
     }
+    if wrong == 0 { lines.len() - 1 } else { 0 }
 }
 
 test "hosts: OpenCode's model goes over its maker's API first, and is left out when we speak none" {

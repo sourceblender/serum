@@ -93,7 +93,7 @@ See [README.md](README.md) for how to read and update a row.
 | M73 | todo | Provider radius: API key (RADIUS_API_KEY) or sign-in by browser or device code | providers.md:108, providers.md:22 | ai/radius-oauth, ai/radius-provider, ca/radius | needs an account |
 | M74 | todo | Provider together: API key (TOGETHER_API_KEY) | providers.md:22 | ai/together-models, ai/stream | needs an account |
 | M75 | todo | Provider typesafe (decision models only): API key (TYPESAFE_API_KEY) | providers.md:22, models.md:158 | ai/classifier-models, ai/typesafe-system-one | needs an account |
-| M76 | todo | Provider vercel-ai-gateway: API key (AI_GATEWAY_API_KEY) | providers.md:22 | ai/stream | needs an account |
+| M76 | matched | Provider vercel-ai-gateway: API key (AI_GATEWAY_API_KEY) | providers.md:22 | ai/stream | needs an account; side by side with pi, 3,376 requests to 744 models; a varied 52 in routers_tests.blood |
 | M77 | todo | Provider xai: API key (XAI_API_KEY) or SuperGrok/X Premium device-code sign-in | providers.md:22, subscriptions.md:87, subscriptions.md:28 | ai/xai-oauth, ai/xai-responses, ai/stream | needs an account |
 | M78 | todo | Provider xiaomi: pay-per-use API key (XIAOMI_API_KEY) | providers.md:22 | ai/xiaomi-models, ai/stream | needs an account |
 | M79 | todo | Provider xiaomi-token-plan-ams: plan API key (XIAOMI_TOKEN_PLAN_AMS_API_KEY) | providers.md:22, subscriptions.md:110, subscriptions.md:28 | ai/xiaomi-models, ai/stream | needs a plan |
@@ -270,7 +270,7 @@ See [README.md](README.md) for how to read and update a row.
 | M220 | todo | supportsStrictMode (default false) sends the strict field on tools | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/cache-retention | - |
 | M221 | todo | cacheControlFormat "anthropic" puts cache markers on the system prompt, last tool and last message text | models-configuration.md:220 | ai/openai-completions-cache-control-format | - |
 | M222 | matched | sendSessionAffinityHeaders sends session-affinity headers (default only for OpenRouter) | models-configuration.md:220 | ai/openai-completions-prompt-cache | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
-| M223 | todo | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:220 | ai/openai-completions-prompt-cache | - |
+| M223 | matched | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:220 | ai/openai-completions-prompt-cache | side by side with pi, 13,500 random cases; a varied 65 in routers_tests.blood |
 | M224 | todo | promptCacheKeyMode auto, enabled or disabled controls prompt_cache_key | models-configuration.md:220 | ai/openai-completions-prompt-cache, ca/model-registry | - |
 | M225 | todo | supportsLongCacheRetention controls whether long cache retention is requested | models-configuration.md:220 | ai/openai-completions-prompt-cache, ai/cache-retention | - |
 | M226 | todo | vllmPriority sends a vLLM scheduler priority | models-configuration.md:220 | ai/openai-completions-vllm-priority | - |
@@ -299,7 +299,7 @@ See [README.md](README.md) for how to read and update a row.
 | M239 | matched | supportsEagerToolInputStreaming false uses the legacy fine-grained tool streaming beta header | models-configuration.md:274 | ai/anthropic-eager-tool-input-compat, ai/anthropic-eager-tool-input-e2e | e2e test is live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M240 | todo | supportsLongCacheRetention false omits the cache TTL | models-configuration.md:274 | ai/cache-retention, ai/anthropic-long-cache-retention-e2e | e2e test is live |
 | M241 | matched | sendSessionAffinityHeaders sends x-session-affinity when caching is on | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
-| M242 | todo | sessionAffinityFormat "openrouter" sends x-session-id instead | models-configuration.md:274 | ai/fireworks-models | - |
+| M242 | matched | sessionAffinityFormat "openrouter" sends x-session-id instead | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 3,376 requests to 744 models; a varied 52 in routers_tests.blood |
 | M243 | matched | supportsCacheControlOnTools false omits cache markers on tools | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M244 | matched | supportsTemperature false omits temperature | models-configuration.md:274 | ai/anthropic-temperature-compat | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M245 | matched | forceAdaptiveThinking switches a model to or from adaptive thinking | models-configuration.md:274 | ai/anthropic-force-adaptive-thinking | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
@@ -674,7 +674,7 @@ See [README.md](README.md) for how to read and update a row.
 | M519 | todo | Idle prompt caches are kept warm when the model has a known lifetime and it pays off | models.md:81, custom-provider.md:145 | ca/cache-warmer, ca/sdk-stream-options | - |
 | M520 | matched | One-hour cache writes are priced at twice the input rate | - | ai/anthropic-cache-write-1h-cost, ai/bedrock-cache-write-1h-cost | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M521 | todo | Total tokens equal the sum of input, output and cache tokens | custom-provider.md:206 | ai/total-tokens | live test |
-| M522 | todo | OpenRouter's billed cost replaces the catalog price, including BYOK upstream cost | - | ai/openrouter-cost, ai/openai-completions-provider-stream-event, ai/openrouter-cache-write-repro | the repro test is live |
+| M522 | matched | OpenRouter's billed cost replaces the catalog price, including BYOK upstream cost | - | ai/openrouter-cost, ai/openai-completions-provider-stream-event, ai/openrouter-cache-write-repro | the repro test is live; side by side with pi, 13,500 random cases; a varied 65 in routers_tests.blood |
 | M523 | todo | Session totals include tool, summary, cache-warming and extension usage | models.md:158 | ca/agent-session-stats, ca/usage-totals, ca/suite/agent-session-extension-usage | - |
 | M524 | todo | The footer shows cost and cache hit rate and marks subscription usage | - | ca/footer-width | - |
 | M525 | todo | Pi detects prompt-cache misses and reports wasted tokens and cost | - | ca/cache-stats | - |
