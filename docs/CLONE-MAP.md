@@ -550,8 +550,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - As in pi, a second message from a command needs `deliverAs`, or it is refused.
   - Different: when a command or handler waits for something Serum doesn't have, Serum gives up on it and runs no
     command until it is through. pi would run the next one, and mix up the messages of the two.
-  - Different: what a command asks with `pi.sendUserMessage` is sent when the command is done, one after another, and
-    `serum run` waits for the answers. `pi -p` ends at once, and pi 1.12.0 never sent the request.
+  - Different: `serum run` waits for the answers to what a command asks with `pi.sendUserMessage`. `pi -p` ends at once, and
+    pi 1.12.0 never sent the request.
   - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. When the run is stopped,
     the programs it started have one second to end, pi gives them five, because Serum itself ends after two. What an
     extension starts after that, to clean up, isn't hurried.
@@ -658,7 +658,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
     `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
     `hasPendingMessages`, `shutdown`, `scopedModels`, a
-    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
+    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions` and `waitForIdle`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -1266,6 +1266,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   for a request before it's sent, a summary's too; and for ending `rpc` at once, later, after the answer and with a prompt that waits.
   - As in pi, when a message of an extension starts another run after this one, that one's reply decides how `serum run` ends.
   - Different: a stopped run ends with "Request was aborted", pi's with "This operation was aborted". It was that way before.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **a command waits for the answers to its prompts**
+  (`ctx.waitForIdle`), from pi's `core/agent-session.ts` at `65caf26a5a`. What a command sends is answered while the command goes on,
+  and a command that a command sends runs at once. `packages/extensions/fixtures/sends.ts` ran in pi 1.12.0 over RPC and here: one
+  prompt, several in a loop, a second one before and during the answer, a summary in between, `ctx.abort()`, commands that send
+  commands, and prompts from the event bus, `agent_end` and `agent_settled`. The order and the number of requests agree.
+  - As in pi, the last reply decides how `serum run` ends. Before, any reply that was cut off did.
+  - Different: `ctx.waitForIdle()` also waits for what was asked for just before. In pi it returns at once then, because nothing has
+    begun yet, and an extension has to wait for `agent_start` first. That works here too. `ctx.isIdle()` is `false` from the moment a
+    prompt is sent, and in pi a little later.
+  - Different: what goes wrong in a command is shown when it's over, in pi at once.
+  - Different: a command is over when those that it sent are, too. In pi it doesn't wait for them, and they go on.
+  - Different: when the user stops the answer, the command that waits for it is stopped too.
+  - Not there yet: a prompt that a timer sends while nothing goes on.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **an extension has the conversation summed up**
   (`ctx.compact`), from pi's `compact` in `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 over RPC in 14 cases: what the
   extension hears and in which order, the entries of the session and the number of requests. In a command that waits for it, one that
@@ -1294,6 +1307,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Checked the key mappings and empty-draft exit against pi-blood's `src/editor.blood`, `src/keybindings.blood`
   and `src/tui.blood` at `29ad5c4`. Serum uses Blood's text input for movement and range edits.
   The PTY comparison covers default shortcuts. Unicode word segmentation remains open under T231.
+- 2027-01-01 · `packages/themes`, **themes**, from pi's `modes/interactive/theme/{theme,theme-schema,theme-tokens,
+  system-theme}.ts`, `dark.json`, `light.json` and `packages/tui/src/{colors,oklab}.ts` at `65caf26a5a`. Adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: the color math, the `system` theme and the reading of theme
+  files. `test_data/` has what Pi's own code gives for its two themes, 150 terminals and 677 colors. All of 2,000 terminals and 4,289
+  colors, compared locally, came out the same.
+  - Different: a theme gives colors, not escape codes. Blood's `tui` writes those and picks the nearest of 256 itself.
+  - Different: what's wrong with a field of a theme file is said in the words of `serum.schema`, like everywhere in Serum.
+    The list of missing colors is Pi's.
+  - Different: pi-blood's own `blood` themes stay out, and its `thinkingMax` is red again, as in Pi.
+  - As in Pi, a red panel near middle gray can fall below 4.5:1 under text: 4.16 on `#767676`.
+  - Not there yet: the chat doesn't use themes, so no row in `docs/parity/tui.md` is `matched`. What's missing for that is
+    the `theme` setting, `--use-theme`, asking the terminal for its colors, and drawing the chat with them.
 - 2027-01-01 · Prompt history and cursor motion in `packages/serum/prompt_navigation.blood` (T46–47, T50–51, T224).
   Adapted the Up and Down decisions from pi-blood's `src/editor.blood` and `src/parity/editor_tests.blood`
   at `29ad5c4` to Serum's existing prompt history. Compared with Pi's `packages/tui/test/editor.test.ts`
