@@ -1,5 +1,6 @@
 // Brings `shelf`, which looks up its models with a key, and `club`, which does so with a login. /look does what the user
 // says to `shelf` first, and then asks for a new search. Nothing here asks a server.
+import { writeFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const model = (id: string, more = {}) => ({ id, name: id, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096, ...more });
@@ -10,7 +11,12 @@ export default function (pi: ExtensionAPI) {
 	const look = (name: string) => async ({ allowNetwork, credential, stored, force, baseUrl, signal, publish }: any) => {
 		const by = credential && { ...credential, expires: undefined };
 		say(`${name} ${allowNetwork ? "online" : "offline"}`, { by, kept: stored?.note, force, baseUrl });
-		if (!allowNetwork) return stored?.models;
+		// Somebody changes a file of Serum's meanwhile: `edit` says which, and when.
+		const change = (when: string) => { if (mode === "edit" && stored?.edit?.when === when) writeFileSync(stored.edit.path, stored.edit.text); };
+		if (!allowNetwork) {
+			change("offline");
+			return stored?.models;
+		}
 		const search = ++searches;
 		if (mode === "fail") throw new Error(`${name} is closed`);
 		if (mode === "odd") return [model("odd", { api: "nope" })];
@@ -25,6 +31,7 @@ export default function (pi: ExtensionAPI) {
 		const models = [model(`${name}-found`)];
 		if (mode === "forget") await publish({ persist: null });
 		else say("kept", await publish({ persist: { models, note: name }, update: () => say("updated") }));
+		change("online");
 		return models;
 	};
 	const shelf = { name: "Shelf", baseUrl: "https://shelf.test/v1", apiKey: "$SHELF_KEY", api: "openai-completions", models: [model("old")], refreshModels: look("shelf") } as any;
@@ -53,6 +60,16 @@ export default function (pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			for (let i = 0; i < 400 && !there(ctx).includes("found"); i++) await new Promise((resolve) => setTimeout(resolve, 5));
 			say("searched", there(ctx));
+		},
+	});
+	// Brings a provider that has its address and key from the user's file.
+	pi.registerCommand("annex", {
+		handler: async (_args, ctx) => {
+			const options = { providers: ["annex"], allowNetwork: false } as any;
+			pi.registerProvider("annex", { refreshModels: look("annex") } as any);
+			await ctx.modelRegistry.refresh(options);
+			mode = "edit";
+			await ctx.modelRegistry.refresh({ ...options, allowNetwork: true });
 		},
 	});
 	// Registers `shelf` once more, or removes it, while a search goes on.
