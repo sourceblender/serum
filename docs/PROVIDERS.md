@@ -35,6 +35,7 @@ serum auth login litellm     # asks for the address and the key
 
 - `/v1` is added to the address when it's missing. `LITELLM_BASE_URL` also works for the address.
 - `--api-base`, `--api-key` and `--model` override them for one run.
+- `--api-key` is the gateway's if the model is. with `--model groq/gpt-oss` or `--provider groq` it goes to Groq, and only there.
 - `--allow-private` permits a gateway on a private network. `--allow-http` permits a cleartext
   `http://` one. Neither applies to direct providers, and an address in `models.json` needs neither.
 
@@ -47,6 +48,7 @@ serum auth login groq        # asks for the key, and doesn't show it
 serum run --model groq/gpt-oss "prompt"
 
 export GROQ_API_KEY="..."    # works too
+serum run --provider groq --model gpt-oss --api-key "..." "prompt"    # only this time, never saved
 ```
 
 OpenRouter can also make the key for you. sign in with your account in the browser, and serum saves what comes back:
