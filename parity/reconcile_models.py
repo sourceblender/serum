@@ -192,6 +192,9 @@ def replies(seat):
     for api in APIS:
         done, _, said = seat.run("--no-session", "--model", f"{api}/many", "hi")
         assert done.returncode == 0 and said[0]["responseId"].endswith("1" if not out else str(len(seat.server.asked))), said
+        # Pi keeps the served model for these two. From Responses neither program does, though the server names it.
+        served = None if api == "responses" else "served-model"
+        assert said[0].get("responseModel") == served, (api, said[0])
         out[api] = [said[0].get("responseModel"), re.sub(r"\d+$", "N", said[0]["responseId"]), counted(said[0])]
     return out
 
