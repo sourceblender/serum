@@ -15,13 +15,14 @@ const PICTURE_SHAPE: str = r#"{ input: [{ type: "text", text: <prompt> }, ...opt
 service Models {
     /// Those to talk with. Only providers with a key are known. `run` ends a look at the network.
     fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model>;
-    /// Those that decide or draw. With `ready`, only the ones whose provider has a key.
-    fn media(ready: bool) -> Vec<serum.ai.MediaModel>;
+    /// Those that decide or draw. With `ready`, only the ones whose provider has a key. `run` is as for `chat`.
+    fn media(ready: bool, run: std.tasks.CancelToken) -> Vec<serum.ai.MediaModel>;
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult;
     /// Asks one to talk with. What goes wrong is in the message.
     fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage;
-    /// What Serum would send `model` of `provider` to be let in, or any of its models without one. `None` without a key.
-    fn key(provider: str, model: str, run: std.tasks.CancelToken) -> Option<OwnKey>;
+    /// What Serum would send `model` of `provider` to be let in, or what goes to all of its models without one. `kind` is
+    /// that of a model which decides or draws, or "chat". `None` without a key.
+    fn key(provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey>;
 }
 
 struct OwnKey {
@@ -47,14 +48,14 @@ fn no_answer(ask: ChatAsk, why: str) -> serum.ai.AssistantMessage {
 
 layer Models.None: Models {
     fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model> { [] }
-    fn media(ready: bool) -> Vec<serum.ai.MediaModel> { [] }
+    fn media(ready: bool, run: std.tasks.CancelToken) -> Vec<serum.ai.MediaModel> { [] }
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
         serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("Provider is not configured: ${model.provider}") }
     }
     fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage {
         no_answer(ask, "Provider is not configured: ${ask.provider}")
     }
-    fn key(provider: str, model: str, run: std.tasks.CancelToken) -> Option<OwnKey> { .None }
+    fn key(provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey> { .None }
 }
 
 /// Reads the user's files anew each time, so a login counts at once. `environment` is a copy, because threads can't
@@ -63,24 +64,27 @@ layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models ne
     // So that the command of a saved key runs once.
     let keys: std.sync.Shared<std.sync.Mutex<SaidKeys>> = std.sync.Shared.new_mutex(SaidKeys {})
     defer forget_keys(move keys)
+    let known: std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> = no_tokens()
+    defer forget_tokens(move known)
 
     fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model> {
         provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { all_run_models(config).map { one => one.model.clone() } }
     }
 
-    fn media(ready: bool) -> Vec<serum.ai.MediaModel> {
-        provide { std.sys.Env.Fixed(environment.clone()) } { media_ready(config, ready) }
+    fn media(ready: bool, run: std.tasks.CancelToken) -> Vec<serum.ai.MediaModel> {
+        provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { media_ready(config, ready) }
     }
 
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
         provide { std.sys.Env.Fixed(environment.clone()) } {
             // The address and the key come from one look at the files. `model` may be from an earlier one.
             let file = own_models_file(config)
-            let now = file.media().filter { one => one.kind == model.kind && one.provider == model.provider && one.id == model.id }
+            // A llama.cpp server isn't asked again for each question. What it said of this model still holds.
+            let now = file.media(if model.provider == LLAMA { [model.clone()] } else { [] }).filter { one => one.kind == model.kind && one.provider == model.provider && one.id == model.id }
             if now.is_empty() {
                 return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("${model.provider}/${model.id} isn't in models.json any more") }
             }
-            file.ask_media(now[0], context, options, run)
+            provide { serum.ai.Fetch.KnowsTokens(known) } { file.ask_media(now[0], context, options, run) }
         }
     }
 
@@ -92,16 +96,42 @@ layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models ne
         provide { serum.ai.Wire.Patient(ask.patience, run.share()) } { ask_chat_model(one.config, keys, one.model, ask.context, request, events) }
     }
 
-    fn key(provider: str, model: str, run: std.tasks.CancelToken) -> Option<OwnKey> {
-        let found = provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { run_model_named(config, provider, model) }
-        let .Some(one) = found else { return .None }
-        let filled = key_to_send(one.config, keys, one.model.headers, .Some(run)) catch {
-            serum.mcp.Unfilled { why } => return .Some(OwnKey { trouble: why }),
+    fn key(provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey> {
+        provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } {
+            if kind == "chat" && run_model_named(config, provider, model) is .Some(one) { talker_key(one, model.is_empty(), keys, run) } else { judge_key(config, provider, model, kind, run) }
         }
-        // These two only say how requests are signed.
-        let is_signed = filled.key == serum.ai.AWS_LOGIN || filled.key == serum.ai.GOOGLE_LOGIN
-        .Some(OwnKey { key: if is_signed { "" } else { filled.key }, headers: filled.headers, address: if one.model.base_url.is_empty() { one.config.api_base } else { one.model.base_url } })
     }
+}
+
+/// What goes to a model to talk with. `for_all` leaves out what is only for this one.
+fn talker_key(one: RunModel, for_all: bool, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, run: std.tasks.CancelToken) -> Option<OwnKey> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let (config, headers) = (one.config.clone(), one.model.headers.clone())
+    if for_all {
+        config.own.model_headers = []
+        headers = []
+    }
+    let filled = key_to_send(config, keys, headers, .Some(run)) catch {
+        serum.mcp.Unfilled { why } => return .Some(OwnKey { trouble: why }),
+    }
+    let address = if for_all { "" } else if one.model.base_url.is_empty() { config.api_base } else { one.model.base_url }
+    .Some(own_key(filled, address))
+}
+
+/// The same for one that decides or draws. Without a model, any of its provider's tells what goes to all of them.
+fn judge_key(config: LiteLLMConfig, provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey> needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let for_all = model.is_empty()
+    let theirs = media_ready(config, true).filter { one => one.provider == provider && (for_all || one.kind == kind && one.id == model) }
+    let .Some(one) = theirs.get_cloned(0) else { return .None }
+    let way = own_models_file(config).way_to(one, for_all, run) catch {
+        NoWay { why, .. } => return .Some(OwnKey { trouble: why }),
+    }
+    .Some(own_key(way.filled, if for_all { "" } else { way.model.base_url }))
+}
+
+fn own_key(filled: FilledSettings, address: str) -> OwnKey {
+    // These two only say how requests are signed.
+    let is_signed = filled.key == serum.ai.AWS_LOGIN || filled.key == serum.ai.GOOGLE_LOGIN
+    OwnKey { key: if is_signed { "" } else { filled.key.clone() }, headers: filled.headers.clone(), address: address.clone() }
 }
 
 /// The model of this name with what it takes to reach it. The user may have picked one that isn't in the lists: that's
@@ -122,9 +152,17 @@ fn forget_keys(move keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>) {
     std.sync.Shared.release_mutex(move keys)
 }
 
-fn media_ready(config: LiteLLMConfig, ready: bool) -> Vec<serum.ai.MediaModel> needs { std.sys.Env, std.sys.Fs } {
+fn no_tokens() -> std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> {
+    std.sync.Shared.new_mutex(std.Map.new())
+}
+
+fn forget_tokens(move known: std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>>) {
+    std.sync.Shared.release_mutex(move known)
+}
+
+fn media_ready(config: LiteLLMConfig, ready: bool) -> Vec<serum.ai.MediaModel> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let file = own_models_file(config)
-    let all = file.media()
+    let all = file.media(llama_judges(Refresh.WhenOld, file))
     if !ready {
         return all
     }
@@ -187,7 +225,7 @@ fn answer_about_models(questions: std.sync.Channel<serum.extensions.ScriptCall>,
         if stop.is_cancelled() {
             continue
         }
-        let all = media ?? Models.media(false)
+        let all = media ?? Models.media(false, stop)
         media = .Some(all.clone())
         let args = std.json.Value.parse(call.args ?? "[]") ?? std.json.Value.Null
         let reply = model_reply(call, args, all, session, stop) catch {
@@ -254,7 +292,7 @@ fn model_entries(kind: str, provider: Option<str>, ready: bool, all: Vec<serum.a
         }
         return out
     }
-    for model in if ready { Models.media(true) } else { all.clone() } {
+    for model in if ready { Models.media(true, stop) } else { all.clone() } {
         if model.kind == kind && (provider == .None || provider == .Some(model.provider.clone())) {
             out.push((model.id.clone(), media_for_extensions(model)))
         }

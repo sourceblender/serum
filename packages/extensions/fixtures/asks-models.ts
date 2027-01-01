@@ -8,7 +8,7 @@ export default function (pi: ExtensionAPI) {
 		setTimeout(() => stop.abort(), 100);
 		const [reply, seen, waited, late] = await Promise.all([
 			all.complete(ctx.model!, { messages: [{ role: "user", content: [picture], timestamp: 0 }] }),
-			all.classify(judge, { state: {}, images: [picture], questions } as any),
+			all.classify(judge, { state: {}, images: [picture], questions } as any, { temperature: 2.5 }),
 			all.classify(judge, { state: { wait: 1 }, questions } as any, { signal: stop.signal }),
 			all.classify(judge, { state: { wait: 1 }, questions } as any, { signal: AbortSignal.abort() }),
 		]);

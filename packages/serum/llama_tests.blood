@@ -282,3 +282,129 @@ test "the server is one provider among the others, whoever describes it" {
         }
     }
 }
+
+/// A chat model, two made to decide, one that does both, and one that doesn't start.
+const JUDGES: str = r#"{"data":[{"id":"qwen","source":"preset","status":{"value":"loaded","args":["x","--ctx-size","16384"]},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},
+    {"id":"openjev","source":"cache","status":{"value":"sleeping"},"architecture":{"input_modalities":["text","image"],"output_modalities":["decisions"]},"meta":{"n_ctx":32768}},
+    {"id":"laya","status":{"value":"unloaded"},"architecture":{"input_modalities":["text"],"output_modalities":["decisions"]},"context_length":8192},
+    {"id":"both","source":"models_dir","status":{"value":"unloaded"},"architecture":{"output_modalities":["text","decisions"]}},
+    {"id":"broken","status":{"value":"unloaded","failed":true},"architecture":{"output_modalities":["decisions"]}}]}"#
+
+/// What real pi makes of them, in its order.
+const PI_JUDGES: str = r#"{"type":"classifier","id":"qwen","name":"qwen","api":"llama-cpp-classify","provider":"llama.cpp","baseUrl":"http://192.168.1.9:9931","input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":16384,"rank":0,"label":"preset"}
+{"type":"classifier","id":"openjev","name":"openjev","api":"typesafe-system-one","provider":"llama.cpp","baseUrl":"http://192.168.1.9:9931/v1","input":["text","image"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":32768,"rank":1,"label":"hf cache","compat":{"imageInput":"images","sendImageOptInHeader":false}}
+{"type":"classifier","id":"both","name":"both","api":"typesafe-system-one","provider":"llama.cpp","baseUrl":"http://192.168.1.9:9931/v1","input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":128000,"rank":0,"label":"models-dir"}
+{"type":"classifier","id":"laya","name":"laya","api":"typesafe-system-one","provider":"llama.cpp","baseUrl":"http://192.168.1.9:9931/v1","input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":8192,"rank":0}"#
+
+/// A router with [`JUDGES`]. A letter is a token, `A` is likelier than `B`, and the models made for it say `b`.
+layer serum.ai.Fetch.JudgeBox(asked: std.sync.Channel<str>): serum.ai.Fetch {
+    fn get(request: serum.ai.FetchRequest, cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        let _ = cancel
+        let _ = asked.try_send("${request.url.replace("http://", "")} ${request.api_key}")
+        let body = json_of(request.json)
+        let path = request.url.split("/")
+        let said = match path[path.len() - 1] {
+            "models" => JUDGES.clone(),
+            "props" => "{\"models_autoload\":true}",
+            "tokenize" => "{\"tokens\":[${std.text.join(std.bytes.of_str(serum.ai.field_text(body, "content") ?? "").map { byte => "$byte" }, ",")}]}",
+            "apply-template" => "{\"prompt\":\"?\"}",
+            "completion" => "{\"completion_probabilities\":[{\"top_logprobs\":[{\"id\":66,\"logprob\":-3},{\"id\":65,\"logprob\":-1}]}]}",
+            "systemone" => r#"{"answers":{"q":{"type":"choice","choice":"b","probabilities":{"a":0.25,"b":0.75},"confidence":0.5}}}"#,
+            _ => "{}",
+        }
+        serum.ai.Fetched { status: if request.allow_http && request.allow_private_ips { 200 } else { 403 }, body: said }
+    }
+}
+
+const PICK: str = r#"{"state":{"n":1},"questions":{"q":{"type":"choice","instructions":"Which?","criteria":{"a":"","b":""}}}}"#
+
+fn told_to(move asked: std.sync.Channel<str>) -> str {
+    std.text.join(std.sync.Channel.into_vec(move asked), "\n")
+}
+
+test "the models of a server are judges too, and those made for it aren't there to talk with" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env([("LLAMA_API_KEY", "k")])?) } {
+        let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        provide { serum.ai.Fetch.JudgeBox(asked) } {
+            for refresh in [Refresh.WhenOld, Refresh.Never] {
+                std.test.assert_eq_str("judges", std.text.join(llama_judges(refresh, ModelsFile {}).map { one => one.entry.encode() }, "\n"), PI_JUDGES)
+                let to_talk = load_llama(Refresh.Never, ModelsFile {}) ?? Catalog {}
+                std.test.assert_eq_str("to talk with", std.text.join(to_talk.models.map { one => one.id.clone() }, " "), "qwen both")
+            }
+        }
+        // A template says nothing about one that can't talk.
+        assert !told_to(move asked).contains("openjev")
+    }
+}
+
+/// Asks `id` twice as a script would, after looking the models up. Gives the answers and the requests.
+fn judged(id: str, vars: Vec<(str, str)>, models: str) -> (str, str) needs { std.sys.Host, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let environment = std.sys.EnvMap.from(vars)?
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    let said = provide { std.sys.MemFs, serum.ai.Fetch.JudgeBox(asked) } {
+        try {
+            std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+            std.sys.write_text("/home/me/.serum/agent/models.json", models)?
+            provide { serum.ai.Wire.Canned(serum.ai.wire_script_turns([])), Models.Live(LiteLLMConfig {}, environment) } {
+                let found = Models.media(true, run.token()).filter { one => one.provider == LLAMA && one.id == id }
+                if found.is_empty() { "not there" } else {
+                    let out: Vec<str> = []
+                    for _ in 0..2 {
+                        let result = Models.ask(found[0], json_of(PICK), serum.ai.MediaOptions {}, run.token())
+                        out.push(result.error ?? serum.ai.field_text(json_of(result.answers.encode()).get("q") ?? std.json.Value.Null, "choice") ?? "?")
+                    }
+                    std.text.join(out, " ")
+                }
+            }
+        }
+    }
+    let requests = told_to(move asked)
+    (said?, requests)
+}
+
+test "a script asks a server's models where they are, with the server's own key" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let box = "192.168.1.9:9931"
+        let env = [("HOME", "/home/me"), ("LLAMA_BASE_URL", "$BOX/v1/"), ("LLAMA_API_KEY", "k")].to_vec()
+        let list = "$box/models k\n$box/props k\n$box/props?model=qwen&autoload=false k"
+        // The tokens of the labels are only looked up the first time, and the list isn't asked for again.
+        let (said, asked) = judged("qwen", env, "{}")?
+        std.test.assert_eq_str("", said, "a a")
+        std.test.assert_eq_str("", asked, "$list\n${"$box/tokenize k\n".repeat(3)}$box/apply-template k\n$box/completion k\n$box/apply-template k\n$box/completion k")
+        let (made, asked_made) = judged("laya", env, "{}")?
+        std.test.assert_eq_str("", made, "b b")
+        std.test.assert_eq_str("", asked_made, "$list\n$box/v1/systemone k\n$box/v1/systemone k")
+
+        // Without a key a server hears a word, as from pi. Nobody is asked when there is no server.
+        let (open, asked_open) = judged("laya", env[..2].to_vec(), "{}")?
+        assert open == "b b" && asked_open.ends_with("/v1/systemone local")
+        assert judged("laya", env[..1].to_vec(), "{}")? == ("not there", "")
+
+        // One of `models.json` needs no router, just an address of its own.
+        let (alone, asked_alone) = judged("j", env[..1].to_vec(), "{\"providers\":{\"llama.cpp\":{\"apiKey\":\"theirs\",\"models\":[{\"id\":\"j\",\"type\":\"classifier\",\"api\":\"typesafe-system-one\",\"contextWindow\":9,\"baseUrl\":\"http://10.0.0.2:1/v1\"}]}}}")?
+        std.test.assert_eq_str("", "$alone $asked_alone", "b b 10.0.0.2:1/v1/systemone theirs\n10.0.0.2:1/v1/systemone theirs")
+
+        // `models.json` may say where the server is, with the API's part or without. The other server's key stays home.
+        for end in ["", "/v1"] {
+            for (id, path) in [("laya", "v1/systemone"), ("qwen", "completion")] {
+                let (there, asked_there) = judged(id, env, "{\"providers\":{\"llama.cpp\":{\"baseUrl\":\"http://10.0.0.2:1$end\",\"classifierModelOverrides\":{\"laya\":{\"name\":\"L\"}}}}}")?
+                assert there == (if id == "laya" { "b b" } else { "a a" }) && asked_there.ends_with("10.0.0.2:1/$path local")
+                assert !asked_there.contains(" k") && !asked_there.contains(box)
+            }
+        }
+        let (own, asked_own) = judged("laya", env, "{\"providers\":{\"llama.cpp\":{\"baseUrl\":\"http://10.0.0.2:1\",\"apiKey\":\"theirs\"}}}")?
+        assert own == "b b" && asked_own.ends_with("10.0.0.2:1/v1/systemone theirs")
+    }
+}
+
+test "a model that was on another server isn't asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(box_env([("LLAMA_API_KEY", "k")])?), serum.ai.Fetch.Offline } {
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let model = serum.ai.MediaModel { kind: serum.ai.DECISIONS, provider: LLAMA, id: "laya", api: "typesafe-system-one", base_url: "http://192.168.1.99:9931/v1" }
+        let result = ModelsFile {}.ask_media(model, json_of(PICK), serum.ai.MediaOptions {}, run.token())
+        std.test.assert_eq_str("", result.error ?? "", "laya was on another llama.cpp server. Look up the models again.")
+    } }
+}
