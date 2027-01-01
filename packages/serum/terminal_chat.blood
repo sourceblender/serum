@@ -46,6 +46,8 @@ enum ChatCommand {
     AboutSession,
     /// With the provider that was typed after it, or an empty text.
     LogIn(str),
+    /// What stood after `/mcp`.
+    Mcp(str),
     LogOut,
     Navigate { id: str, leaving: Leaving },
     Label { id: str, text: Option<str> },
@@ -131,6 +133,8 @@ layer Show.Afterwards: Show needs { std.sys.Stdio } {
 const STARTING: str = "Starting the extensions…"
 
 struct ChatScreen {
+    /// An extension brought a `/mcp` of its own, which goes before the built-in one (pi `core/resource-loader.ts`).
+    has_own_mcp: bool = false,
     selection: TranscriptSelection = TranscriptSelection {},
     /// The styles of its lines, where they have any.
     painted: Vec<(u64, RenderLine)> = [],
@@ -201,6 +205,8 @@ struct ChatScreen {
     render_width: u64 = 0,
     render_version: u64 = 0,
     render_dirty: bool = true,
+    /// The calls of MCP tools by their IDs: `server/tool`, and the lines with that and the arguments.
+    mcp_calls: Map<str, (str, Vec<str>)> = Map.new<str, (str, Vec<str>)>(),
 }
 
 fn ask_to_render(mut screen: ChatScreen, width: u64) {
@@ -209,11 +215,14 @@ fn ask_to_render(mut screen: ChatScreen, width: u64) {
         screen.render_dirty = true
     }
     if !screen.render_dirty { return }
+    // Another conversation can have a call with the same ID.
+    screen.mcp_calls = Map.new<str, (str, Vec<str>)>()
     let ids: Vec<str> = []
     let rows: Vec<serum.extensions.Row> = []
     for row in screen.transcript.rows {
         if row is TranscriptRow.Tool(tool) {
             ids.push(tool.id.clone())
+            if mcp_call_lines(tool, width) is .Some(call) { screen.mcp_calls.insert(tool.id.clone(), call) }
             let result = if tool.result is .Some(got) {
                 Option.Some(serum.extensions.RowResult { content: user_blocks_json(got.content), details: got.details.clone() })
             } else { Option<serum.extensions.RowResult>.None }
@@ -231,10 +240,27 @@ fn ask_to_render(mut screen: ChatScreen, width: u64) {
 }
 
 fn rendered_tool(screen: ChatScreen, id: str) -> serum.extensions.Drawn {
+    let found = serum.extensions.Drawn.Nothing
     for (name, drawn) in screen.rendered {
-        if name == id { return drawn.clone() }
+        if name == id {
+            found = drawn.clone()
+            break
+        }
     }
-    .Nothing
+    let .Some(call) = screen.mcp_calls.lookup(id) else { return found }
+    // An extension that draws only the result.
+    let .Tool { own_shell, call: .None, result } = found else { return found }
+    let (label, lines) = call
+    if lines.len() > 0 && lines[0].starts_with(label) { lines[0] = "\u{1b}[1m$label\u{1b}[22m${lines[0][label.len()..]}" }
+    .Tool { own_shell, call: .Some(lines), result: result.clone() }
+}
+
+/// A call of an MCP tool with the name of its server, which needn't be there any more.
+fn mcp_call_lines(tool: TranscriptTool, width: u64) -> Option<(str, Vec<str>)> {
+    let .Some((label, shown)) = mcp_call_words(tool.name, tool.args) else { return .None }
+    let lines: Vec<str> = []
+    append_chat_lines(mut lines, if shown.is_empty() { label } else { "$label $shown" }, width)
+    .Some((label, lines))
 }
 
 fn append_rendered(mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, drawn: Vec<str>, prefix: str) {
@@ -468,6 +494,11 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                         if tool.name == "codemode" {
                             append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns)
                             screen.look.paint_tool(lines, mut painted, first, first + 1, tool, width)
+                        } else if screen.mcp_calls.lookup(tool.id) is .Some(call) {
+                            for line in call.1 { lines.push(line.clone()) }
+                            let call_end = lines.len()
+                            if tool.result is .Some(result) { append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width) }
+                            screen.look.paint_call(lines, mut painted, first, call_end, call.0.len(), tool, width)
                         } else {
                             let title = if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }
                             append_chat_lines(mut lines, title, width)
@@ -672,9 +703,10 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let scope = text == "/scoped-models"
     let model = text.starts_with("/model ")
     let account = text == "/login" || text.starts_with("/login ") || text == "/logout"
+    let servers = !screen.has_own_mcp && (text == "/mcp" || text.starts_with("/mcp "))
     // What the chat was started with goes to the model, as in pi.
     let shell: Option<(str, bool)> = if typed { typed_command(text) } else { .None }
-    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[7..text.len()].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
+    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[7..text.len()].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         if !tree && !scope {
             screen.stop_edit()
@@ -682,7 +714,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
             screen.markers.clear()
             screen.pastes.clear()
             let built_in = ["/compact", "/export"].to_vec().any { name => text == name || text.starts_with("$name ") }
-            if !model && !about && !account && !built_in { screen.history.record(text) }
+            if !model && !about && !account && !servers && !built_in { screen.history.record(text) }
             screen.prompt.clear()
         }
         screen.last_editor_interrupt = .None
@@ -690,7 +722,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
         screen.lines_back = 0
         screen.notice = if tree { "Opening session tree…" } else if scope { "Loading model scope…" } else if model { "Choosing model…" } else { "" }
         screen.editing = false
-        screen.transcript.running = !tree && !scope && !model && !about && !account
+        screen.transcript.running = !tree && !scope && !model && !about && !account && !servers
     }
 }
 
@@ -1388,6 +1420,9 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             reopen_prompt(event, talk.extensions, open, output, waker)
         } else if prompt is .AboutSession {
             reopen_prompt(.Told(talk.about_session()), talk.extensions, open, output, waker)
+        } else if prompt is .Mcp(asked) {
+            let text = provide { Stdio.BehindChat } { talk.about_servers(asked, mut interrupt) }
+            reopen_prompt(if text == LOGIN_STOPPED || text == NO_SERVER_CHOSEN { .Stays(text) } else { .Told(text) }, talk.extensions, open, output, waker)
         } else if prompt is .LogIn(_) || prompt is .LogOut {
             let (who, text) = provide { Stdio.BehindChat } {
                 let (file, folder) = (models_file_of(talk.base_config), agent_dir() ?? "")
@@ -1571,7 +1606,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let ready_sink = ready.sink()
     let inbox_sink = inbox.sink()
     let waker = wake.waker()
-    let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
+    let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), has_own_mcp: talk.extensions.command_names.contains("mcp"), editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
     state.bindings = EditorBindings.load(folders.agent)
     state.session_file = (talk.record.session.file ?? "").clone()
     state.copy_on_select = talk.shortening.settings.copy_on_select
