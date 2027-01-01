@@ -1,0 +1,75 @@
+// Adapted from pi-blood rpc.last_answer and clipboard.copy at 29ad5c4 (MIT).
+namespace serum
+
+fn ChatTranscript.last_answer(chat: ChatTranscript) -> Option<str> {
+    let i = chat.rows.len()
+    while i > 0 {
+        i -= 1
+        let .Message(.Assistant(reply)) = chat.rows[i] else { continue }
+        let text = serum.ai.content_text(reply.content).trim()
+        if !text.is_empty() { return .Some(text) }
+        // A normal empty answer supersedes earlier text. Empty errors and tool calls do not.
+        if reply.stop_reason is .Stop { break }
+    }
+    .None
+}
+
+fn clipboard_program(name: str, args: Vec<str>, text: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(name)
+    cmd.args = args.clone()
+    cmd.cwd = "/"
+    cmd.timeout_ns = 5_000_000_000
+    let options = std.sys.SpawnOptions { stdout: .Null, stderr: .Null, own_group: true, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(cmd, options) ?? return false
+    if (try child.write_all(text)) is .Err(_) { child.abort(); return false }
+    child.close_stdin()
+    let .Some(status) = child.wait_within(5_000_000_000) ?? .None else { child.abort(); return false }
+    if (try std.sys.IoChild.close_exit(move child)) is .Err(_) { return false }
+    status is .Code { code: 0 }
+}
+
+fn copy_text(text: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let wayland = !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty()
+    let x11 = !(std.sys.Env.var("DISPLAY") ?? "").is_empty()
+    let termux = !(std.sys.Env.var("TERMUX_VERSION") ?? "").is_empty()
+    let copied = if std.os.macos() { clipboard_program("pbcopy", [], text) } else {
+        (termux && clipboard_program("termux-clipboard-set", [], text))
+            || (wayland && clipboard_program("wl-copy", ["-t", "text/plain"], text))
+            || (x11 && (clipboard_program("xclip", ["-selection", "clipboard"], text) || clipboard_program("xsel", ["--clipboard", "--input"], text)))
+    }
+    let remote = !(std.sys.Env.var("SSH_CONNECTION") ?? "").is_empty() || !(std.sys.Env.var("SSH_CLIENT") ?? "").is_empty()
+        || !(std.sys.Env.var("MOSH_CONNECTION") ?? "").is_empty() || std.sys.Env.var("PI_CLIPBOARD_OSC52") == .Some("1")
+    if remote || (!std.os.macos() && !wayland && !x11 && !termux) {
+        if text.len() > 75000 {
+            if !copied { return .Some("Clipboard unavailable: text exceeds the OSC 52 size limit") }
+        } else {
+            let encoded = std.bytes.Bytes.new()
+            if terminal.write_clipboard_target(mut encoded, .Clipboard, std.bytes.of_str(text).view_of(), terminal.caps_from_env().mux)
+                && (std.sys.Stdio.write_out_or_broken_pipe(encoded.view_of()) ?? false) { return .None }
+        }
+    }
+    if copied { return .None }
+    if !std.os.macos() {
+        if termux { return .Some("Clipboard unavailable: install the Termux:API app and `termux-api` package") }
+        if wayland { return .Some("Clipboard unavailable: install `wl-clipboard` (`wl-copy`) or check Wayland access") }
+        if x11 { return .Some("Clipboard unavailable: install `xclip` or `xsel`, or check X11 access") }
+    }
+    .Some("Clipboard unavailable")
+}
+
+fn ChatScreen.copy_reply(mut s: ChatScreen, shortcut: bool) -> tui.Action needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if !shortcut {
+        s.stop_edit()
+        s.undo = PromptUndo {}
+        s.markers.clear()
+        s.pastes.clear()
+        s.prompt.clear()
+        s.menu = serum.completion.Menu {}
+    }
+    if s.transcript.last_answer() is .Some(text) {
+        if copy_text(text) is .Some(error) { s.notice = error }
+        else if shortcut { s.copied_until = std.sys.Clock.now() + 1_000_000_000 }
+        else { s.notice = "Copied last agent message to clipboard" }
+    } else { s.notice = "No agent messages to copy yet." }
+    .Redraw
+}
