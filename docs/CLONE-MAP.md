@@ -1304,6 +1304,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
   - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
     the first event.
+- 2027-01-01 · `packages/serum/export_page.blood`, `export_ansi.blood`, `export_template.blood` and `packages/sessions/export.blood`, **a
+  conversation as a page or as JSONL** (`/export`, `export_html` in RPC), from pi's `core/export-html`, `core/session-export.ts` and
+  `createMcpToolRenderers` at `65caf26a5a`. The page is pi's own, put together by `packages/serum/vendor/export/bundle_export.mjs`. The paths after
+  `/export`, and some hostile cases of the tests, are adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `export.blood`. Its
+  page isn't: it has no script, so no tree to walk. Made from the same sessions, the page has the data and elements of pi's.
+  - Different: Serum escapes a few more values than pi's script does, so the script isn't embedded unchanged.
+  - Different: the page has pi's dark and light colors and follows the system. pi writes the colors of the active theme, and the chat has none yet.
+    What extensions draw stays dark, as its colors were made for that.
+  - Different: `/export` refuses the open session's own file as its target. pi writes the branch over it, and the other branches are gone.
+  - Different: results of MCP tools, and calls of built-in tools besides bash, read, write, edit and ls, are drawn by the page, not as in the chat.
+  - Not there yet: `--export`, `/share` and `/import`. During a run, `export_html` is answered when the run ends, as other commands are.
 - 2027-01-01 · Chat prompt deletion, kill ring and yank in `packages/serum/prompt_kills.blood` (T60–63, T66–67, T95, T229).
   Compared with Pi's `packages/tui/src/components/editor.ts` and `kill-ring.ts` at `65caf26a5a`.
   Checked the key mappings and empty-draft exit against pi-blood's `src/editor.blood`, `src/keybindings.blood`

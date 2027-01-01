@@ -65,6 +65,8 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
   last one in this folder, `--session` any other, `--fork` a copy. `--no-session` leaves no witnesses.
 - **a long memory, summarized.** when a conversation is nearly too long for the model, serum sums up
   the older part and carries on. so do we, most mornings.
+- **a souvenir.** `/export` turns a conversation into one HTML page that works offline, wrong turns included.
+  `/export it.jsonl` keeps just the branch you're on. [how](docs/USING.md#watch-it-work)
 - **skills and prompt files.** write down once how you like a thing done, and the model reads it when it
   matters. `/name` turns into a prompt you got tired of typing.
 - **MCP servers.** put one in `~/.serum/agent/mcp.json`, program or web address, set it to `direct`, and the model
@@ -75,13 +77,13 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 - **saved keys.** `serum auth login groq` keeps a key, so your shell doesn't have to. with `openai` it signs in
   to your ChatGPT plan instead. nobody has tried that one with a real plan yet.
   [how](docs/PROVIDERS.md#with-a-providers-own-key).
-- **RPC.** `--mode rpc` streams text prompts as JSONL and returns the conversation with `get_messages`. `set_steering_mode` and `set_follow_up_mode` say how messages wait, and save that in your settings. `get_available_models`, `set_model`, `cycle_model` and the same for thinking levels change who answers and how much they think. Wait for `agent_settled` before the next command.
+- **RPC.** `--mode rpc` streams text prompts as JSONL and returns the conversation with `get_messages`. `set_steering_mode` and `set_follow_up_mode` say how messages wait, and save that in your settings. `get_available_models`, `set_model`, `cycle_model` and the same for thinking levels change who answers and how much they think. `export_html` saves the page. Wait for `agent_settled` before the next command.
 
 ## what doesn't, yet
 
 - **most of Pi's other flags.** see tube.
 - **interrupting, politely.** you can't type to it while it answers in `serum chat`. Ctrl+C works. it isn't polite.
-- **taking a conversation with you.** no `/export` and no `/share`. it's all in a file, and the file is JSONL.
+- **sharing a conversation for you.** no `/share`. `/export` makes the page; who gets to see it is between you and your conscience.
 
 ## try it
 
