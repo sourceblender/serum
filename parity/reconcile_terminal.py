@@ -247,6 +247,18 @@ def exercise(kind, binary, output):
             recalled(fd, trace, b"ab\x1b[Dx", "abx")
             finish(pid, fd)
             traces["bindings"] = trace
+            (agent / "keybindings.json").write_text(json.dumps({"tui.select.confirm": "f2"}))
+            pid, fd, trace, alive = start()
+            assert alive, trace
+            send(fd, b"read @two", trace)
+            recalled(fd, trace, b"", "read @two")
+            send(fd, b"/hello-tem", trace)
+            count = len(requests)
+            send(fd, b"\x1bOQ", trace, 0.8)
+            assert len(requests) == count, (kind, "confirmation submitted a command")
+            recalled(fd, trace, b"", "Say the fixture greeting.\n")
+            finish(pid, fd)
+            traces["confirm"] = trace
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)

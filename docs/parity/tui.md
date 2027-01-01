@@ -94,7 +94,7 @@ See [README.md](README.md) for how to read and update a row.
 | T74 | todo | `tui.select.down` (`down`) moves a list selection down. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | - |
 | T75 | todo | `tui.select.pageUp` (`pageUp`) moves a list selection up by one visible page. | keybindings.md:47 | tui/select-list, tui/settings-list, ca/model-selector, ca/settings-selector | - |
 | T76 | todo | `tui.select.pageDown` (`pageDown`) moves a list selection down by one visible page. | keybindings.md:47 | tui/select-list, tui/settings-list, ca/model-selector, ca/settings-selector, ca/custom-editor-keybindings | wins over an app action on the same key while a list is open |
-| T77 | todo | `tui.select.confirm` (`enter`) confirms the selection. | keybindings.md:47 | tui/keybindings, tui/settings-list, ca/trust-selector | - |
+| T77 | todo | `tui.select.confirm` (`enter`) confirms the selection. | keybindings.md:47 | tui/keybindings, tui/settings-list, ca/trust-selector | Paired PTYs verify F2 confirms a template without submitting and Enter submits an unchanged @ query. Other selectors pending. |
 | T78 | todo | `tui.select.cancel` (`escape`, `ctrl+c`) cancels the selection. | keybindings.md:47 | tui/settings-list, ca/settings-submenu | tests check the shown key |
 | T79 | todo | `tui.altScreen.pageUp` (`pageUp`) scrolls the transcript up one page, keeping four rows of overlap. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
 | T80 | todo | `tui.altScreen.pageDown` (`pageDown`) scrolls the transcript down one page, keeping four rows of overlap. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
