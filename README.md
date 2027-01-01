@@ -81,6 +81,8 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 
 ## what doesn't, yet
 
+- **using packages.** `serum install`, `remove` and `list` work with npm, git and folders
+  ([how](docs/USING.md#install-a-package)). loading what's in them comes next.
 - **most of Pi's other flags.** see tube.
 - **interrupting, politely.** you can't type to it while it answers in `serum chat`. Ctrl+C works. it isn't polite.
 - **sharing a conversation for you.** no `/share`. `/export` makes the page; who gets to see it is between you and your conscience.
@@ -173,6 +175,7 @@ life. (the small helpers are in [`test_support.blood`](packages/agent/test_suppo
 | [`packages/signer`](packages/signer) | RS256 signatures for sign-ins, by AWS-LC |
 | [`packages/schema`](packages/schema) | JSON Schema validation used by tools and providers |
 | [`packages/tui`](packages/tui) | Terminal UI adapter over Blood `tui` / `terminal` |
+| [`packages/packages`](packages/packages) | Where a package comes from, and version ranges |
 | [`packages/mcp`](packages/mcp) | MCP adapter over Blood's `mcp` packages |
 
 more reading:

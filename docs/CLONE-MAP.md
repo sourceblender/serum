@@ -1404,3 +1404,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Renaming an action does not imply its handler is implemented (T34).
 - 2027-01-01 · T233. Blood’s decoder already buffers split bracketed input. Adapted normalization
   and path separation from pi-blood editor.blood at 29ad5c4.
+- 2027-01-01 · `packages/packages`, `packages/serum/resources/{patterns,found,store}.blood` and
+  `packages/serum/packages_command.blood`, **packages: `serum install`, `remove` and `list`**, from pi's
+  `packages/coding-agent/src/{package-manager-cli,core/package-manager,core/pi-manifest,utils/git}.ts` at `65caf26a5a`.
+  Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`. How a source is read follows npm's
+  `hosted-git-info`, and version ranges follow npm's `semver` 7.8.6, which pi uses for them.
+  `test_data/` has what pi's own code did: 503 sources, 400 version ranges, 150 projects with random folders and settings, and
+  220 random installs, updates and removals with a pretend npm and git. Compared locally as well: 30,000 sources, 15,000
+  ranges, 7,500 projects and 6,000 jobs. All came out the same: the files found, the commands run, messages, files and
+  settings. Ignore files were left out of that comparison, and so were packages that settings name twice.
+  - Different: an update names such a package once, where pi names it twice. npm and git can write to the terminal, but they
+    don't read what's typed to Serum; git and ssh ask for passwords at the terminal itself. Serum doesn't tell Dropbox and iCloud to
+    leave the npm folder alone. Names say `serum` where pi's say `pi`, such as `serum-extensions` in the npm folder's
+    `package.json`.
+  - Not there yet: runs, the chat and RPC don't load packages, `serum update` doesn't update them, and there's no `serum config`.
