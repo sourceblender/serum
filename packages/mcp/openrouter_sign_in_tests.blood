@@ -38,6 +38,7 @@ fn key_trial(status: u16, answer: str, visits: Vec<str>, typed: str = "", stop_f
                 openrouter_key(limit_ms, stop.token())?
             } catch {
                 GaveUp {} => "gave up",
+                StoppedLate {} => "stopped late",
                 Failed { why, .. } => "failed: $why",
             }
         }
@@ -123,5 +124,60 @@ test "a sign-in that is stopped or takes too long asks for nothing" {
         assert late.said == "gave up" && late.asked.is_empty() && !late.url.is_empty()
         let stopped = key_trial(200, r#"{"key":"k"}"#, [], "", true)
         assert stopped.said == "gave up" && stopped.asked.is_empty() && stopped.url.is_empty()
+    }
+}
+
+/// OpenRouter, which takes until `go` to answer, and then gives a key or, with an empty `answer`, loses the line.
+layer Desk.Held(answer: str, began: std.sync.Channel<str>, go: std.sync.Channel<str>): Desk {
+    fn send(_ask: Ask, _stop: std.tasks.CancelToken) -> Reply fails { Failed } {
+        let _ = began.send("began")
+        let _ = go.recv_timeout(3_000_000_000)
+        if answer.is_empty() {
+            fail Failed { reason: Reason.Lost, why: "the line is dead" }
+        }
+        Reply { status: 200, body: answer.clone() }
+    }
+}
+
+test "a sign-in that is stopped while the key is made gives no key, and says that there may be one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for answer in [r#"{"key":"late"}"#, ""] {
+            let began: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let go: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let shown: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+            let keys: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let stop = std.tasks.CancelSource.new()
+            let token = stop.token()
+            let (said, pages) = scope {
+                let browser = fork {
+                    match shown.recv_timeout(3_000_000_000) {
+                        .Ok(Errand.Show { url }) => browse(url, ["PATH?code=c"]),
+                        _ => Vec.new<str>(),
+                    }
+                }
+                let login = fork {
+                    provide { Desk.Held(answer, began, go), Person.Elsewhere(shown, keys) } {
+                        try {
+                            openrouter_key(4_000, token)?
+                        } catch {
+                            GaveUp {} => "gave up",
+                            StoppedLate {} => "stopped late",
+                            Failed { why, .. } => "failed: $why",
+                        }
+                    }
+                }
+                assert began.recv_timeout(3_000_000_000).is_ok()
+                stop.cancel()
+                let _ = go.send("go")
+                (login.join_ok(), browser.join_ok())
+            }
+            std.test.assert_eq_str(answer, said, "stopped late")
+            assert pages.len() == 1 && pages[0].contains(" 502 ") && pages[0].contains("it was cancelled in Serum") && !pages[0].contains("You are signed in")
+            stop.close()
+            std.sync.Channel.release(move began)
+            std.sync.Channel.release(move go)
+            std.sync.Channel.release(move shown)
+            std.sync.Channel.release(move keys)
+        }
     }
 }
