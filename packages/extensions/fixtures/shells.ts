@@ -19,4 +19,11 @@ export default function (pi: ExtensionAPI) {
 			},
 		};
 	});
+	pi.registerCommand("kept", {
+		description: "Says which commands the conversation has",
+		handler: async (_args, ctx) => {
+			const all = ctx.sessionManager.getEntries().map((entry: any) => entry.message).filter((message) => message?.role === "bashExecution");
+			console.log(all.map((one) => `${one.excludeFromContext ? "!!" : "!"}${one.command}`).join(", "));
+		},
+	});
 }

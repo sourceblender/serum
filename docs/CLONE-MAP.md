@@ -1386,7 +1386,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
     nothing is missing from the reply.
   - Different: `PI_*` variables aren't set. The model's own commands have `SERUM_*`, and these have neither.
   - Different: what an extension saves or prints while it's asked may be told after the command's reply.
-  - Not there yet: `!` and `!!` in `serum chat`, and `createLocalBashOperations` for extensions.
+  - Not there yet: `createLocalBashOperations` for extensions.
+- 2027-01-01 · `packages/serum/chat_shell.blood`, **`!` and `!!` in the chat**, from pi's
+  `modes/interactive/interactive-mode.ts` and `modes/interactive/components/bash-execution.ts` at `65caf26a5a`. The same commands were
+  typed into pi 1.12.0 in a real terminal: one that fails, a long one, a stopped one, one the model doesn't hear of, a `!` alone,
+  and what the chat was started with, which goes to the model even when it begins with `!`. The model got the same.
+  - Different: no lines around a command and no colours. Below the prompt it says what Enter will do, where pi colours the lines.
+  - Different: for a long output pi counts one line more than there are, the empty one after the last.
+  - Not there yet: a command while an answer is running. `serum chat` has no prompt then.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the

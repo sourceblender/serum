@@ -68,8 +68,8 @@ See [README.md](README.md) for how to read and update a row.
 | W43 | todo | Commands started by the packaged Bun binary get the user's original environment back | - | ca/restore-sandbox-env | only for the Bun binary under a sandbox |
 | W44 | different | Bash commands receive PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL | extensions.md:2387 | ca/tools | `exposeSessionEnvironment: false` turns this off. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
 | W45 | todo | Bash output is wrapped to the display width and shortened in the collapsed view | - | ca/bash-execution-width, ca/truncate-to-width | terminal rendering |
-| W46 | todo | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | - |
-| W47 | todo | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | `!!` results are excluded from the model context |
+| W46 | matched | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | Pi 1.12.0 and Serum side by side. serum/tools/user_shell_tests, serum/rpc_bash_tests |
+| W47 | matched | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | Pi 1.12.0 and Serum side by side: over RPC in 29 conversations, also during an answer, and with `!` and `!!` in a real terminal. serum/rpc_bash_tests, serum/chat_shell_tests |
 
 ## Tool powershell
 

@@ -72,6 +72,10 @@ the draft. Press Ctrl+C twice within half a second to close.
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 
+Start a prompt with `!` to run a shell command yourself, like `!git status`. The model sees the command
+and its output with your next prompt. With `!!` it doesn't. Esc or Ctrl+C stops the command, and Ctrl+O shows
+all of a long output.
+
 Sessions are saved by default. Use `serum chat -c` to resume the latest session in
 this folder, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
@@ -343,7 +347,7 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
 
-`user_bash` gets the shell commands that you run yourself, over RPC. say what came of it, run it somewhere else, or return nothing
+`user_bash` gets the shell commands that you run yourself, with `!` in the chat or over RPC. Say what came of it, run it somewhere else, or return nothing
 and it runs here:
 
 ```ts
