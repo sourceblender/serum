@@ -658,7 +658,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   streamable HTTP, from pi's `mcp/src/transports/streamable-http.ts`, `mcp/src/protocol/http-headers.ts` and
   `extensions/mcp/runtime.ts`. Reading events is adapted from [pi-blood](https://github.com/arhen/pi-blood)'s
   `mcp_sse.blood` at `29ad5c4`, because Blood's own reader stops at 1 MiB a line. Sending is ours: a request of Blood's
-  `mcp.http` can't be cancelled. pi's `mcp list --json` and ours ran against the same 26 servers (JSON, events,
+  `mcp.http` can't be cancelled. pi's `mcp list --json` and ours ran against the same 25 servers (JSON, events,
   sessions, no sessions, redirects, sign-in, busy, silent, dripping, cut off, too big) and came to the same state, tools
   and resources for each.
   Different on purpose:
