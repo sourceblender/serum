@@ -1,0 +1,134 @@
+/// `serum update`, and the word about a new release when a chat opens (pi `package-manager-cli.ts` and
+/// `utils/version-check.ts`).
+///
+/// Only an install made by install.sh updates itself, and the same script does it: each release brings its own copy.
+/// The script checks the download and tries it before it takes the place of the old one.
+namespace serum
+
+/// What `serum --version` says. A release's tag is the same with a `v` before it.
+pub const VERSION: str = "0.1.0"
+
+const RELEASES: str = "https://github.com/sourceblender/serum/releases"
+
+@derive(cli.Command)
+pub struct UpdateArgs {
+    @cli.Command(positional, default: "", help: "What to update: self, which is Serum and the default")
+    pub target: str,
+    @cli.Command(long: "self", help: "Update Serum")
+    pub itself: bool,
+    @cli.Command(long: "force", help: "Refused: run the installer again to repair an install")
+    pub force: bool,
+}
+
+/// Where install.sh keeps the releases, and the one that is running.
+struct Install {
+    root: str,
+    /// `<root>/releases/<version>`.
+    release: str,
+}
+
+/// The command. Packages are not here yet, so what's left is Serum itself.
+pub fn update(args: UpdateArgs) -> u8 needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if !(args.target is "" | "self" | "serum") {
+        std.sys.Stdio.eprintln("serum: can't update '${args.target}'. Only Serum itself can be updated so far")
+        return 1
+    }
+    update_self(args.force)?
+}
+
+/// Puts the newest release in place of this one, and says how that went. Returns the exit status.
+pub fn update_self(force: bool) -> u8 needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(install) = this_install() else {
+        std.sys.Stdio.eprintln("serum: this serum didn't come from the installer, so it can't update itself. If you built it from source, pull and build again")
+        return 1
+    }
+    if force {
+        std.sys.Stdio.eprintln("serum: an installed serum doesn't support --force. Run the installer again to repair it")
+        return 1
+    }
+    if has_var("SERUM_OFFLINE") {
+        std.sys.Stdio.eprintln("serum: can't look for a new version while SERUM_OFFLINE is set")
+        return 1
+    }
+    let latest = release_in(serum.ai.fetch_with_retry(latest_request())) catch {
+        NoRelease { why } => {
+            std.sys.Stdio.eprintln("serum: could not find out the newest version: $why")
+            return 1
+        },
+    }
+    if !is_newer(latest, VERSION) {
+        std.sys.Stdio.write_out("serum is already up to date ($VERSION)\n")?
+        return 0
+    }
+    let ran = std.sys.Process.run_status(std.sys.Command {
+        args: [std.path.join(install.release, "install.sh"), "--version", latest.clone(), "--root", install.root.clone(), "--no-link"],
+        stdout: .Inherit,
+        stderr: .Inherit,
+        ..std.sys.command("/bin/sh")
+    })?
+    if !(ran.status is .Code { code: 0 }) {
+        std.sys.Stdio.eprintln("serum: the update failed, and $VERSION is still here")
+        return 1
+    }
+    std.sys.Stdio.write_out("Updated serum from $VERSION to $latest\n")?
+    0
+}
+
+/// The newest release, if it's newer than this one. Asks once, and says nothing when that fails. Only an install is told:
+/// someone who builds from source has newer code than any release.
+fn newer_release(stop: std.tasks.CancelToken) -> Option<str> needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if has_var("SERUM_SKIP_VERSION_CHECK") || has_var("SERUM_OFFLINE") || this_install().is_none() {
+        return .None
+    }
+    let latest = release_in(serum.ai.Fetch.get(latest_request(), .Some(stop))) catch { NoRelease { .. } => return .None }
+    if is_newer(latest, VERSION) { .Some(latest) } else { .None }
+}
+
+fn has_var(name: str) -> bool needs { std.sys.Env } { std.sys.Env.var_non_empty(name).is_some() }
+
+/// The install that the running program belongs to. A serum copied out of one, or built from source, has none.
+fn this_install() -> Option<Install> needs { std.sys.Fs, std.sys.Process } {
+    let program = try { std.sys.Fs.resolve(std.sys.Process.self_path()?)? } catch { std.sys.IoError { .. } => return .None }
+    let release = std.path.parent(program) ?? ""
+    let releases = std.path.parent(release) ?? ""
+    let root = std.path.parent(releases) ?? ""
+    if (std.path.file_name(releases) ?? "") != "releases" || !(std.sys.Fs.exists(std.path.join(root, "managed-install.json")) ?? false) {
+        return .None
+    }
+    .Some(Install { root, release })
+}
+
+/// `SERUM_RELEASES_URL` is for trying an update without GitHub. install.sh knows it too.
+fn latest_request() -> serum.ai.FetchRequest needs { std.sys.Env } {
+    let other = std.sys.Env.var_non_empty("SERUM_RELEASES_URL")
+    serum.ai.FetchRequest {
+        url: "${other ?? RELEASES}/latest",
+        headers: [("user-agent", "serum/$VERSION")],
+        allow_http: other.is_some(),
+        allow_private_ips: other.is_some(),
+    }
+}
+
+/// Why the newest release isn't known.
+struct NoRelease { why: str }
+
+/// GitHub answers with the address of the newest release, which ends in its tag. Without a release it's the list of them.
+fn release_in(answer: serum.ai.Fetched) -> str fails { NoRelease } {
+    if answer.failure is .Some(why) {
+        fail NoRelease { why: why.clone() }
+    }
+    if answer.status < 300 || answer.status >= 400 {
+        fail NoRelease { why: "the answer was HTTP ${answer.status}" }
+    }
+    for header in answer.headers {
+        if std.text.lower(header.0) == "location" && header.1.split("/releases/tag/v").get_cloned(1) is .Some(version) {
+            let _ = semver.Version.parse(version) catch { semver.Error { .. } => fail NoRelease { why: "'$version' isn't a version" } }
+            return version
+        }
+    }
+    fail NoRelease { why: "nothing has been released" }
+}
+
+fn is_newer(candidate: str, current: str) -> bool {
+    try { semver.Version.parse(candidate)? > semver.Version.parse(current)? } catch { semver.Error { .. } => false }
+}

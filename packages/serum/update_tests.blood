@@ -1,0 +1,141 @@
+/// serum — updates (pi `test/version-check.test.ts`, and the managed installs of `test/package-command-paths.test.ts`).
+/// `scripts/try_install.py` does a whole install and update with a real binary.
+namespace serum
+
+const INSTALLED: str = "/home/me/.serum/agent/install"
+
+/// Runs from `path`. Keeps the commands it's given, and ends them with `code`.
+layer Process.At(path: str, code: u8, move ran: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Command>>>): std.sys.Process needs { std.sys.Process } {
+    fn self_path() -> str fails { std.sys.IoError } { path.clone() }
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        ran.with_mutex { all => all.push(cmd.clone()) }
+        std.sys.Output { status: .Code { code }, stdout: "", stderr: "" }
+    }
+
+    ..
+}
+
+fn released(tag: str) -> serum.ai.Fetched {
+    serum.ai.Fetched { status: 302, headers: [("Location", "https://github.com/sourceblender/serum/releases/tag/$tag")] }
+}
+
+struct Tried { code: u8 = 0, newer: Option<str> = .None, out: str, err: str, ran: Vec<std.sys.Command>, asked: u64 }
+
+/// What the releases page answers, and how `serum update` is run.
+struct Trial {
+    answers: Vec<serum.ai.Fetched>,
+    args: UpdateArgs = UpdateArgs { target: "", itself: false, force: false },
+    vars: Vec<(str, str)> = [],
+    managed: bool = true,
+    /// How the installer ends.
+    code: u8 = 0,
+    /// The check of a chat that opens, in place of the command.
+    at_start: bool = false,
+}
+
+fn try_update(t: Trial) -> Tried needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let ran = std.sync.Shared.new_mutex<Vec<std.sys.Command>>([])
+    defer std.sync.Shared.release_mutex(move ran)
+    let program = "$INSTALLED/releases/$VERSION/serum"
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from(t.vars)?), std.sys.Stdio.Capture, serum.ai.Fetch.Canned(t.answers.clone(), asked.share()), Process.At(program, t.code, ran.share()) } {
+        put(program, "")?
+        if t.managed { put("$INSTALLED/managed-install.json", "{}")? }
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let newer = if t.at_start { newer_release(stop.token()) } else { Option<str>.None }
+        let ended = if t.at_start { 0u8 } else { update(t.args)? }
+        Tried {
+            code: ended, newer,
+            out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()?,
+            ran: ran.with_mutex { all => all.clone() }, asked: asked.with_mutex { all => all.len() },
+        }
+    }
+}
+
+test "update: versions compare as semver does" {
+    assert is_newer("0.70.6", "0.70.5")
+    assert !is_newer("0.70.5", "0.70.5")
+    assert !is_newer("0.70.4", "0.70.5")
+    assert is_newer("5.0.0-beta.20", "5.0.0-beta.9")
+    assert is_newer("0.10.0", "0.9.0")
+    assert !is_newer("latest", "0.1.0")
+}
+
+test "update: the newest version is in the address that GitHub answers with" {
+    assert release_in(released("v1.2.3"))? == "1.2.3"
+    for answer in [
+        serum.ai.Fetched { status: 302, headers: [("location", "https://github.com/sourceblender/serum/releases")] },
+        serum.ai.Fetched { status: 302, headers: [("location", "https://github.com/sourceblender/serum/releases/tag/v1.2.3;rm")] },
+        serum.ai.Fetched { status: 404 },
+        serum.ai.Fetched { failure: .Some("offline") },
+    ] {
+        let found: Option<str> = try release_in(answer)
+        assert found.is_none()
+    }
+}
+
+test "update: a newer release is installed by the script of this one" {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        let tried = try_update(Trial { answers: [released("v99.0.0")] })?
+        assert tried.code == 0 && tried.out.contains("Updated serum from $VERSION to 99.0.0")
+        assert tried.ran.len() == 1 && tried.ran[0].program == "/bin/sh"
+        assert tried.ran[0].args == ["$INSTALLED/releases/$VERSION/install.sh", "--version", "99.0.0", "--root", INSTALLED, "--no-link"]
+    }
+}
+
+test "update: nothing runs when this is the newest, or none is known" {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        let same = try_update(Trial { answers: [released("v$VERSION")] })?
+        assert same.code == 0 && same.ran.is_empty() && same.out.contains("already up to date")
+        let silent = try_update(Trial { answers: [serum.ai.Fetched { failure: .Some("no route") }] })?
+        assert silent.code == 1 && silent.ran.is_empty() && silent.err.contains("no route") && silent.asked == 3
+        let offline = try_update(Trial { answers: [released("v99.0.0")], vars: [("SERUM_OFFLINE", "1")] })?
+        assert offline.code == 1 && offline.asked == 0
+    }
+}
+
+test "update: a transient failure is asked again" {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        let tried = try_update(Trial { answers: [serum.ai.Fetched { failure: .Some("reset") }, serum.ai.Fetched { status: 503 }, released("v99.0.0")] })?
+        assert tried.code == 0 && tried.asked == 3 && tried.ran.len() == 1
+    }
+}
+
+test "update: a failed one says that the old version is still there" {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        let tried = try_update(Trial { answers: [released("v99.0.0")], code: 1 })?
+        assert tried.code == 1 && tried.err.contains("$VERSION is still here") && tried.out.is_empty()
+    }
+}
+
+test "update: a serum that the installer didn't put there doesn't touch itself" {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        let tried = try_update(Trial { answers: [released("v99.0.0")], managed: false })?
+        assert tried.code == 1 && tried.ran.is_empty() && tried.asked == 0 && tried.err.contains("didn't come from the installer")
+    }
+}
+
+test "update: --force and other targets are refused" {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        let forced = try_update(Trial { answers: [released("v99.0.0")], args: UpdateArgs { target: "self", itself: false, force: true } })?
+        assert forced.code == 1 && forced.ran.is_empty() && forced.err.contains("Run the installer again")
+        let other = try_update(Trial { answers: [released("v99.0.0")], args: UpdateArgs { target: "npm:thing", itself: false, force: false } })?
+        assert other.code == 1 && other.ran.is_empty()
+    }
+}
+
+test "update: a chat asks once, and only an install that wants to know" {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        assert try_update(Trial { answers: [released("v99.0.0")], at_start: true })?.newer == .Some("99.0.0")
+        assert try_update(Trial { answers: [released("v$VERSION")], at_start: true })?.newer.is_none()
+        let failed = try_update(Trial { answers: [serum.ai.Fetched { failure: .Some("reset") }], at_start: true })?
+        assert failed.newer.is_none() && failed.asked == 1 && failed.err.is_empty()
+        for name in ["SERUM_SKIP_VERSION_CHECK", "SERUM_OFFLINE"] {
+            assert try_update(Trial { answers: [released("v99.0.0")], vars: [(name.clone(), "1")], at_start: true })?.asked == 0
+        }
+        assert try_update(Trial { answers: [released("v99.0.0")], managed: false, at_start: true })?.asked == 0
+        assert try_update(Trial { answers: [released("v99.0.0")], vars: [("SERUM_SKIP_VERSION_CHECK", "1")] })?.code == 0
+    }
+}

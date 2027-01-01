@@ -41,5 +41,5 @@ come back when you want to know why. [the site](https://sourceblender.github.io/
 ## work on it
 
 [CONTRIBUTING.md](../CONTRIBUTING.md) has the workflow. [AGENTS.md](../AGENTS.md) has the porting
-rules, for agents and for people who port like one. security reports go through
+rules, for agents and for people who port like one. [RELEASING.md](RELEASING.md) is how a version gets out. security reports go through
 [SECURITY.md](../SECURITY.md), never a public issue.

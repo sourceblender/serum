@@ -66,6 +66,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
 - `/export` in `serum chat` saves the conversation as an HTML page, or the current branch as JSONL. `export_html`
   does the page in RPC.
 - `--mode rpc` (or `serum rpc`) takes prompts, `abort`, and changes of model and thinking level as JSONL.
+- `install.sh` installs a released Serum without Blood, and `serum update` brings in the newest release. `serum chat` says when
+  there is one; `SERUM_SKIP_VERSION_CHECK` or `SERUM_OFFLINE` keeps it from looking.
 - CI that installs Blood 0.0.28 and runs `blood test`, `blood check`, and
   `blood lint`.
 - Port plan, capability checklist, and open-source repository files.
