@@ -535,7 +535,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     scripted model, heard the same 19 events in the same order. pi's `permission-gate.ts` runs unchanged. The loop
     waits for earlier events to be heard before it asks for a tool call, a result or a request, as pi does.
   - Content that isn't a list (pi `test/suite/lax-message-content.test.ts`): `null` or nothing is an empty list, and a
-    field that a `tool_result` handler makes `null` stays what the tool said. Different: plain text counts as text, in a
+    field that a `tool_result` handler makes `null` stays what the tool said, but for `structuredContent`. Different: plain text counts as text, in a
     reply of an old session and from a tool. pi 1.12.0 fails on it or loses it. An unknown block is always left out,
     where pi sends it to chat models as an image without data.
   - `pi.exec` (pi `core/exec.ts`), timers, `AbortController`, `console` and the `signal` of a tool and of `ctx`. Twelve
