@@ -1518,7 +1518,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/update.blood` and `resources/store.blood`, **`serum update` for packages**, from pi's
   `package-manager-cli.ts` and `core/package-manager.ts` at `65caf26a5a`, the store's part adapted from pi-blood at `29ad5c4`.
   A project's packages are updated only after a saved yes or with `--approve`, and nobody is asked.
-  - Different: `serum update --all --force` is refused before it does anything. pi updates the packages first.
+  - Different: `serum update --force` is refused before anything changes, whatever it's for. pi updates packages first, or
+    only them without a word about the flag.
   - Different: unknown options and missing values are reported by Blood's `cli`, in its words.
   - Not there yet: `--models`.
 - 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
