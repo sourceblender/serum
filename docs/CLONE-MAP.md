@@ -599,11 +599,20 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what's wrong with a path an extension brings is said on stderr; pi shows that only on its own screen.
   - Different: the `baseDir` in the `sourceInfo` of such a skill is its own folder, pi's is the extension's.
   - Not here yet: `themePaths`, which are left out without a word, and the reason `reload`.
+  - `serum chat -e` (pi `interactive-mode.ts`, `agent-session-runtime.ts`): six cases in a real terminal (a prompt and a
+    command, a first prompt, `/resume`, SIGTERM, and a `session_start` or `session_shutdown` that never returns). pi
+    1.12.0 and Serum told the extension the same events, with the same fields, in the same order.
+  - Different on purpose: what an extension prints is a line of the conversation on screen; pi writes it over its screen.
+    When a `session_start` never returns, pi no longer reacts to keys; in Serum a second Ctrl+C leaves. SIGTERM ends
+    with 143, pi's with 0.
+  - Different: when the session chosen in `/resume` can't be read, the old one ends and starts again for the extension,
+    because Serum closes a chat before it opens the next. pi reads the file first.
+  - Not here yet in `serum chat`: `ctx.ui`, the reasons `new`, `fork` and `reload`, and completion of commands.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
     `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager`, a
-    silent `ui` and, in `before_agent_start`, `getSystemPrompt`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
+    silent `ui` and, in `before_agent_start`, `getSystemPrompt`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
