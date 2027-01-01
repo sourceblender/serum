@@ -1,0 +1,180 @@
+/// `/mcp` in the chat (pi `mcp-manager-view.test.ts` and `suite/agent-session-mcp-oauth.test.ts`).
+namespace serum
+
+/// Chooses `choice` from every list, and notes what was asked.
+layer Inquiry.Chooser(choice: str, asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Inquiry {
+    fn ask(what: serum.extensions.Ask, _hidden: bool, mut _interrupt: Interrupt) -> serum.extensions.Reply {
+        if what is .Choose { title, options, .. } { asked.with_mutex { all => all.push("$title: ${std.text.join(options, "/")}") } }
+        if choice.is_empty() { .Cancelled } else { .Chosen(choice.clone()) }
+    }
+}
+
+/// A server with one tool, for those who signed in.
+layer serum.mcp.Web.ForMembers: serum.mcp.Web needs { std.sys.Fs } {
+    fn ask(ask: serum.mcp.Ask, heard: std.sync.Channel<serum.mcp.Heard>, _stop: std.tasks.CancelToken) {
+        let token = if ask.client is .Some(client) { client.saved_token() ?? "" } else { "" }
+        if token != "good" {
+            let _ = heard.send(guarded_answer(ask))
+            return
+        }
+        let asked = std.json.Value.parse(ask.body) catch { std.json.Bad { .. } => return }
+        let .Some(id) = saved_field(asked, "id") else { return }
+        let result = match serum.ai.field_text(asked, "method") ?? "" {
+            "initialize" => r#"{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}"#,
+            _ => r#"{"tools":[{"name":"look","inputSchema":{"type":"object"}}]}"#,
+        }
+        let line = std.bytes.Bytes.new()
+        line.push_str("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":$result}")
+        let _ = heard.send(.Line { bytes: line })
+    }
+
+    fn tell(_ask: serum.mcp.Ask, _stop: std.tasks.CancelToken) -> serum.mcp.Told {
+        serum.mcp.Told {}
+    }
+}
+
+/// What `/mcp` says for each of `commands` in a chat whose `mcp.json` has `entries`, with LOG for a file there. `choice`
+/// is the answer when it asks for a server. `start` connects to the servers, and
+/// `lose` waits until one is gone.
+fn mcp_chat(entries: str, commands: Vec<str>, choice: str = "", keys: str = "") -> (Vec<str>, Vec<str>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    let home = std.r#test.TempDir.with_prefix("serum-mcp-chat")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "mcp.json"), "{\"mcpServers\":{${entries.replace("LOG", std.path.join(home.path(), "log"))}}}")?
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    let asked = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let trouble = std.sync.Shared.new_mutex<str>("")
+    defer std.sync.Shared.release_mutex(move trouble)
+    let done: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move done)
+    let said: Vec<str> = []
+    provide {
+        std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Fetch.Offline, serum.signer.Signer.None,
+        serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.ForMembers, serum.mcp.Desk.Simple, Config.Fixed(small_config()),
+        Show.Troubles(trouble), Hands.Pretend(keys, done), Inquiry.Chooser(choice, asked),
+    } {
+        let talk = open_talk(RunOptions { overrides: small_config(), session: SessionAsk { unsaved: true } })?
+        provide { serum.mcp.Fleet.Live(talk.servers.plan.clone()) } {
+            let interrupt = Interrupt.watch()?
+            let over = std.tasks.CancelSource.new()
+            defer over.close()
+            scope {
+                let token = over.token()
+                let following = fork { serum.mcp.Fleet.follow(token) }
+                for command in commands {
+                    if command == "start" { serum.mcp.Fleet.connect(.None) }
+                    else if command == "lose" {
+                        for _ in 0..500 {
+                            if serum.mcp.Fleet.states().any({ state => state.is_lost }) { break }
+                            let _ = try std.tasks.sleep(std.time.millis(10))
+                        }
+                    }
+                    else { said.push(talk.about_servers(command, mut interrupt).replace(home.path(), "~")) }
+                }
+                over.cancel()
+                following.join_ok()
+            }
+            let _ = interrupt.close()?
+        }
+    }
+    (said, asked.with_mutex { all => all.clone() })
+}
+
+const MEMBERS: str = r#""members":{"url":"https://mcp.example.com/mcp","exposure":"deferred"}"#
+
+test "/mcp lists the servers with their state, those that need the user first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let entries = std.text.join([
+            "\"ready\":${docs_entry("LOG")}", r#""off":{"command":"true","enabled":false}"#, r#""broken":{"command":"/nowhere/server"}"#, MEMBERS,
+            r#""unused":{"command":"true","exposure":"hidden"}"#, r#""bad":{}"#,
+        ], ",")
+        let (said, _) = mcp_chat(entries, ["", "start", "", "nonsense", "login members twice"])?
+        std.test.assert_eq_str("before", said[0], std.text.join([
+            "MCP servers", "  broken: connecting… · codemode · global", "  members: connecting… · deferred · global", "  ready: connecting… · direct · global",
+            "  off: disabled · codemode · global", "  unused: not started, nothing may use it · hidden · global", "  config error: ~/.serum/agent/mcp.json: server \"bad\" needs either \"command\" (stdio) or \"url\" (streamable HTTP)",
+        ], "\n"))
+        std.test.assert_eq_str("after", said[1], std.text.join([
+            "MCP servers", "  members: needs sign-in · deferred · global", "    run /mcp login members", "  broken: failed · codemode · global", "    could not start /nowhere/server: No such file or directory",
+            "  ready: connected · 4 tools · direct · global", "  off: disabled · codemode · global", "  unused: not started, nothing may use it · hidden · global", "  config error: ~/.serum/agent/mcp.json: server \"bad\" needs either \"command\" (stdio) or \"url\" (streamable HTTP)",
+        ], "\n"))
+        assert said[2] == MCP_USAGE && said[3] == MCP_USAGE
+        std.test.assert_eq_str("none", mcp_chat("", [""])?.0[0], "No MCP servers configured. Add them to ~/.serum/agent/mcp.json or .serum/mcp.json.")
+    }
+}
+
+test "/mcp signs in to a server, which then has its tools, and out again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let code = "HOME?code=x&state=STATE\r"
+        let (said, asked) = mcp_chat(MEMBERS, ["start", "login", "", "logout members", "", "logout"], "", code)?
+        std.test.assert_eq_str("in and out", std.text.join(said, "|"), std.text.join([
+            "Signed in to MCP server \"members\" (1 tool).", "MCP servers\n  members: connected · 1 tool · deferred · global",
+            "Signed out of MCP server \"members\".", "MCP servers\n  members: needs sign-in · deferred · global\n    run /mcp login members",
+            "No stored credentials for MCP server \"members\".",
+        ], "|"))
+        assert asked.is_empty()
+        // Given up, nothing changes.
+        let (said, _) = mcp_chat(MEMBERS, ["start", "login members", ""], "", "\u{3}")?
+        std.test.assert_eq_str("given up", std.text.join(said, "|"), "$LOGIN_STOPPED|MCP servers\n  members: needs sign-in · deferred · global\n    run /mcp login members")
+    }
+}
+
+test "/mcp connects to a server again, and asks which when that isn't clear" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let two = "\"one\":${docs_entry("LOG")},\"two\":${docs_entry("LOG")}"
+        let (said, asked) = mcp_chat(two, ["start", "reconnect two", "reconnect", "login", "login one", "reconnect nobody"], "one")?
+        std.test.assert_eq_str("again", std.text.join(said, "|"), std.text.join([
+            "Reconnected to MCP server \"two\" (connected · 4 tools).", "Reconnected to MCP server \"one\" (connected · 4 tools).",
+            "No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do.", "No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do.",
+            "No MCP server named \"nobody\".",
+        ], "|"))
+        std.test.assert_eq_str("asked", std.text.join(asked, "|"), "MCP server: one/two")
+        // One that failed is meant without a name.
+        let (said, asked) = mcp_chat("\"one\":${docs_entry("LOG")},\"broken\":{\"command\":\"/nowhere/server\"}", ["start", "reconnect", "reconnect one"])?
+        std.test.assert_eq_str("broken", std.text.join(said, "|"), "MCP server \"broken\" failed to connect: could not start /nowhere/server: No such file or directory|Reconnected to MCP server \"one\" (connected · 4 tools).")
+        assert asked.is_empty()
+        // Nobody chose.
+        std.test.assert_eq_str("stays", mcp_chat(two, ["start", "reconnect"])?.0[0], "Cancelled")
+    }
+}
+
+test "/mcp is for the servers, unless an extension has a command of that name" {
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    defer std.sync.Channel.release(move prompts)
+    defer std.sync.Sink.release(move sink)
+    for (text, has_own, want) in [
+        ("/mcp", false, "servers:"), ("/mcp  login docs ", false, "servers:login docs"), ("/mcpx", false, "prompt:/mcpx"), ("/mcp login docs", true, "prompt:/mcp login docs"),
+    ] {
+        let screen = ChatScreen { editing: true, has_own_mcp: has_own }
+        submit_chat(mut screen, text, sink, active)
+        release_chat(active)
+        let got = match prompts.try_recv() {
+            .Ok(.Mcp(asked)) => "servers:$asked",
+            .Ok(.Prompt(prompt)) => "prompt:$prompt",
+            _ => "",
+        }
+        std.test.assert_eq_str(text, got, want)
+    }
+}
+
+test "/mcp says when a server is gone, and means that one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // It ends after saying which tools it has, but only the first time.
+        let once = DOCS_SERVER.replace("\n  esac\n", "\n  esac\n  case \"$$line\" in *tools/list*) [ -e \"$$1.again\" ] || { touch \"$$1.again\"; exit 0; } ;; esac\n")
+        assert once != DOCS_SERVER
+        let entries = "\"docs\":${docs_entry("LOG")},\"shaky\":${docs_entry("LOG").replace(json_string(DOCS_SERVER), json_string(once))}"
+        let (said, asked) = mcp_chat(entries, ["start", "lose", "", "reconnect", ""])?
+        std.test.assert_eq_str("gone", std.text.join(said, "|"), std.text.join([
+            "MCP servers\n  shaky: disconnected, reconnects on next call · direct · global\n  docs: connected · 4 tools · direct · global",
+            "Reconnected to MCP server \"shaky\" (connected · 4 tools).",
+            "MCP servers\n  docs: connected · 4 tools · direct · global\n  shaky: connected · 4 tools · direct · global",
+        ], "|"))
+        assert asked.is_empty()
+    }
+}
