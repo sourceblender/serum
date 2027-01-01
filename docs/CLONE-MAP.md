@@ -655,7 +655,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `ctx.model` leaves out `headers`, and `contextWindow` or `maxTokens` when nobody reported them.
   - 2027-01-01 · `message_end` (pi `agent-session.ts`, `extensions/runner.ts`): what a handler gives back, or changes in
     the message it was given, takes the message's place in the events, the session, the next request and the tool calls
-    that run. `message_end_tests.blood` replays twenty-one runs of `fixtures/enders.ts` recorded from pi 1.12.0.
+    that run. `message_end_tests.blood` replays nineteen runs of `fixtures/enders.ts` recorded from pi 1.12.0.
   - Different: a message changed during `message_start` or `message_update` stays as it was. In pi it is the run's own.
   - Different: a reply that a handler builds without a `stopReason` ends with `stop`. Pi leaves it out. Keys that pi
     doesn't know are dropped.
