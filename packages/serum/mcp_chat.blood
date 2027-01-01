@@ -1,0 +1,148 @@
+/// `/mcp` in the chat: how the MCP servers are doing, and signing in to them, signing out and connecting again (pi's command
+/// in `extensions/mcp/index.ts`).
+namespace serum
+
+/// What is said when the user doesn't choose a server.
+const NO_SERVER_CHOSEN: str = "Cancelled"
+
+const MCP_USAGE: str = "Usage: /mcp, /mcp login [server], /mcp logout [server], /mcp reconnect [server]"
+
+/// A server of this conversation, and how it is doing if it was started.
+struct ListedServer {
+    server: serum.mcp.Server,
+    state: Option<serum.mcp.ServerState> = .None,
+}
+
+/// How it is doing in a few words, and how soon that needs the user: 0 comes first.
+fn ListedServer.now(one: ListedServer) -> (str, u64) {
+    if !one.server.enabled { return ("disabled", 5) }
+    let .Some(state) = one.state else { return ("not started, nothing may use it", 5) }
+    if state.needs_sign_in { return ("needs sign-in", 0) }
+    if state.is_lost { return ("disconnected, reconnects on next call", 2) }
+    if state.is_connected {
+        let (tools, resources) = (if state.tools == 1 { "1 tool" } else { "${state.tools} tools" }, if state.has_resources { " · resources" } else { "" })
+        return ("connected · $tools$resources", 4)
+    }
+    if state.was_tried { ("failed", 1) } else { ("connecting…", 3) }
+}
+
+/// Where it comes from.
+fn ListedServer.source(one: ListedServer, is_brought: bool) -> str {
+    if is_brought { one.server.file.clone() }
+    else if !one.server.changed_in.is_empty() { "global, project override" }
+    else if one.server.is_project { "project" }
+    else { "global" }
+}
+
+/// All servers, those of extensions last.
+fn TalkServers.all_now(s: TalkServers) -> Vec<(ListedServer, str)> needs { serum.mcp.Fleet } {
+    let states = serum.mcp.Fleet.states()
+    let all: Vec<(ListedServer, str)> = []
+    let brought = if s.plan.fixed < s.plan.servers.len() { s.plan.servers.slice(s.plan.fixed, s.plan.servers.len()) } else { [] }
+    for (servers, is_brought) in [(s.listed.clone(), false), (brought, true)] {
+        for server in servers {
+            let one = ListedServer { server: server.clone(), state: states.filter({ state => state.server == server.name }).get_cloned(0) }
+            all.push((one.clone(), one.source(is_brought)))
+        }
+    }
+    all
+}
+
+/// What `/mcp` alone shows. Servers that need the user come first.
+fn TalkServers.listing(s: TalkServers) -> str needs { serum.mcp.Fleet } {
+    if s.is_off { return "MCP is off (--no-mcp)" }
+    let all = s.all_now()
+    if all.is_empty() && s.problems.is_empty() {
+        return "No MCP servers configured. Add them to ${std.path.join(s.home, "mcp.json")} or .serum/mcp.json."
+    }
+    std.sort.sort_by_key(mut all, { one => (one.0.now().1, one.0.server.name.clone()) })
+    let lines: Vec<str> = ["MCP servers"]
+    for (one, source) in all {
+        let (words, _) = one.now()
+        lines.push("  ${one_line(one.server.name)}: $words · ${one.server.exposure.name()} · ${one_line(source)}")
+        let .Some(state) = one.state else { continue }
+        if state.needs_sign_in { lines.push("    ${sign_in_hint(one.server.name, state.provider)}") }
+        else if !state.is_connected { for line in state.error.lines() { lines.push("    ${one_line(line)}") } }
+    }
+    for problem in s.problems { lines.push("  config error: ${one_line(problem)}") }
+    std.text.join(lines, "\n")
+}
+
+fn sign_in_hint(name: str, provider: str) -> str {
+    if provider.is_empty() { "run /mcp login ${one_line(name)}" } else { "run /login ${one_line(provider)}" }
+}
+
+/// Which servers a command is for, and what it says when there are none.
+struct ServerChoice {
+    able: Vec<str>,
+    /// Those that wait for it.
+    wanted: Vec<str>,
+    none: str,
+}
+
+/// The server `name`, or the one that is meant without a name. The user is asked when there is more than one.
+fn ServerChoice.pick(choice: ServerChoice, name: str, known: Vec<str>, mut interrupt: Interrupt) -> Result<str, str> needs { Inquiry } {
+    if !name.is_empty() {
+        if !known.contains(name) { return .Err("No MCP server named \"${one_line(name)}\".") }
+        return if choice.able.contains(name) { .Ok(name.clone()) } else { .Err(choice.none.clone()) }
+    }
+    if choice.able.is_empty() { return .Err(choice.none.clone()) }
+    if choice.able.len() == 1 { return .Ok(choice.able[0].clone()) }
+    if choice.wanted.len() == 1 { return .Ok(choice.wanted[0].clone()) }
+    let .Some(at) = choose_one("MCP server", choice.able.map { one => one_line(one) }, mut interrupt) else { return .Err(NO_SERVER_CHOSEN) }
+    .Ok(choice.able[at].clone())
+}
+
+/// Does what `/mcp` says, with `asked` after it, and gives what to say.
+fn Talk.about_servers(mut t: Talk, asked: str, mut interrupt: Interrupt) -> str needs { serum.extensions.Engine, Show, Inquiry, Hands, serum.mcp.Fleet, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    t.renew_servers()
+    let words = asked.split(" ").filter { word => !word.is_empty() }
+    if words.is_empty() { return t.servers.listing() }
+    let name = if words.len() > 1 { words[1].clone() } else { "" }
+    if words.len() > 2 || !["login", "logout", "reconnect"].to_vec().contains(words[0]) { return MCP_USAGE }
+    let all = t.servers.all_now().map { one => one.0.clone() }
+    let known = all.map { one => one.server.name.clone() }
+    let started = all.filter { one => one.state.is_some() }
+    let plan = t.servers.plan
+    let mine = if words[0] == "reconnect" { started } else {
+        started.filter { one => one.server.enabled && serum.mcp.client_of(one.server, plan.environment).is_some() }
+    }
+    let choice = ServerChoice {
+        able: mine.map { one => one.server.name.clone() },
+        wanted: mine.filter({ one =>
+            let .Some(state) = one.state else { return false }
+            if words[0] == "reconnect" { state.is_lost || state.was_tried && !state.is_connected && !state.needs_sign_in } else { state.needs_sign_in }
+        }).map { one => one.server.name.clone() },
+        none: if words[0] == "reconnect" { "No enabled MCP server to reconnect." } else { "No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do." },
+    }
+    let name = match choice.pick(name, known, mut interrupt) {
+        .Ok(name) => name.clone(),
+        .Err(why) => return why.clone(),
+    }
+    let server = mine.filter({ one => one.server.name == name })[0].server.clone()
+    if words[0] == "reconnect" { return t.servers.connect_again(name, interrupt.token()) ?? "Reconnected to MCP server \"${one_line(name)}\" (${t.servers.words_of(name)})." }
+    let .Some(client) = serum.mcp.client_of(server, plan.environment) else { return choice.none }
+    if words[0] == "logout" {
+        let was_there = client.sign_out() catch { serum.mcp.LoginTrouble { why } => return "Could not sign out of MCP server \"${one_line(name)}\": $why" }
+        // It notices that the login is gone.
+        let _ = t.servers.connect_again(name, interrupt.token())
+        return if was_there { "Signed out of MCP server \"${one_line(name)}\"." } else { "No stored credentials for MCP server \"${one_line(name)}\"." }
+    }
+    let (outcome, by_key) = watch_sign_in(SignIn.Server { server, client, folder: plan.folder.clone(), environment: plan.environment.clone() }, ACCOUNT_SECONDS, mut interrupt)
+    interrupt.look()
+    if outcome.is_good && t.servers.connect_again(name, interrupt.token()) is .Some(why) { return "Signed in, but $why" }
+    if !outcome.is_good && (by_key || interrupt.stopped) { LOGIN_STOPPED } else { outcome.text }
+}
+
+/// Opens a new connection to `name`, and gives why if that fails.
+fn TalkServers.connect_again(_s: TalkServers, name: str, stop: std.tasks.CancelToken) -> Option<str> needs { serum.mcp.Fleet } {
+    try { serum.mcp.Fleet.reconnect(name, .Some(stop))? } catch { serum.mcp.Failed { why, .. } => return .Some(why) }
+    .None
+}
+
+fn TalkServers.words_of(s: TalkServers, name: str) -> str needs { serum.mcp.Fleet } {
+    for (one, _) in s.all_now() {
+        if one.server.name == name { return one.now().0 }
+    }
+    ""
+}

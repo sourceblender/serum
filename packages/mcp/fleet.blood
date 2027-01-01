@@ -44,6 +44,10 @@ pub struct ServerState {
     pub needs_sign_in: bool = false,
     /// The model provider whose login it needs then. Empty when it has a sign-in of its own.
     pub provider: str = "",
+    /// It was connected, but isn't any more. The next call connects it again.
+    pub is_lost: bool = false,
+    /// How many tools it has, hidden ones included.
+    pub tools: u64 = 0,
     /// It shares resources, and its settings don't hide it from the model.
     pub has_resources: bool = false,
     pub error: str = "",
@@ -100,6 +104,8 @@ pub shareable service Fleet {
     fn call(server: str, tool: str, args: str, steps: std.sync.Channel<str>, signal: Option<std.tasks.CancelToken>) -> mcp.client.ToolResult fails { Failed };
     /// Asks `server` something, connecting first when there is no connection.
     fn ask(server: str, question: Question, signal: Option<std.tasks.CancelToken>) -> std.json.Value fails { Failed };
+    /// Leaves the connection that `server` has, and opens a new one. Calls that the old one still has finish there.
+    fn reconnect(server: str, signal: Option<std.tasks.CancelToken>) fails { Failed };
     /// Ends every connection. Otherwise that happens when the layer ends.
     fn close(signal: Option<std.tasks.CancelToken>);
 }
@@ -147,6 +153,19 @@ pub layer Fleet.Live(plan: Plan): Fleet needs { std.sys.Clock, std.sys.Process, 
         ask_server(rooms, now, server, question, signal)?
     }
 
+    fn reconnect(server: str, signal: Option<std.tasks.CancelToken>) fails { Failed } {
+        let (rooms, now) = rooms_of(house)
+        defer hand_back(move rooms)
+        for at in 0..now.servers.len() {
+            if now.servers[at].name == server && !is_given_up(rooms, at) {
+                leave_room(rooms, at, std.sync.Shared.with_mutex(rooms[at]) { mut room => room.current }, signal)
+                let _ = ready(rooms, now, at, signal)?
+                return
+            }
+        }
+        fail Failed { reason: Reason.Broken, why: "no MCP server \"$server\"" }
+    }
+
     fn close(signal: Option<std.tasks.CancelToken>) {
         let (rooms, _) = rooms_of(house)
         defer hand_back(move rooms)
@@ -176,6 +195,11 @@ pub layer Fleet.None: Fleet {
 
     fn ask(server: str, question: Question, signal: Option<std.tasks.CancelToken>) -> std.json.Value fails { Failed } {
         fail Failed { reason: Reason.Broken, why: "there is no MCP server \"$server\"" }
+    }
+
+    fn reconnect(server: str, signal: Option<std.tasks.CancelToken>) fails { Failed } {
+        let _ = signal
+        fail Failed { reason: Reason.Broken, why: "no MCP server \"$server\"" }
     }
 
     fn close(signal: Option<std.tasks.CancelToken>) {}
@@ -318,12 +342,21 @@ fn connect_all(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, si
 fn states_of(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>) -> Vec<ServerState> {
     let states: Vec<ServerState> = []
     for at in 0..rooms.len() {
-        let (is_given_up, state) = std.sync.Shared.with_mutex(rooms[at]) { mut room => (room.is_given_up, room.state.clone()) }
+        let (is_given_up, state) = std.sync.Shared.with_mutex(rooms[at]) { mut room => (room.is_given_up, room.news()) }
         if !is_given_up {
             states.push(state)
         }
     }
     states
+}
+
+/// Its state, as it is at this moment.
+fn Room.news(mut r: Room) -> ServerState {
+    let is_lost = false
+    for c in r.connections {
+        if c.number == r.current && c.is_gone { is_lost = true }
+    }
+    ServerState { is_lost: is_lost && r.state.is_connected, tools: r.tools.len(), ..r.state.clone() }
 }
 
 fn tools_of(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan) -> Vec<ServedTool> {

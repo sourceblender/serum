@@ -12,6 +12,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
+- OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
+  lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
@@ -33,6 +37,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Open the model picker with `/model` or Ctrl+L. An exact name switches immediately and a partial name starts a search.
+  Browse cached models while catalogs refresh. Tab switches between Scoped and All. Enter selects for this session,
+  and Ctrl+S saves the default and adds it to an existing scope. If the provider loses its key while the picker
+  is open, the current model and default stay unchanged.
 - Remap or disable `/scoped-models` shortcuts in `keybindings.json`. The picker shows active shortcuts,
   supports page navigation and keeps the cursor on the same row after a keyboard toggle.
 - Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.
@@ -54,7 +62,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
 - Every reply of a model says how long it took (`durationMs`), in `--mode json`, over RPC and in the session's file.
 - `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
-  choosing the model and how hard it thinks, summing up, retries, and shell commands of your own. It opens without a model too.
+  choosing the model and how hard it thinks, summing up, retries, shell commands of your own, and changing to
+  another session. It opens without a model too.
 
 ### Fixed
 
