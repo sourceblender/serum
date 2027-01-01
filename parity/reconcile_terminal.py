@@ -47,6 +47,15 @@ KEYS = {
     "alt+left": (b"one two\x1b[1;3Dx\r", "one xtwo"),
     "alt+right": (b"one two\x01\x1b[1;3Cx\r", "onex two"),
     "backslash enter": (b"one\\\rtwo\r", "one\ntwo"),
+    "typed folder": ((b"fix src/", b"\r"), "fix src/"),
+    "typed dot": ((b"what is in .", b"\r"), "what is in ."),
+    "tab folder": ((b"see ~/sr", b"\t\r"), "see ~/src/"),
+    "exact command": ((b"/plan", b"\r"), "Exact plan.\n"),
+    "backspace command": ((b"/plan-", b"\x7f\r"), "Exact plan.\n"),
+    "later slash": ((b"first\n/pla", b"\r"), "first\n/pla"),
+    "tab file": ((b"read ./sample-no", b"\t\r"), "read ./sample-note.txt"),
+    "at file": ((b"read @two", b"\t\r"), 'read "two words.txt"'),
+    "undo completion": ((b"read ./sample-no", b"\t\x1b[45;5u\r"), "read ./sample-no"),
     "multiline home": (b"older\x0abcd\x1b[Ha\r", "older\nabcd"),
     "multiline end": (b"older\x0aabc\x01\x1b[Fd\r", "older\nabcd"),
     "multiline ctrl+a": (b"older\x0abcd\x01a\r", "older\nabcd"),
@@ -93,10 +102,17 @@ def exercise(kind, binary, output):
 
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, tempfile.TemporaryDirectory() as path:
         root = Path(path)
+        (root / "two words.txt").write_text("fixture")
+        (root / "sample-note.txt").write_text("fixture")
+        (root / "src").mkdir()
+        (root / "src" / "file.txt").touch()
+        (root / ".hidden").touch()
         agent = root / "agent"
         agent.mkdir()
         (agent / "prompts").mkdir()
         (agent / "prompts" / "hello-template.md").write_text("Say the fixture greeting.\n")
+        (agent / "prompts" / "plan-all.md").write_text("All plans.\n")
+        (agent / "prompts" / "plan.md").write_text("Exact plan.\n")
         (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
             "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "api": "openai-completions", "apiKey": "fixture-only",
             "models": [{"id": "fixture-model", "contextWindow": 128000, "maxTokens": 8192}]}}}))
@@ -106,7 +122,8 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
+        matched = {"typed folder", "typed dot", "tab folder", "exact command", "backspace command", "later slash",
+                   "tab file", "at file", "undo completion", "undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
                    "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
                    "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
                    "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "boundary kill", "consecutive kills", "ctrl+y",
@@ -155,6 +172,10 @@ def exercise(kind, binary, output):
             assert alive, trace
             for name, (data, expected) in KEYS.items():
                 count = len(requests)
+                if isinstance(data, tuple):
+                    send(fd, data[0], trace, 0.5)
+                    send(fd, data[1][:1], trace, 0.5)
+                    data = data[1][1:]
                 alive = send(fd, data, trace)
                 actual = None if len(requests) == count else [
                     m["content"] for m in requests[-1]["messages"] if m["role"] == "user"
@@ -179,7 +200,12 @@ def exercise(kind, binary, output):
                 assert alive, trace
                 if alive:
                     count = len(requests)
-                    alive = send(fd, (command+"\r").encode(), trace, 0.8)
+                    if command == "/hello-template":
+                        send(fd, b"/hello-tem", trace, 0.5)
+                        send(fd, b"\t", trace, 0.5)
+                        alive = send(fd, b"\r", trace, 0.8)
+                    else:
+                        alive = send(fd, (command+"\r").encode(), trace, 0.8)
                     print(kind, command, "live" if alive else "exit", "requests", len(requests) - count)
                     if command == "/resume":
                         picker = b"Resume Session" if kind == "pi" else b"Resume a conversation"
@@ -207,6 +233,51 @@ def exercise(kind, binary, output):
                     recalled(fd, trace, b"\x1b[A", "resumed followup")
                     finish(pid, fd)
                     traces["continue"] = trace
+            for query, label, field, expected in (
+                (b"autocomplete", b"Autocomplete max items", "autocompleteMaxVisible", 7),
+                (b"padding", b"Editor padding", "editorPaddingX", 1),
+                (b"skill commands", b"Skill commands", "enableSkillCommands", False),
+            ):
+                pid, fd, trace, alive = start()
+                assert alive, trace
+                count = len(requests)
+                send(fd, b"/settings\r", trace, 0.8)
+                send(fd, query, trace)
+                send(fd, b"\r", trace)
+                assert label in trace and len(requests) == count, (kind, field)
+                saved = json.loads((agent / "settings.json").read_text())
+                assert saved[field] == expected, (kind, field, saved)
+                assert saved["autocompleteMaxVisible"] == 7
+                print(kind, field, saved[field])
+                send(fd, b"\x1b", trace)
+                finish(pid, fd)
+                traces[field] = trace
+            (agent / "keybindings.json").write_text(json.dumps({
+                "tui.editor.historyPrevious": "ctrl+p",
+                "tui.editor.historyNext": "ctrl+n",
+                "tui.editor.cursorLeft": ["f2"],
+                "tui.editor.cursorRight": [],
+            }))
+            pid, fd, trace, alive = start()
+            assert alive, trace
+            recalled(fd, trace, b"older", "older")
+            recalled(fd, trace, b"draft\x1bOQ\x10\x0ex", "drafxt")
+            recalled(fd, trace, b"ab\x1bOQ\x1b[Cx", "axb")
+            recalled(fd, trace, b"ab\x1b[Dx", "abx")
+            finish(pid, fd)
+            traces["bindings"] = trace
+            (agent / "keybindings.json").write_text(json.dumps({"tui.select.confirm": "f2"}))
+            pid, fd, trace, alive = start()
+            assert alive, trace
+            send(fd, b"read @two", trace)
+            recalled(fd, trace, b"", "read @two")
+            send(fd, b"/hello-tem", trace)
+            count = len(requests)
+            send(fd, b"\x1bOQ", trace, 0.8)
+            assert len(requests) == count, (kind, "confirmation submitted a command")
+            recalled(fd, trace, b"", "Say the fixture greeting.\n")
+            finish(pid, fd)
+            traces["confirm"] = trace
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)
