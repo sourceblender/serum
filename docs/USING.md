@@ -780,6 +780,10 @@ serum -p --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum -p --no-mcp "no servers at all"
 ```
 
+never want them? `"extensions": ["-builtin:mcp"]` in your settings turns servers off for good, and `-e builtin:mcp` brings them
+back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way. a trusted project's
+settings go over yours.
+
 a server may change its tools while you talk. the model has the new ones from its next request on.
 
 some servers also share things to read: pages, files, pictures. three tools find and read them, `list_mcp_resources`,
