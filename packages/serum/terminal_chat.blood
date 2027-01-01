@@ -31,6 +31,8 @@ enum ChatCommand {
     Prompt(str),
     /// A prompt with pictures. It is never a command.
     PromptWith { text: str, images: Vec<serum.ai.UserBlock> },
+    /// A command that the user runs. With `hidden` the model hears nothing of it.
+    Shell { command: str, hidden: bool },
     SelectModel(str),
     CycleModel(bool),
     CycleLevel,
@@ -457,6 +459,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                     },
                 }
             },
+            TranscriptRow.Shell(shell) => append_shell(mut lines, mut painted, shell, width, screen.expand_scripts),
             TranscriptRow.Note(text) => append_chat_lines(mut lines, text, width),
             _ => (),
         }
@@ -474,12 +477,15 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         match asked.ask {
             .Choose { title, options } => {
                 append_chat_lines(mut question_lines, title, width)
+                screen.questions.mouse.rows.clear()
+                while screen.questions.mouse.rows.len() < question_lines.len() { screen.questions.mouse.rows.push(options.len()) }
                 for at in 0..options.len() {
                     if at == screen.questions.cursor {
                         selected_line = question_lines.len()
                         selected_found = true
                     }
                     append_chat_lines(mut question_lines, "${if at == screen.questions.cursor { "› " } else { "  " }}${options[at]}", width)
+                    while screen.questions.mouse.rows.len() < question_lines.len() { screen.questions.mouse.rows.push(at) }
                 }
                 if options.is_empty() { question_lines.push("No options") }
             },
@@ -561,8 +567,12 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             body.text_untrusted(line)
         }
         if question is .Some(asked) {
+            screen.questions.mouse.top = 2 + above.len()
+            screen.questions.mouse.yes_visible = width >= 11 && question_end == question_lines.len()
+            let answer_top = screen.questions.mouse.top + question_end - screen.questions.scroll
             for at in screen.questions.scroll..question_end { body.text_untrusted(question_lines[at]) }
             if screen.questions.scroll > 0 || question_end < question_lines.len() {
+                answer_top += 1
                 body.text("${if screen.questions.scroll > 0 { "↑ more" } else { "" }}${if question_end < question_lines.len() { " ↓ more" } else { "" }} · PgUp/PgDn to read", .{ dim: true })
             }
             match asked.ask {
@@ -580,12 +590,11 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                     body.text("Enter answer · Esc/Ctrl+C cancel", .{ dim: true })
                 },
                 .Line { placeholder, .. } => {
-                    tui.text_input_themed(mut body, "extension-answer", mut screen.questions.line, terminal.sanitize_visible(placeholder), tui.TextInputOptions { height: .Fixed(1) })
+                    screen.questions.mouse.input.draw(mut body, screen.questions.line, answer_top, 1, placeholder)
                     body.text("Enter answer · Esc/Ctrl+C cancel", .{ dim: true })
                 },
                 .Lines { .. } => {
-                    screen.questions.line.sync_scroll(width.to_u16(), answer_rows.to_u16())
-                    tui.text_input_themed(mut body, "extension-lines", mut screen.questions.line, "", tui.TextInputOptions { height: .Fixed(answer_rows.to_u16()) })
+                    screen.questions.mouse.input.draw(mut body, screen.questions.line, answer_top, answer_rows, "")
                     body.text("Enter answer · Alt+Enter for newline · Esc/Ctrl+C cancel", .{ dim: true })
                 },
             }
@@ -612,7 +621,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             if screen.copied_until > screen.now_ns { body.text_untrusted(screen.copy_flash) } else if !screen.notice.is_empty() {
                 body.text_untrusted(terminal.sanitize_visible(screen.notice))
             } else if screen.editing {
-                body.text("Enter to send · Alt+Enter for newline · Ctrl+C to clear · Esc to close", .{ dim: true })
+                body.text(if typed_command(screen.prompt.text().trim()) is .Some((_, hidden)) { if hidden { "Enter to run · The model won't see it · Ctrl+C to clear · Esc to close" } else { "Enter to run · The model sees it with your next prompt · Ctrl+C to clear" } } else { "Enter to send · Alt+Enter for newline · Ctrl+C to clear · Esc to close" }, .{ dim: true })
             } else {
                 body.text(screen.extras.working_line(), .{ dim: true })
             }
@@ -634,7 +643,7 @@ fn start_chat_command(command: ChatCommand, prompts: std.sync.Sink<ChatCommand>,
     false
 }
 
-fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
+fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, typed: bool = true) {
     if text == "/settings" { screen.open_preferences(); return }
     if text == "/model" {
         screen.notice = "Use /model provider/id to switch. serum --list-models shows available models."
@@ -645,7 +654,9 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let scope = text == "/scoped-models"
     let model = text.starts_with("/model ")
     let account = text == "/login" || text.starts_with("/login ") || text == "/logout"
-    let command = if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[7..text.len()].trim().clone()) } else { ChatCommand.Prompt(text.clone()) }
+    // What the chat was started with goes to the model, as in pi.
+    let shell: Option<(str, bool)> = if typed { typed_command(text) } else { .None }
+    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[7..text.len()].trim().clone()) } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         if !tree && !scope {
             screen.stop_edit()
@@ -687,7 +698,7 @@ fn send_next(mut screen: ChatScreen, prompts: std.sync.Sink<ChatCommand>, active
     }
     let text = screen.later[0].clone()
     screen.later = screen.later.slice(1, screen.later.len())
-    submit_chat(mut screen, text, prompts, active)
+    submit_chat(mut screen, text, prompts, active, false)
 }
 
 /// What the chat was started with.
@@ -703,7 +714,7 @@ fn send_first(mut screen: ChatScreen, folders: serum.sessions.Folders, prompts: 
     } else if text == "/resume" || text.starts_with("/resume ") {
         open_resume(mut screen, folders, text)
     } else if !text.is_empty() {
-        submit_chat(mut screen, text, prompts, active)
+        submit_chat(mut screen, text, prompts, active, false)
     }
 }
 
@@ -759,6 +770,9 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         TalkEvent.ShorteningStart { .. } | TalkEvent.SummaryAgain { .. } => screen.notice = "Summing up the older conversation…",
         TalkEvent.Failed { failure } => screen.notice = failure.line(),
         TalkEvent.Trouble { message } | TalkEvent.Note { message } => screen.notice = message.clone(),
+        TalkEvent.ShellStart { command, hidden } => screen.transcript.add_shell(command, hidden),
+        TalkEvent.ShellText { text } => screen.transcript.shell_text(text),
+        TalkEvent.ShellEnd { result } => screen.transcript.end_shell(result),
         TalkEvent.Moved { messages, text } => show_moved(mut screen, messages, text),
         TalkEvent.ModelChanged { provider, id } => screen.model_name = "$provider/$id",
         TalkEvent.Counted { footing } => screen.footing = .Some(footing.clone()),
@@ -1133,7 +1147,7 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
             } else {
                 let moved = talk.go_to(id, leaving, mut interrupt)?
                 talk.shorten_for_extensions(mut interrupt)
-                ChatEvent.TreeMoved { messages: model_messages(talk.record.session.context().messages), draft: moved.text }
+                ChatEvent.TreeMoved { messages: shown_messages(talk.record.session.context().messages), draft: moved.text }
             }
         } catch {
             NoSummary { message, stopped } => .TreeFailed(if stopped { "Branch summarization cancelled" } else { message }),
@@ -1303,6 +1317,8 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             talk.submit(text, mut interrupt)
         } else if prompt is .PromptWith { text, images } {
             talk.submit(text, mut interrupt, images)
+        } else if prompt is .Shell { command, hidden } {
+            talk.run_typed(command, hidden, mut interrupt)
         } else if prompt is .SelectModel(name) {
             let available = provide { serum.ai.Fetch.Until(interrupt.token()) } { all_run_models(talk.base_config) }
             interrupt.look()
@@ -1519,7 +1535,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     if !state.bindings.warning.is_empty() { state.notice = state.bindings.warning.clone() }
     let saved = talk.record.session.context().messages
     state.load_prompts(saved)
-    reset_transcript(mut state, model_messages(saved))
+    reset_transcript(mut state, shown_messages(saved))
     let hurry = std.tasks.CancelSource.new()
     defer hurry.close()
     let scrolling = std.sync.Shared.new_mutex<bool>(false)

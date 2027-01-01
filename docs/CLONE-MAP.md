@@ -1371,6 +1371,29 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `enabled` has to be true or false. Pi saves whatever it gets.
   - Different: when a second `compact` stops the first, the first one's reply comes before the second begins. In pi it comes after.
   - Different: the reply to `abort_retry` comes before `auto_retry_end`, not after. The wait is over within 50 ms.
+  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
+    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
+- 2027-01-01 · `packages/serum/rpc_bash.blood`, `packages/serum/tools/user_shell.blood` and `user_bash` in
+  `packages/extensions/runtime.blood`, **shell commands of the user** (`bash` and `abort_bash` over RPC, and the event `user_bash`), from
+  pi's `core/bash-executor.ts`, `core/agent-session.ts`, `core/extensions/runner.ts`, `utils/ansi.ts`, `utils/shell.ts` and
+  `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 29 conversations: output with colours, control characters and
+  broken text, long output, exit codes, a command that is killed or leaves another one running, `shellCommandPrefix` and
+  `shellPath`, beside an answer, a tool, a summary and other commands, stopped, when Serum ends, left out of the context, and with an
+  extension that knows the result, runs it in its own way, breaks or returns something else. What the client hears, what is saved
+  and what the model gets are the same but for what follows.
+  - Different: `command` has to be text, and `excludeFromContext` true or false. pi runs `undefined` when there is no command.
+  - Different: a long output that is short once its control characters are gone has no `fullOutputPath`. In pi it does, though
+    nothing is missing from the reply.
+  - Different: `PI_*` variables aren't set. The model's own commands have `SERUM_*`, and these have neither.
+  - Different: what an extension saves or prints while it's asked may be told after the command's reply.
+  - Not there yet: `createLocalBashOperations` for extensions.
+- 2027-01-01 · `packages/serum/chat_shell.blood`, **`!` and `!!` in the chat**, from pi's
+  `modes/interactive/interactive-mode.ts` and `modes/interactive/components/bash-execution.ts` at `65caf26a5a`. The same commands were
+  typed into pi 1.12.0 in a real terminal: one that fails, a long one, a stopped one, one the model doesn't hear of, a `!` alone,
+  and what the chat was started with, which goes to the model even when it begins with `!`. The model got the same.
+  - Different: no lines around a command and no colours. Below the prompt it says what Enter will do, where pi colours the lines.
+  - Different: for a long output pi counts one line more than there are, the empty one after the last.
+  - Not there yet: a command while an answer is running. `serum chat` has no prompt then.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the
@@ -1577,3 +1600,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
   pickers. Pi 1.12.0 uses custom lists there. Serum maps a click to the existing Enter action
   and retains its own paging and filtering.
+- 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
+  confirmations. Serum keeps No as the default and requires the Yes label to be visible
+  before a mouse click can accept it. Hidden answer fields expose no cursor targets.

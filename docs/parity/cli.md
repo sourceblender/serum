@@ -47,8 +47,8 @@ See [README.md](README.md) for how to read and update a row.
 | C27 | todo | `/reload` applies manual changes to settings, keybindings, instructions and resources. | configuration.md:7 | ca/settings-manager, ca/suite/regressions/2753-reload-stale-resource-settings | Stated in the configuration.md introduction, above its first heading |
 | C28 | todo | `/new`, `/resume`, `/name` and `/session` start, open, name and describe a session. | usage.md:55, quickstart.md:90 | - | - |
 | C29 | todo | `/tree`, `/fork`, `/clone` and `/compact` branch, copy or shorten the conversation. | usage.md:55 | - | - |
-| C30 | todo | `!command` runs a shell command and adds its output to the conversation. | usage.md:68 | ca/suite/agent-session-bash-persistence | - |
-| C31 | todo | `!!command` runs a shell command without sending its output to the model. | usage.md:68 | - | - |
+| C30 | matched | `!command` runs a shell command and adds its output to the conversation. | usage.md:68 | ca/suite/agent-session-bash-persistence | Typed into Pi 1.12.0 and Serum in a real terminal; the model got the same. serum/chat_shell_tests. While an answer runs the chat has no prompt yet |
+| C31 | matched | `!!command` runs a shell command without sending its output to the model. | usage.md:68 | - | Typed into Pi 1.12.0 and Serum in a real terminal; the model got the same. serum/chat_shell_tests. While an answer runs the chat has no prompt yet |
 | C32 | matched | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | `reply_copy_tests`, as in T18 and T118 |
 | C33 | todo | `/hotkeys` lists the shortcuts active in the session. | usage.md:84 | - | - |
 | C34 | todo | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | The file can contain secrets |
@@ -289,7 +289,7 @@ See [README.md](README.md) for how to read and update a row.
 | C214 | todo | `summarization_retry_scheduled` announces a delayed retry of a compaction or branch summary. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
 | C215 | todo | `summarization_retry_attempt_start` carries source compaction or branchSummary, and the reason for compactions. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
 | C216 | todo | `summarization_retry_finished` closes the summary retry. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
-| C217 | todo | `bash_execution_update` streams all output of an RPC bash command, repeating the command ID. | json.md:182, rpc.md:35 | ca/suite/agent-session-bash-persistence | The test covers the session event, not the RPC ID |
+| C217 | matched | `bash_execution_update` streams all output of an RPC bash command, repeating the command ID. | json.md:182, rpc.md:35 | ca/suite/agent-session-bash-persistence | chat_shell_tests, rpc_bash_tests; typed into Pi and Serum |
 | C218 | matched | `extension_error` reports the extension path, event and error when a handler throws in RPC mode. | json.md:182 | ca/suite/regressions/9068-user-bash-fail-closed | Pi 1.12.0 and Serum side by side with an extension in which every handler, command and tool hook throws: the same path, event and error each time. serum/rpc_beside_tests "RPC: what goes wrong in an extension is told with its path and the event, as in pi" |
 
 ## Message types
@@ -306,7 +306,7 @@ See [README.md](README.md) for how to read and update a row.
 | C226 | todo | Assistant messages record api, provider, model, usage and a stopReason of pending, stop, length, toolUse, error, aborted or deferred. | message-types.md:119 | - | pending is never saved to the session file |
 | C227 | todo | A deferred assistant message carries a handle with provider, model, ID, expiry and poll delay. | message-types.md:119 | - | - |
 | C228 | matched | Tool results carry details, isError, optional nested usage and bounded records of nested tool calls. | message-types.md:161 | ca/agent-session-stats | `packages/serum/nested_calls.blood` |
-| C229 | todo | bashExecution messages hold command, output, exit code and truncation details, and become user text unless excludeFromContext is set. | message-types.md:200 | ca/rpc, ca/output-file-failures | rpc.test.ts needs an Anthropic key |
+| C229 | matched | bashExecution messages hold command, output, exit code and truncation details, and become user text unless excludeFromContext is set. | message-types.md:200 | ca/rpc, ca/output-file-failures | chat_shell_tests, rpc_bash_tests |
 | C230 | todo | custom messages from extensions reach the model as user content, with `display` controlling rendering and `details` kept local. | message-types.md:221 | - | - |
 | C231 | todo | branchSummary messages are built from saved branch_summary entries. | message-types.md:238 | - | - |
 | C232 | todo | compactionSummary messages are built from saved compaction entries with tokensBefore. | message-types.md:251 | - | - |
@@ -365,11 +365,11 @@ See [README.md](README.md) for how to read and update a row.
 | C270 | different | `set_auto_compaction` turns automatic compaction on or off. | rpc-commands.md:406 | - | Pi 1.12.0 and Serum side by side in 19 cases. serum/rpc_compact_tests. Only true and false are taken; Pi saves whatever it gets |
 | C271 | different | `set_auto_retry` turns automatic retry of transient errors on or off. | rpc-commands.md:421 | - | Pi 1.12.0 and Serum side by side in 19 cases. serum/rpc_compact_tests. Only true and false are taken; Pi saves whatever it gets |
 | C272 | matched | `abort_retry` cancels a pending retry delay and stops retrying. | rpc-commands.md:434 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum side by side in 19 cases. serum/rpc_compact_tests. The reply comes just before `auto_retry_end`, not after |
-| C273 | todo | `bash` runs a shell command, streams its output and returns output, exitCode, cancelled and truncated. | rpc-commands.md:449 | ca/rpc, ca/suite/regressions/9068-user-bash-fail-closed | rpc.test.ts needs an Anthropic key |
-| C274 | todo | `bash` output reaches the model on the next prompt, and excludeFromContext keeps it out. | rpc-commands.md:449 | ca/rpc, ca/suite/agent-session-bash-persistence | excludeFromContext is not tested here |
-| C275 | todo | `bash` returns fullOutputPath for truncated output, or fullOutputError when it could not be saved. | rpc-commands.md:449 | ca/output-file-failures, ca/bash-executor-truncation | - |
-| C276 | todo | `bash` fails without running the command when an extension's user_bash handler throws or returns an empty result. | - | ca/suite/regressions/9068-user-bash-fail-closed | - |
-| C277 | todo | `abort_bash` stops running bash commands. | rpc-commands.md:511 | ca/suite/agent-session-bash-persistence | Tested at session level only |
+| C273 | matched | `bash` runs a shell command, streams its output and returns output, exitCode, cancelled and truncated. | rpc-commands.md:449 | ca/rpc, ca/suite/regressions/9068-user-bash-fail-closed | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests |
+| C274 | matched | `bash` output reaches the model on the next prompt, and excludeFromContext keeps it out. | rpc-commands.md:449 | ca/rpc, ca/suite/agent-session-bash-persistence | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests |
+| C275 | matched | `bash` returns fullOutputPath for truncated output, or fullOutputError when it could not be saved. | rpc-commands.md:449 | ca/output-file-failures, ca/bash-executor-truncation | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests, serum/tools/user_shell_tests |
+| C276 | matched | `bash` fails without running the command when an extension's user_bash handler throws or returns an empty result. | - | ca/suite/regressions/9068-user-bash-fail-closed | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests |
+| C277 | matched | `abort_bash` stops running bash commands. | rpc-commands.md:511 | ca/suite/agent-session-bash-persistence | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests, also two at once |
 | C278 | todo | `get_session_stats` returns message counts, tokens and cost for the whole session, including tools and summaries. | rpc-commands.md:526 | ca/rpc, ca/agent-session-stats | - |
 | C279 | todo | `get_session_stats` gives contextUsage, with null tokens and percent right after compaction. | rpc-commands.md:526 | ca/agent-session-stats | - |
 | C280 | matched | `export_html` writes the session to HTML at an optional outputPath and returns the path. | rpc-commands.md:569 | ca/rpc | serum/export_page_tests "RPC export_html writes the page and says where"; rpc.test.ts needs an Anthropic key |

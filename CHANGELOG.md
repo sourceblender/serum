@@ -23,7 +23,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
+<<<<<<< HEAD
+- Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
 - Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.
+||||||| parent of c8a4906 (Run shell commands of the user in the chat)
+=======
+- Start a prompt in the chat with `!` to run a shell command yourself, or with `!!` when the model shouldn't hear of it.
+>>>>>>> c8a4906 (Run shell commands of the user in the chat)
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
   to cycle through matches. Escape returns to the draft.
 - Drag across the visible prompt to copy text without moving the cursor. Use Ctrl+X when automatic copying is off.
@@ -40,7 +46,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   The first click on an auto-hidden track reveals it without scrolling.
   Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
 - `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
-  choosing the model and how hard it thinks, summing up, and retries. It opens without a model too.
+  choosing the model and how hard it thinks, summing up, retries, and shell commands of your own. It opens without a model too.
 
 ### Fixed
 
