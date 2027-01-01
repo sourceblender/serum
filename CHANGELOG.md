@@ -29,6 +29,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
 - Press `Ctrl+]` or `Ctrl+Alt+]`, then type a character to jump to its next or previous
   occurrence in the draft. Press Escape or either shortcut again to cancel.
   During a jump, legacy Backspace cancels and Kitty Backspace deletes as usual.
+- Move through a long draft with `Ctrl+Page Up` and `Ctrl+Page Down`. Plain `Page Up` and
+  `Page Down` scroll the transcript with four rows of overlap.
 - Remap or disable chat editor and completion menu shortcuts in
   `~/.serum/agent/keybindings.json`. [#186](https://github.com/sourceblender/serum/pull/186)
 - Search `/settings` to toggle skill suggestions, adjust editor padding or change how many

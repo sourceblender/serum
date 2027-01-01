@@ -1366,3 +1366,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
   (29ad5c4) as a reference. Other preferences and submenus remain open.
+- 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
+  pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
+  and terminal height. The Blood text field still scrolls long lines horizontally.
