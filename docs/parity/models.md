@@ -440,23 +440,23 @@ See [README.md](README.md) for how to read and update a row.
 | M345 | todo | pi mcp add --bearer-token-env-var sends a bearer token from an environment variable | mcp.md:5 | ca/mcp-command | - |
 | M346 | todo | pi mcp add --env sets the server's environment | mcp.md:5 | ca/mcp-command | - |
 | M347 | todo | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | - |
-| M348 | todo | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | - |
-| M349 | todo | pi mcp list can print JSON | - | ca/mcp-command | - |
+| M348 | matched | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
+| M349 | matched | pi mcp list can print JSON | - | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M350 | todo | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | - |
 | M351 | todo | A project entry replaces the user entry of the same name | mcp.md:30 | ca/mcp-extension | - |
 | M352 | todo | A project entry without command, url or type overrides only enabled, exposure and toolExposure | mcp.md:30 | ca/mcp-extension, mcp/config, ca/config-schemas | - |
 | M353 | todo | A Claude Desktop, Claude Code or Cursor mcpServers entry works unchanged | mcp.md:117, mcp.md:30 | mcp/config | - |
 | M354 | todo | mcp.json accepts "$schema"; unknown fields are kept and only the schema flags them | mcp.md:30 | ca/config-schemas, mcp/config-schema, mcp/config | - |
-| M355 | todo | Field command names one executable and args its arguments; neither is parsed by a shell | mcp.md:78, mcp.md:30 | mcp/config, mcp/stdio | - |
-| M356 | todo | Field cwd resolves against the session directory, and a leading ~/ expands in command, args and cwd | mcp.md:30 | ca/mcp-extension | test covers home expansion only |
-| M357 | todo | Field timeout sets the request timeout in seconds (default 60), reset by progress | mcp.md:30 | mcp/client | - |
-| M358 | todo | Field protocol "2026-07-28" pins the stateless revision; the default is auto | mcp.md:30, mcp.md:107 | mcp/client, ca/mcp-extension | - |
-| M359 | todo | Field enabled false keeps the entry without connecting | mcp.md:30 | ca/mcp-extension | - |
+| M355 | matched | Field command names one executable and args its arguments; neither is parsed by a shell | mcp.md:78, mcp.md:30 | mcp/config, mcp/stdio | Serum: `mcp/settings_tests.blood` |
+| M356 | matched | Field cwd resolves against the session directory, and a leading ~/ expands in command, args and cwd | mcp.md:30 | ca/mcp-extension | test covers home expansion only; Serum: `mcp/settings_tests.blood` |
+| M357 | matched | Field timeout sets the request timeout in seconds (default 60), reset by progress | mcp.md:30 | mcp/client | Serum: `mcp/connection_tests.blood` |
+| M358 | matched | Field protocol "2026-07-28" pins the stateless revision; the default is auto | mcp.md:30, mcp.md:107 | mcp/client, ca/mcp-extension | Serum: `mcp/connection_tests.blood` |
+| M359 | matched | Field enabled false keeps the entry without connecting | mcp.md:30 | ca/mcp-extension | Serum: `serum/mcp_list_tests.blood` |
 | M360 | todo | Field description supplies the server's summary for the prompt, tool search and describeNamespace() | mcp.md:30, mcp.md:218 | ca/suite/agent-session-mcp, mcp/naming | - |
-| M361 | todo | Field type is optional and must be stdio, http or streamable-http; sse is rejected | mcp.md:78 | mcp/config | - |
+| M361 | matched | Field type is optional and must be stdio, http or streamable-http; sse is rejected | mcp.md:78 | mcp/config | Serum: `mcp/config_tests.blood` |
 | M362 | todo | env and header values take ${NAME} interpolation or a whole-value !command | mcp.md:78 | ca/resolve-config-value | - |
-| M363 | todo | Server names allow letters, digits, _ and -, and names differing only in - and _ conflict | mcp.md:78 | ca/mcp-extension, mcp/config | - |
-| M364 | todo | Invalid entries are reported and skipped while other servers connect | mcp.md:78 | ca/mcp-extension | - |
+| M363 | matched | Server names allow letters, digits, _ and -, and names differing only in - and _ conflict | mcp.md:78 | ca/mcp-extension, mcp/config | Serum: `mcp/config_tests.blood` |
+| M364 | matched | Invalid entries are reported and skipped while other servers connect | mcp.md:78 | ca/mcp-extension | Serum: `serum/mcp_list_tests.blood` |
 
 ## Mcp sessions
 
@@ -474,7 +474,7 @@ See [README.md](README.md) for how to read and update a row.
 | M374 | todo | HTTP connections are retried twice on network errors, 408, 429 and 5xx | mcp.md:97 | ca/mcp-extension | - |
 | M375 | todo | A dropped connection reconnects on the next call, and an expired session is restarted once | mcp.md:97 | ca/mcp-extension, mcp/streamable-http | - |
 | M376 | todo | When a server changes its tool list, new tools are added and withdrawn ones become unreachable | mcp.md:97 | ca/suite/agent-session-mcp, ca/mcp-extension | - |
-| M377 | todo | Stopping a stdio server closes stdin, then sends SIGTERM, then SIGKILL to its process group | mcp.md:97 | mcp/stdio | process groups are POSIX |
+| M377 | matched | Stopping a stdio server closes stdin, then sends SIGTERM, then SIGKILL to its process group | mcp.md:97 | mcp/stdio | process groups are POSIX; Serum: `mcp/program_tests.blood` |
 | M378 | todo | --no-mcp disables MCP for one run | mcp.md:218, mcp.md:293 | ca/args | - |
 | M379 | todo | Extensions add servers for the session with pi.registerMcpServer(); a mcp.json server of the same name wins | mcp.md:287 | ca/suite/agent-session-mcp | relies on running TypeScript |
 | M380 | todo | An extension that registers /mcp replaces the built-in MCP support in sessions | mcp.md:293 | ca/resource-loader | - |
@@ -486,17 +486,17 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M384 | todo | Connects to servers over stdio | mcp.md:30 | mcp/stdio, mcp/lines | - |
+| M384 | matched | Connects to servers over stdio | mcp.md:30 | mcp/stdio, mcp/lines | Serum: `mcp/connection_tests.blood` |
 | M385 | todo | Connects to servers over streamable HTTP, answering as JSON or SSE, but not legacy SSE | mcp.md:30 | mcp/streamable-http | - |
-| M386 | todo | Starts with initialize and falls back to server/discover and the stateless 2026-07-28 revision if it is rejected | mcp.md:107 | mcp/client, mcp/streamable-http | - |
-| M387 | todo | Starts a stdio server once more with 2026-07-28 when it exits after rejecting initialize | mcp.md:107 | ca/mcp-extension | - |
-| M388 | todo | Accepts servers that negotiate an older protocol version | mcp.md:107 | mcp/client | packages/mcp/README.md, Supported protocol surface |
+| M386 | matched | Starts with initialize and falls back to server/discover and the stateless 2026-07-28 revision if it is rejected | mcp.md:107 | mcp/client, mcp/streamable-http | Serum: `mcp/connection_tests.blood` |
+| M387 | matched | Starts a stdio server once more with 2026-07-28 when it exits after rejecting initialize | mcp.md:107 | ca/mcp-extension | Serum: `mcp/connection_tests.blood` |
+| M388 | matched | Accepts servers that negotiate an older protocol version | mcp.md:107 | mcp/client | packages/mcp/README.md, Supported protocol surface; Serum: `mcp/connection_tests.blood` |
 | M389 | todo | Answers workspace-roots requests and fails calls that need elicitation or sampling | mcp.md:107 | mcp/client | - |
 | M390 | todo | Follows tool changes of stateless servers on a subscription stream and reopens it when it ends | mcp.md:107 | mcp/client, ca/mcp-extension | - |
 | M391 | todo | Mirrors tool parameters marked x-mcp-header into HTTP headers on the stateless revision | - | mcp/http-headers, mcp/client | packages/mcp/README.md, Protocol versions |
 | M392 | todo | Resumes a dropped HTTP response stream with Last-Event-ID | - | mcp/streamable-http | packages/mcp/README.md, Supported protocol surface |
-| M393 | todo | Cancels aborted and timed-out requests | - | mcp/client | - |
-| M394 | todo | Limits message size and drops an oversized message while keeping the connection | - | mcp/lines, mcp/pipe, mcp/streamable-http | - |
+| M393 | matched | Cancels aborted and timed-out requests | - | mcp/client | Serum: `mcp/connection_tests.blood` |
+| M394 | matched | Limits message size and drops an oversized message while keeping the connection | - | mcp/lines, mcp/pipe, mcp/streamable-http | Serum: `mcp/program_tests.blood` |
 | M395 | todo | Speaks MCP over a caller-provided pipe to a program started elsewhere | - | mcp/pipe | library only; packages/mcp/README.md, Stdio servers started elsewhere |
 | M396 | todo | Client extensions can be declared and their results handled | - | mcp/client | library only; packages/mcp/README.md, Extensions |
 

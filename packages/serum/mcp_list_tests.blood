@@ -1,0 +1,124 @@
+namespace serum
+
+const TOOLS_SERVER: str = r#"
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) answer='{"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"t","version":"1"}}' ;;
+    *'"tools/list"'*) answer='{"tools":[{"name":"get","inputSchema":{"type":"object"}},{"name":"put","inputSchema":{"type":"object"}}]}' ;;
+    *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$answer"
+done
+"#
+
+const MCP_FILE: str = r#"{"mcpServers":{
+"good":{"command":"/bin/sh","args":["-c",RUN],"toolExposure":{"put":"hidden"}},
+"gone":{"command":"/bin/sh","args":["-c","echo oops >&2"]},
+"off":{"command":"x","enabled":false},
+"far":{"url":"https://example.com/mcp"},
+"bad":{}
+}}"#
+
+const SHOWN: str = """
+good: connected, 2 tools (codemode, global)
+  /bin/sh -c SERVER
+  tools: get, put [hidden]
+  offers resources
+gone: failed (codemode, global)
+  /bin/sh -c echo oops >&2
+  the server ended
+  oops
+off: disabled (codemode, global)
+  x
+far: failed (codemode, global)
+  https://example.com/mcp
+  Serum can't talk to servers at an address yet.
+config error: FILE: server "bad" needs either "command" (stdio) or "url" (streamable HTTP)
+A note.
+"""
+
+test "the MCP list shows what each server offers and why others failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-list")?
+        defer { let _ = try home.close() }
+        let file = std.path.join(home.path(), "mcp.json")
+        std.sys.write_text(file, MCP_FILE.replace("RUN", std.json.encode(TOOLS_SERVER.trim())))?
+        let found = users_servers(home.path())
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let interrupt = Interrupt.watch(StopOn.Token { token: source.token() })?
+        let servers = try_servers(found.all, "/", mut interrupt)
+        let _ = interrupt.close()?
+        let list = ServerList { servers, errors: found.problems.clone(), note: "A note." }
+        let shown = server_listing(list, file).replace(TOOLS_SERVER.trim(), "SERVER").replace(file, "FILE")
+        std.test.assert_eq_str("", shown, "$SHOWN\n")
+        assert std.json.encode(list).contains(r#""toolExposure":{"put":"hidden"},"resources":true}"#)
+
+        assert !list_failed(ServerList { servers: [list.servers[0].clone(), list.servers[2].clone()].to_vec(), errors: [] })
+        assert list_failed(ServerList { servers: [list.servers[1].clone()].to_vec(), errors: [] })
+        assert list_failed(ServerList { servers: [], errors: ["x"].to_vec() })
+    }
+}
+
+/// Never answers, and presses Ctrl+C: its parent is Serum. Neither it nor its helper listens to SIGTERM.
+const CTRL_C_SERVER: str = r#"
+trap '' TERM
+(trap '' TERM; while :; do sleep 0.05; done) &
+echo "$! $$" >"$1"
+kill -INT "$PPID"
+while :; do sleep 0.05; done
+"#
+
+/// Lists a server with `entry` in its settings, whose script presses Ctrl+C. Gives back whether all it started is gone.
+fn ends_with_ctrl_c(entry: str, home: str) -> bool needs { std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let log = std.path.join(home, "pids")
+    std.sys.write_text(std.path.join(home, "mcp.json"), "{\"mcpServers\":{\"s\":$entry}}")?
+    let found = users_servers(home)
+    let started = std.sys.Clock.now()
+    let interrupt = Interrupt.watch()?
+    let _ = try_servers(found.all, "/", mut interrupt)
+    assert interrupt.close()? == .Some(130)
+    // Serum would leave without them after two seconds.
+    assert std.sys.Clock.now() - started < 2_000_000_000
+
+    let pids = std.sys.Fs.read_text(log)?.trim().split(" ")
+    assert pids.len() == 2
+    for pid in pids {
+        let there: Result<(), std.os.Errno> = try std.sys.Process.kill(std.num.parse_u64(pid)?, 0)
+        if there.is_ok() {
+            return false
+        }
+    }
+    true
+}
+
+test "Ctrl+C ends the MCP servers and what they started" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-list")?
+        defer { let _ = try home.close() }
+        let script = std.json.encode(CTRL_C_SERVER)
+        assert ends_with_ctrl_c("{\"command\":\"/bin/sh\",\"args\":[\"-c\",$script,\"s\",\"${home.path()}/pids\"]}", home.path())?
+    }
+}
+
+test "Ctrl+C ends a command in an MCP server's settings, and the server never starts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-list")?
+        defer { let _ = try home.close() }
+        let at = home.path()
+        std.sys.write_text("$at/helper", CTRL_C_SERVER)?
+        let command = std.json.encode("!exec /bin/sh $at/helper $at/pids")
+        assert ends_with_ctrl_c("{\"command\":\"/bin/sh\",\"args\":[\"-c\",\"echo x >$at/started\"],\"env\":{\"A\":$command,\"B\":\"!echo x >$at/started\"}}", at)?
+        assert !std.sys.Fs.exists("$at/started")?
+    }
+}
+
+test "without mcp.json there are no servers" {
+    provide { std.sys.Host } {
+        let found = users_servers("/serum/nowhere")
+        assert found.all.is_empty() && found.problems.is_empty()
+        let shown = server_listing(ServerList { servers: [], errors: [] }, "F")
+        std.test.assert_eq_str("", shown, "No MCP servers configured. Add them to F.\n")
+    }
+}

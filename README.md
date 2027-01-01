@@ -69,7 +69,8 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 ## what doesn't, yet
 
 - **a second prompt in the terminal view.** you get one. choose well.
-- **MCP tools.** the adapter exists. nothing is plugged into it.
+- **MCP tools.** `serum mcp list` starts the servers in `~/.serum/agent/mcp.json` and shows what they
+  offer. the model can't call any of it yet. window shopping.
 - **RPC.** `--mode rpc` answers `get_messages` on an idle process, and that's the whole conversation.
 - **most of Pi's other flags.** see tube.
 
