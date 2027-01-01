@@ -17,6 +17,11 @@ import time
 
 PAGE_DRAFT = b"00\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10"
 KEYS = {
+    "paste empty": ([b"keep ", b"word", b"\x1b[200~\x1b[201~", b"\x1b[45;5u\r"], "keep"),
+    "paste split": ([b"read \x1b[200~@", b"two\x1b[2", b"01~", b"\r"], "read @two"),
+    "paste undo": ([b"keep\x1b[200~ab", b"cd\x1b[201", b"~", b"\x1b[45;5u\r"], "keep"),
+    "paste path": (b"read\x1b[200~./file\x1b[201~\r", "read ./file"),
+    "paste CSI": (b"\x1b[200~a\x1b[106;5ub\x1b[105;5uc\x1b[201~\r", "a\nb    c"),
     "page up": (PAGE_DRAFT + b"\x1b[5~X\r", PAGE_DRAFT.decode()+"X"),
     "page down": (PAGE_DRAFT + b"\x1b[5;5~\x1b[5;5~\x1b[6~X\r", PAGE_DRAFT.decode().replace("00", "00X")),
     "page ctrl up": (PAGE_DRAFT + b"\x1b[5;5~X\r", PAGE_DRAFT.decode().replace("02", "02X")),
@@ -149,7 +154,8 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"page wrapped", "page up", "page down", "page ctrl up", "page ctrl down",
+        matched = {"paste empty", "paste split", "paste undo", "paste path", "paste CSI",
+                   "page wrapped", "page up", "page down", "page ctrl up", "page ctrl down",
                    "jump DEL", "jump Kitty Backspace", "jump mixed Backspace",
                    "jump forward", "jump backward", "jump miss", "jump cancel", "jump kitty",
                    "typed folder", "typed dot", "tab folder", "exact command", "backspace command", "later slash",
@@ -202,6 +208,11 @@ def exercise(kind, binary, output):
             assert alive, trace
             for name, (data, expected) in KEYS.items():
                 count = len(requests)
+                if isinstance(data, list):
+                    for chunk in data[:-1]:
+                        send(fd, chunk, trace, 0.15)
+                        assert len(requests) == count, (kind, name, "submitted early")
+                    data = data[-1]
                 if isinstance(data, tuple):
                     send(fd, data[0], trace, 0.5)
                     send(fd, data[1][:1], trace, 0.5)
