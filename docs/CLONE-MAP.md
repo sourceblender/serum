@@ -1262,6 +1262,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     begun yet, and an extension has to wait for `agent_start` first. That works here too. `ctx.isIdle()` is `false` from the moment a
     prompt is sent, and in pi a little later.
   - Different: what goes wrong in a command is shown when it's over, in pi at once.
+  - Different: a command is over when those that it sent are, too. In pi it doesn't wait for them, and they go on.
   - Different: when the user stops the answer, the command that waits for it is stopped too.
   - Not there yet: a prompt that a timer sends while nothing goes on.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **an extension has the conversation summed up**
