@@ -56,6 +56,28 @@ fn asked(replies: Vec<Reply>, patience: Patience, hang_up: bool = false) -> str 
     "${std.text.join(heard, " ")}; sent ${sent.len()}; events $events; ${outcome.status} ${outcome.failure ?? "fine"}"
 }
 
+/// What is left of a request that somebody stops while it waits for its next try.
+fn stopped_at(replies: Vec<Reply>, patience: Patience) -> str needs { std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.test.Asserts } {
+    let run = std.tasks.CancelSource.new()
+    defer { std.tasks.CancelSource.close(move run) }
+    let desk = std.sync.Shared.new_mutex(Desk { replies: replies.clone() })
+    defer std.sync.Shared.release_mutex(move desk)
+    let said = ""
+    scope {
+        let stopping = fork {
+            if !run.token().wait_timeout(100_000_000) {
+                run.cancel()
+            }
+        }
+        provide { Wire.Replies(desk.share(), run.share(), false), Wire.Patient(patience, run.share()) } {
+            let outcome = Wire.send(WireRequest {}, |_: WireHead| {}, |_: http.SseEvent| -> bool { true })
+            said = "${outcome.status} ${outcome.failure ?? "none"}"
+        }
+        stopping.join_ok()
+    }
+    said
+}
+
 fn now_please(status: u16) -> Reply {
     Reply { status, headers: [("Retry-After-Ms", "0")] }
 }
@@ -97,22 +119,7 @@ test "patience: a wait over the limit ends the request at once, and 0 is no limi
         // Somebody who stops it doesn't have to wait, before the wait or in the middle of it.
         let patience = Patience { max_retries: 1, max_retry_delay_ms: 0 }
         std.test.assert_eq_str("before", asked([long.clone()], patience, true), "429; sent 1; events 0; 429 HTTP 429")
-        let run = std.tasks.CancelSource.new()
-        defer { std.tasks.CancelSource.close(move run) }
-        scope {
-            let stopping = fork {
-                if !run.token().wait_timeout(100_000_000) {
-                    run.cancel()
-                }
-            }
-            let desk = std.sync.Shared.new_mutex(Desk { replies: [long] })
-            defer std.sync.Shared.release_mutex(move desk)
-            provide { Wire.Replies(desk.share(), run.share(), false), Wire.Patient(patience, run.share()) } {
-                let outcome = Wire.send(WireRequest {}, |_: WireHead| {}, |_: http.SseEvent| -> bool { true })
-                assert outcome.status == 0 && outcome.failure.is_none()
-            }
-            stopping.join_ok()
-        }
+        std.test.assert_eq_str("in the middle", stopped_at([long], patience), "0 none")
     }
 }
 
@@ -131,6 +138,16 @@ test "patience: the wait is what the provider says, as a number or a date" {
         assert waits([("retry-after", text.clone())], now) == "none"
     }
     assert waits([], now) == "none"
+    // Numbers and dates that no wait can have. Seconds that are too many to count in milliseconds say nothing, as in pi.
+    assert waits([("retry-after", "1e308")], now) == "none"
+    for text in ["1e300", "9e18", "277403", "-1e300"] {
+        assert wait_asked_for([("retry-after-ms", text.clone())], now) is .Some(ms) && ms == std.num.parse_f64(text)?
+    }
+    for date in ["Fri, 31 Dec 9999 23:59:59 GMT", "Mon, 01 Jan 0001 00:00:00 GMT", "Sat, 11 Apr 2262 23:47:16 GMT"] {
+        let _ = waits([("retry-after", date.clone())], now)
+    }
+    assert whole_seconds(1.0) == 1 && whole_seconds(1000.0) == 1 && whole_seconds(1001.0) == 2
+    assert whole_seconds(1e300) == 9_007_199_254_741
     for (tries, most) in [(0u64, 500.0f64), (1, 1000.0), (2, 2000.0), (3, 4000.0), (4, 8000.0), (70, 8000.0)] {
         assert backoff_ms(tries, 0) == most && backoff_ms(tries, 255) == most * 0.75
     }
@@ -140,4 +157,18 @@ test "wire: what a provider says about a refusal is shown, and a long one shorte
     assert refusal(500, "") == "HTTP 500 from the provider" && refusal(403, "no") == "HTTP 403 from the provider: no"
     assert shortened("", 3) == "" && shortened("abc", 3) == "abc" && shortened("abcde", 3) == "abc... [truncated 2 chars]"
     assert shortened("äö€😀x", 3) == "äö€... [truncated 2 chars]" && shortened("äö€😀", 4) == "äö€😀"
+}
+
+test "patience: a wait that no number can hold is refused like any other, or cut to what a timer holds" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (name, text) in [("retry-after-ms", "1e300"), ("retry-after-ms", "1.8446744073709552e19"), ("Retry-After", "1e200")] {
+            let reply = Reply { status: 429, headers: [(name.clone(), text.clone())] }
+            let said = asked([reply.clone()], Patience { max_retries: 1 })
+            assert said.starts_with("429; sent 1; events 0; 429 Server requested 9007199254741s retry delay (max: 60s).")
+            // Without a limit it waits, here until it is stopped.
+            std.test.assert_eq_str("no limit", stopped_at([reply], Patience { max_retries: 1, max_retry_delay_ms: 0 }), "0 none")
+        }
+        let past = Reply { status: 429, headers: [("retry-after-ms", "-1e300")] }
+        std.test.assert_eq_str("past", asked([past, Reply {}], Patience { max_retries: 1 }), "429 200; sent 2; events 1; 200 fine")
+    }
 }
