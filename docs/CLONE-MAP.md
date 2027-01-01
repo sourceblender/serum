@@ -1775,6 +1775,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   pi-blood at `29ad5c4`, and from pi's `utils/changelog.ts` and `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
   - Different: Serum reads the changelog that lies next to an installed release. Built from source it has none: `/changelog` gives
     the address, and the settings aren't touched.
+  - Different: a saved session without messages counts as resumed and shows no news. pi only looks for messages.
   - Different: the keys in `extensionChangelogVersions` are `user` or `project` and the package, without a password in its address.
   - Not there yet: Markdown transformers of extensions (T278) for this text.
 - 2027-01-01 · `packages/serum/clipboard.blood` and `clipboard_paste.blood`: **copying to and pasting from the clipboard**,
