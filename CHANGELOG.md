@@ -13,6 +13,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Added
 
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
+||||||| 3dc85af
+- The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
+  come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
