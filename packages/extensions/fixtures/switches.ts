@@ -1,45 +1,40 @@
-/** Switches tools in every place an extension can. A change is `+name` or `-name`, several with commas. */
-export default function (pi: any) {
-	const change = (spec: string) => {
-		const on = new Set(pi.getActiveTools());
-		for (const one of spec.split(",")) one[0] === "-" ? on.delete(one.slice(1)) : on.add(one.slice(1));
-		pi.setActiveTools([...on]);
+// Changes the model and the thinking level where the prompt says, and tells what it hears of it.
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+export default function (pi: ExtensionAPI) {
+	let at = "";
+	const now = (ctx: any) => `${ctx.model?.id} ${pi.getThinkingLevel()}`;
+	const change = async (ctx: any) => {
+		const find = (id: string) => ctx.modelRegistry.find("fake", id);
+		console.log(`from ${now(ctx)}`);
+		const going = pi.setModel(find("nose"));
+		console.log(`asked ${now(ctx)}`);
+		console.log(`nose ${await going} ${now(ctx)}`);
+		pi.setThinkingLevel("high"); console.log(`high ${now(ctx)}`);
+		pi.setThinkingLevel("high"); console.log(`again ${now(ctx)}`);
+		console.log(`ear ${await pi.setModel(find("ear"))} ${now(ctx)}`);
+		pi.setThinkingLevel("low"); console.log(`low ${now(ctx)}`);
+		console.log(`locked ${await pi.setModel({ ...find("ear"), provider: "nokey", id: "x" })} ${now(ctx)}`);
+		console.log(`nose ${await pi.setModel(find("nose"))} ${now(ctx)}`);
+		pi.setThinkingLevel("xhigh"); console.log(`xhigh ${now(ctx)}`);
+		try { pi.setThinkingLevel("odd" as any); console.log(`odd ${now(ctx)}`); } catch (error: any) { console.log(`odd threw ${error.message}`); }
+		pi.setThinkingLevel("low"); console.log(`end ${now(ctx)}`);
 	};
-	let again = false;
-	pi.on("session_start", () => pi.appendEntry("seen", pi.getActiveTools().join()));
-	pi.on("before_agent_start", (event: any) => {
-		const options = event.systemPromptOptions;
-		if (event.prompt === "live") change("+grep,-write");
-		if (event.prompt === "off") change("-codemode,-write");
-		if (event.prompt === "edit") {
-			change("+find");
-			options.selectedTools = ["read", "pick", "ls"];
-		}
-		if (event.prompt === "section") options.sections = { ...options.sections, mine: "Mine stays" };
-		if (event.prompt === "seen") return { systemPrompt: event.systemPrompt + "\nThat is all" };
-		if (event.prompt === "forced") return { systemPrompt: "Only this" };
+	pi.on("model_select", ({ model, previousModel, source }, ctx) => console.log(`heard ${previousModel?.id} > ${model.id} ${source} ${now(ctx)}`));
+	pi.on("thinking_level_select", ({ level, previousLevel }, ctx) => console.log(`level ${previousLevel} > ${level} ${now(ctx)}`));
+	// To a provider with an address, a key and a level of its own.
+	pi.on("turn_start", async (_event, ctx) => {
+		if (at !== "other") return;
+		at = "";
+		console.log(`toe ${await pi.setModel(ctx.modelRegistry.find("other", "toe")!)} ${now(ctx)}`);
 	});
-	pi.on("agent_end", () => {
-		if (again) pi.sendMessage({ customType: "more", content: "And now?", display: true }, { triggerTurn: true, deliverAs: "followUp" });
-		if (again) change("+ls");
-		again = false;
-	});
-	pi.registerCommand("pick", { handler: (spec: string) => change(spec) });
-	pi.registerTool({
-		name: "pick",
-		label: "Pick",
-		description: "Switches tools",
-		promptSnippet: "Switch tools",
-		executionMode: "sequential",
-		parameters: { type: "object", properties: { spec: { type: "string" } } },
-		async execute(_id: string, { spec }: any) {
-			if (spec === "again") again = true;
-			else if (spec === "list") {
-				const all = pi.getAllTools().map((tool: any) => `${tool.name} ${tool.exposure} ${tool.sourceInfo.path.split("/").pop()} ${tool.reachesTools?.({}) ?? "-"}`);
-				const { name, namespace } = pi.getAllTools().find((tool: any) => tool.name === "mcp__docs__add") ?? {};
-				return { content: [{ type: "text", text: [...all, JSON.stringify({ name, namespace })].join("\n") }], details: {} };
-			} else change(spec);
-			return { content: [{ type: "text", text: "now " + pi.getActiveTools().join() }], details: {} };
-		},
-	});
+	pi.on("model_select", ({ model }) => { if (model.id === "toe") pi.setThinkingLevel("low"); });
+	pi.registerCommand("change", { handler: async (_args, ctx) => change(ctx) });
+	pi.on("input", ({ text }) => { at = text; });
+	for (const name of ["before_agent_start", "turn_start", "turn_end", "agent_end"] as const)
+		pi.on(name as any, async (_event: any, ctx: any) => { console.log(`${name} ${now(ctx)}`); if (at === name) { at = ""; await change(ctx); } });
+	pi.registerTool({ name: "ask", label: "Ask", description: "Asks", parameters: Type.Object({}),
+		async execute(_id, _args, _signal, _update, ctx) { if (at === "tool") await change(ctx); return { content: [{ type: "text", text: "done" }], details: {} }; } });
+	pi.on("session_shutdown", (_event, ctx) => { console.log(ctx.sessionManager.getEntries().map((entry: any) => entry.type === "model_change" ? `M:${entry.modelId}` : entry.type === "thinking_level_change" ? `T:${entry.thinkingLevel}` : entry.message?.role ?? entry.type).join(" ")); });
 }
