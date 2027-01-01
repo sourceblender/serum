@@ -34,13 +34,27 @@ KEYS = {
     "boundary kill": (b"abc def\x01\x1b[C\x1b[C\x1b[C\x17\x17\x1bd\x19\r", "abc def"),
     "consecutive kills": (b"one two three\x17\x17\x17\x19\r", "one two three"),
     "ctrl+y": (b"abc\x15\x19\r", "abc"),
+    "undo clear": (b"a long draft\x03\x1b[45;5u\r", "a long draft"),
+    "undo boundary": (b"start ab\x0bcd\x1b[45;5u\r", "start"),
+    "undo newline": (b"ab\\\r\x1b[45;5ux\r", "abx"),
+    "underscore kill": (b"keep-_\x17\r", "keep"),
+    "undo": (b"hello world\x1b[45;5u\r", "hello"),
+    "undo paste": (b"hello\x1b[200~ world\x1b[201~\x1b[45;5u\r", "hello"),
+    "word left": (b"one two\x1bbx\r", "one xtwo"),
+    "word right": (b"one two\x01\x1bfx\r", "onex two"),
+    "ctrl+left": (b"one two\x1b[1;5Dx\r", "one xtwo"),
+    "ctrl+right": (b"one two\x01\x1b[1;5Cx\r", "onex two"),
+    "alt+left": (b"one two\x1b[1;3Dx\r", "one xtwo"),
+    "alt+right": (b"one two\x01\x1b[1;3Cx\r", "onex two"),
+    "backslash enter": (b"one\\\rtwo\r", "one\ntwo"),
     "multiline home": (b"older\x0abcd\x1b[Ha\r", "older\nabcd"),
     "multiline end": (b"older\x0aabc\x01\x1b[Fd\r", "older\nabcd"),
     "multiline ctrl+a": (b"older\x0abcd\x01a\r", "older\nabcd"),
     "multiline ctrl+e": (b"older\x0aabc\x01\x05d\r", "older\nabcd"),
     "multiline ctrl+u": (b"older\x0awrongabc\x01\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x15\r", "older\nabc"),
     "multiline ctrl+k": (b"abc\x0adef\x1b[A\x05\x0b\r", "abcdef"),
-    "history up": (b"\x1b[A\r", "abcdef"),
+    "history draft": (b"draft\x1b[A\x1b[A\x1b[Bx\r", "xdraft"),
+    "history up": (b"\x1b[A\x1b[A\r", "abcdef"),
 }
 
 def wait_screen(fd, timeout):
@@ -92,17 +106,19 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
+        matched = {"undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
+                   "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
+                   "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
                    "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "boundary kill", "consecutive kills", "ctrl+y",
                    "home", "ctrl+a", "end", "ctrl+e", "ctrl+u", "ctrl+k",
                    "multiline home", "multiline end", "multiline ctrl+a", "multiline ctrl+e",
                    "multiline ctrl+u", "multiline ctrl+k"}
         children = {}
-        def start():
+        def start(*extra):
             pid, fd = pty.fork()
             if pid == 0:
                 os.chdir(root)
-                os.execve(cmd[0], cmd, env)
+                os.execve(cmd[0], [*cmd, *extra], env)
             children[pid] = fd
             fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 0, 0))
             seen, alive = wait_screen(fd, 0.8)
@@ -126,6 +142,14 @@ def exercise(kind, binary, output):
             seen, alive = wait_screen(fd, seconds)
             trace.extend(seen)
             return alive
+        def recalled(fd, trace, keys, expected):
+            count = len(requests)
+            send(fd, keys + b"\r", trace, 0.8)
+            assert len(requests) == count + 1, (kind, "missing recalled prompt", expected)
+            value = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"][-1]
+            actual = value[0]["text"] if isinstance(value, list) else value
+            assert actual == expected, (kind, "recall", actual, expected)
+            print(kind, "recalled", actual)
         try:
             pid, fd, trace, alive = start()
             assert alive, trace
@@ -161,11 +185,13 @@ def exercise(kind, binary, output):
                         picker = b"Resume Session" if kind == "pi" else b"Resume a conversation"
                         assert alive and picker in trace and len(requests) == count
                         send(fd, b"\r", trace)
+                        recalled(fd, trace, b"\x1b[A\x1b[A", "xdraft")
+                        count = len(requests)
                         send(fd, b"resumed followup\r", trace)
                         assert len(requests) - count == 1
                         tail = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"][-2:]
                         tail = [content[0]["text"] if isinstance(content, list) else content for content in tail]
-                        assert tail == ["abcdef", "resumed followup"]
+                        assert tail == ["xdraft", "resumed followup"]
                         print(kind, "resume replay", tail)
                     elif command == "/hello-template":
                         assert len(requests) == count + 1
@@ -174,6 +200,13 @@ def exercise(kind, binary, output):
                         print(kind, "template prompt", content)
                 finish(pid, fd)
                 traces[command[1:]] = trace
+                if command == "/resume":
+                    pid, fd, trace, alive = start("--continue")
+                    assert alive, trace
+                    send(fd, b"/model fixture/fixture-model\r", trace, 0.8)
+                    recalled(fd, trace, b"\x1b[A", "resumed followup")
+                    finish(pid, fd)
+                    traces["continue"] = trace
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)
