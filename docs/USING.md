@@ -146,6 +146,9 @@ to have another set in every conversation, put it in your settings, below. the f
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
 | `images.blockImages` | sends no pictures to the model at all | `false` |
+| `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
+| `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
+| `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
 | `defaultTools` | the tools that are on. names replace the list, `+name` and `-name` change it | `read`, `bash`, `edit`, `write` |
 | `compaction.enabled` | shortens a long conversation by itself. `/compact` works either way | `true` |
 | `compaction.reserveTokens` | shortens when less than this is free | `16384` |
