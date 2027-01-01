@@ -1,0 +1,217 @@
+/// Decision and image models, against pi's. `test_data/pi_media.jsonl` has what real pi sent to a server for
+/// each case, and what it made of the answer. A context that an earlier line has already is the number of that line.
+namespace serum.ai
+
+/// Whether two values say the same, in any order of members. Numbers count by what they come to.
+fn is_same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.as_f64() is .Some(number) {
+        return b.as_f64() is .Some(other) && (number - other).abs() <= 0.000000001
+    }
+    if a is .Object { .. } && b is .Object { .. } {
+        let (ours, theirs) = (members_of(a), members_of(b))
+        return ours.len() == theirs.len() && ours.all { one => b.get_view(one.0) is .Some(other) && is_same_json(one.1, other) }
+    }
+    if a is .List { .. } && b is .List { .. } {
+        let (ours, theirs) = (litellm_list_items(a), litellm_list_items(b))
+        if ours.len() != theirs.len() {
+            return false
+        }
+        for i in 0..ours.len() {
+            if !is_same_json(ours[i], theirs[i]) {
+                return false
+            }
+        }
+        return true
+    }
+    a == b
+}
+
+fn usage_of(usage: Usage) -> std.json.Value {
+    let cost = ObjBuilder {}
+    for (name, amount) in [("input", usage.cost.input), ("output", usage.cost.output), ("cacheRead", usage.cost.cache_read), ("cacheWrite", usage.cost.cache_write), ("total", usage.cost.total)] {
+        cost.set(name, litellm_json_float(amount))
+    }
+    if usage.cost.total_from_provider {
+        cost.set("totalFromProvider", "true")
+    }
+    let out = ObjBuilder {}
+    for (name, count) in [("input", Option.Some(usage.input)), ("output", Option.Some(usage.output)), ("cacheRead", Option.Some(usage.cache_read)), ("cacheWrite", Option.Some(usage.cache_write)), ("totalTokens", Option.Some(usage.total_tokens)), ("reasoning", usage.reasoning), ("imageOutput", usage.image_output)] {
+        if count is .Some(tokens) {
+            out.set(name, "$tokens")
+        }
+    }
+    out.set("cost", cost.text())
+    parsed_object(out.text())
+}
+
+/// What `result` is in pi's words, for the same model.
+fn told(model: MediaModel, result: MediaResult) -> std.json.Value {
+    let out = ObjBuilder {}
+    out.set("api", litellm_json_string(model.api))
+    out.set("provider", litellm_json_string(model.provider))
+    out.set("model", litellm_json_string(model.id))
+    if model.kind == PICTURES {
+        out.set("output", litellm_json_array(result.output.map { block => block.encode() }))
+    } else {
+        out.set("answers", result.answers.encode())
+    }
+    out.set("stopReason", if result.stop == StopReason.Stop { "\"stop\"" } else if result.stop == StopReason.Error { "\"error\"" } else { "\"aborted\"" })
+    if result.error is .Some(why) { out.set("errorMessage", litellm_json_string(why)) }
+    if result.response_id is .Some(id) { out.set("responseId", litellm_json_string(id)) }
+    if result.usage is .Some(usage) { out.set("usage", usage_of(usage).encode()) }
+    parsed_object(out.text())
+}
+
+/// The same without `totalFromProvider: false`, which pi only sometimes writes.
+fn without_false(value: std.json.Value) -> std.json.Value {
+    parsed_object(value.encode().replace(",\"totalFromProvider\":false", ""))
+}
+
+test "decision and image models: requests and results are pi's" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let wrong: Vec<str> = []
+        let contexts: Vec<std.json.Value> = []
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_media.jsonl")?.trim().split("\n") {
+            let case = std.json.Value.parse(line)?
+            let model = media_model(inside(case, "model"))
+            let own = inside(case, "context")
+            let context = if own.as_u64() is .Some(line) { contexts[line].clone() } else { own.clone() }
+            contexts.push(context.clone())
+            let given = inside(case, "options")
+            let options = MediaOptions {
+                api_key: field_text(given, "apiKey") ?? "key-1",
+                headers: members_of(inside(given, "headers")).map { header => (header.0.clone(), header.1.as_str() ?? "") },
+                session_id: field_text(given, "sessionId"),
+                aspect_ratio: field_text(given, "aspectRatio"),
+                size: field_text(given, "size"),
+                max_retries: field_number(given, "maxRetries").map { move times => times.to_u64() },
+            }
+            let answers: Vec<Fetched> = []
+            for reply in litellm_list_items(inside(case, "replies")) {
+                answers.push(Fetched {
+                    status: (field_number(reply, "status") ?? 0.0).to_u64().to_u16(),
+                    body: field_text(reply, "body") ?? "",
+                    headers: members_of(inside(reply, "headers")).map { header => (header.0.clone(), header.1.as_str() ?? "") },
+                })
+            }
+            let asked = std.sync.Shared.new_mutex<Vec<FetchRequest>>([])
+            defer std.sync.Shared.release_mutex(move asked)
+            let result = provide { Fetch.Canned(answers, asked.share()) } {
+                if model.kind == PICTURES { draw(model, context, options, run.token()) } else { decide(model, context, options, run.token()) }
+            }
+            let name = field_text(case, "name") ?? ""
+            let (ours, theirs) = (told(model, result), without_false(inside(case, "result")))
+            if !is_same_json(ours, theirs) {
+                wrong.push("$name\n  ours ${shortened(ours.encode(), 500)}\n  pi's ${shortened(theirs.encode(), 500)}")
+            }
+            let sent = asked.with_mutex { all => all.clone() }
+            let wanted = litellm_list_items(inside(case, "sent"))
+            if sent.len() != wanted.len() {
+                wrong.push("$name\n  ${sent.len()} requests, pi ${wanted.len()}")
+                continue
+            }
+            for i in 0..sent.len() {
+                let body = std.json.Value.parse(sent[i].json)?
+                if !is_same_json(body, inside(wanted[i], "body")) {
+                    wrong.push("$name\n  ours ${shortened(body.encode(), 500)}\n  pi's ${shortened(inside(wanted[i], "body").encode(), 500)}")
+                }
+                if sent[i].url != "https://host.test${field_text(wanted[i], "path") ?? ""}" {
+                    wrong.push("$name\n  ${sent[i].url}, pi ${field_text(wanted[i], "path") ?? ""}")
+                }
+                let headers = inside(wanted[i], "headers")
+                for one in ["typesafe-danger-zone-images", "x-own"] {
+                    if header_of(sent[i].headers, one) != field_text(headers, one) {
+                        wrong.push("$name\n  $one: ${header_of(sent[i].headers, one) ?? "none"}, pi ${field_text(headers, one) ?? "none"}")
+                    }
+                }
+                assert field_text(headers, "authorization") == .Some("Bearer ${sent[i].api_key}")
+            }
+        }
+        std.test.assert_eq_str("first of ${wrong.len()}", std.text.join(if wrong.len() > 3 { wrong.slice(0, 3) } else { wrong.clone() }, "\n"), "")
+    }
+}
+
+/// Asks a decision model when the answers are `answers`. `stops` cancels before it's asked.
+fn asked_once(answers: Vec<Fetched>, stops: bool) -> (MediaResult, u64) needs { std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let model = MediaModel { kind: DECISIONS, provider: "host", id: "m-1", api: "typesafe-system-one", base_url: "https://host.test" }
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    if stops {
+        run.cancel()
+    }
+    let asked = std.sync.Shared.new_mutex<Vec<FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let result = provide { Fetch.Canned(answers.clone(), asked.share()) } {
+        decide(model, parsed_object("{\"state\":{},\"questions\":{}}"), MediaOptions { api_key: "key-1", max_retries: .Some(1) }, run.token())
+    }
+    (result, asked.with_mutex { all => all.len() })
+}
+
+test "decision models: only an answer that took too long is asked for again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fine = Fetched { status: 200, body: "{\"answers\":{}}" }
+        for (answer, times, why) in [
+            (Fetched { failure: .Some("too slow"), timed_out: true }, 2u64, ""),
+            (Fetched { failure: .Some("no such host") }, 1u64, "no such host"),
+            (Fetched { status: 200, body: "<html>" }, 1u64, "System One API returned an unexpected response"),
+        ] {
+            let (result, asked) = asked_once([answer.clone(), fine.clone()], false)
+            assert asked == times
+            std.test.assert_eq_str("why", result.error ?? "", why)
+        }
+        let (result, asked) = asked_once([fine], true)
+        assert asked == 0 && result.stop == StopReason.Aborted
+        std.test.assert_eq_str("stopped", result.error ?? "", "Request aborted")
+    }
+}
+
+test "decision and image models: the list" {
+    provide { std.sys.Host } {
+        let all = media_models()
+        assert all.len() == 193
+        assert all.all { model => !model.id.is_empty() && !model.base_url.is_empty() && (model.kind == DECISIONS || model.kind == PICTURES) && model.cost.input.is_some() }
+        let clef = all.filter { model => model.id == "@cf/cloudflare/clef" }
+        assert clef[0].max_images == .Some(4) && clef[0].image_form == "images" && clef[0].reads_images
+    }
+}
+
+test "decision models: headers of the caller come first, and as many images as allowed go along" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let image = "{\"type\":\"image\",\"data\":\"aGk=\",\"mimeType\":\"image/png\"}"
+        let model = MediaModel { kind: DECISIONS, provider: "host", id: "m-1", api: "typesafe-system-one", base_url: "https://host.test", reads_images: true, max_images: .Some(2), headers: [("x-own", "model"), ("X-Other", "model")] }
+        for (images, refused) in [(2u64, false), (3u64, true)] {
+            let run = std.tasks.CancelSource.new()
+            defer run.close()
+            let asked = std.sync.Shared.new_mutex<Vec<FetchRequest>>([])
+            defer std.sync.Shared.release_mutex(move asked)
+            let all: Vec<str> = []
+            for _ in 0..images { all.push(image.clone()) }
+            let result = provide { Fetch.Canned([Fetched { status: 200, body: "{\"answers\":{}}" }], asked.share()) } {
+                decide(model, parsed_object("{\"state\":{},\"questions\":{},\"images\":${litellm_json_array(all)}}"), MediaOptions { api_key: "k", headers: [("X-Own", "caller"), ("typesafe-danger-zone-images", "false")] }, run.token())
+            }
+            assert result.error.is_some() == refused
+            for request in asked.with_mutex({ sent => sent.clone() }) {
+                let headers = request.headers.map { header => "${header.0}=${header.1}" }
+                std.test.assert_eq_str("headers", std.text.join(headers, " "), "X-Own=caller typesafe-danger-zone-images=false X-Other=model")
+                // Pictures can take minutes.
+                assert request.is_slow
+            }
+        }
+    }
+}
+
+test "image models: a block of pi's own API keeps pi's order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let asked = std.sync.Shared.new_mutex<Vec<FetchRequest>>([])
+        defer std.sync.Shared.release_mutex(move asked)
+        let model = MediaModel { kind: PICTURES, provider: "host", id: "m-1", api: "pi-image", base_url: "https://host.test" }
+        let result = provide { Fetch.Canned([Fetched { status: 200, body: "{\"output\":[{\"mimeType\":\"image/png\",\"type\":\"image\",\"data\":\"aGk=\"}]}" }], asked.share()) } {
+            draw(model, parsed_object("{\"input\":[{\"type\":\"text\",\"text\":\"x\"}]}"), MediaOptions { api_key: "k" }, run.token())
+        }
+        std.test.assert_eq_str("made", std.text.join(result.output.map({ block => block.encode() }), ","), "{\"type\":\"image\",\"data\":\"aGk=\",\"mimeType\":\"image/png\"}")
+    }
+}

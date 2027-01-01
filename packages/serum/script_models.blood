@@ -1,0 +1,424 @@
+/// `models` in a script: what models there are, and calls to those that decide and those that draw (pi
+/// `extensions/codemode/execute.ts`, after pi-blood's `codemode_models.blood`). A script names a model by provider and
+/// id only, so nothing it writes can lead a key elsewhere.
+namespace serum
+
+const MODEL_GLOBALS: str = "models.getModelsOfType models.getAvailableOfType models.getModelOfType models.classify models.generateImages"
+/// How many models one script asks at once. The others wait for their turn.
+const MODELS_AT_ONCE: u64 = 4
+const CHAT_MODELS: str = "chat"
+const SCRIPT_GUIDE: str = "https://raw.githubusercontent.com/sourceblender/serum/main/docs/USING.md"
+const DECISION_SHAPE: str = r#"{ state: { ... }, images?: [{ type: "image", data: <base64>, mimeType }], questions: { <id>: { type: "choice", instructions, criteria: { <label>: <meaning> } } | { type: "score", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: "bool", instructions, criteria: { true: <meaning>, false: <meaning> } } } }"#
+const PICTURE_SHAPE: str = r#"{ input: [{ type: "text", text: <prompt> }, ...optional { type: "image", data: <base64>, mimeType } references] }"#
+
+/// The models that code of the user and of the model can reach.
+service Models {
+    /// Those to talk with. Only providers with a key are known. `run` ends a look at the network.
+    fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model>;
+    /// Those that decide or draw. With `ready`, only the ones whose provider has a key.
+    fn media(ready: bool) -> Vec<serum.ai.MediaModel>;
+    fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult;
+}
+
+layer Models.None: Models {
+    fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model> { [] }
+    fn media(ready: bool) -> Vec<serum.ai.MediaModel> { [] }
+    fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
+        serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("Provider is not configured: ${model.provider}") }
+    }
+}
+
+/// Reads the user's files anew each time, so a login counts at once. `environment` is a copy, because threads can't
+/// share the real one.
+layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models needs { serum.ai.Fetch, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model> {
+        provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { all_run_models(config).map { one => one.model.clone() } }
+    }
+
+    fn media(ready: bool) -> Vec<serum.ai.MediaModel> {
+        provide { std.sys.Env.Fixed(environment.clone()) } { media_ready(config, ready) }
+    }
+
+    fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
+        provide { std.sys.Env.Fixed(environment.clone()) } {
+            // The address and the key come from one look at the files. `model` may be from an earlier one.
+            let file = own_models_file(config)
+            let now = file.media().filter { one => one.kind == model.kind && one.provider == model.provider && one.id == model.id }
+            if now.is_empty() {
+                return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("${model.provider}/${model.id} isn't in models.json any more") }
+            }
+            file.ask_media(now[0], context, options, run)
+        }
+    }
+}
+
+fn media_ready(config: LiteLLMConfig, ready: bool) -> Vec<serum.ai.MediaModel> needs { std.sys.Env, std.sys.Fs } {
+    let file = own_models_file(config)
+    let all = file.media()
+    if !ready {
+        return all
+    }
+    let out: Vec<serum.ai.MediaModel> = []
+    // A provider has a key for all of its models or for none.
+    let known: std.Map<str, bool> = std.Map.new()
+    for model in all {
+        let is_ready = known.lookup(model.provider) ?? file.is_ready_for(model)
+        known.insert(model.provider.clone(), is_ready)
+        if is_ready { out.push(model.clone()) }
+    }
+    out
+}
+
+/// What `models.json` and the saved keys say. The key of the command line is only for the provider it was given for.
+fn own_models_file(config: LiteLLMConfig) -> ModelsFile needs { std.sys.Env, std.sys.Fs } {
+    read_models_file().with_run_key(config.run_key, config.run_key.provider)
+}
+
+/// A question that passed its checks.
+struct MediaAsk {
+    id: u64,
+    name: str,
+    model: serum.ai.MediaModel,
+    context: std.json.Value,
+    options: serum.ai.MediaOptions,
+    /// `images.blockImages` is on.
+    no_images: bool = false,
+    /// Its row, and since when it has one.
+    at: u64 = 0,
+    since: u64 = 0,
+}
+
+enum ModelReply {
+    Said { id: u64, value: std.Result<Option<str>, str> },
+    Ask { ask: MediaAsk },
+}
+
+struct ModelTold {
+    ask: MediaAsk,
+    result: serum.ai.MediaResult,
+}
+
+/// What the models that a script asked used and made.
+struct ModelSpending {
+    usage: Option<serum.ai.Usage> = .None,
+    images: u64 = 0,
+}
+
+struct BadAsk {
+    why: str,
+}
+
+/// Answers what a script asks about models, in its order, until `questions` is closed. Finding them may take a look at the network, so
+/// it has a thread of its own.
+fn answer_about_models(questions: std.sync.Channel<serum.extensions.ScriptCall>, replies: std.sync.Channel<ModelReply>, session: str, stop: std.tasks.CancelToken) needs { Models, std.tasks.Tasks } {
+    let media: Option<Vec<serum.ai.MediaModel>> = .None
+    loop {
+        let call = questions.recv() catch { std.sync.ChannelClosed => return }
+        if stop.is_cancelled() {
+            continue
+        }
+        let all = media ?? Models.media(false)
+        media = .Some(all.clone())
+        let args = std.json.Value.parse(call.args ?? "[]") ?? std.json.Value.Null
+        let reply = model_reply(call, args, all, session, stop) catch {
+            BadAsk { why } => ModelReply.Said { id: call.id, value: .Err(why) },
+        }
+        let _ = replies.try_send(reply)
+    }
+}
+
+fn model_reply(call: serum.extensions.ScriptCall, args: std.json.Value, all: Vec<serum.ai.MediaModel>, session: str, stop: std.tasks.CancelToken) -> ModelReply needs { Models } fails { BadAsk } {
+    let value = match call.name {
+        "models.classify" => {
+            let model = asked_model(call.name, serum.ai.DECISIONS, args, all, stop)?
+            check_decision(arg(args, 1))?
+            return ModelReply.Ask { ask: MediaAsk { id: call.id, name: call.name.clone(), model, context: arg(args, 1) ?? std.json.Value.Null, options: serum.ai.MediaOptions { session_id: .Some(session.clone()) } } }
+        },
+        "models.generateImages" => {
+            let model = asked_model(call.name, serum.ai.PICTURES, args, all, stop)?
+            check_picture(arg(args, 1))?
+            let options = picture_options(arg(args, 2) ?? std.json.Value.Null)?
+            return ModelReply.Ask { ask: MediaAsk { id: call.id, name: call.name.clone(), model, context: arg(args, 1) ?? std.json.Value.Null, options: serum.ai.MediaOptions { session_id: .Some(session.clone()), ..options } } }
+        },
+        "models.getModelOfType" => {
+            let (provider, id) = (arg(args, 1) ?? std.json.Value.Null, arg(args, 2) ?? std.json.Value.Null)
+            if provider.as_str().is_none() || id.as_str().is_none() {
+                let given = serum.ai.litellm_list_items(args).map { one => described(.Some(one.clone())) }
+                fail BadAsk { why: "models.getModelOfType(type, provider, id) expects three strings, got (${std.text.join(given, ", ")}). The provider and the id are separate arguments, for example models.getModelOfType(\"classifier\", \"typesafe\", \"jev-latest\")." }
+            }
+            let listed = model_entries(asked_kind(arg(args, 0))?, provider.as_str(), false, all, stop)
+            let found: Option<str> = .None
+            for (own, entry) in listed {
+                if id.as_str() == .Some(own.clone()) && found.is_none() { found = .Some(entry.clone()) }
+            }
+            found
+        },
+        _ => {
+            let kind = asked_kind(arg(args, 0))?
+            let provider = arg(args, 1) ?? std.json.Value.Null
+            if !provider.is_null() && provider.as_str().is_none() {
+                fail BadAsk { why: "provider must be a string" }
+            }
+            let listed = model_entries(kind, provider.as_str(), call.name == "models.getAvailableOfType", all, stop)
+            Option.Some(json_array(listed.map { one => one.1.clone() }))
+        },
+    }
+    ModelReply.Said { id: call.id, value: .Ok(value) }
+}
+
+fn asked_kind(given: Option<std.json.Value>) -> str fails { BadAsk } {
+    let kind = (given ?? std.json.Value.Null).as_str() ?? ""
+    if kind == CHAT_MODELS || kind == serum.ai.PICTURES || kind == serum.ai.DECISIONS {
+        return kind.clone()
+    }
+    let shown = if given is .Some(value) { value.encode() } else { "undefined" }
+    fail BadAsk { why: "Unknown model type $shown. Use \"chat\", \"image\", or \"classifier\"." }
+}
+
+/// The ids and entries of the models of a kind, without their headers: those can hold a key.
+fn model_entries(kind: str, provider: Option<str>, ready: bool, all: Vec<serum.ai.MediaModel>, stop: std.tasks.CancelToken) -> Vec<(str, str)> needs { Models } {
+    let out: Vec<(str, str)> = []
+    if kind == CHAT_MODELS {
+        for model in Models.chat(stop) {
+            if provider == .None || provider == .Some(model.provider.clone()) { out.push((model.id.clone(), model_for_extensions(model))) }
+        }
+        return out
+    }
+    for model in if ready { Models.media(true) } else { all.clone() } {
+        if model.kind == kind && (provider == .None || provider == .Some(model.provider.clone())) {
+            let entry = Obj {}
+            for (name, value) in serum.ai.members_of(model.entry) {
+                if name != "headers" { entry.set(name, value.encode()) }
+            }
+            out.push((model.id.clone(), entry.text()))
+        }
+    }
+    out
+}
+
+/// The model of `kind` that the first of `args` names.
+fn asked_model(call: str, kind: str, args: std.json.Value, all: Vec<serum.ai.MediaModel>, stop: std.tasks.CancelToken) -> serum.ai.MediaModel needs { Models } fails { BadAsk } {
+    let hint = "List the $kind models you can use with models.getAvailableOfType(\"$kind\")."
+    let given = arg(args, 0) ?? std.json.Value.Null
+    let (provider, id) = (serum.ai.field_text(given, "provider"), serum.ai.field_text(given, "id"))
+    if provider.is_none() || id.is_none() {
+        let undefined = if given.is_null() { " models.getModelOfType() returns undefined for an unknown provider or id." } else { "" }
+        fail BadAsk { why: "$call() expects ${with_article(kind)} model as its first argument, got ${described(arg(args, 0))}.$undefined $hint" }
+    }
+    let (owner, name) = (provider ?? "", id ?? "")
+    for model in all {
+        if model.kind == kind && model.provider == owner && model.id == name {
+            return model.clone()
+        }
+    }
+    for other in [CHAT_MODELS, serum.ai.PICTURES, serum.ai.DECISIONS] {
+        if other != kind && model_entries(other, .Some(owner.clone()), false, all, stop).any({ one => one.0 == name }) {
+            fail BadAsk { why: "\"$owner/$name\" is ${with_article(other)} model, not ${with_article(kind)} model. $hint" }
+        }
+    }
+    fail BadAsk { why: "Unknown $kind model \"$owner/$name\". $hint" }
+}
+
+fn arg(args: std.json.Value, at: u64) -> Option<std.json.Value> {
+    args.at_view(at).map { move found => found.to_owned() }
+}
+
+fn member(value: std.json.Value, name: str) -> Option<std.json.Value> {
+    value.get_view(name).map { move found => found.to_owned() }
+}
+
+/// A value of a script in an error: `undefined`, `a string`, or its keys.
+fn described(given: Option<std.json.Value>) -> str {
+    let .Some(value) = given else { return "undefined" }
+    match value {
+        .Null => "null",
+        .List { items } => if items.len() == 0 { "an empty array" } else { "an array" },
+        .Object { keys, .. } => {
+            let shown: Vec<str> = []
+            for i in 0..std.num.min<u64>(keys.len(), 6) { shown.push(keys[i].clone()) }
+            if shown.is_empty() { "{}" } else { "{ ${std.text.join(shown, ", ")}${if keys.len() > 6 { ", ..." } else { "" }} }" }
+        },
+        .Str { .. } => "a string",
+        .Bool { .. } => "a boolean",
+        _ => "a number",
+    }
+}
+
+fn is_members(value: std.json.Value) -> bool {
+    value is .Object { .. }
+}
+
+fn is_listing(value: std.json.Value) -> bool {
+    value is .List { .. }
+}
+
+fn are_texts(values: Vec<std.json.Value>) -> bool {
+    !values.is_empty() && values.all { value => value.as_str().is_some() }
+}
+
+fn is_image(block: std.json.Value) -> bool {
+    serum.ai.field_text(block, "type") == .Some("image") && serum.ai.field_text(block, "data").is_some() && serum.ai.field_text(block, "mimeType").is_some()
+}
+
+fn bad_decision(problem: str) -> BadAsk {
+    BadAsk { why: "models.classify() $problem. Expected context: $DECISION_SHAPE. See \"Classify\" in $SCRIPT_GUIDE." }
+}
+
+/// So that a mistake fails with what was expected, and not with what a provider says about it.
+fn check_decision(given: Option<std.json.Value>) fails { BadAsk } {
+    let context = given ?? std.json.Value.Null
+    if !is_members(context) {
+        fail bad_decision("expects a context object as its second argument, got ${described(given)}")
+    }
+    if !is_members(member(context, "state") ?? std.json.Value.Null) {
+        fail bad_decision("context.state must be an object, got ${described(member(context, "state"))}")
+    }
+    if member(context, "images") is .Some(images) {
+        if !is_listing(images) {
+            fail bad_decision("context.images must be an array, got ${described(.Some(images.clone()))}")
+        }
+        let blocks = serum.ai.litellm_list_items(images)
+        for i in 0..blocks.len() {
+            if !is_image(blocks[i]) {
+                fail bad_decision("context.images[$i] must be an image block, got ${described(.Some(blocks[i].clone()))}")
+            }
+        }
+    }
+    let questions = serum.ai.members_of(member(context, "questions") ?? std.json.Value.Null)
+    if questions.is_empty() {
+        fail bad_decision("context.questions must map question IDs to questions, got ${described(member(context, "questions"))}")
+    }
+    for (id, question) in questions {
+        let at = "context.questions.$id"
+        if !is_members(question) {
+            fail bad_decision("$at must be a question object, got ${described(.Some(question.clone()))}")
+        }
+        if serum.ai.field_text(question, "instructions").is_none() {
+            fail bad_decision("$at.instructions must be a string")
+        }
+        let criteria = member(question, "criteria") ?? std.json.Value.Null
+        let problem = match serum.ai.field_text(question, "type") ?? "" {
+            "choice" => if are_texts(serum.ai.members_of(criteria).map { one => one.1.clone() }) { "" } else { " is a \"choice\" question, so criteria must map each label to its meaning" },
+            "score" => if is_listing(criteria) && are_texts(serum.ai.litellm_list_items(criteria)) { "" } else { " is a \"score\" question, so criteria must list the levels as strings, lowest first" },
+            "bool" => if serum.ai.field_text(criteria, "true").is_some() && serum.ai.field_text(criteria, "false").is_some() { "" } else { " is a \"bool\" question, so criteria must be { true: string, false: string }" },
+            _ => ".type must be \"choice\", \"score\", or \"bool\", got ${if member(question, "type") is .Some(kind) { kind.encode() } else { "undefined" }}",
+        }
+        if !problem.is_empty() {
+            fail bad_decision("$at$problem")
+        }
+    }
+}
+
+fn check_picture(given: Option<std.json.Value>) fails { BadAsk } {
+    let context = given ?? std.json.Value.Null
+    let input = member(context, "input")
+    let blocks = serum.ai.litellm_list_items(input ?? std.json.Value.Null)
+    let problem = if !is_members(context) {
+        "expects a context object as its second argument, got ${described(given)}"
+    } else if blocks.is_empty() {
+        "context.input must be a non-empty array of blocks, got ${described(input)}"
+    } else {
+        ""
+    }
+    for i in 0..blocks.len() {
+        let is_text = serum.ai.field_text(blocks[i], "type") == .Some("text") && serum.ai.field_text(blocks[i], "text").is_some()
+        if problem.is_empty() && !is_text && !is_image(blocks[i]) {
+            problem = "context.input[$i] must be a text or image block, got ${described(.Some(blocks[i].clone()))}"
+        }
+    }
+    if !problem.is_empty() {
+        fail BadAsk { why: "models.generateImages() $problem. Expected context: $PICTURE_SHAPE. See \"Generate images\" in $SCRIPT_GUIDE." }
+    }
+}
+
+/// Anything else is refused, so neither a typo nor a field such as `apiKey` passes in silence.
+fn picture_options(given: std.json.Value) -> serum.ai.MediaOptions fails { BadAsk } {
+    let out = serum.ai.MediaOptions {}
+    if given.is_null() {
+        return out
+    }
+    let problem = if is_members(given) { "" } else { "expects an options object as its third argument, got ${described(.Some(given.clone()))}" }
+    for (name, _) in serum.ai.members_of(given) {
+        if problem.is_empty() && name != "aspectRatio" && name != "size" { problem = "does not accept options.$name" }
+    }
+    for name in ["aspectRatio", "size"] {
+        if member(given, name) is .Some(value) && problem.is_empty() {
+            let text = serum.schema.js_trimmed(value.as_str() ?? "")
+            if text.is_empty() {
+                problem = "options.$name must be a non-empty string, got ${described(.Some(value.clone()))}"
+            } else if name == "size" {
+                out.size = .Some(text)
+            } else {
+                out.aspect_ratio = .Some(text)
+            }
+        }
+    }
+    if !problem.is_empty() {
+        fail BadAsk { why: "models.generateImages() $problem. Expected options: { aspectRatio?, size? }. See \"Generate images\" in $SCRIPT_GUIDE." }
+    }
+    out
+}
+
+/// Takes one question and asks it. False when there is none.
+fn ask_one_model(asks: std.sync.Channel<MediaAsk>, told: std.sync.Channel<ModelTold>, stop: std.tasks.CancelToken) -> bool needs { Models } {
+    let .Ok(ask) = asks.try_recv() else { return false }
+    let result = if ask.no_images && has_pictures(ask.context) {
+        // A judgement without the picture would be a guess that looks like one.
+        serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("No pictures are sent: images.blockImages in settings.json is on") }
+    } else {
+        Models.ask(ask.model, ask.context, ask.options, stop)
+    }
+    let _ = told.try_send(ModelTold { ask, result })
+    true
+}
+
+/// Decision models get theirs in `images`, and image models among the blocks of `input`.
+fn has_pictures(context: std.json.Value) -> bool {
+    for name in ["images", "input"] {
+        if serum.ai.litellm_list_items(member(context, name) ?? std.json.Value.Null).any(is_image) {
+            return true
+        }
+    }
+    false
+}
+
+/// The row of a question. It shows the model, never what was asked.
+fn model_row(call_id: str, ask: MediaAsk, number: u64) -> NestedCall {
+    NestedCall { id: "$call_id/${ask.name}/$number", name: ask.name.clone(), args: "${ask.model.provider}/${ask.model.id}" }
+}
+
+fn end_model_call(mut call: NestedCall, told: ModelTold, mut spent: ModelSpending) needs { std.sys.Clock } {
+    let result = told.result
+    call.duration_ms = .Some((std.sys.Clock.now() - told.ask.since) / 1_000_000)
+    call.status = if result.stop == serum.ai.StopReason.Stop { "ok" } else if result.stop == serum.ai.StopReason.Aborted { "cancelled" } else { "error" }
+    if result.error is .Some(why) && !why.is_empty() { call.error = .Some(shortened(why, ERROR_PREVIEW)) }
+    if result.usage is .Some(usage) {
+        call.cost = .Some(usage.cost.total)
+        spent.usage = .Some(if spent.usage is .Some(before) { serum.ai.both_usages(before, usage) } else { usage.clone() })
+    }
+    spent.images += result.output.filter({ block => serum.ai.field_text(block, "type") == .Some("image") }).len()
+}
+
+/// What a script gets, as pi writes it.
+fn media_result_json(model: serum.ai.MediaModel, result: serum.ai.MediaResult, now_ms: i64) -> str {
+    let out = Obj {}
+    out.set("api", json_string(model.api))
+    out.set("provider", json_string(model.provider))
+    out.set("model", json_string(model.id))
+    if model.kind == serum.ai.PICTURES {
+        out.set("output", json_array(result.output.map { block => block.encode() }))
+    } else {
+        out.set("answers", result.answers.encode())
+    }
+    out.set("stopReason", if result.stop == serum.ai.StopReason.Stop { "\"stop\"" } else if result.stop == serum.ai.StopReason.Aborted { "\"aborted\"" } else { "\"error\"" })
+    out.set("timestamp", "$now_ms")
+    if result.response_id is .Some(id) { out.set("responseId", json_string(id)) }
+    if result.usage is .Some(usage) { out.set("usage", usage_json(usage, true)) }
+    if result.error is .Some(why) { out.set("errorMessage", json_string(why)) }
+    out.text()
+}
+
+/// Said when a script made pictures and showed none.
+fn unseen_note(images: u64) -> str {
+    "Note: models.generateImages() returned $images image${if images == 1 { "" } else { "s" }} that the script did not show. Show each image block of result.output with image(block)."
+}

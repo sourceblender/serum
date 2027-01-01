@@ -504,7 +504,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     when we run. When it can't be had and no copy is saved, the models are still listed, with a warning, and
     every Claude that sets its own thinking counts as one that can't stop.
   - Not here yet: the models your own key may use (`/models/user`), OpenRouter's sign-in, routing
-    preferences, its image and classifier models, and the headers that say which app is asking.
+    preferences and the headers that say which app is asking.
 - 2026-12-31 — `serum.ai` (`packages/ai/reasoning.blood`): **thinking goes back with what came beside it**,
   OpenRouter's `reasoning_details` and Copilot's `reasoning_opaque` (pi
   `api/openai-completions-reasoning.ts`). Adapted from
@@ -1043,6 +1043,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `mcp/src/protocol/http-headers.ts`. 600 random schemas gave the same as pi's function.
   - Different: pi lists the tools again and repeats a call after a header mismatch also when the server is a program.
     Programs get no headers, so Serum does that only at an address.
+- 2027-01-01 · `packages/ai/{media,decisions,pictures,media_list}.blood` and `packages/serum/media_models.blood`: **decision and
+  image models**, from pi's `api/{system-one-shared,typesafe-system-one,cloudflare-workers-ai-system-one,openai-decisions,
+  pi-decision,openrouter-images,openrouter-chat-images,pi-image}.ts`, `core/provider-composer.ts` and `core/model-runtime.ts`.
+  Written after pi-blood's `classify.blood` and `openrouter_images.blood` at `29ad5c4`. The list is pi 1.12.0's own.
+  500 calls send the same as real pi and make the same of the answer (`ai/test_data/pi_media.jsonl`), and 400 `models.json`
+  files put together at random give the same models and requests (`serum/test_data/pi_media_files.jsonl`).
+  - Different: a provider with a mistake in `models.json` is left out whole, as for chat models. pi still sends its headers.
+  - Different: the account in Cloudflare's address is filled in for any API. pi does it only for the one it expects there.
+  - Not here: Radius and GitHub Copilot, as Serum has neither provider, and newer lists from pi's server.
+- 2027-01-01 · `packages/serum/script_models.blood` and its part of `codemode.blood`: **`models` in scripts**, from pi's
+  `extensions/codemode/execute.ts`. Written after pi-blood's `codemode_models.blood` at `29ad5c4`. The same seven scripts ran in
+  real pi 1.12.0 and here: lists, 52 mistakes, results, requests, rows, costs and notes came out alike.
+  - Different: chat models are listed only for providers with a key, as Serum asks nobody else for theirs.
+  - Different: why a provider has no key is told in Serum's words, as it is for chat models.
+  - Different: `SERUM_CODEMODE_MAX_WORKERS` instead of `PI_CODEMODE_MAX_WORKERS`.
+  - Different: with `images.blockImages` on, a call with pictures ends in an error. pi 1.12.0 sends them all the same.
 - 2027-01-01, tools that a server changes while a conversation is open: `packages/mcp/follow.blood`, from `watchToolChanges`
   in pi's `extensions/mcp/runtime.ts` and the GET stream of `mcp/src/transports/streamable-http.ts`. Eight kinds of server
   did the same with pi 1.12.0 and here: a program, a stream that stays, ends or isn't there, and a subscription that

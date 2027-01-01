@@ -1,0 +1,325 @@
+/// serum.ai — models that aren't for a conversation: decision models, which answer typed questions, and
+/// image models (pi `ClassifierModel` and `ImageModel`). A call never fails: what went wrong is in its result.
+///
+/// Written after pi-blood's `classify.blood`, and checked against pi with the same answers from the provider.
+namespace serum.ai
+
+/// What kind of model one is, as pi's `type` has it. Anything else is a chat model.
+pub const DECISIONS: str = "classifier"
+pub const PICTURES: str = "image"
+
+/// A decision or image model.
+pub struct MediaModel {
+    /// [`DECISIONS`] or [`PICTURES`].
+    pub kind: str = "",
+    pub provider: str = "",
+    pub id: str = "",
+    pub api: str = "",
+    pub base_url: str = "",
+    pub reads_images: bool = false,
+    /// An image model that may also answer with text.
+    pub writes_text: bool = false,
+    pub cost: ModelCost = ModelCost {},
+    pub headers: Vec<(str, str)> = [],
+    /// How many images one request may have, if that's known.
+    pub max_images: Option<u64> = Option.None,
+    /// How a System One service takes images: `assets`, `images` or `state-image-urls`. Empty is the service's own way.
+    pub image_form: str = "",
+    /// Whether it wants TypeSafe's header for images.
+    pub image_header: Option<bool> = Option.None,
+    /// The whole entry, as pi writes it. Scripts and extensions see this one.
+    pub entry: std.json.Value = std.json.Value.Null,
+}
+
+/// The model an entry describes.
+pub fn media_model(entry: std.json.Value) -> MediaModel {
+    let compat = inside(entry, "compat")
+    let headers: Vec<(str, str)> = []
+    for (name, value) in members_of(inside(entry, "headers")) {
+        headers.push((name.clone(), value.as_str() ?? ""))
+    }
+    MediaModel {
+        kind: field_text(entry, "type") ?? "",
+        provider: field_text(entry, "provider") ?? "",
+        id: field_text(entry, "id") ?? "",
+        api: field_text(entry, "api") ?? "",
+        base_url: field_text(entry, "baseUrl") ?? "",
+        reads_images: words(inside(entry, "input")).contains("image"),
+        writes_text: words(inside(entry, "output")).contains("text"),
+        cost: std.json.decode<ModelCost>(inside(entry, "cost").encode()) catch { std.json.Bad { .. } => ModelCost {} },
+        headers,
+        max_images: field_number(inside(inside(entry, "inputLimits"), "images"), "maxPerRequest").map { move most => most.to_u64() },
+        image_form: field_text(compat, "imageInput") ?? "",
+        image_header: field_flag(compat, "sendImageOptInHeader"),
+        entry: entry.clone(),
+    }
+}
+
+/// Every decision and image model known here, in pi's order.
+pub fn media_models() -> Vec<MediaModel> {
+    let out: Vec<MediaModel> = []
+    for line in MEDIA_LIST.split("\n") {
+        out.push(media_model(std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }))
+    }
+    out
+}
+
+/// What a call needs beside its question.
+pub struct MediaOptions {
+    pub api_key: str = "",
+    /// Over the model's own.
+    pub headers: Vec<(str, str)> = [],
+    pub session_id: Option<str> = Option.None,
+    /// For pictures, as the provider takes them.
+    pub aspect_ratio: Option<str> = Option.None,
+    pub size: Option<str> = Option.None,
+    /// How often to ask again. Without one it's twice, and never at OpenRouter, where each picture costs.
+    pub max_retries: Option<u64> = Option.None,
+    pub max_retry_delay_ms: u64 = 60_000,
+    pub allow_http: bool = false,
+    pub allow_private_ips: bool = false,
+}
+
+/// What came of a call (pi `ClassifierResult` and `AssistantImages`).
+pub struct MediaResult {
+    /// `Stop`, `Error` or `Aborted`.
+    pub stop: StopReason = StopReason.Stop,
+    pub error: Option<str> = Option.None,
+    /// A decision model's answers by question, an object.
+    pub answers: std.json.Value = litellm_empty_object(),
+    /// An image model's blocks of text and images.
+    pub output: Vec<std.json.Value> = [],
+    pub usage: Option<Usage> = Option.None,
+    pub response_id: Option<str> = Option.None,
+}
+
+/// Why a call came to nothing.
+struct serum.ai.NoResult {
+    why: str,
+}
+
+/// Answers the `questions` about `state` in `context`, a `ClassifierContext` of pi's.
+pub fn decide(model: MediaModel, context: std.json.Value, options: MediaOptions, run: std.tasks.CancelToken) -> MediaResult needs { Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let out = MediaResult {}
+    try {
+        if model.kind != DECISIONS {
+            fail NoResult { why: "Model ${model.provider}/${model.id} is not a classifier model" }
+        }
+        if inside(context, "images").len() > 0 && !model.reads_images {
+            fail NoResult { why: "Model ${model.provider}/${model.id} does not accept image input" }
+        }
+        out.answers = match model.api {
+            "typesafe-system-one" | "cloudflare-workers-ai-system-one" => system_one(model, context, options, run, mut out)?,
+            "openai-decisions" => openai_decisions(model, context, options, run, mut out)?,
+            "pi-decision" => pi_decision(model, context, options, run, mut out)?,
+            _ => fail NoResult { why: "Provider ${model.provider} has no classifier implementation for \"${model.api}\"" },
+        }
+    } catch {
+        NoResult { why } => out.failed(why, run),
+    }
+    out
+}
+
+/// Makes pictures from the blocks of text and images in `input`, an `ImagesContext` of pi's.
+pub fn draw(model: MediaModel, context: std.json.Value, options: MediaOptions, run: std.tasks.CancelToken) -> MediaResult needs { Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let out = MediaResult {}
+    try {
+        if model.kind != PICTURES {
+            fail NoResult { why: "Model ${model.provider}/${model.id} is not an image model" }
+        }
+        match model.api {
+            "openrouter-images" => openrouter_images(model, context, options, run, mut out)?,
+            "openrouter-chat-images" => openrouter_chat_images(model, context, options, run, mut out)?,
+            "pi-image" => pi_image(model, context, options, run, mut out)?,
+            _ => fail NoResult { why: "Provider ${model.provider} has no image implementation for \"${model.api}\"" },
+        }
+    } catch {
+        NoResult { why } => out.failed(why, run),
+    }
+    out
+}
+
+fn MediaResult.failed(mut result: MediaResult, why: str, run: std.tasks.CancelToken) needs { std.tasks.Tasks } {
+    let stopped = run.is_cancelled()
+    result.stop = if stopped { StopReason.Aborted } else { StopReason.Error }
+    result.error = .Some(if stopped { "Request aborted" } else { why.clone() })
+}
+
+// ---------------------------------------------------------------------------
+// The request
+// ---------------------------------------------------------------------------
+
+/// Where a request goes, and what the service is called when it fails.
+struct serum.ai.MediaCall {
+    label: str,
+    /// Added to the model's address.
+    path: str,
+    /// Retries when the caller has no wish.
+    retries: u64 = 2,
+    /// A status that would only come again, and what to say about it.
+    last_status: u16 = 0,
+    last_words: str = "",
+    /// What a refusal starts with. pi leaves it out for OpenRouter's pictures.
+    says_label: bool = true,
+}
+
+/// Sends `body` and gives the JSON that came back (pi `postJsonRequest`).
+fn media_post(call: MediaCall, model: MediaModel, body: str, options: MediaOptions, run: std.tasks.CancelToken) -> std.json.Value needs { Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoResult } {
+    if options.api_key.is_empty() && !has_header(options.headers, "authorization") {
+        fail NoResult { why: "No API key for provider: ${model.provider}" }
+    }
+    let headers = options.headers.clone()
+    for header in model.headers {
+        if !has_header(headers, header.0) {
+            headers.push(header.clone())
+        }
+    }
+    let request = FetchRequest {
+        url: with_path(without_end_slashes(model.base_url), "/${call.path}"),
+        api_key: options.api_key.clone(),
+        json: body.clone(),
+        is_slow: true,
+        headers,
+        allow_http: options.allow_http,
+        allow_private_ips: options.allow_private_ips,
+    }
+    let tries: u64 = 0
+    loop {
+        if run.is_cancelled() {
+            fail NoResult { why: "Request aborted" }
+        }
+        let answer = Fetch.get(request, .Some(run))
+        if answer.failure is .Some(why) {
+            // Like pi, which only asks again when nothing came in time.
+            if !answer.timed_out || tries >= (options.max_retries ?? call.retries) {
+                fail NoResult { why: why.clone() }
+            }
+        } else if answer.status >= 200 && answer.status < 300 {
+            return std.json.Value.parse(answer.body) catch {
+                std.json.Bad { .. } => fail NoResult { why: "${call.label} returned an unexpected response" },
+            }
+        } else {
+            let told = header_of(answer.headers, "x-should-retry")
+            let again = told == .Some("true") || told != .Some("false") && (answer.status == 408 || answer.status == 409 || answer.status == 429 || answer.status >= 500)
+            if !again || answer.status == call.last_status || tries >= (options.max_retries ?? call.retries) {
+                fail NoResult { why: media_refusal(call, answer) }
+            }
+        }
+        let wait_ms = match wait_asked_for(answer.headers, std.sys.Clock.wall()) {
+            .Some(asked) => {
+                let limit = options.max_retry_delay_ms.to_f64()
+                if limit > 0.0 && asked > limit {
+                    fail NoResult { why: "Server requested ${whole_seconds(asked)}s retry delay (max: ${whole_seconds(limit)}s). ${call.label} returned ${answer.status}" }
+                }
+                asked
+            },
+            .None => {
+                let chance = std.sys.Random.bytes(1) catch { std.os.Errno { .. } => [0u8].to_vec() }
+                backoff_ms(tries, chance[0])
+            },
+        }
+        let _ = run.wait_timeout(std.num.clamp<f64>(wait_ms, 0.0, LONGEST_WAIT_MS).to_u64() * 1_000_000)
+        tries += 1
+    }
+}
+
+/// What a refusal comes to (pi `formatProviderError`).
+fn media_refusal(call: MediaCall, answer: Fetched) -> str {
+    if answer.status == call.last_status {
+        return "${call.label} error (${answer.status}): ${call.last_words}"
+    }
+    let body = answer.body.trim()
+    let said = if body.is_empty() { "${call.label} returned ${answer.status}" } else { shortened(body, ERROR_BODY_SHOWN) }
+    if call.says_label { "${call.label} error (${answer.status}): $said" } else if body.is_empty() { said } else { "${answer.status}: $said" }
+}
+
+// ---------------------------------------------------------------------------
+// Reading answers
+// ---------------------------------------------------------------------------
+
+fn is_object(value: std.json.Value) -> bool {
+    value is .Object { .. }
+}
+
+fn object_or(value: std.json.Value, why: str) -> std.json.Value fails { NoResult } {
+    if !is_object(value) {
+        fail NoResult { why: why.clone() }
+    }
+    value.clone()
+}
+
+/// The number `name` of an answer, as the provider wrote it.
+fn answered_number(label: str, value: std.json.Value, what: str) -> str fails { NoResult } {
+    if value.as_f64().is_none() {
+        fail NoResult { why: "$label returned an invalid $what" }
+    }
+    value.encode()
+}
+
+/// The same for one from 0 to 1.
+fn answered_share(label: str, value: std.json.Value, what: str) -> str fails { NoResult } {
+    let text = answered_number(label, value, what)?
+    let number = value.as_f64() ?? 0.0
+    if number < 0.0 || number > 1.0 {
+        fail NoResult { why: "$label returned out-of-range $what: $text" }
+    }
+    text
+}
+
+fn parsed_object(text: str) -> std.json.Value {
+    std.json.Value.parse(text) catch { std.json.Bad { .. } => litellm_empty_object() }
+}
+
+/// What a request cost by the list, for a model of this kind.
+fn MediaModel.priced(model: MediaModel, usage: Usage) -> Usage {
+    Usage { cost: calculate_cost(model.as_chat(), usage), ..usage.clone() }
+}
+
+/// As far as prices and hosts go.
+fn MediaModel.as_chat(model: MediaModel) -> Model {
+    Model { id: model.id.clone(), provider: model.provider.clone(), base_url: model.base_url.clone(), cost: model.cost.clone() }
+}
+
+/// A count, where anything that isn't one is none.
+fn media_count(value: std.json.Value, name: str) -> u64 {
+    std.num.max<f64>(field_number(value, name) ?? 0.0, 0.0).to_u64()
+}
+
+/// pi's own usage object, as its gateways send it (pi `parsePiUsage`).
+fn gateway_usage(model: MediaModel, value: std.json.Value) -> Option<Usage> {
+    let bill = inside(value, "cost")
+    let is_billed = field_number(bill, "total").is_some()
+    if field_number(value, "input").is_none() && field_number(value, "output").is_none() && !is_billed {
+        return .None
+    }
+    let usage = Usage {
+        input: media_count(value, "input"),
+        output: media_count(value, "output"),
+        cache_read: media_count(value, "cacheRead"),
+        cache_write: media_count(value, "cacheWrite"),
+        reasoning: reported_count(value, "reasoning"),
+        image_output: reported_count(value, "imageOutput"),
+    }
+    usage.total_tokens = reported_count(value, "totalTokens") ?? usage.input + usage.output + usage.cache_read + usage.cache_write
+    if !is_billed {
+        return .Some(model.priced(usage))
+    }
+    usage.cost = UsageCost {
+        input: charge(bill, "input") ?? 0.0,
+        output: charge(bill, "output") ?? 0.0,
+        cache_read: charge(bill, "cacheRead") ?? 0.0,
+        cache_write: charge(bill, "cacheWrite") ?? 0.0,
+        total: charge(bill, "total") ?? 0.0,
+        total_from_provider: field_flag(bill, "totalFromProvider") ?? false,
+    }
+    .Some(usage)
+}
+
+fn reported_count(value: std.json.Value, name: str) -> Option<u64> {
+    charge(value, name).map { move count => count.to_u64() }
+}
+
+/// `image` as an address with the picture in it.
+fn data_url(image: std.json.Value) -> str {
+    "data:${field_text(image, "mimeType") ?? ""};base64,${field_text(image, "data") ?? ""}"
+}

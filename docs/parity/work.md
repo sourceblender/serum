@@ -595,12 +595,12 @@ See [README.md](README.md) for how to read and update a row.
 | W440 | matched | Calls to tools of a server that is still connecting wait for it, up to a minute | codemode.md:51 | ca/suite/agent-session-codemode, ca/suite/agent-session-mcp | Serum: `a script waits for a server that is still starting, and the first prompt doesn't`; 9 scripts side by side with pi 1.12.0 |
 | W441 | matched | `codemode.mode` `only` lets the model reach other tools through scripts alone | codemode.md:38 | ca/suite/agent-session-codemode | Serum: `serum/codemode_only_tests.blood`; ten conversations compared with pi 1.12.0 |
 | W442 | matched | `store()` and `load()` keep JSON values between scripts of a session, per branch, saved only when the script succeeds | codemode.md:67 | ca/suite/agent-session-codemode, codemode/sandbox | 256 KiB per value, 1 MiB in total |
-| W443 | todo | `models` lists available models and lets scripts call them, at most 4 requests at once | codemode.md:73 | ca/suite/agent-session-codemode | needs a provider login |
-| W444 | todo | `models.classify()` answers choice, score and yes/no questions about text or images | codemode.md:110 | ca/suite/agent-session-codemode | needs a classifier model |
-| W445 | todo | `models.generateImages()` creates images that the script shows with `image()` | codemode.md:201 | ca/suite/agent-session-codemode | needs an image model |
-| W446 | todo | Provider errors come back as results, wrong arguments throw, and the cost is added to the session | codemode.md:73, codemode.md:110, codemode.md:201 | ca/suite/agent-session-codemode | - |
+| W443 | matched | `models` lists available models and lets scripts call them, at most 4 requests at once | codemode.md:73 | ca/suite/agent-session-codemode | chat models only of providers with a key |
+| W444 | matched | `models.classify()` answers choice, score and yes/no questions about text or images | codemode.md:110 | ca/suite/agent-session-codemode | same answers as pi for the same scripts |
+| W445 | matched | `models.generateImages()` creates images that the script shows with `image()` | codemode.md:201 | ca/suite/agent-session-codemode | same requests and results as pi |
+| W446 | matched | Provider errors come back as results, wrong arguments throw, and the cost is added to the session | codemode.md:73, codemode.md:110, codemode.md:201 | ca/suite/agent-session-codemode | 52 mistakes say the same as in pi |
 | W447 | matched | Scripts are limited to 256 MB of memory | codemode.md:248 | ca/suite/agent-session-codemode, codemode/sandbox | - |
-| W448 | todo | At most two scripts run at once per process, and others wait up to 60 seconds | codemode.md:248 | ca/codemode-worker-admission | `PI_CODEMODE_MAX_WORKERS` changes the limit |
+| W448 | matched | At most two scripts run at once per process, and others wait up to 60 seconds | codemode.md:248 | ca/codemode-worker-admission | `SERUM_CODEMODE_MAX_WORKERS` changes the limit |
 | W449 | matched | A script waiting on something that can never finish fails at once | codemode.md:248 | codemode/sandbox | - |
 | W450 | todo | Codemode finds its worker file in source, bundled and binary installs | - | ca/codemode-worker-config | packaging detail of the JavaScript build |
 | W451 | todo | The chat shows a script's output, running time and model cost, shortened until expanded | - | ca/codemode-renderer | Serum shows the script, nested calls, output and running/final time; Ctrl+O expands. Model cost still needs `models.*`. |
