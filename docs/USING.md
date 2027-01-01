@@ -508,6 +508,14 @@ an MCP server is a program or a web address that offers tools. name it in `~/.se
 }
 ```
 
+or let serum write it. the rest of the file stays as it is:
+
+```sh
+serum mcp add docs --description "the handbook" -- my-docs-server --quiet
+serum mcp add tickets --url https://tickets.example.com/mcp --bearer-token-env-var TICKETS_KEY
+serum mcp remove docs
+```
+
 the model reaches a server's tools from scripts. each request only names the server, so a hundred tools cost no more
 room than one. `codemode` comes on by itself for that, and a script looks up what it needs:
 

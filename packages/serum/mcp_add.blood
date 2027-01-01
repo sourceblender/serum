@@ -1,0 +1,195 @@
+/// `serum mcp add` and `serum mcp remove`: changes `mcp.json` without opening it (pi `extensions/mcp/cli.ts` and
+/// `config.ts`). Nothing is connected to.
+namespace serum
+
+@derive(cli.Command)
+pub struct McpAddArgs {
+    @cli.Command(positional: true, help: "What to call the server: letters, digits, \"_\" and \"-\"")
+    pub server: str,
+    @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, help: "The program to start, and its arguments. Leave it out with --url")
+    pub command: Vec<str> = [],
+    @cli.Command(long: "url", last_wins: true, help: "The address of a server on the web, instead of a program")
+    pub url: Option<str> = .None,
+    @cli.Command(long: "env", value_name: "NAME=VALUE", allow_hyphen_values: true, help: "An environment variable for the program. Can be given more than once")
+    pub env: Vec<str> = [],
+    @cli.Command(long: "cwd", last_wins: true, help: "The folder to start the program in")
+    pub cwd: Option<str> = .None,
+    @cli.Command(long: "header", value_name: "NAME=VALUE", allow_hyphen_values: true, help: "An HTTP header. Can be given more than once")
+    pub header: Vec<str> = [],
+    @cli.Command(long: "bearer-token-env-var", last_wins: true, value_name: "NAME", help: "Send the key in this environment variable as \"Authorization: Bearer\"")
+    pub bearer_token_env_var: Option<str> = .None,
+    @cli.Command(long: "oauth-client-id", last_wins: true, help: "The OAuth client that you have with the provider")
+    pub oauth_client_id: Option<str> = .None,
+    @cli.Command(long: "oauth-client-secret", last_wins: true, allow_hyphen_values: true, help: "Its secret, or better '$$NAME' or '!command', which give it")
+    pub oauth_client_secret: Option<str> = .None,
+    @cli.Command(long: "oauth-callback-port", last_wins: true, help: "The port that the browser comes back to")
+    pub oauth_callback_port: Option<str> = .None,
+    @cli.Command(long: "oauth-client-name", last_wins: true, help: "What Serum calls itself when it registers")
+    pub oauth_client_name: Option<str> = .None,
+    @cli.Command(long: "oauth-client-registration", last_wins: true, help: "How Serum registers: auto, cimd or dcr")
+    pub oauth_client_registration: Option<str> = .None,
+    @cli.Command(long: "exposure", last_wins: true, help: "How the model gets the tools: codemode, deferred, direct or hidden")
+    pub exposure: Option<str> = .None,
+    @cli.Command(long: "description", last_wins: true, allow_hyphen_values: true, help: "What the server offers, for the model")
+    pub description: Option<str> = .None,
+}
+
+@derive(cli.Command)
+pub struct McpRemoveArgs {
+    @cli.Command(positional: true, help: "The server to take out of mcp.json. Its login is kept")
+    pub server: str,
+}
+
+/// What was typed makes no entry.
+struct NoEntry {
+    why: str,
+}
+
+fn add_server(args: McpAddArgs, home: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+    let file = std.path.join(home, "mcp.json")
+    let name = args.server
+    let said = try {
+        let entry = args.entry()?
+        if serum.mcp.trouble_with(name, entry, file, users_servers(home)) is .Some(why) {
+            fail NoEntry { why }
+        }
+        let may_sign_in = args.url.is_some() && !members_named(entry.get_view("headers"), "authorization")
+        let was_there = server_file(file).set_within("mcpServers", name, .Some(entry))?
+        let hint = if may_sign_in { ". If it requires sign-in: serum mcp login $name" } else { "" }
+        "${if was_there { "Replaced" } else { "Added" }} global MCP server \"$name\" in $file.\nCheck it with: serum mcp list$hint\n"
+    } catch {
+        NoEntry { why } => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        }
+        serum.mcp.LoginTrouble { why } => {
+            std.sys.Stdio.eprintln("Could not update $file: $why")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(said).view_of())?
+    0
+}
+
+fn remove_server(name: str, home: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+    let file = std.path.join(home, "mcp.json")
+    // No file, nothing to lock.
+    let was_there = if std.sys.Fs.exists(file)? {
+        server_file(file).set_within("mcpServers", name, .None) catch {
+            serum.mcp.LoginTrouble { why } => {
+                std.sys.Stdio.eprintln("Could not update $file: $why")
+                return 1
+            }
+        }
+    } else {
+        false
+    }
+    if !was_there {
+        std.sys.Stdio.eprintln("No global MCP server named \"$name\" in $file.")
+        return 1
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("Removed global MCP server \"$name\" from $file.\n").view_of())?
+    0
+}
+
+/// A new one is for its owner only, since a header may hold a key. One that is there stays as open as it is.
+fn server_file(path: str) -> serum.mcp.JsonFile needs { std.sys.Fs } {
+    serum.mcp.JsonFile { path: path.clone(), what: "the MCP servers", is_secret: !(std.sys.Fs.exists(path) ?? true) }
+}
+
+fn members_named(object: Option<view std.json.Value>, name: str) -> bool {
+    let .Some(.Object { keys, .. }) = object else { return false }
+    for at in 0..keys.len() {
+        if std.text.lower(keys[at]) == name {
+            return true
+        }
+    }
+    false
+}
+
+/// The entry for `mcp.json`, in the order that a person would write it.
+fn McpAddArgs.entry(args: McpAddArgs) -> std.json.Value fails { NoEntry } {
+    if args.url.is_some() == !args.command.is_empty() {
+        fail NoEntry { why: "A server is either an address or a program:\n  serum mcp add <server> --url <address>\n  serum mcp add <server> -- <command> [arguments]" }
+    }
+    let for_web = [
+        ("header", !args.header.is_empty()), ("bearer-token-env-var", args.bearer_token_env_var.is_some()), ("oauth-client-id", args.oauth_client_id.is_some()),
+        ("oauth-client-secret", args.oauth_client_secret.is_some()), ("oauth-callback-port", args.oauth_callback_port.is_some()),
+        ("oauth-client-name", args.oauth_client_name.is_some()), ("oauth-client-registration", args.oauth_client_registration.is_some()),
+    ]
+    let for_programs = [("env", !args.env.is_empty()), ("cwd", args.cwd.is_some())]
+    for (option, is_given) in if args.url.is_some() { for_programs.to_vec() } else { for_web.to_vec() } {
+        if is_given {
+            fail NoEntry { why: "--$option only applies to ${if args.url.is_some() { "programs" } else { "servers with a --url" }}." }
+        }
+    }
+    let entry: Vec<(str, std.json.Value)> = []
+    if args.url is .Some(url) {
+        entry.push(("url", text_value(url)))
+        let headers = pairs_of("header", args.header)?
+        if args.bearer_token_env_var is .Some(variable) {
+            headers = with_pair(headers, "Authorization", "Bearer $${$variable}")
+        }
+        if !headers.is_empty() {
+            entry.push(("headers", object_of(headers)))
+        }
+        let oauth: Vec<(str, std.json.Value)> = []
+        for (key, given) in [("clientId", args.oauth_client_id.clone()), ("clientSecret", args.oauth_client_secret.clone())] {
+            if given is .Some(text) { oauth.push((key.clone(), text_value(text))) }
+        }
+        if args.oauth_callback_port is .Some(port) {
+            // Anything but a number is turned down with the rest.
+            oauth.push(("callbackPort", json_or_null(port)))
+        }
+        for (key, given) in [("clientName", args.oauth_client_name.clone()), ("clientRegistration", args.oauth_client_registration.clone())] {
+            if given is .Some(text) { oauth.push((key.clone(), text_value(text))) }
+        }
+        if !oauth.is_empty() {
+            entry.push(("oauth", object_of(oauth)))
+        }
+    } else {
+        entry.push(("command", text_value(args.command[0])))
+        if args.command.len() > 1 {
+            entry.push(("args", json_or_null(std.json.encode(args.command.slice(1, args.command.len())))))
+        }
+        let env = pairs_of("env", args.env)?
+        if !env.is_empty() {
+            entry.push(("env", object_of(env)))
+        }
+        if args.cwd is .Some(cwd) { entry.push(("cwd", text_value(cwd))) }
+    }
+    if args.exposure is .Some(exposure) { entry.push(("exposure", text_value(exposure))) }
+    if args.description is .Some(description) { entry.push(("description", text_value(description))) }
+    object_of(entry)
+}
+
+fn pairs_of(option: str, given: Vec<str>) -> Vec<(str, std.json.Value)> fails { NoEntry } {
+    let pairs: Vec<(str, std.json.Value)> = []
+    for pair in given {
+        let at = pair.find("=") ?? 0
+        if at == 0 {
+            // What was typed may be a key, so it isn't said again.
+            fail NoEntry { why: "--$option expects NAME=VALUE." }
+        }
+        pairs = with_pair(pairs, pair[..at].clone(), pair[at + 1..].clone())
+    }
+    pairs
+}
+
+/// The last one of a name counts, in the place of the first.
+fn with_pair(pairs: Vec<(str, std.json.Value)>, name: str, value: str) -> Vec<(str, std.json.Value)> {
+    let all = pairs.clone()
+    match all.find_index({ pair => pair.0 == name }) {
+        .Some(at) => all[at] = (name.clone(), text_value(value)),
+        .None => all.push((name.clone(), text_value(value))),
+    }
+    all
+}
+
+fn text_value(text: str) -> std.json.Value {
+    json_or_null(std.json.encode(text))
+}
+
+fn json_or_null(text: str) -> std.json.Value {
+    std.json.Value.parse(text) ?? std.json.Value.Null
+}

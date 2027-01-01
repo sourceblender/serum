@@ -231,14 +231,14 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C174 | todo | `pi mcp add <server> -- <command> [args]` adds or replaces a stdio server, with repeatable --env and one --cwd. | cli.md:343 | ca/mcp-command | Does not connect |
-| C175 | todo | `pi mcp add <server> --url <url>` adds or replaces a streamable HTTP server with --header, --bearer-token-env-var and --oauth-* options. | cli.md:343 | ca/mcp-command | - |
-| C176 | todo | `pi mcp add` takes `--exposure <mode>` and `--description <text>` and rejects invalid input without writing. | cli.md:343 | ca/mcp-command | - |
-| C177 | todo | `pi mcp remove <server>` removes a server but keeps its stored OAuth credentials. | cli.md:343 | ca/mcp-command | - |
+| C174 | matched | `pi mcp add <server> -- <command> [args]` adds or replaces a stdio server, with repeatable --env and one --cwd. | cli.md:343 | ca/mcp-command | Does not connect. Serum: `serum/mcp_add_tests.blood` |
+| C175 | matched | `pi mcp add <server> --url <url>` adds or replaces a streamable HTTP server with --header, --bearer-token-env-var and --oauth-* options. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
+| C176 | matched | `pi mcp add` takes `--exposure <mode>` and `--description <text>` and rejects invalid input without writing. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
+| C177 | matched | `pi mcp remove <server>` removes a server but keeps its stored OAuth credentials. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
 | C178 | matched | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C179 | matched | `pi mcp login <server>` signs in through the browser or a pasted redirect URL, limited by --timeout (default 300 seconds). | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
 | C180 | matched | `pi mcp logout <server>` deletes the server's stored OAuth credentials. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
-| C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Project mcp.json is only read for trusted projects |
+| C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Project mcp.json is only read for trusted projects. Waits for that in Serum: until then it would write a file nobody reads |
 
 ## Print mode
 
