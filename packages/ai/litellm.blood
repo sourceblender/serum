@@ -72,6 +72,8 @@ pub struct RequestOptions {
     pub session_id: Option<str> = Option.None,
     /// Nothing will follow this request, so the provider needn't keep it (pi `cacheRetention: "none"`).
     pub one_off: bool = false,
+    /// Ask the provider to keep its cache for as long as it can (pi `cacheRetention: "long"`).
+    pub long_cache: bool = false,
     /// Token ceiling; `0` leaves the field out (pi only sends it when `options.maxTokens` is set).
     pub max_tokens: u64 = 0,
     pub temperature: Option<f64> = Option.None,
@@ -645,21 +647,21 @@ pub fn convert_tools(tools: Vec<Tool>, compat: Compat) -> Vec<str> {
 }
 
 /// Marks the prompt, and the newest message that has text (pi `applyAnthropicCacheControl`).
-fn with_cache_marks(messages: Vec<str>) -> Vec<str> {
+fn with_cache_marks(messages: Vec<str>, mark: str) -> Vec<str> {
     let out = messages.clone()
     let prompt = false
     for at in 0..out.len() {
         let role = role_of(out[at])
         if !prompt && (role == "system" || role == "developer") {
             prompt = true
-            if with_marked_text(out[at]) is .Some(marked) {
+            if with_marked_text(out[at], mark) is .Some(marked) {
                 out[at] = marked
             }
         }
     }
     for back in 1..=out.len() {
         let at = out.len() - back
-        if ["user", "assistant", "tool"].to_vec().contains(role_of(out[at])) && with_marked_text(out[at]) is .Some(marked) {
+        if ["user", "assistant", "tool"].to_vec().contains(role_of(out[at])) && with_marked_text(out[at], mark) is .Some(marked) {
             out[at] = marked
             break
         }
@@ -675,7 +677,7 @@ fn role_of(message: str) -> str {
 }
 
 /// The message with a mark on its last text, or `None` when it has none.
-fn with_marked_text(message: str) -> Option<str> {
+fn with_marked_text(message: str, mark: str) -> Option<str> {
     let value = match litellm_parse_json(message) {
         .Ok(value) => value,
         .Err(_) => return Option.None,
@@ -686,7 +688,7 @@ fn with_marked_text(message: str) -> Option<str> {
         if text.is_empty() {
             return Option.None
         }
-        parts.push(with_cache_mark(text_part(text), true))
+        parts.push(with_cache_mark(text_part(text), mark))
     } else {
         let marked = false
         for part in litellm_list_items(content) {
@@ -695,7 +697,7 @@ fn with_marked_text(message: str) -> Option<str> {
         for back in 1..=parts.len() {
             let at = parts.len() - back
             if parts[at].starts_with("{\"type\":\"text\"") {
-                parts[at] = with_cache_mark(parts[at], true)
+                parts[at] = with_cache_mark(parts[at], mark)
                 marked = true
                 break
             }
@@ -722,12 +724,22 @@ pub fn build_request_body(
     let entries: Vec<str> = Vec.new()
     entries.push(litellm_field("model", litellm_json_string(model.deployment ?? model.id)))
     let marked = compat.cache_marks && !options.one_off
+    let long = options.wants_long_cache() && compat.long_cache
+    let mark = cache_mark(long)
     let messages = convert_messages(model.clone(), context.clone(), compat.clone())
-    entries.push(litellm_field("messages", litellm_json_array(if marked { with_cache_marks(messages) } else { messages })))
+    entries.push(litellm_field("messages", litellm_json_array(if marked { with_cache_marks(messages, mark) } else { messages })))
     entries.push(litellm_field("stream", "true"))
-    if model.base_url.contains("api.openai.com") && options.session() is .Some(session) {
+    let keyed = match compat.cache_key {
+        .Always => true,
+        .Never => false,
+        .WhenKnown => long || model.base_url.contains("api.openai.com"),
+    }
+    if keyed && options.session() is .Some(session) {
         // Requests with the same key go where the last one's cache is.
         entries.push(litellm_field("prompt_cache_key", litellm_json_string(first_chars(session, 64))))
+    }
+    if long {
+        entries.push(litellm_field("prompt_cache_retention", "\"24h\""))
     }
     // Cost tracking on the streaming path depends on this (parity/gateway.md).
     if compat.supports_usage_in_streaming {
@@ -756,7 +768,9 @@ pub fn build_request_body(
     if tools.len() > 0 {
         let written = convert_tools(tools, compat.clone())
         let last = written.len() - 1
-        written[last] = with_cache_mark(written[last], marked)
+        if marked {
+            written[last] = with_cache_mark(written[last], mark)
+        }
         entries.push(litellm_field("tools", litellm_json_array(written)))
         if compat.zai_tool_stream {
             entries.push(litellm_field("tool_stream", "true"))
@@ -769,6 +783,20 @@ pub fn build_request_body(
     let room: Option<u64> = if ceiling > 0 { Option.Some(ceiling) } else { Option.None }
     for field in thinking_fields(model, options.reasoning_effort, compat, room, options.thinking_budgets) {
         entries.push(field.clone())
+    }
+    if compat.vllm_priority is .Some(priority) {
+        entries.push(litellm_field("priority", priority.encode()))
+    }
+    if compat.openrouter_routing is .Some(wishes) {
+        entries.push(litellm_field("provider", json_object_of(wishes)))
+    }
+    if compat.vercel_routing is .Some(wishes) {
+        // The gateway has a place for more than these two. Pi sends no more.
+        let known = wishes.filter { wish => wish.0 == "only" || wish.0 == "order" }
+        known.sort_by { a, b => a.0.cmp(b.0) }
+        if !known.is_empty() {
+            entries.push(litellm_field("providerOptions", "{\"gateway\":${json_object_of(known)}}"))
+        }
     }
     // Last, so they go over the fields above.
     litellm_json_object(with_sampling(entries, model, options))
@@ -1424,6 +1452,10 @@ fn StreamState.finish(
 /// The session a host may find its cache by. Nothing follows a one-off request, so it has none.
 fn RequestOptions.session(options: RequestOptions) -> Option<str> {
     if options.one_off { Option.None } else { options.session_id.clone() }
+}
+
+fn RequestOptions.wants_long_cache(options: RequestOptions) -> bool {
+    options.long_cache && !options.one_off
 }
 
 fn RequestOptions.is_cancelled(options: RequestOptions) -> bool needs { std.tasks.Tasks } {
