@@ -110,6 +110,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- A `models.json` with many providers and models is read much faster. Serum reads it again for each question that an
+  extension asks a model.
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
   Such a reply could end as "Its result doesn't fit".
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
