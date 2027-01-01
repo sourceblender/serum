@@ -550,11 +550,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `serum run` waits for the answers. `pi -p` ends at once, and pi 1.12.0 never sent the request.
   - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. When the run is stopped,
     the programs it started have one second to end, pi gives them five, because Serum itself ends after two. What an
-    extension starts after that, to clean up, isn't hurried. Timers only run during a call, so one can't tick
-    between two prompts.
+    extension starts after that, to clean up, isn't hurried.
+  - Timers and programs also go on between the calls (`Extensions.keep_going`): while the model answers, and while the
+    chat or `--mode rpc` waits for a prompt. Different: Serum looks every 10 ms while one is pending, and every 50 ms
+    otherwise, so a timer can be that late. An error in
+    one is reported, and Serum goes on. pi ends with it. What a timer adds to the conversation between two prompts is saved with the next one, and a message from there can't start
+    an answer yet.
   - The conversation (pi `session-manager.ts`): extensions have a copy in the VM, because pi's calls answer at once.
-    Serum sends what is new before they run, and saves what they add while they still run. The copy is only kept when one
-    of them names `sessionManager` or a call that needs it. What handlers, tools and commands see, and the saved
+    Serum sends what is new before they run, and saves what they add while they still run. What handlers, tools and commands see, and the saved
     file, are those of pi 1.12.0, side by side.
   - `pi.sendMessage` (pi `core/agent-session.ts` `sendCustomMessage`): a message of an extension is a user message
     that remembers who wrote it, so providers need to know nothing of it. Every way to deliver one gives the
@@ -812,7 +815,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   from a handler, a command or a tool. 23 conversations of three prompts were compared with pi 1.12.0. Different:
   - A tool that is registered again brings its new `promptSnippet` and `promptGuidelines` into the prompt at once. In pi
     the old ones stay until the next prompt.
-  - One that a timer registers needs a call to an extension that still runs, as timers only run then.
 - 2027-01-01 — **tools that stand for others** (`packages/serum/own_loadout.blood`; pi `_applyToolLoadout` and
   `_directCallError` in `core/agent-session.ts`, `tool_call` in `extensions/mcp/index.ts`): `prepareLoadout`,
   `directCallError` and `reachesTools`, so an extension can bring a `codemode` or `tool_search` of its own. Ten
