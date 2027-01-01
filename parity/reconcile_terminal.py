@@ -15,7 +15,14 @@ import termios
 import threading
 import time
 
+PAGE_DRAFT = b"00\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10"
 KEYS = {
+    "page up": (PAGE_DRAFT + b"\x1b[5~X\r", PAGE_DRAFT.decode()+"X"),
+    "page down": (PAGE_DRAFT + b"\x1b[5;5~\x1b[5;5~\x1b[6~X\r", PAGE_DRAFT.decode().replace("00", "00X")),
+    "page ctrl up": (PAGE_DRAFT + b"\x1b[5;5~X\r", PAGE_DRAFT.decode().replace("02", "02X")),
+    "page ctrl down": (PAGE_DRAFT + b"\x1b[5;5~\x1b[5;5~\x1b[6;5~X\r", PAGE_DRAFT.decode().replace("08", "08X")),
+    "page wrapped": (b"\x1b[200~"+b"a"*203+b"\n1\n2\n3\n4\n5\n6\n77\x1b[201~\x1b[5;5~X\r",
+                     "a"*101+"X"+"a"*102+"\n1\n2\n3\n4\n5\n6\n77"),
     "left": (b"ac\x1b[Db\r", "abc"), "ctrl+b": (b"ac\x02b\r", "abc"),
     "right": (b"ac\x1b[D\x1b[Db\x1b[Cx\r", "baxc"), "ctrl+f": (b"ac\x02\x02b\x06x\r", "baxc"),
     "home": (b"bc\x1b[Ha\r", "abc"), "ctrl+a": (b"bc\x01a\r", "abc"),
@@ -127,7 +134,8 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"jump forward", "jump backward", "jump miss", "jump cancel", "jump kitty",
+        matched = {"page wrapped", "page up", "page down", "page ctrl up", "page ctrl down",
+                   "jump forward", "jump backward", "jump miss", "jump cancel", "jump kitty",
                    "typed folder", "typed dot", "tab folder", "exact command", "backspace command", "later slash",
                    "tab file", "at file", "undo completion", "undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
                    "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
