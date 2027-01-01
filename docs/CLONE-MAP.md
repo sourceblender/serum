@@ -1013,8 +1013,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `setModel`, `cycleModel`, `setThinkingLevel` and `cycleThinkingLevel`, and the six RPC commands on top of them. The
   answers are pi's, word for word, but for prices (`1.0` where pi writes `1`). Different on purpose: a level that doesn't
   exist is an error, where pi takes any text and turns thinking off. A command without `modelId` says so, where pi looks for
-  a model called `undefined`. With a gateway and no model, pi opens a conversation without one. Here `get_available_models`
-  and `set_model` work before there is a conversation, and `cycle_model` says that no model was given.
+  a model called `undefined`.
 - 2027-01-01 · `packages/serum/run_key.blood`, `--api-key`: **a key for one run**, from pi's `RuntimeCredentials`. As in pi
   it goes before every other key, is never saved and doesn't choose between providers. Different on purpose: `LITELLM_MODEL`
   counts as a model that was named, and with `--api-base` the key is the gateway's. When the gateway has an address and no
@@ -1025,8 +1024,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   pi's `cli/args.ts`. In pi they're one command, and here they're three that share their options. As in pi, what you give
   the chat also holds for the next session you open in it, apart from the options that choose or name a session. RPC loads
   extensions once, before it reads the first command, and a file that can't be loaded ends it with exit code 1.
-  - Different: in pi, RPC without a model ends at once. Serum goes on and answers with why, so a program can choose one
-    with `set_model`. Whose the `--api-key` is, the command line says, and a model chosen later doesn't change it.
+  - RPC without a key or a model opens a conversation as in pi: everything that needs no answer works, the model is pi's
+    `unknown`, and only a prompt is refused until `set_model` chose one. Different: with a `--model` that doesn't exist pi
+    ends at once. Serum goes on, says why on stderr and to a prompt, and a program can choose another.
+    Whose the `--api-key` is, the command line says, and a model chosen later doesn't change it.
 - 2027-01-01 · `SaidKeys` in `packages/serum/stored_keys.blood`, a saved key that is a command: **it runs once**, from pi's
   `resolve-config-value.ts`. One in `models.json` still runs for every request, as in pi. Two things are different on
   purpose: pi keeps the key as long as the program runs, and Serum as long as the conversation is open. And pi also
