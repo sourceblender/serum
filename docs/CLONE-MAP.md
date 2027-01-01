@@ -1661,6 +1661,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the word about a part that made room for an extension doesn't mention `pi config`, which Serum doesn't have yet.
     For a tool it doesn't name the extension's file.
   - Different: `serum auth` still knows `llama.cpp` when it's off.
+  - Different: `serum update --models` asks the llama.cpp server too, unless the part is off. Pi's command loads no extensions
+    and so never asks it.
 - 2027-01-01 · `packages/serum/update.blood` and `resources/store.blood`, **`serum update` for packages**, from pi's
   `package-manager-cli.ts` and `core/package-manager.ts` at `65caf26a5a`, the store's part adapted from pi-blood at `29ad5c4`.
   A project's packages are updated only after a saved yes or with `--approve`, and nobody is asked.
