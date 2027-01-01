@@ -1613,6 +1613,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/session_picker.blood` and `session_search.blood`: **the list of `-r` and `/resume`**, from pi's
   `session-selector.ts`, `session-selector-search.ts` and `tui/fuzzy.ts` in the npm packages of 1.12.0.
   - Different: a message such as "Session deleted" stays until the next key. In pi it goes after some seconds.
+  - Different: key names in the hints start with a capital, as elsewhere in Serum. pi writes `ctrl+s` there.
   - Different: forks that name each other as parents are still in the list. pi leaves them out.
   - Not there yet: sessions that appear while others are still being read.
 - 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
