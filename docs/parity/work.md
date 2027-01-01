@@ -181,12 +181,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W119 | todo | Pi retries transient provider and network errors automatically, 3 times by default with growing delays from 2 seconds up to 60 | - | ca/agent-session-retry, ca/suite/agent-session-retry-events | `retry` settings are in the settings lane |
-| W120 | todo | Dropped connections, DNS failures, websocket connection limits and provider messages asking for a retry count as retryable | - | ca/suite/regressions/3317-network-connection-lost-retry, ca/suite/regressions/6904-dns-transport-retry, ca/suite/regressions/12124-websocket-connection-limit-retry, ca/suite/regressions/6019-explicit-provider-retry-message | - |
-| W121 | todo | Aborting cancels a pending retry | - | ca/agent-session-retry, ca/suite/agent-session-retry-events | - |
+| W119 | matched | Pi retries transient provider and network errors automatically, 3 times by default with growing delays from 2 seconds up to 60 | - | ca/agent-session-retry, ca/suite/agent-session-retry-events | `retry` settings are in the settings lane; `ai/retry_tests "retry: each wait is twice the last, up to a limit"`, `retries_tests "retry: it gives up after three, and says why"` |
+| W120 | matched | Dropped connections, DNS failures, websocket connection limits and provider messages asking for a retry count as retryable | - | ca/suite/regressions/3317-network-connection-lost-retry, ca/suite/regressions/6904-dns-transport-retry, ca/suite/regressions/12124-websocket-connection-limit-retry, ca/suite/regressions/6019-explicit-provider-retry-message | `ai/retry_tests "retry: errors that may pass are worth another request"`, with pi's texts |
+| W121 | matched | Aborting cancels a pending retry | - | ca/agent-session-retry, ca/suite/agent-session-retry-events | `retries_tests "retry: a signal ends the wait"` |
 | W122 | matched | Retry settings from global and project files merge field by field | - | ca/suite/regressions/7572-provider-retry-settings-merge | serum/trust_tests "a project's settings go before the user's, all the way down" |
-| W123 | todo | Failed attempts are left out of the retried request, together with tool results that depended on them | - | ca/suite/regressions/11227-recovery-omits-tool-results, ca/suite/agent-session-retry-events | - |
-| W124 | todo | An oversized request is treated as an overflow: Pi compacts and retries instead of repeating it | compaction.md:85 | ca/suite/regressions/request-size-overflow | - |
+| W123 | matched | Failed attempts are left out of the retried request, together with tool results that depended on them | - | ca/suite/regressions/11227-recovery-omits-tool-results, ca/suite/agent-session-retry-events | `retries_tests "retry: a reply that broke off is asked for again, and the failed one isn't sent back"`, `shortening_tests "a cut off tool call in a resumed conversation goes, and so does its result"` |
+| W124 | matched | An oversized request is treated as an overflow: Pi compacts and retries instead of repeating it | compaction.md:85 | ca/suite/regressions/request-size-overflow | `shortening_tests "a request with too many bytes is shortened too, and not sent again as it is"` |
 
 ## Usage
 
@@ -204,10 +204,10 @@ See [README.md](README.md) for how to read and update a row.
 | W129 | todo | `--resume` and `/resume` open a picker of saved sessions | sessions.md:5 | ca/session-selector-search | - |
 | W130 | todo | `/new` starts a fresh session | sessions.md:5 | ca/suite/agent-session-runtime | - |
 | W131 | matched | `--session` opens a session by file path or ID, and `--fork` copies one into a new session in the current folder | sessions.md:5 | ca/session-manager/custom-session-id | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: path and ID resume, and fork preserves the source file. |
-| W132 | todo | A session keeps the folder it was started in; resuming or importing it works in that folder | sessions.md:5 | ca/session-cwd, ca/suite/agent-session-runtime | - |
+| W132 | todo | A session keeps the folder it was started in; resuming or importing it works in that folder | sessions.md:5 | ca/session-cwd, ca/suite/agent-session-runtime | Resuming by path: `run_session_tests "a session opened by its path works in its own folder, and not at all when that is gone"`. There is no `/import` yet |
 | W133 | todo | If a session's folder is gone, interactive mode offers to continue here, fork here or cancel | sessions.md:5 | ca/interactive-mode-resume-missing-cwd, ca/session-cwd | continuing does not save the new folder |
-| W134 | todo | If a session's folder is gone in print or RPC mode, Pi exits with an error | sessions.md:5 | ca/session-cwd | - |
-| W135 | todo | Starting Pi in a folder that has been deleted prints a clear error and exits with code 1 | - | ca/deleted-cwd | - |
+| W134 | matched | If a session's folder is gone in print or RPC mode, Pi exits with an error | sessions.md:5 | ca/session-cwd | `run_session_tests "a session opened by its path works in its own folder, and not at all when that is gone"`; RPC opens sessions the same way |
+| W135 | matched | Starting Pi in a folder that has been deleted prints a clear error and exits with code 1 | - | ca/deleted-cwd | `main "a deleted working folder is noticed, and another error isn't taken for one"`, `main "in a deleted folder nothing starts but auth, and help and version don't either"`, and every command tried in one, `--help` and `--version` too |
 | W136 | todo | `/name` and `--name` set the session's display name, with line breaks turned into spaces | sessions.md:5 | ca/startup-session-name, ca/session-manager/session-name, ca/suite/regressions/5996-session-name-newlines | - |
 | W137 | matched | `/session` shows the file, ID, message counts, tokens and cost | sessions.md:5 | ca/agent-session-stats | serum/footer_tests; 40 sessions as in pi |
 | W138 | todo | The session picker searches by words, quoted phrases and regular expressions | sessions.md:5 | ca/session-selector-search | - |
@@ -366,12 +366,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W254 | todo | Project resources override user resources of the same name | - | ca/resource-loader | - |
+| W254 | todo | Project resources override user resources of the same name | - | ca/resource-loader | Skills and prompt files do: `resources_tests "what a trusted project brings goes before the user's of the same name"`. Themes don't come from a project yet |
 | W255 | todo | Project skills, prompts, extensions and settings load only when the project is trusted | skills.md:57, prompt-templates.md:53, extensions.md:123 | ca/resource-loader, ca/project-trust-saved-decision | trust itself is in another lane. Skills, prompts and settings do. Project extensions are not loaded yet |
 | W256 | todo | `/reload` rereads settings, skills, prompts, themes, extensions and context files | extensions.md:1514 | ca/suite/regressions/2753-reload-stale-resource-settings, ca/resource-loader, ca/suite/regressions/3616-settings-inmemory-reload | in-memory SDK settings survive |
 | W257 | todo | Each resource records where it came from: user, project, package or temporary | extensions.md:1789 | ca/source-info, ca/resource-loader | - |
 | W258 | todo | Broken resource fields in a package manifest are ignored while valid ones still load | - | ca/suite/regressions/7187-malformed-package-manifest, ca/resource-loader | - |
-| W259 | todo | Frontmatter and settings files with a byte order mark or CRLF load normally | - | ca/suite/regressions/8337-utf8-bom-parsing, ca/frontmatter | - |
+| W259 | matched | Frontmatter and settings files with a byte order mark or CRLF load normally | - | ca/suite/regressions/8337-utf8-bom-parsing, ca/frontmatter | `resources_tests "a skill needs a description, and an odd name is only a warning"`, `settings_save_tests`, and mcp.json, trust.json and auth.json tried with the built program |
 | W260 | todo | SDK users can replace the resource loader or filter each resource kind | - | ca/resource-loader, ca/sdk-skills | - |
 | W261 | todo | Themes load through the resource loader and are watched for changes | - | ca/resource-loader-theme | themes are in another lane |
 

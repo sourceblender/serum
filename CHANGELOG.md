@@ -17,6 +17,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
 
+### Fixed
+
+- Starting in a folder that was deleted says so, where it ended without a word.
+
 ## [0.1.0] - 2027-01-01
 
 the first one you can install. it's early pre-alpha: flags and file formats will still change, and there is no built-in sandbox.
