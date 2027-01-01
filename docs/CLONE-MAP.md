@@ -1308,3 +1308,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     order of the answers, where pi sorts it. A `trust.json` that can't be read means no trust and a warning, where pi stops.
   - Not there yet: `/trust`, the `project_trust` event and `ctx.isProjectTrusted()`, and a project's extensions, themes and
     packages.
+- 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
+  settings panel covers skill commands, padding and completion menu height. It follows
+  Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
+  (29ad5c4) as a reference. Other preferences and submenus remain open.
