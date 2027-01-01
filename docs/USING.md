@@ -272,6 +272,19 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
 
+you can also switch tools at any other time, even from inside a tool:
+
+```ts
+pi.registerCommand("look", {
+  description: "look, don't touch",
+  handler: () => pi.setActiveTools(["read", "grep", "find", "ls"]),
+});
+```
+
+the model has them from its next request on, in the middle of a reply too, and they stay until something changes them.
+come back to the conversation later, and it still has them. `pi.getActiveTools()` says which are on, and
+`pi.getAllTools()` which there are, with what they do and where each one is from.
+
 when a conversation gets too long, its older part becomes a summary. `session_before_compact` lets you write it
 yourself, without asking the model:
 
