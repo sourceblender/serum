@@ -1,0 +1,204 @@
+/// A conversation as a file to keep or pass on: a page that shows it, or the lines of a session (pi
+/// `core/export-html/index.ts` and `tool-renderer.ts`). `export_template.blood` has the page itself.
+///
+/// What was said may come from anywhere. So the page has it as base64, and only what the script of the page escapes, or
+/// `export_ansi.blood`, becomes HTML.
+namespace serum
+
+struct NoExport {
+    message: str,
+}
+
+/// The tools that the page draws itself.
+const PAGE_TOOLS: [str; 5] = ["bash", "read", "write", "edit", "ls"]
+/// The cells of a row that an extension draws. Without the padding of its box 100 are left, pi's width.
+const EXPORT_WIDTH: u64 = 102
+/// How many calls extensions draw at a time. They have only so long for each answer.
+const EXPORT_ROWS: u64 = 50
+/// The most characters of an MCP call's arguments.
+const EXPORT_ARGS: u64 = 100
+
+/// What follows `/export`: a path, maybe with quotes around it. Adapted from pi-blood's `export.blood`.
+fn export_path(typed: str) -> Option<str> {
+    let rest = typed[std.num.min<u64>(7, typed.len())..].trim().clone()
+    if rest.is_empty() { return .None }
+    let quote = rest[0..1].clone()
+    let path = if quote == "\"" || quote == "'" {
+        let end = rest.find_from(quote, 1) catch { NotFound { .. } => return .None }
+        rest[1..end].clone()
+    } else {
+        let end: u64 = 0
+        while end < rest.len() && !std.text.is_ascii_space(rest.byte(end)) { end += 1 }
+        rest[..end].clone()
+    }
+    if path.is_empty() { .None } else { .Some(path) }
+}
+
+/// Writes the conversation where `wanted` says, as JSONL when it ends like that and else as a page, and returns where
+/// that is.
+fn export_session(session: serum.sessions.Session, extensions: serum.extensions.Extensions, place: serum.tools.Place, wanted: Option<str>) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs } fails { NoExport } {
+    if wanted is .Some(path) && path.ends_with(".jsonl") {
+        let file = export_target(session, place, path)?
+        try {
+            std.sys.Fs.make_dir_all(std.path.parent(file) catch { NotFound => "/" })?
+            std.sys.write_text(file, session.branch_lines(serum.agent.now_ms()))?
+        } catch {
+            std.sys.IoError { .. } => fail NoExport { message: "can't write $file" },
+        }
+        return file
+    }
+    export_html(session, extensions, place, wanted)?
+}
+
+/// The same, always as a page.
+fn export_html(session: serum.sessions.Session, extensions: serum.extensions.Extensions, place: serum.tools.Place, wanted: Option<str>) -> str needs { serum.extensions.Engine, std.sys.Fs } fails { NoExport } {
+    let .Some(saved) = session.file.clone() else {
+        fail NoExport { message: "Cannot export in-memory session to HTML" }
+    }
+    if !(std.sys.Fs.exists(saved) catch { std.sys.IoError { .. } => false }) {
+        fail NoExport { message: "Nothing to export yet - start a conversation first" }
+    }
+    let name = std.path.file_name(saved) catch { NotFound => saved.clone() }
+    let usual = "serum-session-${if name.ends_with(".jsonl") { name[..name.len() - 6].clone() } else { name.clone() }}.html"
+    let path: str = if wanted is .Some(path) { path.clone() } else { usual }
+    let file = export_target(session, place, path)?
+    std.sys.write_text(file, export_page(session, drawn_calls(session.all(), extensions))) catch {
+        std.sys.IoError { .. } => fail NoExport { message: "can't write $file" },
+    }
+    // Like pi, the way the user wrote it, unless only Serum knows what that means.
+    if path.starts_with("~") || path.starts_with("file://") { file } else { path }
+}
+
+/// Where `path` is. It can't be the file the conversation is saved in: that has every branch, and goes on.
+fn export_target(session: serum.sessions.Session, place: serum.tools.Place, path: str) -> str needs { std.sys.Fs } fails { NoExport } {
+    let file = serum.tools.resolve_path(path, place) catch { serum.agent.ToolError { message } => fail NoExport { message } }
+    if session.file is .Some(own) && real_path(file) == real_path(own) {
+        fail NoExport { message: "this conversation is saved in $file, so it can't be exported there" }
+    }
+    file
+}
+
+/// Without links, if it's there.
+fn real_path(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
+}
+
+/// The page for `session`. `drawn` is what [[serum.drawn_calls]] made.
+fn export_page(session: serum.sessions.Session, drawn: str) -> str {
+    let data = Obj {}
+    data.set("header", session.header().encode())
+    data.set("entries", json_array(session.all().map { entry => entry.value.encode() }))
+    data.set("leafId", if session.leaf is .Some(id) { json_string(id) } else { "null" })
+    if !drawn.is_empty() { data.set("renderedTools", drawn) }
+    let encoded = std.enc.base64_str(std.bytes.of_str(data.text()).view_of(), .Standard)
+    let parts: [(str, str); 6] = [
+        ("{{CSS}}", EXPORT_CSS), ("{{SESSION_DATA}}", encoded), ("{{MARKED_JS}}", EXPORT_MARKED),
+        ("{{MARKED_CJK_FRIENDLY_JS}}", EXPORT_MARKED_CJK), ("{{HIGHLIGHT_JS}}", EXPORT_HIGHLIGHT), ("{{JS}}", EXPORT_JS),
+    ]
+    // Each is put in once, in the order of the template, so nothing within one is taken for the place of another.
+    let out = ""
+    let at: u64 = 0
+    for (mark, text) in parts {
+        let place = EXPORT_HTML.find_from(mark, at) catch { NotFound => continue }
+        out.push(EXPORT_HTML[at..place])
+        out.push(text)
+        at = place + mark.len()
+    }
+    out.push(EXPORT_HTML[at..])
+    out
+}
+
+/// The calls of tools that the page doesn't draw itself, as HTML by their IDs, in JSON: the way their extension draws
+/// them, and those of MCP servers with their names. Empty when there are none.
+fn drawn_calls(entries: Vec<serum.sessions.Entry>, extensions: serum.extensions.Extensions) -> str needs { serum.extensions.Engine } {
+    let rows: Vec<serum.extensions.ToolRow> = []
+    let places: Map<str, u64> = Map.new()
+    for entry in entries {
+        if entry.kind != "message" { continue }
+        let .Some(message) = saved_field(entry.value, "message") else { continue }
+        match saved_text(message, "role") {
+            "assistant" => {
+                for block in saved_items(message, "content") {
+                    let name = saved_text(block, "name")
+                    if saved_text(block, "type") != "toolCall" || PAGE_TOOLS.to_vec().contains(name) { continue }
+                    let id = saved_text(block, "id")
+                    places.insert(id.clone(), rows.len())
+                    rows.push(serum.extensions.ToolRow { id, name, args: saved_field(block, "arguments") ?? std.json.Value.Null })
+                }
+            },
+            "toolResult" => {
+                let .Some(place) = places.lookup(saved_text(message, "toolCallId")) else { continue }
+                rows[place].result = .Some(serum.extensions.RowResult {
+                    content: (saved_field(message, "content") ?? std.json.Value.Null).encode(),
+                    details: saved_field(message, "details") ?? std.json.Value.Null,
+                })
+                rows[place].is_error = saved_flag(message, "isError")
+            },
+            _ => (),
+        }
+    }
+    let out = Obj {}
+    let any = false
+    let from: u64 = 0
+    while from < rows.len() {
+        let some = rows.slice(from, std.num.min<u64>(from + EXPORT_ROWS, rows.len()))
+        from += EXPORT_ROWS
+        let (calls, _) = drawn_parts(some.map { row => serum.extensions.ToolRow { result: .None, ..row.clone() } }, extensions, false)
+        let (_, small) = drawn_parts(some, extensions, false)
+        let (_, whole) = drawn_parts(some, extensions, true)
+        for at in 0..some.len() {
+            let html = Obj {}
+            let call = if calls[at].is_empty() { mcp_call_html(some[at]) ?? "" } else { calls[at].clone() }
+            if !call.is_empty() { html.set("callHtml", json_string(call)) }
+            if !small[at].is_empty() && small[at] != whole[at] { html.set("resultHtmlCollapsed", json_string(small[at])) }
+            if !whole[at].is_empty() { html.set("resultHtmlExpanded", json_string(whole[at])) }
+            let text = html.text()
+            if text != "{}" {
+                out.set(some[at].id, text)
+                any = true
+            }
+        }
+    }
+    if any { out.text() } else { "" }
+}
+
+/// What extensions draw for the calls and the results of `rows`, as HTML. Empty is for the page to draw.
+fn drawn_parts(rows: Vec<serum.extensions.ToolRow>, extensions: serum.extensions.Extensions, expanded: bool) -> (Vec<str>, Vec<str>) needs { serum.extensions.Engine } {
+    let look = serum.extensions.Look { width: EXPORT_WIDTH, expanded, show_images: false }
+    let drawn = extensions.draw(rows.map { row => serum.extensions.Row.Tool(row.clone()) }, look)
+    let calls: Vec<str> = []
+    let results: Vec<str> = []
+    for one in drawn {
+        if one is .Tool { call, result, .. } {
+            calls.push(if call is .Some(lines) { ansi_lines_to_html(lines) } else { "" })
+            results.push(if result is .Some(lines) { ansi_lines_to_html(without_blank_ends(lines)) } else { "" })
+        } else {
+            calls.push("")
+            results.push("")
+        }
+    }
+    (calls, results)
+}
+
+/// A call of an MCP tool, whether its server is there or not (pi `createMcpToolRenderers`).
+fn mcp_call_html(row: serum.extensions.ToolRow) -> Option<str> {
+    if !row.name.starts_with("mcp__") { return .None }
+    let rest = row.name[5..].clone()
+    // The server has at least one character.
+    let split = rest.find_from("__", 1) catch { NotFound => return .None }
+    if split + 2 >= rest.len() { return .None }
+    let title = "<span style=\"color:var(--toolTitle);font-weight:bold\">${escape_html("${rest[..split]}/${rest[split + 2..]}")}</span>"
+    let pairs = if row.args is .Object { keys, .. } {
+        std.text.join(keys.view_of().to_vec().map { key => "$key=${(saved_field(row.args, key) ?? std.json.Value.Null).encode()}" }, " ")
+    } else if row.args.is_null() { "" } else { "args=${row.args.encode()}" }
+    if pairs.is_empty() { return .Some("<div>$title</div>") }
+    let short = ""
+    let count: u64 = 0
+    for c in pairs.chars() {
+        if count == EXPORT_ARGS - 3 { break }
+        std.text.push_char(mut short, c)
+        count += 1
+    }
+    let shown = if serum.sessions.js_length(pairs) > EXPORT_ARGS { "$short..." } else { pairs }
+    .Some("<div style=\"white-space:pre-wrap\">$title <span style=\"color:var(--muted)\">${escape_html(shown)}</span></div>")
+}
