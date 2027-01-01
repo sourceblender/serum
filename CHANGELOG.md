@@ -18,6 +18,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
 
+### Fixed
+
+- Starting in a folder that was deleted says so, where it ended without a word.
+
 ## [0.1.0] - 2027-01-01
 
 the first one you can install. it's early pre-alpha: flags and file formats will still change, and there is no built-in sandbox.
@@ -57,6 +61,7 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Move over or delete a paste marker in one keystroke. Undo restores the full paste,
   even when deleting an earlier marker renumbers the rest.
 - Up and Down remember the prompt column across short lines and wrapped rows.
+- Copy the last assistant reply with `/copy` or Ctrl+X. Empty failed or interrupted replies leave the previous answer available.
 - Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
   `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
