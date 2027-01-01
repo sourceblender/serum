@@ -35,6 +35,7 @@ nothing has been released yet, so everything is under "Unreleased", including us
   `~/.serum/agent/keybindings.json`. [#186](https://github.com/sourceblender/serum/pull/186)
 - Serum updates 59 legacy shortcut names in `keybindings.json` on startup. If both
   `cursorLeft` and `tui.editor.cursorLeft` are present, the namespaced setting wins.
+  The tool expansion shortcut also follows your binding while an answer is streaming.
 - Search `/settings` to toggle skill suggestions, adjust editor padding or change how many
   autocomplete items appear at once. [#189](https://github.com/sourceblender/serum/pull/189)
 - `--model` and `--provider` pick a model by name, from the gateway or from any of 39
