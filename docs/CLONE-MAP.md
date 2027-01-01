@@ -937,3 +937,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   purpose: a value that isn't one of the words is named, and the usual one holds. pi doesn't check it.
     sends such a picture. What tools take and what the model gave them is left alone. In a tool result for Gemini, whose
     `parts` only take media, the text goes into `response`. A request with a screenshot for OpenAI's computer tool isn't sent.
+
+- 2027-01-01 · `packages/ai/patience.blood`: **slow and busy providers**, from pi's `utils/provider-retry.ts`, with the
+  settings `httpIdleTimeoutMs` and `retry.provider`, and `retry.maxDelayMs`, the old name of its limit.
+  `serum/test_data/pi_settings_patience.jsonl` has what pi makes of 15 files. An answer may now be silent for five minutes,
+  as in pi, and no longer for one. Different on purpose:
+  - Retries hold for every provider. pi never asks Mistral again, and leaves Bedrock to the SDK of AWS, which has a
+    policy of its own.
+  - A time that makes no sense is named, and the usual one holds. pi ends with an error.
+  `packages/ai/wire.blood` shortens what a provider says about a refusal as pi's `utils/error-body.ts` does.

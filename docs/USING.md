@@ -160,6 +160,10 @@ to have another set in every conversation, put it in your settings, below. the f
 | `retry.maxRetries` | how often | `3` |
 | `retry.baseDelayMs` | the first wait. each one after it is twice as long | `2000` |
 | `retry.maxAgentDelayMs` | the longest wait | `60000` |
+| `retry.provider.maxRetries` | how often a request that a busy provider turned down goes out again, after the wait it asked for, before the reply counts as failed | `0` |
+| `retry.provider.maxRetryDelayMs` | fails at once when a provider asks for a longer wait. `0` is no limit | `60000` |
+| `retry.provider.timeoutMs` | how long until an answer has to begin | `httpIdleTimeoutMs` |
+| `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 only your own file counts. a `.serum/settings.json` in a project isn't read.

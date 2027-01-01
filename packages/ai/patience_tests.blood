@@ -44,7 +44,7 @@ fn asked(replies: Vec<Reply>, patience: Patience, hang_up: bool = false) -> str 
     let heard: Vec<str> = []
     let events: u64 = 0
     let outcome = provide { Wire.Replies(desk.share(), run.share(), hang_up), Wire.Patient(patience, run.share()) } {
-        Wire.send(WireRequest { url: "https://a.example" }, |head: WireHead| { heard.push("${head.status}") }, |event: http.SseEvent| -> bool {
+        Wire.send(WireRequest { url: "https://a.example" }, |head: WireHead| { heard.push("${head.status}") }, |_: http.SseEvent| -> bool {
             events += 1
             true
         })
@@ -91,8 +91,28 @@ test "patience: a wait over the limit ends the request at once, and 0 is no limi
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let long = Reply { status: 429, headers: [("retry-after", "277403")] }
         std.test.assert_eq_str("over", asked([long.clone()], Patience { max_retries: 1, max_retry_delay_ms: 1000 }), "429; sent 1; events 0; 429 Server requested 277403s retry delay (max: 1s). HTTP 429")
-        // Without a limit it waits, until the person stops it.
-        std.test.assert_eq_str("no limit", asked([long], Patience { max_retries: 1, max_retry_delay_ms: 0 }, true), "429; sent 1; events 0; 429 HTTP 429")
+        let short = Reply { status: 409, headers: [("retry-after-ms", "30")] }
+        std.test.assert_eq_str("30 ms", asked([short.clone()], Patience { max_retries: 1, max_retry_delay_ms: 10 }), "409; sent 1; events 0; 409 Server requested 1s retry delay (max: 1s). HTTP 409")
+        std.test.assert_eq_str("no limit", asked([short, Reply {}], Patience { max_retries: 1, max_retry_delay_ms: 0 }), "409 200; sent 2; events 1; 200 fine")
+        // Somebody who stops it doesn't have to wait, before the wait or in the middle of it.
+        let patience = Patience { max_retries: 1, max_retry_delay_ms: 0 }
+        std.test.assert_eq_str("before", asked([long.clone()], patience, true), "429; sent 1; events 0; 429 HTTP 429")
+        let run = std.tasks.CancelSource.new()
+        defer { std.tasks.CancelSource.close(move run) }
+        scope {
+            let stopping = fork {
+                if !run.token().wait_timeout(100_000_000) {
+                    run.cancel()
+                }
+            }
+            let desk = std.sync.Shared.new_mutex(Desk { replies: [long] })
+            defer std.sync.Shared.release_mutex(move desk)
+            provide { Wire.Replies(desk.share(), run.share(), false), Wire.Patient(patience, run.share()) } {
+                let outcome = Wire.send(WireRequest {}, |_: WireHead| {}, |_: http.SseEvent| -> bool { true })
+                assert outcome.status == 0 && outcome.failure.is_none()
+            }
+            stopping.join_ok()
+        }
     }
 }
 
@@ -114,4 +134,10 @@ test "patience: the wait is what the provider says, as a number or a date" {
     for (tries, most) in [(0u64, 500.0f64), (1, 1000.0), (2, 2000.0), (3, 4000.0), (4, 8000.0), (70, 8000.0)] {
         assert backoff_ms(tries, 0) == most && backoff_ms(tries, 255) == most * 0.75
     }
+}
+
+test "wire: what a provider says about a refusal is shown, and a long one shortened" {
+    assert refusal(500, "") == "HTTP 500 from the provider" && refusal(403, "no") == "HTTP 403 from the provider: no"
+    assert shortened("", 3) == "" && shortened("abc", 3) == "abc" && shortened("abcde", 3) == "abc... [truncated 2 chars]"
+    assert shortened("äö€😀x", 3) == "äö€... [truncated 2 chars]" && shortened("äö€😀", 4) == "äö€😀"
 }
