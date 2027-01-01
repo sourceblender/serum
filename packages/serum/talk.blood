@@ -69,19 +69,27 @@ struct NoTalk {
     code: u8,
 }
 
-/// Loads the files of `--extension`, `paths`. Each time, their code runs again.
-fn extensions_of(paths: Vec<str>, here: serum.tools.Place) -> serum.extensions.Loaded needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
-    let loaded = loadable_extensions(paths, here)?
+const WITHOUT_EXTENSIONS: str = "Hint: Start without extensions using --no-extensions."
+
+/// What starts with a conversation in `place`: the extensions of `--extension`, then those of packages, settings and folders.
+/// Packages that aren't there yet are installed first. Gives warnings as well. Each time, the extensions' code runs again.
+fn extensions_for(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, place: serum.tools.Place, trusted: bool) -> (serum.extensions.Loaded, Vec<str>) needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
+    let (loaded, warnings) = loadable_extensions(options, npm, typed, place, trusted)?
     if !loaded.problems.is_empty() {
-        fail NoTalk { message: "serum: ${std.text.join(loaded.problems, "\nserum: ")}", code: 1 }
+        fail NoTalk { message: "serum: ${std.text.join(loaded.problems, "\nserum: ")}\n$WITHOUT_EXTENSIONS", code: 1 }
     }
-    loaded
+    (loaded, warnings)
 }
 
 /// The same, with those that work when others don't.
-fn loadable_extensions(paths: Vec<str>, here: serum.tools.Place) -> serum.extensions.Loaded needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
-    let files = try { paths.map({ path => serum.tools.resolve_path(path, here)? }) } catch {
-        serum.agent.ToolError { message } => fail NoTalk { message: "serum: --extension: ${message}", code: 2 },
+fn loadable_extensions(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, place: serum.tools.Place, trusted: bool) -> (serum.extensions.Loaded, Vec<str>) needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
+    let search = serum.resources.search_here(place, agent_dir(), trusted)
+    let warnings = serum.resources.open_store(search, npm, false).install_missing()
+    let files = serum.resources.files_for_run(named_extensions(options.extensions, typed)?, typed, serum.resources.Kind.Extensions)
+    if !options.no_extensions {
+        for file in search.find().paths(serum.resources.Kind.Extensions) {
+            if !files.contains(file) { files.push(file.clone()) }
+        }
     }
     let loaded = serum.extensions.load_extensions(files, if files.is_empty() { "" } else { provider_rules() })
     if can_look(loaded.extensions) {
@@ -92,7 +100,25 @@ fn loadable_extensions(paths: Vec<str>, here: serum.tools.Place) -> serum.extens
         let _ = find_models(LiteLLMConfig {}, loaded.extensions, ModelSearch { online: .Some(false) }, keys, never.token())
     }
     loaded.problems.append_cloned(clashing_virtuals(with_providers(LiteLLMConfig {}, loaded.extensions)))
-    loaded
+    (loaded, warnings)
+}
+
+/// The full paths of `--extension`.
+fn named_extensions(named: Vec<str>, typed: serum.tools.Place) -> Vec<str> needs { std.sys.Fs } fails { NoTalk } {
+    let out: Vec<str> = []
+    for name in named {
+        if name.starts_with("npm:") || name.starts_with("git:") || name.contains("://") || serum.packages.without_login(name).is_some() {
+            fail NoTalk { message: "serum: --extension: can't try a package for one run yet. Use serum install ${serum.packages.to_show(name)}", code: 2 }
+        }
+        let path = serum.tools.resolve_path(name, typed) catch {
+            serum.agent.ToolError { message } => fail NoTalk { message: "serum: --extension: ${message}", code: 2 },
+        }
+        if !(std.sys.Fs.exists(path) ?? false) {
+            fail NoTalk { message: "serum: Failed to load extension \"$path\": Extension path does not exist: $path\n$WITHOUT_EXTENSIONS", code: 1 }
+        }
+        out.push(path)
+    }
+    out
 }
 
 fn tools_to_start(options: RunOptions, settings: Settings, loaded: serum.extensions.Loaded) -> (ToolSelection, Vec<serum.agent.AgentTool>) fails { NoTalk } {
@@ -110,10 +136,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         cwd: std.sys.Fs.resolve(".")?,
         home: std.sys.Env.var("HOME") ?? "/",
     }
-    let loaded = if ready is .Some(them) { them.clone() } else { extensions_of(options.extensions, here)? }
     let settings = options.settings.clone() ?? read_settings()
-    // A mistake in `--tools` comes before a session is made.
-    let _ = tools_to_start(options, settings, loaded)?
     let picked = if opened is .Some(session) {
         session.clone()
     } else {
@@ -127,6 +150,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
     let place = serum.tools.Place { cwd: record.session.cwd.clone(), home: here.home.clone() }
     let trust = decide_trust(options.trust, settings.usual_trust, place.cwd)
     if trust.trusted && options.settings.is_none() { settings = settings.with_project(place.cwd) }
+    let (loaded, start_warnings) = if ready is .Some(them) { (them.clone(), Vec.new<str>()) } else { extensions_for(options, settings.npm_command, here, place, trust.trusted)? }
     let (selection, tools) = tools_to_start(options, settings, loaded)?
 
     let knows_level = options.thinking.is_empty() || serum.ai.THINKING_LEVELS.contains(options.thinking)
@@ -165,10 +189,9 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         warnings.push(problem.clone())
     }
 
-    let search = serum.resources.search_here(place, agent_dir(), trust.trusted)
-    warnings.append_cloned(serum.resources.open_store(search, settings.npm_command, false).install_missing())
+    warnings.append_cloned(start_warnings)
     // A path someone typed is from where they are now.
-    let resources = serum.resources.load_resources(serum.resources.ResourceAsk { trusted: trust.trusted, ..options.resources.clone() }, place, here.cwd, agent_dir())
+    let resources = serum.resources.load_resources(serum.resources.ResourceAsk { trusted: trust.trusted, run_sources: named_extensions(options.extensions, here)?, ..options.resources.clone() }, place, here.cwd, agent_dir())
     for warning in resources.warnings {
         warnings.push(warning.clone())
     }

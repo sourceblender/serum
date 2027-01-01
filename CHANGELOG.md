@@ -14,7 +14,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
-  skills and prompt files, and install what's missing. Their extensions and themes aren't loaded yet.
+  extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
+- Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
+  `-e` takes folders too, and `-ne` leaves the others out.
 
 ## [0.1.0] - 2027-01-01
 
