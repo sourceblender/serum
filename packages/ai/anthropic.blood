@@ -23,6 +23,12 @@ pub struct MessagesCompat {
     pub long_cache: bool = true,
     /// Holds a tool's arguments to its schema (pi `supportsStrictTools`).
     pub strict_tools: bool = false,
+    /// Takes system messages after the first (pi `supportsMidConvoSystemMessages`).
+    pub later_messages: bool = false,
+    /// Takes changes of its tools in them (pi `supportsMidConvoToolChanges`).
+    pub tool_changes: bool = false,
+    /// Takes how hard to think in them, one for each reply (pi `supportsMidConvoEffort`).
+    pub effort_marks: bool = false,
 }
 
 /// The most tokens to ask for from a model whose limit nobody gave: the API won't do without one.
@@ -65,7 +71,7 @@ fn messages_key_problem(model: Model, options: RequestOptions) -> Option<str> {
 }
 
 /// Every header of the request, a model's own over ours.
-fn messages_headers(model: Model, options: RequestOptions, has_tools: bool) -> Vec<(str, str)> {
+fn messages_headers(model: Model, options: RequestOptions, has_tools: bool, changes_tools: bool = false) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = [("anthropic-version", "2023-06-01")]
     if !options.api_key.is_empty() {
         out.push(if options.key_is_token {
@@ -78,8 +84,15 @@ fn messages_headers(model: Model, options: RequestOptions, has_tools: bool) -> V
     if has_tools && !model.messages_compat.eager_tool_input {
         betas.push("fine-grained-tool-streaming-2025-05-14")
     }
-    if thinks_now(model, options) && !model.messages_compat.adaptive_thinking {
+    if thinks_now(model, options) && !model.messages_compat.adaptive_thinking && !model.messages_compat.effort_marks {
         betas.push("interleaved-thinking-2025-05-14")
+    }
+    if model.messages_compat.effort_marks {
+        betas.push("mid-conversation-output-config-2026-07-01")
+        betas.push("thinking-binding-controls-2026-08-01")
+    }
+    if changes_tools {
+        betas.push("inline-tools-2026-09-15")
     }
     if !betas.is_empty() {
         out.push(("anthropic-beta", std.text.join(betas, ",")))
@@ -115,17 +128,59 @@ fn thinks_now(model: Model, options: RequestOptions) -> bool {
     model.abilities.reasoning == Option.Some(true) && options.reasoning_effort.is_some()
 }
 
+/// Names a tool that is never there. Anthropic adds something to the prompt as soon as tools change on the way. With this
+/// one in the first request it's there from the start, and the first change doesn't cost the cache.
+const TOOL_TO_COME: str = "{\"name\":\"__pi_deferred_placeholder__\",\"description\":\"Reserved placeholder. Never available. Never call this.\",\"input_schema\":{\"type\":\"object\",\"properties\":{},\"required\":[]},\"defer_loading\":true}"
+
+/// The tools of a conversation at its start, if the model hears of every later change where it happens. Then the request
+/// lists only these. Anthropic wants at least one.
+fn lasting_tools(model: Model, messages: Vec<Message>) -> Option<Vec<Tool>> {
+    let quirks = model.messages_compat
+    if model.api != "anthropic-messages" || !quirks.later_messages || !quirks.tool_changes || messages.is_empty() {
+        return Option.None
+    }
+    let Message.System(system) = messages[0] else { return Option.None }
+    if system.tools_added.is_empty() { Option.None } else { Option.Some(system.tools_added.clone()) }
+}
+
+/// Every tool that goes out with a request, in the list or among the messages.
+fn sent_tools(model: Model, messages: Vec<Message>) -> Vec<Tool> {
+    if lasting_tools(model, messages).is_none() {
+        return current_tools(messages)
+    }
+    let out: Vec<Tool> = []
+    for message in messages {
+        if message is Message.System(system) {
+            out.append_cloned(system.tools_added)
+        }
+    }
+    out
+}
+
+/// How hard to think, for a model that is told among the messages (pi `effortMessages`). None if it isn't to think.
+fn effort_mark(model: Model, options: RequestOptions) -> Option<str> {
+    if !model.messages_compat.effort_marks {
+        return Option.None
+    }
+    if options.reasoning_effort is .Some(level) {
+        return Option.Some(messages_effort(model, level))
+    }
+    if model.abilities.reasoning == Option.Some(true) && can_stop_thinking(model) { Option.None } else { Option.Some("high") }
+}
+
 /// The JSON body (pi `buildParams`). The prompt, the last tool and the newest message are where the
 /// provider may cut its cache.
 pub fn build_messages_body(model: Model, context: TranscriptContext, options: RequestOptions) -> str {
     let quirks = model.messages_compat
-    let sent = collapse_system_messages(context.messages)
+    let sent = messages_in_place(model, context.messages)
+    let lasting = lasting_tools(model, sent)
+    let effort = effort_mark(model, options)
     let limit = model.max_tokens ?? UNKNOWN_MAX_TOKENS
     let room = fit_answer(model, context.messages, if options.max_tokens > 0 { options.max_tokens } else { limit })
     let thinks = thinks_now(model, options)
     let level = options.reasoning_effort ?? ""
     let budget: Option<u64> = Option.None
-    if thinks && !quirks.adaptive_thinking {
+    if thinks && !quirks.adaptive_thinking && !quirks.effort_marks {
         // The answer needs room beside the thinking.
         let wanted = options.thinking_budgets.wanted(level)
         room = fit_answer(model, context.messages, std.num.min<u64>(room + wanted, limit))
@@ -137,7 +192,7 @@ pub fn build_messages_body(model: Model, context: TranscriptContext, options: Re
     let mark = if options.one_off { "" } else { cache_mark(options.long_cache && quirks.long_cache) }
     let body = ObjBuilder {}
     body.set("model", litellm_json_string(model.id))
-    body.set("messages", litellm_json_array(convert_to_messages(model, sent, mark)))
+    body.set("messages", litellm_json_array(convert_to_messages(model, sent, mark, LaterChanges { tools: lasting.is_some(), loose: options.loose_tools, effort: effort.clone() })))
     body.set("max_tokens", litellm_json_number(room))
     body.set("stream", "true")
     if !sent.is_empty() {
@@ -149,15 +204,23 @@ pub fn build_messages_body(model: Model, context: TranscriptContext, options: Re
         }
     }
     if options.temperature is .Some(value) {
-        if !thinks && quirks.temperature {
+        if !thinks && quirks.temperature && !quirks.effort_marks {
             body.set("temperature", litellm_json_float(value))
         }
     }
-    let tools = messages_tools(model, current_tools(context.messages), options.loose_tools, mark)
+    let tools = messages_tools(model, lasting ?? current_tools(context.messages), options.loose_tools, mark)
+    if lasting.is_some() {
+        tools.push(TOOL_TO_COME.clone())
+    }
     if !tools.is_empty() {
         body.set("tools", litellm_json_array(tools))
     }
-    if budget is .Some(tokens) {
+    if effort.is_some() {
+        // Thinking that no longer fits what stands before it is left out, and not refused.
+        body.set("thinking", "{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}}")
+        // This one is part of the cached prompt, so it never changes. An organization may forbid higher ones.
+        body.set("output_config", "{\"effort\":\"low\"}")
+    } else if budget is .Some(tokens) {
         body.set("thinking", "{\"type\":\"enabled\",\"budget_tokens\":$tokens,\"display\":\"summarized\"}")
     } else if thinks {
         body.set("thinking", "{\"type\":\"adaptive\",\"display\":\"summarized\"}")
@@ -261,11 +324,51 @@ struct MessageParts {
     parts: Vec<str>,
     /// Set for a plain message, which goes out as a string unless it gets the cache mark.
     plain: Option<str> = Option.None,
+    /// How hard it was told to think for this reply, if that is to be said again.
+    effort: Option<str> = Option.None,
+}
+
+/// What is told among the messages.
+struct LaterChanges {
+    tools: bool = false,
+    loose: bool = false,
+    /// How hard to think for the next reply.
+    effort: Option<str> = Option.None,
+}
+
+const MESSAGES_EFFORTS: Vec<str> = ["low", "medium", "high", "xhigh", "max"]
+
+fn effort_message(word: str) -> str {
+    "{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"$word\"}}"
+}
+
+/// A system message after the first.
+fn update_parts(model: Model, system: SystemMessage, later: LaterChanges) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = system_update_text(system)
+    if !text.is_empty() {
+        out.push(text_part(text))
+    }
+    if later.tools {
+        for tool in system.tools_removed {
+            // A new one of the same name takes the place of the old one.
+            if !system.tools_added.any({ added => added.name == tool.name }) {
+                out.push("{\"type\":\"tool_removal\",\"tool\":{\"type\":\"tool_reference\",\"name\":${litellm_json_string(tool.name)}}}")
+            }
+        }
+        for definition in messages_tools(model, system.tools_added, later.loose, "") {
+            out.push("{\"type\":\"tool_addition\",\"tool\":{\"type\":\"tool_definition\",\"definition\":$definition}}")
+        }
+    }
+    out
 }
 
 /// The conversation without its prompt (pi `convertMessages`).
-fn convert_to_messages(model: Model, messages: Vec<Message>, mark: str) -> Vec<str> {
+fn convert_to_messages(model: Model, messages: Vec<Message>, mark: str, later: LaterChanges) -> Vec<str> {
     let out: Vec<MessageParts> = []
+    // They go right before the next reply. Nothing may stand between a call and its result.
+    let held: Vec<MessageParts> = []
+    let first = true
     // Results in a row go back as one message, and the images of failed ones after all of them:
     // Anthropic takes only text in a failed result.
     let results: Vec<str> = []
@@ -274,9 +377,16 @@ fn convert_to_messages(model: Model, messages: Vec<Message>, mark: str) -> Vec<s
         if !(message is Message.ToolResult(_)) {
             push_results(mut out, mut results, mut images)
         }
+        let leads = first
+        first = false
         match message {
-            // The one system message is the request's own `system`.
-            .System(_) => (),
+            // The first one is the request's own `system`.
+            .System(system) => {
+                let parts = if leads { [] } else { update_parts(model, system, later) }
+                if !parts.is_empty() {
+                    held.push(MessageParts { role: "system", parts })
+                }
+            }
             .User(user) => match user.content {
                 .Plain { text } => {
                     if !text.trim().is_empty() {
@@ -293,7 +403,11 @@ fn convert_to_messages(model: Model, messages: Vec<Message>, mark: str) -> Vec<s
             .Assistant(reply) => {
                 let parts = assistant_parts(reply.content, model.messages_compat.allow_empty_signature)
                 if !parts.is_empty() {
-                    out.push(MessageParts { role: "assistant", parts })
+                    out.append_move(std.mem.take(mut held))
+                    let own = reply.provider == model.provider && reply.api == "anthropic-messages"
+                    let effort = reply.sent_effort.clone() ?? ""
+                    let again = later.effort.is_some() && own && MESSAGES_EFFORTS.contains(effort)
+                    out.push(MessageParts { role: "assistant", parts, effort: if again { Option.Some(effort) } else { Option.None } })
                 }
             }
             .ToolResult(result) => {
@@ -315,11 +429,12 @@ fn convert_to_messages(model: Model, messages: Vec<Message>, mark: str) -> Vec<s
         }
     }
     push_results(mut out, mut results, mut images)
+    out.append_move(move held)
 
     let sent: Vec<str> = []
     for i in 0..out.len() {
         let parts = out[i].parts.clone()
-        let newest = i == out.len() - 1 && out[i].role == "user"
+        let newest = i == out.len() - 1 && out[i].role != "assistant"
         if newest {
             let last = parts.len() - 1
             parts[last] = with_cache_mark(parts[last], mark)
@@ -328,7 +443,13 @@ fn convert_to_messages(model: Model, messages: Vec<Message>, mark: str) -> Vec<s
             .Some(text) if !newest => litellm_json_string(text),
             _ => litellm_json_array(parts),
         }
+        if out[i].effort is .Some(word) {
+            sent.push(effort_message(word))
+        }
         sent.push("{\"role\":\"${out[i].role}\",\"content\":$content}")
+    }
+    if later.effort is .Some(word) {
+        sent.push(effort_message(word))
     }
     sent
 }
@@ -469,6 +590,7 @@ fn StreamState.consume_message_event(mut state: StreamState, name: str, data: st
 fn StreamState.begin_message(mut state: StreamState, message: std.json.Value) {
     state.message_began = true
     state.response_id = litellm_string_field_opt(message, "id")
+    state.note_changed_input(message)
     let served = litellm_string_field(message, "model")
     if !served.is_empty() && served != state.model {
         state.response_model = Option.Some(served)
@@ -481,6 +603,15 @@ fn StreamState.begin_message(mut state: StreamState, message: std.json.Value) {
         cache_write: litellm_u64_field(raw, "cache_creation_input_tokens"),
         cache_write_1h: Option.Some(litellm_u64_field(inside(raw, "cache_creation"), "ephemeral_1h_input_tokens")),
     }, std.json.Value.Null)
+}
+
+/// What Anthropic changed in the conversation before the model read it, such as thinking it left out.
+fn StreamState.note_changed_input(mut state: StreamState, said: std.json.Value) {
+    if said.get_view("input_transformations") is .Some(std.json.Value.List { .. }) {
+        state.input_changes = litellm_list_items(inside(said, "input_transformations")).map { change =>
+            object_of(["type", "path", "reason"].to_vec().map({ name => (name.clone(), inside(change, name)) }).filter({ part => part.1 != std.json.Value.Null }))
+        }
+    }
 }
 
 /// `usage` with its total and its cost, which Anthropic doesn't send. `raw` is as it came.
@@ -565,6 +696,7 @@ fn StreamState.grow_block(mut state: StreamState, index: u64, delta: std.json.Va
 /// Why it stopped, and the final count of tokens. Some proxies leave counts out here that
 /// `message_start` had, so only those present replace the earlier ones.
 fn StreamState.take_message_delta(mut state: StreamState, event: std.json.Value) -> bool {
+    state.note_changed_input(event)
     let delta = inside(event, "delta")
     let reason = litellm_string_field(delta, "stop_reason")
     if !reason.is_empty() {
@@ -640,6 +772,10 @@ fn StreamState.finish_message(mut state: StreamState, outcome: WireOutcome, abor
         state.fail_event(text)
     } else {
         state.read_cut_off_calls()
+        if !state.input_changes.is_empty() {
+            let transformations = std.json.Value.List { items: state.input_changes.clone().items }
+            state.diagnostics.push(Diagnostic { kind: "anthropic_input_transformations", when: state.timestamp, details: object_of([("transformations", transformations)]) })
+        }
         let message = state.partial()
         state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
     }
@@ -660,6 +796,7 @@ pub fn stream_messages(
         model: model.id.clone(),
         request_model: model.clone(),
         timestamp: std.time.wall_ns() / 1_000_000,
+        sent_effort: effort_mark(model, options),
     })
     let problem = messages_key_problem(model, options)
     let loose_tools = options.loose_tools
@@ -669,7 +806,7 @@ pub fn stream_messages(
         let request = WireRequest {
             url: messages_url(model),
             body: build_messages_body(model, context, asked),
-            headers: messages_headers(model, options, !current_tools(context.messages).is_empty()),
+            headers: messages_headers(model, options, !current_tools(context.messages).is_empty(), lasting_tools(model, context.messages).is_some()),
             allow_http: options.allow_http,
             allow_private_ips: options.allow_private_ips,
         }
@@ -717,7 +854,7 @@ pub fn stream_reply(
     let (keyed, asked) = with_gateway_key(model, options)
     let sent = with_opencode_session(keyed, asked)
     let problem = grammar_problem(sent, context.messages)
-    if (if problem.is_some() { problem } else { strict_problem(sent, current_tools(context.messages)) }) is .Some(why) {
+    if (if problem.is_some() { problem } else { strict_problem(sent, sent_tools(sent, context.messages)) }) is .Some(why) {
         return refuse_reply(model, why, options.is_cancelled(), events)
     }
     if azure_problem(model).is_some() || model.api == "openai-responses" || model.api == AZURE_RESPONSES {
