@@ -1612,6 +1612,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: over RPC every new session loads the extensions afresh, where pi keeps what it loaded. Both ask about a folder once.
   - Different: until the chat has its screen, `ctx.ui.select`, `confirm` and `input` ask with plain lines.
   - Different: inside `project_trust`, a part of `ctx.ui` that isn't there is refused in Serum's own words.
+- 2027-01-01 · `packages/serum/startup_notes.blood`: **warnings at the start of the chat are rows of the conversation**, each once
+  until Serum ends, from pi's `showRuntimeDiagnostics` and `core/settings-diagnostics.ts` at `65caf26a5a`.
+  - Different: outside the chat a warning starts with `serum:` on stderr, where pi writes `Warning:`.
+  - Different: settings that broke since the last conversation opened stay as they were for the next one, in the chat and over RPC,
+    with what was saved from Serum in the meantime.
+    pi keeps them only when it reads them again within a session, and starts the next one without them.
 - 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
