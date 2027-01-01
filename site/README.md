@@ -1,6 +1,11 @@
 # The Serum site
 
-one page, three files, no build step. it isn't hosted anywhere yet.
+one page, three files, no build step. it's made to live at <https://sourceblender.github.io/serum/>.
+
+[`site.yml`](../.github/workflows/site.yml) puts it there when something in this folder changes on `main`.
+It needs Settings > Pages > Source set to "GitHub Actions" once.
+
+to see it on your own machine:
 
 ```sh
 python3 -m http.server -d site 8000
