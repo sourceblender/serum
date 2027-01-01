@@ -82,6 +82,8 @@ pub struct RequestOptions {
     /// pi `reasoningEffort`: a level the model takes ([`clamp_thinking_level`]), or `None` for off.
     pub reasoning_effort: Option<str> = Option.None,
     pub thinking_budgets: ThinkingBudgets = ThinkingBudgets {},
+    /// Send tools that only prefer to be strict as they are: this session's were refused.
+    pub loose_tools: bool = false,
     /// The run's cancellation flag (pi `signal`).
     pub signal: Option<std.tasks.CancelToken> = Option.None,
     /// Permit a cleartext `http://` gateway (fail-closed by default).
@@ -484,7 +486,7 @@ fn adds_tools_in_messages(compat: Compat) -> bool {
 }
 
 /// Convert the transcript into `/chat/completions` message objects (pi `convertMessages`).
-pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat) -> Vec<str> {
+pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat, loose: bool = false) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     let instruction_role = if model.abilities.reasoning == Option.Some(true) && compat.supports_developer_role {
         "developer"
@@ -564,7 +566,7 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
                         if systems >= covered && !system.tools_added.is_empty() {
                             let entry = ObjBuilder {}
                             entry.set("role", litellm_json_string("system"))
-                            entry.set("tools", litellm_json_array(convert_tools(system.tools_added, compat)))
+                            entry.set("tools", litellm_json_array(convert_tools(system.tools_added, compat, loose)))
                             out.push(entry.text())
                         }
                         systems += 1
@@ -628,15 +630,16 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
 }
 
 /// Convert declared tools into `/chat/completions` tool objects (pi `convertTools`).
-pub fn convert_tools(tools: Vec<Tool>, compat: Compat) -> Vec<str> {
+pub fn convert_tools(tools: Vec<Tool>, compat: Compat, loose: bool = false) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for tool in tools {
         let function = ObjBuilder {}
         function.set("name", litellm_json_string(tool.name.clone()))
         function.set("description", litellm_json_string(tool.description.clone()))
-        function.set("parameters", tool.parameters.encode())
+        let as_sent = tool_as_sent(tool, compat.supports_strict_mode, false, loose)
+        function.set("parameters", as_sent.schema.encode())
         if compat.supports_strict_mode {
-            function.set("strict", "false")
+            function.set("strict", if as_sent.strict { "true" } else { "false" })
         }
         let entry = ObjBuilder {}
         entry.set("type", litellm_json_string("function"))
@@ -726,7 +729,7 @@ pub fn build_request_body(
     let marked = compat.cache_marks && !options.one_off
     let long = options.wants_long_cache() && compat.long_cache
     let mark = cache_mark(long)
-    let messages = convert_messages(model.clone(), context.clone(), compat.clone())
+    let messages = convert_messages(model.clone(), context.clone(), compat.clone(), options.loose_tools)
     entries.push(litellm_field("messages", litellm_json_array(if marked { with_cache_marks(messages, mark) } else { messages })))
     entries.push(litellm_field("stream", "true"))
     let keyed = match compat.cache_key {
@@ -766,7 +769,7 @@ pub fn build_request_body(
     }
     let tools = request_tools(context.messages, adds_tools_in_messages(compat)).listed
     if tools.len() > 0 {
-        let written = convert_tools(tools, compat.clone())
+        let written = convert_tools(tools, compat.clone(), options.loose_tools)
         let last = written.len() - 1
         if marked {
             written[last] = with_cache_mark(written[last], mark)
@@ -961,6 +964,7 @@ struct StreamState {
     reasoning_name: str = "",
     /// OpenRouter: why the provider behind it stopped, in its own word.
     native_reason: str = "",
+    diagnostics: Vec<Diagnostic> = [],
     /// Set when a chunk could not be parsed; the stream then ends with an error event.
     failure: Option<str> = Option.None,
 }
@@ -994,6 +998,7 @@ fn StreamState.partial(state: StreamState) -> AssistantMessage {
         error_message: state.error_message.clone(),
         raw_stop_reason: state.raw_stop_reason.clone(),
         timestamp: state.timestamp,
+        diagnostics: state.diagnostics.clone(),
     }
 }
 

@@ -19,6 +19,8 @@ const RETENTION_DOCS: str = "https://docs.aws.amazon.com/bedrock/latest/userguid
 pub struct BedrockCompat {
     /// Whether it wants its earlier thinking back.
     pub replays_thinking: bool = true,
+    /// Whether it holds a tool's arguments to its schema (pi `supportsStrictMode`).
+    pub strict_tools: bool = false,
 }
 
 // ---------------------------------------------------------------------------
@@ -31,7 +33,7 @@ const BEDROCK_FLAT_EFFORT: Vec<str> = ["moonshotai.kimi-k3", "zai.glm-5.3"]
 /// Fail when their thinking is sent back.
 const BEDROCK_NO_REPLAY: Vec<str> = ["moonshotai.kimi-k3"]
 
-fn bedrock_model(move model: Model, efforts: Vec<LevelWord>) -> Option<Model> {
+fn bedrock_model(move model: Model, efforts: Vec<LevelWord>, follows_schemas: bool) -> Option<Model> {
     // The first is only served under the names of its regions. The others can't call tools in a stream, or
     // take no system message.
     if model.id == "anthropic.claude-opus-5" || model.id.starts_with("ai21.jamba") || model.id.starts_with("mistral.mistral-7b-instruct-v0") {
@@ -41,7 +43,7 @@ fn bedrock_model(move model: Model, efforts: Vec<LevelWord>) -> Option<Model> {
     Option.Some(Model {
         base_url: bedrock_address(area),
         thinking_level_map: if names_any(model.id, BEDROCK_FLAT_EFFORT) { efforts.clone() } else { [] },
-        bedrock_compat: BedrockCompat { replays_thinking: !names_any(model.id, BEDROCK_NO_REPLAY) },
+        bedrock_compat: BedrockCompat { replays_thinking: !names_any(model.id, BEDROCK_NO_REPLAY), strict_tools: follows_schemas },
         ..model
     })
 }
@@ -206,7 +208,15 @@ pub fn build_bedrock_body(model: Model, context: TranscriptContext, options: Req
     }
     body.set("inferenceConfig", limits.text())
     let tools = current_tools(context.messages).map { tool =>
-        "{\"toolSpec\":{\"name\":${litellm_json_string(tool.name)},\"inputSchema\":{\"json\":${tool.parameters.encode()}},\"description\":${litellm_json_string(tool.description)}}}"
+        let spec = ObjBuilder {}
+        let as_sent = sent_tool(model, tool, options.loose_tools)
+        spec.set("name", litellm_json_string(tool.name))
+        spec.set("inputSchema", "{\"json\":${as_sent.schema.encode()}}")
+        spec.set("description", litellm_json_string(tool.description))
+        if as_sent.strict {
+            spec.set("strict", "true")
+        }
+        "{\"toolSpec\":${spec.text()}}"
     }
     if !tools.is_empty() {
         body.set("toolConfig", "{\"tools\":${litellm_json_array(tools)}}")
@@ -649,10 +659,11 @@ pub fn stream_bedrock(
         request_model: model.clone(),
         timestamp: std.time.wall_ns() / 1_000_000,
     })
-    let outcome = if options.is_cancelled() {
-        WireOutcome {}
-    } else {
-        match bedrock_request(model, context, options) {
+    let loose_tools = options.loose_tools
+    let outcome = WireOutcome {}
+    while !options.is_cancelled() {
+        let asked = RequestOptions { loose_tools, ..options.clone() }
+        outcome = match bedrock_request(model, context, asked) {
             .Err(why) => WireOutcome { failure: Option.Some(why.clone()) },
             .Ok(request) => Wire.send(request, options.signal, |_head: WireHead| {}, |event: http.SseEvent| -> bool {
                 let produced = state.with_mutex { current => current.push_bedrock_event(event) }
@@ -662,6 +673,10 @@ pub fn stream_bedrock(
                 produced.keep && !options.is_cancelled()
             }),
         }
+        let .Some(reason) = refused_strict(model, context, asked, outcome) else { break }
+        let (said, when) = (outcome.failure.clone(), std.time.wall_ns() / 1_000_000)
+        state.with_mutex { current => current.note_strict(reason, said, when) }
+        loose_tools = true
     }
     let aborted = options.is_cancelled()
     let settled = state.with_mutex { current => current.finish_bedrock(outcome, aborted) }

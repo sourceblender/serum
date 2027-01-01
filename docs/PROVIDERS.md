@@ -262,6 +262,18 @@ your own vLLM can let some requests go first: `"vllmPriority": -1` goes before t
 
 serum reads `promptCache` and a few switches of `compat`, and does nothing with them yet. it tells you which when it starts.
 
+### tools that keep to their schema
+
+some providers can promise that a model fills in a tool's arguments the way the tool wants them. `bash`, `read`, `edit`
+and `write` ask for it wherever it's to be had. serum knows that for its own providers. for a server of yours, say so under
+`compat`: `"supportsStrictTools": true` if it speaks Anthropic's API, `"supportsStrictMode": true` for all others.
+
+Claude takes no more than about 20 such tools at once. if it refuses, serum asks again without, and leaves it at that for
+the rest of the conversation.
+
+a tool of your own [extension](EXTENSIONS.md) asks with `constrainedSampling: { type: "json_schema", strict: "prefer" }`. with
+`"require"` it's never sent without, and the request fails where that can't be done.
+
 ### models that judge, models that draw
 
 some models don't chat. a **decision model** (`"type": "classifier"`) answers typed questions: which of these, how much, yes or

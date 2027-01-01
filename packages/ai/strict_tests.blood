@@ -1,0 +1,149 @@
+namespace serum.ai
+
+fn asking(tool: Tool) -> TranscriptContext {
+    normalize_context(Context { system_prompt: Option.Some("be brief"), messages: [Message.User(UserMessage { content: UserContent.Plain { text: "hi" } })], tools: [tool.clone()] })
+}
+
+fn strict_body(model: Model, context: TranscriptContext, options: RequestOptions) -> std.json.Value fails { std.json.Bad, UnknownImage } {
+    std.json.Value.parse(match model.api {
+        "anthropic-messages" => build_messages_body(model, context, options),
+        "openai-responses" => build_responses_body(model, context, options),
+        "bedrock-converse-stream" => build_bedrock_body(model, context, options)?,
+        "mistral-conversations" => build_mistral_body(model, context, options),
+        "google-generative-ai" => build_gemini_body(model, context, options),
+        _ => build_request_body(model, context, options, resolve_compat(model)),
+    })?
+}
+
+test "strict tools are sent as pi's own code sends them" {
+    provide { std.sys.Host } {
+        let (count, strict, refused): (u64, u64, u64) = (0, 0, 0)
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_strict.jsonl")?.lines() {
+            let case = std.json.Value.parse(line)?
+            let name = if field_text(case, "api") == Option.Some("anthropic-messages") { "supportsStrictTools" } else { "supportsStrictMode" }
+            let compat = object_of([(name, inside(case, "takes"))])
+            let model = with_compat(Model { id: "m", api: field_text(case, "api") ?? "", provider: "p", base_url: "https://h.example.com/v1", max_tokens: Option.Some(4096) }, compat)
+            let wish = match field_text(case, "wish") ?? "" { "prefer" => StrictWish.Prefer, "require" => StrictWish.Require, _ => StrictWish.Unsaid }
+            let tool = Tool { name: "look", description: "d", parameters: inside(case, "parameters"), strict: wish }
+            count += 1
+            let problem = strict_problem(model, [tool.clone()])
+            if field_text(case, "error") is .Some(error) {
+                refused += 1
+                std.test.assert_eq_str(line, problem ?? "", error)
+                continue
+            }
+            std.test.assert_eq_str(line, problem ?? "", "")
+            let body = strict_body(model, asking(tool), RequestOptions { api_key: "k", one_off: true })?
+            let config = inside(body, "toolConfig")
+            let tools = if model.api == BEDROCK_API { inside(config, "tools") } else { inside(body, "tools") }
+            std.test.assert_eq_str(line, in_order(tools), in_order(inside(case, "tools")))
+            let mode = litellm_string_field(inside(config, "functionCallingConfig"), "mode")
+            std.test.assert_eq_str(line, mode, field_text(case, "mode") ?? "")
+            if sent_tool(model, tool, false).strict {
+                strict += 1
+            }
+        }
+        assert count == 1392 && refused == 327 && strict > 300
+    }
+}
+
+struct Answer {
+    status: u16 = 200,
+    said: str = "",
+    events: Vec<(str, str)> = [],
+}
+
+/// Answers request N with answer N, and keeps what was asked.
+layer Wire.Answering(answers: Vec<Answer>, move asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Wire {
+    fn send(request: WireRequest, _stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        let at = asked.with_mutex { mut all =>
+            all.push(request.body.clone())
+            all.len() - 1
+        }
+        let answer = answers[at].clone()
+        on_head(WireHead { status: answer.status })
+        for (event, data) in answer.events {
+            on_event(http.SseEvent { event: event.clone(), data: data.clone() })
+        }
+        WireOutcome { status: answer.status, failure: if answer.said.is_empty() { Option.None } else { Option.Some("HTTP ${answer.status} from the provider: ${answer.said}") } }
+    }
+}
+
+fn claude_says(stop_reason: str) -> Answer {
+    Answer { events: [
+        ("message_start", r#"{"type":"message_start","message":{"id":"m","model":"m","usage":{"input_tokens":3,"output_tokens":1}}}"#),
+        ("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"$stop_reason\"},\"usage\":{\"output_tokens\":5}}"),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ] }
+}
+
+/// For each request whether its tool was strict, then how it ended, and the notes on the reply.
+fn went(api: str, answers: Vec<Answer>, wish: StrictWish = StrictWish.Prefer, loose: bool = false) -> str needs { std.sys.Clock, std.tasks.Tasks } {
+    let asked = std.sync.Shared.new_mutex<Vec<str>>([])
+    let events: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
+    let sink = events.sink()
+    let model = Model { id: "m", api: api.clone(), provider: "p", base_url: "https://h.example.com", messages_compat: MessagesCompat { strict_tools: true }, bedrock_compat: BedrockCompat { strict_tools: true } }
+    let tool = Tool { name: "look", description: "d", parameters: object_of([("type", std.json.Value.Str { value: "object" })]), strict: wish }
+    let reply = provide { Wire.Answering(answers.clone(), asked.share()) } {
+        stream_reply(model, asking(tool), RequestOptions { api_key: "k", loose_tools: loose }, sink)
+    }
+    let sent = asked.with_mutex({ all => all.clone() }).map { body => if body.contains("\"strict\":true") { "strict" } else { "loose" } }
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move events)
+    std.sync.Shared.release_mutex(move asked)
+    let notes = reply.diagnostics.map { note => "${note.kind} ${note.details.encode()} ${note.error ?? "-"}" }
+    "${std.text.join(sent, " ")}; ${if reply.stop_reason == StopReason.Stop { "done" } else { reply.error_message ?? "" }}; ${std.text.join(notes, " | ")}"
+}
+
+test "a request whose strict tools Claude refuses is sent once more without" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let fine = [
+            ("anthropic-messages", "anthropic", claude_says("end_turn")),
+            ("bedrock-converse-stream", "bedrock", Answer { events: [("messageStart", r#"{"role":"assistant"}"#), ("messageStop", r#"{"stopReason":"end_turn"}"#)] }),
+        ].to_vec()
+        for (api, name, good) in fine {
+            for (said, reason) in [
+                ("The compiled grammar is too large, which would cause performance issues.", "strict_tool_limits_exceeded"),
+                ("Too many strict tools (21). The maximum is 20.", "strict_tool_limits_exceeded"),
+                ("Schemas contains too many parameters with union types (17)", "strict_tool_limits_exceeded"),
+                ("property 'x-order' at '#/properties/title' is not supported, because it is not a JSON Schema keyword. Remove it.", "strict_tool_schema_unsupported"),
+            ].to_vec() {
+                let refusal = Answer { status: 400, said: "invalid_request_error: $said" }
+                let note = "${name}_strict_tools_fallback {\"reason\":\"$reason\"} HTTP 400 from the provider: ${refusal.said}"
+                std.test.assert_eq_str(api, went(api, [refusal.clone(), good.clone()]), "strict loose; done; $note")
+                // Once is enough: what is refused again is an error.
+                let twice = went(api, [refusal.clone(), refusal.clone()])
+                assert twice.starts_with("strict loose; ") && twice.contains(said) && twice.ends_with("; $note")
+                // A tool that must be strict isn't sent without, and one that wasn't has nothing to give up.
+                for (wish, loose, as_sent) in [(StrictWish.Require, false, "strict"), (StrictWish.Require, true, "strict"), (StrictWish.Prefer, true, "loose"), (StrictWish.Unsaid, false, "loose")].to_vec() {
+                    let once = went(api, [refusal.clone()], wish, loose)
+                    assert once.starts_with("$as_sent; ") && once.contains(said) && once.ends_with("; ")
+                }
+                let broken = went(api, [Answer { status: 500, said: refusal.said.clone() }])
+                assert broken.starts_with("strict; ") && broken.ends_with("; ")
+            }
+            let other = went(api, [Answer { status: 400, said: "invalid_request_error: max_tokens is too large" }])
+            assert other.starts_with("strict; ") && other.ends_with("; ")
+        }
+        let proxy = went("anthropic-messages", [Answer { status: 400, said: "Too many strict tools (21)" }])
+        assert proxy.starts_with("strict; ") && proxy.ends_with("; ")
+    }
+}
+
+test "a reply that never fit its strict schema says so, and the next one goes without" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let failed = claude_says("schema_enforcement_failed")
+        let why = "Claude's output did not match a strict schema (schema_enforcement_failed); the request can be sent again"
+        std.test.assert_eq_str("preferred", went("anthropic-messages", [failed.clone()]), "strict; $why; anthropic_strict_tools_fallback {\"reason\":\"schema_enforcement_failed\"} -")
+        std.test.assert_eq_str("required", went("anthropic-messages", [failed.clone()], StrictWish.Require), "strict; $why; ")
+        std.test.assert_eq_str("loose", went("anthropic-messages", [failed.clone()], StrictWish.Prefer, true), "loose; $why; ")
+    }
+}
+
+test "a tool that must be strict isn't sent to a provider that can't" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        for api in ["openai-completions", "openai-responses", "google-generative-ai", "mistral-conversations"] {
+            std.test.assert_eq_str(api, went(api, [], StrictWish.Require), "; Tool \"look\" requires JSON-schema constrained sampling, but strict tools are unsupported.; ")
+        }
+    }
+}
