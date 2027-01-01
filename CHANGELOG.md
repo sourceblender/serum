@@ -56,6 +56,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - The list of saved sessions (`serum -r` and `/resume`) threads forks under their parents and shows how old each session is.
   Tab adds the other folders. It can sort, show paths, keep to named sessions, rename and delete, and search by
   words, `"phrases"` and `re:patterns`.
+- What extensions draw has the colors of your theme, and extensions can list and switch themes (`ctx.ui.theme`, `setTheme`).
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their

@@ -666,7 +666,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different on purpose: a yes or no question starts on No. In pi it starts on Yes, so Enter agrees.
   - Different: each notice stays as a line. In pi an `info` notice takes the place of the one right before it.
   - `ctx.ui.setStatus` (pi `components/footer.ts`): one line under the chat, in the order of the keys, cut with `…`
-    where pi has `...`. `ctx.ui.theme` has pi's functions, but the chat has no colours yet, so the text stays plain.
+    where pi has `...`. Colors stay, also those of widgets.
   - `setWidget` with lines, `setTitle`, `setWorkingMessage`, `setWorkingVisible`, `setEditorText` and `pasteToEditor`
     work as in pi. While it works, the chat still says how to cancel. A title
     set when the session starts stays; pi writes its own over it. On a small screen widgets give way to the prompt.
@@ -1353,7 +1353,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   same as Node's `Intl.Segmenter` in 2.6 million texts), words and an `EventEmitter`. It starts when an extension first asks for it.
   `test_data/pi_tui.txt` is what pi 1.12.0 draws for 399 random cases, and Serum's is the same.
   - Different: Chinese, Japanese, Thai, Lao, Khmer and Burmese words need a dictionary, so each character counts as one.
-  - Different: colors are always 24-bit, the theme is pi's `dark`, and the terminal shows no pictures.
+  - Different: the terminal shows no pictures.
   - Not there yet: pi's `CustomEditor` and its other components.
 - 2027-01-01 · `packages/extensions/drawing.blood`, **rows of the chat that extensions draw**, from pi's `ToolExecutionComponent`,
   `CustomMessageComponent`, `CustomEntryComponent` in `modes/interactive/components/` and `resolveToolRenderers` in
@@ -1361,7 +1361,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `registerMessageRenderer()` and `registerEntryRenderer()`. The same extension gives the same rows in pi 1.12.0.
   - Different: a component that fails while it's drawn is left out, and Serum draws that part. pi ends.
   - Different: for a built-in tool, `next()` in `registerToolRenderer` has nothing. pi has its own renderers there.
-  - Not there yet: the chat doesn't ask for these rows, `keyHint` names pi's keys, and `ctx.ui.theme` has no colors.
+  - Not there yet: the chat doesn't ask for these rows, and `keyHint` names pi's keys.
 - 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
   where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
@@ -1552,7 +1552,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   page isn't: it has no script, so no tree to walk. Made from the same sessions, the page has the data and elements of pi's.
   - Different: Serum escapes a few more values than pi's script does, so the script isn't embedded unchanged.
   - Different: the page has pi's dark and light colors and follows the system. pi writes the colors of the active theme, and the chat has none yet.
-    What extensions draw stays dark, as its colors were made for that.
   - Different: `/export` refuses the open session's own file as its target. pi writes the branch over it, and the other branches are gone.
   - Different: results of MCP tools, and calls of built-in tools besides bash, read, write, edit and ls, are drawn by the page, not as in the chat.
   - Not there yet: `--export`, `/share` and `/import`. During a run, `export_html` is answered when the run ends, as other commands are.
@@ -1768,7 +1767,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: without a theme and a word of the terminal about its colors, as in `serum rpc`, pi's page is
     gray. Serum's has both of pi's themes and is light or dark as the reader's system is.
   - Different: pi puts what `export` in a theme file says into the page as it is. Serum puts in only what is a color.
-  - Different: what extensions drew keeps the dark theme's colors, so on a light page it stays dark.
 - 2027-01-01 · `packages/serum/terminal_abilities.blood`: **what the terminal can show**, from pi's `tui/terminal-image.ts` at
   `65caf26a5a`. Adapted from [pi-blood's `term_image.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/term_image.blood) at
   `29ad5c4`. It decides on links instead of Blood's `terminal` package, so `FORCE_HYPERLINK` no longer counts.
@@ -1796,6 +1794,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T3. Keep Serum's existing `/model provider/id:level` shorthand after checking
   for a literal model ID. Pi 1.12.0 searches when the full name has no exact match.
   The model picker also supports the same mouse gestures as Serum's other pickers.
+- 2027-01-01 · `packages/serum/extension_themes.blood`, **the chat's theme for extensions**, from `ctx.ui` in pi's
+  `modes/interactive/interactive-mode.ts` and `theme/theme-controller.ts` at `65caf26a5a`: `theme`, `getAllThemes()`, `getTheme()` and
+  `setTheme()`. Pi's own `Theme` does the styling. `pi_extension_themes.jsonl` has what pi gives 12 themes, in all colors and in 256.
+  - Different: `dark` and `light` have no `path` in `getAllThemes()`, as they're part of the program.
+  - Different: a theme that an extension made has its exact colors in the chat, but `sourceInfo` isn't kept.
 - 2027-01-01 · `packages/serum/program_status.blood`: **what the terminal is told**, from pi's `program-status-reporter.ts`, and
   `program-status.ts` and `terminal.ts` of its `tui`, at `65caf26a5a`. Adapted from
   [pi-blood's `program.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/program.blood) at `29ad5c4`. Blood's `terminal`
