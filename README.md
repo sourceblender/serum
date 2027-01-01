@@ -68,8 +68,8 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 
 ## what doesn't, yet
 
-- **MCP tools.** `serum mcp list` starts the servers in `~/.serum/agent/mcp.json` and shows what they
-  offer. the model can't call any of it yet. window shopping.
+- **MCP tools.** `serum mcp list` connects to the servers in `~/.serum/agent/mcp.json`, programs and web
+  addresses alike, and shows what they offer. it can't sign in to one yet, but a key in a header works. the model can't call any of it yet. window shopping.
 - **RPC.** `--mode rpc` answers `get_messages` on an idle process, and that's the whole conversation.
 - **most of Pi's other flags.** see tube.
 
@@ -166,6 +166,7 @@ life. (the small helpers are in [`test_support.blood`](packages/agent/test_suppo
 more reading:
 
 - [using serum](docs/USING.md), once it's installed
+- [build your first tool](docs/FIRST-TOOL.md), a centrifuge, in about forty lines
 - [the port plan](docs/CLONE-MAP.md), with a dated log of every place we differ from Pi on purpose
 - [the log](docs/log/README.md), for what happened and what broke
 - [the docs index](docs/README.md)

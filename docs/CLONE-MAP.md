@@ -555,9 +555,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
     Serum sends what is new before they run, and saves what they add while they still run. The copy is only kept when one
     of them names `sessionManager` or a call that needs it. What handlers, tools and commands see, and the saved
     file, are those of pi 1.12.0, side by side.
+  - `pi.sendMessage` (pi `core/agent-session.ts` `sendCustomMessage`): a message of an extension is a user message
+    that remembers who wrote it, so providers need to know nothing of it. Every way to deliver one gives the
+    events, the saved file and the requests of pi 1.12.0. `getEntries` right after sending doesn't have it yet.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
-    `registerCommand`, `getCommands`, `appendEntry`, `setLabel`, `setSessionName`, `getSessionName` and
+    `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
     `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager` and a
     silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
@@ -651,3 +654,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A project's `.serum/mcp.json` is never read yet: Serum can't tell which projects to trust.
   - Not here yet: servers at an address, calling tools from a conversation, `mcp.log`, reconnecting, following changed
     tools, and questions a server on the newer protocol asks back.
+- 2026-12-31 — `serum.mcp` (`web.blood`, `events.blood`, `connection.blood`): **MCP servers at an address**, over
+  streamable HTTP, from pi's `mcp/src/transports/streamable-http.ts`, `mcp/src/protocol/http-headers.ts` and
+  `extensions/mcp/runtime.ts`. Reading events is adapted from [pi-blood](https://github.com/arhen/pi-blood)'s
+  `mcp_sse.blood` at `29ad5c4`, because Blood's own reader stops at 1 MiB a line. Sending is ours: a request of Blood's
+  `mcp.http` can't be cancelled. pi's `mcp list --json` and ours ran against the same 25 servers (JSON, events,
+  sessions, no sessions, redirects, sign-in, busy, silent, dripping, cut off, too big) and came to the same state, tools
+  and resources for each.
+  Different on purpose:
+  - A redirect is only followed on the same scheme, host and port, and only when it keeps the message (307, 308): the
+    headers may hold a key. pi follows any.
+  - The time a request may take also holds for reading an error. pi waits for that as long as the server likes.
+  - After a timeout or Ctrl+C the server is told with `notifications/cancelled`, which gets half a second to a second.
+  - A pause the server asks for before the rest of a stream is at most an hour.
+  - Errors are written in words.
+  Not here yet: signing in, sending the key of one of Serum's own logins (`auth`), `x-mcp-header`, a new session when
+  the server forgot the old one, and listening for news between requests (pi's long-lived GET).

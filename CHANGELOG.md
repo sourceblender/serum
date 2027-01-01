@@ -34,8 +34,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
   `--skill` and `--prompt-template` load others; `--no-skills` and `--no-prompt-templates` leave yours out.
 - `serum run --extension` loads a Pi extension written in TypeScript, without Node. It can add tools,
   watch what happens, block or change tool calls, change their results and what the model is
-  sent, run programs, add `/commands`, and read the conversation and keep
-  notes in it.
+  sent, run programs, add `/commands`, read the conversation, keep notes
+  in it, and send messages of their own.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
 - Built-in tools: `read`, `bash`, `edit` and `write` by default, plus `grep`, `find`
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.

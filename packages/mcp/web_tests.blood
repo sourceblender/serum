@@ -1,0 +1,418 @@
+/// Servers at an address, against a small HTTP server of our own.
+namespace serum.mcp
+
+/// What the server does when a request contains `on`: the first rule that fits and has turns left.
+struct Rule {
+    on: str,
+    /// The whole HTTP answer. `ID` stands for the id of the request, `PAUSE` for 100 ms, `HANG` for never ending.
+    say: str,
+    turns: u64 = 1_000,
+}
+
+const HELLO: str = r#"{"jsonrpc":"2.0","id":ID,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}}"#
+const TOOLS: str = r#"{"jsonrpc":"2.0","id":ID,"result":{"tools":[{"name":"a","inputSchema":{"type":"object"}}]}}"#
+const DONE: str = r#"{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"done"}]}}"#
+const NEWER: str = r#"{"jsonrpc":"2.0","id":ID,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"},"ttlMs":0,"cacheScope":"private"}}"#
+
+fn answer(status: str, headers: str, body: str) -> str {
+    "HTTP/1.1 $status\r\nconnection: close\r\n$headers\r\n$body"
+}
+
+fn json(body: str) -> str {
+    answer("200 OK", "content-type: application/json; charset=utf-8\r\n", body)
+}
+
+fn events(body: str) -> str {
+    answer("200 OK", "content-type: text/event-stream\r\n", body)
+}
+
+fn greeting() -> Rule {
+    Rule { on: "\"initialize\"", say: json(HELLO) }
+}
+
+fn news() -> Rule {
+    Rule { on: "\"notifications/", say: answer("202 Accepted", "", "") }
+}
+
+/// Serves until `over` is cancelled, a few callers at a time, and notes every request.
+fn serve(listener: std.os.Fd, rules: Vec<Rule>, seen: std.sync.Channel<str>, over: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let turns = std.sync.Mutex.new(rules.map({ rule => rule.turns }))
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..6 {
+            workers.push_linear(fork { serve_callers(listener, rules, turns, seen, over) })
+        }
+        Vec.drain_with(move workers) { move worker => worker.join_ok() }
+    }
+    let _ = std.sync.Mutex.into_inner(move turns)
+}
+
+fn serve_callers(listener: std.os.Fd, rules: Vec<Rule>, turns: std.sync.Mutex<Vec<u64>>, seen: std.sync.Channel<str>, over: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    while !over.is_cancelled() {
+        let came = try std.sys.Net.accept_nonblocking(listener)
+        let .Ok(caller) = move came else {
+            std.sys.Clock.sleep(std.time.millis(2))
+            continue
+        }
+        let request = read_request(caller)
+        let _ = seen.send(request.clone())
+        let at = turns.with { mut left =>
+            let fits = rules.len()
+            for i in 0..rules.len() {
+                if fits == rules.len() && left[i] > 0 && request.contains(rules[i].on) {
+                    left[i] -= 1
+                    fits = i
+                }
+            }
+            fits
+        }
+        let say = if at < rules.len() { rules[at].say.clone() } else { answer("500 Nothing Fits", "", "no rule") }
+        speak(move caller, say.replace("ID", id_in(request)), over)
+    }
+}
+
+fn read_request(caller: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Net } {
+    let bytes = std.bytes.Bytes.new()
+    let patience = std.sys.Clock.now() + 2_000_000_000
+    while std.sys.Clock.now() < patience {
+        let text = std.text.from_utf8_lossy(bytes.view_of())
+        let head = text.find("\r\n\r\n") catch { std.NotFound => 0 }
+        if head > 0 {
+            let length: u64 = 0
+            for line in text[0..head].clone().split("\r\n") {
+                let lower = std.text.ascii_lower_str(line)
+                if lower.starts_with("content-length:") {
+                    length = std.num.parse_u64(lower[15..].trim()) ?? 0
+                }
+            }
+            if text.len() >= head + 4 + length {
+                return text
+            }
+        }
+        if (std.sys.Net.recv_upto(caller, mut bytes, 65_536) ?? 0) == 0 {
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+    "(cut off)"
+}
+
+fn id_in(request: str) -> str {
+    let at = request.find("\"id\":") catch { std.NotFound => return "null" }
+    let end = at + 5
+    while end < request.len() && request.byte(end) >= '0' && request.byte(end) <= '9' {
+        end += 1
+    }
+    request[at + 5..end].clone()
+}
+
+fn speak(move caller: std.os.Fd, say: str, over: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    defer std.sys.Net.close_quiet(move caller)
+    let _ = try std.sys.Net.set_nonblocking(caller, false)
+    let hangs = say.ends_with("HANG")
+    let parts = say.replace("HANG", "").split("PAUSE")
+    for at in 0..parts.len() {
+        if at > 0 && over.wait_timeout(100_000_000) {
+            return
+        }
+        let sent: Result<(), std.sys.IoError> = try std.sys.Net.send(caller, parts[at])
+        if sent.is_err() {
+            return
+        }
+    }
+    if hangs {
+        over.wait()
+    }
+}
+
+/// What a visit to a server came to.
+struct Visit {
+    /// The end of it, in words.
+    said: str,
+    requests: Vec<str>,
+    took_ms: u64,
+}
+
+/// Connects, lists the tools, calls one and leaves. `stop_ms` presses Ctrl+C after so long.
+fn visit(rules: Vec<Rule>, stateless: bool = false, timeout_ms: u64 = 5_000, stop_ms: u64 = 0, call: bool = true) -> Visit needs { std.sys.Host, std.tasks.Tasks, Web } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let seen: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let over = std.tasks.CancelSource.new()
+    defer over.close()
+    let person = std.tasks.CancelSource.new()
+    defer person.close()
+    let all = rules.map({ rule => Rule { say: rule.say.replace("PORT", "$port"), ..rule.clone() } })
+    let started = std.sys.Clock.now()
+    let said = scope {
+        let token = over.token()
+        let server = fork { serve(listener, all, seen, token) }
+        let key = fork {
+            if stop_ms > 0 && !token.wait_timeout(stop_ms * 1_000_000) {
+                person.cancel()
+            }
+        }
+        let site = Site { url: "http://127.0.0.1:$port/mcp", headers: [("X-Key", "k"), ("Accept", "mine")] }
+        let said = go(site, stateless, timeout_ms, call, person.token())
+        over.cancel()
+        let _ = server.join()
+        let _ = key.join()
+        said.replace("Reason.", "")
+    }
+    let took_ms = (std.sys.Clock.now() - started) / 1_000_000
+    Visit { said, requests: std.sync.Channel.into_vec(move seen), took_ms }
+}
+
+fn go(site: Site, stateless: bool, timeout_ms: u64, call: bool, signal: std.tasks.CancelToken) -> str needs { std.sys.Host, std.tasks.Tasks, Web } {
+    let c = connect_to(site, "/", timeout_ms, stateless, .Some(signal)) catch {
+        Failed { reason, why, .. } => return "$reason: $why"
+    }
+    let said = tools_told(mut c)
+    if call {
+        said = "$said, ${told(mut c, "a", .Some(signal))}"
+    }
+    c.close(.Some(signal))
+    said
+}
+
+/// The first request that contains `text`.
+fn about(v: Visit, text: str) -> str {
+    for request in v.requests {
+        if request.contains(text) {
+            return request.clone()
+        }
+    }
+    "(none)"
+}
+
+fn how_often(v: Visit, text: str) -> u64 {
+    v.requests.filter({ request => request.contains(text) }).len()
+}
+
+fn at_call(say: str) -> Vec<Rule> {
+    [greeting(), news(), Rule { on: "tools/list", say: json(TOOLS) }, Rule { on: "tools/call", say: say.clone() }].to_vec()
+}
+
+test "mcp web: a server at an address is greeted, listed, called and left" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let hello = answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO)
+        let v = visit([
+            Rule { on: "\"initialize\"", say: hello },
+            news(),
+            Rule { on: "tools/list", say: json("[{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"level\":\"info\",\"data\":\"x\"}},$TOOLS]") },
+            Rule { on: "tools/call", say: events("event: other\ndata: {\"jsonrpc\":\"2.0\",\"id\":ID,\"error\":{\"code\":1,\"message\":\"not me\"}}\n\nid: 1\ndata:\n\n: hi\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":9,\ndata: \"method\":\"roots/list\"}\n\nPAUSEdata: $DONE\n\nHANG") },
+            Rule { on: "\"roots\"", say: answer("202 Accepted", "", "") },
+            Rule { on: "DELETE /mcp", say: answer("200 OK", "", "") },
+        ].to_vec())?
+        std.test.assert_eq_str("", v.said, "a, 1 blocks, error false")
+        let first = about(v, "\"initialize\"")
+        assert first.starts_with("POST /mcp HTTP/1.1\r\n") && first.contains("X-Key: k") && !first.contains("mine")
+        assert first.contains("accept: application/json, text/event-stream") && first.contains("content-type: application/json")
+        assert !first.contains("mcp-session-id") && !first.contains("mcp-protocol-version")
+        for what in ["notifications/initialized", "tools/list", "tools/call", "\"roots\":[{"] {
+            let request = about(v, what)
+            assert request.contains("mcp-session-id: s1") && request.contains("mcp-protocol-version: 2025-06-18")
+        }
+        let goodbye = about(v, "DELETE /mcp")
+        assert goodbye.contains("mcp-session-id: s1") && goodbye.contains("mcp-protocol-version: 2025-06-18")
+        assert v.took_ms < 2_000
+    }
+}
+
+test "mcp web: a server without sessions" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let refusal = answer("400 Bad Request", "content-type: application/json\r\n", r#"{"jsonrpc":"2.0","id":ID,"error":{"code":-32022,"message":"old"}}"#)
+        let rules: Vec<Rule> = [
+            Rule { on: "\"initialize\"", say: refusal },
+            Rule { on: "server/discover", say: answer("200 OK", "content-type: application/json\r\nmcp-session-id: no\r\n", NEWER) },
+            Rule { on: "tools/list", say: json(TOOLS.replace("\"tools\"", "\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\"")) },
+            Rule { on: "tools/call", say: answer("404 Not Found", "", r#"{"jsonrpc":"2.0","id":ID,"error":{"code":-32601,"message":"gone"}}"#) },
+        ].to_vec()
+        for knows in [false, true] {
+            let v = visit(rules, knows)?
+            assert v.said.starts_with("a, ") && v.said.contains("gone") && !v.said.contains("status")
+            assert how_often(v, "\"initialize\"") == (if knows { 0 } else { 1 })
+            let call = about(v, "tools/call\"")
+            assert call.contains("mcp-protocol-version: 2026-07-28") && call.contains("mcp-method: tools/call") && call.contains("mcp-name: a")
+            assert how_often(v, "mcp-session-id") == 0 && how_often(v, "DELETE") == 0
+        }
+    }
+}
+
+test "mcp web: what goes wrong is said plainly" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let cases: Vec<(str, str)> = [
+            (answer("401 Unauthorized", "", "x"), "SignIn: the server wants you to sign in"),
+            (answer("403 Forbidden", "www-authenticate: Bearer error=\"insufficient_scope\"\r\n", ""), "SignIn: the server wants you to sign in"),
+            (answer("403 Forbidden", "", "no"), "Lost: the server answered with status 403: no"),
+            (answer("404 Not Found", "", "?"), "Lost: the server answered with status 404: ?"),
+            (answer("501 No", "", "é".repeat(400)), "Lost: the server answered with status 501: ${"é".repeat(250)}..."),
+            (answer("202 Accepted", "", ""), "Broken: the server took the request and gave no answer"),
+            (answer("200 OK", "content-type: text/html\r\n", "<p>"), "Broken: the server answered with text/html, not with JSON or events"),
+            (answer("200 OK", "", "x"), "Broken: the server answered with nothing that says what it is, not with JSON or events"),
+            (json("hm"), "Broken: the server answered with something that isn't an answer"),
+            (events("data: {}\n\n"), "Lost: the server's answer broke off: it ended too early"),
+            (answer("307 Go", "location: https://example.com/\r\n", ""), "Broken: the server sends Serum on to https://example.com/. If that's right, put it into mcp.json"),
+            (answer("307 Go", "location: /mcp\r\n", ""), "Broken: the server keeps sending Serum from one address to the next"),
+        ].to_vec()
+        for (say, why) in cases {
+            std.test.assert_eq_str("", visit(at_call(say))?.said, "a, $why")
+        }
+        // A server that is turned down once more isn't asked a third time.
+        let v = visit([Rule { on: "", say: answer("401 Unauthorized", "", "") }].to_vec())?
+        std.test.assert_eq_str("", v.said, "SignIn: the server wants you to sign in")
+        assert v.requests.len() == 1
+    }
+}
+
+test "mcp web: a session the server forgot" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let rules = at_call(answer("404 Not Found", "", "?"))
+        rules[0] = Rule { on: "\"initialize\"", say: answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO) }
+        std.test.assert_eq_str("", visit(rules)?.said, "a, Lost: the server has forgotten this session")
+    }
+}
+
+test "mcp web: a redirect on the same server keeps the message" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let rules = at_call(json(DONE))
+        rules.insert(0, Rule { on: "POST /mcp HTTP", say: answer("307 Go", "location: http://127.0.0.1:PORT/mcp/\r\n", "") })?
+        let v = visit(rules)?
+        std.test.assert_eq_str("", v.said, "a, 1 blocks, error false")
+        assert about(v, "POST /mcp/ HTTP").contains("X-Key: k")
+    }
+}
+
+test "mcp web: a stream that broke off is picked up where it ended" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let rules = at_call(events("retry: 10\nid: e1\ndata:\n\n"))
+        rules.push(Rule { on: "last-event-id: e1", say: events("id: e2\ndata:\n\n") })
+        rules.push(Rule { on: "last-event-id: e2", say: answer("503 Busy", "", ""), turns: 3 })
+        // The call is the third request. Asking for the rest doesn't name it.
+        rules.push(Rule { on: "last-event-id: e2", say: events("data: ${DONE.replace("ID", "3")}\n\n") })
+        let v = visit(rules)?
+        std.test.assert_eq_str("", v.said, "a, 1 blocks, error false")
+        let again = about(v, "last-event-id: e1")
+        assert again.starts_with("GET /mcp ") && again.contains("X-Key: k") && again.contains("accept: text/event-stream")
+        assert how_often(v, "tools/call") == 1
+
+        // As often as it takes, when something new comes every time.
+        let pieces = at_call(events("retry: 1\nid: p0\ndata:\n\n"))
+        for at in 0..MOST_RESUMES + 2 {
+            pieces.push(Rule { on: "last-event-id: p$at\r\n", say: events("id: p${at + 1}\ndata:\n\n") })
+        }
+        pieces.push(Rule { on: "last-event-id", say: events("data: ${DONE.replace("ID", "3")}\n\n") })
+        std.test.assert_eq_str("", visit(pieces)?.said, "a, 1 blocks, error false")
+
+        // The greeting's own answer brings the session, and can break off as well.
+        let early = at_call(json(DONE))
+        early.remove(0)?
+        early.push(Rule { on: "\"initialize\"", say: answer("200 OK", "content-type: text/event-stream\r\nmcp-session-id: s9\r\n", "retry: 1\nid: i0\ndata:\n\n") })
+        early.push(Rule { on: "last-event-id: i0", say: events("data: ${HELLO.replace("ID", "1")}\n\n") })
+        let greeted = visit(early)?
+        std.test.assert_eq_str("", greeted.said, "a, 1 blocks, error false")
+        assert about(greeted, "last-event-id: i0").contains("mcp-session-id: s9")
+
+        // A pause nobody has the time for.
+        let long = visit(at_call(events("retry: 18446744073709551615\nid: e1\ndata:\n\n")), false, 300)?
+        std.test.assert_eq_str("", long.said, "a, TimedOut: the server didn't answer within 300 ms")
+
+        let never = at_call(events("retry: 1\nid: e1\ndata:\n\n"))
+        never.push(Rule { on: "last-event-id", say: answer("503 Busy", "", "") })
+        let lost = visit(never)?
+        std.test.assert_eq_str("", lost.said, "a, Lost: the server's answer broke off: the server answered with status 503")
+        assert how_often(lost, "last-event-id") == MOST_RESUMES
+    }
+}
+
+test "mcp web: a busy server gets two more chances, but a call is never repeated" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let rules = at_call(answer("503 Busy", "", ""))
+        rules.insert(0, Rule { on: "\"initialize\"", say: answer("503 Busy", "", ""), turns: 2 })?
+        let v = visit(rules)?
+        std.test.assert_eq_str("", v.said, "a, Lost: the server answered with status 503")
+        assert how_often(v, "\"initialize\"") == 3 && how_often(v, "tools/call") == 1
+    }
+}
+
+test "mcp web: a server can't hold anyone up" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let drip = std.text.join(Vec.filled(40, ": still here\n\n"), "PAUSE")
+        for say in ["HANG", events("HANG"), events(drip), json(std.text.join(Vec.filled(40, " "), "PAUSE")), answer("500 Oh", "", "xHANG")] {
+            let slow = visit(at_call(say), false, 400)?
+            std.test.assert_eq_str("", slow.said, "a, TimedOut: the server didn't answer within 400 ms")
+            assert slow.took_ms < 2_000
+            assert about(slow, "notifications/cancelled").contains("Request timed out")
+
+            let stopped = visit(at_call(say), false, 20_000, 400)?
+            std.test.assert_eq_str("", stopped.said, "a, Stopped: stopped")
+            assert stopped.took_ms < 2_000
+            assert how_often(stopped, "notifications/cancelled") == 1
+        }
+        // Nor can one that asks something itself and doesn't take the answer.
+        for (asked, answered) in [("roots/list", "\"roots\":["), ("ping", "\"result\":{}")] {
+            let curious = [Rule { on: answered.clone(), say: "HANG" }].to_vec()
+            curious.append_move(at_call(events("PAUSEPAUSEPAUSEPAUSEPAUSEdata: {\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"$asked\"}\n\nHANG")))
+            let stuck = visit(curious, false, 600)?
+            std.test.assert_eq_str("", stuck.said, "a, TimedOut: the server didn't answer within 600 ms")
+            assert how_often(stuck, answered) == 1
+            assert stuck.took_ms < 900
+        }
+        // Nor one that is greeted and then doesn't take the news that it can begin. Once is enough for that.
+        let deaf = visit([greeting(), Rule { on: "notifications/initialized", say: "HANG" }].to_vec(), false, 400)?
+        std.test.assert_eq_str("", deaf.said, "TimedOut: the server didn't answer within 400 ms")
+        assert how_often(deaf, "\"initialize\"") == 1
+
+        // Nor can one that doesn't even take the last words.
+        let rules = at_call("HANG")
+        rules[1] = Rule { on: "notifications/initialized", say: answer("202 Accepted", "", "") }
+        rules.push(Rule { on: "notifications/cancelled", say: "HANG" })
+        let stubborn = visit(rules, false, 20_000, 400)?
+        std.test.assert_eq_str("", stubborn.said, "a, Stopped: stopped")
+        assert stubborn.took_ms < 1_800
+    }
+}
+
+test "mcp web: news that says the work goes on moves the end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let step = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1,\"progress\":1}}\n\n"
+        let v = visit(at_call(events("${std.text.join(Vec.filled(8, step), "PAUSE")}data: $DONE\n\n")), false, 400)?
+        std.test.assert_eq_str("", v.said, "a, 1 blocks, error false")
+        assert v.took_ms > 600
+    }
+}
+
+test "mcp web: events are read however they are cut" {
+    let text = "\u{feff}id: 1\r\nevent: message\r\ndata: a\r\ndata:  b\r\rretry: 20\nretry: x\nid: bad\0\n\ndata\n\nevent: gone\n\ndata: é"
+    for size in 1..=text.len() {
+        let events = StreamEvents { longest: 100 }
+        let got: Vec<str> = []
+        let at: u64 = 0
+        let bytes = std.bytes.of_str(text)
+        while at < bytes.len() {
+            let end = std.num.min<u64>(at + size, bytes.len())
+            for event in events.feed(bytes[at..end])? {
+                got.push("${event.kind}|${event.data}")
+            }
+            at = end
+        }
+        for event in events.finish()? {
+            got.push("${event.kind}|${event.data}")
+        }
+        std.test.assert_eq_str("", std.text.join(got, ";"), "message|a\n b;|;|é")
+        assert events.last_id == "1" && events.retry_ms == .Some(20)
+    }
+    for long in ["data: ${"x".repeat(101)}", std.text.join(Vec.filled(30, "data: xxx\n"), "")] {
+        let events = StreamEvents { longest: 100 }
+        let fed: Result<Vec<StreamEvent>, TooLongEvent> = try events.feed(std.bytes.of_str(long))
+        assert fed.is_err()
+    }
+}
+
+test "mcp web: a name that can't stand in a header goes as Base64" {
+    std.test.assert_eq_str("", header_text("get_it"), "get_it")
+    std.test.assert_eq_str("", header_text("é"), "=?base64?w6k=?=")
+    std.test.assert_eq_str("", header_text(" a"), "=?base64?IGE=?=")
+    std.test.assert_eq_str("", header_text("=?base64?x?="), "=?base64?PT9iYXNlNjQ/eD89?=")
+}
