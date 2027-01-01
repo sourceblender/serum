@@ -12,8 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
-- Ctrl+V in the chat pastes files you copied, a picture or text. A picture is saved to a file, and its path goes in your prompt.
-- Ctrl+X copies the address while you sign in somewhere, and a whole entry in `/tree` in any terminal.
+- Serum's own parts can be turned off by name: `"extensions": ["-builtin:mcp"]` in settings, and the same for `codemode`,
+  `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
@@ -27,6 +27,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
+- Ctrl+V in the chat pastes files you copied, a picture or text. A picture is saved to a file, and its path goes in your prompt.
+- Ctrl+X copies the address while you sign in somewhere, and a whole entry in `/tree` in any terminal.
 - Leaving the chat prints the command that brings the session back.
 - The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
   that off.
@@ -79,6 +81,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
+- pi's components see the environment variables that an extension changes, and its screen classes can start.
+- Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
+- Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
+  order, so `codex52` can find `gpt-5.2-codex`.
+- `/scoped-models` searches model names and labels and uses provider ranks to break close matches. Moving the
+  search cursor keeps the highlighted row. Editor settings now show the strongest matches first.
 - Starting in a folder that was deleted says so, where it ended without a word.
 
 ## [0.1.0] - 2027-01-01
