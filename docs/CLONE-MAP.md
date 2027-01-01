@@ -1268,3 +1268,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
   - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
     the first event.
+- 2027-01-01 · Chat prompt deletion, kill ring and yank in `packages/serum/prompt_kills.blood` (T60–63, T66–67, T95, T229).
+  Compared with Pi's `packages/tui/src/components/editor.ts` and `kill-ring.ts` at `65caf26a5a`.
+  Checked the key mappings and empty-draft exit against pi-blood's `src/editor.blood`, `src/keybindings.blood`
+  and `src/tui.blood` at `29ad5c4`. Serum uses Blood's text input for movement and range edits.
+  The PTY comparison covers default shortcuts. Unicode word segmentation remains open under T231.
