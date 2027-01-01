@@ -360,7 +360,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T286 | todo | The read tool shows its line range, and reads of skills, AGENTS.md and Pi docs are compact. | - | ca/tool-execution-component, ca/read-line-range-display | - |
 | T287 | todo | The edit tool previews the diff before the result, with changed words marked and no false highlight on indentation. | - | ca/edit-tool-no-full-redraw, ca/diff | - |
 | T288 | todo | Codemode calls show the script, output, elapsed time and model-call cost. | - | ca/codemode-renderer | Serum shows script, calls, output and live/final time. Model cost remains. |
-| T289 | todo | MCP tool calls keep their rendering even when the tool is no longer registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
+| T289 | matched | MCP tool calls keep their rendering even when the tool is no longer registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | serum/mcp_rows_tests "mcp rows: a saved call has its server's name and its arguments, without the server"; the same session in pi 1.12.0 and Serum in a terminal |
 | T290 | todo | Extensions can override a built-in tool's renderer and inherit the parts they leave out. | - | ca/tool-execution-component, ca/tool-renderer-examples | - |
 | T291 | todo | User bash output shows a preview that expands, wraps to the width and names the cancel key; when run during a response it moves into the chat afterwards. | - | ca/bash-execution-width, ca/interactive-mode-status | preview is 20 lines per source |
 | T292 | todo | Compaction and branch summaries appear in the transcript with an optional cost line. | - | ca/interactive-mode-compaction, ca/collapsible-message-components | - |
