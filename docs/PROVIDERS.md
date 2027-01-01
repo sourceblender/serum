@@ -358,6 +358,10 @@ export default function (pi) {
 - a command may do it too, and the next prompt goes there. `pi.unregisterProvider("groq")` puts back what was there.
 - a provider can bring its own sign-in, `oauth` with `name`, `login`, `refreshToken` and `getApiKey`. it's in `/login`, and serum
   renews and saves it. `modifyModels` doesn't work yet.
+- `refreshModels` looks up the models while serum runs. it gets `allowNetwork`, the key or login as `credential`, a `signal`, and
+  what you kept the last time as `stored`, and gives back the whole list. `publish({ persist })` keeps one for the next start.
+  serum asks without the network when it starts, and with it once a chat or `serum rpc` is open. `SERUM_OFFLINE=1` stops that.
+  `ctx.modelRegistry.refresh()` asks again.
 - `serum --list-models -e house.ts` lists them.
 
 a server that speaks its own language needs `streamSimple`: your code asks it, and tells serum what comes back.
