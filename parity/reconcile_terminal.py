@@ -21,6 +21,18 @@ def bracketed(text):
     return b"\x1b[200~" + text + b"\x1b[201~"
 
 KEYS = {
+    "vertical up": (b"123456789\nx\nabcdef\x1b[A\x1b[AX\r", "123456X789\nx\nabcdef"),
+    "vertical down": (b"123456789\nx\nabcdef\x1b[A\x1b[A\x1b[B\x1b[BX\r", "123456789\nx\nabcdefX"),
+    "vertical reset": (b"123456789\nx\nabcdef\x1b[A\x1b[D\x1b[AX\r", "X123456789\nx\nabcdef"),
+    "vertical wrap": (bracketed(b"a"*205)+b"\x1b[AX\r", "a"*106+"X"+"a"*99),
+    "vertical short wrap": (bracketed(b"a"*120+b"\n"+b"b"*35)+b"\x1b[A\x1b[AX\r", "a"*35+"X"+"a"*85+"\n"+"b"*35),
+    "atom left": (b"A"+bracketed(BIG)+b"\x1b[DX\r", "AX"+BIG.decode()),
+    "atom right": (bracketed(BIG)+b"B\x01\x1b[CX\r", BIG.decode()+"XB"),
+    "atom delete": (bracketed(BIG)+b"B\x01\x1b[3~\r", "B"),
+    "atom backspace": (b"A"+bracketed(BIG)+b"\x7f\r", "A"),
+    "atom undo": (bracketed(BIG)+bracketed(b"z"*1001)+b"\x01\x1b[C\x7f\x1b[45;5u\r", BIG.decode()+"z"*1001),
+    "atom word": (bracketed(BIG)+b" Y\x01\x1b[1;5CX\r", BIG.decode()+"X Y"),
+    "atom yank": (b"A "+bracketed(BIG)+b"\x17\x19\r", "A "+BIG.decode()),
     "marker lines": ([bracketed(BIG), b"\r"], BIG.decode()),
     "marker chars": ([bracketed(b"z"*1001), b"\r"], "z"*1001),
     "marker undo newline": ([b"Q\\"+bracketed(b"x"*1001), b"\x1b[H\x1b[C\x1b[C\r\x1b[45;5u\r"], "Q"+"x"*1001),
@@ -162,7 +174,9 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"marker lines", "marker chars", "marker undo newline", "marker inline",
+        matched = {"vertical up", "vertical down", "vertical reset", "vertical wrap", "vertical short wrap",
+                   "atom left", "atom right", "atom delete", "atom backspace", "atom undo", "atom word", "atom yank",
+                   "marker lines", "marker chars", "marker undo newline", "marker inline",
                    "paste empty", "paste split", "paste undo", "paste path", "paste CSI",
                    "page wrapped", "page up", "page down", "page ctrl up", "page ctrl down",
                    "jump DEL", "jump Kitty Backspace", "jump mixed Backspace",

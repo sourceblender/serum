@@ -1407,3 +1407,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
   Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
   Drafts and undo records share immutable payloads until the prompt is submitted.
+- 2027-01-01 · T227. Applied pi-blood’s marker boundaries and insertion-order numbering to the draft.
+  Cuts keep expanded text so a subsequent yank still works after the draft is submitted.
+  The kill ring restores that text inline.
+- 2027-01-01 · T230. Share the pi-blood visual row calculation between arrows and page keys.
+  Keep the preferred UTF-16 column when the target cannot accommodate it.

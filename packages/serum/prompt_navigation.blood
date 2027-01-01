@@ -5,7 +5,7 @@ fn ChatScreen.stop_edit(mut screen: ChatScreen) {
     screen.undo.typing = false
     screen.history.leave()
     screen.jump = .None
-    screen.page_column = .None
+    screen.preferred_column = .None
 }
 
 fn ChatScreen.restore_prompt(mut screen: ChatScreen, move text: str, cursor: u64) {
@@ -21,6 +21,7 @@ fn ChatScreen.restore_prompt(mut screen: ChatScreen, move text: str, cursor: u64
 
 fn ChatScreen.browse(mut screen: ChatScreen, older: bool) {
     screen.kills.stop()
+    screen.preferred_column = .None
     let picked = if older {
         let draft = screen.draft()
         screen.history.previous(draft)
@@ -36,45 +37,65 @@ fn ChatScreen.browse(mut screen: ChatScreen, older: bool) {
 
 fn ChatScreen.navigate_prompt(mut screen: ChatScreen, key: tui.KeyEvent) -> tui.InputAction {
     if key.kind == terminal.KEY_RELEASE { return .None }
+    let at = screen.prompt.caret()
+    let plain = key.mods == 0 || key.mods == terminal.MOD_SHIFT
+    let erase = plain && key.code == terminal.KEY_BACKSPACE
+    let delete = (plain && key.code == terminal.KEY_DELETE) || (key.mods == terminal.MOD_CTRL && key.code == 'd')
+    if erase || delete {
+        for marker in screen.markers {
+            if (erase && marker.end == at) || (delete && marker.start == at) {
+                screen.kills.stop()
+                screen.history.leave()
+                let _ = screen.prompt.replace_range(marker.start, marker.end, "")
+                return .Changed
+            }
+        }
+    }
     let word_arrow = (key.mods == terminal.MOD_ALT || key.mods == terminal.MOD_CTRL) && (key.code == terminal.KEY_LEFT || key.code == terminal.KEY_RIGHT)
     if word_arrow || (key.mods == terminal.MOD_ALT && (key.code == 'b' || key.code == 'f')) {
         screen.kills.stop()
         let backward = key.code == terminal.KEY_LEFT || key.code == 'b'
         let text = screen.prompt.text()
-        let target = prompt_word(text, screen.prompt.caret(), backward)
+        let target = prompt_word(text, at, backward, screen.markers)
         screen.move_prompt_to(target)
         return .None
     }
     if key.mods == terminal.MOD_CTRL && (key.code == 'b' || key.code == 'f') {
         screen.kills.stop()
         let arrow = if key.code == 'b' { terminal.KEY_LEFT } else { terminal.KEY_RIGHT }
-        return screen.prompt.handle_key(tui.KeyEvent { code: arrow, mods: 0, kind: key.kind })
+        let _ = screen.prompt.handle_key(tui.KeyEvent { code: arrow, mods: 0, kind: key.kind })
+        screen.move_prompt_to(marker_edge(screen.markers, screen.prompt.caret(), key.code == 'b'))
+        return .None
     }
     if key.mods == 0 && (key.code == terminal.KEY_UP || key.code == terminal.KEY_DOWN) {
         screen.kills.stop()
-        let (_, row) = screen.prompt.cursor_coords()
         let up = key.code == terminal.KEY_UP
-        if (up && row == 0) || (!up && row + 1 == screen.prompt.line_count()) {
-            if screen.history.browsing() || (up && screen.prompt.caret() == 0) {
-                screen.browse(up)
-                return .None
-            }
-            let edge = if up { terminal.KEY_HOME } else { terminal.KEY_END }
-            return screen.prompt.handle_key(tui.KeyEvent { code: edge, mods: 0, kind: key.kind })
+        if screen.move_vertical(up, 1) { return .None }
+        screen.preferred_column = .None
+        if screen.history.browsing() || (up && at == 0) {
+            screen.browse(up)
+            return .None
         }
+        let edge = if up { terminal.KEY_HOME } else { terminal.KEY_END }
+        return screen.prompt.handle_key(tui.KeyEvent { code: edge, mods: 0, kind: key.kind })
     }
-    let action = screen.kills.handle(mut screen.prompt, key)
+    let action = screen.kills.handle(mut screen.prompt, key, screen.markers, screen.pastes)
     if action is .Changed { screen.history.leave() }
+    else if !screen.markers.is_empty() {
+        screen.move_prompt_to(marker_edge(screen.markers, screen.prompt.caret(), screen.prompt.caret() < at))
+    }
     action
 }
 
 // Like pi-blood's words.blood, skip spaces then consume one class of text.
 // Step by grapheme so accents and joined emoji stay intact.
-fn prompt_word(text: str, at: u64, backward: bool) -> u64 {
+fn prompt_word(text: str, at: u64, backward: bool, markers: Vec<serum.tui.PromptMarker> = []) -> u64 {
     let pos = at
     let group: u8 = 0
     while if backward { pos > 0 } else { pos < text.len() } {
         let next = if backward { std.text.prev_grapheme(text, pos) } else { std.text.next_grapheme(text, pos) }
+        let edge = marker_edge(markers, next, backward)
+        if edge != next { return if group == 0 { edge } else { pos } }
         let c = std.text.decode_char(text, std.num.min(pos, next)).c
         if c == '\n' || c == '\r' { return if pos == at { next } else { pos } }
         let kind: u8 = if std.text.is_whitespace(c) { 0 } else if std.text.is_alphanumeric(c) { 1 } else { 2 }
@@ -109,6 +130,7 @@ fn ChatScreen.load_prompts(mut screen: ChatScreen, messages: Vec<std.json.Value>
 enum JumpDirection { Forward, Backward }
 
 fn ChatScreen.move_prompt_to(mut screen: ChatScreen, target: u64) {
+    let target = marker_edge(screen.markers, target, true)
     let backward = target < screen.prompt.caret()
     let code = if backward { terminal.KEY_LEFT } else { terminal.KEY_RIGHT }
     while if backward { screen.prompt.caret() > target } else { screen.prompt.caret() < target } {
