@@ -6,8 +6,7 @@
 
 you've done the [install](../README.md#try-it) and serum can [reach a model](PROVIDERS.md). now what?
 
-in the examples, `serum` is the binary that `blood build serum.main` writes to `./serum`.
-`blood run serum.main --` works in its place.
+if you run serum from source, `blood run serum.main --` works wherever it says `serum` here.
 
 ## before you point it at anything
 
@@ -827,6 +826,28 @@ with [`jq`](https://jqlang.org), that's a log of every tool it used:
 serum run --mode json "tidy up the imports" |
   jq -c 'select(.type == "tool_execution_start") | [.toolName, .args]'
 ```
+
+## keep it fresh
+
+```sh
+serum update
+```
+
+gets the newest [release](https://github.com/sourceblender/serum/releases), checks it, runs it once, and then switches. if any of
+that fails you keep the one you have. a chat that's open carries on with the old one until you leave it.
+
+`serum chat` asks GitHub for the newest version when it opens, and says so when you're behind. `SERUM_SKIP_VERSION_CHECK=1`
+stops that, and `SERUM_OFFLINE=1` stops `serum update` too. a serum you built from source never looks: pull and build again.
+
+releases live in `~/.serum/agent/install`, with a link to `serum` in a folder on your `PATH`. to get a certain version, or to
+remove it:
+
+```sh
+curl -fsSL https://sourceblender.github.io/serum/install.sh | sh -s -- --version 0.1.0
+curl -fsSL https://sourceblender.github.io/serum/install.sh | sh -s -- --uninstall
+```
+
+removing it leaves your settings, keys and conversations in `~/.serum/agent`. no hard feelings.
 
 ## when it goes wrong
 
