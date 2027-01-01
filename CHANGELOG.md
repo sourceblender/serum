@@ -60,6 +60,7 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Move over or delete a paste marker in one keystroke. Undo restores the full paste,
   even when deleting an earlier marker renumbers the rest.
 - Up and Down remember the prompt column across short lines and wrapped rows.
+- Click a web link in an extension result to open it. Drag across the link to select its text.
 - Drag across the transcript to select text. Double-click a word or triple-click a line.
   Hold the pointer at an edge to scroll. Selection copies automatically unless you set
   `fullscreenCopyOnSelect` to false, in which case Ctrl+X copies the selection.

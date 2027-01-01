@@ -49,7 +49,7 @@ See [README.md](README.md) for how to read and update a row.
 | C29 | todo | `/tree`, `/fork`, `/clone` and `/compact` branch, copy or shorten the conversation. | usage.md:55 | - | - |
 | C30 | todo | `!command` runs a shell command and adds its output to the conversation. | usage.md:68 | ca/suite/agent-session-bash-persistence | - |
 | C31 | todo | `!!command` runs a shell command without sending its output to the model. | usage.md:68 | - | - |
-| C32 | todo | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | - |
+| C32 | matched | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | `reply_copy_tests`, as in T18 and T118 |
 | C33 | todo | `/hotkeys` lists the shortcuts active in the session. | usage.md:84 | - | - |
 | C34 | todo | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | The file can contain secrets |
 | C35 | todo | Prompts typed before startup finishes are kept and either queued or restored to the editor. | - | ca/interactive-mode-startup-input | - |
@@ -70,7 +70,7 @@ See [README.md](README.md) for how to read and update a row.
 | C45 | different | HTML export is a self-contained page with its scripts embedded unchanged. | - | ca/export-html-embedded-scripts | serum/export_page_tests "export page: everything is in it once, unchanged"; Serum escapes a few more values than pi's script does, so the script isn't embedded unchanged |
 | C46 | matched | HTML export shows the system prompt and later system updates the way the model received them. | - | ca/export-html-system-messages | serum/export_page_tests "export page: what the system said is shown the way the model got it" |
 | C47 | matched | HTML export preserves whitespace in plain-text tool output. | - | ca/export-html-whitespace | serum/export_ansi_tests; serum/export_page_tests "export page: what pi's tests look for in its script and styles" |
-| C48 | todo | HTML export uses the active fallback theme when the configured theme is missing, and resolves theme export colours to CSS. | - | ca/suite/regressions/5596-missing-theme-export, ca/theme-export | Serum has no themes yet. Until then the page has pi's dark and light colors and follows the system |
+| C48 | todo | HTML export uses the active fallback theme when the configured theme is missing, and resolves theme export colours to CSS. | - | ca/suite/regressions/5596-missing-theme-export, ca/theme-export | The page doesn't use `packages/themes` yet. Until then it has pi's dark and light colors and follows the system |
 | C49 | matched | HTML export renders calls to MCP tools that are not registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | serum/export_page_tests "export page: calls of MCP tools have the names of their servers" |
 
 ## Command line
@@ -85,7 +85,7 @@ See [README.md](README.md) for how to read and update a row.
 | C55 | todo | `-p`, `--print` runs the prompts, prints the final assistant text and exits; it also takes the next argument as a prompt, even one starting with `---`. | cli.md:23, cli-integration.md:20 | ca/args, ca/print-mode | - |
 | C56 | todo | `--mode text` selects text output but still opens the terminal UI when both streams are terminals. | cli.md:23 | ca/args | - |
 | C57 | todo | `--mode json` runs the prompts, writes JSONL events to stdout and exits. | cli.md:23, cli-integration.md:34, json.md:21 | ca/args, ca/print-mode, ca/suite/print-mode-session-start-events | - |
-| C58 | todo | `--mode rpc` reads JSONL commands from stdin and writes responses and events until shutdown. | cli.md:23, cli-integration.md:54, rpc.md:12 | ca/args, ca/rpc | rpc.test.ts needs an Anthropic key and is skipped without one. Stdio transport and idle get_messages are implemented. Prompt and live events are pending. |
+| C58 | todo | `--mode rpc` reads JSONL commands from stdin and writes responses and events until shutdown. | cli.md:23, cli-integration.md:54, rpc.md:12 | ca/args, ca/rpc | rpc.test.ts needs an Anthropic key and is skipped without one. Prompts, live events, queues and abort work, see the RPC rows below. Shutdown is C242 and C243 |
 | C59 | todo | `--mode` with a missing or unknown value reports an error naming text, json and rpc. | - | ca/args | - |
 | C60 | todo | `--mode rpc` rejects `@file` arguments. | cli.md:23, rpc.md:12 | - | - |
 | C61 | todo | `--export <input> [output]` converts a session file to HTML and exits, deriving the output path when omitted. | cli.md:23 | ca/args | Test covers parsing only |
@@ -113,20 +113,20 @@ See [README.md](README.md) for how to read and update a row.
 | C83 | matched | `-t`, `--tools <list>` replaces the default tools with an allowlist of names or `*` patterns, covering built-in, extension and custom tools. | cli.md:115 | ca/args, ca/default-tools-setting, ca/suite/regressions/2835-tools-allowlist-filters-extension-tools, ca/suite/regressions/5109-exclude-tools | Serum: `an extension's tools are on unless they are left out, and replace built-in ones` |
 | C84 | matched | `--tools` with only `+name` and `-name` entries adds to or removes from the defaults, and rejects patterns or a mix with plain names. | cli.md:115 | ca/args, ca/default-tools-setting | Serum tool selection tests and a side-by-side run verify these rules against the built-in defaults. |
 | C85 | todo | `--tools` keeps MCP tools unless an entry starts with `mcp__`, and then filters them, resource tools included. | cli.md:115 | - | - |
-| C86 | todo | `-xt`, `--exclude-tools <list>` disables names or patterns after every other tool option, MCP tools included. | cli.md:115 | ca/args, ca/suite/regressions/5109-exclude-tools | Built-in exclusions verified in one-shot CLI runs. MCP integration is pending. |
+| C86 | matched | `-xt`, `--exclude-tools <list>` disables names or patterns after every other tool option, MCP tools included. | cli.md:115 | ca/args, ca/suite/regressions/5109-exclude-tools | `tool_selection.blood` "tool selection follows Pi defaults, overrides and patterns" and "an extension's tools are on unless they are left out"; `mcp_talk_tests` "--exclude-tools also keeps tools from scripts" |
 | C87 | matched | `-nbt`, `--no-builtin-tools` disables default built-in tools but keeps extension and custom tools. | cli.md:115 | ca/args, ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | Serum: `an extension's tools are on unless they are left out, and replace built-in ones` |
-| C88 | todo | `-nt`, `--no-tools` starts with every built-in, extension, custom and MCP tool disabled. | cli.md:115 | ca/args, ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | Built-in selection verified. Extension, custom and MCP tools are pending. |
+| C88 | matched | `-nt`, `--no-tools` starts with every built-in, extension, custom and MCP tool disabled. | cli.md:115 | ca/args, ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | `tool_selection.blood` "an extension's tools are on unless they are left out"; `mcp_talk_tests`: no MCP server is even started |
 | C89 | todo | Enables read, bash, edit and write by default, with powershell, grep, find and ls available on request. | cli.md:115 | ca/default-tools-setting | powershell is for Windows |
 | C90 | todo | `codemode` can be enabled per session with `--tools +codemode` or for all sessions with `"defaultTools": ["+codemode"]`. | cli.md:162 | ca/default-tools-setting | - |
 | C91 | todo | codemode runs scripts in a QuickJS sandbox that call other tools through `tools.<name>(args)` and return only the script output to the model. | cli.md:180 | ca/suite/agent-session-codemode | Needs an embedded JavaScript engine |
-| C92 | matched | `tool_search` is off by default and, when enabled, finds undeclared tools and declares the matches for the next model call. | cli.md:184 | - | Serum: `serum/tool_search_tests.blood`. Turned on with `--tools`; the `defaultTools` setting is not read yet |
+| C92 | matched | `tool_search` is off by default and, when enabled, finds undeclared tools and declares the matches for the next model call. | cli.md:184 | - | Serum: `serum/tool_search_tests.blood`. Turned on with `--tools` or `defaultTools` (C347) |
 | C93 | todo | `-e`, `--extension <path>` loads an extension file, directory, package source or `builtin:<name>`, and can repeat. | cli.md:190, packages.md:7 | ca/args, ca/resource-loader, ca/package-manager | Files and folders: `talk_args_tests "extensions come from packages, settings and folders, and a project's only once it's trusted"`; npm, git and builtin: are missing |
 | C94 | todo | `-ne`, `--no-extensions` disables discovered, configured and built-in extensions while explicit -e paths still load. | cli.md:190 | ca/args, ca/resource-loader | Done for MCP and for extensions in folders, settings and packages: `talk_args_tests "extensions come from packages, settings and folders, and a project's only once it's trusted"`; `builtin:` names are missing |
 | C95 | matched | `--no-mcp` turns off built-in MCP for the run: no servers, tools or /mcp. | cli.md:190 | ca/args, ca/resource-loader | Serum: `serum/mcp_talk_tests.blood` |
 | C96 | matched | `--skill <path>` loads a skill file or directory and can repeat. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
 | C97 | matched | `-ns`, `--no-skills` disables discovered and configured skills while --skill paths still load. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
 | C98 | matched | `--prompt-template <path>` loads a template file or directory and can repeat. | cli.md:190 | ca/args | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`: templates |
-| C99 | todo | `-np`, `--no-prompt-templates` disables discovered and configured templates while explicit paths still load. | cli.md:190 | ca/args | discovered ones are left out as in pi; settings.json can't name any yet |
+| C99 | matched | `-np`, `--no-prompt-templates` disables discovered and configured templates while explicit paths still load. | cli.md:190 | ca/args | `resources_tests` "a prompt file is a command with its arguments filled in" has the flag; the ones of settings and packages go the same way, as do skills in C97 |
 | C100 | todo | `--theme <path>` loads a theme file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |
 | C101 | todo | `--use-theme <name[/name]>` sets the initial interactive theme for this run without saving it. | cli.md:190 | ca/args, ca/theme-controller | - |
 | C102 | todo | `--no-themes` disables discovered and configured themes while --theme paths still load. | cli.md:190 | ca/args | Test covers parsing only |
@@ -147,7 +147,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C115 | todo | Starting in a deleted working directory prints an actionable error and exits 1. | - | ca/deleted-cwd | - |
+| C115 | matched | Starting in a deleted working directory prints an actionable error and exits 1. | - | ca/deleted-cwd | As W135: `main "a deleted working folder is noticed, and another error isn't taken for one"`, and every command tried in one |
 | C116 | todo | Opening a session whose stored working directory is gone gives a controlled error, or in the UI a choice to fork or continue in the current directory. | - | ca/session-cwd, ca/interactive-mode-resume-missing-cwd | - |
 | C117 | todo | Leaving an interactive persisted session prints a `pi --session ...` resume command, quoted for the shell and including non-default session or agent directories. | - | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | Not printed when stdout is not a terminal or the session is unsaved |
 | C118 | todo | The resume command sent to the terminal repeats tool, resource, prompt, trust and model-scope flags as typed and leaves out secrets such as --api-key. | - | ca/args, ca/format-resume-command, ca/program-resume-reporter | OSC 7577; the printed exit hint does not repeat them |
@@ -157,7 +157,7 @@ See [README.md](README.md) for how to read and update a row.
 | C122 | todo | A lost terminal ends Pi with bounded session cleanup instead of a crash. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
 | C123 | todo | Queued stdout is written fully before exit, with a timeout when the reader never drains it. | - | ca/flush-stdout | - |
 | C124 | matched | An explicit `pi update` retries a transient version check, while the automatic check at start makes one request. | - | ca/version-check, ca/package-command-paths, ca/management-http | `update_tests` |
-| C125 | todo | Shutdown waits for a token refresh in progress so the rotated credential is saved. | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | - |
+| C125 | matched | Shutdown waits for a token refresh in progress so the rotated credential is saved. | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | As M15: `account_tokens_tests` "a stop ends the wait for another Serum, and not a renewal" |
 | C126 | todo | Shutdown during a tool call saves the aborted tool turn. | - | ca/suite/regressions/9124-runtime-dispose-tool-settlement | - |
 | C127 | different | Checks pi.dev once for a newer version on interactive start and announces only newer releases. | environment-variables.md:75 | ca/version-check | Sends a Pi user agent with version, runtime and platform. `update_tests`. Asks GitHub's releases page, and only when the installer put serum there |
 | C128 | todo | Sends pi.dev requests with a Pi user agent string. | - | ca/pi-user-agent | - |
@@ -238,7 +238,7 @@ See [README.md](README.md) for how to read and update a row.
 | C178 | matched | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C179 | matched | `pi mcp login <server>` signs in through the browser or a pasted redirect URL, limited by --timeout (default 300 seconds). | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
 | C180 | matched | `pi mcp logout <server>` deletes the server's stored OAuth credentials. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
-| C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Project mcp.json is only read for trusted projects. Waits for that in Serum: until then it would write a file nobody reads |
+| C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Serum reads a trusted project's file now (M350), but `serum mcp add` and `remove` have no `--local` yet |
 
 ## Print mode
 
@@ -431,7 +431,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C324 | todo | Project settings override user settings field by field, and nested objects such as compaction and retry merge. | settings.md:7 | ca/settings-manager, ca/settings-manager-compaction, ca/suite/regressions/7572-provider-retry-settings-merge | Stated in the settings.md introduction, above its first heading |
+| C324 | matched | Project settings override user settings field by field, and nested objects such as compaction and retry merge. | settings.md:7 | ca/settings-manager, ca/settings-manager-compaction, ca/suite/regressions/7572-provider-retry-settings-merge | Stated in the settings.md introduction, above its first heading. `trust_tests` "a project's settings go before the user's, all the way down" |
 | C325 | todo | `$schema` in settings.json, keybindings.json, mcp.json, models.json and themes is accepted, and published schemas validate them in editors. | settings.md:7 | ca/config-schemas | Only settings.json is documented here, in the introduction |
 | C326 | matched | Saving one setting keeps edits made to the file by others and unknown keys. | - | ca/settings-manager, ca/settings-manager-bug, ca/config-schemas | serum/settings_save_tests "RPC saves how messages wait, and keeps the rest of the file", "two that save at once lose nothing of each other" |
 | C327 | todo | Accepts config files that start with a UTF-8 byte order mark. | - | ca/suite/regressions/8337-utf8-bom-parsing | - |
@@ -504,13 +504,13 @@ See [README.md](README.md) for how to read and update a row.
 | C394 | matched | `shellCommandPrefix` is prepended to every shell command. | settings.md:142, shell-aliases.md:38 | ca/settings-manager | serum/settings_start_tests "commands get the shell and the first line of the file"; serum/tools bash_tests |
 | C395 | todo | `npmCommand` sets the command used for npm lookup and installation. | settings.md:142 | ca/package-manager, ca/config | Installs with it; looking up new versions waits for `serum update` |
 | C396 | todo | `selfUpdateCommand` sets the argv that updates Pi, from user settings only and below PI_SELF_UPDATE_COMMAND. | settings.md:142, cli.md:273 | ca/config, ca/package-command-paths | - |
-| C397 | todo | `packages` lists npm, git and local package sources. | settings.md:153 | ca/package-manager | - |
-| C398 | todo | `extensions` lists extension files or directories, relative to the settings directory, with absolute and ~ paths allowed. | settings.md:153 | ca/package-manager | - |
-| C399 | todo | `skills` lists skill files or directories. | settings.md:153 | ca/package-manager | - |
-| C400 | todo | `prompts` lists prompt-template files or directories. | settings.md:153 | ca/package-manager, ca/suite/regressions/2753-reload-stale-resource-settings | - |
+| C397 | matched | `packages` lists npm, git and local package sources. | settings.md:153 | ca/package-manager | `resources/found_tests`, next to what pi found in 150 projects; `packages/source_tests` |
+| C398 | matched | `extensions` lists extension files or directories, relative to the settings directory, with absolute and ~ paths allowed. | settings.md:153 | ca/package-manager | `resources/found_tests`; `talk_args_tests "extensions come from packages, settings and folders, and a project's only once it's trusted"` |
+| C399 | matched | `skills` lists skill files or directories. | settings.md:153 | ca/package-manager | `resources/found_tests`; `resources_tests "packages bring skills and prompt files after all others, and settings choose among them"` |
+| C400 | matched | `prompts` lists prompt-template files or directories. | settings.md:153 | ca/package-manager, ca/suite/regressions/2753-reload-stale-resource-settings | `resources/found_tests`; `resources_tests "packages bring skills and prompt files after all others, and settings choose among them"` |
 | C401 | todo | `themes` lists theme files or directories. | settings.md:153 | ca/package-manager | - |
 | C402 | matched | `enableSkillCommands` registers skills as /skill:name, default true. | settings.md:153 | - | Paired PTYs disable suggestions. editor_settings_tests.blood checks removal and restoration of /skill:name. |
-| C403 | todo | Resource lists accept globs, `!pattern` exclusions, `+path` inclusion and `-path` exclusion, and combine user and project entries. | settings.md:153 | ca/package-manager | - |
+| C403 | todo | Resource lists accept globs, `!pattern` exclusions, `+path` inclusion and `-path` exclusion, and combine user and project entries. | settings.md:153 | ca/package-manager | Found as in pi (`resources/found_tests`); runs use extensions, skills and prompt files, not yet themes |
 | C404 | todo | `-builtin:mcp`, `-builtin:llama.cpp`, `-builtin:codemode` and `-builtin:tool-search` in extensions disable built-ins, and project entries override the user's. | settings.md:153 | ca/package-manager, ca/resource-loader, ca/package-command-paths | - |
 | C405 | todo | `collapseChangelog` condenses changelogs after an update, default false. | settings.md:170, packages.md:80 | - | - |
 | C406 | todo | `enableAnalytics` opts in to analytics and creates a tracking ID, default false. | settings.md:170 | ca/first-time-setup | - |
@@ -529,7 +529,7 @@ See [README.md](README.md) for how to read and update a row.
 | C414 | todo | Key and header values in config files can be literals, environment references or `!command` output, with command results cached. | - | ca/resolve-config-value, ca/config-value-migration | Uppercase literals are not turned into variable names |
 | C415 | matched | SYSTEM.md in the agent directory or a trusted project's .pi replaces the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | `.serum` and `~/.serum/agent`. serum/trust_tests "a conversation has the project's files only with it"; serum.resources/resources_tests |
 | C416 | matched | APPEND_SYSTEM.md in the agent directory or a trusted project's .pi adds to the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | `.serum` and `~/.serum/agent`. serum.resources/resources_tests |
-| C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | Skills and prompts are. Extensions and themes are not yet |
+| C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | Extensions, skills and prompts are. Themes are not yet |
 | C418 | todo | `.pi/settings.json` holds project settings and is created only when something is written. | configuration.md:26 | ca/settings-manager | - |
 | C419 | todo | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | - |
 | C420 | matched | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
@@ -572,7 +572,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | C448 | todo | Pi can read, change and execute anything its user account can, with no built-in sandbox and no approval per tool call. | security.md:9 | - | A design fact the port must state too |
 | C449 | matched | Asks for a trust decision when it finds .pi settings, mcp.json, resource folders, SYSTEM.md or APPEND_SYSTEM.md, or project .agents/skills here or in a parent. | security.md:35, security.md:27 | ca/trust-manager, ca/trust-selector | A bare .pi folder does not count. serum/trust_tests "each of a project's own files needs it", "150 changes mean what they mean to pi" |
-| C450 | todo | Granting trust loads project settings, MCP servers, extensions, skills, templates, themes, prompt files and missing packages; declining skips them. | security.md:35, security.md:27 | ca/resource-loader, ca/settings-manager, ca/package-command-paths | Settings, MCP servers, skills, prompts and prompt files do. Extensions, themes and packages are not there yet |
+| C450 | todo | Granting trust loads project settings, MCP servers, extensions, skills, templates, themes, prompt files and missing packages; declining skips them. | security.md:35, security.md:27 | ca/resource-loader, ca/settings-manager, ca/package-command-paths | All but themes, which are not there yet |
 | C451 | matched | Reads the project's sessionDir before trust is decided. | security.md:27, security.md:35 | - | serum/trust_tests "where a project keeps conversations counts before it, as in pi" |
 | C452 | todo | User and command-line extensions can answer the project_trust event, and the first yes or no wins. | security.md:59 | ca/package-command-paths, ca/resource-loader | - |
 | C453 | matched | Saves decisions by canonical path in trust.json, with the closest parent's decision applying and beating defaultProjectTrust. | security.md:59 | ca/trust-manager, ca/trust-selector, ca/package-command-paths | Case-insensitive on Windows. serum/trust_tests "150 changes mean what they mean to pi", "a folder behind a link has one answer" |
