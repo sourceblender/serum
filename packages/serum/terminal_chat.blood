@@ -13,6 +13,8 @@ pub struct ChatArgs {
     /// The theme for this time only.
     pub use_theme: Option<str> = .None,
     pub talk: TalkArgs = TalkArgs {},
+    /// What to repeat when the terminal brings a session back.
+    pub repeated: Vec<str> = [],
 }
 
 fn ChatArgs.options(args: ChatArgs) -> RunOptions {
@@ -1639,7 +1641,7 @@ struct ChatFinished {
     goodbye: str = "",
 }
 
-pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
+pub fn terminal_chat(args: ChatArgs, resume_token: Option<str>) -> u8 needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
     let next = args.clone()
     let given = read_given(args.files) catch {
         NoTalk { message, code } => {
@@ -1668,10 +1670,11 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
     // For the extensions: the file of the session before this one, when the user changed sessions.
     let came_from: Option<str> = .None
     let trust_answers: Vec<(str, bool)> = []
+    let resuming = ResumeReporter { token: resume_token.clone(), flags: args.repeated.clone(), pid: std.os.current_pid().to_u64() }
     let told: Vec<str> = []
     let known: Vec<KnownFile> = []
     loop {
-        let finished = chat_once(next, opened, came_from, mut trust_answers, mut told, mut known, given)?
+        let finished = chat_once(next, opened, came_from, mut trust_answers, mut resuming, mut told, mut known, given)?
         given = serum.tools.GivenFiles {}
         if finished.code != 0 && !finished.opened && restore is .Some(earlier) {
             next = earlier.0.clone()
@@ -1681,6 +1684,8 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
             continue
         }
         let .Some(path) = finished.resume else {
+            // A terminal that closes ends Serum with a signal, and then it still needs the command.
+            if finished.code == 0 { send_to_terminal(resuming.tell(.None, now_seconds())) }
             if finished.code == 0 { write_out(finished.goodbye)? }
             if finished.code == 0 && std.sys.Stdio.is_tty(1) && finished.previous is .Some(session) && resume_command(session)? is .Some(command) {
                 // On a line of its own, so that a triple click selects it.
@@ -1698,7 +1703,7 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
     }
 }
 
-fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, mut trust_answers: Vec<(str, bool)>, mut told: Vec<str>, mut known: Vec<KnownFile>, given: serum.tools.GivenFiles) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
+fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, mut trust_answers: Vec<(str, bool)>, mut resuming: ResumeReporter, mut told: Vec<str>, mut known: Vec<KnownFile>, given: serum.tools.GivenFiles) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
     let options = args.options()
     options.trust.may_ask = true
     options.trust.known = trust_answers.clone()
@@ -1749,6 +1754,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         "hidden" => .Hidden,
         _ => .Auto,
     }
+    if resuming.token.is_some() { send_to_terminal(resuming.tell(command_for_terminal(talk.record.session, resuming.flags), now_seconds())) }
+    signs.resuming = resuming.clone()
     state.signs = signs.clone()
     state.look = ChatTheme.from_talk(talk, args.use_theme, abilities, wishes)
     // Empty cells and plain text are the terminal's, whichever theme is on.
@@ -1839,6 +1846,10 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 let settled: Option<bool> = if event is .Talk { event: TalkEvent.Settled { aborted, goes_on: false }, .. } { .Some(aborted) } else { .None }
                 if event is .Extras(.Title(text)) { send_to_terminal(title_line(text)) }
                 send_to_terminal(screen.signs.hear(event))
+                // The session has a file from its first message on.
+                if screen.signs.resuming.waits() && event is .Talk { event: .Agent { event: .MessageStart { .. } } | .Settled { .. }, .. } {
+                    send_to_terminal(screen.signs.resuming.tell(command_for_terminal(talk.record.session, screen.signs.resuming.flags), now_seconds()))
+                }
                 if event is .Extras(.Theme { name, made }) { screen.take_theme(name, made) }
                 let action = show_tree_event(mut screen, move event, active)
                 if begun { send_first(mut screen, folders, prompt_sink, active) }
@@ -1971,6 +1982,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         std.sync.Sink.release(move draw_sink)
         cancel_chat(active)
         send_to_terminal(state.signs.farewell())
+        resuming = state.signs.resuming.clone()
         if state.extras.titled { send_to_terminal(title_line(state.signs.title())) }
         if state.left_early {
             std.sys.Stdio.eprintln("serum: waiting for something that is still running. Ctrl+C ends it.")
