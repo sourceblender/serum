@@ -8,7 +8,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T1 | todo | Typing `/` in the editor opens a searchable menu of every command available in the session: built-ins, extension commands, prompt templates and skills. | slash-commands.md:55 | tui/autocomplete-skill-slash, tui/autocomplete | matching is fuzzy; leading whitespace is allowed and preserved |
+| T1 | matched | Typing `/` in the editor opens a searchable menu of every command available in the session: built-ins, extension commands, prompt templates and skills. | slash-commands.md:55 | tui/autocomplete-skill-slash, tui/autocomplete | Chat startup commands, extension names, templates and enabled skills. See `completion_tests.blood`, `prompt_completion_tests.blood` and paired PTYs for Tab, exact /plan with and without Backspace, and a slash after a newline. Post-start registrations are not refreshed yet. |
 | T2 | todo | `/settings` opens the settings screen. | slash-commands.md:7 | ca/settings-selector | - |
 | T3 | todo | `/model [provider/model]` opens the model selector, or selects directly on an exact match from cached models; other text becomes the initial search term. | slash-commands.md:7 | ca/model-selector, ca/suite/regressions/7443-model-command-cached-match, ca/suite/regressions/6999-models-json-hot-reload | models.json is re-read when it opens |
 | T4 | todo | `/thinking [level]` sets the thinking level, or opens a selector without an argument. | slash-commands.md:7 | ca/thinking-selector | - |
@@ -37,7 +37,7 @@ See [README.md](README.md) for how to read and update a row.
 | T27 | matched | `/quit` quits Pi. | slash-commands.md:44 | ca/suite/regressions/5080-signal-shutdown-extension-cleanup | Pi 1.12.0 and Serum: `/quit` exits 0 in a PTY without a model request; Serum `quit closes the chat without sending a model prompt` checks dispatch. |
 | T28 | todo | Extensions register commands with their own arguments and argument completion. | slash-commands.md:55 | tui/editor, ca/interactive-mode-status | invalid completion results are ignored |
 | T29 | matched | Each prompt template is a command under its template name. | slash-commands.md:55 | - | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: a named prompt template expands to the same provider input. |
-| T30 | todo | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | - |
+| T30 | matched | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | Bare skill names and full names in `completion_tests.blood`. `prompt_completion_tests.blood` checks acceptance and indentation. |
 | T31 | todo | Undocumented `/debug` (also Shift+Ctrl+D anywhere) writes every rendered line with its width plus the agent messages to a debug log file. | - | - | source only: interactive-mode.ts handleDebugCommand |
 | T32 | todo | Undocumented easter-egg commands `/arminsayshi` and `/dementedelves` play an animation or print an announcement. | - | ca/easter-egg-radius | source only; the test covers the related Radius animation, whose `/radius` command is switched off |
 | T33 | todo | `/model` and `/login` complete their arguments: models match in either provider/model order, providers match by id or name. | - | ca/interactive-mode-status, tui/editor | - |
@@ -265,7 +265,7 @@ See [README.md](README.md) for how to read and update a row.
 | T225 | matched | Typing `\` then Enter inserts a new line, for terminals without Shift+Enter. | - | tui/editor | Backslash then Enter submits a multiline prompt and undo restores the text without the backslash in Pi and Serum PTYs in `parity/reconcile_terminal.py`. |
 | T226 | todo | A paste of more than 10 lines or 1000 characters collapses to a marker like `[paste #1 +50 lines]` and is sent in full. | - | tui/editor | README: packages/tui/README.md Editor; 1000 characters is from source |
 | T227 | todo | Paste markers move, delete and undo as one unit, and their content survives an editor swap, a custom screen or restored queued messages. | - | tui/editor, ca/interactive-mode-paste, tui/word-navigation | - |
-| T228 | todo | Undo groups consecutive typing by word and restores deletions, pastes and accepted completions; at most 1000 steps are kept. | - | tui/editor, tui/undo-stack | Word grouping, spaces, multiline changes, deletion and the limit in `prompt_undo_tests.blood`. Paste, Ctrl+C, empty kills and backslash-Enter in `parity/reconcile_terminal.py`. Accepted completion still pending. |
+| T228 | matched | Undo groups consecutive typing by word and restores deletions, pastes and accepted completions; at most 1000 steps are kept. | - | tui/editor, tui/undo-stack | 1,000-step cap, spaces and multiline changes in `prompt_undo_tests.blood`. Paired PTYs cover clearing, paste, deletion and undo after Tab completion. |
 | T229 | matched | Deleted text goes to a kill ring; consecutive deletions join into one entry. | - | tui/editor, tui/input | Repeated Ctrl+W restores all three words. A no-op Ctrl+W at the start keeps the chain for Alt+D and Ctrl+Y (boundary kill). Forward and backward line kills include newlines. Pi 1.12.0 and Serum PTYs in `parity/reconcile_terminal.py`, plus `prompt_kills_tests.blood`. |
 | T230 | todo | Vertical movement remembers the column through shorter and wrapped lines. | - | tui/editor | - |
 | T231 | todo | Editing, wrapping and word movement treat emoji, combining marks and CJK as whole characters and stop at CJK punctuation. | - | tui/editor, tui/input, tui/word-navigation | - |
@@ -280,9 +280,9 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T237 | todo | `@` starts a fuzzy file search that respects regex characters literally, includes hidden paths but not `.git`, follows symlinks and ranks directories first. | - | tui/autocomplete | needs `fd`; README: packages/tui/README.md CombinedAutocompleteProvider |
-| T238 | todo | Accepting an `@` item inserts the plain path without `@`, quoting paths with spaces, and keeps searching inside a chosen directory. | - | tui/editor, tui/autocomplete | - |
-| T239 | todo | Tab completes file paths, including `./`, absolute, quoted and wrapped ones; a single match is applied at once. | - | tui/autocomplete, tui/editor | - |
-| T240 | todo | Autocomplete works after CJK punctuation and ignores email addresses. | - | tui/autocomplete, tui/editor | - |
+| T238 | matched | Accepting an `@` item inserts the plain path without `@`, quoting paths with spaces, and keeps searching inside a chosen directory. | - | tui/editor, tui/autocomplete | Paired PTYs in `parity/reconcile_terminal.py` check @two and a quoted filename. Directory continuation in `prompt_completion_tests.blood`. |
+| T239 | matched | Tab completes file paths, including `./`, absolute, quoted and wrapped ones; a single match is applied at once. | - | tui/autocomplete, tui/editor | Paired PTYs check Enter after typed paths and Tab-completed folders. Unit tests check filtering after Tab. Absolute, quoted and wrapped paths in `completion_tests.blood` and `prompt_completion_tests.blood`. |
+| T240 | matched | Autocomplete works after CJK punctuation and ignores email addresses. | - | tui/autocomplete, tui/editor | CJK punctuation and email cases in `completion_tests.blood`. Paired PTYs check file suggestions. |
 | T241 | todo | Suggestions are debounced and an outdated lookup is aborted when typing continues. | - | tui/editor | - |
 | T242 | todo | Fuzzy matching prefers exact, contiguous and word-start matches and accepts swapped letters and digits. | - | tui/fuzzy | - |
 
