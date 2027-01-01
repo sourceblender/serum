@@ -45,7 +45,12 @@ test "the MCP list shows what each server offers and why others failed" {
         let file = std.path.join(home.path(), "mcp.json")
         std.sys.write_text(file, MCP_FILE.replace("RUN", std.json.encode(TOOLS_SERVER.trim())))?
         let found = users_servers(home.path())
-        let list = ServerList { servers: try_servers(found.all, "/"), errors: found.problems.clone(), note: "A note." }
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let interrupt = Interrupt.watch(StopOn.Token { token: source.token() })?
+        let servers = try_servers(found.all, "/", mut interrupt)
+        let _ = interrupt.close()?
+        let list = ServerList { servers, errors: found.problems.clone(), note: "A note." }
         let shown = server_listing(list, file).replace(TOOLS_SERVER.trim(), "SERVER").replace(file, "FILE")
         std.test.assert_eq_str("", shown, "$SHOWN\n")
         assert std.json.encode(list).contains(r#""toolExposure":{"put":"hidden"},"resources":true}"#)
@@ -53,6 +58,40 @@ test "the MCP list shows what each server offers and why others failed" {
         assert !list_failed(ServerList { servers: [list.servers[0].clone(), list.servers[2].clone()].to_vec(), errors: [] })
         assert list_failed(ServerList { servers: [list.servers[1].clone()].to_vec(), errors: [] })
         assert list_failed(ServerList { servers: [], errors: ["x"].to_vec() })
+    }
+}
+
+/// Never answers, and presses Ctrl+C: its parent is Serum. Neither it nor its helper listens to SIGTERM.
+const CTRL_C_SERVER: str = r#"
+trap '' TERM
+(trap '' TERM; while :; do sleep 0.05; done) &
+echo "$! $$" >"$1"
+kill -INT "$PPID"
+while :; do sleep 0.05; done
+"#
+
+test "Ctrl+C ends the MCP servers and what they started" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-list")?
+        defer { let _ = try home.close() }
+        let script = std.json.encode(CTRL_C_SERVER)
+        let log = std.path.join(home.path(), "pids")
+        std.sys.write_text(std.path.join(home.path(), "mcp.json"), "{\"mcpServers\":{\"s\":{\"command\":\"/bin/sh\",\"args\":[\"-c\",$script,\"server\",\"$log\"]}}}")?
+        let found = users_servers(home.path())
+
+        let started = std.sys.Clock.now()
+        let interrupt = Interrupt.watch()?
+        let _ = try_servers(found.all, "/", mut interrupt)
+        assert interrupt.close()? == .Some(130)
+        // Serum would leave without them after two seconds.
+        assert std.sys.Clock.now() - started < 2_000_000_000
+
+        let pids = std.sys.Fs.read_text(log)?.trim().split(" ")
+        assert pids.len() == 2
+        for pid in pids {
+            let there: Result<(), std.os.Errno> = try std.sys.Process.kill(std.num.parse_u64(pid)?, 0)
+            assert there.is_err()
+        }
     }
 }
 

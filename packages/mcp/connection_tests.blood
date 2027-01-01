@@ -87,7 +87,7 @@ test "mcp: a server is greeted, lists its tools and is called" {
 
         let refused = told(mut c, "b", .None)
         assert refused.contains("Refused") && refused.contains("no such thing")
-        c.close()
+        c.close(.None)
 
         let all = heard_by(log)
         assert all.contains("\"name\":\"serum\"")
@@ -97,7 +97,7 @@ test "mcp: a server is greeted, lists its tools and is called" {
 
         // A server that is never asked for anything still hears that the greeting is over.
         let idle = std.path.join(folder.path(), "idle")
-        connect(server(ORDINARY, idle), 5000, false, .None)?.close()
+        connect(server(ORDINARY, idle), 5000, false, .None)?.close(.None)
         assert heard_by(idle).contains("notifications/initialized")
     }
 }
@@ -105,7 +105,7 @@ test "mcp: a server is greeted, lists its tools and is called" {
 fn why_not(script: str, timeout_ms: u64, stateless: bool) -> Failed needs { std.sys.Host, std.tasks.Tasks } {
     match try connect(server(script, "/dev/null"), timeout_ms, stateless, .None) {
         .Ok(c) => {
-            c.close()
+            c.close(.None)
             Failed { reason: Reason.Broken, why: "connected" }
         }
         .Err(failed) => failed,
@@ -139,7 +139,7 @@ test "mcp: a server that only speaks the newer protocol" {
             let c = connect(server(script, "/dev/null"), 5000, false, .None)?
             std.test.assert_eq_str("", c.instructions, "new")
             assert c.has_tools && !c.has_resources
-            c.close()
+            c.close(.None)
         }
     }
 }
@@ -174,7 +174,7 @@ test "mcp: progress keeps a call alive, silence and Ctrl+C end it" {
         source.close()
         // It still works afterwards.
         std.test.assert_eq_str("", told(mut c, "busy", .None), "0 blocks, error false")
-        c.close()
+        c.close(.None)
         let all = heard_by(log)
         assert all.contains("notifications/cancelled")
         assert all.contains("Request timed out")
@@ -204,12 +204,65 @@ test "mcp: the versions a server may speak" {
             let said = match try connect(server(answers, "/dev/null"), 5000, false, .None) {
                 .Ok(c) => {
                     let instructions = c.instructions.clone()
-                    c.close()
+                    c.close(.None)
                     instructions
                 }
                 .Err(Failed { why, .. }) => why,
             }
             std.test.assert_eq_str(version, said, want)
+        }
+    }
+}
+
+const STUCK: str = r#"
+next "$1"; say "$hello"; next "$1"
+sleep 20
+"#
+
+test "mcp: neither bits of a line nor a full pipe hold up the clock" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let started = std.sys.Clock.now()
+        // A byte every 20 ms, and never a whole line.
+        let drip = why_not(r#"next "$1"; while :; do printf x; sleep 0.02; done"#, 200, false)
+        assert drip.reason == Reason.TimedOut
+        assert std.sys.Clock.now() - started < 3_500_000_000
+
+        // The server reads nothing any more, and the message is longer than the pipe.
+        let c = connect(server(STUCK, "/dev/null"), 300, false, .None)?
+        let long = "x".repeat(1_000_000)
+        let asked = std.sys.Clock.now()
+        let late = match try c.call("a", "{\"x\":\"$long\"}", .None) {
+            .Ok(_) => "answered",
+            .Err(Failed { why, .. }) => why,
+        }
+        let took = std.sys.Clock.now() - asked
+        c.close(.None)
+        std.test.assert_eq_str("", late, "the server didn't answer within 300 ms")
+        assert took < 1_500_000_000
+    }
+}
+
+const ECHO: str = r#"
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/call"'*) sleep 0.1; say "{\"content\":[{\"type\":\"text\",\"text\":\"${#line}\"}]}" ;;
+  esac
+done
+"#
+
+test "mcp: a message longer than the pipe arrives whole" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let c = connect(server(ECHO, "/dev/null"), 20_000, false, .None)?
+        let long = "y".repeat(300_000)
+        let heard = match try c.call("a", "{\"x\":\"$long\"}", .None) {
+            .Ok(result) => result.raw.as_str().to_owned(),
+            .Err(Failed { why, .. }) => why,
+        }
+        c.close(.None)
+        let length = heard.find("\"text\":\"3001") catch { std.NotFound => 0 }
+        if length == 0 {
+            std.test.assert_eq_str("", heard, "a line of about 300,100 bytes")
         }
     }
 }

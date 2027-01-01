@@ -45,7 +45,7 @@ struct ServerList {
     note: str = "",
 }
 
-pub fn run_mcp(command: McpCommand) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn run_mcp(command: McpCommand) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let McpCommand.List(args) = command
     let .Some(home) = agent_dir() else {
         std.sys.Stdio.eprintln("serum: there is no home folder to read mcp.json from")
@@ -55,7 +55,12 @@ pub fn run_mcp(command: McpCommand) -> u8 needs { std.sys.Clock, std.sys.Env, st
     let found = users_servers(home)
     let ours = std.path.join(folder, ".serum/mcp.json")
     let note = if std.sys.Fs.exists(ours)? { "$ours is ignored: Serum can't tell yet whether to trust a project." } else { "" }
-    let list = ServerList { servers: try_servers(found.all, folder), errors: found.problems.clone(), note }
+    let interrupt = Interrupt.watch()?
+    let servers = try_servers(found.all, folder, mut interrupt)
+    if interrupt.close()? is .Some(code) {
+        return code
+    }
+    let list = ServerList { servers, errors: found.problems.clone(), note }
     let text = if args.json {
         let pretty = std.json.format_pretty(std.json.encode(list)) catch { std.json.Bad { .. } => std.json.encode(list) }
         "${pretty.trim()}\n"
@@ -94,14 +99,28 @@ fn users_servers(home: str) -> serum.mcp.Servers needs { std.sys.Fs } {
     all
 }
 
-/// Connects to all of them at the same time, so one slow server costs no more than itself.
-fn try_servers(servers: Vec<serum.mcp.Server>, folder: str) -> Vec<ServerReport> needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+/// Connects to all of them at the same time, so one slow server costs no more than itself. Ctrl+C stops them all.
+fn try_servers(servers: Vec<serum.mcp.Server>, folder: str, mut interrupt: Interrupt) -> Vec<ServerReport> needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
     let environment = std.sys.Env.vars()
     let reports: Vec<ServerReport> = []
+    let run = interrupt.run.share()
+    let token = run.token()
+    let done: std.sync.Channel<bool> = std.sync.Channel.unbounded()
     scope {
         let tasks: Vec<std.tasks.Task<ServerReport, std.tasks.NoError>> = []
         for at in 0..servers.len() {
-            tasks.push(fork { try_server(servers[at], folder, environment) })
+            tasks.push(fork {
+                let report = try_server(servers[at], folder, environment, .Some(token))
+                let _ = done.try_send(true)
+                report
+            })
+        }
+        let left = servers.len()
+        while left > 0 {
+            if done.recv_timeout(LOOK_NS).is_ok() {
+                left -= 1
+            }
+            interrupt.look()
         }
         for task in move tasks {
             if task.join() is .Ok(report) {
@@ -109,10 +128,12 @@ fn try_servers(servers: Vec<serum.mcp.Server>, folder: str) -> Vec<ServerReport>
             }
         }
     }
+    std.sync.Channel.release(move done)
+    std.tasks.CancelSource.close(move run)
     reports
 }
 
-fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>) -> ServerReport needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> ServerReport needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let (transport, auth_provider) = match server.reach {
         .Program { command, args, .. } => ("$command ${std.text.join(args, " ")}".trim(), ""),
         .Address { url, provider, .. } => (url.clone(), provider.clone()),
@@ -141,13 +162,13 @@ fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)
             return report
         }
     }
-    let c = serum.mcp.connect(launch, server.timeout_ms, server.stateless, Option.None) catch {
+    let c = serum.mcp.connect(launch, server.timeout_ms, server.stateless, signal) catch {
         serum.mcp.Failed { why, .. } => {
             report.error = why
             return report
         }
     }
-    match try c.tools(Option.None) {
+    match try c.tools(signal) {
         .Ok(tools) => {
             report.state = "connected"
             if c.has_resources {
@@ -163,7 +184,7 @@ fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)
         }
         .Err(serum.mcp.Failed { why, .. }) => report.error = why,
     }
-    c.close()
+    c.close(signal)
     report
 }
 

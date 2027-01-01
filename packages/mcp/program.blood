@@ -6,6 +6,10 @@ namespace serum.mcp
 const GOODBYE_NS: u64 = 500_000_000
 /// How long it has after that, once it was told to stop.
 const STOP_NS: u64 = 2_000_000_000
+/// The same once the person pressed Ctrl+C, first for the server and then for what it started.
+const HURRY_NS: u64 = 750_000_000
+/// How soon to try again when the server didn't take a whole message.
+const WRITE_AGAIN_NS: u64 = 5_000_000
 /// How much of what it writes to stderr is kept.
 const KEPT_ERRORS: u64 = 64 * 1024
 const CHUNK_ROUNDS: u64 = 64
@@ -16,6 +20,9 @@ pub linear struct Program {
     child: std.sys.IoChild,
     group: u64,
     framer: mcp.LineFramer,
+    /// What the server hasn't taken yet, and how far it got.
+    unsent: std.bytes.Bytes,
+    sent_to: u64 = 0,
     unread: std.bytes.Bytes,
     read_to: u64 = 0,
     line: std.bytes.Bytes,
@@ -49,6 +56,7 @@ pub fn start_program(command: str, args: Vec<str>, env: Vec<str>, cwd: str, long
         child: move child,
         group,
         framer,
+        unsent: std.bytes.Bytes.new(),
         unread: std.bytes.Bytes.new(),
         line: std.bytes.Bytes.new(),
         errors: std.bytes.Bytes.new(),
@@ -84,49 +92,62 @@ fn spawn_found(command: str, args: Vec<str>, env: Vec<str>, cwd: str) -> std.sys
     fail nowhere
 }
 
-/// Writes one message. Gives back whether the server could still take it.
+/// Writes one message. Gives back whether the server is still there. What it doesn't take at once goes out while
+/// it is listened to: a server that stopped reading must not hold anyone up.
 pub fn Program.send(mut p: Program, message: [u8]) -> bool {
-    let whole = std.bytes.Bytes.with_capacity(message.len() + 1)
-    whole.push_bytes(message)
-    whole.push_byte('\n')
-    let sent: Result<(), std.sys.IoError> = try p.child.write_all(whole.view_of())
-    sent.is_ok()
+    p.unsent.push_bytes(message)
+    p.unsent.push_byte('\n')
+    p.push_out()
+}
+
+fn Program.push_out(mut p: Program) -> bool {
+    while p.sent_to < p.unsent.len() {
+        let wrote: Result<u64, std.sys.IoError> = try p.child.write_some(p.unsent.view_of()[p.sent_to..])
+        match wrote {
+            .Ok(count) => p.sent_to += count,
+            .Err(e) => return e.kind == std.sys.IoKind.WouldBlock,
+        }
+    }
+    p.unsent.clear()
+    p.sent_to = 0
+    true
 }
 
 /// The next line of the server, waiting for it at most `wait_ns`.
 pub fn Program.hear(mut p: Program, wait_ns: u64) -> Heard {
-    let waited = false
-    loop {
-        let rest = p.unread.view_of()[p.read_to..].to_vec()
-        match p.framer.feed(rest.view_of(), mut p.line) {
-            .Line { consumed } => {
-                p.read_to += consumed
-                return Heard.Line { bytes: std.mem.replace(mut p.line, std.bytes.Bytes.new()) }
-            }
-            .TooLong { consumed } => {
-                p.read_to += consumed
-                p.line.clear()
-                return Heard.TooLong
-            }
-            .NeedMore => {
-                p.unread.clear()
-                p.read_to = 0
-            }
+    if p.next_line() is .Some(heard) {
+        return heard
+    }
+    // It may be gone. Reading finds that out, after its last words.
+    let _ = p.push_out()
+    // Only once, also when it was just a part of a line: who waits here has a clock and a person to look at.
+    let wait = if p.unsent.is_empty() { wait_ns } else { std.num.min<u64>(wait_ns, WRITE_AGAIN_NS) }
+    let read: Result<u64, std.sys.IoError> = try p.child.read_stdout_within(mut p.unread, wait)
+    p.keep_errors()
+    match read {
+        .Ok(count) => p.has_ended = count == 0,
+        .Err(e) => p.has_ended = e.kind != std.sys.IoKind.TimedOut,
+    }
+    p.next_line() ?? if p.has_ended { Heard.End } else { Heard.Nothing }
+}
+
+/// A line that has come in whole.
+fn Program.next_line(mut p: Program) -> Option<Heard> {
+    let rest = p.unread.view_of()[p.read_to..].to_vec()
+    match p.framer.feed(rest.view_of(), mut p.line) {
+        .Line { consumed } => {
+            p.read_to += consumed
+            .Some(Heard.Line { bytes: std.mem.replace(mut p.line, std.bytes.Bytes.new()) })
         }
-        if p.has_ended {
-            return Heard.End
+        .TooLong { consumed } => {
+            p.read_to += consumed
+            p.line.clear()
+            .Some(Heard.TooLong)
         }
-        if waited {
-            return Heard.Nothing
-        }
-        let read: Result<u64, std.sys.IoError> = try p.child.read_stdout_within(mut p.unread, wait_ns)
-        p.keep_errors()
-        match read {
-            .Ok(count) => p.has_ended = count == 0,
-            .Err(e) => {
-                waited = e.kind == std.sys.IoKind.TimedOut
-                p.has_ended = !waited
-            }
+        .NeedMore => {
+            p.unread.clear()
+            p.read_to = 0
+            .None
         }
     }
 }
@@ -153,19 +174,25 @@ fn Program.keep_errors(mut p: Program) {
 }
 
 /// Ends the server the way the protocol asks for: its input is closed, then it is told to stop, and only
-/// then is it killed. What it started gets the same, also when the server itself is already gone.
-pub fn Program.stop(move p: Program) needs { std.sys.Process } {
+/// then is it killed. What it started gets the same, also when the server itself is already gone. Once `signal`
+/// is cancelled it all goes fast, because Serum itself ends two seconds after Ctrl+C.
+pub fn Program.stop(move p: Program, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks } {
     let Program { child, group, .. } = move p
     child.close_stdin()
-    if !has_exited(mut child, GOODBYE_NS) {
-        tell_group(group, TELL_TO_STOP)
-        if !has_exited(mut child, STOP_NS) {
+    if !ends_within(mut child, GOODBYE_NS, signal) && !is_stopped(signal) {
+        tell_group(group, TELL_TO_STOP, signal)
+        if !ends_within(mut child, STOP_NS, signal) && !is_stopped(signal) {
             // The others were told too, and had as long.
             child.abort()
             return
         }
     }
-    tell_group(group, SEE_THEM_STOP)
+    if !is_stopped(signal) {
+        tell_group(group, SEE_THEM_STOP, signal)
+    }
+    if is_stopped(signal) {
+        stop_fast(mut child, group)
+    }
     child.abort()
 }
 
@@ -173,20 +200,52 @@ pub fn Program.stop(move p: Program) needs { std.sys.Process } {
 const TELL_TO_STOP: str = r#"kill -TERM -"$1" 2>/dev/null"#
 /// Waits up to two seconds, and not at all when nobody is left.
 const SEE_THEM_STOP: str = r#"exec 2>/dev/null; kill -TERM -"$1" || exit 0; i=0; while [ $i -lt 40 ] && kill -0 -"$1"; do sleep 0.05; i=$((i+1)); done"#
+/// Gives them half a second and then kills them itself: a second Ctrl+C ends Serum at once, but not this.
+const STOP_FAST: str = r#"exec 2>/dev/null; kill -TERM -"$1" || exit 0; i=0; while kill -0 -"$1"; do [ $i -ge 10 ] && exec kill -KILL -"$1"; sleep 0.05; i=$((i+1)); done"#
 
-fn tell_group(group: u64, line: str) needs { std.sys.Process } {
+/// Runs `line` in a shell. It gets a group of its own, so Ctrl+C doesn't end it before its work is done.
+fn shell_about(group: u64, line: str) -> Option<std.sys.IoChild> needs { std.sys.Process } {
     // 0 and 1 would mean Serum's own group and everything this person runs.
     if group <= 1 {
-        return
+        return .None
     }
-    let shell = std.sys.Command {
+    let command = std.sys.Command {
         args: ["-c", line.clone(), "sh", "$group"].to_vec(),
         ..std.sys.command("/bin/sh")
     }
-    let _ = std.sys.Process.run_status(shell) catch {
+    let options = std.sys.SpawnOptions { own_group: true, ..std.sys.SpawnOptions.piped() }
+    let started: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(command, options)
+    match move started {
+        .Ok(shell) => .Some(move shell),
         // Without a shell they are still killed, only not as politely.
-        std.sys.IoError { .. } => return
+        .Err(_) => .None,
     }
+}
+
+fn tell_group(group: u64, line: str, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks } {
+    let .Some(shell) = shell_about(group, line) else { return }
+    let _ = ends_within(mut shell, STOP_NS + GOODBYE_NS, signal)
+    shell.abort()
+}
+
+fn stop_fast(mut child: std.sys.IoChild, group: u64) needs { std.sys.Process } {
+    let .Some(shell) = shell_about(group, STOP_FAST) else { return }
+    let _ = has_exited(mut child, HURRY_NS)
+    let _ = has_exited(mut shell, HURRY_NS)
+    shell.abort()
+}
+
+/// Whether `child` ends within `wait_ns`. Gives up at once when `signal` is cancelled.
+fn ends_within(mut child: std.sys.IoChild, wait_ns: u64, signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } {
+    let left = wait_ns
+    while left > 0 && !is_stopped(signal) {
+        let step = std.num.min<u64>(left, LOOK_NS)
+        if has_exited(mut child, step) {
+            return true
+        }
+        left -= step
+    }
+    false
 }
 
 fn has_exited(mut child: std.sys.IoChild, wait_ns: u64) -> bool {
