@@ -203,7 +203,7 @@ See [README.md](README.md) for how to read and update a row.
 | T173 | matched | `appearance` may declare `dark` or `light`; otherwise it is detected from the theme colors. | themes.md:70 | ca/theme-style | `themes/theme_tests "the appearance is the declared one, or the one the colors show"` |
 | T174 | matched | `vars` defines reusable colors that may reference other vars; a missing or circular reference makes the theme invalid. | themes.md:70 | ca/theme-export, ca/theme-style | `themes/theme_tests "oklch and okhsl colors are read, also through variables"`, `"a theme file is refused for what pi refuses it for"` |
 | T175 | matched | Colors may be `#rgb`/`#rrggbb`, `oklch()`, `okhsl()`, a 0-255 index, a var name, or `""` for the terminal default. | themes.md:70 | tui/colors, ca/theme-style | `themes/theme_tests "oklch and okhsl colors are read, also through variables"`, `"an empty color is the terminal's own"` |
-| T176 | todo | Colors render as truecolor when available, otherwise as the nearest of 256 colors; OKLCH is gamut-mapped to sRGB. | themes.md:70 | ca/theme-detection, tui/colors | - |
+| T176 | matched | Colors render as truecolor when available, otherwise as the nearest of 256 colors; OKLCH is gamut-mapped to sRGB. | themes.md:70 | ca/theme-detection, tui/colors | themes/color_tests "a color finds the same one among 256 as in pi", "colors are read, converted and mixed as in pi"; serum/chat_theme_tests "with true color turned off, a theme only uses the terminal's 256 colors" |
 | T177 | matched | `export` overrides page and panel backgrounds in HTML exports, with OKHSL converted to hex; when omitted they derive from `userMessageBg`. | themes.md:70, themes.md:102 | ca/theme-export | `export_colors_tests "export colors: a page has the ones that pi gives it"`, `"export colors: a theme file brings nothing but colors into the page"` |
 | T178 | todo | Invalid theme files are reported at startup and on `/reload`. | themes.md:70 | ca/resource-loader-theme | Reported when the chat opens (`chat_theme_tests`). There's no `/reload` yet |
 | T179 | todo | Color tokens cover interface, selection and fullscreen, messages, tools, Markdown, diffs, syntax, editor modes and HTML export. | themes.md:102 | ca/config-schemas, ca/syntax-highlight, ca/scrollbar-theme | Messages, tools, Markdown and syntax use them. The editor, selection, scrollbar and search don't yet |
@@ -460,7 +460,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T351 | todo | The command is updated on start, resume, fork and first message, and cleared for an empty session or on quit. | terminal-setup.md:264 | ca/program-resume-reporter | - |
 | T352 | todo | With flags typed, no command is reported for a session from another folder. | terminal-setup.md:264 | ca/format-resume-command | - |
 | T353 | todo | `OSC7577_TOKEN` is removed from Pi's environment so child processes cannot use it. | terminal-setup.md:264 | tui/program-resume | - |
-| T354 | todo | Quitting prints a resume command for saved sessions, without the repeated flags; not when stopped by a signal. | terminal-setup.md:264 | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
+| T354 | matched | Quitting prints a resume command for saved sessions, without the repeated flags; not when stopped by a signal. | terminal-setup.md:264 | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | As C117: serum/terminal_resume "resume command: names the session by its ID, or by its file when that is elsewhere" |
 
 ## Tmux
 
@@ -488,14 +488,14 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T364 | todo | Native Windows runs the `bash` tool and `!` commands in Git Bash; WSL uses Linux Bash. | windows.md:7, windows.md:15 | ca/windows-shell-config | - |
 | T365 | todo | Bash is looked up in order: `shellPath`, Git Bash in Program Files, Program Files (x86), the Git on `PATH`, then `bash.exe` on `PATH`. | windows.md:15 | ca/windows-shell-config, ca/shell-path-exists | Git on PATH needs Git 2.47+ |
 | T366 | todo | When no Bash is found, Pi reports the locations it checked. | windows.md:15 | - | - |
-| T367 | todo | `shellPath` selects a custom Bash executable, and a path that does not exist is rejected. | windows.md:66 | ca/shell-path-exists, ca/settings-manager | `~` is expanded |
+| T367 | matched | `shellPath` selects a custom Bash executable, and a path that does not exist is rejected. | windows.md:66 | ca/shell-path-exists, ca/settings-manager | As C393: serum/tools/bash_tests, serum/settings_start_tests "commands get the shell and the first line of the file". `~` is expanded |
 | T368 | todo | The optional `powershell` tool runs model commands with `-NoProfile -NonInteractive -ExecutionPolicy Bypass`. | windows.md:35 | ca/powershell-tool | native Windows only |
 | T369 | todo | PowerShell is looked up as `pwsh.exe` on `PATH`, PowerShell 7 in Program Files, `powershell.exe` on `PATH`, then the System32 copy. | windows.md:35 | ca/powershell-config | - |
 | T370 | todo | `defaultTools` with `["-bash", "+powershell"]` or a full list replaces `bash` with `powershell` for the model. | windows.md:35 | ca/settings-manager, ca/default-tools-setting | restart needed; `!` keeps using Bash |
 | T371 | todo | `/mnt/<drive>` paths are converted on Windows; custom mount roots are not. | windows.md:60 | ca/paths | - |
 | T372 | todo | The legacy WSL `bash.exe` launcher gets commands over stdin. | windows.md:60 | ca/windows-shell-config, ca/tools | - |
 | T373 | todo | The found shell is remembered until it disappears, and Microsoft Store shell aliases are accepted. | - | ca/shell-config-cache, ca/shell-path-exists | - |
-| T374 | todo | A command finishes when its shell exits even if background processes hold its output open. | - | ca/bash-close-hang-windows | - |
+| T374 | matched | A command finishes when its shell exits even if background processes hold its output open. | - | ca/bash-close-hang-windows | As W35: serum/tools/bash_tests "background processes don't hold a finished command, unless they keep writing" |
 | T375 | todo | Ctrl+Break shuts Pi down cleanly. | - | ca/suite/regressions/12133-sigbreak-shutdown | Windows only |
 | T376 | todo | Windows Terminal is recommended; terminals on the old built-in conhost have known problems. | windows.md:80, windows.md:96 | - | terminal choice, not Pi code |
 | T377 | todo | Known conhost problems: crash on leaving fullscreen or `Ctrl+G`, stray color text in the prompt, and a new row per keystroke in regular mode. | windows.md:100 | - | `--tui-mode regular` or fullscreen avoids some of them |
