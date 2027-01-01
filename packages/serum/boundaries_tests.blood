@@ -1,0 +1,118 @@
+/// Extensions that add to a conversation when a turn or a run ends. `boundaries.ts` ran in real pi 1.12.0, and `pi_boundaries.txt`
+/// has what it heard (`@`), its errors (`!`), the events (`-`), what the model was sent (`>`) and the saved session (`=`).
+namespace serum
+
+fn bound_turn(kind: str, at: u64) -> Vec<str> {
+    if kind == "tool" { return ender_turn("tool") }
+    let said = if kind == "first" { kind.clone() } else { "r$at" }
+    [sse("{\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"$said\"}}]}"), sse(r#"{"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#), sse("[DONE]")]
+}
+
+fn bound_part(entry: std.json.Value, key: str) -> str { (saved_field(entry, key) ?? std.json.Value.Null).encode() }
+
+/// An entry of the saved session. `at` has the place of each.
+fn bound_entry(entry: std.json.Value, at: std.Map<str, u64>) -> Option<str> {
+    match saved_text(entry, "type") {
+        "message" => {
+            let message = saved_field(entry, "message") ?? std.json.Value.Null
+            let role = saved_text(message, "role")
+            if role == "system" { return .None }
+            .Some("= $role: ${ender_text(saved_field(message, "content") ?? std.json.Value.Null).trim()}")
+        }
+        "custom_message" => .Some("= custom_message ${saved_text(entry, "customType")}: ${ender_text(saved_field(entry, "content") ?? std.json.Value.Null)}${if entry.get_view("details").is_some() { " ${bound_part(entry, "details")}" } else { "" }}")
+        "custom" => .Some("= custom ${saved_text(entry, "customType")} ${bound_part(entry, "data")}")
+        "context_edit" => .Some("= context_edit #${at.lookup(saved_text(entry, "targetId")) ?? 0} ${bound_part(entry, "replacement")}")
+        "compaction" => .Some("= compaction ${saved_text(entry, "summary")} #${at.lookup(saved_text(entry, "firstKeptEntryId")) ?? 0} ${bound_part(entry, "details")} ${bound_part(entry, "fromHook")} ${saved_text(saved_field(entry, "systemMessage") ?? std.json.Value.Null, "role")}")
+        _ => .None
+    }
+}
+
+fn bound_run(what: str, kinds: Vec<str>) -> Vec<str> needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let home = std.r#test.TempDir.with_prefix("serum-bound")?
+    defer { let _ = try home.close() }
+    std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+    std.sys.write_text("${home.path()}/.serum/agent/models.json", r#"{"providers":{"p":{"baseUrl":"https://p.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m"}]}}}"#)?
+    let file = "${home.path()}/s.jsonl"
+    let turns: Vec<Vec<str>> = []
+    for at in 0..kinds.len() { turns.push(bound_turn(kinds[at], at + 1)) }
+    let script = serum.ai.wire_script_turns(turns)
+    defer std.sync.Shared.release_mutex(move script)
+    let (out, told) = provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        let settings = Settings { retry: serum.ai.RetryPolicy { max_retries: 1, base_delay_ms: 1 } }
+        let _ = run(RunOptions { prompt: "$what please", mode: "json", no_mcp: true, settings: .Some(settings), overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { open: .Some(file.clone()) }, extensions: ["packages/extensions/fixtures/boundaries.ts"] })?
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+    let lines = told.lines().filter { line => line.starts_with("@ ") }
+    for line in told.lines() {
+        if line.contains("Extension error") {
+            let parts = line.split("): ")
+            lines.push("! ${parts[parts.len() - 1]}")
+        }
+    }
+    let events: Vec<str> = []
+    for line in out.lines() {
+        let event = std.json.Value.parse(line)?
+        let kind = saved_text(event, "type")
+        if kind.starts_with("tool_") || ["session", "message_start", "message_update", "turn_start"].to_vec().contains(kind) { continue }
+        let more = if kind == "message_end" { ":${saved_text(saved_field(event, "message") ?? std.json.Value.Null, "role")}" } else if event.get_view("entry").is_some() { ":${saved_text(saved_field(event, "entry") ?? std.json.Value.Null, "type")}" } else { "" }
+        events.push("$kind$more")
+    }
+    lines.push("- ${std.text.join(events, " ")}")
+    for request in script.with_mutex({ state => state.requests.clone() }) { lines.push(ender_request(request)?) }
+    let places: std.Map<str, u64> = std.Map.new()
+    for line in std.sys.Fs.read_text(file)?.lines() {
+        let entry = std.json.Value.parse(line)?
+        places.insert(saved_text(entry, "id"), places.len())
+        if bound_entry(entry, places) is .Some(said) { lines.push(said) }
+    }
+    lines
+}
+
+/// A reply that is saved and then one that isn't: the session's file turns into a folder between them.
+fn bound_unsaved() -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let home = std.r#test.TempDir.with_prefix("serum-bound")?
+    defer { let _ = try home.close() }
+    std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+    std.sys.write_text("${home.path()}/.serum/agent/models.json", r#"{"providers":{"p":{"baseUrl":"https://p.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m"}]}}}"#)?
+    std.sys.write_text("${home.path()}/e.ts", r#"import { mkdirSync, unlinkSync } from "node:fs";
+    export default (pi: any) => {
+        pi.on("turn_start", (e: any, ctx: any) => { if (e.turnIndex !== 1) return; const file = ctx.sessionManager.getSessionFile(); unlinkSync(file); mkdirSync(file); });
+        pi.on("turn_end", (e: any) => console.error("@ turn_end " + typeof e.messageEntryId + " " + e.toolResultEntryIds.length));
+        pi.on("agent_before_settle", (e: any) => console.error("@ settle " + e.outcome));
+    }"#)?
+    let file = "${home.path()}/s.jsonl"
+    std.sys.write_text(file, """
+        {"type":"session","version":3,"id":"old","timestamp":"2027-01-01T00:00:00.000Z","cwd":${json_string(home.path())}}
+        {"type":"message","id":"aaaaaaaa","parentId":null,"timestamp":"2027-01-01T00:00:00.000Z","message":{"role":"user","content":"before","timestamp":1}}
+        {"type":"message","id":"bbbbbbbb","parentId":"aaaaaaaa","timestamp":"2027-01-01T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"old"}],"stopReason":"aborted","timestamp":2}}
+
+        """)?
+    let script = serum.ai.wire_script_turns([bound_turn("tool", 1), bound_turn("plain", 2)])
+    defer std.sync.Shared.release_mutex(move script)
+    provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        let _ = run(RunOptions { prompt: "go", mode: "json", no_mcp: true, settings: .Some(Settings {}), overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { open: .Some(file.clone()) }, extensions: ["${home.path()}/e.ts"] })?
+        std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()).replace(home.path(), "")
+    }
+}
+
+test "boundaries: a reply that couldn't be saved isn't taken for the one before it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let heard = bound_unsaved()?.lines().filter { line => !line.contains("can't be saved") }
+        std.test.assert_eq_str("heard", std.text.join(heard, "\n"), "@ turn_end string 1\nserum: Extension error (<boundary>): turn_end could not resolve the persisted assistant entry ID\n@ settle completed")
+    }
+}
+
+test "boundaries: extensions add to a conversation when a turn or the run ends, and ask for one more reply, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let want = std.sys.Fs.read_text("packages/serum/test_data/pi_boundaries.txt")?.lines()
+        let got: Vec<str> = []
+        for line in want {
+            if !line.starts_with("# ") { continue }
+            got.push(line.clone())
+            let words = line.split(" ")
+            got.append_cloned(bound_run(words[1], words.slice(2, words.len()))?)
+        }
+        for at in 0..std.num.min<u64>(got.len(), want.len()) { std.test.assert_eq_str("line ${at + 1}", got[at], want[at]) }
+        std.test.assert_eq_str("lines", "${got.len()}", "${want.len()}")
+    }
+}
