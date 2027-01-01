@@ -1,0 +1,189 @@
+/// Models that an extension talks to by itself. `own_streams.ts` ran in real pi 1.12.0 as well, with the same prompts and
+/// answers: `pi_own_streams.txt` is what it wrote there, what pi told of the reply ("+") and what it sent (">").
+namespace serum
+
+const OWN_STREAMS: str = "packages/extensions/fixtures/own_streams.ts"
+
+/// "hi" from the kind of server that `prompt` is about.
+fn own_turn(prompt: str) -> Vec<str> {
+    let events: Vec<str> = if prompt.starts_with("anthropic") {
+        [
+            r#"{"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"claude-x","content":[],"usage":{"input_tokens":7,"output_tokens":1}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}"#,
+            r#"{"type":"message_stop"}"#,
+        ].to_vec()
+    } else {
+        [
+            r#"{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}]}"#,
+            r#"{"id":"a","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+            r#"{"id":"a","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#,
+            "[DONE]",
+        ].to_vec()
+    }
+    events.map { event => if event.starts_with("{\"type\"") { "event: ${saved_text(std.json.Value.parse(event) ?? std.json.Value.Null, "type")}\n${sse(event)}" } else { sse(event) } }
+}
+
+/// One line for a request: where it went, and what it carried.
+fn own_request(request: serum.ai.WireRequest) -> str {
+    let out = Obj {}
+    if !request.api_key.is_empty() { out.set("authorization", json_string("Bearer ${request.api_key}")) }
+    for name in ["x-api-key", "x-mine", "x-more", "x-late"] {
+        for header in request.headers { if std.text.lower(header.0) == name { out.set(name, json_string(header.1)) } }
+    }
+    "> ${request.url.replace("https://models.test/", "").replace("v1/", "")} ${out.text()}"
+}
+
+/// What pi tells of a reply on its way, from the JSON lines of a run.
+fn own_events(told: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    for line in told.lines() {
+        let event = std.json.Value.parse(line)?
+        if saved_text(event, "type") != "message_update" { continue }
+        let part = saved_field(event, "assistantMessageEvent") ?? std.json.Value.Null
+        let words = if saved_word(part, "delta") is .Some(text) { text } else if saved_word(part, "content") is .Some(text) { text } else if saved_field(part, "toolCall") is .Some(call) { value_json(call) } else { "-" }
+        out.push("+ ${saved_text(part, "type")} ${saved_count(part, "contentIndex") ?? 99} $words")
+    }
+    out
+}
+
+/// A home with quick retries and short summaries.
+fn own_env(home: str) -> std.sys.EnvMap needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all("$home/.serum/agent")?
+    std.sys.write_text("$home/.serum/agent/settings.json", "{\"retry\":{\"enabled\":true,\"maxRetries\":2,\"baseDelayMs\":1},\"compaction\":{\"reserveTokens\":200,\"keepRecentTokens\":1}}")?
+    std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/usr/bin:/bin")])?
+}
+
+/// One prompt in a run of its own, as the lines of `pi_own_streams.txt`.
+fn own_run(prompt: str) -> Vec<str> needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let home = std.r#test.TempDir.with_prefix("serum-own")?
+    defer { let _ = try home.close() }
+    let script = serum.ai.wire_script_turns(Vec.filled(2, own_turn(prompt)))
+    defer std.sync.Shared.release_mutex(move script)
+    let (out, told) = provide { std.sys.Env.Fixed(own_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        let _ = run(RunOptions { prompt: prompt.clone(), mode: "json", no_mcp: true, overrides: LiteLLMConfig { model: "mine/m:high" }, session: SessionAsk { unsaved: true }, extensions: [OWN_STREAMS] })?
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+    let lines = told.lines().filter { line => line.starts_with("@ ") }
+    lines.append_cloned(own_events(out)?)
+    lines.append_cloned(script.with_mutex { state => state.requests.map { request => own_request(request) } })
+    lines
+}
+
+test "own streams: events, results, tools, retries, hooks and built-in APIs are as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let want = std.sys.Fs.read_text("packages/serum/test_data/pi_own_streams.txt")?.lines()
+        let got: Vec<str> = []
+        for line in want {
+            if !line.starts_with("# ") { continue }
+            got.push(line.clone())
+            got.append_cloned(own_run(line.replace("# ", ""))?)
+        }
+        for at in 0..std.num.min<u64>(got.len(), want.len()) {
+            std.test.assert_eq_str("line ${at + 1}", got[at], want[at])
+        }
+        std.test.assert_eq_str("lines", "${got.len()}", "${want.len()}")
+    }
+}
+
+// pi waits for the first for ever, tells of a TypeError for the second, and shows the third's second start.
+test "own streams: one that isn't a whole reply ends with an error or without the odd parts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let lines = own_run("open")?
+        assert lines.contains("@ end [\"half\"] error The extension closed its stream with neither `done` nor `error` 0 0 my-own-api")
+        assert own_run("nothing")?.contains("@ end [] error The extension's streamSimple didn't return a stream 0 0 my-own-api")
+        let parts = own_run("again")?
+        std.test.assert_eq_str("parts", std.text.join(parts.filter { line => line.starts_with("+ ") }, "|"), "+ text_start 0 -|+ text_delta 0 kep|+ text_delta 0 t|+ text_end 0 kept")
+    }
+}
+
+/// `lines` over RPC with `own_streams.ts` and an extension of `more`. What came out, what was told, and the requests.
+fn own_rpc(more: str, model: str, lines: Vec<str>) -> (str, str, Vec<serum.ai.WireRequest>) needs { RpcInput, serum.extensions.JsSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let home = std.r#test.TempDir.with_prefix("serum-own")?
+    defer { let _ = try home.close() }
+    let env = own_env(home.path())?
+    std.sys.write_text("${home.path()}/more.ts", "export default (pi: any) => { $more }")?
+    let script = serum.ai.wire_script_turns(Vec.filled(3, own_turn("completions")))
+    defer std.sync.Shared.release_mutex(move script)
+    let (out, told) = provide { std.sys.Env.Fixed(env), std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        std.sys.Stdio.Capture.feed_text("${std.text.join(lines, "\n")}\n")
+        let _ = run_rpc(TalkArgs { no_session: true, no_mcp: true, model: model.clone(), extension: [OWN_STREAMS, "${home.path()}/more.ts"] })?
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+    (out, told, script.with_mutex { state => state.requests.clone() })
+}
+
+test "own streams: stopping reaches the extension, and its own last word stands" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // The stop comes from a second extension as soon as the reply began, so there's always something to stop.
+        let stops = r#"pi.on("before_agent_start", (_event: any, ctx: any) => { setTimeout(() => ctx.abort(), 100); });"#
+        let (_, told, _) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { own_rpc(stops, "mine/m", typed(["waits"]))? }
+        assert told.contains("@ end [\"hel\"] aborted stopped by me")
+    }
+}
+
+test "own streams: a summary comes from the extension, which hears of headers only" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (_, told, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { own_rpc("", "mine/m", typed(["plain heard", "plain", "/sum"]))? }
+        assert sent.is_empty()
+        assert told.contains("@ sum hello")
+        let asked = told.lines().filter { line => line.starts_with("@ asked ") }
+        std.test.assert_eq_str("headers", "${told.split("@ headers ").len() - 1}", "${asked.len()}")
+        std.test.assert_eq_str("seen", std.text.join(asked.map { line => if line.ends_with(" user seen") { "seen" } else { "-" } }, " "), "seen seen - -")
+    }
+}
+
+test "own streams: other providers and other APIs of this one still go through Serum" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let more = r#"const model = { name: "P", reasoning: false, input: ["text"], cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, contextWindow: 10000, maxTokens: 500 };
+            pi.registerProvider("mine", { baseUrl: "https://mine.test/v1", api: "my-own-api", models: [{ ...model, id: "plain", api: "openai-completions" }, { ...model, id: "m" }] });
+            pi.registerCommand("both", { async handler(_args: string, ctx: any) {
+                for (const id of ["plain", "m"]) {
+                    const model = ctx.modelRegistry.find("mine", id), { content } = await ctx.modelRegistry.complete(model, { messages: [{ role: "user", content: "plain", timestamp: 1 }] });
+                    console.error("@", id, model.api, content[0].text);
+                }
+            } });"#
+        let (_, told, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { own_rpc(more, "mine/plain", typed(["x", "/both"]))? }
+        assert told.contains("@ plain openai-completions hi\n")
+        assert told.contains("@ m my-own-api hello\n")
+        std.test.assert_eq_str("requests", std.text.join(sent.map { request => request.url.clone() }, " "), "https://mine.test/v1/chat/completions https://mine.test/v1/chat/completions")
+    }
+}
+
+test "own streams: by hand, Serum says what it can't send" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let more = r#"pi.registerCommand("odd", { async handler(_args: string, ctx: any) {
+                const { completeSimple, anthropicMessagesApi } = await import("@earendil-works/pi-ai/compat"), model = ctx.modelRegistry.find("mine", "m"), context = { messages: [{ role: "user", content: "q", timestamp: 1 }] };
+                console.error("@", (await completeSimple(model, context, { apiKey: "k" })).errorMessage);
+                console.error("@", (await completeSimple({ ...model, api: "openai-completions", baseUrl: "" }, context, { apiKey: "k" })).errorMessage);
+                try { anthropicMessagesApi({}); } catch (error) { console.error("@", error.message); }
+            } });"#
+        let (_, told, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { own_rpc(more, "mine/m", typed(["/odd"]))? }
+        assert sent.is_empty()
+        assert told.contains("@ Serum doesn't speak the API \"my-own-api\". It knows ")
+        assert told.contains("@ Model mine/m has no \"baseUrl\"\n")
+        assert told.contains("@ Serum can't take settings in anthropicMessagesApi() yet\n")
+    }
+}
+
+test "own streams: a virtual model's new name is there at once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let more = r#"const named = (name: string) => pi.registerVirtualModel({ provider: "mine", id: "auto", name, route: async (_ask: any, ctx: any) => ({ model: ctx.modelRegistry.find("mine", "m") }) });
+            named("Old");
+            pi.registerCommand("rename", { async handler(_args: string, ctx: any) { const before = ctx.model.name; named("New"); console.error("@", before, ctx.model.name); } });"#
+        let (_, told, _) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { own_rpc(more, "mine/auto", typed(["plain", "/rename"]))? }
+        assert told.contains("@ Old New\n")
+        assert told.contains("@ asked plain mine/m ")
+    }
+}
+
+test "own streams: the options say what was asked for, and no login of Serum's own" {
+    let patience = serum.ai.Patience { headers_ms: 9, max_retries: 2, max_retry_delay_ms: 7 }
+    let request = serum.ai.RequestOptions { reasoning_effort: .Some("low"), session_id: .Some("s"), max_tokens: 5, temperature: .Some(0.5), sampling: [("top_k", std.json.Value.Bool { value: true })], tool_choice: .Some(std.json.Value.parse("\"none\"")?) }
+    std.test.assert_eq_str("all", own_options("k", [("a", "b")], patience, LiteLLMConfig { long_cache: true }, request), r#"{"apiKey":"k","headers":{"a":"b"},"reasoning":"low","sessionId":"s","cacheRetention":"long","maxTokens":5,"temperature":0.5,"samplingParams":{"top_k":true},"toolChoice":"none","timeoutMs":9,"maxRetries":2,"maxRetryDelayMs":7}"#)
+    for key in ["", serum.ai.AWS_LOGIN, serum.ai.GOOGLE_LOGIN] {
+        std.test.assert_eq_str("none", own_options(key, [], serum.ai.Patience { headers_ms: 0, max_retries: 0, max_retry_delay_ms: 0 }, LiteLLMConfig {}, serum.ai.RequestOptions { one_off: true }), r#"{"headers":{},"cacheRetention":"none","timeoutMs":0,"maxRetryDelayMs":0}"#)
+    }
+}

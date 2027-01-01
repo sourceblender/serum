@@ -1,5 +1,5 @@
 // A provider that talks to its models by itself. It runs in real pi and in Serum, and says what happens in lines with "@".
-// What the model does is the last prompt.
+// What the model does is the last prompt. From one that ends with "heard" on, the handlers for requests speak up, too.
 import { AssistantMessageEventStream, type AssistantMessage, calculateCost, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi, openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
@@ -9,14 +9,15 @@ const say = (...words: unknown[]) => console.error("@", ...words.map((word) => (
 const SERVER = process.env.OWN_SERVER ?? "https://models.test";
 
 export default function (pi: any) {
-	let wasBusy = false;
+	let wasBusy = false, isHeard = false;
+	pi.on("before_agent_start", ({ prompt }: any) => { isHeard ||= prompt.endsWith(" heard"); });
 	const streamSimple = (model: any, context: any, options: any) => {
 		const stream = createAssistantMessageEventStream();
 		const out = { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, stopReason: "stop", timestamp: 1,
 			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } as unknown as AssistantMessage;
 		const last = context.messages.at(-1), users = context.messages.filter((one: any) => one.role === "user");
-		const words = users.at(-1).content, prompt = typeof words === "string" ? words : words[0].text;
-		say("asked", prompt, `${model.provider}/${model.id}`, model.api, options.apiKey, options.reasoning ?? "-", options.headers ?? {}, last.role);
+		const words = users.at(-1).content, prompt = (typeof words === "string" ? words : words[0].text).split(" ")[0];
+		say("asked", prompt, `${model.provider}/${model.id}`, model.api, options.apiKey, options.reasoning ?? "-", options.headers ?? {}, last.role, options.onPayload ? "seen" : "-");
 		const send = (type: string, contentIndex: number, more = {}) => stream.push({ type, contentIndex, partial: out, ...more } as any);
 		const text = (words: string) => {
 			const at = out.content.push({ type: "text", text: "" }) - 1;
@@ -69,6 +70,15 @@ export default function (pi: any) {
 			result() { start(); text("half"); (stream as any).end(out); },
 			twice() { start(); text("a"); done(); done(); },
 			quiet: () => done(),
+			// The next three only run in Serum: pi waits for ever for the first, and shows the third's second start.
+			open() { start(); text("half"); stream.end(); },
+			async waits() {
+				start();
+				text("hel");
+				while (!options.signal.aborted) await new Promise((next) => setTimeout(next, 2));
+				stream.push({ type: "error", reason: "aborted", error: Object.assign(out, { stopReason: "aborted", errorMessage: "stopped by me" }) } as any);
+			},
+			again() { send("text_start", 7); start(); start(); send("text_delta", 7, { delta: "lost" }); send("text_end", -1, { content: "lost" }); text("kept"); done(); },
 			async hooks() {
 				say("payload", await options.onPayload({ a: 1 }, model));
 				await options.onResponse({ status: 201, headers: { x: "y" } }, model);
@@ -78,9 +88,11 @@ export default function (pi: any) {
 			completions: () => inner(openAICompletionsApi()),
 			anthropic: () => inner(anthropicMessagesApi()),
 		};
+		if (prompt === "nothing") return undefined as any;
 		if (prompt === "throws") throw new Error("boom");
 		if (prompt === "rejects") return Promise.reject(new Error("later boom"));
-		does[prompt]();
+		// The prompt for a summary is none of them.
+		(does[prompt] ?? plain)();
 		return stream;
 	};
 	const models = [{ id: "m", name: "M", reasoning: true, input: ["text"], cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, contextWindow: 10000, maxTokens: 500 }];
@@ -89,13 +101,20 @@ export default function (pi: any) {
 		execute: async (_id: string, { text }: any) => ({ content: [{ type: "text", text: `echoed ${text}` }], details: {} }) });
 
 	const brief = ({ content, stopReason, errorMessage, usage, api }: any) => [content.map((one: any) => one.text ?? one.thinking ?? one.arguments), stopReason, errorMessage ?? "-", usage.totalTokens, usage.cost.total, api];
-	pi.on("message_update", ({ assistantMessageEvent: { type, contentIndex, delta, content, toolCall } }: any) => say("event", type, contentIndex, delta ?? content ?? toolCall ?? "-"));
 	pi.on("message_end", ({ message }: any) => { if (message.role === "assistant") say("end", ...brief(message)); });
-	const isHeard = () => process.env.OWN_HEARD;
-	pi.on("before_provider_headers", ({ headers }: any) => { if (isHeard()) { say("headers", headers); headers["x-late"] = "3"; } });
-	pi.on("before_provider_request", ({ payload }: any) => { if (isHeard()) { say("request", Object.keys(payload).includes("messages") || payload); return { ...payload, b: 2 }; } });
-	pi.on("after_provider_response", ({ status, headers }: any) => { if (isHeard()) say("response", status, headers.x ?? "-"); });
-	pi.on("provider_stream_event", ({ data, provider, api, model }: any) => { if (isHeard()) say("data", data.type ?? Object.keys(data)[0], provider, api, model); });
+	pi.on("before_provider_headers", ({ headers }: any) => { if (isHeard) { say("headers", headers); headers["x-late"] = "3"; } });
+	pi.on("before_provider_request", ({ payload }: any) => { if (isHeard) { say("request", Object.keys(payload).includes("messages") || payload); return { ...payload, b: 2 }; } });
+	pi.on("after_provider_response", ({ status, headers }: any) => { if (isHeard) say("response", status, headers.x ?? "-"); });
+	pi.on("provider_stream_event", ({ data, provider, api, model }: any) => { if (isHeard) say("data", data.type ?? Object.keys(data)[0], provider, api, model); });
+	pi.registerCommand("hand", { async handler(_args: string, ctx: any) {
+		const model = { ...ctx.modelRegistry.find("mine", "m"), baseUrl: `${SERVER}/v1` }, context = { messages: [{ role: "user" as const, content: "q", timestamp: 1 }] };
+		const ask = async (more: any) => say("by hand", ...brief(await openAICompletionsApi().streamSimple(model, context, { apiKey: "k9", ...more }).result()));
+		await ask({ onPayload() { throw new Error("not this"); } });
+		await ask({ onResponse() { throw new Error("not that"); } });
+		await ask({ maxTokens: 7, onPayload: (payload: any, { api }: any) => say("payload", payload.max_completion_tokens ?? payload.max_tokens, api) });
+	} });
+	pi.registerCommand("sum", { handler: (_args: string, ctx: any) => new Promise<void>((next) => ctx.compact({
+		onComplete: ({ summary }: any) => { say("sum", summary); next(); }, onError: ({ message }: any) => { say("no sum", message); next(); } })) });
 	pi.registerCommand("ask", { async handler(_args: string, ctx: any) {
 		const model = ctx.modelRegistry.find("mine", "m"), messages = [{ role: "user", content: "plain", timestamp: 1 }];
 		const stream = ctx.modelRegistry.streamSimple(model, { messages }, { reasoning: "low" }), types: string[] = [];
