@@ -70,6 +70,8 @@ the draft. Press Ctrl+C twice within half a second to close.
 |---|---|
 | `PgUp`, `PgDn` | scroll the conversation |
 | `Home`, `End` | jump to the start or end while an answer is running |
+| `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
+| `Shift+Tab` | cycle thinking levels supported by the current model |
 
 Sessions are saved by default. Use `serum chat -c` to resume the latest session in
 this folder, `--session` to open a saved session by path or ID, or `--no-session` to
@@ -86,6 +88,14 @@ The model comes from `--model`, `LITELLM_MODEL` or the provider default. Between
 send `/model provider/id` to switch models in the same conversation. A thinking
 level can follow the ID, for example `/model groq/gpt-oss:high`. Run
 `serum --list-models` to see the models your configured providers list.
+
+Send `/scoped-models` to choose which models the cycle keys use. Enter toggles a
+model; Ctrl+A enables all, Ctrl+X clears the list, Ctrl+P toggles a provider,
+and Alt+Up/Down changes the order. Esc applies a changed choice to this conversation
+and leaves an unchanged choice alone.
+Ctrl+S also saves it as `enabledModels` in your `settings.json` for new
+conversations. A search narrows the visible list; Ctrl+A and Ctrl+X then affect
+only matching models.
 
 ### branch a conversation
 
