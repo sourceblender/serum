@@ -209,7 +209,7 @@ See [README.md](README.md) for how to read and update a row.
 | W134 | todo | If a session's folder is gone in print or RPC mode, Pi exits with an error | sessions.md:5 | ca/session-cwd | - |
 | W135 | todo | Starting Pi in a folder that has been deleted prints a clear error and exits with code 1 | - | ca/deleted-cwd | - |
 | W136 | todo | `/name` and `--name` set the session's display name, with line breaks turned into spaces | sessions.md:5 | ca/startup-session-name, ca/session-manager/session-name, ca/suite/regressions/5996-session-name-newlines | - |
-| W137 | todo | `/session` shows the file, ID, message counts, tokens and cost | sessions.md:5 | ca/agent-session-stats | - |
+| W137 | matched | `/session` shows the file, ID, message counts, tokens and cost | sessions.md:5 | ca/agent-session-stats | serum/footer_tests; 40 sessions as in pi |
 | W138 | todo | The session picker searches by words, quoted phrases and regular expressions | sessions.md:5 | ca/session-selector-search | - |
 | W139 | todo | The session picker can sort, show paths and show only named sessions | sessions.md:5 | ca/session-selector-search, ca/session-selector-path-delete | sessions sort by recent activity or relevance, or thread under their parent |
 | W140 | todo | Sessions can be renamed in the picker | sessions.md:5 | ca/session-selector-rename | - |
@@ -297,7 +297,7 @@ See [README.md](README.md) for how to read and update a row.
 | W202 | matched | Pi checks the threshold before a prompt and between turns of a running task | compaction.md:27 | ca/suite/agent-session-compaction, ca/suite/regressions/pre-prompt-compaction-no-continue, ca/agent-session-auto-compaction-queue | no check after a terminating tool batch with an empty queue. Serum: `a conversation is shortened between two tool calls` |
 | W203 | matched | `/compact [instructions]` compacts on demand, even when automatic compaction is off | sessions.md:52, compaction.md:27 | ca/agent-session-compaction, ca/suite/agent-session-compaction | `/compact sums up the conversation when the user says so` |
 | W204 | todo | Running `/compact` during a response stops the response, saves it, then compacts | - | ca/suite/regressions/7253-manual-compact-during-response | - |
-| W205 | todo | The footer shows how full the context window is | sessions.md:52 | ca/agent-session-stats | display itself is in the interface lane |
+| W205 | matched | The footer shows how full the context window is | sessions.md:52 | ca/agent-session-stats | serum/footer_tests |
 | W206 | matched | On context overflow Pi drops the failed response from context, compacts and retries once | compaction.md:85 | ca/suite/agent-session-compaction, ca/suite/agent-session-boundaries | `a request that was too long is made again with a shorter conversation`, `a request that stays too long is given up` |
 | W207 | matched | A response cut off early by a nearly full window is also compacted and retried once | compaction.md:85 | ca/suite/agent-session-compaction, ca/suite/agent-session-boundaries | not when the model hit its own output limit. Serum: `a reply cut short for want of room is asked for again` |
 | W208 | matched | If recovery compaction fails, the omissions stay and Pi does not retry | compaction.md:85 | ca/suite/agent-session-boundaries | `a refused request isn't made again when there is no summary` |
