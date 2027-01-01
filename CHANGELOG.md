@@ -20,6 +20,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
+- Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
 - Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
