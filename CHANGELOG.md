@@ -21,6 +21,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
+- Use `/thinking` to browse levels or `/thinking high` to change this session. Ctrl+S saves a default.
+- Use `/trust` to see the saved decision and current session side by side. Changes take effect on restart.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
