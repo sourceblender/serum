@@ -157,7 +157,7 @@ See [README.md](README.md) for how to read and update a row.
 | W102 | todo | `runToolCall` executes one tool call through the same validation and hooks as the loop | - | agent/agent-loop | packages/agent/README.md |
 | W103 | todo | Tool results record how long the tool ran | extensions.md:613 | agent/agent-loop | `durationMs` |
 | W104 | todo | The agent sends session and client identity headers with requests when configured | - | agent/agent, ca/sdk-stream-options | packages/agent/README.md |
-| W105 | todo | Changes to the active tools or system prompt mid-session are sent as system message updates instead of rewriting the start of the conversation | session-format.md:78 | ca/system-prompt-updates, ca/agent-session-dynamic-tools, agent/agent-loop | protects the provider prompt cache |
+| W105 | matched | Changes to the active tools or system prompt mid-session are sent as system message updates instead of rewriting the start of the conversation | session-format.md:78 | ca/system-prompt-updates, ca/agent-session-dynamic-tools, agent/agent-loop | side by side with pi; `run_session_tests`, `tool_switch_tests` |
 | W106 | todo | Closing a session while a tool runs saves the aborted turn before disconnecting | - | ca/suite/regressions/9124-runtime-dispose-tool-settlement | - |
 | W107 | todo | The first prompt combines piped stdin, `@file` contents and the first command-line message | - | ca/initial-message | CLI lane owns the flags |
 | W108 | todo | Print mode exits with an error code when the model fails or its answer was cut off | - | ca/print-mode | - |
@@ -505,7 +505,7 @@ See [README.md](README.md) for how to read and update a row.
 | W365 | todo | `pi.unregisterProvider()` removes a provider and restores overridden built-in models | extensions.md:2131 | ca/extensions-runner | - |
 | W366 | todo | `pi.registerVirtualModel()` adds a model that picks a real model for each request; `unregisterVirtualModel()` removes it | extensions.md:2146 | ca/virtual-models, ca/suite/virtual-models, ca/jev-router-example | - |
 | W367 | todo | A virtual model stays selected across resume, and its router can keep state on the branch | extensions.md:2146 | ca/virtual-models, ca/suite/virtual-models | - |
-| W368 | todo | `pi.registerMcpServer()`, `unregisterMcpServer()` and `getMcpServers()` manage MCP servers for the session only | extensions.md:2150, extensions.md:2831 | ca/suite/agent-session-mcp | a server of the same name in `mcp.json` wins |
+| W368 | matched | `pi.registerMcpServer()`, `unregisterMcpServer()` and `getMcpServers()` manage MCP servers for the session only | extensions.md:2150, extensions.md:2831 | ca/suite/agent-session-mcp | side by side with pi 1.12.0; `brought_servers_tests`, `fleet_tests` |
 | W369 | todo | `pi.registerToolRenderer()` draws tools that have no renderer of their own, each able to pass to the next | extensions.md:2154 | ca/extensions-runner, ca/suite/regressions/10285-mcp-tool-renderers | terminal and HTML export |
 | W370 | matched | `pi.getSettings()` returns a copy of the merged settings | extensions.md:2165 | - | `event_bus_tests.blood`. As the file is written |
 | W371 | todo | Extension state kept in tool result details follows the branch when rebuilt from the session | extensions.md:2171 | - | pattern, not a function |
@@ -527,7 +527,7 @@ See [README.md](README.md) for how to read and update a row.
 | W382 | todo | Truncation helpers cut text by lines and bytes from the head or tail; tools should stay under 50KB and 2000 lines | extensions.md:2482 | ca/truncate-surrogates | exported functions |
 | W383 | todo | Tools can draw their own call and result, with state, elapsed time and configured keys | extensions.md:2554 | ca/tool-execution-component, ca/extension-keybinding-hints | terminal only |
 | W384 | todo | If a tool renderer is missing or fails, Pi shows the tool's name and text output | extensions.md:2554 | ca/tool-execution-component | - |
-| W385 | todo | Tools can be loaded during a session without breaking the prompt cache | extensions.md:2682 | ca/agent-session-dynamic-tools, ca/system-prompt-updates | depends on provider support |
+| W385 | matched | Tools can be loaded during a session without breaking the prompt cache | extensions.md:2682 | ca/agent-session-dynamic-tools, ca/system-prompt-updates | the example of pi's docs side by side, also after `--continue`; `late_tools_tests`, `tool_switch_tests` |
 | W386 | matched | The optional `tool_search` tool finds undeclared tools by keyword and loads up to 8 matches for the next call | extensions.md:2682 | ca/suite/agent-session-mcp, ca/suite/agent-session-tool-orchestration | inactive by default. Serum: `serum/tool_search_tests.blood` |
 | W387 | matched | A tool's exposure decides who can call it: `direct`, `model-only`, `codemode`, `deferred` or `hidden` | extensions.md:2789 | ca/suite/agent-session-tool-orchestration, ca/suite/agent-session-codemode, ca/suite/agent-session-mcp | Serum: `serum/tool_exposure_tests.blood`; 17 conversations compared with pi 1.12.0 |
 | W388 | matched | Tools can be grouped in a namespace with a description and instructions | extensions.md:2789 | ca/suite/agent-session-codemode, codemode/discovery | Serum: `serum/tool_exposure_tests.blood` |

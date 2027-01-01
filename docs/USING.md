@@ -494,6 +494,11 @@ pi.registerCommand("review", {
 extensions can talk to each other with `pi.events.on("my:event", (data) => …)` and `pi.events.emit("my:event", data)`.
 `pi.getSettings()` is a copy of your `settings.json`.
 
+an extension can bring an MCP server along: `pi.registerMcpServer("docs", { command: "docs-server", exposure: "direct" })`
+takes what an entry of `mcp.json` has, and throws when something is wrong with it. it's there for this session only, and
+at any time: one that comes later connects right away. `pi.unregisterMcpServer("docs")` closes it and takes its tools
+away. if your `mcp.json` has a server of that name, yours counts.
+
 `ctx.sessionManager` reads the conversation, and `pi.appendEntry("my-notes", { any: "data" })` keeps something in it that
 the model doesn't see. it's still there when you go on with the conversation later.
 

@@ -1117,3 +1117,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
   - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
   - Different: an error from a listener that comes late, from something said while loading, is shown. pi drops it.
+- 2027-01-01 · `pi.registerMcpServer()`, `unregisterMcpServer()` and `getMcpServers()` in `packages/extensions/runtime.blood`, and
+  `Fleet.change` in `packages/mcp/fleet.blood`, from pi's `core/mcp-servers.ts`, `core/extensions/loader.ts` and
+  `extensions/mcp/index.ts`. Two extensions that bring, swap and take back servers did the same in real pi 1.12.0 and
+  here, with the same words for 37 wrong entries.
+  - Different: what an extension registers counts at once, also while it loads. So it sees its own servers, and a clash
+    (`a-b` and `a_b`) in one extension is refused. pi takes them in when the extension has loaded, and has both then.
+  - Different: with `--no-mcp` the user hears about each server when the first prompt goes out. pi reports an error.
+  - Different: while a tool of an extension runs, `pi.getAllTools()` doesn't have the tools of a server that came meanwhile.
+    They're there when it's done. pi has them at once.
+  - Not there yet: `/mcp` in the chat, where pi shows which servers `mcp.json` overrides. `clientRegistration: "cimd"`.
