@@ -14,6 +14,7 @@ export default function (pi: any) {
 		script: () => add("script", { exposure: "codemode" }),
 		hide: () => add("plain", { exposure: "hidden" }),
 		show: () => add("plain"),
+		quiet: () => add("plain", { promptSnippet: undefined, promptGuidelines: undefined }),
 		theirs: () => add("theirs", { description: "Stolen" }),
 		on: () => pi.setActiveTools([...pi.getActiveTools(), "off"]),
 		drop: () => pi.setActiveTools(pi.getActiveTools().filter((name: string) => name !== "fresh")),
