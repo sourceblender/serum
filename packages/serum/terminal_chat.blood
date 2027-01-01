@@ -51,6 +51,8 @@ enum ChatEvent {
     Withdrawn(str),
     /// An extension changes what is on the screen.
     Extras(serum.extensions.Shown),
+    /// A finished renderer snapshot. Older snapshots are ignored after a resize or tool update.
+    Rendered { version: u64, ids: Vec<str>, rows: Vec<serum.extensions.Drawn> },
     /// Something was printed that isn't part of the conversation.
     Printed(str),
     ModelChosen { provider: str, id: str },
@@ -64,6 +66,13 @@ enum ChatEvent {
     TreeLabeled { id: str, label: Option<serum.sessions.Label> },
     TreeFailed(str),
     Close,
+}
+
+struct RenderJob {
+    version: u64,
+    ids: Vec<str>,
+    rows: Vec<serum.extensions.Row>,
+    look: serum.extensions.Look,
 }
 
 layer Show.Screen(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker): Show needs { terminal.TermWakeSys, std.sys.Clock } {
@@ -118,6 +127,60 @@ struct ChatScreen {
     available_back: u64 = 0,
     expand_scripts: bool = false,
     now_ns: u64 = 0,
+    rendered: Vec<(str, serum.extensions.Drawn)> = [],
+    render_job: Option<RenderJob> = .None,
+    render_width: u64 = 0,
+    render_version: u64 = 0,
+    render_dirty: bool = true,
+}
+
+fn ask_to_render(mut screen: ChatScreen, width: u64) {
+    if width != screen.render_width {
+        screen.render_width = width
+        screen.render_dirty = true
+    }
+    if !screen.render_dirty { return }
+    let ids: Vec<str> = []
+    let rows: Vec<serum.extensions.Row> = []
+    for row in screen.transcript.rows {
+        if row is TranscriptRow.Tool(tool) {
+            ids.push(tool.id.clone())
+            let result = if tool.result is .Some(got) {
+                Option.Some(serum.extensions.RowResult { content: user_blocks_json(got.content), details: got.details.clone() })
+            } else { Option<serum.extensions.RowResult>.None }
+            rows.push(.Tool(serum.extensions.ToolRow {
+                id: tool.id.clone(), name: tool.name.clone(), args: tool.args.clone(),
+                started: tool.began_ns.is_some(), result, running: tool.running,
+                is_error: tool.is_error, duration_ms: tool.duration_ms,
+            }))
+        }
+    }
+    screen.render_version += 1
+    screen.render_dirty = false
+    screen.render_job = .Some(RenderJob { version: screen.render_version, ids, rows,
+        look: serum.extensions.Look { width, expanded: screen.expand_scripts } })
+}
+
+fn rendered_tool(screen: ChatScreen, id: str) -> serum.extensions.Drawn {
+    for (name, drawn) in screen.rendered {
+        if name == id { return drawn.clone() }
+    }
+    .Nothing
+}
+
+fn append_rendered(mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, drawn: Vec<str>, prefix: str) {
+    for raw in drawn {
+        let line = parse_render_line(raw)
+        if !prefix.is_empty() {
+            let spans: Vec<RenderSpan> = [RenderSpan { text: prefix.clone(), style: tui.Style {} }]
+            for span in line.spans { spans.push(span.clone()) }
+            painted.push((lines.len(), RenderLine { text: "$prefix${line.text}", spans }))
+            lines.push("$prefix${line.text}")
+        } else {
+            painted.push((lines.len(), line.clone()))
+            lines.push(line.text)
+        }
+    }
 }
 
 fn append_chat_lines(mut lines: Vec<str>, text: str, width: u64) {
@@ -158,15 +221,17 @@ fn call_args_preview(args: str, expanded: bool) -> str {
 
 /// Pi's codemode row keeps the script, recent nested calls, and the script's own output together.
 /// Nested calls are never separate model tool calls, so they have no other place in the transcript.
-fn append_codemode_lines(mut lines: Vec<str>, tool: TranscriptTool, width: u64, expanded: bool, now_ns: u64) {
-    append_chat_lines(mut lines, if tool.is_error { "codemode · failed" } else { "codemode" }, width)
-    let script: Vec<str> = []
-    append_chat_lines(mut script, tool.script.trim_end(), width)
-    let script_end = if expanded { script.len() } else { std.num.min<u64>(10, script.len()) }
-    for line in script.slice(0, script_end) { lines.push(line.clone()) }
-    if script_end < script.len() { lines.push("… (${script.len() - script_end} more script lines · Ctrl+O to expand)") }
+priv fn append_codemode_lines(mut lines: Vec<str>, tool: TranscriptTool, width: u64, expanded: bool, now_ns: u64, include_result: bool = true, include_call: bool = true) {
+    if include_call {
+        append_chat_lines(mut lines, if tool.is_error { "codemode · failed" } else { "codemode" }, width)
+        let script: Vec<str> = []
+        append_chat_lines(mut script, tool.script.trim_end(), width)
+        let script_end = if expanded { script.len() } else { std.num.min<u64>(10, script.len()) }
+        for line in script.slice(0, script_end) { lines.push(line.clone()) }
+        if script_end < script.len() { lines.push("… (${script.len() - script_end} more script lines · Ctrl+O to expand)") }
+    }
 
-    if tool.result is .Some(result) {
+    if include_result && tool.result is .Some(result) {
         if result.details.get_view("calls") is .Some(calls) {
             let nested: Vec<str> = []
             let at: u64 = 0
@@ -257,6 +322,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     }
     let cols = view.width().to_u64()
     let width = if cols > 2 { cols - 2 } else { 1u64 }
+    ask_to_render(mut screen, width)
     let rows = view.height().to_u64()
     let reserved = if screen.editing { 7u64 } else { 4u64 }
     let reserved = if screen.extras.statuses.is_empty() { reserved } else { reserved + 1 }
@@ -270,6 +336,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let question_rows = if rows > 6 + answer_rows { rows - 6 - answer_rows } else { 1u64 }
     screen.questions.per_page = question_rows
     let lines: Vec<str> = []
+    let painted: Vec<(u64, RenderLine)> = []
     for row in screen.transcript.rows {
         match row {
             TranscriptRow.Message(serum.ai.Message.User(user)) if is_hidden(user) => (),
@@ -285,13 +352,28 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                 append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
             },
             TranscriptRow.Tool(tool) => {
-                if tool.name == "codemode" { append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns) }
-                else {
-                    let title = if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }
-                    append_chat_lines(mut lines, title, width)
-                    if tool.result is .Some(result) {
-                        append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
-                    }
+                match rendered_tool(screen, tool.id) {
+                    .Tool { own_shell, call, result } => {
+                        if tool.name == "codemode" && call.is_none() && result.is_none() {
+                            append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns)
+                        } else {
+                            if call is .Some(rows) { append_rendered(mut lines, mut painted, rows, "") }
+                            else if tool.name == "codemode" { append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns, false) }
+                            else { append_chat_lines(mut lines, if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }, width) }
+                            if result is .Some(rows) { append_rendered(mut lines, mut painted, rows, if own_shell { "" } else { "  " }) }
+                            else if tool.name == "codemode" { append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns, true, false) }
+                            else if tool.result is .Some(got) { append_chat_lines(mut lines, serum.ai.user_block_text(got.content), width) }
+                        }
+                    },
+                    .Lines(rows) => append_rendered(mut lines, mut painted, rows, ""),
+                    .Nothing => {
+                        if tool.name == "codemode" { append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns) }
+                        else {
+                            let title = if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }
+                            append_chat_lines(mut lines, title, width)
+                            if tool.result is .Some(result) { append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width) }
+                        }
+                    },
                 }
             },
             TranscriptRow.Note(text) => append_chat_lines(mut lines, text, width),
@@ -355,7 +437,20 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     view.col(tui.Box { padding: .all(1) }) { mut body =>
         body.text_untrusted(if screen.model_name.is_empty() { "Serum" } else { "Serum · ${screen.model_name}" })
         if question.is_none() {
-            for at in first..end { body.text_untrusted(lines[at]) }
+            for at in first..end {
+                let styled: Option<RenderLine> = .None
+                for (index, line) in painted {
+                    if index == at { styled = .Some(line.clone()); break }
+                }
+                if styled is .Some(line) {
+                    body.rich(.{}) { mut row =>
+                        for span in line.spans {
+                            if span.link.is_empty() { row.span(span.text, span.style) }
+                            else { row.link_span(span.text, span.link, span.style) }
+                        }
+                    }
+                } else { body.text_untrusted(lines[at]) }
+            }
         }
         for line in above {
             body.text_untrusted(line)
@@ -488,12 +583,18 @@ fn release_chat(active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSo
 fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
     screen.now_ns = at_ns
     match move event {
-        TalkEvent.Agent { event: agent_event } => match agent_event {
+        TalkEvent.Agent { event: agent_event } => {
+            screen.render_dirty = match agent_event {
+                .ToolExecutionStart { .. } | .ToolExecutionUpdate { .. } | .ToolExecutionEnd { .. } => true,
+                _ => screen.render_dirty,
+            }
+            match agent_event {
             serum.agent.AgentEvent.ToolExecutionStart { tool_call_id, tool_name, args } => {
                 screen.transcript.apply(serum.agent.AgentEvent.ToolExecutionStart { tool_call_id: tool_call_id.clone(), tool_name, args })
                 screen.transcript.mark_tool_start(tool_call_id, at_ns)
             },
             other => screen.transcript.apply(move other),
+            }
         },
         TalkEvent.AgentEnd { messages, .. } => screen.transcript.apply(serum.agent.AgentEvent.AgentEnd { messages }),
         TalkEvent.RetryStart { retry, .. } | TalkEvent.SummaryRetry { retry } => screen.notice = retry_notice(retry),
@@ -513,6 +614,8 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
 
 fn reset_transcript(mut screen: ChatScreen, messages: Vec<serum.ai.Message>) {
     screen.transcript = ChatTranscript.from_history(messages)
+    screen.rendered = []
+    screen.render_dirty = true
     screen.lines_back = 0
     screen.available_back = 0
 }
@@ -527,6 +630,13 @@ fn finish_tree_command(mut screen: ChatScreen, active: std.sync.Shared<std.sync.
 fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
     match move event {
         ChatEvent.Talk { event, at_ns } => show_chat(mut screen, move event, at_ns, active),
+        ChatEvent.Rendered { version, ids, rows } => {
+            if version != screen.render_version { return .None }
+            screen.rendered = []
+            for at in 0..std.num.min<u64>(ids.len(), rows.len()) {
+                screen.rendered.push((ids[at].clone(), rows[at].clone()))
+            }
+        },
         ChatEvent.Tick(at_ns) => {
             screen.now_ns = at_ns
             if !screen.transcript.rows.any({ row => match row {
@@ -535,6 +645,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             } }) { return .None }
         },
         ChatEvent.Begun => {
+            screen.render_dirty = true
             let said = if screen.notice == STARTING { "" } else { screen.notice.clone() }
             finish_tree_command(mut screen, active)
             screen.notice = said
@@ -553,6 +664,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.Extras(.PromptText(text)) => screen.prompt.set_text(text),
         ChatEvent.Extras(.Pasted(text)) => { let _ = screen.prompt.paste(text.replace("\t", "    ")) },
         ChatEvent.Extras(.Quit) => screen.quits = true,
+        ChatEvent.Extras(.Redraw(_)) => screen.render_dirty = true,
         ChatEvent.Extras(shown) => screen.extras.keep(shown),
         ChatEvent.Printed(text) => screen.transcript.rows.push(TranscriptRow.Note(text)),
         ChatEvent.ModelChosen { provider, id } => {
@@ -741,6 +853,7 @@ fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], promp
 fn chat_key(mut screen: ChatScreen, event: terminal.Event) -> tui.Action {
     if tui.matches_chord(tui.chord('o', terminal.MOD_CTRL), event) {
         screen.expand_scripts = !screen.expand_scripts
+        screen.render_dirty = true
         return .Redraw
     }
     if tui.matches_chord(tui.chord(terminal.KEY_PAGE_UP, 0), event) {
@@ -851,7 +964,7 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
 }
 
 /// The chat's side of the conversation, from the start of the extensions to their end.
-fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, hurry: std.tasks.CancelSource, replies: std.sync.Channel<(str, serum.extensions.Reply)>, look_ns: u64 = LOOK_NS) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, hurry: std.tasks.CancelSource, replies: std.sync.Channel<(str, serum.extensions.Reply)>, drawings: std.sync.Channel<RenderJob>, look_ns: u64 = LOOK_NS) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
     let extensions = talk.extensions.clone()
     let (gone, over) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
     defer std.tasks.CancelSource.close(move gone)
@@ -860,6 +973,7 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
     defer std.sync.Shared.release_mutex(move open)
     scope {
         let asking = fork { pass_on(extensions, open, output, waker, replies, gone.token(), over.token(), look_ns) }
+        let drawing = fork { draw_for_chat(extensions, output, waker, drawings, gone.token(), over.token(), look_ns) }
         let screen_gone = gone.token()
         let going = fork { provide { Stdio.OnScreen(output, waker) } { extensions.keep_going(screen_gone) } }
         let no_images = talk.shortening.settings.images.block
@@ -876,6 +990,7 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
         std.tasks.Task.join_ok(move going)
         std.tasks.Task.join_ok(move judging)
         std.tasks.Task.join_ok(move asking)
+        std.tasks.Task.join_ok(move drawing)
     }
 }
 
@@ -937,6 +1052,24 @@ fn pass_on(extensions: serum.extensions.Extensions, open: std.sync.Shared<std.sy
             }
         }
         if last { return }
+        std.tasks.sleep(std.time.Duration { ns: look_ns.to_i64() }) catch {
+            std.tasks.Cancelled => return,
+        }
+    }
+}
+
+/// Renderer calls can wait for extension JavaScript. They never hold up questions or replies.
+fn draw_for_chat(extensions: serum.extensions.Extensions, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, drawings: std.sync.Channel<RenderJob>, gone: std.tasks.CancelToken, over: std.tasks.CancelToken, look_ns: u64) needs { serum.extensions.Engine, std.tasks.Tasks, terminal.TermWakeSys } {
+    loop {
+        if gone.is_cancelled() || over.is_cancelled() { return }
+        let latest: Option<RenderJob> = .None
+        while drawings.try_recv() is .Ok(job) { latest = .Some(job) }
+        if latest is .Some(job) {
+            let rows = extensions.draw(job.rows, job.look)
+            if !gone.is_cancelled() && !over.is_cancelled() {
+                send_chat_event(.Rendered { version: job.version, ids: job.ids, rows }, output, waker)
+            }
+        }
         std.tasks.sleep(std.time.Duration { ns: look_ns.to_i64() }) catch {
             std.tasks.Cancelled => return,
         }
@@ -1123,6 +1256,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let prompt_sink = prompts.sink()
     let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
     let reply_sink = replies.sink()
+    let drawings = std.sync.Channel.unbounded<RenderJob>()
+    let draw_sink = drawings.sink()
     let environment = std.sync.Shared.new_mutex<std.sys.EnvMap>(std.sys.Env.snapshot())
     let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
     let ready = std.sync.Channel.unbounded<bool>()
@@ -1164,7 +1299,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     scope {
                         let (token, servers, bringers) = (leaving.token(), talk.servers.clone(), talk.extensions.clone())
                         let connecting = fork { keep_servers(token, servers, bringers) }
-                        serve_chat(mut conversation, prompts, output, waker, active, came_from, hurry, replies)
+                        serve_chat(mut conversation, prompts, output, waker, active, came_from, hurry, replies, drawings)
                         leaving.cancel()
                         connecting.join_ok()
                         serum.mcp.Fleet.close(.Some(hurry.token()))
@@ -1179,7 +1314,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         }
         let extended = !args.talk.extension.is_empty()
         let result = tui.run(mut runtime, mut state, display, wake, inbox,
-            { mut screen, mut view => draw_chat(mut screen, mut view) },
+            { mut screen, mut view =>
+                draw_chat(mut screen, mut view)
+                let pending = std.mem.replace(mut screen.render_job, .None)
+                if pending is .Some(job) { let _ = draw_sink.try_send(job) }
+            },
             { mut screen, move event =>
                 let begun = event is .Begun
                 if event is .Extras(.Title(text)) { set_window_title(text) }
@@ -1225,6 +1364,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 tui.Action.None
             },
         )
+        std.sync.Sink.release(move draw_sink)
         cancel_chat(active)
         if state.extras.titled { set_window_title("Serum") }
         if state.left_early {
@@ -1233,6 +1373,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         let _ = prompt_sink.try_send(ChatCommand.Leave { next: state.next_session.clone() })
         std.sync.Channel.close(prompts)
         let previous = std.tasks.Task.join_ok(move worker)
+        std.sync.Channel.close(drawings)
         release_chat(active)
         std.sync.Channel.close(inbox)
         let signal_status = std.tasks.Task.join_ok(move watcher)
@@ -1249,6 +1390,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     std.sync.Channel.release(move prompts)
     std.sync.Sink.release(move reply_sink)
     std.sync.Channel.release(move replies)
+        std.sync.Channel.release(move drawings)
     std.sync.Sink.release(move ready_sink)
     std.sync.Channel.release(move ready)
     ChatFinished { code: status, resume: state.next_session.clone(), previous, opened: true }
@@ -1452,6 +1594,48 @@ test "terminal tool rows show commands and paths live and after resume" {
     assert screen.transcript.rows.len() == 4
 }
 
+test "extension tool drawing replaces only the parts it supplies and ignores stale snapshots" {
+    let screen = ChatScreen {}
+    let app = tui.TestApp.new<ChatEvent>(72, 26)
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    let args = std.json.Value.parse(r#"{"path":"src/example.blood"}"#)?
+    screen.transcript.apply(serum.agent.AgentEvent.ToolExecutionStart {
+        tool_call_id: "read-1", tool_name: "read", args,
+    })
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("read · src/example.blood")
+    let .Some(first_view) = screen.render_job else { fail std.Malformed { at: 0 } }
+    let first = first_view.clone()
+    assert first.ids == ["read-1"]
+    assert first.rows.len() == 1
+    let _ = show_tree_event(mut screen, .Rendered {
+        version: first.version,
+        ids: first.ids,
+        rows: [.Tool { own_shell: false, call: .Some(["\u{1b}[36mcustom read\u{1b}[0m"]), result: .None }],
+    }, active)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("custom read")
+    assert !app.contains("read · src/example.blood")
+    screen.render_dirty = true
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("custom read")
+    let .Some(next) = screen.render_job else { fail std.Malformed { at: 0 } }
+    let _ = show_tree_event(mut screen, .Rendered {
+        version: first.version, ids: ["read-1"], rows: [.Lines(["stale result"])],
+    }, active)
+    assert screen.rendered.len() == 1
+    assert next.version > first.version
+    let _ = show_tree_event(mut screen, .Rendered {
+        version: next.version, ids: ["read-1"], rows: [.Lines(["fresh result"])],
+    }, active)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("fresh result")
+    assert !app.contains("custom read")
+}
+
 test "codemode row shows script, nested progress and output in one place" {
     let screen = ChatScreen {}
     let app = tui.TestApp.new<ChatEvent>(72, 26)
@@ -1493,6 +1677,17 @@ test "codemode row shows script, nested progress and output in one place" {
     assert !app.contains("Script completed")
     assert screen.transcript.rows.len() == 1
     assert show_tree_event(mut screen, .Tick(3_500_000_000), active) is .None
+
+    screen.rendered = [("script", .Tool { own_shell: false, call: .Some(["custom script call"]), result: .None })]
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("custom script call") && !app.contains("text('script body')")
+    assert app.contains("✓ read notes.txt 37ms") && app.contains("first line")
+    assert app.contains("Full output: /tmp/full-script.txt")
+    screen.rendered = [("script", .Tool { own_shell: false, call: .None, result: .None })]
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("text('script body')")
+    assert app.contains("✓ read notes.txt 37ms")
+    assert app.text().split("first line").len() == 2
 
     let saved: Vec<serum.ai.Message> = [
         .Assistant(serum.ai.AssistantMessage { content: [.ToolCall {
