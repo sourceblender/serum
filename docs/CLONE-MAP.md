@@ -1134,6 +1134,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
     does in pi.
   - Different: with `images.blockImages` on, pictures stay out of these calls. pi 1.12.0 sends them.
   - Different: `partial` of a stream has no `thinkingSignature`. The finished message does.
+  - 2027-01-01 · `cacheRetention` counts here, and without it the user's `SERUM_CACHE_RETENTION`, as pi's `PI_CACHE_RETENTION`.
+    A stream of an extension's own gets the word as it was said, and nothing of the user's setting.
+    `caching.ts` asked nineteen kinds of model at the six APIs with each choice: 228 requests came out as pi 1.12.0's.
   - Different: `getProviderAuth` has no `source`, and gives nothing for a provider without a key, where pi throws.
     `getApiKeyAndHeaders` always names the address as well.
   - Not there yet: `getProvider`, `isUsingOAuth` and the calls for deferred replies. `getProviderAuthStatus` says
@@ -1284,6 +1287,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   for a request before it's sent, a summary's too; and for ending `rpc` at once, later, after the answer and with a prompt that waits.
   - As in pi, when a message of an extension starts another run after this one, that one's reply decides how `serum run` ends.
   - Different: a stopped run ends with "Request was aborted", pi's with "This operation was aborted". It was that way before.
+  - 2027-01-01 · A reply stopped halfway keeps the text, the tokens and the cost it had, and the next prompt goes on without it
+    (pi `abort.test.ts`, `tokens.test.ts`). Both programs were stopped at 43 points of replies from the six APIs, over RPC. Only the
+    words of the stop differ: Serum always says "Request was aborted", pi also what its libraries say.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **a command waits for the answers to its prompts**
   (`ctx.waitForIdle`), from pi's `core/agent-session.ts` at `65caf26a5a`. What a command sends is answered while the command goes on,
   and a command that a command sends runs at once. `packages/extensions/fixtures/sends.ts` ran in pi 1.12.0 over RPC and here: one
