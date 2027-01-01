@@ -1,0 +1,231 @@
+/// `/mcp` alone in the chat: choose a server, and then what to do with it (pi's manager in `extensions/mcp/index.ts`).
+/// Changes are saved in the file that the server stands in (`updateMcpServerConfig` in `extensions/mcp/config.ts`).
+namespace serum
+
+/// How long the menu waits for a server that was just turned on, before it shows that it is still connecting.
+const MENU_WAIT_MS: u64 = 10_000
+const EXPOSURES: [(serum.mcp.Exposure, str); 3] = [
+    (.Codemode, "called from codemode scripts, which find them with api()"),
+    (.Deferred, "not declared until tool_search loads them, then called directly; no codemode needed"),
+    (.Direct, "declared to the model like built-in tools"),
+]
+
+enum MenuAct { SignIn, Tools, Reconnect, SignOut, Exposure, Turn { on: bool, in_project: bool } }
+
+/// What the user wants to be different about a server. None leaves it.
+struct ServerChange {
+    enabled: Option<bool> = .None,
+    exposure: Option<serum.mcp.Exposure> = .None,
+}
+
+fn ServerChange.as_json(c: ServerChange) -> std.json.Value {
+    let parts: Vec<str> = []
+    if c.enabled is .Some(on) { parts.push("\"enabled\":$on") }
+    if c.exposure is .Some(exposure) { parts.push("\"exposure\":\"${exposure.name()}\"") }
+    json_of("{${std.text.join(parts, ",")}}")
+}
+
+
+/// The file's `servers` with `change` in the entry of `name`, or why that can't be. What is usual isn't written, except
+/// where it stands against what another file says. `adds` makes an entry of its own for that.
+fn changed_entries(servers: std.json.Value, name: str, change: ServerChange, adds: bool, path: str) -> Result<std.json.Value, str> {
+    let old = if servers.get_view(name) is .Some(found) { found.to_owned() } else if adds { json_of("{}") } else { std.json.Value.Null }
+    if !old.is_object() { return .Err("$path does not define MCP server \"${one_line(name)}\"") }
+    let keeps_usual = serum.mcp.is_override(old)
+    let entry = old
+    if change.enabled is .Some(on) {
+        entry = serum.mcp.with_member(entry, "enabled", if on && !keeps_usual { .None } else { .Some(json_of("$on")) })
+    }
+    if change.exposure is .Some(exposure) {
+        entry = serum.mcp.with_member(entry, "exposure", if exposure == serum.mcp.Exposure.Codemode && !keeps_usual { .None } else { .Some(json_of("\"${exposure.name()}\"")) })
+    }
+    .Ok(serum.mcp.with_member(servers, name, .Some(entry)))
+}
+
+/// Saves `change` in the file at `path`, or says why that can't be.
+fn save_change(path: str, name: str, change: ServerChange, adds: bool) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let is_there = std.sys.Fs.exists(path) ?? true
+    if !is_there && !adds { return .Some("$path does not define MCP server \"${one_line(name)}\"") }
+    if !is_there { std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/") ?? () }
+    let wrong: str = ""
+    let _ = server_file(path).change("mcpServers") { now =>
+        match changed_entries(now ?? json_of("{}"), name, change, adds, path) {
+            .Ok(new) => .Some(new.clone()),
+            .Err(why) => {
+                wrong = why.clone()
+                .None
+            }
+        }
+    } catch { serum.mcp.LoginTrouble { why } => return .Some(why) }
+    if wrong.is_empty() { .None } else { .Some(wrong) }
+}
+
+/// Saves `change` about the server `name` and does it at once. Gives why when it can't be saved. For a server that an
+/// extension brought it only counts in this conversation.
+fn Talk.change_server(mut t: Talk, name: str, change: ServerChange, in_project: bool) -> Option<str> needs { serum.mcp.Fleet, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let .Some((server, is_brought)) = t.servers.named(name) else { return .Some("This server is no longer configured.") }
+    if !is_brought {
+        let path = if in_project { project_servers_file(t.place.cwd) } else if !server.changed_in.is_empty() { server.changed_in.clone() } else { server.file.clone() }
+        if save_change(path, name, change, in_project) is .Some(why) { return .Some("Could not update $path: $why") }
+        if in_project { server.changed_in = path }
+    }
+    let new = match server.changed(change.as_json()) {
+        .Ok(new) => new.clone(),
+        .Err(why) => return .Some(why.clone()),
+    }
+    t.servers.replace(new, is_brought)
+    // One that nothing may use isn't started, as when the conversation began.
+    new.enabled = new.enabled && is_used(new)
+    serum.mcp.Fleet.put(new, !is_brought)
+    .None
+}
+
+/// The server `name`, and whether an extension brought it.
+fn TalkServers.named(s: TalkServers, name: str) -> Option<(serum.mcp.Server, bool)> {
+    for server in s.listed { if server.name == name { return .Some((server.clone(), false)) } }
+    for at in s.plan.fixed..s.plan.servers.len() { if s.plan.servers[at].name == name { return .Some((s.plan.servers[at].clone(), true)) } }
+    for server in s.changed { if server.name == name { return .Some((server.clone(), true)) } }
+    .None
+}
+
+/// Puts `new` in the place of the server with its name. Those that are off aren't in the plan.
+fn TalkServers.replace(mut s: TalkServers, new: serum.mcp.Server, is_brought: bool) {
+    if is_brought {
+        s.changed = s.changed.filter { server => server.name != new.name }
+        s.changed.push(new.clone())
+    } else {
+        s.listed = s.listed.map { server => if server.name == new.name { new.clone() } else { server.clone() } }
+    }
+    s.plan.fixed = std.num.min<u64>(s.plan.fixed, s.plan.servers.len())
+    let is_on = new.enabled && is_used(new)
+    if s.plan.servers.find_index({ server => server.name == new.name }) is .Some(at) {
+        if is_on {
+            s.plan.servers[at] = new.clone()
+            return
+        }
+        let _ = try s.plan.servers.remove(at)
+        if at < s.plan.fixed { s.plan.fixed -= 1 }
+    } else if is_on {
+        let (own, brought) = (s.plan.servers.slice(0, s.plan.fixed), s.plan.servers.slice(s.plan.fixed, s.plan.servers.len()))
+        if is_brought { brought.push(new.clone()) } else {
+            own.push(new.clone())
+            s.plan.fixed += 1
+        }
+        own.append_cloned(brought)
+        s.plan.servers = own
+    }
+}
+
+/// What can be done with `one` now, in pi's order, each with what the menu says.
+fn Talk.menu_acts(t: Talk, one: ListedServer, is_brought: bool) -> Vec<(MenuAct, str)> {
+    let server = one.server
+    let saved = if is_brought { "for this session" } else if !server.changed_in.is_empty() { "saved to the project mcp.json" } else if server.is_project { "saved to the project mcp.json" } else { "saved to the global mcp.json" }
+    let out: Vec<(MenuAct, str)> = []
+    if server.enabled {
+        if one.state is .Some(state) {
+            let signs_in = serum.mcp.client_of(server, t.servers.plan.environment).is_some()
+            if state.needs_sign_in && signs_in { out.push((MenuAct.SignIn, "Sign in · opens the browser")) }
+            if state.is_connected { out.push((MenuAct.Tools, "Tools · ${state.tools} offered")) }
+            if state.was_tried { out.push((MenuAct.Reconnect, "Reconnect")) }
+            if state.is_connected && signs_in { out.push((MenuAct.SignOut, "Sign out · deletes the stored credentials")) }
+        }
+        out.push((MenuAct.Exposure, "Exposure · ${server.exposure.name()}"))
+    }
+    let verb = if server.enabled { "Disable" } else { "Enable" }
+    out.push((MenuAct.Turn { on: !server.enabled, in_project: false }, "$verb · $saved"))
+    // A server for all projects can be changed for this one alone.
+    if !is_brought && !server.is_project && server.changed_in.is_empty() && t.trusted {
+        out.push((MenuAct.Turn { on: !server.enabled, in_project: true }, "$verb in this project · saved to the project mcp.json"))
+    }
+    out
+}
+
+fn ListedServer.details(one: ListedServer, is_brought: bool, said: str) -> str {
+    let server = one.server
+    let reach = match server.reach {
+        .Program { command, args, .. } => if args.is_empty() { command.clone() } else { "$command ${std.text.join(args, " ")}" },
+        .Address { url, .. } => url.clone(),
+    }
+    let lines: Vec<str> = ["MCP server ${one_line(server.name)}", one_line(reach), "${if is_brought { "extension" } else if server.is_project { "project" } else { "global" }}: ${one_line(server.file)}"]
+    if !server.changed_in.is_empty() { lines.push("project override: ${one_line(server.changed_in)}") }
+    lines.push("State: ${one.now().0}")
+    if !said.is_empty() { lines.push(one_line(said)) }
+    if one.state is .Some(state) && !state.is_connected && !state.needs_sign_in { for line in state.error.lines() { lines.push(one_line(line)) } }
+    std.text.join(lines, "\n")
+}
+
+/// Lets the user look after the servers until they leave. Gives what to say then, which is the list when there is nothing
+/// to choose.
+fn Talk.server_menu(mut t: Talk, mut interrupt: Interrupt) -> str needs { serum.extensions.Engine, Show, Inquiry, Hands, serum.mcp.Fleet, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    loop {
+        t.renew_servers()
+        let all = t.servers.in_order()
+        if all.is_empty() { return t.servers.listing() }
+        let title: Vec<str> = ["MCP servers"]
+        for problem in t.servers.problems { title.push("config: ${one_line(problem)}") }
+        let .Some(at) = choose_one(std.text.join(title, "\n"), all.map { one => "${one_line(one.0.server.name)} · ${one.0.now().0} · ${one.0.server.exposure.name()} · ${one_line(one.1)}" }, mut interrupt) else { return "" }
+        t.look_after(all[at].0.server.name.clone(), mut interrupt)
+        if interrupt.stopped { return "" }
+    }
+}
+
+/// The menu of one server, until the user goes back.
+fn Talk.look_after(mut t: Talk, name: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, Inquiry, Hands, serum.mcp.Fleet, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let said: str = ""
+    loop {
+        t.renew_servers()
+        let .Some((one, _)) = t.servers.all_now().filter({ one => one.0.server.name == name }).get_cloned(0) else { return }
+        let is_brought = if t.servers.named(name) is .Some(found) { found.1 } else { false }
+        let acts = t.menu_acts(one, is_brought)
+        let .Some(at) = choose_one(one.details(is_brought, said), acts.map { act => act.1.clone() }, mut interrupt) else { return }
+        said = match acts[at].0 {
+            .SignIn => t.about_servers("login $name", mut interrupt),
+            .SignOut => t.about_servers("logout $name", mut interrupt),
+            // How it went stands in the state.
+            .Reconnect => {
+                let _ = t.servers.connect_again(name, interrupt.token())
+                ""
+            },
+            .Tools => {
+                show_server_tools(one.server, mut interrupt)
+                ""
+            },
+            .Exposure => t.choose_exposure(one.server, is_brought, mut interrupt),
+            .Turn { on, in_project } => {
+                let why = t.change_server(name, ServerChange { enabled: .Some(on) }, in_project) ?? ""
+                if on && why.is_empty() { wait_for_server(name, mut interrupt) }
+                why
+            },
+        }
+        if interrupt.stopped { return }
+    }
+}
+
+fn Talk.choose_exposure(mut t: Talk, server: serum.mcp.Server, is_brought: bool, mut interrupt: Interrupt) -> str needs { Inquiry, serum.mcp.Fleet, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let place = if is_brought { "Applies to this session; the server is registered by ${one_line(server.file)}." } else { "Saved to ${one_line(if server.changed_in.is_empty() { server.file } else { server.changed_in })}." }
+    let options = EXPOSURES.to_vec().map { one => "${if one.0 == server.exposure { "✓ " } else { "  " }}${one.0.name()} · ${one.1}" }
+    let .Some(at) = choose_one("Exposure of ${one_line(server.name)}\n$place", options, mut interrupt) else { return "" }
+    let wanted = EXPOSURES[at].0
+    if wanted == server.exposure { return "" }
+    t.change_server(server.name, ServerChange { exposure: .Some(wanted) }, false) ?? ""
+}
+
+/// Every tool of `server`, and how it is offered when that isn't as the others are.
+fn show_server_tools(server: serum.mcp.Server, mut interrupt: Interrupt) needs { Inquiry, serum.mcp.Fleet } {
+    let what = "unreachable"
+    for (exposure, about) in EXPOSURES { if exposure == server.exposure { what = about.clone() } }
+    let own = if server.tool_exposure.is_empty() { "" } else { "\nSome tools override it with toolExposure." }
+    let tools = serum.mcp.Fleet.tools().filter({ tool => tool.server == server.name }).map { tool =>
+        let exposure = serum.mcp.exposure_of(server, tool.tool)
+        let about = one_line(tool.description.split("\n")[0])
+        "${one_line(tool.tool)}${if exposure == server.exposure { "" } else { " [${exposure.name()}]" }}${if about.is_empty() { "" } else { " · $about" }}"
+    }
+    let _ = choose_one("Tools of ${one_line(server.name)}\nExposure ${server.exposure.name()}: $what$own", tools, mut interrupt)
+}
+
+fn wait_for_server(name: str, mut interrupt: Interrupt) needs { serum.mcp.Fleet, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    let end = std.sys.Clock.now() + MENU_WAIT_MS * 1_000_000
+    while serum.mcp.Fleet.states().any({ state => state.server == name && !state.was_tried }) && std.sys.Clock.now() < end {
+        if !interrupt.wait(STARTUP_LOOK_MS) { return }
+    }
+}

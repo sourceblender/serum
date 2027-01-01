@@ -1,0 +1,176 @@
+/// The menu of `/mcp` (pi `mcp-manager-view.test.ts` and `config-schemas.test.ts`).
+namespace serum
+
+/// Chooses from each list the option that begins like the next of `steps`, and leaves when there are no more, or for one
+/// that is empty. Notes every list. `!` before a step says that it isn't there.
+layer Inquiry.Steps(steps: std.sync.Shared<std.sync.Mutex<Vec<str>>>, asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Inquiry {
+    fn ask(what: serum.extensions.Ask, _hidden: bool, mut _interrupt: Interrupt) -> serum.extensions.Reply {
+        let .Choose { title, options } = what else { return .Cancelled }
+        asked.with_mutex { all => all.push("$title\n> ${std.text.join(options, "\n> ")}") }
+        let next = steps.with_mutex { all => if all.is_empty() { "" } else { all.remove(0) ?? "" } }
+        if next.is_empty() { return .Cancelled }
+        for option in options { if option.starts_with(next) { return .Chosen(option.clone()) } }
+        asked.with_mutex { all => all.push("nothing begins with $next") }
+        .Cancelled
+    }
+}
+
+struct MenuRun {
+    /// What each list showed.
+    lists: Vec<str> = [],
+    /// The tools of each server afterwards, as the model gets them.
+    tools: str = "",
+    global: str = "",
+    project: str = "",
+}
+
+/// Opens `/mcp` in a project, with `global` and `project` as the servers in the two files, and goes through `steps`.
+fn mcp_menu(global: str, project: str, steps: Vec<str>, trusted: bool = true, extension: str = "", ruin: str = "") -> MenuRun needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk, NoSession } {
+    let home = std.r#test.TempDir.with_prefix("serum-mcp-menu")?
+    defer { let _ = try home.close() }
+    let (folder, work) = (std.path.join(home.path(), ".serum/agent"), std.path.join(home.path(), "work"))
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.make_dir_all(std.path.join(work, ".serum"))?
+    let (own_file, project_file) = (std.path.join(folder, "mcp.json"), std.path.join(work, ".serum/mcp.json"))
+    std.sys.write_text(own_file, "{\"mcpServers\":{$global},\"keep\":1}")?
+    if !project.is_empty() { std.sys.write_text(project_file, "{\"mcpServers\":{$project}}")? }
+    let extensions: Vec<str> = []
+    if !extension.is_empty() {
+        extensions.push(std.path.join(home.path(), "serves.ts"))
+        std.sys.write_text(extensions[0], extension)?
+    }
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    let asked = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let left = std.sync.Shared.new_mutex<Vec<str>>(steps.clone())
+    defer std.sync.Shared.release_mutex(move left)
+    let trouble = std.sync.Shared.new_mutex<str>("")
+    defer std.sync.Shared.release_mutex(move trouble)
+    let done: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move done)
+    let run = MenuRun {}
+    provide {
+        std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Fetch.Offline, serum.signer.Signer.None,
+        serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.ForMembers, serum.mcp.Desk.Simple, Config.Fixed(small_config()),
+        Show.Troubles(trouble), Hands.Pretend("", done), Inquiry.Steps(left, asked),
+    } {
+        let options = RunOptions { overrides: small_config(), extensions, session: SessionAsk { unsaved: true }, trust: TrustAsk { given: .Some(trusted) } }
+        let talk = open_talk(options, .Some(pick_session(options.session, serum.tools.Place { cwd: work.clone(), home: home.path().clone() })?))?
+        if !ruin.is_empty() { std.sys.write_text(own_file, ruin)? }
+        provide { serum.mcp.Fleet.Live(talk.servers.plan.clone()) } {
+            let interrupt = Interrupt.watch()?
+            let over = std.tasks.CancelSource.new()
+            defer over.close()
+            scope {
+                let token = over.token()
+                let following = fork { serum.mcp.Fleet.follow(token) }
+                serum.mcp.Fleet.connect(.None)
+                let _ = talk.about_servers("", mut interrupt)
+                talk.take_tools(.None, mut interrupt)
+                over.cancel()
+                following.join_ok()
+            }
+            let _ = interrupt.close()?
+        }
+        run.tools = std.text.join(talk.tools.map({ tool => tool.name.clone() }).filter { name => serum.mcp.is_mcp_tool(name) }, " ")
+    }
+    run.lists = asked.with_mutex { all => all.map { one => one.replace(home.path(), "~") } }
+    run.global = std.sys.Fs.read_text(own_file)?
+    run.project = std.sys.Fs.read_text(project_file) ?? ""
+    run
+}
+
+test "what /mcp saves is what pi saves, and the rest of the file stays" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp-save")?
+        defer { let _ = try folder.close() }
+        let path = std.path.join(folder.path(), "mcp.json")
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/serum/test_data/pi_server_changes.jsonl")?.lines() {
+            let one = json(line)
+            let (before, after) = (saved_text(one, "before"), saved_text(one, "after"))
+            if before.is_empty() { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? } } else { std.sys.write_text(path, before)? }
+            let change = ServerChange {}
+            if one.get_view("enabled") is .Some(on) { change.enabled = on.as_bool() }
+            for (exposure, _) in EXPOSURES { if saved_text(one, "exposure") == exposure.name() { change.exposure = .Some(exposure) } }
+            let adds = field_value(one, "override").as_bool() ?? false
+            let why = save_change(path, "one", change, adds) ?? ""
+            std.test.assert_eq_str("why, line $count", why.replace(path, "FILE"), saved_text(one, "error"))
+            let now = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+            std.test.assert_eq_str("line $count", now, after)
+            count += 1
+        }
+        assert count == 188
+    }
+}
+
+test "the menu of /mcp turns a server off and on again, and saves that" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let one = "\"docs\":${docs_entry("/dev/null")}"
+        let off = mcp_menu(one, "", ["docs", "Disable ·"])?
+        std.test.assert_eq_str("list", off.lists[0], "MCP servers\n> docs · connected · 4 tools · direct · global")
+        let options = off.lists[1].split("\n> ")
+        assert off.lists[1].starts_with("MCP server docs\n/bin/sh -c") && off.lists[1].contains("global: ~/.serum/agent/mcp.json\nState: connected · 4 tools")
+        std.test.assert_eq_str("options", std.text.join(options.slice(1, options.len()), "|"), "Tools · 4 offered|Reconnect|Exposure · direct|Disable · saved to the global mcp.json|Disable in this project · saved to the project mcp.json")
+        assert off.lists[2].contains("State: disabled") && off.lists[2].ends_with("\n> Enable · saved to the global mcp.json\n> Enable in this project · saved to the project mcp.json")
+        assert off.tools.is_empty() && off.global.contains("\"enabled\": false") && off.global.contains("\"keep\": 1") && off.project.is_empty()
+        std.test.assert_eq_str("list after", off.lists[3], "MCP servers\n> docs · disabled · direct · global")
+
+        let on = mcp_menu("\"docs\":${docs_entry("/dev/null", "0", "\"exposure\":\"direct\",\"enabled\":false")}", "", ["docs", "Enable ·"])?
+        std.test.assert_eq_str("tools", on.tools, "mcp__docs__add mcp__docs__slow mcp__docs__fail mcp__docs__hang")
+        assert !on.global.contains("enabled") && on.lists[2].contains("State: connected · 4 tools")
+    }
+}
+
+test "the menu of /mcp changes how tools are offered, and shows them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let r = mcp_menu("\"docs\":${docs_entry("/dev/null", "0", "\"toolExposure\":{\"hang\":\"hidden\"}")}", "", ["docs", "Tools", "", "Exposure", "  direct"])?
+        assert r.lists[2].starts_with("Tools of docs\nExposure codemode: called from codemode scripts, which find them with api()\nSome tools override it with toolExposure.\n> add")
+        assert r.lists[4].starts_with("Exposure of docs\nSaved to ~/.serum/agent/mcp.json.\n> ✓ codemode · called from codemode scripts")
+        assert r.lists[5].contains("\n> Exposure · direct\n") && r.global.contains("\"exposure\": \"direct\"")
+        std.test.assert_eq_str("tools", r.tools, "mcp__docs__add mcp__docs__slow mcp__docs__fail")
+        // The one it has already changes nothing.
+        let same = mcp_menu("\"docs\":${docs_entry("/dev/null")}", "", ["docs", "Exposure", "✓ direct"])?
+        assert same.global.ends_with(",\"keep\":1}") && !same.tools.is_empty()
+    }
+}
+
+test "the menu of /mcp turns a server off for one project, if that's trusted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let one = "\"docs\":${docs_entry("/dev/null")}"
+        let r = mcp_menu(one, "", ["docs", "Disable in this project"])?
+        std.test.assert_eq_str("project", r.project, "{\n  \"mcpServers\": {\n    \"docs\": {\n      \"enabled\": false\n    }\n  }\n}\n")
+        assert r.tools.is_empty() && r.global.ends_with(",\"keep\":1}")
+        assert r.lists[2].contains("project override: ~/work/.serum/mcp.json\nState: disabled") && r.lists[2].ends_with("\n> Enable · saved to the project mcp.json")
+        // From then on that file has the last word, also with what is usual.
+        let back = mcp_menu(one, "\"docs\":{\"enabled\":false}", ["docs", "Enable"])?
+        assert back.project.contains("\"enabled\": true") && back.global.ends_with(",\"keep\":1}") && !back.tools.is_empty()
+        // Nothing of a project that nobody trusts is read or written.
+        let stranger = mcp_menu(one, "\"docs\":{\"enabled\":false}", ["docs", "Disable in this project"], false)?
+        assert stranger.lists[2] == "nothing begins with Disable in this project" && !stranger.tools.is_empty()
+        std.test.assert_eq_str("not trusted", stranger.project, "{\"mcpServers\":{\"docs\":{\"enabled\":false}}}")
+    }
+}
+
+test "the menu of /mcp changes a server of an extension for this conversation only" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let extension = "export default function (pi) { pi.registerMcpServer(\"docs\", ${docs_entry("/dev/null")}); }"
+        let r = mcp_menu("", "", ["docs", "Disable", "Enable", "Exposure", "  deferred", "Disable"], true, extension)?
+        assert r.lists[1].contains("extension: ") && r.lists[1].ends_with("\n> Disable · for this session")
+        assert r.lists[2].ends_with("State: disabled\n> Enable · for this session") && r.lists[3].contains("State: connected · 4 tools")
+        assert r.lists[4].contains("Applies to this session; the server is registered by ") && r.lists[5].contains("\n> Exposure · deferred\n")
+        assert r.tools.is_empty() && r.lists[6].ends_with("State: disabled\n> Enable · for this session")
+        std.test.assert_eq_str("file", r.global, "{\"mcpServers\":{},\"keep\":1}")
+    }
+}
+
+test "the menu of /mcp changes nothing when it can't save" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let one = "\"docs\":${docs_entry("/dev/null")}"
+        let gone = mcp_menu(one, "", ["docs", "Disable ·"], true, "", "{\"mcpServers\":{}}")?
+        assert gone.lists[2].contains("State: connected · 4 tools\nCould not update ~/.serum/agent/mcp.json: ~/.serum/agent/mcp.json does not define MCP server \"docs\"")
+        assert gone.global == "{\"mcpServers\":{}}" && !gone.tools.is_empty()
+        let broken = mcp_menu(one, "", ["docs", "Exposure", "  deferred"], true, "", "{nonsense")?
+        assert broken.lists[3].contains("Could not update ~/.serum/agent/mcp.json: ") && broken.global == "{nonsense" && !broken.tools.is_empty()
+    }
+}

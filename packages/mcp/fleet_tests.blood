@@ -398,3 +398,70 @@ fn is_running(number: str) -> bool needs { std.sys.Process } {
         std.sys.IoError { .. } => false,
     }
 }
+
+test "mcp fleet: the user turns servers off and on, and a change of extensions leaves those alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let (own_log, late_log) = (std.path.join(folder.path(), "own"), std.path.join(folder.path(), "late"))
+        let (own, late, brought) = (program("own", ONE_TOOL, own_log), program("late", ONE_TOOL, late_log), program("brought", ONE_TOOL, "/dev/null"))
+        let plan = Plan { servers: [own.clone(), brought.clone()], environment: [("PATH", "/usr/bin:/bin")], fixed: 1, version: 1 }
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        provide { Fleet.Live(plan) } {
+            scope {
+                let token = stop.token()
+                let following = fork { Fleet.follow(token) }
+                Fleet.connect(.None)
+                std.test.assert_eq_str("", until_tools("own brought"), "own brought")
+                // Another way to offer the tools keeps the connection.
+                Fleet.put(Server { exposure: Exposure.Direct, ..own.clone() }, true)
+                assert Fleet.tools()[0].exposure == Exposure.Direct
+                // Off: its tools are gone at once, and the program soon.
+                Fleet.put(Server { enabled: false, ..own.clone() }, true)
+                std.test.assert_eq_str("", until_tools("brought"), "brought")
+                std.test.assert_eq_str("", outcome("own", "wait", "{}"), "Broken: there is no MCP server \"own\"")
+                until_heard(own_log, "gone")
+                assert heard_by(own_log).contains("gone") && heard_by(own_log).split("\"initialize\"").len() == 2
+                // On again, and one that was off from the start.
+                Fleet.put(own, true)
+                Fleet.put(late, true)
+                std.test.assert_eq_str("", until_tools("brought own late"), "brought own late")
+                // Both are the user's, and the one of an extension as they left it.
+                Fleet.put(Server { exposure: Exposure.Hidden, ..brought.clone() }, false)
+                Fleet.change(2, [brought.clone()])
+                assert Fleet.tools().filter({ tool => tool.server == "brought" }).is_empty()
+                Fleet.change(3, [])
+                std.test.assert_eq_str("", std.text.join(Fleet.states().map { state => state.server.clone() }, " "), "own late")
+                std.test.assert_eq_str("", until_tools("own late"), "own late")
+                assert heard_by(own_log).split("\"initialize\"").len() == 3 && !heard_by(late_log).contains("gone")
+                stop.cancel()
+                following.join_ok()
+            }
+        }
+    }
+}
+
+test "mcp fleet: a call to a server that the user turns off ends, and says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        let quiet = Server { timeout_ms: 30_000, ..program("quiet", r#"echo $$ >>"$1"; exec sleep 30"#, log) }
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        provide { Fleet.Live(Plan { servers: [quiet.clone()], environment: [("PATH", "/usr/bin:/bin")] }) } {
+            scope {
+                let waiting = fork { outcome("quiet", "wait", "{}") }
+                until_heard(log, "\n")
+                let token = stop.token()
+                let following = fork { Fleet.follow(token) }
+                Fleet.put(Server { enabled: false, ..quiet.clone() }, true)
+                std.test.assert_eq_str("", waiting.join_ok(), "Broken: MCP server \"quiet\" was turned off or changed")
+                assert has_ended(heard_by(log).trim())
+                stop.cancel()
+                following.join_ok()
+            }
+        }
+    }
+}
