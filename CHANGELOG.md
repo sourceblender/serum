@@ -69,6 +69,7 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   or press Ctrl+End to follow new output, even after resizing.
   The first click on an auto-hidden track reveals it without scrolling.
   Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
+- Click in a prompt to position the cursor, or click an autocomplete row to insert it without submitting.
 - Long prompts scroll with the cursor. The top and bottom borders show how many
   rows are hidden on each side.
 - Remap or disable chat editor and completion menu shortcuts in
