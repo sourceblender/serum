@@ -10,7 +10,8 @@ layer serum.ai.Fetch.Router(answers: Vec<(str, u16, str)>, asked: std.sync.Chann
                 return if status == 0 { serum.ai.Fetched { failure: .Some(body.clone()) } } else { serum.ai.Fetched { status, body: body.clone() } }
             }
         }
-        serum.ai.Fetched { status: 404 }
+        // A router says something about each of its models.
+        if request.url.contains("autoload=false") { serum.ai.Fetched { status: 200, body: "{}" } } else { serum.ai.Fetched { status: 404 } }
     }
 }
 
@@ -162,6 +163,53 @@ test "what a model said while it ran is kept for when it doesn't, and the list f
         let (off, _) = ask_box([("/models", 0, "connection refused")])
         assert ids(off) == ["new", "q"] && !off.live && levels_of(off.models[1]) == levels_of(first.models[0])
         assert off.failure == .Some("Could not reach llama.cpp server at $BOX: connection refused")
+    }
+}
+
+test "half an answer says so and doesn't take the place of a whole one" {
+    let list = r#"{"data":[{"id":"q","status":{"value":"loaded"}},{"id":"rests","status":{"value":"unloaded"}}]}"#
+    let gone = "Could not reach llama.cpp server at $BOX: reset"
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env()?) } {
+        // Nobody knows yet whether `rests` can be used.
+        let (first, _) = ask_box([("/models", 200, list.clone()), ("/props", 0, "reset")])
+        assert ids(first) == ["q"] && first.failure == .Some(gone.clone()) && !first.live && first.refreshed_at.is_none()
+        let (whole, _) = ask_box([("/models", 200, list.clone()), ("/props", 200, r#"{"models_autoload":true}"#), ("autoload=false", 200, GRADED_PROPS)])
+        assert ids(whole) == ["q", "rests"] && whole.live && whole.failure.is_none()
+        let (half, _) = ask_box([("/models", 200, list.clone()), ("/props", 0, "reset")])
+        assert ids(half) == ["q", "rests"] && half.failure == .Some(gone.clone()) && !half.live
+        // One model that doesn't answer thinks as it did, and brings back none that the router won't load.
+        let (quiet, _) = ask_box([("/models", 200, list.clone()), ("/props", 200, r#"{"models_autoload":false}"#), ("autoload=false", 0, "reset")])
+        assert ids(quiet) == ["q"] && quiet.failure == .Some(gone) && levels_of(quiet.models[0]) == levels_of(whole.models[0])
+        // The whole list is the one that was kept.
+        assert ids(ask_box([], Refresh.Never).0) == ["q", "rests"]
+        let (shorter, _) = ask_box([("/models", 200, list), ("/props", 200, r#"{"models_autoload":false}"#)])
+        assert ids(shorter) == ["q"] && shorter.failure.is_none() && ids(ask_box([], Refresh.Never).0) == ["q"]
+    }
+}
+
+test "a key only goes to the server it was given for" {
+    let other = "http://10.0.0.5:1"
+    // What the file says, then who is asked with which key, and what goes along with a prompt: Serum's own or the file's.
+    let cases: Vec<(str, str, str, str)> = [
+        (r#"{"apiKey":"file"}"#, BOX.clone(), "file", ""),
+        (r#"{"baseUrl":"http://10.0.0.5:1/v1","apiKey":"file"}"#, other.clone(), "file", ""),
+        (r#"{"baseUrl":"http://10.0.0.5:1/v1"}"#, other.clone(), "", "local"),
+        (r#"{"baseUrl":"http://10.0.0.5:1/v1","apiKey":"!exit 1"}"#, other.clone(), "", ""),
+        (r#"{"baseUrl":"http://192.168.1.9:9931/v1"}"#, BOX.clone(), "env", "env"),
+        (r#"{"modelOverrides":{"q":{"contextWindow":77}}}"#, BOX.clone(), "env", "env"),
+    ]
+    for (settings, server, asked_with, sent) in cases {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env([("LLAMA_API_KEY", "env")])?) } {
+            let file = with_provider("llama.cpp", settings)
+            let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+            let found = provide { serum.ai.Fetch.Router([("/models", 200, r#"{"data":[{"id":"q","status":{"value":"loaded"}}]}"#)], asked) } { load_llama(Refresh.Now, file) } ?? Catalog { provider: "nobody" }
+            for request in std.sync.Channel.into_vec(move asked) {
+                assert request.url.starts_with("$server/") && request.api_key == asked_with
+            }
+            let config = reach(found.models[0], LiteLLMConfig {}, "", file).config
+            std.test.assert_eq_str(settings, "${config.api_base} ${config.api_key}", "$server/v1 $sent")
+            assert config.allow_http && config.allow_private_ips
+        }
     }
 }
 

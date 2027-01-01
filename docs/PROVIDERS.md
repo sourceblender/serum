@@ -187,7 +187,8 @@ and unloaded ones too when the router loads them by itself. the context, the thi
 takes images come from the server. when it's off you get the last list and the reason.
 
 loading, unloading and downloading models (Pi's `/llama`) isn't here yet, and neither is classifying with them.
-to change a fact of one of its models, use `llama.cpp` as the provider in `models.json`.
+to change a fact of one of its models, use `llama.cpp` as the provider in `models.json`. a `baseUrl` there goes
+before `LLAMA_BASE_URL`, and `LLAMA_API_KEY` is never sent to it unless it's the same server.
 
 ## naming a model
 

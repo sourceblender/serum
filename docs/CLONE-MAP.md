@@ -790,6 +790,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - It's built in and not an extension, so there is nothing to turn off. Without an address nothing is asked.
   - A loaded model that doesn't answer about its template stays in the list, thinking as it did before. In pi the whole
     list fails.
+  - When the router doesn't say whether it loads models by itself, those that were usable stay, the reason is shown and
+    the saved list isn't replaced. pi drops them without a word.
+  - `LLAMA_API_KEY` only goes to the server of `LLAMA_BASE_URL`. An address in `models.json` is asked for its models too.
   - The saved list belongs to one address and one key.
   - An address that isn't `http://` or `https://` is named and doesn't stop the program.
   Not here yet: `/login llama.cpp`, `/llama` with loading and downloading, and classifying.

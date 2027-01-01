@@ -62,19 +62,27 @@ fn without_slashes(text: str) -> str {
     text[..end].clone()
 }
 
-/// The server of `LLAMA_BASE_URL`, with the key of `models.json` or else of `LLAMA_API_KEY`. A command isn't run
-/// just to list models.
+/// The server to ask. An address in `models.json` goes before `LLAMA_BASE_URL`, and a key only goes to the server it
+/// was given for. A command isn't run just to list models.
 fn llama_server(file: ModelsFile) -> Option<LlamaServer> needs { std.sys.Env } {
-    let url = llama_address(std.sys.Env.var("LLAMA_BASE_URL") ?? "") ?? return .None
+    let written = file.address_for(serum.ai.Model { id: "", provider: LLAMA })
+    let url = llama_address(if written.is_empty() { std.sys.Env.var("LLAMA_BASE_URL") ?? "" } else { written }) ?? return .None
     let own = file.key_for(LLAMA)
-    let filled = try serum.mcp.filled_text(own, "", std.sys.Env.vars())
-    let key = if own.is_empty() || own.starts_with("!") { std.sys.Env.var("LLAMA_API_KEY") ?? "" } else { filled.ok() ?? "" }
-    .Some(LlamaServer { url, key })
+    if own.is_empty() || own.starts_with("!") {
+        return .Some(LlamaServer { url, key: llama_env_key(url) })
+    }
+    .Some(LlamaServer { url, key: (try serum.mcp.filled_text(own, "", std.sys.Env.vars())).ok() ?? "" })
 }
 
-/// What goes along with a request. A server that wants no key gets a word, as from pi.
-fn llama_key() -> ProviderKey needs { std.sys.Env } {
-    let key = std.sys.Env.var("LLAMA_API_KEY") ?? ""
+/// `LLAMA_API_KEY`, when `url` is at `LLAMA_BASE_URL`.
+fn llama_env_key(url: str) -> str needs { std.sys.Env } {
+    let its = llama_address(std.sys.Env.var("LLAMA_BASE_URL") ?? "")
+    if its.is_some() && its == llama_address(url) { std.sys.Env.var("LLAMA_API_KEY") ?? "" } else { "" }
+}
+
+/// What goes along with a request to `url`. A server that wants no key gets a word, as from pi.
+fn llama_key(url: str) -> ProviderKey needs { std.sys.Env } {
+    let key = llama_env_key(url)
     ProviderKey { key: if key.is_empty() { "local" } else { key } }
 }
 
@@ -95,13 +103,15 @@ fn load_llama(refresh: Refresh, file: ModelsFile) -> Option<Catalog> needs { ser
     }
     if refresh != Refresh.Never {
         try {
-            let models = ask_llama(server, saved)?
-            catalog = Catalog {
-                provider: LLAMA,
-                models: models.map { model => model.as_model(server.url) },
-                live: true,
-                refreshed_at: .Some(now),
-                failure: save_llama_list(path, LlamaList { source: server.url.clone(), key_mark: key_mark(server.key, server.url), checked_at: now, models: models.clone() }),
+            let (models, missing) = ask_llama(server, saved)?
+            catalog.models = models.map { model => model.as_model(server.url) }
+            if missing.is_some() {
+                // Half an answer doesn't take the place of a whole one.
+                catalog.failure = missing
+            } else {
+                catalog.live = true
+                catalog.refreshed_at = .Some(now)
+                catalog.failure = save_llama_list(path, LlamaList { source: server.url.clone(), key_mark: key_mark(server.key, server.url), checked_at: now, models: models.clone() })
             }
         } catch {
             serum.ai.DiscoveryFailed { message } => catalog.failure = .Some(message),
@@ -178,8 +188,9 @@ fn LlamaServer.get(server: LlamaServer, path: str) -> std.json.Value needs { ser
     said
 }
 
-/// The models that can be used now, those that run first. `before` has what they last said of themselves.
-fn ask_llama(server: LlamaServer, before: LlamaList) -> Vec<LlamaModel> needs { serum.ai.Fetch } fails { serum.ai.DiscoveryFailed } {
+/// The models that can be used now, those that run first, and why something about them is missing. `before` has what
+/// they last said of themselves.
+fn ask_llama(server: LlamaServer, before: LlamaList) -> (Vec<LlamaModel>, Option<str>) needs { serum.ai.Fetch } fails { serum.ai.DiscoveryFailed } {
     let list = server.get("/models")?.get("data") ?? std.json.Value.Null
     if !list.is_array() {
         fail serum.ai.DiscoveryFailed { message: "llama.cpp returned an invalid model catalog" }
@@ -193,10 +204,16 @@ fn ask_llama(server: LlamaServer, before: LlamaList) -> Vec<LlamaModel> needs { 
         entries.push(entry)
     }
     // A model that isn't loaded can be used when the router loads it by itself.
-    let loads_itself = false
+    let (loads_itself, unsure) = (false, false)
+    let missing: Option<str> = .None
     if entries.any({ entry => status_of(entry) == "unloaded" }) {
-        let props = (try server.get("/props")).ok() ?? std.json.Value.Null
-        loads_itself = serum.ai.field_flag(props, "models_autoload") ?? false
+        match try server.get("/props") {
+            .Ok(props) => loads_itself = serum.ai.field_flag(props, "models_autoload") ?? false,
+            .Err(why) => {
+                unsure = true
+                missing = .Some(why.message.clone())
+            }
+        }
     }
     let out: Vec<(bool, LlamaModel)> = []
     for entry in entries {
@@ -204,7 +221,9 @@ fn ask_llama(server: LlamaServer, before: LlamaList) -> Vec<LlamaModel> needs { 
         let status = status_of(entry)
         let runs = status == "loaded" || status == "sleeping"
         let has_failed = serum.ai.field_flag(entry.get("status") ?? std.json.Value.Null, "failed") ?? false
-        let is_usable = runs || (loads_itself && status == "unloaded" && !has_failed)
+        // While nobody knows whether it loads them, those that were usable still are.
+        let can_load = loads_itself || (unsure && before.models.any { model => model.id == id })
+        let is_usable = runs || (can_load && status == "unloaded" && !has_failed)
         let gives = entry.get("architecture") ?? std.json.Value.Null
         let makes = words_in(gives, "output_modalities")
         // One that only decides can't write.
@@ -221,9 +240,9 @@ fn ask_llama(server: LlamaServer, before: LlamaList) -> Vec<LlamaModel> needs { 
             // A sleeping model answers this without waking up. Without an answer it's as it was.
             let name = ""
             std.url.encode_component(mut name, id)
-            let asked = try server.get("/props?model=$name&autoload=false")
-            if asked is .Ok(props) {
-                known.thinking = llama_thinking(props)
+            match try server.get("/props?model=$name&autoload=false") {
+                .Ok(props) => known.thinking = llama_thinking(props),
+                .Err(why) => missing = .Some(why.message.clone()),
             }
         }
         known.context = llama_context(entry, known.context)
@@ -242,7 +261,7 @@ fn ask_llama(server: LlamaServer, before: LlamaList) -> Vec<LlamaModel> needs { 
             std.text.cmp(std.text.lower(a.1.id), std.text.lower(b.1.id))
         }
     }
-    out.map { pair => pair.1.clone() }
+    (out.map { pair => pair.1.clone() }, missing)
 }
 
 fn status_of(entry: std.json.Value) -> str {
