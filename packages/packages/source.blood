@@ -1,0 +1,202 @@
+/// Where a package is from: npm, a git repository or a folder (pi `core/package-manager.ts` and `utils/git.ts`).
+/// Adapted from pi-blood's `pkg_source.blood` at `29ad5c4`.
+namespace serum.packages
+
+@derive(std.Eq, std.Show)
+pub enum Source {
+    Npm(NpmSource),
+    Git(GitSource),
+    /// A file or folder, as someone wrote it.
+    Local(str),
+}
+
+@derive(std.Eq, std.Show)
+pub struct NpmSource {
+    /// What npm takes: the name, with the version if there is one.
+    pub spec: str,
+    pub name: str,
+    /// What follows the `@`: a version, a range or a tag.
+    pub version: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Show)
+pub struct GitSource {
+    /// What `git clone` takes.
+    pub repo: str,
+    pub host: str,
+    /// The repository on that host, such as `user/repo`.
+    pub path: str,
+    /// A branch, tag or commit.
+    pub ref: Option<str> = .None,
+}
+
+pub fn read_source(text: str) -> Source {
+    if text.starts_with("npm:") {
+        return Source.Npm(read_npm(serum.schema.js_trimmed(text[4..])))
+    }
+    if !is_local(text) {
+        if read_git(text) is .Some(git) {
+            return Source.Git(git)
+        }
+    }
+    Source.Local(text.clone())
+}
+
+/// Whether the user chose one version, which updates leave alone.
+pub fn Source.is_pinned(source: Source) -> bool {
+    match source {
+        .Npm(npm) => read_version(npm.version ?? "").is_some(),
+        .Git(git) => git.ref.is_some(),
+        .Local(_) => false,
+    }
+}
+
+/// The same for every way to write a package. None for a local one, which depends on where its path starts.
+pub fn Source.identity(source: Source) -> Option<str> {
+    match source {
+        .Npm(npm) => .Some("npm:${npm.name}"),
+        .Git(git) => .Some("git:${git.host}/${git.path}"),
+        .Local(_) => .None,
+    }
+}
+
+fn is_local(text: str) -> bool {
+    let trimmed = serum.schema.js_trimmed(text)
+    for start in ["npm:", "git:", "github:", "http:", "https:", "ssh:", "builtin:"] {
+        if trimmed.starts_with(start) {
+            return false
+        }
+    }
+    true
+}
+
+fn read_npm(spec: str) -> NpmSource {
+    let from: u64 = if spec.starts_with("@") { 1 } else { 0 }
+    let at = spec.find_from("@", from) ?? spec.len()
+    if at == from || at + 1 >= spec.len() {
+        return NpmSource { spec: spec.clone(), name: spec.clone() }
+    }
+    NpmSource { spec: spec.clone(), name: spec[0..at].clone(), version: .Some(spec[at + 1..].clone()) }
+}
+
+/// Without `git:` in front, only whole URLs count.
+pub fn read_git(text: str) -> Option<GitSource> {
+    let trimmed = serum.schema.js_trimmed(text)
+    let has_prefix = trimmed.starts_with("git:")
+    let url = if has_prefix { serum.schema.js_trimmed(trimmed[4..]) } else { trimmed }
+    if !has_prefix && !is_whole_url(std.text.lower(url)) {
+        return .None
+    }
+    let (repo, ref) = split_ref(url)
+    let is_address = is_whole_url(repo) || repo.starts_with("git@")
+    let tries: Vec<(str, str)> = []
+    for start in ["", "https://"] {
+        let found = if start.is_empty() && is_address { repo.clone() } else { "https://$repo" }
+        if ref is .Some(name) {
+            tries.push(("$start$repo#$name", found.clone()))
+        }
+        tries.push(("$start$url", found))
+    }
+    for (address, found) in tries {
+        let known = read_known_host(address) ?? continue
+        if ref.is_some() && known.project.contains("@") {
+            continue
+        }
+        let named: Option<str> = if known.ref.is_empty() { ref.clone() } else { .Some(known.ref.clone()) }
+        return checked(found, known.host, "${known.user ?? "null"}/${known.project}", named)
+    }
+    read_other_host(repo, ref)
+}
+
+fn is_whole_url(text: str) -> bool {
+    for start in ["http://", "https://", "ssh://", "git://"] {
+        if text.starts_with(start) {
+            return true
+        }
+    }
+    false
+}
+
+fn read_other_host(repo: str, ref: Option<str>) -> Option<GitSource> {
+    if split_scp(repo) is .Some((host, path)) {
+        return checked(repo, host, path, ref)
+    }
+    if is_whole_url(repo) {
+        let address = read_address(repo) ?? return .None
+        return checked(repo, address.host, without_slashes(address.path), ref)
+    }
+    let slash = repo.find("/") ?? return .None
+    let host = repo[0..slash].clone()
+    if !host.contains(".") && host != "localhost" {
+        return .None
+    }
+    checked("https://$repo", host, repo[slash + 1..].clone(), ref)
+}
+
+/// None for a path that could leave the folder packages are kept in.
+fn checked(repo: str, host: str, path: str, ref: Option<str>) -> Option<GitSource> {
+    if path.starts_with("/") {
+        return .None
+    }
+    let plain = if path.ends_with(".git") { path[0..path.len() - 4].clone() } else { path.clone() }
+    if host.is_empty() || !plain.contains("/") || is_unsafe(host) || host.contains("/") || is_unsafe(plain) {
+        return .None
+    }
+    .Some(GitSource { repo: repo.clone(), host: host.clone(), path: plain, ref: ref.clone() })
+}
+
+fn is_unsafe(text: str) -> bool {
+    let plain = decoded(text) ?? return true
+    for one in [text.clone(), plain] {
+        if one.contains("\0") || one.contains("\\") || one.starts_with("/") || one.split("/").contains("..") {
+            return true
+        }
+    }
+    false
+}
+
+/// The host and path of `git@host:path`.
+fn split_scp(url: str) -> Option<(str, str)> {
+    if !url.starts_with("git@") {
+        return .None
+    }
+    let colon = url.find(":") ?? return .None
+    if colon == 4 || colon + 1 == url.len() {
+        return .None
+    }
+    .Some((url[4..colon].clone(), url[colon + 1..].clone()))
+}
+
+/// Splits off what follows the first `@` of the path.
+fn split_ref(url: str) -> (str, Option<str>) {
+    if split_scp(url) is .Some((host, path)) {
+        let (kept, ref) = split_at_sign(path) ?? return (url.clone(), .None)
+        return ("git@$host:$kept", .Some(ref))
+    }
+    if url.contains("://") {
+        let address = read_address(url) ?? return (url.clone(), .None)
+        let (kept, ref) = split_at_sign(without_slashes(address.path)) ?? return (url.clone(), .None)
+        address.path = tidy_path("/$kept")
+        let shown = address.show()
+        return (if shown.ends_with("/") { shown[0..shown.len() - 1].clone() } else { shown }, .Some(ref))
+    }
+    let slash = url.find("/") ?? return (url.clone(), .None)
+    let (kept, ref) = split_at_sign(url[slash + 1..].clone()) ?? return (url.clone(), .None)
+    ("${url[0..slash]}/$kept", .Some(ref))
+}
+
+fn split_at_sign(path: str) -> Option<(str, str)> {
+    let at = path.find("@") ?? return .None
+    if at == 0 || at + 1 == path.len() {
+        return .None
+    }
+    .Some((path[0..at].clone(), path[at + 1..].clone()))
+}
+
+fn without_slashes(path: str) -> str {
+    let out = path.clone()
+    while out.starts_with("/") {
+        out = out[1..].clone()
+    }
+    out
+}
