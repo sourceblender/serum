@@ -920,9 +920,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/mcp_chat.blood`, `Fleet.reconnect` in `packages/mcp/fleet.blood`: **`/mcp` in the chat**, with
   `login`, `logout` and `reconnect`, from the command in pi's `extensions/mcp/index.ts`. A server's name can be left out when
   it is clear; otherwise the chat asks. Different on purpose:
-  - `/mcp` alone prints the list, in pi's order and words: those that need a sign-in first, then failed ones. Pi opens a menu.
+  - `/mcp logout` connects again at once, so the server is seen to need a sign-in. Pi only leaves the connection.
   - With `--no-mcp` it says that MCP is off. Pi has no such command then, and the model gets the text.
-  Not here yet: that menu, with turning servers on and off and choosing what offers their tools; `/mcp` over RPC.
+  Not here yet: `/mcp` over RPC.
+- 2027-01-01 · `packages/serum/mcp_menu.blood`, `Fleet.put` in `packages/mcp/fleet.blood`: **the menu of `/mcp`**, from
+  `manage` in pi's `extensions/mcp/index.ts` and `updateMcpServerConfig` in its `config.ts`. It turns servers on and off, also
+  for one trusted project, and changes how their tools are offered. `test_data/pi_server_changes.jsonl` has 188 files that
+  pi's own function changed or refused; Serum writes the same bytes. Different on purpose:
+  - A list shows how things were when it opened. Pi's redraws itself while it's open.
+  - Numbers in the file stay as they were typed. Pi makes `2.5` of `2.50`.
+  - A server that an extension registers with `enabled: false` isn't in the list. Pi lists it as disabled.
 - 2026-12-31 · `packages/ai/model_settings.blood`: sampling fields of a model, from pi's `api/simple-options.ts`
   (`resolveSamplingParams`) and `core/provider-composer.ts`. `test_data/pi_sampling.jsonl` holds 396 requests of pi's own.
   Different on purpose: a `stream` other than true is a mistake in `models.json`. pi sends it, can't read the answer, and

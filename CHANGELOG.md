@@ -12,7 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
-- `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
+  project, to change how the model gets its tools, to sign in or out, or to connect again. `/mcp login`, `/mcp logout` and
+  `/mcp reconnect` do that without the menu.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
