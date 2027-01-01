@@ -915,8 +915,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When a server answers without a sign-in, `login` says so instead of "already signed in".
   - Port 0 in `callbackUrl` or `callbackPort` is any free port, and the service hears the real one. pi sends `:0`.
   - `--timeout` takes whole seconds, a day at most.
-  Not here yet: `-l` for the servers of a project, signing in from `/mcp`, and sending the key of one of Serum's own
+  Not here yet: `-l` for the servers of a project, and sending the key of one of Serum's own
   logins (`auth`).
+- 2027-01-01 · `packages/serum/mcp_chat.blood`, `Fleet.reconnect` in `packages/mcp/fleet.blood`: **`/mcp` in the chat**, with
+  `login`, `logout` and `reconnect`, from the command in pi's `extensions/mcp/index.ts`. A server's name can be left out when
+  it is clear; otherwise the chat asks. Different on purpose:
+  - `/mcp` alone prints the list, in pi's order and words: those that need a sign-in first, then failed ones. Pi opens a menu.
+  - With `--no-mcp` it says that MCP is off. Pi has no such command then, and the model gets the text.
+  Not here yet: that menu, with turning servers on and off and choosing what offers their tools; `/mcp` over RPC.
 - 2026-12-31 · `packages/ai/model_settings.blood`: sampling fields of a model, from pi's `api/simple-options.ts`
   (`resolveSamplingParams`) and `core/provider-composer.ts`. `test_data/pi_sampling.jsonl` holds 396 requests of pi's own.
   Different on purpose: a `stream` other than true is a mistake in `models.json`. pi sends it, can't read the answer, and
@@ -1503,6 +1509,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
   - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
     the first event.
+- 2027-01-01 · `mcp_call_lines` in `packages/serum/terminal_chat.blood`: **the chat names a call of an MCP tool as pi does**, from
+  `createMcpToolRenderers` in pi's `src/extensions/mcp/tools.ts`, with the words of the exported page.
+  - Not there yet: pi's opened row (`Ctrl+O`) has each argument on a line of its own, and its closed one cuts a long result.
 - 2027-01-01 · `packages/serum/export_page.blood`, `export_ansi.blood`, `export_template.blood` and `packages/sessions/export.blood`, **a
   conversation as a page or as JSONL** (`/export`, `export_html` in RPC), from pi's `core/export-html`, `core/session-export.ts` and
   `createMcpToolRenderers` at `65caf26a5a`. The page is pi's own, put together by `packages/serum/vendor/export/bundle_export.mjs`. The paths after
@@ -1557,10 +1566,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   changes recorded from pi's own code.
   - Different: the chat asks with a numbered list before its screen opens, where pi has a selector. `trust.json` keeps the
     order of the answers, where pi sorts it. A `trust.json` that can't be read means no trust and a warning, where pi stops.
-  - Remembered while the chat runs: only an answer that isn't saved. Each conversation that opens looks at the project and
+  - Remembered while the chat runs: an answer that isn't saved, and every answer when an extension listens for `project_trust`. Each conversation that opens looks at the project and
     at `trust.json` again. pi remembers every decision it made about a project with files to trust.
-  - Not there yet: `/trust`, the `project_trust` event and `ctx.isProjectTrusted()`, and a project's extensions, themes and
-    packages.
+  - Not there yet: `/trust`.
+- 2027-01-01 · `packages/serum/opening.blood`, **extensions that decide about a project** (W280, W320), from pi's
+  `core/project-trust.ts`, `core/resource-loader.ts` and `core/extensions/runner.ts` (`emitProjectTrustEvent`) at `65caf26a5a`.
+  The user's extensions and those of `-e` load first and get `project_trust`. Then the project's own join them, in pi's order.
+  37 projects, with other answers, saved answers, settings, flags and modes, went through pi 1.12.0 and Serum: the same
+  extensions load, hear the same and decide the same.
+  - Different: when the project's extension and the user's have a tool of the same name, Serum names them the other way
+    round. The run ends in both.
+  - Different: over RPC every new session loads the extensions afresh, where pi keeps what it loaded. Both ask about a folder once.
+  - Different: until the chat has its screen, `ctx.ui.select`, `confirm` and `input` ask with plain lines.
+  - Different: inside `project_trust`, a part of `ctx.ui` that isn't there is refused in Serum's own words.
 - 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
@@ -1683,3 +1701,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/tui/test` at `65caf26a5a` with other imports, in `fixtures/pi_tui/`. Each file says which cases it leaves out.
   - Different: T202. Ctrl+W and Alt+D in `Input` take one character of a Chinese, Japanese or Thai word, for want of a dictionary.
   - Different: pi's screens don't listen for the end of the program in the VM. Serum puts the terminal back in order.
+- 2027-01-01 · T3. Keep Serum's existing `/model provider/id:level` shorthand after checking
+  for a literal model ID. Pi 1.12.0 searches when the full name has no exact match.
+  The model picker also supports the same mouse gestures as Serum's other pickers.
