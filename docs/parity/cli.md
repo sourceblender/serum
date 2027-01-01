@@ -82,7 +82,7 @@ See [README.md](README.md) for how to read and update a row.
 | C52 | matched | Piped stdin is placed before file text and the first message in one prompt, or becomes the prompt when there is none. | cli.md:23 | ca/initial-message | serum/command_line_tests |
 | C53 | matched | `--` ends option parsing so prompts can start with `-`, while `@file` arguments after it still work. | cli.md:23 | ca/suite/regressions/7269-cli-end-of-options, ca/args | serum/command_line_tests |
 | C54 | matched | Selects print mode automatically when stdin or stdout is not a terminal and no JSON or RPC mode was chosen. | cli.md:23, cli-integration.md:20 | - | serum/command_line_tests |
-| C55 | different | `-p`, `--print` runs the prompts, prints the final assistant text and exits; it also takes the next argument as a prompt, even one starting with `---`. | cli.md:23, cli-integration.md:20 | ca/args, ca/print-mode | Every answer is printed as it comes, where Pi prints only the last one at the end. serum/command_line_tests |
+| C55 | matched | `-p`, `--print` runs the prompts, prints the final assistant text and exits; it also takes the next argument as a prompt, even one starting with `---`. | cli.md:23, cli-integration.md:20 | ca/args, ca/print-mode | serum/command_line_tests "command line: of several answers only the last is printed, and as JSON all of them" and "when a command deals with the last prompt, the reply before it is printed". The answer to a single prompt is printed as it comes, where Pi waits for its end |
 | C56 | matched | `--mode text` selects text output but still opens the terminal UI when both streams are terminals. | cli.md:23 | ca/args | serum/command_line_tests |
 | C57 | matched | `--mode json` runs the prompts, writes JSONL events to stdout and exits. | cli.md:23, cli-integration.md:34, json.md:21 | ca/args, ca/print-mode, ca/suite/print-mode-session-start-events | serum/command_line_tests, `parity/reconcile_core.py` |
 | C58 | todo | `--mode rpc` reads JSONL commands from stdin and writes responses and events until shutdown. | cli.md:23, cli-integration.md:54, rpc.md:12 | ca/args, ca/rpc | rpc.test.ts needs an Anthropic key and is skipped without one. Prompts, live events, queues and abort work, see the RPC rows below. Shutdown is C242 and C243 |
@@ -107,7 +107,7 @@ See [README.md](README.md) for how to read and update a row.
 | C77 | matched | `--fork <path or id>` copies a session into a new one in the current directory, and --session-id sets the new ID or fails if it exists. | cli.md:80 | ca/args, ca/session-id-readonly | `a session is opened by the start of its ID, and a fork leaves the first one alone` |
 | C78 | matched | Rejects --fork with --session, --continue, --resume or --no-session, and --session-id with --session, --continue or --resume. | cli.md:80 | - | serum/command_line_tests, serum/run_session_tests |
 | C79 | matched | `--session-dir <dir>` overrides session storage and lookup, above PI_CODING_AGENT_SESSION_DIR and the sessionDir setting. | cli.md:80 | ca/session-id-readonly | serum/settings_start_tests "conversations are kept where the file says" |
-| C80 | todo | `--agent-dir <dir>` replaces ~/.pi/agent for this run and its child processes, above PI_CODING_AGENT_DIR, in any position including before subcommands. | cli.md:80 | ca/agent-dir-arg | The last one wins and a missing value is reported |
+| C80 | matched | `--agent-dir <dir>` replaces ~/.pi/agent for this run and its child processes, above PI_CODING_AGENT_DIR, in any position including before subcommands. | cli.md:80 | ca/agent-dir-arg | serum/command_line_tests "command line: the folder for settings and being offline count for every command, wherever they stand". serum/environ "a variable that is set is seen here and by programs started from here" |
 | C81 | matched | `--no-session` keeps the session in memory only. | cli.md:80 | ca/args | `--no-session saves nothing` |
 | C82 | matched | `-n`, `--name <name>` sets the session display name, trims it and rejects an empty one. | cli.md:80 | ca/args, ca/startup-session-name | `a run is saved, and --continue sends it back with the new prompt` |
 | C83 | matched | `-t`, `--tools <list>` replaces the default tools with an allowlist of names or `*` patterns, covering built-in, extension and custom tools. | cli.md:115 | ca/args, ca/default-tools-setting, ca/suite/regressions/2835-tools-allowlist-filters-extension-tools, ca/suite/regressions/5109-exclude-tools | Serum: `an extension's tools are on unless they are left out, and replace built-in ones` |
@@ -137,7 +137,7 @@ See [README.md](README.md) for how to read and update a row.
 | C107 | todo | `--verbose` shows full startup information, overriding quietStartup. | cli.md:225 | ca/args, ca/interactive-mode-status | - |
 | C108 | matched | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "a conversation has the project's files only with it", "the command line says yes or no for one run" |
 | C109 | matched | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
-| C110 | todo | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | Test covers parsing only |
+| C110 | matched | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | serum/command_line_tests "command line: the folder for settings and being offline count for every command, wherever they stand" and serum/catalog_tests "offline, no list is asked for" |
 | C111 | todo | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | Flags of extensions are missing, see C113 |
 | C112 | matched | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | serum/command_line_tests |
 | C113 | todo | Extensions can add long options taking `--flag`, `--flag value` or `--flag=value`. | cli.md:225 | ca/args, ca/extensions-discovery | - |
@@ -149,7 +149,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | C115 | matched | Starting in a deleted working directory prints an actionable error and exits 1. | - | ca/deleted-cwd | As W135: `main "a deleted working folder is noticed, and another error isn't taken for one"`, and every command tried in one |
 | C116 | todo | Opening a session whose stored working directory is gone gives a controlled error, or in the UI a choice to fork or continue in the current directory. | - | ca/session-cwd, ca/interactive-mode-resume-missing-cwd | - |
-| C117 | matched | Leaving an interactive persisted session prints a `pi --session ...` resume command, quoted for the shell and including non-default session or agent directories. | - | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | serum/terminal_resume "resume command: names the session by its ID, or by its file when that is elsewhere". Serum has no `--agent-dir` |
+| C117 | matched | Leaving an interactive persisted session prints a `pi --session ...` resume command, quoted for the shell and including non-default session or agent directories. | - | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | serum/terminal_resume "resume command: names the session by its ID, or by its file when that is elsewhere" |
 | C118 | todo | The resume command sent to the terminal repeats tool, resource, prompt, trust and model-scope flags as typed and leaves out secrets such as --api-key. | - | ca/args, ca/format-resume-command, ca/program-resume-reporter | OSC 7577; the printed exit hint does not repeat them |
 | C119 | todo | SIGTERM and SIGHUP run extension session_shutdown handlers and cleanup before exit in interactive and print modes, and a repeated signal exits at once. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit, ca/print-mode | Print mode exits 143 for SIGTERM and 129 for SIGHUP |
 | C120 | todo | On Windows, SIGBREAK shuts down the terminal UI cleanly. | - | ca/suite/regressions/12133-sigbreak-shutdown | Windows only |
@@ -481,9 +481,9 @@ See [README.md](README.md) for how to read and update a row.
 | C371 | todo | `terminal.imageWidthCells` sets the preferred image width, default 60. | settings.md:94 | - | - |
 | C372 | todo | `terminal.clearOnShrink` clears empty rows when content shrinks, default false. | settings.md:94 | - | - |
 | C373 | todo | `terminal.showTerminalProgress` shows OSC 9;4 progress in the tab, default false. | settings.md:94 | - | - |
-| C374 | todo | `terminal.hyperlinks` forces OSC 8 links on or off, default auto. | settings.md:94 | ca/settings-manager | - |
+| C374 | matched | `terminal.hyperlinks` forces OSC 8 links on or off, default auto. | settings.md:94 | ca/settings-manager | serum/terminal_abilities_tests "settings: what they say about the terminal", and run in a real terminal |
 | C375 | todo | `terminal.images` forces kitty, iterm2 or no images, default auto. | settings.md:94 | ca/settings-manager | - |
-| C376 | todo | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | - |
+| C376 | matched | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | serum/terminal_abilities_tests "settings: what they say about the terminal", serum/chat_theme_tests, and run in a real terminal |
 | C377 | matched | `images.autoResize` shrinks images to at most 2000 by 2000 pixels before sending, default true. | settings.md:94 | ca/image-resize-callers, ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
 | C378 | different | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all"; serum/tools image_tests "without images", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
 | C379 | todo | `markdown.codeBlockIndent` sets the code block prefix, default two spaces. | settings.md:94 | - | `packages/markdown` takes it as an option; no setting yet |
@@ -520,7 +520,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C408 | todo | User configuration lives in ~/.pi/agent, moved by PI_CODING_AGENT_DIR, --agent-dir or the SDK's agentDir. | configuration.md:7 | ca/agent-dir-arg, ca/sdk-session-manager | - |
+| C408 | matched | User configuration lives in ~/.pi/agent, moved by PI_CODING_AGENT_DIR, --agent-dir or the SDK's agentDir. | configuration.md:7 | ca/agent-dir-arg, ca/sdk-session-manager | `--agent-dir` is C80, and `SERUM_CODING_AGENT_DIR` is read by `agent_dir` in packages/serum/catalog.blood |
 | C409 | matched | `<agent-dir>/settings.json` holds user settings. | configuration.md:7 | ca/settings-manager | serum/settings_tests |
 | C410 | matched | `<agent-dir>/keybindings.json` holds custom keybindings. | configuration.md:7 | ca/config-selector-keybindings | Editor shortcuts in `parity/reconcile_terminal.py`. Other contexts tracked under T34. |
 | C411 | matched | `<agent-dir>/mcp.json` holds MCP servers for all projects. | configuration.md:7 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
@@ -543,7 +543,7 @@ See [README.md](README.md) for how to read and update a row.
 | C423 | todo | Sets AI_AGENT=pi and PI_CODING_AGENT=true for child processes in CLI and RPC use, but not in SDK use. | environment-variables.md:11 | - | - |
 | C424 | different | Passes PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL to bash and powershell tool commands, resolved per command. | environment-variables.md:20 | ca/sdk-session-manager, ca/agent-session-dynamic-tools | PI_SESSION_FILE is unset for unsaved sessions; not given to ! commands. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
 | C425 | todo | Custom shell tools get the same variables before spawnHook, and exposeSessionEnvironment false removes them, inherited ones included. | environment-variables.md:51 | ca/agent-session-dynamic-tools | TypeScript API |
-| C426 | todo | PI_CODING_AGENT_DIR sets the config directory, below --agent-dir. | environment-variables.md:75 | ca/agent-dir-arg | - |
+| C426 | matched | PI_CODING_AGENT_DIR sets the config directory, below --agent-dir. | environment-variables.md:75 | ca/agent-dir-arg | serum/command_line_tests "command line: the folder for settings and being offline count for every command, wherever they stand" |
 | C427 | todo | PI_CODING_AGENT_SESSION_DIR sets session storage, below --session-dir. | environment-variables.md:75 | - | - |
 | C428 | todo | PI_PACKAGE_DIR overrides the package directory for Nix or Guix store paths. | environment-variables.md:75 | ca/package-command-paths | - |
 | C429 | todo | PI_OFFLINE disables startup requests to pi.dev, and also package installs and update checks. | environment-variables.md:75, packages.md:7 | ca/package-manager, ca/package-command-paths | - |
@@ -556,11 +556,11 @@ See [README.md](README.md) for how to read and update a row.
 | C436 | todo | PI_CLEAR_ON_SHRINK=1 clears empty rows on shrink, below the setting. | environment-variables.md:75 | - | - |
 | C437 | todo | PI_HARDWARE_CURSOR=1 shows the hardware cursor. | environment-variables.md:75 | - | - |
 | C438 | matched | PI_CLIPBOARD_OSC52=1 also sends copied text to the terminal with OSC 52. | environment-variables.md:75 | ca/clipboard | The same OSC 52 text as Pi 1.12.0 in `parity/reconcile_clipboard.py`. |
-| C439 | todo | PI_HYPERLINKS forces OSC 8 links with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image | - |
+| C439 | matched | PI_HYPERLINKS forces OSC 8 links with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image | serum/terminal_abilities_tests, and run in a real terminal |
 | C440 | todo | PI_PROGRAM_STATUS forces OSC 7501 status reports with 1 or 0, otherwise Pi reports once the terminal confirms support. | environment-variables.md:75 | tui/terminal, ca/program-status-reporter, ca/startup-ui-program-status | - |
 | C441 | todo | OSC7577_TOKEN from the terminal makes Pi report its resume command, and is removed from child environments. | environment-variables.md:75 | tui/program-resume, ca/program-resume-reporter | - |
 | C442 | todo | PI_IMAGE_PROTOCOL forces kitty, iterm2, none or auto. | environment-variables.md:75 | tui/terminal-image | - |
-| C443 | todo | PI_TRUE_COLOR forces true colour with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image, ca/resource-loader-theme | - |
+| C443 | matched | PI_TRUE_COLOR forces true colour with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image, ca/resource-loader-theme | serum/terminal_abilities_tests, serum/chat_theme_tests, and run in a real terminal |
 | C444 | todo | PI_TUI_ESC_TIMEOUT sets the wait after a lone ESC, default 10 ms or 100 ms over SSH. | environment-variables.md:75 | tui/terminal | - |
 | C445 | todo | VISUAL and EDITOR choose the external editor when externalEditor is unset. | environment-variables.md:75 | ca/settings-manager | - |
 | C446 | todo | HTTP_PROXY and HTTPS_PROXY route outbound requests through a proxy. | environment-variables.md:75 | ca/http-dispatcher | - |
