@@ -1517,3 +1517,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
   Use the header for the field and arrows to avoid covering transcript rows. The initial
   selection depends on the first visible row, which can differ from Pi with a different footer.
+- 2027-01-01 · T148. Serum routes OSC 8 clicks through its existing web launcher, which accepts
+  HTTP and HTTPS only. Pi passes the target to the platform opener. Extension results may
+  contain untrusted text, so a link in them cannot launch a local file or custom protocol.
