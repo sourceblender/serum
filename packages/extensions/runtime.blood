@@ -228,8 +228,47 @@ const RUNTIME: str = r##"(function (send) {
 		index = null;
 	};
 
+	// The models as Serum last said, in JSON until somebody looks: most extensions never do.
+	let models = { text: "{}" };
+	const catalog = () => models.text === undefined ? models : (models = { chat: [], media: [], ready: [], names: {}, ...JSON.parse(models.text) });
+	const ofType = (type, provider) => (type === "chat" ? catalog().chat : catalog().media.filter((model) => model.type === type)).filter((model) => provider === undefined || model.provider === provider);
+	const findModel = (type, provider, id) => ofType(type, provider).find((model) => model.id === id);
+	// Serum asks, with its own keys, so an extension never needs one. `ends` are the signals that end it. Resolves to `undefined` when nobody can answer.
+	const askSerum = (what, args, ends) => new Promise((resolve) => {
+		const id = ++lastAsk, signals = ends.filter(Boolean), stop = () => say("unmodel", id);
+		waiting.set(id, (value) => { for (const one of signals) one.removeEventListener("abort", stop); resolve(value ?? undefined); });
+		say("model", id, what, args);
+		if (signals.some((one) => one.aborted)) stop(); else for (const one of signals) one.addEventListener("abort", stop, { once: true });
+	});
+	// Never rejects, as in pi.
+	const askMedia = async (type, model, context, { signal, ...options } = {}) => {
+		const failed = (why) => ({ api: model?.api, provider: model?.provider, model: model?.id, ...(type === "classifier" ? { answers: {} } : { output: [] }), stopReason: signal?.aborted ? "aborted" : "error", errorMessage: why, timestamp: Date.now() });
+		if (model?.type !== type) return failed(`Model ${model?.provider}/${model?.id} is not ${type === "image" ? "an image" : "a classifier"} model`);
+		const odd = Object.keys(options).find((name) => options[name] !== undefined && !["aspectRatio", "size", "sessionId", "maxRetries", "maxRetryDelayMs"].includes(name));
+		if (odd) return failed(`Serum doesn't have the option "${odd}" here yet`);
+		try {
+			const got = await askSerum(type, { provider: model.provider, id: model.id, context, options }, [signal]);
+			return got?.api ? got : failed(got?.why ?? "Its result doesn't fit");
+		}
+		catch (error) { return failed(about(error)); }
+	};
+	const modelRegistry = module("ctx.modelRegistry", {
+		getAll: () => [...catalog().chat], getAvailable: () => [...catalog().chat],
+		find: (provider, id) => findModel("chat", provider, id), findOfType: findModel, getModelOfType: findModel, getModelsOfType: ofType,
+		getAvailableOfType: async (type, provider) => ofType(type, provider).filter((model) => catalog().ready.includes(model.provider)),
+		hasConfiguredAuth: (model) => catalog().ready.includes(model.provider),
+		getProviderDisplayName: (provider) => catalog().names[provider] ?? provider,
+		refresh: async ({ signal } = {}) => {
+			const now = await askSerum("refresh", {}, [signal]);
+			if (now?.models) models = { text: JSON.stringify(now.models) };
+			return { aborted: !now?.models, errors: new Map() };
+		},
+		classify: (model, context, options) => askMedia("classifier", model, context, options),
+		generateImages: (model, context, options) => askMedia("image", model, context, options),
+	});
+
 	// `over` ends with the run. `signal` is the same, where pi has one.
-	const contextOf = (path, over, signal) => module("ctx", { ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
+	const contextOf = (path, over, signal) => module("ctx", { ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
 		get model() { return facts.model; }, get thinkingLevel() { return facts.level; } });
 
 	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
@@ -810,6 +849,8 @@ const RUNTIME: str = r##"(function (send) {
 			try { say("prompt", { sections: __prompt.sections(options, run.ours) }); }
 			catch (error) { say("refused", about(error)); }
 		},
+		// What `ctx.modelRegistry` finds.
+		models(text) { models = { text }; },
 		stop(id) { calls.get(id)?.controller.abort(); },
 		answer(id, value) {
 			const resolve = waiting.get(id);
