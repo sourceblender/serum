@@ -20,6 +20,7 @@ nothing has been released yet, so everything is under "Unreleased", including us
   `/compact`, `/settings` and `/quit`.
 - Cut words or parts of a line in chat. `Ctrl+Y` pastes the most recent cut, and `Alt+Y`
   cycles through earlier cuts. [#178](https://github.com/sourceblender/serum/pull/178)
+- Keep the same part of a message in view when resizing a scrolled transcript.
 - Browse recent prompts with Up and Down, including after resuming a session. Returning
   to your draft restores the text and cursor position. [#180](https://github.com/sourceblender/serum/pull/180)
 - Move by word with `Alt+B` and `Alt+F`, undo edits with `Ctrl+-`, and start a new line
