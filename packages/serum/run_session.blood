@@ -165,6 +165,74 @@ struct Record {
     shown: u64 = 0,
     /// The entries that extensions added and were not shown as saved yet.
     taken: Vec<str> = [],
+    /// What extensions sent and nobody has dealt with yet.
+    waiting: Waiting = Waiting {},
+}
+
+/// Messages from extensions that wait for their moment (pi `sendCustomMessage`).
+struct Waiting {
+    /// The model is at work, or about to be.
+    running: bool = false,
+    /// Extensions are hearing that it's done. What they start now comes after that.
+    settling: bool = false,
+    /// Before the next reply.
+    steering: Vec<serum.ai.Message> = [],
+    /// When the model would stop.
+    follow_ups: Vec<serum.ai.Message> = [],
+    /// At the end of the turn, without asking for anything.
+    after_turn: Vec<serum.ai.Message> = [],
+    /// With the next prompt.
+    next_turn: Vec<serum.ai.Message> = [],
+    /// Each is answered by itself.
+    runs: Vec<serum.ai.Message> = [],
+}
+
+/// The next message of `queue`: like pi, one at a time.
+fn next_of(mut queue: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> {
+    let first = queue.remove(0) catch { std.NotFound => return [] }
+    [first]
+}
+
+/// The user isn't shown it.
+fn is_hidden(user: serum.ai.UserMessage) -> bool {
+    if user.custom is .Some(custom) { !saved_flag(custom, "display") } else { false }
+}
+
+/// Puts a message of an extension where its options say, as pi does.
+fn Record.deliver(mut r: Record, value: std.json.Value, options: std.json.Value) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
+    let .Some(message) = model_message(value) else { return }
+    let how = saved_text(options, "deliverAs")
+    let trigger = (saved_field(options, "triggerTurn") ?? std.json.Value.Null).as_bool()
+    // The first message that starts a run makes those after it wait, except while the last one settles.
+    let busy = r.waiting.running || (!r.waiting.settling && !r.waiting.runs.is_empty())
+    if how == "nextTurn" {
+        r.waiting.next_turn.push(message)
+    } else if busy && trigger != .Some(false) {
+        if how == "followUp" { r.waiting.follow_ups.push(message) } else { r.waiting.steering.push(message) }
+    } else if trigger == .Some(true) {
+        r.waiting.runs.push(message)
+    } else if busy {
+        // Now it would come between a tool call and its result.
+        r.waiting.after_turn.push(message)
+    } else {
+        r.put(message)
+    }
+}
+
+/// Saves a message and shows it, without a run.
+fn Record.put(mut r: Record, message: serum.ai.Message) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
+    r.message(message)
+    Show.show(TalkEvent.Agent { event: serum.agent.AgentEvent.MessageStart { message: message.clone() } })
+    Show.show(TalkEvent.Agent { event: serum.agent.AgentEvent.MessageEnd { message: message.clone() } })
+}
+
+/// Saves the messages that waited for the end of the turn, and returns them.
+fn Record.put_waiting(mut r: Record) -> Vec<serum.ai.Message> needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
+    let all = std.mem.take(mut r.waiting.after_turn)
+    for message in all {
+        r.put(message)
+    }
+    all
 }
 
 /// Notes a new session's model and level, so that they hold when it is resumed. A level that was `asked` for
@@ -189,7 +257,11 @@ fn Record.settings(mut r: Record, model: serum.ai.Model, level: str, asked: bool
 fn Record.message(mut r: Record, message: serum.ai.Message) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
     let value = std.json.Value.parse(message_json(message)) catch { std.json.Bad { .. } => return }
     let entry: Option<str> = try {
-        .Some(r.session.add_message(value)?)
+        if message is serum.ai.Message.User(user) && user.custom.is_some() {
+            .Some(r.session.add_custom_message(saved_text(value, "customType"), saved_field(value, "content") ?? std.json.Value.Null, saved_flag(value, "display"), saved_field(value, "details"))?)
+        } else {
+            .Some(r.session.add_message(value)?)
+        }
     } catch {
         serum.sessions.SessionError { message: why } => {
             r.trouble(why)
@@ -242,7 +314,14 @@ fn Record.save_notes(mut r: Record, extensions: serum.extensions.Extensions) nee
     if !extensions.history {
         return
     }
-    for written in extensions.unsaved() {
+    for added in extensions.additions() {
+        let written = match added {
+            serum.extensions.Addition.Entry { entry } => entry.clone(),
+            serum.extensions.Addition.Message { message, options } => {
+                r.deliver(message, options)
+                continue
+            }
+        }
         r.taken.push(saved_text(written, "id"))
         let entry = r.session.add_written(written) catch {
             serum.sessions.SessionError { message } => {
