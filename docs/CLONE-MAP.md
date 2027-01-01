@@ -607,7 +607,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
     with 143, pi's with 0.
   - Different: when the session chosen in `/resume` can't be read, the old one ends and starts again for the extension,
     because Serum closes a chat before it opens the next. pi reads the file first.
-  - Not here yet in `serum chat`: `ctx.ui`, the reasons `new`, `fork` and `reload`, and completion of commands.
+  - `ctx.ui.select`, `confirm`, `input` and `notify` in `serum chat` (pi `interactive-mode.ts`, `showExtensionSelector`
+    to `showExtensionNotify`): what each answer, a cancelled one, `timeout` and `signal` give is read from pi's code.
+  - Different: when the user stops what an extension was called for, its open questions are cancelled. In pi only the
+    extension's own `signal` does that.
+  - Different: each notice stays as a line. In pi an `info` notice takes the place of the one right before it.
+  - Not here yet: the countdown of `timeout`, `blockedKind`, and the rest of `ctx.ui`.
+  - Not here yet in `serum chat`: the reasons `new`, `fork` and `reload`, and completion of commands.
   - `session_before_switch`, `model_select`, `thinking_level_select`, `session_info_changed`, `ctx.model`,
     `ctx.thinkingLevel` and `pi.getThinkingLevel()`: four cases in a real terminal (other models and a name, and a
     `/resume` that goes through, is stopped, or meets a handler that throws) told the extension the same in pi 1.12.0
