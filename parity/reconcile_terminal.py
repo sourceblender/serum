@@ -24,6 +24,7 @@ KEYS = {
     "marker lines": ([bracketed(BIG), b"\r"], BIG.decode()),
     "marker chars": ([bracketed(b"z"*1001), b"\r"], "z"*1001),
     "marker inline": ([b"A"+bracketed(BIG)+b"B", b"\r"], "A"+BIG.decode()+"B"),
+    "paste empty": ([b"keep ", b"word", b"\x1b[200~\x1b[201~", b"\x1b[45;5u\r"], "keep"),
     "paste split": ([b"read \x1b[200~@", b"two\x1b[2", b"01~", b"\r"], "read @two"),
     "paste undo": ([b"keep\x1b[200~ab", b"cd\x1b[201", b"~", b"\x1b[45;5u\r"], "keep"),
     "paste path": (b"read\x1b[200~./file\x1b[201~\r", "read ./file"),
@@ -161,7 +162,7 @@ def exercise(kind, binary, output):
         thread.start()
         traces = {}
         matched = {"marker lines", "marker chars", "marker inline",
-                   "paste split", "paste undo", "paste path", "paste CSI",
+                   "paste empty", "paste split", "paste undo", "paste path", "paste CSI",
                    "page wrapped", "page up", "page down", "page ctrl up", "page ctrl down",
                    "jump DEL", "jump Kitty Backspace", "jump mixed Backspace",
                    "jump forward", "jump backward", "jump miss", "jump cancel", "jump kitty",
