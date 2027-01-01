@@ -1,12 +1,12 @@
-/// `serum auth login` and `serum auth logout`: saves a provider's API key, and forgets it (pi `cli/auth-login.ts`,
+/// `serum auth login` and `serum auth logout`: signs in to a provider or saves its API key, and forgets it (pi `cli/auth-login.ts`,
 /// `cli/auth-logout.ts` and `cli/auth-terminal.ts`).
 namespace serum
 
 @derive(cli.Command)
 pub enum AuthCommand {
-    @cli.Command(help: "Save the API key of a model provider. Asks for it, so it isn't in your shell's history")
+    @cli.Command(help: "Sign in to a model provider with an account, or save its API key. Asks for the key, so it isn't in your shell's history")
     Login(AuthLoginArgs),
-    @cli.Command(help: "Forget the saved API key of a model provider")
+    @cli.Command(help: "Forget the login or the saved API key of a model provider")
     Logout(AuthLogoutArgs),
 }
 
@@ -14,8 +14,10 @@ pub enum AuthCommand {
 pub struct AuthLoginArgs {
     @cli.Command(positional: true, help: "The provider, such as groq or litellm")
     pub provider: str,
-    @cli.Command(long: "api-key", help: "Save an API key. For now that is the only way, so it changes nothing")
+    @cli.Command(long: "api-key", help: "Save an API key instead of signing in with an account. Only OpenRouter has accounts here so far")
     pub api_key: bool,
+    @cli.Command(long: "no-browser", help: "Show the page to sign in at, without opening it")
+    pub no_browser: bool,
 }
 
 @derive(cli.Command)
@@ -24,7 +26,17 @@ pub struct AuthLogoutArgs {
     pub provider: str,
 }
 
+/// The one provider with accounts that lets any program sign people in.
+const ACCOUNT_PROVIDER: str = "openrouter"
+
+/// As long as pi waits for the browser.
+const ACCOUNT_SECONDS: u64 = 300
+
+const LATE_STOP: str = "Login cancelled, and nothing was saved. OpenRouter may have made a key by then, which nothing uses. You can delete it in your settings there."
+
 const KEY_CUE: str = "(received, not shown)"
+
+const NO_TERMINAL: str = "\"serum auth login\" requires an interactive terminal"
 
 /// Azure's address is the user's own, like the gateway's.
 const AZURE_ADDRESS: str = "AZURE_OPENAI_BASE_URL"
@@ -49,13 +61,13 @@ const SET_UP_ELSEWHERE: [(str, str); 3] = [
     ("llama.cpp", "LLAMA_BASE_URL and LLAMA_API_KEY"),
 ]
 
-pub fn run_auth(command: AuthCommand) -> u8 needs { Hands, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn run_auth(command: AuthCommand) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let .Some(folder) = agent_dir() else {
         std.sys.Stdio.eprintln("serum: there is no home folder to keep keys in")
         return 1
     }
     match command {
-        .Login(args) => save_key(args.provider, folder)?,
+        .Login(args) => log_in_to(args, folder)?,
         .Logout(args) => forget_key(args.provider, folder)?,
     }
 }
@@ -101,7 +113,12 @@ fn questions_for(provider: LoginProvider) -> Vec<Question> {
     }
 }
 
-fn save_key(asked: str, folder: str) -> u8 needs { Hands, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn log_in_to(args: AuthLoginArgs, folder: str) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    if args.api_key && args.no_browser {
+        std.sys.Stdio.eprintln("--no-browser only applies to account sign-in; omit it with --api-key.")
+        return 1
+    }
+    let asked = args.provider
     let models = read_models_file()
     let all = login_providers(models)
     let .Some(provider) = named_provider(all, asked) else {
@@ -121,6 +138,9 @@ fn save_key(asked: str, folder: str) -> u8 needs { Hands, std.sys.Clock, std.sys
     if origins != key_origins(provider.id, std.json.Value.Null) && !origins.is_empty() {
         std.sys.Stdio.eprintln("models.json sends this key to ${std.text.join(origins.filter { origin => !origin.is_empty() }, ", ")}.")
     }
+    if provider.id == ACCOUNT_PROVIDER && !args.api_key {
+        return use_account(provider, origins, key_file(folder), !args.no_browser)?
+    }
     let answers = ask_all(questions_for(provider)) catch {
         NoAnswer { why, code } => {
             std.sys.Stdio.eprintln(why)
@@ -138,6 +158,47 @@ fn save_key(asked: str, folder: str) -> u8 needs { Hands, std.sys.Clock, std.sys
     }
     std.sys.Stdio.write_out(std.bytes.of_str("Saved API key for ${provider.name}. Credentials saved to ${file.path}\n").view_of())?
     0
+}
+
+/// Signs in with an account, and saves what comes of it.
+fn use_account(provider: LoginProvider, origins: Vec<str>, file: serum.mcp.SecretFile, opens_page: bool) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Web, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    // A key that can't be saved would stay behind at OpenRouter.
+    let _ = file.read() catch {
+        serum.mcp.LoginTrouble { why } => {
+            std.sys.Stdio.eprintln("Failed to log in to ${provider.name}: $why")
+            return 1
+        }
+    }
+    if !Hands.take_keys() {
+        std.sys.Stdio.eprintln(NO_TERMINAL)
+        return 1
+    }
+    Hands.leave_keys()
+    let interrupt = Interrupt.watch()?
+    let (outcome, by_key) = watch_sign_in(SignIn.OpenRouter { opens_page }, ACCOUNT_SECONDS, mut interrupt)
+    // One that came with the answer counts too.
+    interrupt.look()
+    let by_signal = interrupt.close()?
+    let is_stopped = by_key || by_signal.is_some()
+    // Whoever stops it gets no login, also when the key came at the same moment.
+    if is_stopped || !outcome.is_good {
+        let may_have_key = outcome.is_late || outcome.is_good
+        std.sys.Stdio.eprintln(if may_have_key { LATE_STOP } else if is_stopped { "Login cancelled." } else { outcome.text })
+        return by_signal ?? 1
+    }
+    let _ = file.set(provider.id, .Some(account_entry(outcome.key, origins))) catch {
+        serum.mcp.LoginTrouble { why } => {
+            std.sys.Stdio.eprintln("Failed to save the login for ${provider.name}: $why\nOpenRouter has made a key that nothing uses now. You can delete it in your settings there.")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("Logged in to ${provider.name}. Credentials saved to ${file.path}\n").view_of())?
+    0
+}
+
+/// A key that came from signing in, as pi writes it down. It never ends, so there is nothing to renew it with.
+fn account_entry(key: str, origins: Vec<str>) -> std.json.Value {
+    std.json.Value.parse("{\"type\":\"oauth\",\"access\":${std.json.encode(key)},\"refresh\":\"\",\"expires\":9007199254740991,\"origins\":${std.json.encode(origins)}}") catch { std.json.Bad { .. } => std.json.Value.Null }
 }
 
 /// The questions with their answers, as pi writes them down. `origins` is our own.
@@ -169,7 +230,7 @@ fn ask_all(questions: Vec<Question>) -> Vec<(Question, str)> needs { Hands, std.
     let interrupt = Interrupt.watch()?
     if !Hands.take_keys() {
         let _ = interrupt.close()?
-        fail NoAnswer { why: "\"serum auth login\" requires an interactive terminal" }
+        fail NoAnswer { why: NO_TERMINAL }
     }
     let out: Vec<(Question, str)> = []
     let trouble = ""
@@ -284,11 +345,16 @@ fn forget_key(asked: str, folder: str) -> u8 needs { std.sys.Clock, std.sys.Env,
         std.sys.Stdio.write_out(std.bytes.of_str("No stored credentials for ${provider.name}. Environment variables and models.json config are unchanged.\n").view_of())?
         return 0
     }
+    let was_account = serum.ai.field_text(stored.get(provider.id) ?? std.json.Value.Null, "type") == .Some("oauth")
     let _ = file.set(provider.id, .None) catch {
         serum.mcp.LoginTrouble { why } => {
             std.sys.Stdio.eprintln("Logout failed: $why")
             return 1
         }
+    }
+    if was_account {
+        std.sys.Stdio.write_out(std.bytes.of_str("Logged out of ${provider.name}.\n").view_of())?
+        return 0
     }
     std.sys.Stdio.write_out(std.bytes.of_str("Removed stored API key for ${provider.name}. Environment variables and models.json config are unchanged.\n").view_of())?
     0
