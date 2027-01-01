@@ -62,6 +62,11 @@ on another machine, paste the address the browser ends up at, or the code in it.
 forgets the key here, and it stays good until you delete it in your settings at OpenRouter, or until the end you gave it there. nobody has signed in with a
 real account this way yet: OpenRouter's page and its answer to a wrong code are as far as we got.
 
+serum only lists the OpenRouter models your key may use, with that key's limits and prices. so what you allow or block in
+your settings there counts here too. serum looks again every four hours, or right away with `serum update --models`, which
+gets every provider's list again. when OpenRouter has no list for the key, you see all models. image and decision models
+aren't filtered.
+
 with a ChatGPT plan you can use OpenAI's models without paying for an API key:
 
 ```sh
