@@ -1,0 +1,366 @@
+/// serum — the models of a llama.cpp server (pi `extensions/llama/`: `client.ts`, `provider.ts` and `model-kind.ts`).
+/// `LLAMA_BASE_URL` says where it is. Which models run changes all the time, so it's asked each time.
+namespace serum
+
+const LLAMA: str = "llama.cpp"
+
+/// The server as the user named it.
+struct LlamaServer {
+    /// Without `/v1` or a slash at the end.
+    url: str,
+    key: str = "",
+}
+
+/// What is kept of one model, for when the server is off or the model isn't loaded.
+@derive(std.Json)
+struct LlamaModel {
+    id: str,
+    context: u64 = 0,
+    images: bool = false,
+    rank: i64 = 0,
+    label: str = "",
+    /// Settings in the words of `models.json`.
+    thinking: str = "",
+}
+
+@derive(std.Json)
+struct LlamaList {
+    source: str = "",
+    /// Which key it was for, from [`key_mark`].
+    key_mark: str = "",
+    checked_at: i64 = 0,
+    models: Vec<LlamaModel> = [],
+}
+
+/// The levels above `off`, as llama.cpp spells them.
+const LLAMA_LEVELS: [str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"]
+/// A template that only knows on and off.
+const LLAMA_SWITCH: str = r#"{"reasoning":true,"thinkingLevelMap":{"off":"off","minimal":null,"low":null,"medium":"medium","high":null,"xhigh":null},"compat":{"thinkingFormat":"qwen-chat-template"}}"#
+/// `enable_thinking` is always there: it turns thinking on even where the server has it off.
+const LLAMA_GRADED: str = r#"{"thinkingFormat":"chat-template","chatTemplateKwargs":{"enable_thinking":{"$var":"thinking.enabled"},"reasoning_effort":{"$var":"thinking.effort"}}}"#
+const LLAMA_COMPAT: str = r#"{"supportsStore":false,"supportsUsageInStreaming":true,"supportsStrictMode":false,"supportsReasoningEffort":false,"maxTokensField":"max_tokens"}"#
+
+/// The server's address without what an API adds to it.
+fn llama_address(text: str) -> Option<str> {
+    let url = text.trim()
+    for mark in ["#", "?"] {
+        url = url.split(mark)[0].clone()
+    }
+    let lower = std.text.lower(url)
+    if !lower.starts_with("http://") && !lower.starts_with("https://") || (try std.url.parse(url)).is_err() {
+        return .None
+    }
+    url = without_slashes(url)
+    .Some(if url.ends_with("/v1") { without_slashes(url[..url.len() - 3].clone()) } else { url })
+}
+
+fn without_slashes(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '/' {
+        end -= 1
+    }
+    text[..end].clone()
+}
+
+/// The server to ask. An address in `models.json` goes before `LLAMA_BASE_URL`, and a key only goes to the server it
+/// was given for. A command isn't run just to list models.
+fn llama_server(file: ModelsFile) -> Option<LlamaServer> needs { std.sys.Env } {
+    let written = file.address_for(serum.ai.Model { id: "", provider: LLAMA })
+    let url = llama_address(if written.is_empty() { std.sys.Env.var("LLAMA_BASE_URL") ?? "" } else { written }) ?? return .None
+    let own = file.key_for(LLAMA)
+    if own.is_empty() || own.starts_with("!") {
+        return .Some(LlamaServer { url, key: llama_env_key(url) })
+    }
+    .Some(LlamaServer { url, key: (try serum.mcp.filled_text(own, "", std.sys.Env.vars())).ok() ?? "" })
+}
+
+/// `LLAMA_API_KEY`, when `url` is at `LLAMA_BASE_URL`.
+fn llama_env_key(url: str) -> str needs { std.sys.Env } {
+    let its = llama_address(std.sys.Env.var("LLAMA_BASE_URL") ?? "")
+    if its.is_some() && its == llama_address(url) { std.sys.Env.var("LLAMA_API_KEY") ?? "" } else { "" }
+}
+
+/// What goes along with a request to `url`. A server that wants no key gets a word, as from pi.
+fn llama_key(url: str) -> ProviderKey needs { std.sys.Env } {
+    let key = llama_env_key(url)
+    ProviderKey { key: if key.is_empty() { "local" } else { key } }
+}
+
+/// Its models that can be used now. `None` when nobody named a server.
+fn load_llama(refresh: Refresh, file: ModelsFile) -> Option<Catalog> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if (std.sys.Env.var("LLAMA_BASE_URL") ?? "").trim().is_empty() {
+        return .None
+    }
+    let .Some(server) = llama_server(file) else {
+        return .Some(Catalog { provider: LLAMA, failure: .Some("LLAMA_BASE_URL has to start with http:// or https://") })
+    }
+    let path = agent_dir().map { move dir => std.path.join(dir, "lists/llama.cpp.json") }
+    let saved = read_llama_list(path, server)
+    let now = serum.agent.now_ms()
+    let catalog = Catalog { provider: LLAMA, models: saved.models.map { model => model.as_model(server.url) } }
+    if saved.checked_at > 0 {
+        catalog.refreshed_at = .Some(saved.checked_at)
+    }
+    if refresh != Refresh.Never {
+        try {
+            let (models, missing) = ask_llama(server, saved)?
+            catalog.models = models.map { model => model.as_model(server.url) }
+            if missing.is_some() {
+                // Half an answer doesn't take the place of a whole one.
+                catalog.failure = missing
+            } else {
+                catalog.live = true
+                catalog.refreshed_at = .Some(now)
+                catalog.failure = save_llama_list(path, LlamaList { source: server.url.clone(), key_mark: key_mark(server.key, server.url), checked_at: now, models: models.clone() })
+            }
+        } catch {
+            serum.ai.DiscoveryFailed { message } => catalog.failure = .Some(message),
+        }
+    }
+    let provider = serum.ai.Provider { id: LLAMA, name: LLAMA, base_url: "${server.url}/v1", key_vars: [], listed_as: "" }
+    provider.api = "openai-completions"
+    catalog.models = file.laid_over(provider, catalog.models)
+    .Some(catalog)
+}
+
+fn read_llama_list(path: Option<str>, server: LlamaServer) -> LlamaList needs { std.sys.Fs } {
+    let .Some(place) = path else { return LlamaList {} }
+    let list = try {
+        std.json.decode<LlamaList>(std.sys.Fs.read_text(place)?)?
+    } catch {
+        // A copy that can't be read is the same as none.
+        std.sys.IoError { .. } => return LlamaList {},
+        std.Malformed { .. } => return LlamaList {},
+        std.json.Bad { .. } => return LlamaList {},
+    }
+    if list.source == server.url && list.key_mark == key_mark(server.key, server.url) { list } else { LlamaList {} }
+}
+
+fn save_llama_list(path: Option<str>, list: LlamaList) -> Option<str> needs { std.sys.Fs } {
+    let .Some(place) = path else { return .None }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(place)?)?
+        std.sys.Fs.write_atomic(place, std.bytes.of_str(std.json.encode(list)).view_of())?
+        Option.None
+    } catch {
+        std.sys.IoError { .. } => .Some("the model list couldn't be saved to $place"),
+        NotFound => .Some("the model list couldn't be saved to $place"),
+    }
+}
+
+fn LlamaModel.as_model(own: LlamaModel, url: str) -> serum.ai.Model {
+    let model = serum.ai.Model {
+        id: own.id.clone(),
+        name: own.id.clone(),
+        api: "openai-completions",
+        provider: LLAMA,
+        base_url: "$url/v1",
+        label: if own.label.is_empty() { .None } else { .Some(own.label.clone()) },
+        rank: own.rank,
+        abilities: serum.ai.Abilities { images: .Some(own.images), reasoning: .Some(false) },
+        // Your own machine sends no bill.
+        cost: serum.ai.ModelCost { input: .Some(0.0), output: .Some(0.0), cache_read: .Some(0.0), cache_write: .Some(0.0) },
+        context_window: .Some(own.context),
+        max_tokens: .Some(own.context),
+    }
+    serum.ai.with_settings(serum.ai.with_compat(model, json_of(LLAMA_COMPAT)), json_of(own.thinking))
+}
+
+/// `text` as JSON, or null.
+fn json_of(text: str) -> std.json.Value {
+    (try std.json.Value.parse(text)).ok() ?? std.json.Value.Null
+}
+
+// ---------------------------------------------------------------------------
+// Asking
+// ---------------------------------------------------------------------------
+
+fn LlamaServer.get(server: LlamaServer, path: str) -> std.json.Value needs { serum.ai.Fetch } fails { serum.ai.DiscoveryFailed } {
+    let answer = serum.ai.Fetch.get(serum.ai.FetchRequest { url: "${server.url}$path", api_key: server.key.clone(), allow_http: true, allow_private_ips: true })
+    if answer.failure is .Some(why) {
+        fail serum.ai.DiscoveryFailed { message: "Could not reach llama.cpp server at ${server.url}: $why" }
+    }
+    let said = json_of(answer.body)
+    if answer.status < 200 || answer.status > 299 {
+        let why = serum.ai.field_text(said.get("error") ?? std.json.Value.Null, "message") ?? ""
+        fail serum.ai.DiscoveryFailed { message: if why.is_empty() { "llama.cpp returned HTTP ${answer.status}" } else { why } }
+    }
+    said
+}
+
+/// What it says of itself, or of one model. An answer that can't be read is no answer.
+fn LlamaServer.props(server: LlamaServer, query: str = "") -> std.json.Value needs { serum.ai.Fetch } fails { serum.ai.DiscoveryFailed } {
+    let said = server.get("/props$query")?
+    let loads = said.get_view("models_autoload")
+    if !said.is_object() || (loads.is_some() && serum.ai.field_flag(said, "models_autoload").is_none()) {
+        fail serum.ai.DiscoveryFailed { message: "llama.cpp returned invalid properties" }
+    }
+    said
+}
+
+/// The models that can be used now, those that run first, and why something about them is missing. `before` has what
+/// they last said of themselves.
+fn ask_llama(server: LlamaServer, before: LlamaList) -> (Vec<LlamaModel>, Option<str>) needs { serum.ai.Fetch } fails { serum.ai.DiscoveryFailed } {
+    let list = server.get("/models")?.get("data") ?? std.json.Value.Null
+    if !list.is_array() {
+        fail serum.ai.DiscoveryFailed { message: "llama.cpp returned an invalid model catalog" }
+    }
+    let entries: Vec<std.json.Value> = []
+    for at in 0..list.len() {
+        let entry = list.at(at) ?? std.json.Value.Null
+        if serum.ai.field_text(entry, "id").is_none() || status_of(entry).is_empty() {
+            fail serum.ai.DiscoveryFailed { message: "Server is not running in llama.cpp router mode" }
+        }
+        entries.push(entry)
+    }
+    // A model that isn't loaded can be used when the router loads it by itself.
+    let (loads_itself, unsure) = (false, false)
+    let missing: Option<str> = .None
+    if entries.any({ entry => status_of(entry) == "unloaded" }) {
+        match try server.props() {
+            .Ok(props) => loads_itself = serum.ai.field_flag(props, "models_autoload") ?? false,
+            .Err(why) => {
+                unsure = true
+                missing = .Some(why.message.clone())
+            }
+        }
+    }
+    let out: Vec<(bool, LlamaModel)> = []
+    for entry in entries {
+        let id = serum.ai.field_text(entry, "id") ?? ""
+        let status = status_of(entry)
+        let runs = status == "loaded" || status == "sleeping"
+        let has_failed = serum.ai.field_flag(entry.get("status") ?? std.json.Value.Null, "failed") ?? false
+        // While nobody knows whether it loads them, those that were usable still are.
+        let can_load = loads_itself || (unsure && before.models.any { model => model.id == id })
+        let is_usable = runs || (can_load && status == "unloaded" && !has_failed)
+        let gives = entry.get("architecture") ?? std.json.Value.Null
+        let makes = words_in(gives, "output_modalities")
+        // One that only decides can't write.
+        if !is_usable || (makes.contains("decisions") && !makes.contains("text")) {
+            continue
+        }
+        let known = LlamaModel { id: id.clone() }
+        for model in before.models {
+            if model.id == id {
+                known = model.clone()
+            }
+        }
+        if runs {
+            // A sleeping model answers this without waking up. Without an answer it's as it was.
+            let name = ""
+            std.url.encode_component(mut name, id)
+            match try server.props("?model=$name&autoload=false") {
+                .Ok(props) => known.thinking = llama_thinking(props),
+                .Err(why) => missing = .Some(why.message.clone()),
+            }
+        }
+        known.context = llama_context(entry, known.context)
+        known.images = words_in(gives, "input_modalities").contains("image")
+        let (rank, label) = llama_kind(entry, entries)
+        known.rank = rank
+        known.label = label
+        out.push((runs, known))
+    }
+    out.sort_by { a, b =>
+        if a.0 != b.0 {
+            if a.0 { std.Ordering.Less } else { std.Ordering.Greater }
+        } else if a.1.rank != b.1.rank {
+            if a.1.rank < b.1.rank { std.Ordering.Less } else { std.Ordering.Greater }
+        } else {
+            std.text.cmp(std.text.lower(a.1.id), std.text.lower(b.1.id))
+        }
+    }
+    (out.map { pair => pair.1.clone() }, missing)
+}
+
+fn status_of(entry: std.json.Value) -> str {
+    serum.ai.field_text(entry.get("status") ?? std.json.Value.Null, "value") ?? ""
+}
+
+fn words_in(value: std.json.Value, name: str) -> Vec<str> {
+    let list = value.get(name) ?? std.json.Value.Null
+    let out: Vec<str> = []
+    for at in 0..list.len() {
+        if (list.at(at) ?? std.json.Value.Null).as_str() is .Some(word) {
+            out.push(word)
+        }
+    }
+    out
+}
+
+/// The options a model is started with.
+fn options_of(entry: std.json.Value) -> Vec<str> {
+    words_in(entry.get("status") ?? std.json.Value.Null, "args")
+}
+
+/// The context it runs with, was told to have, had the last time, or was trained with.
+fn llama_context(entry: std.json.Value, before: u64) -> u64 {
+    let about = entry.get("meta") ?? std.json.Value.Null
+    let told: u64 = 0
+    let options = options_of(entry)
+    for at in 1..options.len() {
+        if told == 0 && ["--ctx-size", "-c", "-ctx"].to_vec().contains(options[at - 1]) {
+            told = (try std.num.parse_u64(options[at])).ok() ?? 0
+        }
+    }
+    for size in [serum.ai.field_count(about, "n_ctx") ?? 0, told, before, serum.ai.field_count(about, "n_ctx_train") ?? (serum.ai.field_count(entry, "context_length") ?? 0)] {
+        if size > 0 {
+            return size
+        }
+    }
+    128_000
+}
+
+/// How a model thinks, from its chat template.
+fn llama_thinking(props: std.json.Value) -> str {
+    let levels = words_in(props.get("chat_template_caps") ?? std.json.Value.Null, "reasoning_effort_levels")
+    if LLAMA_LEVELS.to_vec().any({ level => levels.contains(level) }) {
+        // Without a word for it `off` stays, and only `enable_thinking` says so.
+        let words: Vec<str> = if levels.contains("none") { ["\"off\":\"none\""] } else { [] }
+        for level in LLAMA_LEVELS {
+            words.push("\"$level\":${if levels.contains(level) { "\"$level\"" } else { "null" }}")
+        }
+        return "{\"reasoning\":true,\"thinkingLevelMap\":{${std.text.join(words, ",")}},\"compat\":$LLAMA_GRADED}"
+    }
+    // Servers before this was reported, and templates that only know on and off.
+    if (serum.ai.field_text(props, "chat_template") ?? "").contains("enable_thinking") { LLAMA_SWITCH.clone() } else { "" }
+}
+
+/// Where a model comes from: its rank in a list, and that in a few words. What a preset loads from Hugging Face is in
+/// the cache as well, without the preset's settings.
+fn llama_kind(entry: std.json.Value, all: Vec<std.json.Value>) -> (i64, str) {
+    match serum.ai.field_text(entry, "source") ?? "" {
+        "preset" => (0, "preset"),
+        "models_dir" => (0, "models-dir"),
+        "cache" => {
+            let id = std.text.lower(serum.ai.field_text(entry, "id") ?? "")
+            if preset_with("--hf-repo", id, all) is .Some(preset) {
+                return (2, "hf cache · same repo as $preset")
+            }
+            if preset_with("--hf-repo-draft", id, all) is .Some(preset) {
+                return (3, "hf cache · draft for $preset")
+            }
+            (1, "hf cache")
+        }
+        // A server with a single model.
+        _ => (0, ""),
+    }
+}
+
+/// The preset whose `option` names the repository of the cached `id`. One without a tag may mean any of them.
+fn preset_with(option: str, id: str, all: Vec<std.json.Value>) -> Option<str> {
+    for entry in all {
+        if serum.ai.field_text(entry, "source") != .Some("preset") {
+            continue
+        }
+        let options = options_of(entry)
+        for at in 1..options.len() {
+            let repo = std.text.lower(options[at])
+            if options[at - 1] == option && (if repo.contains(":") { id == repo } else { id.starts_with("$repo:") }) {
+                return serum.ai.field_text(entry, "id")
+            }
+        }
+    }
+    .None
+}
