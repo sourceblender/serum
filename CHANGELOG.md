@@ -82,6 +82,7 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Serum updates 59 legacy shortcut names in `keybindings.json` on startup. If both
   `cursorLeft` and `tui.editor.cursorLeft` are present, the namespaced setting wins.
   The tool expansion shortcut also follows your binding while an answer is streaming.
+- In `/settings`, click to edit the search, scroll to select a row and click a setting to change it.
 - Search `/settings` to toggle skill suggestions, adjust editor padding or change how many
   autocomplete items appear at once. [#189](https://github.com/sourceblender/serum/pull/189)
 - `--model` and `--provider` pick a model by name, from the gateway or from any of 39
