@@ -3,7 +3,8 @@ namespace serum.extensions
 
 const RUNTIME: str = r##"(function (send) {
 	"use strict";
-	const tools = new Map();
+	// The tools of extensions by name, and those of each extension that is loaded. Of two with one name the first counts.
+	const tools = new Map(), owned = new Map();
 	// Event name to its handlers, in the order they were added.
 	const handlers = new Map();
 	// Path to the commands of that extension, by name.
@@ -15,9 +16,12 @@ const RUNTIME: str = r##"(function (send) {
 	// What the host says about the session.
 	let facts = {};
 	// All tools there are, the names of those the model has, and whether an extension changed these since Serum asked.
-	const loadout = { all: [], active: [], changed: false };
-	// What `before_agent_start` made of the system prompt of the last run.
+	// `grown` is set when one registered a tool since then. `only` and `except` are the user's limits for names. A
+	// conversation that goes on had the tools `restored`, and those in `pending` aren't there yet.
+	const loadout = { all: [], active: [], changed: false, grown: false, only: null, except: [], restored: new Set(), pending: new Set() };
+	// What `before_agent_start` made of the system prompt of the last run, and the tools registered since that began.
 	let run = {};
+	const late = new Set();
 	let turnIndex = 0;
 	// Each call from the host has a number until it's answered: what it has to say, and what stops it.
 	const calls = new Map();
@@ -281,9 +285,9 @@ const RUNTIME: str = r##"(function (send) {
 		// Those that stay keep their places, and new ones come after them (pi `_applyToolLoadout`).
 		setActiveTools(names) {
 			ready(path);
-			const wanted = new Set(names), known = new Set(loadout.all.filter(({ exposure }) => exposure !== "hidden").map(({ name }) => name));
-			loadout.active = [...new Set([...loadout.active.filter((name) => wanted.has(name)), ...wanted])].filter((name) => known.has(name));
-			loadout.changed = true;
+			const wanted = new Set(names), before = loadout.active;
+			turnOn([...before.filter((name) => wanted.has(name)), ...wanted]);
+			if (before.some((name) => !loadout.active.includes(name) && loadout.restored.has(name))) loadout.pending.clear();
 		},
 		registerCommand(name, options) {
 			if (typeof name !== "string" || name.length === 0)
@@ -311,7 +315,7 @@ const RUNTIME: str = r##"(function (send) {
 		registerTool(tool) {
 			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters))
 				throw new Error(`Tool "${tool.name}" registered by extension "${path}" must define an object parameter schema.`);
-			found.set(tool.name, tool);
+			if (loaded.has(path)) grow(path, tool); else found.set(tool.name, tool);
 		},
 	}, {
 		get(target, key) {
@@ -334,6 +338,63 @@ const RUNTIME: str = r##"(function (send) {
 		reaches: typeof tool.reachesTools === "function", exposure: tool.exposure, defaultActive: tool.defaultActive, namespace: tool.namespace, annotations: tool.annotations,
 	});
 
+	// The names that are on from now on.
+	const turnOn = (names) => {
+		const known = new Set(loadout.all.filter(({ exposure }) => exposure !== "hidden").map(({ name }) => name));
+		loadout.active = [...new Set(names)].filter((name) => known.has(name));
+		for (const name of loadout.active) loadout.pending.delete(name);
+		loadout.changed = true;
+	};
+	const fits = (name, patterns) => patterns.some((pattern) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[\\^$.+?()[\]{}|]/g, "\\$&")).join(".*")}$`, "s").test(name));
+	const isAllowed = (name) => !fits(name, loadout.except) && (loadout.only === null || fits(name, loadout.only));
+	const isOwn = (name) => tools.has(name) && isAllowed(name);
+	const isDeclarable = ({ exposure }) => exposure === "direct" || exposure === "model-only";
+	const startsOn = (tool) => isDeclarable(tool) && tools.get(tool.name)?.tool.defaultActive !== false;
+	// A tool of an extension as `pi.getAllTools()` gives it.
+	const listed = ({ tool, path }) => JSON.parse(JSON.stringify({
+		name: tool.name, description: tool.description ?? "", parameters: tool.parameters, outputSchema: tool.outputSchema ?? undefined,
+		promptGuidelines: tool.promptGuidelines?.length ? tool.promptGuidelines : undefined,
+		exposure: ["direct", "model-only", "codemode", "deferred"].includes(tool.exposure ?? "direct") ? tool.exposure ?? "direct" : "hidden",
+		namespace: tool.namespace, annotations: tool.annotations, sourceInfo: sourceOf(path, "cli"),
+	}));
+	const BUILT_IN = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+	// `all`, with the tools of extensions as they are now: in place of Serum's own, or after these.
+	const withOwn = (all) => {
+		const ours = ({ name }) => BUILT_IN.includes(name);
+		const now = (tool) => {
+			const own = tools.get(tool.name);
+			return own ? { ...listed(own), ...(own.tool.reachesTools ? { reachesTools: own.tool.reachesTools } : {}) } : tool;
+		};
+		return [...all.filter(ours), ...[...tools.values()].map(({ tool }) => tool).filter((tool) => !ours(tool) && isAllowed(tool.name)), ...all.filter((tool) => !ours(tool) && !tools.has(tool.name))].map(now);
+	};
+	// An extension registers a tool after it was loaded (pi `_refreshToolRegistry`).
+	const grow = (path, tool) => {
+		const before = new Set(loadout.all.filter(startsOn).map(({ name }) => name));
+		owned.get(path).set(tool.name, tool);
+		tools.clear();
+		for (const [from, all] of owned) for (const [name, one] of all) if (!tools.has(name)) tools.set(name, { tool: one, path: from });
+		loadout.all = withOwn(loadout.all);
+		const came = loadout.all.filter((one) => loadout.only !== null ? isDeclarable(one) && isAllowed(one.name) : startsOn(one) && !before.has(one.name));
+		turnOn([...loadout.active, ...came.map(({ name }) => name), ...loadout.pending]);
+		loadout.grown = true;
+		late.add(tool.name);
+	};
+	// What the prompt says about tools, `lines` of `options`, with `line` of those that came late.
+	const withLate = (lines, line) => {
+		const all = { ...lines };
+		for (const name of late) {
+			const said = line(tools.get(name).tool);
+			if (said?.length) all[name] = said; else delete all[name];
+		}
+		return all;
+	};
+	// The tools of extensions when there are new ones since Serum asked.
+	const news = () => {
+		const all = loadout.grown ? [...tools.values()].map(({ tool }) => shown(tool)) : undefined;
+		loadout.grown = false;
+		return all;
+	};
+
 	const load = async (post, path, code) => {
 		const exports = {}, holder = { exports }, found = new Map(), heard = [], own = new Map();
 		const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
@@ -346,6 +407,7 @@ const RUNTIME: str = r##"(function (send) {
 		// Only now, so nothing is left of one that failed halfway.
 		for (const name of found.keys()) if (tools.has(name)) throw new Error(`Tool "${name}" conflicts with ${tools.get(name).path}`);
 		const added = [...found.values()].map(shown);
+		owned.set(path, found);
 		for (const [name, tool] of found) tools.set(name, { tool, path });
 		heard.forEach(listen);
 		commands.set(path, own);
@@ -361,7 +423,7 @@ const RUNTIME: str = r##"(function (send) {
 		const finish = (value) => { signal?.removeEventListener("abort", stop); resolve(value?.toolCall ? value : failed("Its result doesn't fit")); };
 		finish.partial = (value) => { try { options?.onUpdate?.(value); } catch (error) { complain(error); } };
 		waiting.set(id, finish);
-		say("tool", id, callId, String(name), args ?? {});
+		say("tool", id, callId, String(name), args ?? {}, loadout.changed);
 		if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
 	});
 	const isCallable = ({ name, exposure }) => exposure === "codemode" || exposure === "deferred" || ((exposure ?? "direct") === "direct" && loadout.active.includes(name));
@@ -514,6 +576,7 @@ const RUNTIME: str = r##"(function (send) {
 		},
 		// `options` is pi's `systemPromptOptions`, `known` are the tools that can be on, and `ours` is for `__prompt`.
 		async before_agent_start(post, { type, options, known, ours, ...trigger }) {
+			late.clear();
 			options = { customPrompt: undefined, forceSystemPrompt: undefined, ...options };
 			const active = options.selectedTools.slice(), model = { ...options.model }, messages = [];
 			options.skills = options.skills.map(({ from, ...skill }) => ({ ...skill, baseDir: skill.filePath.slice(0, Math.max(0, skill.filePath.lastIndexOf("/"))), sourceInfo: sourceOf(skill.filePath, from) }));
@@ -533,11 +596,11 @@ const RUNTIME: str = r##"(function (send) {
 			const left = loadout.changed ? loadout.active.slice() : active;
 			const edited = options.selectedTools.length !== active.length || options.selectedTools.some((name, at) => name !== active[at]);
 			const wanted = new Set(!edited && loadout.changed ? loadout.active : options.selectedTools);
-			const tools = [...new Set([...active.filter((name) => wanted.has(name)), ...wanted])].filter((name) => known.includes(name));
+			const tools = [...new Set([...active.filter((name) => wanted.has(name)), ...wanted])].filter((name) => known.includes(name) || loadout.grown && isOwn(name));
 			Object.assign(options, { selectedTools: tools, model });
 			Object.assign(loadout, { active: tools, changed: false });
 			run = { options, ours };
-			try { return { messages, tools, active: left, edited, sections: __prompt.sections(options, ours), forced: options.forceSystemPrompt }; }
+			try { return { messages, tools, theirs: news(), active: left, edited, sections: __prompt.sections(options, ours), forced: options.forceSystemPrompt }; }
 			catch (error) { return { refused: about(error) }; }
 		},
 	};
@@ -639,14 +702,23 @@ const RUNTIME: str = r##"(function (send) {
 			index = null;
 		},
 		// Which tools there are, and which are on. What an extension chose in the meantime isn't overwritten.
-		tools(all, active) {
+		// `only` and `except` are the patterns for names that `--tools` and `--exclude-tools` leave. `restored` is there when
+		// the conversation became another one: the names of the tools it had.
+		tools(all, active, only, except, restored) {
+			Object.assign(loadout, { only, except });
 			loadout.all = all.map(({ reaches, ...tool }) => ({
 				...tool,
 				...(reaches ? { reachesTools: () => reaches === "all" ? "all" : [] } : {}),
 				...(tools.get(tool.name)?.tool.reachesTools ? { reachesTools: tools.get(tool.name).tool.reachesTools } : {}),
 				sourceInfo: tool.sourceInfo ?? { ...sourceOf(tools.get(tool.name)?.path ?? "", "cli"), baseDir: undefined },
 			}));
+			if (loadout.grown) loadout.all = withOwn(loadout.all);
 			if (!loadout.changed) loadout.active = active;
+			if (restored) {
+				const known = new Set(loadout.all.map(({ name }) => name));
+				loadout.restored = new Set(restored);
+				loadout.pending = new Set(restored.filter((name) => !known.has(name) && isAllowed(name)));
+			}
 		},
 		// How the tools that are on change what the model sees of all tools.
 		prepare_loadout() {
@@ -678,19 +750,28 @@ const RUNTIME: str = r##"(function (send) {
 		},
 		// Which tools a call of the tool `name` may reach: "all", or those that one of these words names.
 		reach(name, input) {
-			try { say("reach", tools.get(name).tool.reachesTools(input) ?? []); }
+			try { say("reach", tools.get(name)?.tool.reachesTools?.(input) ?? []); }
 			catch (error) { say("refused", about(error)); }
 		},
-		// The tools an extension chose since the last time.
+		// Says whether extensions have the tool `name`.
+		has(name) { say("has", tools.has(name)); },
+		// The tools an extension chose since the last time, and all of theirs when there are new ones.
 		chosen() {
-			if (loadout.changed) say("chosen", loadout.active);
+			if (loadout.changed) say("chosen", loadout.active, news());
 			loadout.changed = false;
 		},
 		// The system prompt of the run that goes on, with these tools on. What `about` says counts more than an extension.
 		prompt(selectedTools, hiddenTools, about) {
 			const sections = { ...run.options.sections };
 			for (const name of ["codemode", "mcp_servers"]) Object.hasOwn(about, name) ? sections[name] = about[name] : delete sections[name];
-			try { say("prompt", { sections: __prompt.sections({ ...run.options, selectedTools, hiddenTools, sections }, run.ours) }); }
+			const options = { ...run.options, selectedTools, hiddenTools, sections };
+			// As in pi, the first request has nothing yet on those that a handler of `before_agent_start` registered.
+			if (run.isSent) {
+				options.toolSnippets = withLate(options.toolSnippets, (tool) => tool.promptSnippet?.replace(/\s+/g, " ").trim());
+				options.toolGuidelines = withLate(options.toolGuidelines, (tool) => tool.promptGuidelines);
+			}
+			run.isSent = true;
+			try { say("prompt", { sections: __prompt.sections(options, run.ours) }); }
 			catch (error) { say("refused", about(error)); }
 		},
 		stop(id) { calls.get(id)?.controller.abort(); },

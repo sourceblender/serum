@@ -318,6 +318,9 @@ the last three take no room among the model's tools. it reaches the middle two f
 `tool_search`. check the spelling: a word that isn't in the table hides the tool. `defaultActive: false` leaves a tool
 off until `--tools +name` or an extension turns it on.
 
+you can also register tools later: in `session_start`, in a command, or in the middle of a tool. the model has them from
+its next request on. register the same name again and the new one counts.
+
 a tool with the name of a server's tool, or of `codemode` or `tool_search`, takes its place.
 
 many tools? give those that belong together the same `namespace: { name, description, instructions, aliases }`. the
