@@ -1,0 +1,210 @@
+/// What extensions draw themselves, in the chat: a component in place of the prompt, overlays on top, lines around the
+/// prompt, a header and a footer (`serum.extensions.Scene`).
+namespace serum
+
+/// After so many presses in a row, Ctrl+C closes what extensions opened, even when they don't listen.
+const PATIENCE: u64 = 3
+
+struct Stage {
+    scene: serum.extensions.Scene = serum.extensions.Scene {},
+    /// The row where the component in place of the prompt begins.
+    top: u64 = 0,
+    /// The mouse was pressed on something of theirs, and what follows belongs to that.
+    holds_mouse: bool = false,
+    interrupts: u64 = 0,
+    /// For the extensions, and not sent yet.
+    news: Vec<serum.extensions.Reply> = [],
+    told: Option<serum.extensions.ScreenFacts> = .None,
+}
+
+/// The number of the modifiers in a key's code.
+fn key_modifiers(mods: u8) -> u64 {
+    let all: u64 = 1
+    if mods & terminal.MOD_SHIFT != 0 { all += 1 }
+    if mods & terminal.MOD_ALT != 0 { all += 2 }
+    if mods & terminal.MOD_CTRL != 0 { all += 4 }
+    if mods & terminal.MOD_SUPER != 0 { all += 8 }
+    all
+}
+
+const TILDE_KEYS: [(u32, u64); 4] = [(terminal.KEY_INSERT, 2), (terminal.KEY_DELETE, 3), (terminal.KEY_PAGE_UP, 5), (terminal.KEY_PAGE_DOWN, 6)]
+const LETTER_KEYS: [(u32, str); 6] = [(terminal.KEY_UP, "A"), (terminal.KEY_DOWN, "B"), (terminal.KEY_RIGHT, "C"), (terminal.KEY_LEFT, "D"), (terminal.KEY_HOME, "H"), (terminal.KEY_END, "F")]
+/// With the text of the key alone.
+const CODE_KEYS: [(u32, u32, str); 4] = [(terminal.KEY_ENTER, 13, "\r"), (terminal.KEY_TAB, 9, "\t"), (terminal.KEY_ESCAPE, 27, "\u{1b}"), (terminal.KEY_BACKSPACE, 127, "\u{7f}")]
+const FUNCTION_KEYS: [u64; 12] = [11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24]
+
+/// A key as the terminal would send it to pi: the old codes where they are clear, and Kitty's for the rest.
+fn key_codes(event: terminal.Event) -> Option<str> {
+    let terminal.Event.Key { code, mods, kind, key, .. } = event else { return .None }
+    let with = key_modifiers(mods)
+    let goes_up = kind == terminal.KEY_RELEASE
+    let how = "$with${if goes_up { ":3" } else { "" }}"
+    let is_plain = with == 1 && !goes_up
+    for (one, letter) in LETTER_KEYS {
+        if code == one { return .Some(if is_plain { "\u{1b}[$letter" } else { "\u{1b}[1;$how$letter" }) }
+    }
+    for (one, number) in TILDE_KEYS {
+        if code == one { return .Some(if is_plain { "\u{1b}[$number~" } else { "\u{1b}[$number;$how~" }) }
+    }
+    for (one, number, text) in CODE_KEYS {
+        if code != one { continue }
+        if is_plain { return .Some(text.clone()) }
+        if one == terminal.KEY_TAB && with == 2 && !goes_up { return .Some("\u{1b}[Z") }
+        return .Some("\u{1b}[$number;${how}u")
+    }
+    if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 12 {
+        let number = FUNCTION_KEYS[(code - terminal.KEY_F1).to_u64()]
+        return .Some(if is_plain { "\u{1b}[$number~" } else { "\u{1b}[$number;$how~" })
+    }
+    let typed = char_text(code)
+    if typed.is_empty() { return .None }
+    if !goes_up && with <= 2 { return .Some(typed) }
+    // Ctrl with h, i, j and m looks like another key in the old codes.
+    if !goes_up && with == 5 && code >= 'a' && code <= 'z' && code != 'h' && code != 'i' && code != 'j' && code != 'm' {
+        return .Some(char_text(code - 96))
+    }
+    .Some("\u{1b}[${if key == 0 { code } else { key }};${how}u")
+}
+
+/// Nothing for a code that is no character.
+fn char_text(code: u32) -> str {
+    let bytes = std.bytes.Bytes.new()
+    if code < 128 {
+        bytes.push_byte(code.to_u8())
+    } else if code < 2048 {
+        bytes.push_byte((192 + code / 64).to_u8())
+        bytes.push_byte((128 + code % 64).to_u8())
+    } else if code < 65536 {
+        bytes.push_byte((224 + code / 4096).to_u8())
+        bytes.push_byte((128 + code / 64 % 64).to_u8())
+        bytes.push_byte((128 + code % 64).to_u8())
+    } else if code < 1_114_112 {
+        bytes.push_byte((240 + code / 262_144).to_u8())
+        bytes.push_byte((128 + code / 4096 % 64).to_u8())
+        bytes.push_byte((128 + code / 64 % 64).to_u8())
+        bytes.push_byte((128 + code % 64).to_u8())
+    }
+    bytes.to_str() ?? ""
+}
+
+/// The same for the mouse.
+fn mouse_codes(event: terminal.Event) -> Option<str> {
+    let terminal.Event.Mouse { kind, button, col, row, mods, .. } = event else { return .None }
+    let number = match kind {
+        terminal.MOUSE_PRESS | terminal.MOUSE_RELEASE => button.to_u64(),
+        terminal.MOUSE_DRAG => 32 + button.to_u64(),
+        terminal.MOUSE_MOVE => 35u64,
+        terminal.MOUSE_SCROLL_UP => 64u64,
+        terminal.MOUSE_SCROLL_DOWN => 65u64,
+        terminal.MOUSE_SCROLL_LEFT => 66u64,
+        terminal.MOUSE_SCROLL_RIGHT => 67u64,
+        _ => return .None,
+    }
+    let held = (key_modifiers(mods) - 1) % 8 * 4
+    .Some("\u{1b}[<${number + held};${col + 1};${row + 1}${if kind == terminal.MOUSE_RELEASE { "m" } else { "M" }}")
+}
+
+/// Whether a part of theirs is in this cell.
+fn Stage.covers(stage: Stage, row: u64, col: u64) -> bool {
+    for one in stage.scene.overlays {
+        if row >= one.row && row < one.row + one.lines.len() && col >= one.column && col < one.column + one.width { return true }
+    }
+    if stage.scene.dialog is .Some(lines) { row >= stage.top && row < stage.top + lines.len() } else { false }
+}
+
+/// A question of Serum itself comes before everything of theirs.
+fn ChatScreen.asks_itself(screen: ChatScreen) -> bool {
+    if screen.questions.current() is .Some(asked) { asked.id.starts_with(OWN_QUESTION) } else { false }
+}
+
+/// The component in place of the prompt.
+fn ChatScreen.their_dialog(screen: ChatScreen) -> Option<Vec<str>> {
+    if screen.asks_itself() { .None } else { screen.extras.stage.scene.dialog.clone() }
+}
+
+/// Whether the event was for a component. `news` has what it gets.
+fn ChatScreen.stage_event(mut screen: ChatScreen, event: terminal.Event, input: [u8]) -> bool {
+    if screen.asks_itself() { return false }
+    if event is .Mouse { kind, row, col, .. } {
+        let theirs = if kind == terminal.MOUSE_PRESS || !screen.extras.stage.holds_mouse { screen.extras.stage.covers(row.to_u64(), col.to_u64()) } else { true }
+        if kind == terminal.MOUSE_PRESS { screen.extras.stage.holds_mouse = theirs }
+        if kind == terminal.MOUSE_RELEASE { screen.extras.stage.holds_mouse = false }
+        if theirs && mouse_codes(event) is .Some(codes) { screen.extras.stage.news.push(serum.extensions.key_news(codes)) }
+        return theirs
+    }
+    if !screen.extras.stage.scene.has_keys { return false }
+    match event {
+        terminal.Event.Key { kind, .. } => {
+            if screen.extras.stage.scene.scrolls && screen.page_key(event) { return true }
+            if kind != terminal.KEY_RELEASE {
+                screen.extras.stage.interrupts = if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) { screen.extras.stage.interrupts + 1 } else { 0 }
+            }
+            if screen.extras.stage.interrupts >= PATIENCE {
+                screen.extras.stage.interrupts = 0
+                screen.extras.stage.news.push(serum.extensions.closing_news())
+                // They may be too busy to say so themselves.
+                screen.extras.stage.scene.dialog = .None
+                screen.extras.stage.scene.overlays = []
+                screen.extras.stage.scene.has_keys = false
+            } else if key_codes(event) is .Some(codes) {
+                screen.extras.stage.news.push(serum.extensions.key_news(codes))
+            }
+            true
+        },
+        terminal.Event.Paste { span } => {
+            let (start, end) = (span.off.to_u64(), span.off.to_u64() + span.len.to_u64())
+            if end <= input.len() {
+                screen.extras.stage.news.push(serum.extensions.key_news("\u{1b}[200~${std.text.from_utf8_lossy(input[start..end])}\u{1b}[201~"))
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Everything they should hear, and also what changed on the screen since the last time.
+fn ChatScreen.take_news(mut screen: ChatScreen, size: Option<(u64, u64)>) -> Vec<serum.extensions.Reply> {
+    if size is .Some((columns, rows)) {
+        let facts = serum.extensions.ScreenFacts {
+            columns, rows, top: screen.extras.stage.top, text: screen.prompt.text().clone(), expanded: screen.expand_scripts,
+            branch: if screen.footing is .Some(footing) { footing.branch.clone() } else { .None },
+            providers: if screen.footing is .Some(footing) { footing.providers } else { 0 },
+        }
+        if screen.extras.stage.told != .Some(facts.clone()) {
+            screen.extras.stage.news.push(facts.news())
+            screen.extras.stage.told = .Some(facts)
+        }
+    }
+    std.mem.take(mut screen.extras.stage.news)
+}
+
+fn draw_render_line(line: RenderLine, mut body: tui.View<ChatEvent>) {
+    body.rich(.{}) { mut row =>
+        for span in line.spans {
+            if span.link.is_empty() { row.span(span.text, span.style) } else { row.link_span(span.text, span.link, span.style) }
+        }
+        if line.spans.is_empty() { row.span(" ") }
+    }
+}
+
+/// No more than `room` lines, each in a row.
+fn draw_their_lines(lines: Vec<str>, room: u64, mut body: tui.View<ChatEvent>) {
+    for at in 0..std.num.min<u64>(room, lines.len()) { draw_render_line(parse_render_line(lines[at]), mut body) }
+}
+
+/// On top of everything else, the last one above the others.
+fn ChatScreen.draw_overlays(screen: ChatScreen, mut view: tui.View<ChatEvent>) {
+    if screen.asks_itself() { return }
+    let (columns, rows) = (view.width().to_u64(), view.height().to_u64())
+    for at in 0..screen.extras.stage.scene.overlays.len() {
+        let one = screen.extras.stage.scene.overlays[at]
+        if one.row >= rows || one.column >= columns { continue }
+        let (width, height) = (std.num.min<u64>(one.width, columns - one.column), std.num.min<u64>(one.lines.len(), rows - one.row))
+        if width == 0 || height == 0 { continue }
+        let place = tui.Overlay {
+            anchor: .Absolute, offset_x: one.column.to_i16(), offset_y: one.row.to_i16(),
+            width: .Fixed(width.to_u16()), height: .Fixed(height.to_u16()), backdrop: false, trap_focus: false,
+        }
+        view.overlay("extension-$at", place) { mut body => draw_their_lines(one.lines, height, mut body) }
+    }
+}

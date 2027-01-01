@@ -32,7 +32,10 @@ export default function (pi: any) {
 		ctx.ui.setWidget("gone", ["gone"]);
 		ctx.ui.setWidget("gone", undefined);
 		ctx.ui.setWidget("long", Array.from({ length: 30 }, (_, at) => `line ${at}`));
-		if (what === "component") ctx.ui.setWidget("long", () => ({}));
+		// Done once it's drawn, so the chat doesn't end before.
+		if (what === "component") return new Promise<void>((drawn) => ctx.ui.setWidget("long", () => ({
+			render(width: number) { drawn(); return [`drawn ${width}`]; }, invalidate() {},
+		})));
 	});
 	command("prompt", (_: string, ctx: any) => {
 		ctx.ui.setTitle("my title");
@@ -45,6 +48,10 @@ export default function (pi: any) {
 		ctx.ui.setWorkingMessage("Thinking hard");
 		if (what === "hidden") ctx.ui.setWorkingVisible(false);
 		if (what === "default") ctx.ui.setWorkingMessage();
+		if (what === "moving") ctx.ui.setWorkingIndicator({ frames: ["\x1b[31m●\x1b[39m", "○"], intervalMs: 100 });
+		if (what === "pi's") ctx.ui.setWorkingIndicator({ intervalMs: 0 });
+		if (what === "gone") { ctx.ui.setWorkingIndicator({}); ctx.ui.setWorkingIndicator({ frames: [] }); }
+		if (what === "usual") { ctx.ui.setWorkingIndicator({}); ctx.ui.setWorkingIndicator(); }
 	});
 	pi.on("session_before_switch", async (event: any, ctx: any) =>
 		event.targetSessionFile.includes("ask") ? { cancel: !(await ctx.ui.confirm("Leave?", "")) } : undefined);

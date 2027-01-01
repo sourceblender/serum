@@ -344,6 +344,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/tui/test` at `65caf26a5a` with other imports, in `fixtures/pi_tui/`. Each file says which cases it leaves out.
   - Different: T202. Ctrl+W and Alt+D in `Input` take one character of a Chinese, Japanese or Thai word, for want of a dictionary.
   - Different: pi's screens don't listen for the end of the program in the VM. Serum puts the terminal back in order.
+- 2027-01-01 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **components of extensions that live in
+  the chat**: `ctx.ui.custom()` in place of the prompt or as an overlay with its handle, `setHeader`, `setFooter` and `setWidget` with
+  a component, `getEditorText`, `getToolsExpanded` and `setToolsExpanded`, from `showExtensionCustom`, `setExtensionHeader`,
+  `setExtensionFooter`, `setExtensionWidget` and `pushExtensionDialog` in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
+  pi's own `TuiAltScreen` runs in the VM and decides who has the keys, where overlays go and when to draw. It writes to no terminal:
+  Serum gets the lines and draws them, and sends keys and mouse events back the way a terminal would.
+  - Different: three Ctrl+C in a row close what extensions opened, and it answers `undefined`. In pi a component that ignores
+    Ctrl+C can't be left.
+  - Different: a component that fails while it's drawn goes away with an error in the chat. pi ends.
+  - Different: when the chat ends, open components answer `undefined`. pi leaves them waiting.
+  - Different: text put in the editor while a component has its place stays there. pi brings back what was there before.
+  - Different: a question of Serum itself, such as one for a key, comes before any component.
+  - Different: widgets, headers and footers are two cells narrower than the terminal, as everything around them is.
+  - Different: `tui.stop()` and `tui.start()` do nothing, so an extension can't hand the terminal to another program.
+  - Different: nothing moves in front of "Running" until an extension asks with `setWorkingIndicator()`. pi has a spinner from the start.
+  - Not there yet: `blocked`, `setEditorComponent`, `onTerminalInput`, `addAutocompleteProvider`, `setHiddenThinkingLabel` (the chat doesn't show thinking), and themes other than `dark`.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):

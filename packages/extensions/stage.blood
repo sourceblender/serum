@@ -1,0 +1,188 @@
+/// What extensions keep on the screen themselves: components in place of the prompt, overlays, widgets, a header and a footer.
+/// `__stage()` is pi's own screen, which says who has the keys, where an overlay goes and when to draw again. It writes to
+/// no terminal. What it would write goes to Serum as a scene, and Serum says which keys were pressed.
+namespace serum.extensions
+
+const STAGE: str = r##""use strict";
+globalThis.__stage = ({ show, complain, hold }) => {
+	const known = { columns: 80, rows: 24, top: 0, text: "", expanded: false, branch: null, providers: 0 };
+	const statuses = new Map(), widgets = new Map(), branchListeners = new Set(), dialogs = [], overlays = new Map(), closers = new Set();
+	// Stands for what Serum draws itself, so pi's rules for who gets the keys count it too.
+	const ofSerum = () => ({ render: () => [], invalidate() {}, isSerum: true });
+	const prompt = ofSerum();
+	let live, header, footer, gone = false, last = "";
+
+	const start = () => {
+		if (live) return live;
+		const { tui, rest } = __tui(), nothing = () => {};
+		const terminal = {
+			get columns() { return known.columns; }, get rows() { return known.rows; }, kittyProtocolActive: false,
+			start: nothing, stop: nothing, drainInput: async () => {}, write: nothing, moveBy: nothing, hideCursor: nothing, showCursor: nothing,
+			clearLine: nothing, clearFromCursor: nothing, clearScreen: nothing, setProgress: nothing, setTitle(text) { show("title", String(text)); },
+		};
+		const slot = new tui.Container();
+		class Stage extends tui.TuiAltScreen {
+			// The terminal stays Serum's.
+			start() {}
+			stop() {}
+			// Serum scrolls, searches and selects.
+			handleViewportInput(data) { return /^\x1b\[<\d+;\d+;\d+[Mm]$/.test(data) ? super.handleViewportInput(data) : undefined; }
+			handleSelectionMouseEvent() {}
+			handleRightClickPaste() { return false; }
+			routeWheel() {}
+			dispatchMouseToLayout(event) {
+				const y = event.screenY - known.top;
+				return y < 0 || y >= this.taken ? undefined : slot.handleMouse({ ...event, x: event.screenX, y, width: known.columns, height: this.taken });
+			}
+			// pi puts overlays into the lines below them. Here they stay apart, because Serum has those lines.
+			compositeLineAt(below, line, col, width) { this.pieces.push(line); return below; }
+			// Who gets the next key. pi finds that out when it comes.
+			next() {
+				const focused = this.getFocusedComponent(), own = this.overlayStack.find(({ component }) => component === focused);
+				if (own) return this.isOverlayVisible(own) ? focused : this.getTopmostVisibleOverlay()?.component ?? own.preFocus;
+				const back = this.getVisibleOverlayFocusRestore();
+				if (back.status === "eligible") return back.overlay.component;
+				if (back.status !== "blocked" || back.blockedBy === focused) return focused;
+				return back.resume.status === "restore-overlay" ? back.overlay.component : back.resume.target;
+			}
+			// The lines of a part. One that fails goes away. Around the prompt Serum leaves a cell free on both sides.
+			lines(part, width, remove) {
+				try { return this.resolveFakeCursors(part.render(width)).map((line) => line.replaceAll(tui.CURSOR_MARKER, "")); }
+				catch (error) { remove(); complain(error); return null; }
+			}
+			doRender() {
+				this.contentChanged = false;
+				const { columns, rows } = known, inside = Math.max(1, columns - 2), top = dialogs.at(-1);
+				slot.clear();
+				let dialog = null;
+				if (top && !top.component.isSerum) {
+					slot.addChild(top.component);
+					dialog = this.lines(slot, columns, () => top.fail?.());
+				}
+				this.taken = dialog?.length ?? 0;
+				this.pieces = [];
+				try { this.compositeOverlays(Array(rows).fill(""), columns, rows); }
+				catch (error) { this.pieces = []; this.renderedOverlayLayouts = []; for (const remove of [...overlays.values()].reverse()) remove(); complain(error); }
+				let at = 0;
+				const above = [], below = [];
+				for (const [key, { component, under }] of widgets) (under ? below : above).push(...this.lines(component, inside, () => widgets.delete(key)) ?? []);
+				const focused = this.next();
+				const scene = {
+					dialog, above, below,
+					overlays: this.renderedOverlayLayouts.map(({ row, col, width, height }) => ({ row, col, width, lines: this.pieces.slice(at, at += height).map((line) => line.replaceAll(tui.CURSOR_MARKER, "")) })),
+					header: header ? this.lines(header, inside, () => { header = undefined; }) : null,
+					footer: footer ? this.lines(footer, inside, () => { footer = undefined; }) : null,
+					has_keys: !!focused && !focused.isSerum, scrolls: !this.shouldDeferViewportInput(),
+				};
+				const said = JSON.stringify(scene);
+				if (said !== last) show("scene", scene);
+				last = said;
+			}
+		}
+		live = new Stage(terminal);
+		live.theme = rest.theme;
+		live.setFocus(dialogs.at(-1)?.component ?? prompt);
+		return live;
+	};
+	const dispose = (component) => { try { component?.dispose?.(); } catch {} };
+
+	// Dialogs lie on each other, and the newest has the keys (pi `pushExtensionDialog`).
+	const push = (dialog) => { dialogs.push(dialog); uncover(); };
+	const remove = (component) => {
+		const at = dialogs.findIndex((dialog) => dialog.component === component);
+		if (at < 0) return;
+		dialogs.splice(at, 1);
+		if (at === dialogs.length) uncover();
+	};
+	const uncover = () => {
+		if (!live) return;
+		const component = dialogs.at(-1)?.component ?? prompt;
+		component.invalidate?.();
+		live.setFocus(component);
+		live.requestRender();
+	};
+
+	// pi `showExtensionCustom`.
+	const custom = (factory, options) => {
+		if (gone) return Promise.resolve(undefined);
+		const stage = start(), isOverlay = options?.overlay ?? false, release = hold();
+		return new Promise((resolve, reject) => {
+			let component, handle, closed = false;
+			const removeOverlay = () => {
+				if (!handle || !overlays.delete(handle)) return;
+				// This one, and not the topmost: another may have opened above it.
+				handle.hide();
+				dispose(component);
+			};
+			const end = (settle, value) => {
+				if (closed) return;
+				closed = true;
+				closers.delete(cancel);
+				release();
+				if (isOverlay) removeOverlay();
+				else if (component) remove(component);
+				settle(value);
+				if (!isOverlay) dispose(component);
+			};
+			const cancel = () => end(resolve, undefined);
+			closers.add(cancel);
+			new Promise((made) => made(factory(stage, stage.theme, __tui().tui.getKeybindings(), (result) => end(resolve, result)))).then((made) => {
+				if (closed) return;
+				component = made;
+				if (!isOverlay) return push({ component, fail: cancel });
+				const { overlayOptions } = options;
+				const where = overlayOptions ? typeof overlayOptions === "function" ? overlayOptions() : overlayOptions : made.width ? { width: made.width } : undefined;
+				handle = stage.showOverlay(made, where);
+				overlays.set(handle, cancel);
+				options.onHandle?.(handle);
+			}).catch((error) => end(reject, error));
+		});
+	};
+
+	const footerData = {
+		getGitBranch: () => known.branch, getExtensionStatuses: () => statuses, getAvailableProviderCount: () => known.providers,
+		onBranchChange(listener) { branchListeners.add(listener); return () => branchListeners.delete(listener); },
+	};
+	const expand = (part) => { if (typeof part?.setExpanded === "function") part.setExpanded(known.expanded); };
+	return {
+		custom, ofSerum, push, remove,
+		// Something changed that a part may show.
+		touch() { live?.requestRender(); },
+		setStatus(key, text) { text === undefined ? statuses.delete(key) : statuses.set(key, text); live?.requestRender(); },
+		// `make` is there for a component. Serum draws lines itself.
+		setWidget(key, make, under) {
+			dispose(widgets.get(key)?.component);
+			widgets.delete(key);
+			if (make) { const stage = start(); widgets.set(key, { component: make(stage, stage.theme), under }); }
+			live?.requestRender();
+		},
+		setHeader(make) {
+			dispose(header);
+			header = undefined;
+			if (make) { const stage = start(); header = make(stage, stage.theme); expand(header); }
+			live?.requestRender();
+		},
+		setFooter(make) {
+			dispose(footer);
+			footer = undefined;
+			if (make) { const stage = start(); footer = make(stage, stage.theme, footerData); }
+			live?.requestRender();
+		},
+		text: () => known.text,
+		write(text) { known.text = text; },
+		expanded: () => known.expanded,
+		expand(all) { if (known.expanded === all) return false; known.expanded = all; expand(header); live?.requestRender(); return true; },
+		// What Serum says: a key that is for an extension, or what changed on the screen.
+		hear({ key, closes, leaves, ...news }) {
+			if (leaves) gone = true;
+			if (leaves || closes) { for (const close of [...closers].reverse()) close(); return; }
+			const { branch, expanded, columns, rows } = known;
+			Object.assign(known, news);
+			if (key !== undefined) return live?.handleTerminalInput(key);
+			if (known.branch !== branch) for (const listener of branchListeners) listener();
+			if (known.expanded !== expanded) expand(header);
+			if (known.columns !== columns || known.rows !== rows || known.expanded !== expanded || known.branch !== branch) live?.requestRender();
+		},
+	};
+};
+"##
