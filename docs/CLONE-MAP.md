@@ -1152,11 +1152,27 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `getApiKeyAndHeaders` always names the address as well.
   - Not there yet: `getProvider`, `isUsingOAuth` and the calls for deferred replies. `getProviderAuthStatus` says
     only whether there's a key.
+- 2027-01-01 · `packages/serum/found_models.blood`, and `findModels` in `packages/extensions/runtime.blood`: **models that a provider
+  looks up by itself** (`refreshModels`), from pi's `Models.refresh` in `ai/src/models.ts` and `core/model-runtime.ts`. One
+  extension ran in real pi 1.12.0 and here in 19 situations, before a session, in RPC and from a command: with a key, a login or
+  neither, offline, failing, and keeping its list for the next start. It was asked the same things in the same order, and the same
+  models were there afterwards, but for what follows.
+  - Different: a search before the session runs once. pi repeats the same offline question up to three times.
+  - Different: what a provider keeps is in `models-found.json`. pi's `models-store.json` also holds it. Serum writes that file anew
+    with its own lists.
+  - Different: a found model with an API that Serum doesn't speak is refused, like one that is registered. pi lists it.
+  - Different: a provider that is registered again is asked alone. pi asks all of them, without the network.
+  - Different: a login is renewed five minutes before its end here as well, as for a request. pi waits for the end.
+  - Different: nothing is kept when `auth.json` has another login for the provider by then, also one from another program, and
+    nobody is told. pi ends a search after its own logins and logouts alone.
+  - Different: what `publish` is to keep is written when the search is over, because the login can change until then. `publish`
+    says yes before that. When writing fails, it's in `errors`, and a search that is stopped keeps nothing.
+  - Not there yet: `/model` doesn't start a search. `getDefaultModelId` is still refused.
 - 2027-01-01 · `packages/serum/extension_providers.blood`, and `registerProvider` and `unregisterProvider` in
   `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
   `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
   before and after a change went to the same places with the same keys and headers.
-  - Not there yet: a complete `Provider`, `refreshModels`, `images` and `classifiers`. Serum says so and changes nothing.
+  - Not there yet: a complete `Provider`, `images` and `classifiers`. Serum says so and changes nothing.
   - Different: `apiKey: ""` is no key, as in `models.json`. pi sends such requests without one.
   - Different: a provider that loses its key stops being available at once. pi offers its models until it next looks.
   - Different: `getAll()` leaves out the built-in providers without a key. Those of `models.json` and extensions are in it.
@@ -1344,8 +1360,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and the two queue modes don't wait for an answer that goes on.
   - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
   - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
-  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
-    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
+  - Not there yet: a reply has no `durationMs`.
+- 2027-01-01 · `packages/serum/rpc.blood` (`rpc_compact`, `change_setting`) and `Talk.lend` in `packages/serum/queued.blood`,
+  **`compact`, `set_auto_compaction`, `set_auto_retry` and `abort_retry` over RPC**, from pi's `modes/rpc/rpc-mode.ts` and
+  `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 19 cases: with and without words of the client's own, twice,
+  with nothing to sum up, beside an answer and its queue, stopped, two at once, refused by the provider, with other requests
+  meanwhile, and with the switches set during a wait. Events and replies are the same but for what follows. While the conversation
+  is summed up or a wait goes on, also without having been asked to, its `Talk` is lent without the record, and answers what a
+  client asks.
+  - Different: `enabled` has to be true or false. Pi saves whatever it gets.
+  - Different: when a second `compact` stops the first, the first one's reply comes before the second begins. In pi it comes after.
+  - Different: the reply to `abort_retry` comes before `auto_retry_end`, not after. The wait is over within 50 ms.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the

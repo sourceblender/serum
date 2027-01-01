@@ -61,8 +61,14 @@ struct Talk {
     warnings: Vec<str>,
     said_keys: SaidKeys = SaidKeys {},
     scripts_at_once: u64 = SCRIPTS_AT_ONCE,
+    /// It's being summed up, for whoever asks meanwhile.
+    sums_up: bool = false,
+    /// The reply that is waited for shouldn't be asked for again.
+    skips_retry: bool = false,
     /// Somebody looks at a footer. This many providers have models to choose.
     watched: Option<u64> = .None,
+    /// Extensions may ask the network for their models while it runs.
+    looks_online: bool = false,
 }
 
 /// Why there is no conversation. The code is for the shell.
@@ -75,7 +81,7 @@ const WITHOUT_EXTENSIONS: str = "Hint: Start without extensions using --no-exten
 
 /// What starts with a conversation in `place`: the extensions of `--extension`, then those of packages, settings and folders.
 /// Packages that aren't there yet are installed first. Gives warnings as well. Each time, the extensions' code runs again.
-fn extensions_for(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, place: serum.tools.Place, trusted: bool) -> (serum.extensions.Loaded, Vec<str>) needs { serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
+fn extensions_for(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, place: serum.tools.Place, trusted: bool) -> (serum.extensions.Loaded, Vec<str>) needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
     let (loaded, warnings) = loadable_extensions(options, npm, typed, place, trusted)?
     if !loaded.problems.is_empty() {
         fail NoTalk { message: "serum: ${std.text.join(loaded.problems, "\nserum: ")}\n$WITHOUT_EXTENSIONS", code: 1 }
@@ -84,7 +90,7 @@ fn extensions_for(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, 
 }
 
 /// The same, with those that work when others don't.
-fn loadable_extensions(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, place: serum.tools.Place, trusted: bool) -> (serum.extensions.Loaded, Vec<str>) needs { serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
+fn loadable_extensions(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, place: serum.tools.Place, trusted: bool) -> (serum.extensions.Loaded, Vec<str>) needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
     let search = serum.resources.search_here(place, agent_dir(), trusted)
     let warnings = serum.resources.open_store(search, npm, false).install_missing()
     let files = serum.resources.files_for_run(named_extensions(options.extensions, typed)?, typed, serum.resources.Kind.Extensions)
@@ -94,6 +100,13 @@ fn loadable_extensions(options: RunOptions, npm: Vec<str>, typed: serum.tools.Pl
         }
     }
     let loaded = serum.extensions.load_extensions(files, if files.is_empty() { "" } else { provider_rules() })
+    if can_look(loaded.extensions) {
+        let (keys, never) = (std.sync.Shared.new_mutex(SaidKeys {}), std.tasks.CancelSource.new())
+        defer forget_keys(move keys)
+        defer never.close()
+        // What goes wrong is said when they're asked with the network, or by `ctx.modelRegistry.refresh`.
+        let _ = find_models(LiteLLMConfig {}, loaded.extensions, ModelSearch { online: .Some(false) }, keys, never.token())
+    }
     loaded.problems.append_cloned(clashing_virtuals(with_providers(LiteLLMConfig {}, loaded.extensions)))
     (loaded, warnings)
 }
@@ -248,6 +261,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         restored = .Some(left.names)
     }
     Talk {
+        looks_online: !is_offline() && can_look(loaded.extensions),
         base_config: config.clone(),
         lacks_model,
         config: chosen.config.clone(),
@@ -346,6 +360,8 @@ fn Talk.begin(mut t: Talk, came_from: Option<str>, mut interrupt: Interrupt) nee
     t.discover(mut interrupt)
     t.take_model()
     t.shorten_for_extensions(mut interrupt)
+    // One prompt is soon done, so nobody would use what they find.
+    if t.looks_online && came_from.is_none() && ["rpc", "tui"].to_vec().contains(t.mode) { t.extensions.look_for_models() }
 }
 
 /// Tells the extensions that the program ends, or that the session in the file `next` takes over. Once, after
@@ -393,7 +409,9 @@ fn Talk.shorten(mut t: Talk, focus: Option<str>, mut interrupt: Interrupt) -> Sh
     let keys = std.sync.Shared.new_mutex(t.said_keys.clone())
     let went = provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Routed(t.extensions, t.shortening.settings.patience, t.config, keys) } {
         t.extensions.at_work(true)
+        t.lend(mut interrupt)
         let went = t.shortening.on_demand(mut t.record, focus, mut interrupt)
+        t.reclaim(mut interrupt)
         t.extensions.at_work(false)
         went
     }
@@ -649,7 +667,9 @@ fn Talk.run_knowing(mut t: Talk, message: serum.ai.Message, keys: std.sync.Share
     t.extensions.at_work(true)
     t.take_model()
     provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Routed(t.extensions, t.shortening.settings.patience, t.config, keys) } {
+        t.lend(mut interrupt)
         let _ = t.shortening.settle(mut t.record, true, mut interrupt)
+        t.reclaim(mut interrupt)
     }
     let chosen = t.take_choice()
     t.take_tools(chosen, mut interrupt)
@@ -847,8 +867,10 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                             t.take_model()
                             retries.limit = input_limit(t.model)
                             let shorter = provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Routed(t.extensions, t.shortening.settings.patience, t.config, keys) } {
+                                t.lend(mut interrupt)
                                 t.shortening.between_turns(mut t.record, mut interrupt)
                             }
+                            t.reclaim(mut interrupt)
                             if shorter is .Some(messages) {
                                 said = messages.clone()
                             }
@@ -870,8 +892,10 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                         }
                         LoopAsk.Routed { model } => {
                             let shorter = provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Routed(t.extensions, t.shortening.settings.patience, t.config, keys) } {
+                                t.lend(mut interrupt)
                                 t.shortening.before_request(model, mut t.record, mut interrupt)
                             }
+                            t.reclaim(mut interrupt)
                             if shorter is .Some(messages) {
                                 said = messages.clone()
                             }
@@ -922,6 +946,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                     if event is serum.agent.AgentEvent.AgentEnd { messages } {
                         if !interrupt.stopped {
                             if last_reply(messages) is .Some(reply) { retries.limit = input_limit(t.shortening.model_behind(reply.provider, reply.model) ?? t.model) }
+                            retries.policy = t.shortening.settings.retry.clone()
                             retry = retries.after(messages)
                         }
                         Show.show(TalkEvent.AgentEnd { messages: messages.clone(), will_retry: retry.is_some() })
@@ -966,8 +991,10 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                 Show.show(TalkEvent.RetryEnd { attempt: attempt, error: why })
             }
             let ask_again = !interrupt.stopped && provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Routed(t.extensions, t.shortening.settings.patience, t.config, keys) } {
+                t.lend(mut interrupt)
                 t.shortening.settle(mut t.record, false, mut interrupt)
             }
+            t.reclaim(mut interrupt)
             if interrupt.stopped {
                 break
             }
@@ -999,7 +1026,10 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
         if t.record.hide_reply() is .Some(entry) {
             Show.show(TalkEvent.EntryAdded { entry })
         }
-        if !t.record.waited(again.delay_ms, t.extensions, mut interrupt) {
+        t.lend(mut interrupt)
+        let waited = t.record.waited(again.delay_ms, false, t.extensions, mut interrupt)
+        t.reclaim(mut interrupt)
+        if !waited {
             if retries.end() is .Some(attempt) {
                 Show.show(TalkEvent.RetryEnd { attempt: attempt, error: .Some("Retry cancelled") })
             }

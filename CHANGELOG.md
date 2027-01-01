@@ -15,6 +15,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
+- A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
@@ -22,6 +23,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `-e` takes folders too, and `-ne` leaves the others out.
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
   to cycle through matches. Escape returns to the draft.
+- Drag across the visible prompt to copy text without moving the cursor. Use Ctrl+X when automatic copying is off.
 - Click in a prompt to position the cursor, or click an autocomplete row to insert it without submitting.
 - Click a web link in an extension result to open it. Drag across the link to select its text.
 - Drag across the transcript to select text. Double-click a word or triple-click a line.
@@ -34,6 +36,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   or press Ctrl+End to follow new output, even after resizing.
   The first click on an auto-hidden track reveals it without scrolling.
   Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
+- `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
+  choosing the model and how hard it thinks, summing up, and retries. It opens without a model too.
 
 ### Fixed
 
@@ -85,6 +89,7 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Serum updates 59 legacy shortcut names in `keybindings.json` on startup. If both
   `cursorLeft` and `tui.editor.cursorLeft` are present, the namespaced setting wins.
   The tool expansion shortcut also follows your binding while an answer is streaming.
+- In `/settings`, click to edit the search, scroll to select a row and click a setting to change it.
 - Search `/settings` to toggle skill suggestions, adjust editor padding or change how many
   autocomplete items appear at once. [#189](https://github.com/sourceblender/serum/pull/189)
 - `--model` and `--provider` pick a model by name, from the gateway or from any of 39
