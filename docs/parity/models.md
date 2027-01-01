@@ -207,33 +207,33 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M165 | todo | models.json accepts "$schema" for editor validation, and the published schema agrees with the loader | models-configuration.md:9, models.md:45 | ca/config-schemas | - |
-| M166 | todo | An unknown provider ID adds a provider, which needs baseUrl and an api at provider or model level | models-configuration.md:9 | ca/model-registry | - |
+| M165 | matched | models.json accepts "$schema" for editor validation, and the published schema agrees with the loader | models-configuration.md:9, models.md:45 | ca/config-schemas | `models_file_tests` |
+| M166 | matched | An unknown provider ID adds a provider, which needs baseUrl and an api at provider or model level | models-configuration.md:9 | ca/model-registry | `models_file_tests` |
 | M167 | todo | Provider field name sets the display name | models-configuration.md:9 | ca/model-registry | - |
-| M168 | todo | Provider field baseUrl also applies to the provider's built-in models | models-configuration.md:9 | ca/model-registry | - |
-| M169 | todo | Provider field apiKey takes a literal, $NAME interpolation or !command | models-configuration.md:9 | ca/model-registry | - |
-| M170 | todo | Provider field api sets the wire protocol of chat models only | models-configuration.md:9 | ca/model-registry, ca/model-runtime-classifiers | - |
-| M171 | todo | Provider field headers adds request headers resolved like apiKey | models-configuration.md:9 | ca/model-registry | - |
-| M172 | todo | Provider field authHeader (default false) sends the key as Authorization: Bearer | models-configuration.md:9 | ca/model-registry, ca/model-runtime-auth-options | - |
-| M173 | todo | Provider field compat applies to all models; model-level compat wins per field | models-configuration.md:9, models-configuration.md:216 | ca/model-registry | - |
-| M174 | todo | A models entry replaces the model of the same type and ID and is otherwise added | models-configuration.md:28, models.md:45 | ca/model-registry, ca/model-runtime-classifiers | - |
+| M168 | matched | Provider field baseUrl also applies to the provider's built-in models | models-configuration.md:9 | ca/model-registry | `models_file_tests` |
+| M169 | matched | Provider field apiKey takes a literal, $NAME interpolation or !command | models-configuration.md:9 | ca/model-registry | `models_file_tests` |
+| M170 | matched | Provider field api sets the wire protocol of chat models only | models-configuration.md:9 | ca/model-registry, ca/model-runtime-classifiers | `models_file_tests` |
+| M171 | matched | Provider field headers adds request headers resolved like apiKey | models-configuration.md:9 | ca/model-registry | `models_file_tests` |
+| M172 | matched | Provider field authHeader (default false) sends the key as Authorization: Bearer | models-configuration.md:9 | ca/model-registry, ca/model-runtime-auth-options | `models_file_tests` |
+| M173 | matched | Provider field compat applies to all models; model-level compat wins per field | models-configuration.md:9, models-configuration.md:216 | ca/model-registry | `models_file_tests` |
+| M174 | matched | A models entry replaces the model of the same type and ID and is otherwise added | models-configuration.md:28, models.md:45 | ca/model-registry, ca/model-runtime-classifiers | `models_file_tests` |
 | M175 | todo | An entry's type is "chat" by default, or "image" or "classifier"; types may share an ID | models-configuration.md:28, models.md:207 | ca/model-runtime-classifiers, ca/model-runtime-images, ai/model-types | - |
 | M176 | todo | Image and decision entries need their own api unless they replace a model whose api they keep | models-configuration.md:28, models.md:207 | ca/model-runtime-classifiers | - |
 | M177 | todo | An entry using a built-in API of another model type is rejected | models-configuration.md:28, models.md:207, custom-provider.md:19 | ca/model-runtime-classifiers, ca/model-runtime-images | - |
-| M178 | todo | Chat field id is required; name, api, baseUrl and headers override the provider's per model | models-configuration.md:34 | ca/model-registry | - |
-| M179 | todo | Chat field input lists text and image support and defaults to text | models-configuration.md:34 | - | - |
-| M180 | todo | Chat field cost sets USD prices per million input, output, cache-read and cache-write tokens | models-configuration.md:34 | ca/model-registry, ai/models-runtime | - |
-| M181 | todo | Chat field cost.imageOutput prices image output tokens separately from text output | models-configuration.md:34 | ai/models-runtime | - |
-| M182 | todo | Chat field cost.tiers switches the whole request to the highest tier whose input threshold is exceeded | models-configuration.md:34 | ai/models-runtime, ai/model-cost-tiers, ai/azure-models | - |
-| M183 | todo | Chat field reasoning (default false) marks thinking support | models-configuration.md:34 | ca/model-registry | - |
-| M184 | todo | Chat field thinkingLevelMap sends a string for a level, hides a level set to null and enables xhigh and max | models-configuration.md:34, models.md:114 | ca/model-registry, ai/max-thinking | - |
+| M178 | matched | Chat field id is required; name, api, baseUrl and headers override the provider's per model | models-configuration.md:34 | ca/model-registry | `models_file_tests` |
+| M179 | matched | Chat field input lists text and image support and defaults to text | models-configuration.md:34 | - | `models_file_tests` |
+| M180 | matched | Chat field cost sets USD prices per million input, output, cache-read and cache-write tokens | models-configuration.md:34 | ca/model-registry, ai/models-runtime | `models_file_tests`; no cost is unknown, not free |
+| M181 | matched | Chat field cost.imageOutput prices image output tokens separately from text output | models-configuration.md:34 | ai/models-runtime | `models_file_tests`, `cost_tests` |
+| M182 | matched | Chat field cost.tiers switches the whole request to the highest tier whose input threshold is exceeded | models-configuration.md:34 | ai/models-runtime, ai/model-cost-tiers, ai/azure-models | `models_file_tests`, `cost_tests` |
+| M183 | matched | Chat field reasoning (default false) marks thinking support | models-configuration.md:34 | ca/model-registry | `models_file_tests` |
+| M184 | matched | Chat field thinkingLevelMap sends a string for a level, hides a level set to null and enables xhigh and max | models-configuration.md:34, models.md:114 | ca/model-registry, ai/max-thinking | `models_file_tests` |
 | M185 | todo | Chat field promptCache gives the short and long cache lifetimes in seconds; tiers without one are never warmed | models-configuration.md:34, models.md:81, custom-provider.md:145 | ca/model-registry, ca/cache-warmer | - |
-| M186 | todo | Chat field contextWindow defaults to 128000 and maxTokens to 16384; both must be positive | models-configuration.md:34 | ca/config-schemas | test covers positivity, not the defaults |
+| M186 | matched | Chat field contextWindow defaults to 128000 and maxTokens to 16384; both must be positive | models-configuration.md:34 | ca/config-schemas | `models_file_tests` |
 | M187 | todo | Chat field samplingParams adds free-form body fields on OpenAI-compatible APIs and is ignored elsewhere | models-configuration.md:34, models.md:128 | ai/sampling-options, ca/model-registry | - |
 | M188 | todo | Chat field samplingParamsByThinkingLevel overrides samplingParams per Pi level; request-level values win over both | models-configuration.md:34, models.md:128 | ai/sampling-options | - |
 | M189 | todo | Image model entries declare output modalities, which default to image and must include it | models-configuration.md:67 | ca/model-runtime-images, ai/model-data-validation | - |
 | M190 | todo | Classifier entries require contextWindow and accept System One compat fields | models-configuration.md:93 | ca/model-runtime-classifiers, ai/model-data-validation | - |
-| M191 | todo | modelOverrides changes a built-in or extension chat model, merging object fields; unknown IDs are ignored | models-configuration.md:120, models.md:45, models.md:207 | ca/model-registry | - |
+| M191 | matched | modelOverrides changes a built-in or extension chat model, merging object fields; unknown IDs are ignored | models-configuration.md:120, models.md:45, models.md:207 | ca/model-registry | `models_file_tests` |
 | M192 | todo | imageModelOverrides changes image models without touching a chat model of the same ID | models-configuration.md:151, models.md:207 | ca/model-runtime-images | - |
 | M193 | todo | classifierModelOverrides changes decision models, including headers, limits and compat | models-configuration.md:175, models.md:207 | ca/model-runtime-classifiers | - |
 | M194 | todo | inputLimits.images.resize sets maximum width, height, encoded bytes and JPEG quality for new images (default 2000x2000, 4.5 MiB, 80) | models-configuration.md:200, models.md:81 | ca/model-registry, ca/image-resize-callers, ca/suite/agent-session-tool-result-images, ai/providers | - |
@@ -504,20 +504,20 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M397 | todo | A server that rejects an anonymous connection is shown as needing sign-in, through /mcp or pi mcp login | mcp.md:128 | ca/suite/agent-session-mcp-oauth, mcp/oauth | - |
-| M398 | todo | Sign-in uses PKCE with a loopback callback, or a pasted redirect URL | mcp.md:128 | mcp/loopback, mcp/oauth, ca/suite/agent-session-mcp-oauth | - |
+| M397 | matched | A server that rejects an anonymous connection is shown as needing sign-in, through /mcp or pi mcp login | mcp.md:128 | ca/suite/agent-session-mcp-oauth, mcp/oauth | Serum: `mcp/web_tests.blood`, `serum/mcp_login_tests.blood`; no `/mcp` yet |
+| M398 | matched | Sign-in uses PKCE with a loopback callback, or a pasted redirect URL | mcp.md:128 | mcp/loopback, mcp/oauth, ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood` |
 | M399 | matched | Tokens are stored in ~/.pi/agent/mcp-auth.json per server name and URL | mcp.md:128 | ca/mcp-oauth-store | Serum: `mcp/logins_tests.blood`, in `~/.serum/agent/mcp-auth.json` |
 | M400 | matched | Access tokens are refreshed when expired or rejected, once across processes | mcp.md:128 | mcp/auth-provider, mcp/oauth, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_service_tests.blood`, `mcp/web_tests.blood` |
-| M401 | todo | A request for more scope asks for sign-in again and keeps the scope already granted | mcp.md:128 | mcp/sign-in, mcp/oauth, ca/mcp-oauth-refresh | - |
-| M402 | todo | Signing out deletes the stored credentials | mcp.md:128 | ca/mcp-oauth-store, ca/suite/agent-session-mcp-oauth | - |
-| M403 | todo | pi mcp login gives up after --timeout | - | ca/suite/agent-session-mcp-oauth | - |
-| M404 | todo | oauth.clientId and clientSecret use a registered client | mcp.md:128 | ca/mcp-extension | - |
-| M405 | todo | oauth.callbackPort and callbackUrl set a loopback redirect; a missing port is filled in | mcp.md:128 | ca/suite/agent-session-mcp-oauth, ca/mcp-extension | - |
-| M406 | todo | oauth.scope adds scopes to request | mcp.md:128 | ca/suite/agent-session-mcp-oauth | - |
-| M407 | todo | oauth.clientName changes the registered name (default pi) | mcp.md:128 | ca/suite/agent-session-mcp-oauth | - |
+| M401 | matched | A request for more scope asks for sign-in again and keeps the scope already granted | mcp.md:128 | mcp/sign-in, mcp/oauth, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_tests.blood` |
+| M402 | matched | Signing out deletes the stored credentials | mcp.md:128 | ca/mcp-oauth-store, ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood`, `serum/mcp_login_tests.blood` |
+| M403 | matched | pi mcp login gives up after --timeout | - | ca/suite/agent-session-mcp-oauth | Serum: `serum/mcp_login_tests.blood` |
+| M404 | matched | oauth.clientId and clientSecret use a registered client | mcp.md:128 | ca/mcp-extension | Serum: `mcp/sign_in_tests.blood` |
+| M405 | matched | oauth.callbackPort and callbackUrl set a loopback redirect; a missing port is filled in | mcp.md:128 | ca/suite/agent-session-mcp-oauth, ca/mcp-extension | Serum: `mcp/sign_in_tests.blood` |
+| M406 | matched | oauth.scope adds scopes to request | mcp.md:128 | ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood` |
+| M407 | matched | oauth.clientName changes the registered name (default pi) | mcp.md:128 | ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood`; the default is `serum` |
 | M408 | todo | oauth.clientRegistration auto, dcr or cimd chooses dynamic registration or the pi.dev client document | mcp.md:128 | mcp/sign-in, ca/mcp-oauth-refresh | the documents are hosted on pi.dev |
 | M409 | todo | oauth.authServerMetadataUrl uses a given metadata document instead of discovery; HTTPS except on loopback | mcp.md:128 | mcp/oauth, ca/mcp-oauth-refresh | - |
-| M410 | todo | Sign-in rejects a response from another issuer or with another state | mcp.md:128 | mcp/oauth, mcp/sign-in, ca/mcp-oauth-refresh | - |
+| M410 | matched | Sign-in rejects a response from another issuer or with another state | mcp.md:128 | mcp/oauth, mcp/sign-in, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_tests.blood` |
 | M411 | todo | auth.provider sends a Pi provider's current credential as a bearer token, looked up for each call | mcp.md:204 | ca/mcp-extension, ca/mcp-command | - |
 | M412 | todo | auth.provider is accepted only in the user mcp.json and with HTTPS except on loopback | mcp.md:204 | ca/mcp-extension | - |
 | M413 | todo | A 401 with auth.provider reports that /login <provider> is needed | mcp.md:204 | ca/mcp-extension | - |

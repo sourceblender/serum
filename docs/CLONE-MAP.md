@@ -774,3 +774,32 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - There are no Client ID Metadata Documents. pi's say who pi is, and pi under another name doesn't use
     them either.
   Not here yet: signing in itself (`serum mcp login` and `logout`).
+- 2026-12-31 — `serum` (`models_file.blood`, `models_schema.blood`) and `serum.ai` (`model_settings.blood`): **the user's
+  own providers and models**, `models.json`, from pi's `core/model-config.ts`, `core/provider-composer.ts` and
+  `core/resolve-config-value.ts`. Reading it past comments is from pi-blood's `models_config.blood` at `29ad5c4`. The
+  schema is made from pi's own by a script. 73 files were given to pi, and Serum takes and refuses the same ones for the
+  same settings (`test_data/pi_models_files.jsonl`). Different on purpose:
+  - The complaints are in our schema checker's words, name every missing setting, and don't stop after eight.
+  - A new provider without an `apiKey` is a mistake. In pi its models are missing until someone types a key into `/login`,
+    which Serum doesn't have yet.
+  - An `api` that Serum doesn't speak is a mistake when the file is read, not when the model is asked.
+  - A model that says no `cost` has an unknown one, not none.
+  - `litellm` isn't taken: what the gateway offers is set up there.
+  - A model that can't be found brings along what is wrong with the file, and which variables its keys wait for.
+  - Settings that Serum reads but doesn't use yet are named at the start.
+  - Direct providers still need a public address and TLS, unless the address is from this file.
+  Not here yet: those settings, the display name of a provider (`name`), `oauth: "radius"`, and models for images and
+  classifying.
+- 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
+  login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
+  Different on purpose:
+  - Nothing is saved before the sign-in worked, except that a client the service no longer knows is forgotten. pi saves the
+    client, the state and the verifier before the browser opens, and drops an old login first when its port is taken.
+  - The page in the browser says how it went, after the code was exchanged. pi says "complete" before that.
+  - The pasted address is read key by key. A terminal hands over 1,024 characters of a line at most, and addresses can be
+    longer.
+  - When a server answers without a sign-in, `login` says so instead of "already signed in".
+  - Port 0 in `callbackUrl` or `callbackPort` is any free port, and the service hears the real one. pi sends `:0`.
+  - `--timeout` takes whole seconds, a day at most.
+  Not here yet: `-l` for the servers of a project, signing in from `/mcp`, and sending the key of one of Serum's own
+  logins (`auth`).
