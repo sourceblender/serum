@@ -335,14 +335,14 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T269 | todo | Replies render headings, emphasis, strikethrough (`~~` only), quotes, nested and task lists, code and dividers. | - | tui/markdown | - |
-| T270 | todo | Tables render with borders and alignment and wrap cells to fit the width. | - | tui/markdown | - |
-| T271 | todo | LaTeX math renders as Unicode, inline and display; unsupported or too-wide math stays as source. | - | tui/latex, tui/markdown | currency and shell `$` are not treated as math |
-| T272 | todo | Fenced code is syntax highlighted by language in theme colors, with common languages loaded at startup and the rest on demand. | - | ca/syntax-highlight, ca/code-highlighter, tui/markdown | relies on highlight.js |
+| T269 | todo | Replies render headings, emphasis, strikethrough (`~~` only), quotes, nested and task lists, code and dividers. | - | tui/markdown | `packages/markdown` does it; the chat doesn't use it yet |
+| T270 | todo | Tables render with borders and alignment and wrap cells to fit the width. | - | tui/markdown | `packages/markdown` does it; the chat doesn't use it yet |
+| T271 | todo | LaTeX math renders as Unicode, inline and display; unsupported or too-wide math stays as source. | - | tui/latex, tui/markdown | `packages/markdown` does it; the chat doesn't use it yet; currency and shell `$` are not treated as math |
+| T272 | todo | Fenced code is syntax highlighted by language in theme colors, with common languages loaded at startup and the rest on demand. | - | ca/syntax-highlight, ca/code-highlighter, tui/markdown | `packages/highlight` and `packages/markdown` do it; the chat doesn't use them yet |
 | T273 | todo | Mermaid blocks render as Unicode diagrams, also while streaming; unsupported or oversized ones stay as code with a warning. | - | ca/mermaid, ca/settings-manager | rendering mode is a setting, default streaming |
-| T274 | todo | Links are clickable where the terminal supports it, otherwise the URL is printed; `showLinkUrls` prints it always. | - | tui/markdown, ca/paths | existing file paths resolve against the working folder |
-| T275 | todo | HTML comments are hidden and other HTML tags show as text. | - | tui/markdown | - |
-| T276 | todo | Emphasis and bare URLs next to CJK punctuation render correctly. | - | tui/markdown | - |
+| T274 | todo | Links are clickable where the terminal supports it, otherwise the URL is printed; `showLinkUrls` prints it always. | - | tui/markdown, ca/paths | `packages/markdown` does it, except for file paths; the chat doesn't use it yet; existing file paths resolve against the working folder |
+| T275 | todo | HTML comments are hidden and other HTML tags show as text. | - | tui/markdown | `packages/markdown` does it; the chat doesn't use it yet |
+| T276 | todo | Emphasis and bare URLs next to CJK punctuation render correctly. | - | tui/markdown | `packages/markdown` does it; the chat doesn't use it yet |
 | T277 | todo | Streaming Markdown re-renders only changed blocks and matches a fresh render at every step. | - | tui/markdown, ca/assistant-message | - |
 | T278 | todo | Extensions can transform Markdown for user, assistant, custom, summary, skill and changelog text; a failing transformer is skipped. | - | ca/assistant-message, ca/user-message, ca/custom-message, ca/collapsible-message-components, ca/interactive-mode-extension-changelog | - |
 
