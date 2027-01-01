@@ -1735,9 +1735,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
   confirmations. Serum keeps No as the default and requires the Yes label to be visible
   before a mouse click can accept it. Hidden answer fields expose no cursor targets.
-- 2027-01-01 · `packages/serum/startup_notes.blood`: **warnings at the start of the chat are rows of the conversation**, each once
-  until Serum ends, from pi's `showRuntimeDiagnostics` and `core/settings-diagnostics.ts` at `65caf26a5a`.
-  - Different: outside the chat a warning starts with `serum:` on stderr, where pi writes `Warning:`.
 - 2027-01-01 · `packages/serum/bug_report.blood`, `redaction.blood` and `crash_log.blood`: **`/bug` and the crash log**, adapted
   from `bug.blood` and `crash.blood` of pi-blood at `29ad5c4`, and from pi's `core/bug-report.ts`, `core/crash-log.ts` and
   `modes/interactive/bug-report.ts` at `65caf26a5a`.
@@ -1746,8 +1743,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the next start takes a file that nobody holds for a chat that crashed or was killed. So a power cut counts too, and there's
     no stack and no extension to name.
   - Different: the crash log is emptied once a report with it is saved.
-  - Different: settings that broke since the last conversation opened stay as they were for the next one, in the chat and over RPC.
-    pi keeps them only when it reads them again within a session, and starts the next one without them.
 - 2027-01-01 · `packages/serum/debug_log.blood`: **the debug log of `/debug`, and why everything is drawn again**, from pi's
   `handleDebugCommand` and `tui-main-screen.ts` at `65caf26a5a`.
   - Different: `/debug` writes `serum-debug.log`, which only its owner can read. Its rows are plain text, where pi's have their color
