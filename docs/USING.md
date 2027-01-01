@@ -74,8 +74,11 @@ the draft. Press Ctrl+C twice within half a second to close.
 Sessions are saved by default. Use `serum chat -c` to resume the latest session in
 this folder, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
-The model comes from `LITELLM_MODEL` or the provider default. The model and tool
-selection flags are available in `serum run`.
+The model comes from `LITELLM_MODEL` or the provider default. Between answers,
+send `/model provider/id` to switch models in the same conversation. A thinking
+level can follow the ID, for example `/model groq/gpt-oss:high`. Run
+`serum --list-models` to see the models your configured providers list. The
+tool selection flags are available in `serum run`.
 
 ### branch a conversation
 
