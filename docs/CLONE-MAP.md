@@ -1547,3 +1547,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T148. Serum routes OSC 8 clicks through its existing web launcher, which accepts
   HTTP and HTTPS only. Pi passes the target to the platform opener. Extension results may
   contain untrusted text, so a link in them cannot launch a local file or custom protocol.
+- 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
+  pickers. Pi 1.12.0 uses custom lists there. Serum maps a click to the existing Enter action
+  and retains its own paging and filtering.
