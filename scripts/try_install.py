@@ -160,6 +160,11 @@ def main():
         ran = install("--version", f"v{first}")
         check("an older version can be asked for", ran.returncode == 0 and version() == first, ran)
 
+        (root / "update.lock").mkdir()
+        (root / "update.lock/pid").write_text(str(os.getpid()))
+        ran = install("--uninstall")
+        check("doesn't uninstall during an update", ran.returncode == 1 and "is running" in ran.stderr and version() == first and (root / "update.lock/pid").exists(), ran)
+        (root / "update.lock/pid").write_text(str(gone.pid))
         ran = install("--uninstall")
         check("uninstalls, and leaves the settings", ran.returncode == 0 and not root.exists() and not (bin_folder / "serum").is_symlink() and settings.exists(), ran)
 
@@ -177,6 +182,16 @@ def main():
         check("refuses a folder with other things in it", ran.returncode == 1 and (other / "mine.txt").exists(), ran)
         ran = install("--root", str(other), "--uninstall")
         check("and doesn't remove one it didn't make", ran.returncode == 1 and (other / "mine.txt").exists(), ran)
+        for marker in ('{"kind":"somebody-else"}', ""):
+            (other / "managed-install.json").write_text(marker)
+            for options in ([], ["--uninstall"]):
+                ran = install("--root", str(other), *options)
+                check("nor one with somebody else's marker", ran.returncode == 1 and sorted(p.name for p in other.iterdir()) == ["managed-install.json", "mine.txt"], ran)
+        added = home / "added"
+        install("--root", str(added), "--no-link")
+        (added / "mine.txt").write_text("mine")
+        ran = install("--root", str(added), "--uninstall")
+        check("keeps a file that was added to its folder", ran.returncode == 0 and [p.name for p in added.iterdir()] == ["mine.txt"], ran)
 
 
 if __name__ == "__main__":

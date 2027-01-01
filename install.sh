@@ -83,6 +83,9 @@ on_path() {
   case ":$PATH:" in *":$1:"*) return 0 ;; *) return 1 ;; esac
 }
 
+# Whether this script made the folder. Its marker has to say so, word for word: what's in such a folder gets deleted.
+is_ours() { [ -f "$root/managed-install.json" ] && [ "$(cat "$root/managed-install.json")" = "$MARKER" ]; }
+
 is_our_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$root/bin/serum" ]; }
 
 # Replaces a link in one step, so there is a working serum at every moment.
@@ -93,11 +96,20 @@ point() {
 
 uninstall() {
   [ -d "$root" ] || die "Serum isn't installed in $root"
-  [ -f "$root/managed-install.json" ] || die "$root wasn't made by this installer, so it stays"
+  is_ours || die "$root wasn't made by this installer, so it stays"
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  take_lock
   link_folders | while IFS= read -r folder; do
     if is_our_link "$folder/serum"; then rm -f "$folder/serum"; fi
   done
-  rm -rf "$root"
+  # The marker goes last, so that an uninstall that was stopped can be run again.
+  rm -rf "$root/bin" "$root/releases" "$root"/staging.*
+  rm -f "$root/managed-install.json"
+  cleanup
+  lock=""
+  rmdir "$root" 2>/dev/null || say "$root has other things in it, and they stay."
   say "Serum is gone. Your settings, keys and conversations are still in $agent."
 }
 
@@ -215,7 +227,7 @@ main() {
   done
   command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || die "sha256sum or shasum is needed and neither is here"
 
-  if [ -d "$root" ] && [ ! -f "$root/managed-install.json" ] && [ -n "$(ls -A "$root")" ]; then
+  if [ -d "$root" ] && ! is_ours && [ -n "$(ls -A "$root")" ]; then
     die "$root has other things in it. Choose another folder with --root"
   fi
   [ -n "$version" ] || version=$(newest_version)
