@@ -16,7 +16,14 @@ import threading
 import time
 
 PAGE_DRAFT = b"00\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10"
+BIG = b"\n".join([b"pasted line"] * 11)
+def bracketed(text):
+    return b"\x1b[200~" + text + b"\x1b[201~"
+
 KEYS = {
+    "marker lines": ([bracketed(BIG), b"\r"], BIG.decode()),
+    "marker chars": ([bracketed(b"z"*1001), b"\r"], "z"*1001),
+    "marker inline": ([b"A"+bracketed(BIG)+b"B", b"\r"], "A"+BIG.decode()+"B"),
     "paste split": ([b"read \x1b[200~@", b"two\x1b[2", b"01~", b"\r"], "read @two"),
     "paste undo": ([b"keep\x1b[200~ab", b"cd\x1b[201", b"~", b"\x1b[45;5u\r"], "keep"),
     "paste path": (b"read\x1b[200~./file\x1b[201~\r", "read ./file"),
@@ -153,7 +160,8 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"paste split", "paste undo", "paste path", "paste CSI",
+        matched = {"marker lines", "marker chars", "marker inline",
+                   "paste split", "paste undo", "paste path", "paste CSI",
                    "page wrapped", "page up", "page down", "page ctrl up", "page ctrl down",
                    "jump DEL", "jump Kitty Backspace", "jump mixed Backspace",
                    "jump forward", "jump backward", "jump miss", "jump cancel", "jump kitty",
@@ -208,9 +216,13 @@ def exercise(kind, binary, output):
             for name, (data, expected) in KEYS.items():
                 count = len(requests)
                 if isinstance(data, list):
+                    start_trace = len(trace)
                     for chunk in data[:-1]:
                         send(fd, chunk, trace, 0.15)
                         assert len(requests) == count, (kind, name, "submitted early")
+                    if name.startswith("marker "):
+                        marker = b"[paste #1 1001 chars]" if name == "marker chars" else b"[paste #1 +11 lines]"
+                        assert marker in trace[start_trace:], (kind, name, "missing marker")
                     data = data[-1]
                 if isinstance(data, tuple):
                     send(fd, data[0], trace, 0.5)

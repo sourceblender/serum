@@ -1339,3 +1339,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Renaming an action does not imply its handler is implemented (T34).
 - 2027-01-01 · T233. Blood’s decoder already buffers split bracketed input. Adapted normalization
   and path separation from pi-blood editor.blood at 29ad5c4.
+- 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
+  Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
+  Drafts and undo records share immutable payloads until the prompt is submitted.
