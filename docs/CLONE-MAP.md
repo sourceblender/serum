@@ -1127,3 +1127,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
   - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
   - Different: an error from a listener that comes late, from something said while loading, is shown. pi drops it.
+- 2027-01-01, `packages/ai/responses.blood` and `gpt.blood`: **what changes in a conversation, told to OpenAI in its place**, from
+  pi's `openai-responses-shared.ts`, `openai-responses.ts` and `catalog/families/openai.ts`: later system messages,
+  `additional_tools`, tools as if searched for, and `configuration_update` for the thinking level. The requests of 5400
+  conversations are those of pi's own code. 300 of them are in `test_data/pi_later_changes.jsonl`.

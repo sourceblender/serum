@@ -246,6 +246,10 @@ OpenAI. the longer one costs more to write with Claude, so it's off unless you a
 these switches of `compat` have to do with it:
 
 - `supportsLongCacheRetention: false` is for a server that won't have it. serum knows which of its own providers won't.
+- a cache only helps if the start of a request stays as it was. so OpenAI's newer models are told of a changed prompt, tool list
+  or thinking level at the point where it changed, not at the top. a server of yours that understands this gets it with
+  `"supportsMidConvoSystemMessages": true`, and for tools and thinking `"supportsAdditionalTools"`, `"supportsToolSearch"` and
+  `"supportsMidConvoEffort"`, with `"api": "openai-responses"`.
 - `promptCacheKeyMode` is for servers that find the cache by the session's name. `enabled` always sends the name,
   `disabled` never, and `auto` sends it to OpenAI, and to others with the long cache.
 
