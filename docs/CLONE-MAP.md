@@ -588,6 +588,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
     object is refused with a message of ours; pi's is a `TypeError`.
   - Different: for Bedrock, `payload` is the body that is sent and `data` the event itself. pi has its SDK's command
     and `{ [name]: data }`.
+  - From reading pi, not from running it: of Claude's events only the six of a message are told, and a changed body for
+    Claude always asks for a stream, in both. Different: for Google and Vertex, pi's `payload` is its SDK's
+    `{ model, contents, config }`, and it tells of a response only when that is an error; Serum tells of all. For
+    Mistral, pi shows the body before it takes on Mistral's names, Serum after.
+  - `resources_discover` (pi `runner.ts`, `extendResourcesFromExtensions`, `extendResources`): eleven cases (files,
+    folders, relative paths and `~`, missing ones, names that are taken, a handler that throws or takes its time, two
+    with something other than a list of paths, none, and with `-ns -np`). Ten gave the same skills, commands and prompts
+    in pi 1.12.0 and Serum. In the other, a number for a path, pi ends; Serum says so and goes on.
+  - Different: what's wrong with a path an extension brings is said on stderr; pi shows that only on its own screen.
+  - Different: the `baseDir` in the `sourceInfo` of such a skill is its own folder, pi's is the extension's.
+  - Not here yet: `themePaths`, which are left out without a word, and the reason `reload`.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
