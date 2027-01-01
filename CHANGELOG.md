@@ -40,6 +40,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
 - Up and Down remember the prompt column across short lines and wrapped rows.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
   Combining marks and joined emoji stay together.
+- Long prompts scroll with the cursor. The top and bottom borders show how many
+  rows are hidden on each side.
 - Remap or disable chat editor and completion menu shortcuts in
   `~/.serum/agent/keybindings.json`. [#186](https://github.com/sourceblender/serum/pull/186)
 - Serum updates 59 legacy shortcut names in `keybindings.json` on startup. If both

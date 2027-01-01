@@ -21,6 +21,7 @@ def bracketed(text):
     return b"\x1b[200~" + text + b"\x1b[201~"
 
 KEYS = {
+    "scroll prompt": ([bracketed(b"a\n"*9+b"z"), b"\x1b[A"*9, b"\r"], "a\n"*9+"z"),
     "unicode mixed": (bracketed("hello你好，world！".encode())+b"\x1bb"*4+b"X\r", "helloX你好，world！"),
     "unicode forward": (bracketed("hello你好，world！".encode())+b"\x1b[H\x1bfX\r", "helloX你好，world！"),
     "unicode kill": (bracketed("hello你好".encode())+b"\x17\r", "hello"),
@@ -180,7 +181,8 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"unicode mixed", "unicode forward", "unicode kill", "unicode accent", "unicode joined", "unicode wide wrap",
+        matched = {"scroll prompt",
+                   "unicode mixed", "unicode forward", "unicode kill", "unicode accent", "unicode joined", "unicode wide wrap",
                    "vertical up", "vertical down", "vertical reset", "vertical wrap", "vertical short wrap",
                    "atom left", "atom right", "atom delete", "atom backspace", "atom undo", "atom word", "atom yank",
                    "marker lines", "marker chars", "marker undo newline", "marker inline",
@@ -205,6 +207,9 @@ def exercise(kind, binary, output):
             children[pid] = fd
             fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 0, 0))
             seen, alive = wait_screen(fd, 0.8)
+            # Wait for the first paint before checking incremental border updates.
+            if alive and not seen:
+                seen, alive = wait_screen(fd, 1.6)
             return pid, fd, bytearray(seen), alive
         def finish(pid, fd):
             try:
@@ -243,6 +248,9 @@ def exercise(kind, binary, output):
                     for chunk in data[:-1]:
                         send(fd, chunk, trace, 0.15)
                         assert len(requests) == count, (kind, name, "submitted early")
+                    if name == "scroll prompt":
+                        for label in ("↑ 2 more", "↓ 2 more"):
+                            assert label.encode() in trace[start_trace:], (kind, name, label)
                     if name.startswith("marker "):
                         marker = b"[paste #1 1001 chars]" if name in ("marker chars", "marker undo newline") else b"[paste #1 +11 lines]"
                         assert marker in trace[start_trace:], (kind, name, "missing marker")
