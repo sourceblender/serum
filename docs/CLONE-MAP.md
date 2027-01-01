@@ -653,7 +653,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
     `getThinkingLevel` and `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, a
-    silent `ui` and, in `before_agent_start`, `getSystemPrompt`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
+    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -1165,3 +1165,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a component that fails while it's drawn is left out, and Serum draws that part. pi ends.
   - Different: for a built-in tool, `next()` in `registerToolRenderer` has nothing. pi has its own renderers there.
   - Not there yet: the chat doesn't ask for these rows, `keyHint` names pi's keys, and `ctx.ui.theme` has no colors.
+- 2027-01-01 · `packages/extensions/runtime.blood`, **the system prompt outside of `before_agent_start`**, from pi's
+  `getSystemPrompt`, `getSystemPromptOptions` and `_baseSystemPromptOptions` in `core/agent-session.ts` at `65caf26a5a`: the
+  prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
+  that changes, one that is replaced and one whose tools change, and after a command changed its parts.
+  - Different: the parts don't list `powershell`, which Serum doesn't have, and they name `SERUM_*` variables.

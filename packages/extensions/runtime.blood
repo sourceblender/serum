@@ -25,7 +25,10 @@ const RUNTIME: str = r##"(function (send) {
 	let lastSpace = 0;
 	const loadout = { all: [], active: [], changed: false, grown: false, only: null, except: [], restored: new Set(), pending: new Set() };
 	// What `before_agent_start` made of the system prompt of the last run, and the tools registered since that began.
-	let run = {};
+	let run = null;
+	// What the next run's prompt is made of (pi `_baseSystemPromptOptions`): as Serum said it in `text`, and in `options`
+	// what a command may have changed in it. That stays until Serum has something new, or other tools are on.
+	const basis = { text: "", said: "", ours: {}, options: null, isGiven: false };
 	const late = new Set();
 	let turnIndex = 0;
 	// Each call from the host has a number until it's answered: what it has to say, and what stops it.
@@ -372,9 +375,30 @@ const RUNTIME: str = r##"(function (send) {
 		generateImages: (model, context, options) => askMedia("image", model, context, options),
 	});
 
+	const promptOptions = (options) => ({
+		customPrompt: undefined, forceSystemPrompt: undefined, ...options,
+		skills: options.skills.map(({ from, ...skill }) => ({ ...skill, baseDir: skill.filePath.slice(0, Math.max(0, skill.filePath.lastIndexOf("/"))), sourceInfo: sourceOf(skill.filePath, from) })),
+	});
+	const rebase = (isNew) => {
+		if (!basis.text) return;
+		const options = { ...withLateTools(promptOptions(JSON.parse(basis.text))), selectedTools: loadout.active.slice() };
+		// Another model alone doesn't undo what a command changed.
+		const said = JSON.stringify({ ...options, model: undefined });
+		if (isNew || said !== basis.said) Object.assign(basis, { said, options });
+	};
+	// The system prompt of the run that goes on, or else of the next one. It always names the model of the next request.
+	const promptNow = () => {
+		const { options, ours } = run ?? basis;
+		if (!options) return "";
+		const { id, name, provider } = facts.model ?? options.model;
+		return __prompt.text({ ...options, model: { id, name, provider } }, ours);
+	};
+
+	// Only commands have these in pi, and an extension may look whether they're there.
+	const FOR_COMMANDS = Object.fromEntries(["getSystemPromptOptions", "waitForIdle", "newSession", "fork", "navigateTree", "switchSession", "reload"].map((name) => [name, undefined]));
 	// `over` ends with the run. `signal` is the same, where pi has one.
-	const contextOf = (path, over, signal) => module("ctx", { ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
-		get model() { return facts.model; }, get thinkingLevel() { return facts.level; },
+	const contextOf = (path, over, signal, others = FOR_COMMANDS) => module("ctx", { ...others, ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
+		get model() { return facts.model; }, get thinkingLevel() { return facts.level; }, getSystemPrompt: promptNow,
 		getContextUsage() {
 			const contextWindow = facts.model?.contextWindow ?? 0;
 			if (contextWindow <= 0) return undefined;
@@ -678,6 +702,7 @@ const RUNTIME: str = r##"(function (send) {
 		loadout.active = [...new Set(names)].filter((name) => known.has(name));
 		for (const name of loadout.active) loadout.pending.delete(name);
 		loadout.changed = true;
+		rebase(true);
 	};
 	const fits = (name, patterns) => patterns.some((pattern) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[\\^$.+?()[\]{}|]/g, "\\$&")).join(".*")}$`, "s").test(name));
 	const isAllowed = (name) => !fits(name, loadout.except) && (loadout.only === null || fits(name, loadout.only));
@@ -712,6 +737,7 @@ const RUNTIME: str = r##"(function (send) {
 		turnOn([...loadout.active, ...came.map(({ name }) => name), ...loadout.pending]);
 		loadout.grown = true;
 		late.add(tool.name);
+		rebase(true);
 	};
 	// What the prompt says about tools, `lines` of `options`, with `line` of those that came late.
 	const withLate = (lines, line) => {
@@ -722,6 +748,11 @@ const RUNTIME: str = r##"(function (send) {
 		}
 		return all;
 	};
+	const withLateTools = (options) => ({
+		...options,
+		toolSnippets: withLate(options.toolSnippets, (tool) => tool.promptSnippet?.replace(/\s+/g, " ").trim()),
+		toolGuidelines: withLate(options.toolGuidelines, (tool) => tool.promptGuidelines),
+	});
 	// The tools of extensions when there are new ones since Serum asked.
 	const news = () => {
 		const all = loadout.grown ? [...tools.values()].map(({ tool }) => shown(tool)) : undefined;
@@ -921,9 +952,11 @@ const RUNTIME: str = r##"(function (send) {
 		// `options` is pi's `systemPromptOptions`, `known` are the tools that can be on, and `ours` is for `__prompt`.
 		async before_agent_start(post, { type, options, known, ours, ...trigger }) {
 			late.clear();
-			options = { customPrompt: undefined, forceSystemPrompt: undefined, ...options };
-			const active = options.selectedTools.slice(), model = { ...options.model }, messages = [];
-			options.skills = options.skills.map(({ from, ...skill }) => ({ ...skill, baseDir: skill.filePath.slice(0, Math.max(0, skill.filePath.lastIndexOf("/"))), sourceInfo: sourceOf(skill.filePath, from) }));
+			options = promptOptions(options);
+			const active = options.selectedTools.slice();
+			// A command changed something. Which tools are on is still up to `setActiveTools`, but the handlers see it.
+			if (basis.isGiven) options = { ...options, ...JSON.parse(JSON.stringify(basis.options)), hiddenTools: options.hiddenTools, model: options.model };
+			const before = options.selectedTools.slice(), model = { ...options.model }, messages = [];
 			if (trigger.messageType === "user") trigger.images = undefined;
 			const getSystemPrompt = () => __prompt.text(options, ours);
 			await each(post, type, async (ask) => {
@@ -938,19 +971,20 @@ const RUNTIME: str = r##"(function (send) {
 			// What a handler changed here counts more than `setActiveTools`.
 			// Serum only tells which tools are on when an extension asks for that, so `loadout` may be empty.
 			const left = loadout.changed ? loadout.active.slice() : active;
-			const edited = options.selectedTools.length !== active.length || options.selectedTools.some((name, at) => name !== active[at]);
-			const wanted = new Set(!edited && loadout.changed ? loadout.active : options.selectedTools);
+			const edited = options.selectedTools.length !== before.length || options.selectedTools.some((name, at) => name !== before[at]);
+			const wanted = new Set(edited ? options.selectedTools : left);
 			const tools = [...new Set([...active.filter((name) => wanted.has(name)), ...wanted])].filter((name) => known.includes(name) || loadout.grown && isOwn(name));
 			Object.assign(options, { selectedTools: tools, model });
 			Object.assign(loadout, { active: tools, changed: false });
 			run = { options, ours };
 			try { return { messages, tools, theirs: news(), active: left, edited, sections: __prompt.sections(options, ours), forced: options.forceSystemPrompt }; }
-			catch (error) { return { refused: about(error) }; }
+			catch (error) { run = null; return { refused: about(error) }; }
 		},
 	};
 	const emit = async (post, event) => {
 		if (event.type === "agent_start") turnIndex = 0;
 		if (event.type === "agent_end") delete event.willRetry;
+		if (event.type === "agent_settled") run = null;
 		if (event.type === "turn_start") Object.assign(event, { turnIndex, timestamp: Date.now() });
 		if (event.type === "turn_end") event.turnIndex = turnIndex++;
 		if (events[event.type]) return post("done", await events[event.type](post, event));
@@ -970,8 +1004,12 @@ const RUNTIME: str = r##"(function (send) {
 			return post("done", []);
 		}
 		const own = running = { id: post.id, post, prompts: [] };
-		const ctx = Object.assign(contextOf(found.path, post.signal), { isIdle: () => !busy(own), waitForIdle: async () => {
+		const ctx = Object.assign(contextOf(found.path, post.signal, undefined, {}), { isIdle: () => !busy(own), waitForIdle: async () => {
 			if (busy(own)) throw new Error("Serum can't wait for a prompt in a command yet");
+		}, getSystemPromptOptions() {
+			basis.isGiven = true;
+			if (basis.options && facts.model) { const { id, name, provider } = facts.model; basis.options.model = { id, name, provider }; }
+			return basis.options;
 		} });
 		try { await found.handler(args, ctx); }
 		catch (error) { post("trouble", `Extension error (command:${name}): ${about(error)}`); }
@@ -1081,6 +1119,12 @@ const RUNTIME: str = r##"(function (send) {
 				loadout.pending = new Set(restored.filter((name) => !known.has(name) && isAllowed(name)));
 			}
 		},
+		// What the next run's prompt is made of, as pi's `systemPromptOptions`, and `ours` for `__prompt`.
+		basis(options, ours) {
+			Object.assign(basis, { text: JSON.stringify(options), ours });
+			// It may only say what extensions did themselves, and that changes nothing.
+			rebase(false);
+		},
 		// How the tools that are on change what the model sees of all tools.
 		prepare_loadout() {
 			const descriptions = {}, hidden = [];
@@ -1136,13 +1180,10 @@ const RUNTIME: str = r##"(function (send) {
 		prompt(selectedTools, hiddenTools, about) {
 			const sections = { ...run.options.sections };
 			for (const name of ["codemode", "mcp_servers"]) Object.hasOwn(about, name) ? sections[name] = about[name] : delete sections[name];
-			const options = { ...run.options, selectedTools, hiddenTools, sections };
+			let options = { ...run.options, selectedTools, hiddenTools, sections };
 			// As in pi, the first request has nothing yet on those that a handler of `before_agent_start` registered.
-			if (run.isSent) {
-				options.toolSnippets = withLate(options.toolSnippets, (tool) => tool.promptSnippet?.replace(/\s+/g, " ").trim());
-				options.toolGuidelines = withLate(options.toolGuidelines, (tool) => tool.promptGuidelines);
-			}
-			run.isSent = true;
+			if (run.isSent) options = withLateTools(options);
+			Object.assign(run, { options, isSent: true });
 			try { say("prompt", { sections: __prompt.sections(options, run.ours) }); }
 			catch (error) { say("refused", about(error)); }
 		},
