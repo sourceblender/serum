@@ -1,8 +1,8 @@
-/// Servers that are still starting when a script runs: what calls their tools waits for them (pi
-/// `createPendingCalls` in `extensions/codemode/execute.ts`).
+/// Servers that are still starting when a script runs, and namespaces that an extension still fills: what calls their
+/// tools waits for them (pi `createPendingCalls` in `extensions/codemode/execute.ts`).
 namespace serum
 
-/// How long a call, or a lookup, waits for a server.
+/// How long a call, or a lookup, waits for one of them.
 const SERVER_WAIT_MS: u64 = 60_000
 /// How many tools of a server an error names.
 const LISTED_TOOLS: u64 = 10
@@ -17,9 +17,11 @@ struct LateServers {
     wait_ms: u64 = SERVER_WAIT_MS,
 }
 
-/// A server that was still starting when the script began.
+/// A server that was still starting when the script began, or a namespace of an extension.
 struct StartingServer {
-    server: str,
+    server: str = "",
+    /// The number of the extension's. Zero for a server.
+    id: u64 = 0,
     space: serum.discovery.Space,
     is_settled: bool = false,
     /// Why its tools won't come.
@@ -46,6 +48,17 @@ fn starting_spaces(servers: Vec<serum.mcp.Server>) -> Vec<(str, serum.discovery.
     }
 }
 
+/// The namespaces that extensions still fill.
+fn coming_spaces(extensions: serum.extensions.Extensions) -> Vec<StartingServer> needs { serum.extensions.Engine } {
+    let (coming, _) = extensions.coming_spaces()
+    coming.map { one => StartingServer { id: one.id, space: serum.discovery.Space {
+        name: one.space.name.clone(),
+        about: one.space.description.clone(),
+        aliases: one.space.aliases.clone(),
+        pending: true,
+    } } }
+}
+
 /// The tools that came after the prompt was sent, as far as the user lets the model have them.
 fn LateServers.arrived(late: LateServers) -> Vec<serum.mcp.ServedTool> needs { serum.mcp.Fleet } {
     let new = serum.mcp.Fleet.tools().filter { tool => !late.known.contains(tool.name) }
@@ -56,18 +69,19 @@ fn LateServers.arrived(late: LateServers) -> Vec<serum.mcp.ServedTool> needs { s
 }
 
 /// What a script that starts now can reach.
-fn in_reach(tools: Vec<serum.agent.AgentTool>, late: LateServers) -> InReach needs { serum.mcp.Fleet } {
+fn in_reach(tools: Vec<serum.agent.AgentTool>, late: LateServers, coming: Vec<StartingServer> = []) -> InReach needs { serum.mcp.Fleet } {
     // First who is still starting, then what is there: a server that comes in between is in both, and not in neither.
     let starting = starting_spaces(late.servers).map { one => StartingServer { server: one.0.clone(), space: one.1.clone() } }
+    starting.append_cloned(coming)
     let reach = InReach { tools: tools.clone(), starting, catalog: serum.discovery.Catalog { tools: [], spaces: [] } }
-    reach.take(late.arrived())
+    reach.take(late.arrived().map { tool => served_tool(tool) })
     reach
 }
 
-fn InReach.take(mut reach: InReach, arrived: Vec<serum.mcp.ServedTool>) {
+fn InReach.take(mut reach: InReach, arrived: Vec<serum.agent.AgentTool>) {
     for tool in arrived {
         if !reach.tools.any({ one => one.name == tool.name }) {
-            reach.tools.push(served_tool(tool))
+            reach.tools.push(tool.clone())
         }
     }
     let catalog = script_catalog(reach.tools)
@@ -95,7 +109,7 @@ fn InReach.look(mut reach: InReach, late: LateServers) needs { serum.mcp.Fleet }
     let changed = false
     for state in serum.mcp.Fleet.states() {
         for one in mut reach.starting {
-            if one.server == state.server && !one.is_settled && state.was_tried {
+            if one.id == 0 && one.server == state.server && !one.is_settled && state.was_tried {
                 one.is_settled = true
                 changed = true
                 if state.needs_sign_in {
@@ -108,8 +122,35 @@ fn InReach.look(mut reach: InReach, late: LateServers) needs { serum.mcp.Fleet }
     }
     if changed {
         // A script that runs can call what is new under the name of a server, and nothing else.
-        reach.take(late.arrived().filter({ tool => !tool.prefix.is_empty() }))
+        reach.take(late.arrived().filter({ tool => !tool.prefix.is_empty() }).map { tool => served_tool(tool) })
     }
+}
+
+/// Notices namespaces of extensions that are settled by now. True when one is, so its tools may be there.
+fn InReach.look_at_extensions(mut reach: InReach, extensions: serum.extensions.Extensions) -> bool needs { serum.extensions.Engine } {
+    let open = reach.starting.filter({ one => one.id > 0 && !one.is_settled }).map { one => one.id }
+    if open.is_empty() {
+        return false
+    }
+    let (_, ends) = extensions.coming_spaces(open)
+    let changed = false
+    for at in 0..ends.len() {
+        let .Some(failure) = ends[at].clone() else { continue }
+        for one in mut reach.starting {
+            if one.id == open[at] {
+                one.is_settled = true
+                one.failure = failure.clone()
+                changed = true
+            }
+        }
+    }
+    changed
+}
+
+/// Takes those of `tools` that belong to a namespace an extension was still filling.
+fn InReach.take_named(mut reach: InReach, tools: Vec<serum.agent.AgentTool>) {
+    let names = reach.starting.filter({ one => one.id > 0 }).map { one => "${one.space.name}__" }
+    reach.take(tools.filter { tool => names.any({ name => tool.name.starts_with(name) }) })
 }
 
 /// Whether one of the namespaces `names` is still starting.
@@ -117,7 +158,7 @@ fn InReach.waits_for(reach: InReach, names: Vec<str>) -> bool {
     reach.starting.any { one => !one.is_settled && names.contains(one.space.name) }
 }
 
-/// The server that was starting whose tool `name` is: the one with the longest fitting name.
+/// The server or namespace that was starting whose tool `name` is: the one with the longest fitting name.
 fn InReach.starting_server(reach: InReach, name: str) -> Option<StartingServer> {
     let found: Option<StartingServer> = .None
     for one in reach.starting {

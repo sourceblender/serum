@@ -1022,6 +1022,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `resolve-config-value.ts`. One in `models.json` still runs for every request, as in pi. Two things are different on
   purpose: pi keeps the key as long as the program runs, and Serum as long as the conversation is open. And pi also
   remembers that a command failed, so a locked password manager stays locked until pi is started again. Serum tries again.
+- 2027-01-01 · `packages/serum/codemode_wait.blood` and `registerPendingNamespace` in `packages/extensions/runtime.blood`:
+  **namespaces that an extension still fills**, from pi's `loader.ts` and `createPendingCalls` in
+  `extensions/codemode/execute.ts`. They wait the same way as servers that are still starting, and a script gets pi's words
+  when none comes. Eleven conversations give the same results as pi's. Only the order of some updates differs: pi sends
+  one before a call waits under the name that the script wrote, and Serum under the real one if it knows it by then.
+- 2027-01-01 · `packages/sessions/totals.blood` and `appendUsage` in `packages/extensions/runtime.blood`: **what a session
+  used**, from pi's `getSessionStats`, `getContextUsage`, `usage-totals.ts` and `computeCacheWaste`.
+  `sessions/test_data/pi_totals.jsonl` has 70 sessions put together at random and what pi 1.12.0 counts for them. 180 more
+  came out the same. The notices about a single cache miss (`collectCacheMisses`, with how long it was idle) aren't there yet.
 - 2027-01-01 · `Fetch.Until` in `packages/ai/fetch.blood`: **Ctrl+C stops loading the model list**, from `fetchWithRetry` in
   pi's `utils/management-http.ts`. As there, stopping ends the request and its retries, and a try that takes too long
   only ends that one.
