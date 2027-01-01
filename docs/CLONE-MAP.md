@@ -1494,7 +1494,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi installs from an address with a password or token in it, keeps it in settings and prints it. Serum refuses
     it, for https also a name alone, which can be a token. What's in settings already is shown without it.
   - A package that can't be installed when a run starts is a warning, and the run goes on.
-  - Not there yet: extensions and themes of packages aren't loaded, `serum update` doesn't update packages, and there's no
+  - Not there yet: themes of packages aren't loaded, `serum update` doesn't update packages, and there's no
     `serum config`.
 - 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
   Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
@@ -1508,6 +1508,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Serum keeps runs within a script together where a locale dictionary might split them.
 - 2027-01-01 · T232. Adapt pi-blood scroll borders and Pi viewport sizing to the chat layout.
   On short terminals the prompt also leaves room for the header, footer and status.
+- 2027-01-01 · `packages/serum/talk.blood`, **extensions from packages, settings and folders**, from pi's
+  `core/resource-loader.ts` at `65caf26a5a`. The ones of `-e` come first, then the project's, the user's and those of packages.
+  They load after the question whether the project is trusted, so nothing of an untrusted one runs.
+  - Different: extensions aren't asked whether a project is trusted (pi's `project_trust` event).
+  - Not there yet: `-e npm:` and `-e git:`, `-e builtin:` and `builtin:` names in settings. `-ne` turns MCP off as in pi,
+    but not `codemode` and `tool_search`, which are off unless asked for.
 - 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
   Use the header for the field and arrows to avoid covering transcript rows. The initial
   selection depends on the first visible row, which can differ from Pi with a different footer.
