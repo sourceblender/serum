@@ -596,7 +596,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - As in pi, a prompt that replaces ours isn't saved, and a change of `selectedTools` stays for later prompts.
   - Different: in the next prompt `selectedTools` then has the tools that are really on. pi shows those of the start, and
     takes a handler that asks for exactly those again as one that changed nothing.
-  - Different: an `input` handler can't add images yet, and says so.
   - As in pi, these handlers get no `signal`. A prompt that is stopped waits for them and then has no run.
   - `session_before_compact`, `session_compact` and `session_compact_failed` (pi `agent-session.ts` `compact` and
     `_runAutoCompaction`): an extension's own summary, one without a place to start from, a cancelled one, one that
@@ -1336,7 +1335,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
     don't, as no answer goes on yet.
   - Different: `input` handlers don't see a prompt that is refused because the answer is being stopped. In pi they do.
   - Different: a message that isn't text is refused in other words.
-  - Not there yet: images, and `pendingMessageCount`, which comes with `get_state`.
+  - Not there yet: `pendingMessageCount`, which comes with `get_state`.
+- 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
+  prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
+  pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the
+  model gets them, not when they are queued, and notes about that go below the text.
+  - Different: a large image is sent as PNG when that is smaller, as with `read`. Blood's PNGs are smaller than pi's.
+  - Different: when a prompt has an empty list of images, or a handler leaves none, `before_agent_start` has no `images`. In pi it has an
+    empty list, and so has `input` when the client sent one.
+  - Different: something else in place of images is refused before extensions hear of it, and in other words.
 - 2027-01-01 · `packages/extensions/extensions.blood` (`Failure`) and `packages/serum/rpc.blood`, **`extension_error` over RPC**, from
   pi's `core/extensions/runner.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 through an extension in which
   everything throws, in nine conversations: the same paths, events and words.
@@ -1371,7 +1378,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a model that Serum doesn't know is refused with an error. pi takes any object that looks like one.
   - Different: image limits and the options of `tools` stay those of the model that a run began with, until the next prompt.
   - Not there yet: `abort()` in a chat leaves waiting messages where they are, and pi puts them back into the prompt.
-    `pi.sendUserMessage` outside of a command and a run, with pictures, or with `expandPromptTemplates` during a run.
+    `pi.sendUserMessage` outside of a command and a run, or with `expandPromptTemplates` during a run.
 - 2027-01-01 · `packages/ai/responses.blood`, **the namespace of a tool call** (`AssistantContent.ToolCall.family`, `namespace` in a saved
   session), from pi's `packages/ai/src/api/openai-responses-shared.ts` at `65caf26a5a`. It goes back to the model that made the call and to
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
@@ -1471,6 +1478,24 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Renaming an action does not imply its handler is implemented (T34).
 - 2027-01-01 · T233. Blood’s decoder already buffers split bracketed input. Adapted normalization
   and path separation from pi-blood editor.blood at 29ad5c4.
+- 2027-01-01 · `packages/packages`, `packages/serum/resources/{patterns,found,store}.blood` and
+  `packages/serum/packages_command.blood`, **packages: `serum install`, `remove` and `list`**, from pi's
+  `packages/coding-agent/src/{package-manager-cli,core/package-manager,core/pi-manifest,utils/git}.ts` at `65caf26a5a`.
+  Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`. How a source is read follows npm's
+  `hosted-git-info`, and version ranges follow npm's `semver` 7.8.6, which pi uses for them.
+  `test_data/` has what pi's own code did: 503 sources, 400 version ranges, 150 projects with random folders and settings, and
+  119 random installs and removals with a pretend npm and git. Compared locally as well: 30,000 sources, 15,000
+  ranges, 7,500 projects and 6,000 jobs, updates among them. All came out the same: the files found, the commands run, messages, files and
+  settings. Ignore files were left out of that comparison, and so were packages that settings name twice.
+  - Different: npm and git can write to the terminal, but they
+    don't read what's typed to Serum; git and ssh ask for passwords at the terminal itself. Serum doesn't tell Dropbox and iCloud to
+    leave the npm folder alone. Names say `serum` where pi's say `pi`, such as `serum-extensions` in the npm folder's
+    `package.json`.
+  - Different: pi installs from an address with a password or token in it, keeps it in settings and prints it. Serum refuses
+    it, for https also a name alone, which can be a token. What's in settings already is shown without it.
+  - A package that can't be installed when a run starts is a warning, and the run goes on.
+  - Not there yet: extensions and themes of packages aren't loaded, `serum update` doesn't update packages, and there's no
+    `serum config`.
 - 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
   Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
   Drafts and undo records share immutable payloads until the prompt is submitted.
@@ -1483,3 +1508,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Serum keeps runs within a script together where a locale dictionary might split them.
 - 2027-01-01 · T232. Adapt pi-blood scroll borders and Pi viewport sizing to the chat layout.
   On short terminals the prompt also leaves room for the header, footer and status.
+- 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
+  Use the header for the field and arrows to avoid covering transcript rows. The initial
+  selection depends on the first visible row, which can differ from Pi with a different footer.

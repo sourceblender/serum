@@ -1,0 +1,547 @@
+/// serum.resources — what packages, the lists in settings and the usual folders bring (pi `core/package-manager.ts`).
+/// Adapted from pi-blood's `packages.blood` at `29ad5c4`.
+namespace serum.resources
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Kind {
+    Extensions,
+    Skills,
+    Prompts,
+    Themes,
+}
+
+/// A list in settings or a package, and a folder in a package, are called the same.
+pub fn Kind.name(kind: Kind) -> str {
+    match kind {
+        .Extensions => "extensions",
+        .Skills => "skills",
+        .Prompts => "prompts",
+        .Themes => "themes",
+    }
+}
+
+const KINDS: [Kind; 4] = [.Extensions, .Skills, .Prompts, .Themes]
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Scope {
+    User,
+    Project,
+    /// For one run, from `--extension`.
+    OneRun,
+}
+
+/// Why a file was found.
+@derive(std.Eq, std.Show)
+pub enum Origin {
+    /// A package, as settings name it.
+    Package(str),
+    /// Named in a list in settings.
+    Listed,
+    /// In one of the usual folders.
+    Usual,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Found {
+    pub kind: Kind,
+    pub path: str,
+    /// Settings can turn a file off.
+    pub is_on: bool,
+    pub scope: Scope,
+    pub origin: Origin,
+    /// Where paths in lists about it start.
+    pub base: str,
+    /// What's new in its package, if it says so.
+    pub changelog: Option<str> = .None,
+}
+
+/// A package that isn't installed, or not in the version settings ask for.
+@derive(std.Eq, std.Show)
+pub struct Missing {
+    pub source: str,
+    pub scope: Scope,
+}
+
+pub struct FoundFiles {
+    /// Those that go first come first.
+    pub all: Vec<Found> = [],
+    pub missing: Vec<Missing> = [],
+}
+
+/// Those that are on, by path.
+fn FoundFiles.paths(found: FoundFiles, kind: Kind) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in found.all {
+        if one.kind == kind && one.is_on {
+            out.push(one.path.clone())
+        }
+    }
+    out
+}
+
+/// One of `packages` in settings.
+pub struct PackageEntry {
+    pub source: str,
+    /// Written as an object, which can choose among the package's files.
+    pub has_lists: bool = false,
+    /// False if it only changes what the user's entry for the same package brings.
+    pub autoload: bool = true,
+    pub lists: Map<Kind, Vec<str>> = Map.new<Kind, Vec<str>>(),
+}
+
+/// What one settings file says about packages and files.
+pub struct FileSettings {
+    pub packages: Vec<PackageEntry> = [],
+    pub lists: Map<Kind, Vec<str>> = Map.new<Kind, Vec<str>>(),
+}
+
+/// Where to look, and what settings say.
+pub struct FileSearch {
+    pub place: serum.tools.Place,
+    pub agent_dir: str,
+    pub user: FileSettings = FileSettings {},
+    /// Of a project that's trusted. None for another, whose files don't count.
+    pub project: Option<FileSettings> = .None,
+}
+
+/// The search for someone who works in `place`, with the settings as they are now. What an untrusted project says doesn't
+/// count.
+pub fn search_here(place: serum.tools.Place, agent_dir: Option<str>, trusted: bool) -> FileSearch needs { std.sys.Fs } {
+    let own: str = agent_dir.clone() ?? std.path.join(place.home, ".serum/agent")
+    FileSearch {
+        place: place.clone(),
+        agent_dir: own.clone(),
+        user: settings_in_folder(own),
+        project: if trusted { .Some(settings_in_folder(std.path.join(place.cwd, ".serum"))) } else { .None },
+    }
+}
+
+fn settings_in_folder(folder: str) -> FileSettings needs { std.sys.Fs } {
+    read_file_settings(std.sys.Fs.read_text(std.path.join(folder, "settings.json")) ?? "")
+}
+
+struct ScopedEntry {
+    entry: PackageEntry,
+    scope: Scope,
+}
+
+pub fn read_file_settings(text: str) -> FileSettings {
+    let written = std.json.Value.parse(text) ?? return FileSettings {}
+    let out = FileSettings { lists: read_lists(written) }
+    if written.get_view("packages") is .Some(.List { items }) {
+        for at in 0..items.len() {
+            if items[at].as_str() is .Some(source) {
+                out.packages.push(PackageEntry { source: source.clone() })
+                continue
+            }
+            let source = items[at].get_view("source") ?? continue
+            out.packages.push(PackageEntry {
+                source: source.as_str() ?? continue,
+                has_lists: true,
+                autoload: !(items[at].get_view("autoload") is .Some(.Bool { value: false })),
+                lists: read_lists(items[at]),
+            })
+        }
+    }
+    out
+}
+
+/// The lists of files in `written`, by kind. What isn't a list of texts doesn't count.
+fn read_lists(written: std.json.Value) -> Map<Kind, Vec<str>> {
+    let out = Map.new<Kind, Vec<str>>()
+    for kind in KINDS {
+        if written.get_view(kind.name()) is .Some(.List { items }) {
+            let texts: Vec<str> = []
+            for at in 0..items.len() {
+                if items[at].as_str() is .Some(text) {
+                    texts.push(text.clone())
+                }
+            }
+            if texts.len() == items.len() {
+                out.insert(kind, texts)
+            }
+        }
+    }
+    out
+}
+
+/// Everything there is, also what's turned off.
+fn FileSearch.find(search: FileSearch) -> FoundFiles needs { std.sys.Fs } {
+    let out = FoundFiles {}
+    let entries = search.entries()
+    for one in entries {
+        search.add_package(one, entries, mut out)
+    }
+    for kind in KINDS {
+        if search.project is .Some(project) {
+            search.add_listed(kind, project, Scope.Project, mut out)
+        }
+        search.add_listed(kind, search.user, Scope.User, mut out)
+    }
+    search.add_usual(mut out)
+    out.all = in_order(out.all)
+    out
+}
+
+/// Where the files and packages of a scope are.
+pub fn FileSearch.folder(search: FileSearch, scope: Scope) -> str {
+    match scope {
+        .User => search.agent_dir.clone(),
+        .Project => std.path.join(search.place.cwd, ".serum"),
+        .OneRun => search.place.cwd.clone(),
+    }
+}
+
+/// Where a package is, or will be once it's installed.
+pub fn FileSearch.package_folder(search: FileSearch, source: serum.packages.Source, scope: Scope) -> str {
+    let base = search.folder(scope)
+    match source {
+        .Npm(npm) => {
+            let root = if scope == .OneRun { search.run_folder("npm", "", .None) } else { std.path.join(base, "npm") }
+            std.path.join(root, "node_modules/${npm.name}")
+        },
+        .Git(git) => if scope == .OneRun {
+            search.run_folder("git-${git.host}", git.path, git.ref)
+        } else {
+            std.path.join(base, "git/${git.host}/${git.path}")
+        },
+        .Local(path) => named_path(path, serum.tools.Place { cwd: base, home: search.place.home.clone() }),
+    }
+}
+
+/// A folder of its own for each source that someone tries for one run (pi `getTemporaryDir`).
+fn FileSearch.run_folder(search: FileSearch, name: str, path: str, ref: Option<str>) -> str {
+    let key = if ref is .Some(text) { "$name-$path@$text" } else { "$name-$path" }
+    let hash = std.enc.hex_str(std.crypto.sha256(key))[0..8].clone()
+    let root = std.path.join(search.agent_dir, "tmp/extensions/$name/$hash")
+    if path.is_empty() { root } else { std.path.join(root, path) }
+}
+
+/// The same for two ways to write one package.
+pub fn FileSearch.identity(search: FileSearch, source: str, scope: Scope) -> str {
+    let read = serum.packages.read_source(serum.packages.to_show(source))
+    read.identity() ?? "local:${search.package_folder(read, scope)}"
+}
+
+/// Packages once each. The project's entry replaces the user's, unless it only changes it: then both stay.
+fn FileSearch.entries(search: FileSearch) -> Vec<ScopedEntry> {
+    let out: Vec<ScopedEntry> = []
+    let seen = Map.new<str, u64>()
+    if search.project is .Some(project) {
+        for entry in project.packages {
+            let identity = search.identity(entry.source, Scope.Project)
+            if seen.lookup(identity) is .Some(at) {
+                out[at] = ScopedEntry { entry: entry.clone(), scope: Scope.Project }
+                continue
+            }
+            seen.insert(identity, out.len())
+            out.push(ScopedEntry { entry: entry.clone(), scope: Scope.Project })
+        }
+    }
+    for entry in search.user.packages {
+        let identity = search.identity(entry.source, Scope.User)
+        if seen.lookup(identity) is .Some(at) {
+            if out[at].scope == .Project && !out[at].entry.autoload {
+                out.push(ScopedEntry { entry: entry.clone(), scope: Scope.User })
+            }
+            continue
+        }
+        seen.insert(identity, out.len())
+        out.push(ScopedEntry { entry: entry.clone(), scope: Scope.User })
+    }
+    out
+}
+
+/// The user's entry for a package that this one of the project only changes.
+fn FileSearch.changed_entry(search: FileSearch, one: ScopedEntry, all: Vec<ScopedEntry>) -> Option<str> {
+    if one.scope != .Project || one.entry.autoload {
+        return .None
+    }
+    let identity = search.identity(one.entry.source, Scope.Project)
+    for other in all {
+        if other.scope == .User && search.identity(other.entry.source, Scope.User) == identity {
+            return .Some(other.entry.source.clone())
+        }
+    }
+    .None
+}
+
+fn FileSearch.add_package(search: FileSearch, one: ScopedEntry, all: Vec<ScopedEntry>, mut out: FoundFiles) needs { std.sys.Fs } {
+    let changed = search.changed_entry(one, all)
+    let scope = if changed.is_some() { Scope.User } else { one.scope }
+    let written = changed ?? one.entry.source.clone()
+    let source = serum.packages.read_source(written)
+    let folder = search.package_folder(source, scope)
+    let found = Found {
+        kind: Kind.Extensions,
+        path: folder.clone(),
+        is_on: true,
+        scope: one.scope,
+        origin: Origin.Package(one.entry.source.clone()),
+        base: folder.clone(),
+    }
+    if source is .Local(_) {
+        if is_file(folder) {
+            found.base = std.path.parent(folder) ?? "/"
+            out.add(found)
+        } else if is_folder(folder) && !search.add_files_of(one.entry, folder, found, mut out) {
+            found.changelog = read_manifest(folder).changelog_in(folder)
+            out.add(found)
+        }
+        return
+    }
+    if !is_installed(source, folder) {
+        out.missing.push(Missing { source: written, scope })
+        return
+    }
+    let _ = search.add_files_of(one.entry, folder, found, mut out)
+}
+
+/// Whether it's there, in a version that fits.
+fn is_installed(source: serum.packages.Source, folder: str) -> bool needs { std.sys.Fs } {
+    if source is .Npm(npm) {
+        let version = installed_version(folder) ?? return false
+        let range = serum.packages.read_range(npm.version ?? return true) ?? return true
+        return range.allows(serum.packages.read_version(version) ?? return false)
+    }
+    kind_of(folder).is_some()
+}
+
+/// The version in a package's `package.json`.
+pub fn installed_version(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let version = read_json(std.path.join(folder, "package.json"))?.get_view("version") ?? return .None
+    version.as_str()
+}
+
+/// Adds the files of a package. False if it has neither a list of them nor one of the usual folders.
+fn FileSearch.add_files_of(search: FileSearch, entry: PackageEntry, folder: str, about: Found, mut out: FoundFiles) -> bool needs { std.sys.Fs } {
+    let place = ListPlace { base: folder.clone(), home: search.place.home.clone() }
+    let manifest = read_manifest(folder)
+    let one = about.clone()
+    one.changelog = manifest.changelog_in(folder)
+    let has_any = entry.has_lists || !manifest.lists.is_empty()
+    for kind in KINDS {
+        one.kind = kind
+        let (wanted, usual) = (entry.lists.lookup(kind), std.path.join(folder, kind.name()))
+        if wanted is .Some(list) {
+            let files = manifest.files(kind, place)
+            if !entry.autoload {
+                for (path, is_on) in changed(files, list, place) {
+                    out.add(Found { path: path.clone(), is_on, ..one.clone() })
+                }
+                continue
+            }
+            let on = if list.is_empty() { [] } else { chosen(files, list, place) }
+            for path in files {
+                out.add(Found { path: path.clone(), is_on: on.contains(path), ..one.clone() })
+            }
+        } else if entry.autoload {
+            let named = manifest.lists.lookup(kind)
+            has_any = has_any || kind_of(usual).is_some()
+            if named.is_some() || manifest.lists.is_empty() || entry.has_lists {
+                let files = if named is .Some(list) { manifest_files(list, kind, place) } else { files_in(usual, kind) }
+                for path in files {
+                    out.add(Found { path: path.clone(), ..one.clone() })
+                }
+            }
+        }
+    }
+    has_any
+}
+
+/// What a package says about itself, in `pi` of its `package.json` (pi `core/pi-manifest.ts`).
+struct Manifest {
+    lists: Map<Kind, Vec<str>> = Map.new<Kind, Vec<str>>(),
+    changelog: str = "CHANGELOG.md",
+}
+
+fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    .Some(std.json.Value.parse(if text.starts_with("\u{feff}") { text[3..].clone() } else { text }) ?? return .None)
+}
+
+fn read_manifest(folder: str) -> Manifest needs { std.sys.Fs } {
+    let written = read_json(std.path.join(folder, "package.json")) ?? return Manifest {}
+    let about = written.get_view("pi") ?? return Manifest {}
+    let out = Manifest { lists: read_lists(about) }
+    if about.get_view("changelogPath") is .Some(path) {
+        out.changelog = path.as_str() ?? out.changelog.clone()
+    }
+    out
+}
+
+/// None unless it's a file inside the package.
+fn Manifest.changelog_in(manifest: Manifest, folder: str) -> Option<str> needs { std.sys.Fs } {
+    if manifest.changelog.is_empty() {
+        return .None
+    }
+    let path = path_in(folder, manifest.changelog)
+    let (inside, real) = (std.sys.Fs.resolve(folder) ?? return .None, std.sys.Fs.resolve(path) ?? return .None)
+    if is_file(path) && real.starts_with("$inside/") { .Some(path) } else { .None }
+}
+
+/// All that entries in settings can choose from.
+fn Manifest.files(manifest: Manifest, kind: Kind, place: ListPlace) -> Vec<str> needs { std.sys.Fs } {
+    let list = manifest.lists.lookup(kind) ?? []
+    if list.is_empty() { files_in(std.path.join(place.base, kind.name()), kind) } else { manifest_files(list, kind, place) }
+}
+
+fn manifest_files(list: Vec<str>, kind: Kind, place: ListPlace) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    for entry in list {
+        if is_override(entry) {
+            continue
+        }
+        if has_glob(entry) {
+            paths.append_cloned(matching_paths(place.base, entry))
+        } else {
+            paths.push(path_in(place.base, entry))
+        }
+    }
+    chosen(files_at(paths, kind), list.filter { entry => is_override(entry) }, place)
+}
+
+fn path_in(folder: str, path: str) -> str { std.path.normalize(if path.starts_with("/") { path } else { std.path.join(folder, path) }) }
+
+/// The paths below `folder` that a glob names, without hidden ones.
+fn matching_paths(folder: str, pattern: str) -> Vec<str> needs { std.sys.Fs } {
+    let at = [folder.clone()].to_vec()
+    let parts = pattern.split("/").filter { part => !part.is_empty() && part != "." }
+    for place in 0..parts.len() {
+        let part = parts[place].clone()
+        let next: Vec<str> = []
+        for dir in at {
+            if part == "**" {
+                add_folders(dir, place + 1 == parts.len(), mut next)
+            } else if part == ".." {
+                next.push(std.path.parent(dir) ?? "/")
+            } else {
+                for entry in std.sys.Fs.list(dir) ?? [] {
+                    if !entry.name.starts_with(".") && serum.glob_fits(part, entry.name) {
+                        next.push(std.path.join(dir, entry.name))
+                    }
+                }
+            }
+        }
+        at = next
+    }
+    at.sort()
+    at.dedup()
+    at
+}
+
+/// `dir` and the folders below it, but not through links. Also the files in them with `has_files`.
+fn add_folders(dir: str, has_files: bool, mut to: Vec<str>) needs { std.sys.Fs } {
+    to.push(dir.clone())
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        if entry.name.starts_with(".") {
+            continue
+        }
+        let path = std.path.join(dir, entry.name)
+        if entry.kind is .Dir {
+            add_folders(path, has_files, mut to)
+        } else if has_files {
+            to.push(path)
+        }
+    }
+}
+
+/// Files as they are, and what's in folders.
+fn files_at(paths: Vec<str>, kind: Kind) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for path in paths {
+        if is_file(path) {
+            out.push(path.clone())
+        } else {
+            out.append_cloned(files_in(path, kind))
+        }
+    }
+    out
+}
+
+fn files_in(folder: str, kind: Kind) -> Vec<str> needs { std.sys.Fs } {
+    match kind {
+        .Extensions => extension_files(folder),
+        .Skills => skill_files(folder, Loose.Top),
+        .Prompts => all_files(folder, ".md"),
+        .Themes => all_files(folder, ".json"),
+    }
+}
+
+fn FileSearch.add_listed(search: FileSearch, kind: Kind, settings: FileSettings, scope: Scope, mut out: FoundFiles) needs { std.sys.Fs } {
+    let list = settings.lists.lookup(kind) ?? return
+    let base = search.folder(scope)
+    let (paths, patterns): (Vec<str>, Vec<str>) = ([], [])
+    for entry in list {
+        if is_override(entry) || has_glob(entry) {
+            patterns.push(entry.clone())
+        } else {
+            paths.push(named_path(entry, serum.tools.Place { cwd: base.clone(), home: search.place.home.clone() }))
+        }
+    }
+    let files = files_at(paths, kind)
+    let on = chosen(files, patterns, ListPlace { base: base.clone(), home: search.place.home.clone() })
+    for path in files {
+        out.add(Found { kind, path: path.clone(), is_on: on.contains(path), scope, origin: Origin.Listed, base: base.clone() })
+    }
+}
+
+fn FileSearch.add_usual(search: FileSearch, mut out: FoundFiles) needs { std.sys.Fs } {
+    let shared = std.path.join(search.place.home, ".agents/skills")
+    for (scope, settings) in [(Scope.Project, search.project.clone()), (Scope.User, .Some(search.user.clone()))] {
+        let own = settings ?? continue
+        let base = search.folder(scope)
+        for kind in KINDS {
+            let folder = std.path.join(base, kind.name())
+            let files = match kind {
+                .Extensions | .Skills => files_in(folder, kind),
+                .Prompts => prompt_paths(folder, true),
+                .Themes => visible_files(folder, ".json"),
+            }
+            search.add_kept(kind, files, scope, own, base, mut out)
+            if kind == .Skills {
+                let folders: Vec<str> = if scope == .User { [shared.clone()].to_vec() } else { agents_folders(search.place.cwd).filter { dir => dir != shared } }
+                for dir in folders {
+                    search.add_kept(kind, skill_files(dir, Loose.Below), scope, own, std.path.parent(dir) ?? "/", mut out)
+                }
+            }
+        }
+    }
+}
+
+/// Adds files that are on unless an entry in settings turns them off.
+fn FileSearch.add_kept(search: FileSearch, kind: Kind, files: Vec<str>, scope: Scope, settings: FileSettings, base: str, mut out: FoundFiles) {
+    let list = (settings.lists.lookup(kind) ?? []).filter { entry => is_override(entry) }
+    let on = chosen(files, list, ListPlace { base: base.clone(), home: search.place.home.clone() })
+    for path in files {
+        out.add(Found { kind, path: path.clone(), is_on: on.contains(path), scope, origin: Origin.Usual, base: base.clone() })
+    }
+}
+
+/// The first to name a file decides about it.
+fn FoundFiles.add(mut found: FoundFiles, one: Found) {
+    let is_there = found.all.any { other => other.kind == one.kind && other.path == one.path }
+    if !is_there {
+        found.all.push(one.clone())
+    }
+}
+
+/// The project's lists, its folders, the user's lists, their folders, then packages. A link and its file are one.
+fn in_order(all: Vec<Found>) -> Vec<Found> needs { std.sys.Fs } {
+    let out: Vec<Found> = []
+    let seen: Set<str> = Set.new()
+    for rank in 0..5 {
+        for one in all {
+            let of_user: u64 = if one.scope == .Project { 0 } else { 2 }
+            let own: u64 = match one.origin {
+                .Package(_) => 4,
+                .Listed => of_user,
+                .Usual => of_user + 1,
+            }
+            if own == rank && seen.insert("${one.kind.name()}:${std.sys.Fs.resolve(one.path) ?? one.path.clone()}") {
+                out.push(one.clone())
+            }
+        }
+    }
+    out
+}

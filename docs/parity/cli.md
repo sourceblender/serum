@@ -188,10 +188,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C141 | todo | `pi install <source>` installs a package and records it in user settings, exiting non-zero on failure. | cli.md:254, cli.md:262, packages.md:7 | ca/package-command-paths, ca/package-manager | - |
-| C142 | todo | `-l`, `--local` makes install, remove, uninstall and config use the project's .pi/settings.json. | cli.md:262, packages.md:7 | ca/package-command-paths | Blocked when the project is untrusted, except for initialising fresh project settings |
-| C143 | todo | `pi remove <source>`, alias `pi uninstall`, removes a package and its settings entry, matching equivalent path forms. | cli.md:262, cli.md:299, packages.md:7 | ca/package-command-paths, ca/package-manager | - |
-| C144 | todo | `pi list` shows configured packages, including project ones only when the project is trusted. | cli.md:262, packages.md:7 | ca/package-command-paths | - |
+| C141 | matched | `pi install <source>` installs a package and records it in user settings, exiting non-zero on failure. | cli.md:254, cli.md:262, packages.md:7 | ca/package-command-paths, ca/package-manager | `packages_command_tests`, `resources/store_tests "packages are installed and removed as in pi"` |
+| C142 | todo | `-l`, `--local` makes install, remove, uninstall and config use the project's .pi/settings.json. | cli.md:262, packages.md:7 | ca/package-command-paths | Done for install, remove and uninstall; config is missing. Blocked when the project is untrusted, except for initialising fresh project settings |
+| C143 | matched | `pi remove <source>`, alias `pi uninstall`, removes a package and its settings entry, matching equivalent path forms. | cli.md:262, cli.md:299, packages.md:7 | ca/package-command-paths, ca/package-manager | `packages_command_tests`, `resources/store_tests "packages are installed and removed as in pi"` |
+| C144 | matched | `pi list` shows configured packages, including project ones only when the project is trusted. | cli.md:262, packages.md:7 | ca/package-command-paths | `packages_command_tests` |
 | C145 | todo | `pi config` opens a screen to enable or disable package resources and built-in extensions, with Tab switching between user and project scope. | cli.md:262, packages.md:118 | ca/package-command-paths, ca/config-selector, ca/config-selector-keybindings | - |
 | C146 | todo | `pi config --local` starts with project overrides and cycles each resource between inherit, on and off. | packages.md:118 | ca/package-command-paths | - |
 | C147 | different | `pi update`, also `--self`, `self` or `pi`, updates Pi itself through the installer, npm, pnpm, yarn or bun install that owns it. | cli.md:273, cli.md:299 | ca/package-command-paths, ca/config | `update_tests`, `scripts/try_install.py`. Only the installer's own installs update themselves, because there are no others |
@@ -206,8 +206,8 @@ See [README.md](README.md) for how to read and update a row.
 | C156 | matched | Installer-managed updates are staged and switched atomically, keep the old release on failure, reject concurrent updates and clean up old releases. | - | ca/package-command-paths | `scripts/try_install.py` |
 | C157 | todo | Self-update follows a renamed npm package and warns when the `pi` on PATH does not report the new version. | - | ca/package-command-paths, ca/config | - |
 | C158 | todo | `pi update` never asks for project trust and uses only a saved decision. | - | ca/package-command-paths | - |
-| C159 | todo | `-a` and `-na` trust or ignore project files for one package command. | cli.md:299 | ca/package-command-paths | - |
-| C160 | todo | `-h` after a command prints its usage, and unknown options or a missing source give a friendly error. | cli.md:299 | ca/package-command-paths | - |
+| C159 | todo | `-a` and `-na` trust or ignore project files for one package command. | cli.md:299 | ca/package-command-paths | Done for install, remove and list; update and config are missing |
+| C160 | todo | `-h` after a command prints its usage, and unknown options or a missing source give a friendly error. | cli.md:299 | ca/package-command-paths | Done for install, remove and list; update is missing |
 
 ## Credential commands
 
@@ -342,12 +342,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C250 | different | `prompt` sends text with optional images and answers with disposition started, queued or handled. | rpc-commands.md:7, rpc.md:58 | ca/rpc-prompt-response-semantics | Text works, started, queued and handled, as in Pi 1.12.0. Images are missing. |
+| C250 | matched | `prompt` sends text with optional images and answers with disposition started, queued or handled. | rpc-commands.md:7, rpc.md:58 | ca/rpc-prompt-response-semantics | Pi 1.12.0 and Serum side by side, with text and with images: serum/rpc_tests, serum/queued_tests |
 | C251 | matched | `prompt` during a run needs streamingBehavior steer or followUp, and errors without it. | rpc-commands.md:7 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-prompt, ca/agent-session-concurrent | Pi 1.12.0 and Serum side by side: no word, `steer`, `followUp` and an odd word. serum/rpc_beside_tests "RPC: commands run beside each other and beside an answer", "RPC: templates and skills are filled in". |
 | C252 | matched | `prompt` runs extension commands at once, even during a run, and expands skill commands and prompt templates. | rpc-commands.md:7 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-prompt | Pi 1.12.0 and Serum side by side: 19 orders of commands, prompts and stops, all the same. Templates and skills, also in the queue. serum/rpc_beside_tests |
 | C253 | todo | `prompt` is rejected while manual compaction is running. | - | ca/suite/regressions/7150-rpc-prompt-during-compaction | - |
-| C254 | todo | `steer` queues a message, with optional images, for delivery before the next model call, and answers queued or handled. | rpc-commands.md:46 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-queue | Text works as in Pi 1.12.0, and extension commands are refused in the same words: serum/queued_tests. Images are missing. |
-| C255 | todo | `follow_up` queues a message, with optional images, for when the agent stops, and answers queued or handled. | rpc-commands.md:70 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-queue | Text works as in Pi 1.12.0, and extension commands are refused in the same words: serum/queued_tests. Images are missing. |
+| C254 | matched | `steer` queues a message, with optional images, for delivery before the next model call, and answers queued or handled. | rpc-commands.md:46 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-queue | Pi 1.12.0 and Serum side by side, with text and with images. Extension commands are refused in the same words: serum/queued_tests |
+| C255 | matched | `follow_up` queues a message, with optional images, for when the agent stops, and answers queued or handled. | rpc-commands.md:70 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-queue | Pi 1.12.0 and Serum side by side, with text and with images. Extension commands are refused in the same words: serum/queued_tests |
 | C256 | matched | `abort` stops the current operation and answers once the session is idle. A queued prompt is acknowledged before abort and does not run afterward. | rpc-commands.md:94 | - | serum/rpc_tests "RPC abort stops a running answer", "RPC abort while idle", "RPC acknowledges a queued prompt but abort does not run it"; built Pi 1.12.0 and Serum made one request and sent the same replies in order. The queued one waits for the next prompt: serum/queued_tests. |
 | C257 | matched | `clear_queue` removes queued messages and returns their text as steering and followUp. | rpc-commands.md:107 | ca/rpc-client-clear-queue, ca/rpc-prompt-response-semantics | Pi 1.12.0 and Serum side by side: while the model answers, during a tool, idle, after a stop and with nothing queued. serum/queued_tests |
 | C258 | todo | `new_session` starts a fresh session with an optional parentSession and reports cancelled when an extension blocks it. | rpc-commands.md:130 | ca/rpc, ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
@@ -502,7 +502,7 @@ See [README.md](README.md) for how to read and update a row.
 | C392 | matched | `retry.provider.maxRetryDelayMs` caps server-requested delays, default 60000, with 0 for no limit. | settings.md:124 | ca/sdk-stream-options, ai/provider-retry | "every file about slow and busy providers means what it means to pi"; ai/patience_tests "a wait over the limit ends the request at once, and 0 is no limit" |
 | C393 | matched | `shellPath` sets the shell executable, with a leading ~ expanded. | settings.md:142, shell-aliases.md:18 | ca/settings-manager, ca/shell-path-exists | serum/settings_start_tests "commands get the shell and the first line of the file"; serum/tools bash_tests |
 | C394 | matched | `shellCommandPrefix` is prepended to every shell command. | settings.md:142, shell-aliases.md:38 | ca/settings-manager | serum/settings_start_tests "commands get the shell and the first line of the file"; serum/tools bash_tests |
-| C395 | todo | `npmCommand` sets the command used for npm lookup and installation. | settings.md:142 | ca/package-manager, ca/config | - |
+| C395 | todo | `npmCommand` sets the command used for npm lookup and installation. | settings.md:142 | ca/package-manager, ca/config | Installs with it; looking up new versions waits for `serum update` |
 | C396 | todo | `selfUpdateCommand` sets the argv that updates Pi, from user settings only and below PI_SELF_UPDATE_COMMAND. | settings.md:142, cli.md:273 | ca/config, ca/package-command-paths | - |
 | C397 | todo | `packages` lists npm, git and local package sources. | settings.md:153 | ca/package-manager | - |
 | C398 | todo | `extensions` lists extension files or directories, relative to the settings directory, with absolute and ~ paths allowed. | settings.md:153 | ca/package-manager | - |
@@ -595,23 +595,23 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C463 | todo | Installs `npm:` packages into a Pi-managed directory, treating versioned specifications as pinned. | packages.md:33 | ca/package-manager | - |
-| C464 | todo | Installs git packages from git:, https:// or ssh:// sources with an optional ref, and bare host/path or git@ forms only with the git: prefix. | packages.md:33 | ca/package-manager, ca/package-manager-ssh, ca/git-ssh-url | Unsafe install paths are rejected |
-| C465 | todo | Loads local packages in place without copying, resolving relative paths from the settings file. | packages.md:33 | ca/package-manager, ca/package-command-paths | - |
-| C466 | todo | Updating a git package follows new or rewritten remote history, and keeps a pinned tag or commit in place. | packages.md:33 | ca/git-update | - |
+| C463 | matched | Installs `npm:` packages into a Pi-managed directory, treating versioned specifications as pinned. | packages.md:33 | ca/package-manager | `resources/store_tests "packages are installed and removed as in pi"`, `packages_command_tests` |
+| C464 | matched | Installs git packages from git:, https:// or ssh:// sources with an optional ref, and bare host/path or git@ forms only with the git: prefix. | packages.md:33 | ca/package-manager, ca/package-manager-ssh, ca/git-ssh-url | `resources/store_tests "packages are installed and removed as in pi"`, `packages/source_tests`; Unsafe install paths are rejected. An address with a password or token is refused, see CLONE-MAP |
+| C465 | todo | Loads local packages in place without copying, resolving relative paths from the settings file. | packages.md:33 | ca/package-manager, ca/package-command-paths | Used in place; runs use the skills and prompt files, not yet extensions and themes |
+| C466 | todo | Updating a git package follows new or rewritten remote history, and keeps a pinned tag or commit in place. | packages.md:33 | ca/git-update | Installing another ref moves the clone; `serum update` doesn't update packages yet |
 | C467 | todo | A package that fails to install at startup is skipped with a warning and tried again next start or /reload. | packages.md:7 | ca/package-manager, ca/resource-loader | - |
 | C468 | todo | `-e npm:...` or a git source tries a package for one run, caches it under tmp/extensions and checks it on every start. | packages.md:7 | ca/package-manager, ca/git-update, ca/resource-loader | Exact versions and checked-out commits are not checked; offline uses the cache |
-| C469 | todo | A package without a manifest exposes its extensions, skills, prompts and themes folders. | packages.md:46 | ca/package-manager | - |
-| C470 | todo | A `pi` manifest in package.json lists resource paths and globs with exclusions relative to the package root. | packages.md:46 | ca/package-manager, ca/suite/regressions/7187-malformed-package-manifest | - |
+| C469 | todo | A package without a manifest exposes its extensions, skills, prompts and themes folders. | packages.md:46 | ca/package-manager | Found as in pi (`resources/found_tests`); runs use the skills and prompt files, not yet extensions and themes |
+| C470 | todo | A `pi` manifest in package.json lists resource paths and globs with exclusions relative to the package root. | packages.md:46 | ca/package-manager, ca/suite/regressions/7187-malformed-package-manifest | Found as in pi (`resources/found_tests`); runs use the skills and prompt files, not yet extensions and themes |
 | C471 | todo | The pi-package keyword, pi.image and pi.video control the listing in the pi.dev package gallery. | packages.md:46 | - | Website feature |
 | C472 | todo | After an update shows new changelog entries of extension packages once, on a fresh launch, recording the version silently the first time. | packages.md:80 | ca/interactive-mode-extension-changelog, ca/changelog | - |
-| C473 | todo | `pi.changelogPath` points to another changelog inside the package, or `""` disables it. | packages.md:80 | ca/package-manager | The empty string case is not tested |
-| C474 | todo | Installs a package's own dependencies for npm and git sources, without installing peer dependencies. | packages.md:100 | ca/package-manager | npm, pnpm and Bun |
+| C473 | todo | `pi.changelogPath` points to another changelog inside the package, or `""` disables it. | packages.md:80 | ca/package-manager | Found as in pi (`resources/found_tests`); nothing shows changelogs yet |
+| C474 | matched | Installs a package's own dependencies for npm and git sources, without installing peer dependencies. | packages.md:100 | ca/package-manager | `resources/store_tests "packages are installed and removed as in pi"`; npm, pnpm and Bun |
 | C475 | todo | Supplies pi-ai, pi-agent-core, pi-coding-agent, pi-tui and typebox to extensions at run time. | packages.md:100 | ca/extensions-discovery, ca/suite/regressions/11156-pi-ai-models-virtual-module | Relies on running TypeScript modules |
 | C476 | todo | Warns when a package lists host-provided packages in dependencies. | packages.md:100 | ca/resource-loader | - |
-| C477 | todo | A package entry in object form filters each resource type by list, `[]`, `!pattern`, `+path` and `-path`, only narrowing the manifest. | packages.md:118 | ca/package-manager | - |
-| C478 | todo | A project entry replaces the same user package, or with `autoload: false` only adjusts it. | packages.md:147 | ca/package-manager | - |
-| C479 | todo | Treats npm names, git URLs without ref and resolved local paths as identity, so SSH and HTTPS forms load once. | packages.md:147 | ca/package-manager, ca/package-manager-ssh | - |
+| C477 | todo | A package entry in object form filters each resource type by list, `[]`, `!pattern`, `+path` and `-path`, only narrowing the manifest. | packages.md:118 | ca/package-manager | Found as in pi (`resources/found_tests`); runs use the skills and prompt files, not yet extensions and themes |
+| C478 | todo | A project entry replaces the same user package, or with `autoload: false` only adjusts it. | packages.md:147 | ca/package-manager | Found as in pi (`resources/found_tests`); runs use the skills and prompt files, not yet extensions and themes |
+| C479 | todo | Treats npm names, git URLs without ref and resolved local paths as identity, so SSH and HTTPS forms load once. | packages.md:147 | ca/package-manager, ca/package-manager-ssh | Found as in pi (`resources/found_tests`); runs use the skills and prompt files, not yet extensions and themes |
 
 ## Shell
 

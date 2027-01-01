@@ -142,16 +142,20 @@ struct ChatScreen {
     undo: PromptUndo = PromptUndo {},
     kills: PromptKills = PromptKills {},
     last_editor_interrupt: Option<u64> = .None,
+    bar: TranscriptBar = TranscriptBar {},
     anchor: Option<TranscriptAnchor> = .None,
     lines_back: u64 = 0,
     prompt_zones: Vec<u64> = [],
     completion_rows: u64 = 0,
     page_rows: u64 = 1,
+    finder: TranscriptSearch = TranscriptSearch {},
     prompt_scroll: u64 = 0,
     editor_page: u64 = 5,
     editor_width: u64 = 80,
     preferred_column: Option<u64> = .None,
     available_back: u64 = 0,
+    wheel: Wheel = Wheel {},
+    completion_top: u64 = 0,
     expand_scripts: bool = false,
     now_ns: u64 = 0,
     rendered: Vec<(str, serum.extensions.Drawn)> = [],
@@ -322,9 +326,9 @@ priv fn append_codemode_lines(mut lines: Vec<str>, tool: TranscriptTool, width: 
 }
 
 fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
-    let question = screen.questions.current()
-    if question.is_none() && screen.preferences.open { screen.preferences.draw(mut view); return }
-    if question.is_none() && screen.editing && screen.resume.is_some() {
+    let question: Option<serum.extensions.Question> = if screen.finder.open { .None } else { screen.questions.current() }
+    if !screen.finder.open && question.is_none() && screen.preferences.open { screen.preferences.draw(mut view); return }
+    if !screen.finder.open && question.is_none() && screen.editing && screen.resume.is_some() {
         let panel = std.mem.replace(mut screen.resume, .None)
         if move panel is .Some(resume) {
             draw_resume(mut resume, screen.notice, mut view)
@@ -332,7 +336,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         }
         return
     }
-    if question.is_none() && screen.editing && screen.tree.is_some() {
+    if !screen.finder.open && question.is_none() && screen.editing && screen.tree.is_some() {
         let panel = std.mem.replace(mut screen.tree, .None)
         if move panel is .Some(tree) {
             draw_tree(mut tree, screen.notice, mut view)
@@ -340,7 +344,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         }
         return
     }
-    if question.is_none() && screen.editing && screen.scope_panel.is_some() {
+    if !screen.finder.open && question.is_none() && screen.editing && screen.scope_panel.is_some() {
         let panel = std.mem.replace(mut screen.scope_panel, .None)
         if move panel is .Some(scope_panel) {
             draw_scope(mut scope_panel, screen.notice, mut view)
@@ -473,20 +477,30 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let above = screen.extras.widget_rows(false, width, room)
     let below = screen.extras.widget_rows(true, width, room - above.len())
     let height = room - above.len() - below.len()
+    screen.completion_top = 2 + std.num.min(height, lines.len()) + above.len()
     screen.page_rows = std.num.max<u64>(1, height)
     if question.is_none() { screen.position_transcript(lines, starts, width, height) }
     let end = lines.len() - std.num.min(lines.len(), screen.lines_back)
     let first = if end > height { end - height } else { 0u64 }
+    if screen.finder.open && question.is_none() {
+        let top = screen.finder.refresh(lines, first, height)
+        if top != first { screen.anchor = .None }
+        first = std.num.min(top, screen.available_back)
+        screen.lines_back = screen.available_back - first
+        end = lines.len() - screen.lines_back
+    }
     view.col(tui.Box { padding: tui.Insets { top: 1, bottom: 1 } }) { mut body =>
         let margins = tui.Box { padding: tui.Insets { left: 1, right: 1 } }
         let content = body.open_col(margins)
-        body.text_untrusted(if screen.model_name.is_empty() { "Serum" } else { "Serum · ${screen.model_name}" })
+        if screen.finder.open && question.is_none() { screen.finder.header(mut body, width) }
+        else { body.text_untrusted(if screen.model_name.is_empty() { "Serum" } else { "Serum · ${screen.model_name}" }) }
         if question.is_none() {
             for at in first..end {
                 let styled: Option<RenderLine> = .None
                 for (index, line) in painted {
                     if index == at { styled = .Some(line.clone()); break }
                 }
+                if screen.finder.open { styled = screen.finder.highlight(at, lines[at], styled) }
                 if styled is .Some(line) {
                     body.rich(.{}) { mut row =>
                         for span in line.spans {
@@ -563,6 +577,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         }
         body.end(move footer)
     }
+    if question.is_none() { screen.draw_bar(mut view, cols, height) }
 }
 
 fn start_chat_command(command: ChatCommand, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> bool {
@@ -730,7 +745,9 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             }
         },
         ChatEvent.Tick(at_ns) => {
+            let was_visible = screen.bar.visible(screen.now_ns)
             screen.now_ns = at_ns
+            if was_visible && !screen.bar.visible(at_ns) { return .Redraw }
             if !screen.transcript.rows.any({ row => match row {
                 TranscriptRow.Tool(tool) => tool.name == "codemode" && tool.running,
                 _ => false,
@@ -1388,8 +1405,13 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let ready_sink = ready.sink()
     let inbox_sink = inbox.sink()
     let waker = wake.waker()
-    let state = ChatScreen { preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
+    let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
     state.bindings = EditorBindings.load(folders.agent)
+    state.bar.mode = match talk.shortening.settings.scrollbar {
+        "always" => .Always,
+        "hidden" => .Hidden,
+        _ => .Auto,
+    }
     if !state.bindings.warning.is_empty() { state.notice = state.bindings.warning.clone() }
     let saved = talk.record.session.context().messages
     state.load_prompts(saved)
@@ -1465,6 +1487,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
             },
             { mut screen, event, input =>
                 let legacy_del = screen.legacy_del(event, input)
+                if screen.search_event(event, input) { return tui.Action.Redraw }
                 if screen.questions.current().is_some() {
                     if question_key(mut screen.questions, event, input) is .Some(answer) {
                         let _ = reply_sink.try_send(answer)
@@ -1482,7 +1505,9 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 if screen.editing && screen.scope_panel.is_some() {
                     return scope_chat_key(mut screen, event, input, prompt_sink, active)
                 }
+                if event is .Mouse { .. } && screen.scroll_wheel(event, std.sys.Clock.now()) { return tui.Action.Redraw }
                 let event = event
+                if screen.bar_event(event) { return tui.Action.Redraw }
                 if screen.editing && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
                     if screen.jump_key(event, legacy_del) { screen.preferred_column = .None; return tui.Action.Redraw }
                     if screen.page_key(event) { return tui.Action.Redraw }
