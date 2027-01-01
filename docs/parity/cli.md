@@ -43,7 +43,7 @@ See [README.md](README.md) for how to read and update a row.
 | C23 | todo | `/model` or Ctrl+L opens the model selector. | usage.md:44, quickstart.md:56 | - | - |
 | C24 | todo | `/thinking` picks a reasoning level and Shift+Tab cycles the supported ones. | usage.md:44 | - | - |
 | C25 | todo | `/login` connects a subscription or stores an API key, and `/logout` removes provider access. | usage.md:44, quickstart.md:56 | - | Needs a provider account |
-| C26 | todo | `/settings` changes common preferences. | usage.md:44, configuration.md:7 | ca/settings-selector, ca/settings-submenu | Stated in the configuration.md introduction, above its first heading |
+| C26 | todo | `/settings` changes common preferences. | usage.md:44, configuration.md:7 | ca/settings-selector, ca/settings-submenu | Three editor preferences in the paired /settings PTY run. Other settings and submenus remain open. |
 | C27 | todo | `/reload` applies manual changes to settings, keybindings, instructions and resources. | configuration.md:7 | ca/settings-manager, ca/suite/regressions/2753-reload-stale-resource-settings | Stated in the configuration.md introduction, above its first heading |
 | C28 | todo | `/new`, `/resume`, `/name` and `/session` start, open, name and describe a session. | usage.md:55, quickstart.md:90 | - | - |
 | C29 | todo | `/tree`, `/fork`, `/clone` and `/compact` branch, copy or shorten the conversation. | usage.md:55 | - | - |
@@ -473,9 +473,9 @@ See [README.md](README.md) for how to read and update a row.
 | C363 | todo | `fullscreenScrollbar` is auto (default), always or hidden. | settings.md:94 | ca/settings-manager, ca/settings-selector | - |
 | C364 | todo | `fullscreenCopyOnSelect` copies selected text automatically, default true. | settings.md:94 | ca/interactive-tui, ca/settings-manager | - |
 | C365 | todo | `fullscreenWheelScrollLines` sets 1 to 100 lines per wheel event, or auto (default). | settings.md:94 | ca/settings-manager, ca/settings-selector, ca/config-schemas | Alt+wheel moves five times as far |
-| C366 | todo | `editorPaddingX` sets editor padding from 0 to 3, default 0. | settings.md:94 | - | - |
+| C366 | matched | `editorPaddingX` sets editor padding from 0 to 3, default 0. | settings.md:94 | - | Paired PTYs set padding to 1. Bounds in editor_settings_tests.blood and prompt insets in terminal_chat.blood. |
 | C367 | todo | `outputPad` sets transcript padding to 0 or 1, default 1. | settings.md:94 | ca/output-pad, ca/settings-manager | - |
-| C368 | todo | `autocompleteMaxVisible` shows 3 to 20 autocomplete entries, default 5. | settings.md:94 | - | - |
+| C368 | matched | `autocompleteMaxVisible` shows 3 to 20 autocomplete entries, default 5. | settings.md:94 | - | Paired PTYs cycle 5 to 7. Bounds in editor_settings_tests.blood and menu height in terminal_chat.blood. |
 | C369 | todo | `showHardwareCursor` uses the terminal's cursor, default false. | settings.md:94 | - | - |
 | C370 | todo | `terminal.showImages` displays inline images when supported, default true. | settings.md:94 | - | - |
 | C371 | todo | `terminal.imageWidthCells` sets the preferred image width, default 60. | settings.md:94 | - | - |
@@ -509,7 +509,7 @@ See [README.md](README.md) for how to read and update a row.
 | C399 | todo | `skills` lists skill files or directories. | settings.md:153 | ca/package-manager | - |
 | C400 | todo | `prompts` lists prompt-template files or directories. | settings.md:153 | ca/package-manager, ca/suite/regressions/2753-reload-stale-resource-settings | - |
 | C401 | todo | `themes` lists theme files or directories. | settings.md:153 | ca/package-manager | - |
-| C402 | todo | `enableSkillCommands` registers skills as /skill:name, default true. | settings.md:153 | - | read in `settings.offer_skills`; there is no list of suggestions to leave them out of yet |
+| C402 | matched | `enableSkillCommands` registers skills as /skill:name, default true. | settings.md:153 | - | Paired PTYs disable suggestions. editor_settings_tests.blood checks removal and restoration of /skill:name. |
 | C403 | todo | Resource lists accept globs, `!pattern` exclusions, `+path` inclusion and `-path` exclusion, and combine user and project entries. | settings.md:153 | ca/package-manager | - |
 | C404 | todo | `-builtin:mcp`, `-builtin:llama.cpp`, `-builtin:codemode` and `-builtin:tool-search` in extensions disable built-ins, and project entries override the user's. | settings.md:153 | ca/package-manager, ca/resource-loader, ca/package-command-paths | - |
 | C405 | todo | `collapseChangelog` condenses changelogs after an update, default false. | settings.md:170, packages.md:80 | - | - |
@@ -522,7 +522,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | C408 | todo | User configuration lives in ~/.pi/agent, moved by PI_CODING_AGENT_DIR, --agent-dir or the SDK's agentDir. | configuration.md:7 | ca/agent-dir-arg, ca/sdk-session-manager | - |
 | C409 | matched | `<agent-dir>/settings.json` holds user settings. | configuration.md:7 | ca/settings-manager | serum/settings_tests |
-| C410 | todo | `<agent-dir>/keybindings.json` holds custom keybindings. | configuration.md:7 | ca/config-selector-keybindings | - |
+| C410 | matched | `<agent-dir>/keybindings.json` holds custom keybindings. | configuration.md:7 | ca/config-selector-keybindings | Editor shortcuts in `parity/reconcile_terminal.py`. Other contexts tracked under T34. |
 | C411 | matched | `<agent-dir>/mcp.json` holds MCP servers for all projects. | configuration.md:7 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C412 | todo | `<agent-dir>/models.json` holds endpoints, models and overrides. | configuration.md:7 | ca/agent-dir-arg | - |
 | C413 | todo | `<agent-dir>/auth.json` holds saved API keys and OAuth credentials. | configuration.md:7 | ca/auth-login, ca/auth-logout | - |
