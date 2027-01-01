@@ -308,7 +308,8 @@ export default function (pi) {
 serum run -e dice.ts "roll a d20 for me"
 ```
 
-`serum chat -e dice.ts` has it too. there, what an extension prints with `console.log` shows up in the conversation,
+`serum chat -e dice.ts` has it too. to have it every time, put it in `~/.serum/agent/extensions`, or in a project's
+`.serum/extensions` once you trust that project. there, what an extension prints with `console.log` shows up in the conversation,
 and the model doesn't see it. if one gets stuck, Ctrl+C cancels it, and a second Ctrl+C leaves the chat.
 
 there's nothing to install or build, not even node. use something we don't have yet and serum names it.
@@ -729,7 +730,8 @@ set up a git credential helper, or use ssh: `serum install git:git@github.com:me
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
 
-for now serum uses a package's skills and prompt files. its extensions and themes aren't loaded yet, and `serum update` only updates serum.
+serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet, and `serum update` only updates serum.
+`-ne` starts without extensions, for when one of them breaks.
 
 ## ask other models from a script
 

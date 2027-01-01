@@ -13,7 +13,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Added
 
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
-  skills and prompt files, and install what's missing. Their extensions and themes aren't loaded yet.
+  extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
+- Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
+  `-e` takes folders too, and `-ne` leaves the others out.
+
+### Fixed
+
+- Starting in a folder that was deleted says so, where it ended without a word.
 
 ## [0.1.0] - 2027-01-01
 
@@ -54,10 +60,18 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Move over or delete a paste marker in one keystroke. Undo restores the full paste,
   even when deleting an earlier marker renumbers the rest.
 - Up and Down remember the prompt column across short lines and wrapped rows.
+- Drag across the transcript to select text. Double-click a word or triple-click a line.
+  Hold the pointer at an edge to scroll. Selection copies automatically unless you set
+  `fullscreenCopyOnSelect` to false, in which case Ctrl+X copies the selection.
+- Copy the last assistant reply with `/copy` or Ctrl+X. Empty failed or interrupted replies leave the previous answer available.
 - Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
   `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
   Combining marks and joined emoji stay together.
+- Drag the scrollbar or click its track to navigate. Click `Jump to latest message`
+  or press Ctrl+End to follow new output, even after resizing.
+  The first click on an auto-hidden track reveals it without scrolling.
+  Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
 - Long prompts scroll with the cursor. The top and bottom borders show how many
   rows are hidden on each side.
 - Remap or disable chat editor and completion menu shortcuts in
