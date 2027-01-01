@@ -15,9 +15,9 @@ See [README.md](README.md) for how to read and update a row.
 | W5 | matched | An `offset` past the end fails with `Offset N is beyond end of file (T lines total)` | - | ca/tools | Serum: `tools/read_tests.blood` |
 | W6 | matched | Read streams large text files with bounded memory instead of loading the whole file | - | ca/read-streaming | Serum: `tools/read_tests.blood`; a 200MB file reads in under 3MB |
 | W7 | matched | Read detects jpg, png, gif, webp and bmp by file content, not extension, and returns the image as an attachment | - | ca/tools | bmp is converted to png. Serum: `tools/image_tests.blood`, `tools/read_tests.blood`, 40,000 file headers and 119 pictures against pi |
-| W8 | todo | Read resizes images to the current model's inline limits (2000x2000 by default) unless `images.autoResize` is off | - | ca/image-resize-callers, ca/image-process, ca/image-processing, ca/tools, ca/image-resize-worker-teardown | Serum resizes by pi's rules and the model's own limits; `images.autoResize` is still missing |
+| W8 | matched | Read resizes images to the current model's inline limits (2000x2000 by default) unless `images.autoResize` is off | - | ca/image-resize-callers, ca/image-process, ca/image-processing, ca/tools, ca/image-resize-worker-teardown | serum/tools image_tests; serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
 | W9 | different | Read returns a text note instead of an image when the image cannot be processed | - | ca/tools, ca/image-process | Serum also leaves out some damaged files that pi sends on. Serum: `a damaged image is left out with a note` |
-| W10 | todo | With `images.blockImages` on, images are replaced before they reach the model | - | ca/block-images | setting documented in the settings lane |
+| W10 | different | With `images.blockImages` on, images are replaced before they reach the model | - | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
 | W11 | todo | Aborting a read rejects it with `Operation aborted` | - | ca/read-streaming | from src/core/tools/read.ts |
 | W12 | todo | The read call display shows the requested line range next to the path | - | ca/read-line-range-display | terminal rendering |
 
@@ -62,7 +62,7 @@ See [README.md](README.md) for how to read and update a row.
 | W37 | matched | A missing working folder fails with a clear error instead of a spawn error | - | ca/tools | `bash says why it could not run a command` |
 | W38 | matched | Bash streams partial output while it runs, throttled so large output does not flood the interface | - | ca/tools | `partial results show the output so far, a few times a second` |
 | W39 | matched | Bash decodes multi-byte characters correctly when they are split across output chunks | - | ca/tools, ca/suite/agent-session-bash-persistence | `bash returns what a command printed, and how it ended` |
-| W40 | todo | A `commandPrefix` setting is prepended to every bash command | - | ca/tools | `shellCommandPrefix` setting is in the settings lane |
+| W40 | matched | A `commandPrefix` setting is prepended to every bash command | - | ca/tools | serum/settings_start_tests "commands get the shell and the first line of the file"; serum/tools bash_tests |
 | W41 | todo | Bash finds the shell from the `shellPath` setting, then the platform default, and reports a custom path that does not exist | - | ca/shell-path-exists, ca/shell-config-cache, ca/windows-shell-config | Git Bash lookup on Windows |
 | W42 | todo | On Windows, Pi kills process trees with `taskkill` and survives `taskkill` being missing | - | ca/suite/regressions/6596-taskkill-enoent | Windows only |
 | W43 | todo | Commands started by the packaged Bun binary get the user's original environment back | - | ca/restore-sandbox-env | only for the Bun binary under a sandbox |
@@ -232,7 +232,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | W154 | todo | Sessions are JSONL files under `~/.pi/agent/sessions/`, grouped in a folder named after the working folder | sessions.md:64, session-format.md:8 | ca/session-manager/file-operations | path separators and `:` become `-`. The store does this. Saving a run is next |
-| W155 | todo | `--session-dir` wins over PI_CODING_AGENT_SESSION_DIR, which wins over the `sessionDir` setting | sessions.md:64 | ca/session-manager/file-operations | - |
+| W155 | matched | `--session-dir` wins over PI_CODING_AGENT_SESSION_DIR, which wins over the `sessionDir` setting | sessions.md:64 | ca/session-manager/file-operations | serum/settings_start_tests "conversations are kept where the file says" |
 | W156 | todo | A custom session folder is flat, and listings still show only the current folder's sessions | sessions.md:64 | ca/session-manager/file-operations | The store picks the newest one of the folder. Listing is next |
 | W157 | todo | The session file is created when the first user message is saved, so a session with only setup entries leaves no file | - | ca/session-manager/file-operations | The store does this. Saving a run is next |
 | W158 | todo | Session IDs are UUIDs by default, or a caller-chosen valid ID with `--session-id` | session-format.md:8 | ca/session-manager/custom-session-id | The store does this. The flag is pending |
