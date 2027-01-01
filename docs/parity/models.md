@@ -24,7 +24,7 @@ See [README.md](README.md) for how to read and update a row.
 | M14 | matched | A failed OAuth refresh keeps the stored credential and reports an error instead of falling back to an environment key | - | ai/models-runtime, ca/auth-storage | `packages/serum/account_tokens_tests.blood`; both programs with a made-up login |
 | M15 | matched | Shutting down or replacing a session waits until an OAuth refresh in flight has been saved | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | `packages/serum/account_tokens_tests.blood`: a stop during a renewal |
 | M16 | todo | After login Pi refreshes the catalog (at most 15 seconds) and selects a suitable model, preferring a saved choice | - | ca/suite/regressions/7027-credential-refresh-hang | - |
-| M17 | todo | /logout removes the stored credential only; environment variables, models.json auth and provider-side access stay | providers.md:12, models.md:17, subscriptions.md:12 | ca/auth-logout, ai/models-runtime | - |
+| M17 | matched | /logout removes the stored credential only; environment variables, models.json auth and provider-side access stay | providers.md:12, models.md:17, subscriptions.md:12 | ca/auth-logout, ai/models-runtime | `serum/chat_login_tests.blood` "the chat asks who to log in to and how, saves the key for its owner only, and forgets it again"; `auth_login_tests` for the command |
 | M18 | matched | pi auth login <provider> signs in from the shell and requires an interactive terminal | - | ca/auth-login, ca/auth-terminal | `auth_login_tests`; command documented in cli.md (other lane) |
 | M19 | matched | pi auth login --no-browser uses a sign-in method that opens no browser; --api-key stores an API key instead | - | ca/auth-login | `auth_login_tests` |
 | M20 | matched | pi auth logout <provider> removes one stored credential and succeeds when nothing is stored | - | ca/auth-logout | `auth_login_tests` |
@@ -223,8 +223,8 @@ See [README.md](README.md) for how to read and update a row.
 | M178 | matched | Chat field id is required; name, api, baseUrl and headers override the provider's per model | models-configuration.md:34 | ca/model-registry | `models_file_tests` |
 | M179 | matched | Chat field input lists text and image support and defaults to text | models-configuration.md:34 | - | `models_file_tests` |
 | M180 | matched | Chat field cost sets USD prices per million input, output, cache-read and cache-write tokens | models-configuration.md:34 | ca/model-registry, ai/models-runtime | `models_file_tests`; no cost is unknown, not free |
-| M181 | matched | Chat field cost.imageOutput prices image output tokens separately from text output | models-configuration.md:34 | ai/models-runtime | `models_file_tests`, `cost_tests` |
-| M182 | matched | Chat field cost.tiers switches the whole request to the highest tier whose input threshold is exceeded | models-configuration.md:34 | ai/models-runtime, ai/model-cost-tiers, ai/azure-models | `models_file_tests`, `cost_tests` |
+| M181 | matched | Chat field cost.imageOutput prices image output tokens separately from text output | models-configuration.md:34 | ai/models-runtime | `models_file_tests`, `media_tests` |
+| M182 | matched | Chat field cost.tiers switches the whole request to the highest tier whose input threshold is exceeded | models-configuration.md:34 | ai/models-runtime, ai/model-cost-tiers, ai/azure-models | `models_file_tests`, `claude_fallback_tests` |
 | M183 | matched | Chat field reasoning (default false) marks thinking support | models-configuration.md:34 | ca/model-registry | `models_file_tests` |
 | M184 | matched | Chat field thinkingLevelMap sends a string for a level, hides a level set to null and enables xhigh and max | models-configuration.md:34, models.md:114 | ca/model-registry, ai/max-thinking | `models_file_tests` |
 | M185 | todo | Chat field promptCache gives the short and long cache lifetimes in seconds; tiers without one are never warmed | models-configuration.md:34, models.md:81, custom-provider.md:145 | ca/model-registry, ca/cache-warmer | - |
@@ -435,16 +435,16 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M343 | todo | pi mcp add <name> -- <command> adds a stdio server and --url adds an HTTP server, to the user file by default | mcp.md:5, mcp.md:89 | ca/mcp-command | - |
+| M343 | matched | pi mcp add <name> -- <command> adds a stdio server and --url adds an HTTP server, to the user file by default | mcp.md:5, mcp.md:89 | ca/mcp-command | As C174 and C175: `serum/mcp_add_tests.blood` |
 | M344 | todo | pi mcp add --local or -l writes the project's .pi/mcp.json | mcp.md:5 | ca/mcp-command | - |
 | M345 | matched | pi mcp add --bearer-token-env-var sends a bearer token from an environment variable | mcp.md:5 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
 | M346 | matched | pi mcp add --env sets the server's environment | mcp.md:5 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
-| M347 | todo | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | - |
+| M347 | todo | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | The user's servers: `serum/mcp_add_tests.blood`. `--local` for a project's is missing (C181) |
 | M348 | matched | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M349 | matched | pi mcp list can print JSON | - | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M350 | matched | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | `.serum` and `~/.serum/agent`. serum/trust_tests "a project's MCP servers are only there with it" |
-| M351 | todo | A project entry replaces the user entry of the same name | mcp.md:30 | ca/mcp-extension | - |
-| M352 | todo | A project entry without command, url or type overrides only enabled, exposure and toolExposure | mcp.md:30 | ca/mcp-extension, mcp/config, ca/config-schemas | - |
+| M351 | matched | A project entry replaces the user entry of the same name | mcp.md:30 | ca/mcp-extension | `mcp/config_tests.blood` "a project's entry replaces the one for all projects" |
+| M352 | matched | A project entry without command, url or type overrides only enabled, exposure and toolExposure | mcp.md:30 | ca/mcp-extension, mcp/config, ca/config-schemas | `mcp/config_tests.blood`, next to what pi made of 229 pairs of files |
 | M353 | matched | A Claude Desktop, Claude Code or Cursor mcpServers entry works unchanged | mcp.md:117, mcp.md:30 | mcp/config | mcp/config_tests "files give the servers, settings and complaints" |
 | M354 | matched | mcp.json accepts "$schema"; unknown fields are kept and only the schema flags them | mcp.md:30 | ca/config-schemas, mcp/config-schema, mcp/config | mcp/config_tests "files give the servers, settings and complaints" |
 | M355 | matched | Field command names one executable and args its arguments; neither is parsed by a shell | mcp.md:78, mcp.md:30 | mcp/config, mcp/stdio | Serum: `mcp/settings_tests.blood` |
@@ -519,7 +519,7 @@ See [README.md](README.md) for how to read and update a row.
 | M409 | matched | oauth.authServerMetadataUrl uses a given metadata document instead of discovery; HTTPS except on loopback | mcp.md:128 | mcp/oauth, ca/mcp-oauth-refresh | Serum: `mcp/config_tests.blood` with the files of pi, `mcp/sign_in_service_tests.blood` |
 | M410 | matched | Sign-in rejects a response from another issuer or with another state | mcp.md:128 | mcp/oauth, mcp/sign-in, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_tests.blood` |
 | M411 | matched | auth.provider sends a Pi provider's current credential as a bearer token, looked up for each call | mcp.md:204 | ca/mcp-extension, ca/mcp-command | Serum: `mcp provider key: the login of a model provider goes along, as it is at that moment` |
-| M412 | todo | auth.provider is accepted only in the user mcp.json and with HTTPS except on loopback | mcp.md:204 | ca/mcp-extension | HTTPS is asked for; no project file is read yet |
+| M412 | matched | auth.provider is accepted only in the user mcp.json and with HTTPS except on loopback | mcp.md:204 | ca/mcp-extension | `mcp/config_tests.blood`, next to what pi made of 229 pairs of files |
 | M413 | matched | A 401 with auth.provider reports that /login <provider> is needed | mcp.md:204 | ca/mcp-extension | Serum: `mcp provider key: when it is turned down, the user hears whose login is meant` |
 
 ## Mcp tools
@@ -534,9 +534,9 @@ See [README.md](README.md) for how to read and update a row.
 | M419 | matched | codemode-deferred is accepted as an alias for codemode | mcp.md:218 | ca/mcp-extension, ca/config-schemas | mcp/config_tests "files give the servers, settings and complaints" |
 | M420 | matched | toolExposure overrides exposure per tool by exact name, then by the first matching * pattern | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: `serum/mcp_talk_tests.blood`, `mcp/config_tests.blood` |
 | M421 | matched | A direct tool with parameter names providers reject is reached from codemode instead, with a notice | mcp.md:218 | mcp/input-schema, ca/suite/agent-session-mcp | Serum: `a direct tool whose arguments providers refuse is left to scripts, and the user is told` |
-| M422 | matched | The system prompt lists servers in an mcp_servers section, appended rather than rewritten when it changes | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: `the prompt names servers whose tools nobody can call now`. Until there is a tool_search, `deferred` servers stand there as `codemode` |
+| M422 | matched | The system prompt lists servers in an mcp_servers section, appended rather than rewritten when it changes | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: `the prompt names servers whose tools nobody can call now`, and `serum/tool_search_tests.blood` for `deferred` servers |
 | M423 | matched | Pi activates codemode or tool_search when a connected server needs it | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `serum/tool_search_tests.blood`, `serum/mcp_talk_tests.blood` |
-| M424 | todo | autoEnableCodemode false stops the automatic activation; the project value wins | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: reads the user's file; projects aren't read yet |
+| M424 | matched | autoEnableCodemode false stops the automatic activation; the project value wins | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | `mcp/config_tests.blood`, next to what pi made of 229 pairs of files; `mcp_talk_tests` "codemode stays off when the settings or the chosen tools leave it out, and the user is told" |
 | M425 | matched | Pi warns once when non-direct tools cannot be reached | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `codemode stays off when the settings or the chosen tools leave it out, and the user is told` |
 | M426 | matched | --tools keeps MCP tools unless it names an mcp__ entry, and --exclude-tools accepts mcp__ patterns | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `--tools without the name of an MCP tool leaves those to scripts`; 5 tool lists side by side with pi 1.12.0 |
 | M427 | matched | Tools loaded by tool_search stay declared on that branch after resume | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `tool search: what it finds can be called next, also after leaving, and not where it wasn't found yet`. Serum waits for the server after a resume; pi 1.12.0 with `-c -p` does not, and loses the tool |
@@ -649,7 +649,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M502 | matched | Transient provider errors are retried with a capped, growing delay; quota and billing errors are not | custom-provider.md:206 | ai/retry, ca/agent-session-retry, ca/suite/agent-session-retry-events | Serum: `serum/retries_tests.blood`, `ai/retry_tests.blood`; `serum run` only so far |
+| M502 | matched | Transient provider errors are retried with a capped, growing delay; quota and billing errors are not | custom-provider.md:206 | ai/retry, ca/agent-session-retry, ca/suite/agent-session-retry-events | Serum: `serum/retries_tests.blood`, `ai/retry_tests.blood` |
 | M503 | matched | Network drops, DNS failures, WebSocket limits and explicit retry messages count as transient | - | ai/retry, ca/suite/regressions/3317-network-connection-lost-retry, ca/suite/regressions/6904-dns-transport-retry, ca/suite/regressions/12124-websocket-connection-limit-retry, ca/suite/regressions/6019-explicit-provider-retry-message | Serum: `ai/retry_tests.blood` |
 | M504 | matched | Request-level retries honour Retry-After and fail at once when the delay exceeds the limit | - | ai/provider-retry, ai/openai-completions-retry, ai/google-shared-retry, ca/suite/regressions/7572-provider-retry-settings-merge | ai/patience_tests; for every provider, where pi leaves Mistral out and Bedrock to the SDK of AWS |
 | M505 | matched | A context overflow is recognised across providers and leads to compaction and a retry | custom-provider.md:206 | ai/overflow, ai/context-overflow, ca/suite/regressions/request-size-overflow | ai/overflow_tests; W206 for the compaction and the retry |
