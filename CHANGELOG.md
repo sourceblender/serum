@@ -25,7 +25,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Use `/thinking` to browse levels or `/thinking high` to change this session. Ctrl+S saves a default.
 - Use `/trust` to see the saved decision and current session side by side. Changes take effect on restart.
 - In `/settings`, search for a model to set or clear its thinking level. The check mark stays on the saved level
-  while you browse. Clearing the active model’s override restores the global default immediately.
+  while you browse. Trusted project settings are shown, and changes are saved to your user settings.
+  Clearing the active model’s override restores the default immediately.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
