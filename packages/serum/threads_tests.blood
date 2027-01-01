@@ -40,3 +40,49 @@ test "a conversation with Claude sends only what is new, and starts again with a
         std.test.assert_eq_str("sent", std.text.join(sent, "\n"), "{\"type\":\"create\"} whole 1 true\n{\"type\":\"continue\",\"previous_message_id\":\"m1\"} rest 1 true\nnone whole 5 false\nnone whole 7 false")
     }
 }
+
+/// Fails every request, and notes where session `s` stood while it was out.
+layer Wire.Watched(keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, seen: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.Thread>>>): serum.ai.Wire {
+    fn send(_request: serum.ai.WireRequest, _stop: Option<std.tasks.CancelToken>, _on_head: |serum.ai.WireHead| -> (), _on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let here = keys.with_mutex { said => said.threads.get_cloned("s") ?? serum.ai.Thread.Refused }
+        seen.with_mutex { mut all => all.push(here.clone()) }
+        serum.ai.WireOutcome { status: 500, failure: .Some("down") }
+    }
+}
+
+test "a place in a thread is gone while a request is out, and back if it wasn't used" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let keys = std.sync.Shared.new_mutex(SaidKeys {})
+        defer std.sync.Shared.release_mutex(move keys)
+        let seen = std.sync.Shared.new_mutex<Vec<serum.ai.Thread>>([])
+        defer std.sync.Shared.release_mutex(move seen)
+        // Nothing was said that matches it, so the request starts anew.
+        let place = serum.ai.Thread.After { place: serum.ai.ThreadPlace { count: 1, hash: "other", reply: "m1" } }
+        keys.with_mutex { mut said => said.threads.insert("s", place.clone()) }
+        let model = serum.ai.Model { id: "m", api: "anthropic-messages", provider: "anthropic", base_url: "https://api.anthropic.com", max_tokens: .Some(100) }
+        let channel: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+        let sink = channel.sink()
+        let request = serum.ai.RequestOptions { session_id: .Some("s") }
+        let reply = provide { Wire.Watched(keys, seen), serum.ai.Wire.Threaded } { ask_chat_model(LiteLLMConfig { api_key: "k" }, keys, model, serum.ai.TranscriptContext { messages: [serum.ai.Message.User(serum.ai.UserMessage { content: .Plain { text: "hi" } })] }, request, sink) }
+        std.sync.Sink.release(move sink)
+        std.sync.Channel.release(move channel)
+        assert reply.stop_reason == serum.ai.StopReason.Error
+        assert seen.with_mutex({ all => all.clone() }) == [serum.ai.Thread.New].to_vec()
+        assert keys.with_mutex({ said => said.threads.get_cloned("s") }) == .Some(place)
+    }
+}
+
+test "a request that ends later doesn't put back an older place" {
+    let (old, newer) = (serum.ai.Thread.After { place: serum.ai.ThreadPlace { count: 1, hash: "a", reply: "m1" } }, serum.ai.Thread.After { place: serum.ai.ThreadPlace { count: 3, hash: "b", reply: "m2" } })
+    let said = SaidKeys {}
+    said.keep_thread("s", serum.ai.Thread.New, .Some(old.clone()))
+    let (first, second) = (said.take_thread("s"), said.take_thread("s"))
+    assert first == old
+    assert second == serum.ai.Thread.New
+    said.keep_thread("s", second, .Some(newer.clone()))
+    said.keep_thread("s", first, .None)
+    assert said.take_thread("s") == newer
+    // Without a session nothing is kept.
+    said.keep_thread("", serum.ai.Thread.New, .Some(old))
+    assert said.take_thread("") == serum.ai.Thread.New
+}
