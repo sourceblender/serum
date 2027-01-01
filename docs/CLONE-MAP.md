@@ -1509,6 +1509,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
   - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
     the first event.
+- 2027-01-01 · `mcp_call_lines` in `packages/serum/terminal_chat.blood`: **the chat names a call of an MCP tool as pi does**, from
+  `createMcpToolRenderers` in pi's `src/extensions/mcp/tools.ts`, with the words of the exported page.
+  - Not there yet: pi's opened row (`Ctrl+O`) has each argument on a line of its own, and its closed one cuts a long result.
 - 2027-01-01 · `packages/serum/export_page.blood`, `export_ansi.blood`, `export_template.blood` and `packages/sessions/export.blood`, **a
   conversation as a page or as JSONL** (`/export`, `export_html` in RPC), from pi's `core/export-html`, `core/session-export.ts` and
   `createMcpToolRenderers` at `65caf26a5a`. The page is pi's own, put together by `packages/serum/vendor/export/bundle_export.mjs`. The paths after
