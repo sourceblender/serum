@@ -2,15 +2,11 @@
 """Runs one part of the suite: `test_part.py 2 5` is the second of five.
 
 Blood itself lists the tests, so a new test file needs no entry here. Files stay in order and the list is
-cut into runs of about the same length, which keeps a package's tests together: they share compiled code.
+cut into runs with about as many tests each, which keeps a package's tests together: they share compiled code.
 """
 import json
 import subprocess
 import sys
-
-# Seconds that a file takes beyond what its number of tests suggests. Only for balance: a wrong number
-# makes one part slower than the others, and never leaves a test out.
-SLOW = {}
 
 
 def listed(targets):
@@ -22,12 +18,11 @@ def parts(tests, count):
     files = {}
     for test in tests:
         files.setdefault(test["path"], []).append(test["name"])
-    weight = {path: len(names) * 0.1 + SLOW.get(path, 0) for path, names in files.items()}
-    whole, before, cut = sum(weight.values()), 0, [[] for _ in range(count)]
+    before, cut = 0, [[] for _ in range(count)]
     for path in sorted(files):
-        middle = before + weight[path] / 2
-        cut[min(int(middle * count / whole), count - 1)].append(path)
-        before += weight[path]
+        middle = before + len(files[path]) / 2
+        cut[int(middle * count / len(tests))].append(path)
+        before += len(files[path])
     return files, cut
 
 
