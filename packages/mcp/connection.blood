@@ -161,6 +161,13 @@ pub linear struct Connection {
     pub has_resources: bool = false,
     /// Whether the server said its tools changed since they were last listed.
     pub tools_changed: bool = false,
+    /// How often its tools were asked for again, and which of these times the list in use is from.
+    listings: u64 = 0,
+    listed: u64 = 0,
+    /// Whether the server can say so.
+    tells_changes: bool = false,
+    /// On the newer protocol, whether the server agreed to say so. `None` as long as it hasn't answered.
+    subscribed: Option<bool> = Option.None,
     /// What the server sent for its log, as JSON.
     pub log: Vec<str> = [],
     /// Whether the server ended, or forgot us. Calls that are on their way may still be answered.
@@ -397,6 +404,7 @@ fn Connection.greet(mut c: Connection, wait_ms: u64, signal: Option<std.tasks.Ca
 fn Connection.learn(mut c: Connection, offers: str, instructions: str) {
     let all = std.json.Value.parse(offers) catch { std.json.Bad { .. } => std.json.Value.Null }
     c.has_tools = has(all, "tools")
+    c.tells_changes = if all.get_view("tools") is .Some(tools) { flag_at(tools, "listChanged", false) } else { false }
     c.has_resources = has(all, "resources")
     c.instructions = instructions.trim()
 }
@@ -412,9 +420,7 @@ pub fn Connection.tools(mut c: Connection, signal: Option<std.tasks.CancelToken>
     let cursor: Option<str> = .None
     loop {
         let call = c.client.list_tools_page(cursor) catch { e => fail from_client(e) }
-        let .Some(.Tools { page }) = c.wait_for(call, c.timeout_ms, signal)? else {
-            fail Failed { reason: Reason.Broken, why: "the server answered something else when asked for its tools" }
-        }
+        let page = page_of(c.wait_for(call, c.timeout_ms, signal)?)?
         for tool in page.tools {
             all.push(tool.clone())
         }
@@ -423,6 +429,13 @@ pub fn Connection.tools(mut c: Connection, signal: Option<std.tasks.CancelToken>
             return c.without_bad_marks(all)
         }
     }
+}
+
+fn page_of(response: Option<mcp.client.Response>) -> mcp.client.ToolPage fails { Failed } {
+    let .Some(.Tools { page }) = response else {
+        fail Failed { reason: Reason.Broken, why: "the server answered something else when asked for its tools" }
+    }
+    page.clone()
 }
 
 /// Notes which arguments go into headers, and leaves out the tools whose marks can't be followed. Only the newer
@@ -466,6 +479,13 @@ fn Connection.begin_call(mut c: Connection, tool: str, arguments: mcp.JsonObject
     let options = mcp.client.RequestOptions { progress_token: .Some(.Int { value: c.next_token }), headers }
     c.next_token += 1
     let call = c.client.call_tool(tool, .Some(arguments.clone()), options) catch { e => fail from_client(e) }
+    let ask = c.begin(call, c.timeout_ms)?
+    Begun { call, ask, wait_ms: c.timeout_ms }
+}
+
+/// Starts asking for a page of the tools.
+fn Connection.begin_page(mut c: Connection, cursor: Option<str>) -> Begun needs { std.sys.Clock } fails { Failed } {
+    let call = c.client.list_tools_page(cursor) catch { e => fail from_client(e) }
     let ask = c.begin(call, c.timeout_ms)?
     Begun { call, ask, wait_ms: c.timeout_ms }
 }
@@ -715,6 +735,12 @@ fn Connection.take_in(mut c: Connection, news: Heard, call: Option<mcp.client.Ca
             }
         }
         .Some(.ListChanged { kind: .Tools }) => c.tools_changed = true,
+        .Some(.Notification { method: "notifications/subscriptions/acknowledged", params }) => {
+            match try mcp.client.decode_subscription_ack("notifications/subscriptions/acknowledged", params) {
+                .Ok(.Some(ack)) => c.subscribed = .Some(ack.notifications.tools_list_changed),
+                _ => c.log.push("{\"level\":\"error\",\"data\":\"the server's answer to a subscription made no sense\"}"),
+            }
+        }
         .Some(.Notification { method: "notifications/message", params: .Some(params) }) => c.log.push(params.as_str().to_owned()),
         _ => {}
     }

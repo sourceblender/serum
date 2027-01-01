@@ -536,6 +536,8 @@ serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum run --no-mcp "no servers at all"
 ```
 
+a server may change its tools while you talk. the model has the new ones from its next request on.
+
 some servers also share things to read: pages, files, pictures. three tools find and read them, `list_mcp_resources`,
 `list_mcp_resource_templates` and `read_mcp_resource`. they're there as soon as one server shares something, and the
 model gets them the way it gets that server's tools: itself when it's `direct`, otherwise from scripts or `tool_search`.

@@ -1,0 +1,289 @@
+/// Servers whose tools change while nobody asks them for anything.
+namespace serum.mcp
+
+const CHANGED: str = r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#
+
+/// A server with the tools `a`, and after the first time with `b`.
+fn listing(extra: str = "") -> Vec<Rule> {
+    let list = r#"{"jsonrpc":"2.0","id":ID,"result":{EXTRA"tools":[{"name":"NAME","inputSchema":{"type":"object"}}]}}"#.replace("EXTRA", extra)
+    [Rule { on: "tools/list", say: json(list.replace("NAME", "a")), turns: 1 }, Rule { on: "tools/list", say: json(list.replace("NAME", "b")) }].to_vec()
+}
+
+struct Followed {
+    /// The tools at the end.
+    tools: str,
+    requests: Vec<str>,
+    /// How long it took to stop.
+    stop_ms: u64,
+}
+
+fn Followed.count(f: Followed, text: str) -> u64 {
+    f.requests.filter({ request => request.contains(text) }).len()
+}
+
+fn names_now() -> str needs { Fleet } {
+    std.text.join(Fleet.tools().map { tool => tool.tool.clone() }, " ")
+}
+
+fn until_named(want: str) needs { Fleet, std.sys.Clock } {
+    let patience = std.sys.Clock.now() + 4_000_000_000
+    while names_now() != want && std.sys.Clock.now() < patience {
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+fn until_listed(log: str, times: u64) needs { std.sys.Clock, std.sys.Fs } {
+    let patience = std.sys.Clock.now() + 4_000_000_000
+    while heard_by(log).split("tools/list").len() <= times && std.sys.Clock.now() < patience {
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+/// Follows a server until its tools are `want`, and then for `more_ms`.
+fn follow_site(rules: Vec<Rule>, want: str, stateless: bool = false, more_ms: i64 = 0) -> Followed needs { std.sys.Host, std.tasks.Tasks, Web } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let site = Site { url: "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/mcp" }
+    let seen: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let over = std.tasks.CancelSource.new()
+    defer over.close()
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let (tools, stop_ms) = scope {
+        let token = over.token()
+        let server = fork { serve(listener, rules, seen, token) }
+        let found = provide { Fleet.Live(Plan { servers: [Server { stateless, ..server_at(site, 5_000) }] }) } {
+            Fleet.connect(.None)
+            scope {
+                let stopped = stop.token()
+                let following = fork { Fleet.follow(stopped) }
+                until_named(want)
+                std.sys.Clock.sleep(std.time.millis(more_ms))
+                let since = std.sys.Clock.now()
+                stop.cancel()
+                following.join_ok()
+                (names_now(), (std.sys.Clock.now() - since) / 1_000_000)
+            }
+        }
+        over.cancel()
+        let _ = server.join()
+        found
+    }
+    Followed { tools, requests: std.sync.Channel.into_vec(move seen), stop_ms }
+}
+
+const CHANGING: str = r#"
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*)
+      n=$((n+1))
+      say '{"tools":[{"name":"t'$n'","inputSchema":{}},{"name":"die","inputSchema":{}}]}'
+      if [ $((n % 2)) = 1 ]; then (sleep 0.15; echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}') & fi ;;
+    *'"name":"die"'*) exit 0 ;;
+  esac
+done
+"#
+
+test "mcp follow: a program says that its tools changed, and so does the one started after it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        provide { Fleet.Live(Plan { servers: [program("s", CHANGING, log)], environment: [("PATH", "/usr/bin:/bin")] }) } {
+            Fleet.connect(.None)
+            let tools = "t2 die list_mcp_resources list_mcp_resource_templates read_mcp_resource"
+            std.test.assert_eq_str("before", names_now(), tools.replace("t2", "t1"))
+            scope {
+                let token = stop.token()
+                let following = fork { Fleet.follow(token) }
+                until_named(tools)
+                std.test.assert_eq_str("after", names_now(), tools)
+                let _ = outcome("s", "die", "{}")
+                // The next call finds a new one, which changes as well.
+                std.test.assert_eq_str("gone", outcome("s", "t2", "{}"), "Broken: MCP tool \"s/t2\" is no longer available")
+                until_named(tools)
+                std.test.assert_eq_str("again", names_now(), tools)
+                stop.cancel()
+                following.join_ok()
+            }
+        }
+        assert heard_by(log).split("tools/list").len() == 5
+    }
+}
+
+test "mcp follow: a server that is slow to start doesn't keep the others from being followed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let mute = Server { enabled: true, ..program("mute", "sleep 5", "/dev/null") }
+        provide { Fleet.Live(Plan { servers: [mute, program("s", CHANGING, "/dev/null")], environment: [("PATH", "/usr/bin:/bin")] }) } {
+            let token = stop.token()
+            scope {
+                let connecting = fork { Fleet.connect(.Some(token)) }
+                let following = fork { Fleet.follow(token) }
+                let tools = "t2 die list_mcp_resources list_mcp_resource_templates read_mcp_resource"
+                until_named(tools)
+                std.test.assert_eq_str("", names_now(), tools)
+                assert !Fleet.states()[0].was_tried
+                stop.cancel()
+                connecting.join_ok()
+                following.join_ok()
+            }
+        }
+    }
+}
+
+/// Its first page is empty. While it answers that the second time, its tools change once more.
+const EMPTY_PAGE: str = r#"
+n=0
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"cursor"'*) say '{"tools":[{"name":"t'$n'","inputSchema":{}}]}' ;;
+    *'"tools/list"'*)
+      n=$((n+1))
+      if [ $n -lt 3 ]; then echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'; fi
+      say '{"tools":[],"nextCursor":"2"}' ;;
+  esac
+done
+"#
+
+test "mcp follow: a change that is told with an empty page isn't forgotten" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        provide { Fleet.Live(Plan { servers: [program("s", EMPTY_PAGE, "/dev/null")], environment: [("PATH", "/usr/bin:/bin")] }) } {
+            Fleet.connect(.None)
+            scope {
+                let token = stop.token()
+                let following = fork { Fleet.follow(token) }
+                let tools = "t3 list_mcp_resources list_mcp_resource_templates read_mcp_resource"
+                until_named(tools)
+                std.test.assert_eq_str("", names_now(), tools)
+                stop.cancel()
+                following.join_ok()
+            }
+        }
+    }
+}
+
+/// Answers the second listing a while after the third.
+const SLOW_LISTING: str = r#"
+n=0
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*)
+      n=$((n+1))
+      if [ $n = 2 ]; then late=$id; continue; fi
+      say '{"tools":[{"name":"t'$n'","inputSchema":{}}]}'
+      if [ $n = 3 ]; then id=$late; sleep 0.3; say '{"tools":[{"name":"t2","inputSchema":{}}]}'; fi ;;
+  esac
+done
+"#
+
+test "mcp follow: of two listings at once, the one that began last counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        let plan = Plan { servers: [program("s", SLOW_LISTING, log)], environment: [("PATH", "/usr/bin:/bin")] }
+        let rooms = new_rooms(plan)
+        defer close_up(move rooms)
+        connect_all(rooms, plan, .None)
+        scope {
+            let older = fork { try list_tools(rooms, 0, 1, .None) }
+            until_listed(log, 2)
+            let newer = try list_tools(rooms, 0, 1, .None)
+            let first = older.join_ok()
+            assert newer.is_ok() && first.is_ok()
+        }
+        assert tools_of(rooms, plan)[0].tool == "t3"
+    }
+}
+
+test "mcp follow: a server at an address says it on a stream of its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
+        let hello = Rule { on: "\"initialize\"", say: answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO) }
+        let rest = [Rule { on: "DELETE /mcp", say: answer("200 OK", "", "") }, Rule { on: "\"result\":{},\"id\":7}", say: answer("202 Accepted", "", "") }, hello, news()].to_vec()
+        rest.append_cloned(listing())
+        let ping = r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#
+
+        let rules = [Rule { on: "GET /mcp", say: events("data: $ping\n\nPAUSEPAUSEPAUSEdata: $CHANGED\n\nHANG") }].to_vec()
+        rules.append_cloned(rest)
+        let one = follow_site(rules, "b")?
+        std.test.assert_eq_str("one", one.tools, "b")
+        assert one.count("GET /mcp") == 1 && one.count("\"result\":{},\"id\":7}") == 1
+        for request in one.requests {
+            if request.starts_with("GET") {
+                assert request.contains("accept: text/event-stream\r\n") && request.contains("mcp-session-id: s1\r\n") && request.contains("mcp-protocol-version: 2025-06-18\r\n")
+            }
+        }
+        // The stream hangs, and nobody waits for that.
+        assert one.stop_ms < 1_000
+
+        // One that ends is opened again, and goes on where it was.
+        let again = [
+            Rule { on: "last-event-id: e5", say: events("data: $CHANGED\n\nHANG") },
+            Rule { on: "GET /mcp", say: events("retry: 20\nid: e5\ndata: $ping\n\n") },
+        ].to_vec()
+        again.append_cloned(rest)
+        let two = follow_site(again, "b")?
+        std.test.assert_eq_str("two", two.tools, "b")
+        assert two.count("GET /mcp") == 2
+
+        // Not every server has one. It isn't asked again, unless it was only busy.
+        for (no, want) in [("405 Method Not Allowed", 1u64), ("404 Not Found", 1), ("503 Busy", 2)] {
+            let without = [Rule { on: "GET /mcp", say: answer(no, "", "") }].to_vec()
+            without.append_cloned(rest)
+            let three = follow_site(without, "a", false, 1_400)?
+            std.test.assert_eq_str(no, "${three.tools} ${three.count("GET /mcp")}", "a $want")
+        }
+
+        // One that ends at once each time isn't asked forever.
+        let ending = [Rule { on: "GET /mcp", say: events("retry: 1\n\n") }].to_vec()
+        ending.append_cloned(rest)
+        assert follow_site(ending, "a", false, 800)?.count("GET /mcp") == 6
+
+        // One that said something before it ended works, however often that happens.
+        let talking = [Rule { on: "GET /mcp", say: events("retry: 1\n\ndata: $ping\n\n") }].to_vec()
+        talking.append_cloned(rest)
+        assert follow_site(talking, "a", false, 800)?.count("GET /mcp") > 8
+    }
+}
+
+test "mcp follow: a server of the newer protocol is asked to say it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
+        let ack = r#"{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":ID},"notifications":{"toolsListChanged":true}}}"#
+        let end = r#"{"jsonrpc":"2.0","id":ID,"result":{"resultType":"complete","_meta":{"io.modelcontextprotocol/subscriptionId":ID}}}"#
+        let changed = CHANGED.replace("\"}", "\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":ID}}}")
+        let hello = Rule { on: "server/discover", say: json(NEWER.replace("\"tools\":{}", "\"tools\":{\"listChanged\":true}")) }
+        let rest = listing("\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",")
+        for (what, hellos, streams, want, more_ms, counts) in [
+            ("told", hello.clone(), ["data: $ack\n\ndata: $changed\n\nHANG"].to_vec(), "b", 300i64, "1 2"),
+            // What changed in between was missed.
+            ("ended", hello.clone(), ["data: $ack\n\ndata: $end\n\n", "data: $ack\n\nHANG"].to_vec(), "b", 300, "2 2"),
+            ("broken off", hello.clone(), ["data: $ack\n\n", "data: $ack\n\nHANG"].to_vec(), "b", 300, "2 2"),
+            ("quiet", hello.clone(), ["data: $ack\n\nHANG"].to_vec(), "a", 400, "1 1"),
+            ("declined", hello.clone(), ["data: ${ack.replace("\"toolsListChanged\":true", "")}\n\n"].to_vec(), "a", 1_400, "1 1"),
+            ("can't", Rule { on: "server/discover", say: json(NEWER) }, ["data: $ack\n\nHANG"].to_vec(), "a", 400, "0 1"),
+        ] {
+            let rules = [hellos.clone()].to_vec()
+            for at in 0..streams.len() {
+                rules.push(Rule { on: "subscriptions/listen", say: events(streams[at]), turns: if at + 1 < streams.len() { 1 } else { 1_000 } })
+            }
+            rules.append_cloned(rest)
+            let f = follow_site(rules, want, true, more_ms)?
+            std.test.assert_eq_str(what, "${f.tools} ${f.count("mcp-method: subscriptions/listen")} ${f.count("mcp-method: tools/list")}", "$want $counts")
+            assert f.stop_ms < 1_000
+            for request in f.requests {
+                if request.contains("mcp-method: subscriptions/listen") {
+                    assert request.contains("\"notifications\":{\"toolsListChanged\":true}")
+                }
+            }
+        }
+    }
+}
