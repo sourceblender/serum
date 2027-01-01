@@ -1,13 +1,12 @@
-/// serum.resources — installs, updates and removes packages with npm and git (pi `core/package-manager.ts`).
+/// serum.resources — installs and removes packages with npm and git (pi `core/package-manager.ts`).
 /// Adapted from pi-blood's `packages.blood` at `29ad5c4`.
 namespace serum.resources
 
 const LOOKUP_NS: u64 = 10_000_000_000
 /// How much of a program's output an error carries.
 const SHOWN_OUTPUT: u64 = 8000
-const AT_ONCE: u64 = 4
 
-/// A package can't be installed, updated or removed.
+/// A package can't be installed or removed.
 pub struct NoPackage {
     pub why: str,
 }
@@ -26,18 +25,6 @@ pub struct Store {
 pub fn open_store(search: FileSearch, npm: Vec<str>, is_shown: bool) -> Store needs { std.sys.Env } {
     Store { search: search.clone(), npm: if npm.is_empty() { ["npm"].to_vec() } else { npm.clone() }, is_shown, env: env_without_questions(), is_offline: is_offline() }
 }
-
-/// What an update did.
-pub struct Updated {
-    /// A line for each package that is another version now.
-    pub changed: Vec<str> = [],
-    /// Something went wrong that doesn't end the update.
-    pub has_warned: bool = false,
-}
-
-// ---------------------------------------------------------------------------
-// Install and remove
-// ---------------------------------------------------------------------------
 
 /// Installs a package. Settings stay as they are.
 pub fn Store.install(store: Store, written: str, scope: Scope) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoPackage } {
@@ -252,29 +239,6 @@ fn Store.run_npm(store: Store, args: Vec<str>, cwd: str) needs { std.sys.Process
     store.run(store.npm[0], all, cwd)?
 }
 
-/// The newest version that npm knows, or the newest one that fits.
-fn Store.newest_version(store: Store, npm: serum.packages.NpmSource) -> str needs { std.sys.Process } fails { NoPackage } {
-    let args = store.npm.slice(1, store.npm.len())
-    args.append_cloned(["view", if npm.version.is_some() { npm.spec.clone() } else { npm.name.clone() }, "version", "--json"])
-    let answer = store.read(store.npm[0], args, store.search.place.cwd)?
-    let none = NoPackage { why: "Unexpected response from npm view" }
-    let read = std.json.Value.parse(answer) ?? fail none
-    if read.as_str() is .Some(version) { return version }
-    let .List { items } = read else { fail none }
-    let all: Vec<str> = []
-    for at in 0..items.len() {
-        if items[at].as_str() is .Some(version) {
-            all.push(version.clone())
-        }
-    }
-    let range: Option<serum.packages.Range> = if npm.version is .Some(written) { serum.packages.read_range(written) } else { .None }
-    serum.packages.highest_version(all, range) ?? fail none
-}
-
-// ---------------------------------------------------------------------------
-// git
-// ---------------------------------------------------------------------------
-
 /// Where an update of a git package goes.
 struct Target {
     fetch: Vec<str>,
@@ -404,175 +368,6 @@ fn Store.remove_empty_above(store: Store, folder: str, scope: Scope) needs { std
 
 // ---------------------------------------------------------------------------
 // Update
-// ---------------------------------------------------------------------------
-
-/// A package in settings that an update looks at.
-struct Candidate {
-    written: str,
-    source: serum.packages.Source,
-    scope: Scope,
-    folder: str,
-    /// What is installed: a version, or a commit.
-    before: Option<str> = .None,
-    /// What npm has.
-    newest: Option<str> = .None,
-}
-
-fn Candidate.line(one: Candidate, after: Option<str>) -> str {
-    let shown: Vec<str> = []
-    for version in [one.before.clone(), after.clone()] {
-        let text = version ?? "(none)"
-        shown.push(if version.is_some() && one.source is .Git(_) { text[..std.num.min<u64>(7, text.len())].clone() } else { text.clone() })
-    }
-    "${one.written}${if one.scope == .Project { " (project)" } else { "" }} ${shown[0]} -> ${shown[1]}"
-}
-
-/// Updates all packages in settings, or the one called `only`. A version that settings name stays.
-fn Store.update(store: Store, only: Option<str>) -> Updated needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { NoPackage } {
-    let all = store.candidates(only)?
-    let out = Updated {}
-    if store.is_offline {
-        return out
-    }
-    let npm = all.filter { one => one.source is .Npm(_) && !one.source.is_pinned() }
-    let git = all.filter { one => one.source is .Git(_) }
-    let trouble: Option<str> = .None
-    let due: Vec<Candidate> = []
-    if !npm.is_empty() {
-        let looked_up = std.tasks.for_n_bounded(npm.len(), AT_ONCE) { at => store.due(npm[at]) }
-        for one in looked_up {
-            if one is .Some(found) {
-                due.push(found.clone())
-            }
-        }
-    }
-    for scope in [Scope.User, Scope.Project] {
-        let some = due.filter { one => one.scope == scope }
-        if !some.is_empty() {
-            store.update_npm(some, scope, mut out) catch { NoPackage { why } => { if trouble.is_none() { trouble = .Some(why) } } }
-        }
-    }
-    for one in due {
-        let after = installed_version(one.folder)
-        if after != one.before {
-            out.changed.push(one.line(after))
-        }
-    }
-    if !git.is_empty() {
-        let moved = std.tasks.for_n_bounded(git.len(), AT_ONCE) { at => store.update_git(git[at]) }
-        for one in moved {
-            out.has_warned = out.has_warned || one.has_warned
-            if one.trouble is .Some(why) && trouble.is_none() {
-                trouble = .Some(why.clone())
-            }
-            if one.line is .Some(line) {
-                out.changed.push(line.clone())
-            }
-        }
-    }
-    if trouble is .Some(why) {
-        fail NoPackage { why }
-    }
-    out
-}
-
-fn Store.candidates(store: Store, only: Option<str>) -> Vec<Candidate> fails { NoPackage } {
-    let wanted: Option<str> = if only is .Some(named) { .Some(store.search.identity(named, Scope.OneRun)) } else { .None }
-    let out: Vec<Candidate> = []
-    let is_known = false
-    let users = store.search.user.packages.map { entry => ScopedEntry { entry: entry.clone(), scope: Scope.User } }
-    let all = users.clone()
-    if store.search.project is .Some(project) {
-        for entry in project.packages {
-            all.push(ScopedEntry { entry: entry.clone(), scope: Scope.Project })
-        }
-    }
-    for one in all {
-        if wanted is .Some(identity) && store.search.identity(one.entry.source, one.scope) != identity {
-            continue
-        }
-        is_known = true
-        // The package itself is the user's, and is updated as theirs.
-        if store.search.changed_entry(one, users).is_some() {
-            continue
-        }
-        let source = serum.packages.read_source(one.entry.source)
-        out.push(Candidate { written: one.entry.source.clone(), source, scope: one.scope, folder: store.search.package_folder(source, one.scope) })
-    }
-    if only is .Some(named) && !is_known {
-        let meant = meant_by(named, all)
-        fail NoPackage { why: "No matching package found for $named${if meant is .Some(source) { ". Did you mean $source?" } else { "" }}" }
-    }
-    out
-}
-
-/// The package that `named` is, had it not been for a missing `npm:` or `git:`.
-fn meant_by(named: str, all: Vec<ScopedEntry>) -> Option<str> {
-    let text = named.trim()
-    for one in all {
-        let names: Vec<str> = match serum.packages.read_source(one.entry.source) {
-            .Npm(npm) => [npm.name.clone(), npm.spec.clone()],
-            .Git(git) => ["${git.host}/${git.path}", "${git.host}/${git.path}@${git.ref ?? ""}"],
-            .Local(_) => [],
-        }
-        if names.contains(text) {
-            return .Some(one.entry.source.clone())
-        }
-    }
-    .None
-}
-
-/// The package with its versions, if npm has a newer one. When npm doesn't say, installing finds out.
-fn Store.due(store: Store, one: Candidate) -> Option<Candidate> needs { std.sys.Fs, std.sys.Process } {
-    let .Npm(npm) = one.source else { return .None }
-    let found = Candidate { before: installed_version(one.folder), ..one.clone() }
-    let before = found.before.clone() ?? return .Some(found)
-    found.newest = .Some(store.newest_version(npm) ?? return .Some(found))
-    let (new, old) = (serum.packages.read_version(found.newest ?? "") ?? return .Some(found), serum.packages.read_version(before) ?? return .Some(found))
-    if new.compare(old) is .Greater { .Some(found) } else { .None }
-}
-
-fn Store.update_npm(store: Store, all: Vec<Candidate>, scope: Scope, mut out: Updated) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoPackage } {
-    store.say("Updating ${if all.len() == 1 { all[0].written.clone() } else if scope == .User { "user npm packages" } else { "project npm packages" }}...")
-    let specs: Vec<str> = []
-    for one in all {
-        if one.source is .Npm(npm) {
-            specs.push(if npm.version.is_some() { npm.spec.clone() } else { "${npm.name}@latest" })
-        }
-    }
-    store.install_npm(specs, scope)?
-    for one in all {
-        // Right after a release, npm can still hand out the version before it.
-        if one.before is .Some(before) && one.newest is .Some(newest) && installed_version(one.folder) == one.before {
-            out.has_warned = true
-            store.say("${one.written} is still $before (registry reports $newest); npm registry metadata may be stale, try again in a few minutes")
-        }
-    }
-}
-
-struct Moved {
-    line: Option<str> = .None,
-    has_warned: bool = false,
-    trouble: Option<str> = .None,
-}
-
-fn Store.update_git(store: Store, one: Candidate) -> Moved needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let .Git(git) = one.source else { return Moved {} }
-    store.say("Updating ${one.written}...")
-    let found = Candidate { before: store.commit_of(one.folder), ..one.clone() }
-    let went_well = store.install_git(git, one.scope) catch { NoPackage { why } => return Moved { trouble: .Some(why) } }
-    let after = store.commit_of(one.folder)
-    Moved { line: if after == found.before { .None } else { .Some(found.line(after)) }, has_warned: !went_well }
-}
-
-fn Store.commit_of(store: Store, folder: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
-    if !is_there(folder) { return .None }
-    let commit = store.read("git", ["rev-parse", "HEAD"], folder) ?? return .None
-    if commit.is_empty() { .None } else { .Some(commit) }
-}
-
-// ---------------------------------------------------------------------------
-// Programs and files
 // ---------------------------------------------------------------------------
 
 /// Whether nothing may be looked up on the network.
