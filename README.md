@@ -167,6 +167,7 @@ more reading:
 
 - [using serum](docs/USING.md), once it's installed
 - [the port plan](docs/CLONE-MAP.md), with a dated log of every place we differ from Pi on purpose
+- [the log](docs/log/README.md), for what happened and what broke
 - [the docs index](docs/README.md)
 - [AGENTS.md](AGENTS.md), if you are an agent. hello.
 
