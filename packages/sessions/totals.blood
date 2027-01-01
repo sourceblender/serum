@@ -1,0 +1,208 @@
+/// serum.sessions — what a session has used so far (pi `getSessionStats` and `getContextUsage` in
+/// `core/agent-session.ts`, `core/usage-totals.ts` and `core/cache-stats.ts`).
+namespace serum.sessions
+
+/// What doesn't name a model: tools and summaries.
+const NO_MODEL: str = "Tools/summaries";
+/// Fewer tokens than this that weren't in the cache don't count as a miss.
+const MISS_FLOOR: u64 = 1024
+
+/// Tokens and dollars that a model took.
+pub struct ModelTotals {
+    /// `provider/model`, or `Tools/summaries`.
+    pub name: str,
+    pub tokens: u64,
+    pub cost: f64,
+}
+
+/// What the whole session took, with the branches that were left and what compactions summed up.
+pub struct SessionTotals {
+    pub user_messages: u64 = 0,
+    pub assistant_messages: u64 = 0,
+    pub tool_calls: u64 = 0,
+    pub tool_results: u64 = 0,
+    /// All messages, those of other kinds too.
+    pub messages: u64 = 0,
+    /// Without what was read from the cache or written to it.
+    pub input: u64 = 0,
+    pub output: u64 = 0,
+    pub cache_read: u64 = 0,
+    pub cache_write: u64 = 0,
+    /// In dollars.
+    pub cost: f64 = 0.0,
+    /// By model, the most expensive first. Those without tokens and cost are left out.
+    pub by_model: Vec<ModelTotals> = [],
+    /// How much of the last reply's prompt came from the cache, in percent.
+    pub last_cache_hit: Option<f64> = Option.None,
+}
+
+/// Prompt tokens that the request before had too, and that weren't read from the cache.
+pub struct CacheMisses {
+    pub count: u64 = 0,
+    pub tokens: u64 = 0,
+    /// What they cost more than from the cache, in dollars.
+    pub cost: f64 = 0.0,
+}
+
+struct Counted {
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    cost: f64,
+}
+
+fn dollars_at(usage: std.json.Value, key: str) -> f64 {
+    let .Some(cost) = usage.get_view("cost") else { return 0.0 }
+    if cost.get_view(key) is .Some(amount) { amount.as_f64() ?? 0.0 } else { 0.0 }
+}
+
+fn counted(usage: std.json.Value) -> Counted {
+    Counted {
+        input: count_at(usage, "input"),
+        output: count_at(usage, "output"),
+        cache_read: count_at(usage, "cacheRead"),
+        cache_write: count_at(usage, "cacheWrite"),
+        cost: dollars_at(usage, "total"),
+    }
+}
+
+fn Counted.prompt(c: Counted) -> u64 {
+    c.input + c.cache_read + c.cache_write
+}
+
+/// The model that answered, which a router may have chosen.
+fn answering_model(message: std.json.Value) -> str {
+    "${text_at(message, "provider") ?? ""}/${text_at(message, "responseModel") ?? text_at(message, "model") ?? ""}"
+}
+
+/// All tokens together.
+pub fn SessionTotals.tokens(t: SessionTotals) -> u64 {
+    t.input + t.output + t.cache_read + t.cache_write
+}
+
+fn SessionTotals.add(mut t: SessionTotals, model: str, used: Counted) {
+    t.input += used.input
+    t.output += used.output
+    t.cache_read += used.cache_read
+    t.cache_write += used.cache_write
+    t.cost += used.cost
+    let tokens = used.prompt() + used.output
+    for one in mut t.by_model {
+        if one.name == model {
+            one.tokens += tokens
+            one.cost += used.cost
+            return
+        }
+    }
+    t.by_model.push(ModelTotals { name: model.clone(), tokens, cost: used.cost })
+}
+
+/// Counts everything in the session. It reads every entry, so a screen keeps the result until there is a new one.
+pub fn Session.totals(s: Session) -> SessionTotals {
+    let t = SessionTotals {}
+    for entry in s.entries {
+        match entry.kind {
+            "usage" => if entry.value.get_view("usage") is .Some(usage) {
+                t.add("${text_at(entry.value, "provider") ?? ""}/${text_at(entry.value, "model") ?? ""}", counted(usage))
+            },
+            "branch_summary" | "compaction" => if entry.value.get_view("usage") is .Some(usage) {
+                t.add(NO_MODEL, counted(usage))
+            },
+            "message" => if entry.value.get_view("message") is .Some(message) { t.add_message(message) },
+            _ => (),
+        }
+    }
+    t.by_model = t.by_model.filter { one => one.cost > 0.0 || one.tokens > 0 }
+    t.by_model.sort_by { a, b => if a.cost > b.cost { Ordering.Less } else if a.cost < b.cost { Ordering.Greater } else { Ordering.Equal } }
+    t
+}
+
+fn SessionTotals.add_message(mut t: SessionTotals, message: std.json.Value) {
+    t.messages += 1
+    match text_at(message, "role") ?? "" {
+        "user" => t.user_messages += 1,
+        "toolResult" => {
+            t.tool_results += 1
+            if message.get_view("usage") is .Some(own) { t.add(NO_MODEL, counted(own)) }
+        }
+        "assistant" => {
+            t.assistant_messages += 1
+            t.tool_calls += items_at(message, "content").filter({ part => text_at(part, "type") == .Some("toolCall") }).len()
+            if message.get_view("usage") is .Some(own) {
+                let used = counted(own)
+                t.last_cache_hit = if used.prompt() > 0 { .Some(used.cache_read.to_f64() / used.prompt().to_f64() * 100.0) } else { .None }
+                t.add(answering_model(message), used)
+            }
+        }
+        _ => (),
+    }
+}
+
+/// How many tokens the model's context has now. None after a compaction until the model answers: only then it's known.
+pub fn Session.context_tokens(s: Session) -> Option<u64> {
+    let branch = s.branch_of(s.leaf)
+    let context = s.context()
+    let answered: Vec<str> = []
+    for item in context.entries {
+        if item.messages.any({ message => counted_tokens(message) > 0 }) { answered.push(item.entry.id.clone()) }
+    }
+    let i = branch.len()
+    let known = false
+    while i > 0 {
+        i -= 1
+        if branch[i].kind == "compaction" && !known { return .None }
+        if branch[i].kind == "compaction" { break }
+        if answered.contains(branch[i].id) { known = true }
+    }
+    .Some(size_of(context, branch).tokens)
+}
+
+/// What wasn't read from the cache although the request before had it. `read_price` is what a token from the cache of a
+/// provider's model costs: it's asked when a reply read none.
+pub fn Session.cache_misses(s: Session, read_price: fn(str, str) -> f64) -> CacheMisses {
+    let misses = CacheMisses {}
+    // The prompt of the request before, if the next one should have it again.
+    let before: u64 = 0
+    // Whether the provider has said anything about a cache since.
+    let has_cache = false
+    for entry in s.entries {
+        match entry.kind {
+            "compaction" | "branch_summary" => {
+                before = 0
+                has_cache = false
+            }
+            "usage" => if text_at(entry.value, "kind") == .Some("cache_warm") && entry.value.get_view("usage") is .Some(usage) {
+                let prompt = counted(usage).prompt()
+                if prompt > 0 {
+                    before = prompt
+                    has_cache = true
+                }
+            },
+            "message" => if entry.value.get_view("message") is .Some(message) && text_at(message, "role") == .Some("assistant") && message.get_view("usage") is .Some(usage) {
+                let used = counted(usage)
+                let prompt = used.prompt()
+                if prompt == 0 { continue }
+                let has_now = used.cache_read + used.cache_write > 0
+                let shared = std.num.min(before, prompt)
+                if before > 0 && (has_now || has_cache) && shared > used.cache_read + MISS_FLOOR {
+                    let missed = shared - used.cache_read
+                    let paid = used.input + used.cache_write
+                    let paid_price = if paid > 0 { (dollars_at(usage, "input") + dollars_at(usage, "cacheWrite")) / paid.to_f64() } else { 0.0 }
+                    let price = if used.cache_read > 0 {
+                        dollars_at(usage, "cacheRead") / used.cache_read.to_f64()
+                    } else {
+                        read_price(text_at(message, "provider") ?? "", text_at(message, "model") ?? "")
+                    }
+                    misses.count += 1
+                    misses.tokens += missed
+                    if paid_price > price { misses.cost += missed.to_f64() * (paid_price - price) }
+                }
+                before = prompt
+                has_cache = has_cache || has_now
+            },
+            _ => (),
+        }
+    }
+    misses
+}
