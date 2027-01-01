@@ -1085,7 +1085,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A model that was found on one server isn't asked once `LLAMA_BASE_URL` or `models.json` names another one. The key
     would go to the old address.
   - The tokens of the labels are remembered for one run of serum, not in a global.
-  Not here yet: a `temperature` from a script or an extension. The library takes one.
+  Extensions can set a `temperature`. Scripts can't, as in pi.
 - 2027-01-01, the log of MCP servers: `packages/mcp/log.blood`, from `log.ts` in pi's `extensions/mcp`. The lines are the
   same, apart from these differences:
   - Serum adds lines of its own, from a logger called `serum`: why a server couldn't connect, a tool it had to leave out,
@@ -1095,7 +1095,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - One Serum at a time moves the file, so that two can't lose what was in it. pi looks once more before it moves it, without a lock.
 - 2027-01-01, the long cache (`SERUM_CACHE_RETENTION`), `promptCacheKeyMode`, `supportsLongCacheRetention`,
   `supportsExplicitPromptCacheMode`, `openRouterRouting`, `vercelGatewayRouting` and `vllmPriority`: from the five APIs in
-  pi's `packages/ai/src/api` that have them. 159 requests made by pi's own code are in `test_data/pi_cache.jsonl`, and the
+  pi's `packages/ai/src/api` that have them. 165 requests made by pi's own code are in `test_data/pi_cache.jsonl`, and the
   916 models that pi 1.12.0 and Serum both list have the same settings.
   - The variable has Serum's name. `PI_CACHE_RETENTION` isn't read.
   - Different: a request that nothing follows, such as the one for a summary, never names its session. Pi names it to Azure.
@@ -1105,3 +1105,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and the same note on the reply (`diagnostics`).
   - Pi remembers the sessions that go without in a list for the whole program. Here an open conversation knows its own.
   - Not here yet: grammars (`{ type: "grammar" }`). Such a tool is sent as a plain one, as pi does for a provider without them.
+  - Different: `supportsLongCacheRetention: false` holds on Bedrock too. Pi only has it for the other APIs, and asks for the hour.
+- 2027-01-01 · `packages/serum/extension_models.blood` and `ctx.modelRegistry` in `packages/extensions/runtime.blood`: **models
+  for extensions**, from pi's `core/model-registry.ts` and `core/model-runtime.ts`. The extension `judges.ts` ran in real pi 1.12.0
+  and here: lists, keys, results, stream events and requests came out alike.
+  - Different: an extension names a model, and Serum asks the one it knows by that name. A changed `baseUrl` is ignored.
+  - Different: options that Serum doesn't have (`headers`, `apiKey`, `onPayload`, `toolChoice`, …) end the call with an error.
+  - Different: `complete()` and `stream()` send the model's own limit for a reply when there's no `maxTokens`, as `streamSimple()`
+    does in pi.
+  - Different: with `images.blockImages` on, pictures stay out of these calls. pi 1.12.0 sends them.
+  - Different: `partial` of a stream has no `thinkingSignature`. The finished message does.
+  - Different: `getProviderAuth` has no `source`, and gives nothing for a provider without a key, where pi throws.
+    `getApiKeyAndHeaders` always names the address as well.
+  - Not there yet: `getProvider`, `isUsingOAuth`, `registerProvider` and the calls for deferred replies. `getProviderAuthStatus` says
+    only whether there's a key.

@@ -259,8 +259,8 @@ See [README.md](README.md) for how to read and update a row.
 | M209 | matched | thinkingFormat selects how thinking is requested: openai, openrouter, deepseek, ant-ling, together, baseten, zai, qwen, qwen-chat-template, chat-template or string-thinking | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/together-models, ai/baseten-models, ai/qwen-token-plan-models, ai/openrouter-reasoning-options | ai/compat_tests "compat: hosts, levels"; serum/models_file_tests "a switch of compat" for ant-ling, which pi treats as deepseek |
 | M210 | matched | chatTemplateKwargs sends custom chat_template_kwargs with $var thinking.enabled, thinking.effort or thinking.budget | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/openai-completions-thinking-token-budget | ai/compat_tests "compat: hosts, levels" |
 | M211 | matched | chatTemplateArgs sends chat_template_args for the baseten format | models-configuration.md:220 | ai/baseten-models | ai/compat_tests "compat: hosts, levels" |
-| M212 | matched | openRouterRouting sends OpenRouter provider routing preferences | models-configuration.md:220 | ca/model-registry | 159 requests of pi's, `packages/ai/cache_tests.blood` |
-| M213 | matched | vercelGatewayRouting sends Vercel gateway routing preferences | models-configuration.md:220 | - | 159 requests of pi's, `packages/ai/cache_tests.blood` |
+| M212 | matched | openRouterRouting sends OpenRouter provider routing preferences | models-configuration.md:220 | ca/model-registry | 165 requests of pi's, `packages/ai/cache_tests.blood` |
+| M213 | matched | vercelGatewayRouting sends Vercel gateway routing preferences | models-configuration.md:220 | - | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 | M214 | matched | zaiToolStream streams tool-call deltas on z.ai | models-configuration.md:220 | ai/openai-completions-tool-choice | ai/compat_tests "tool_stream goes out only with tools" |
 | M215 | matched | thinkingTokenBudgetField caps reasoning tokens with the vLLM, Qwen/SGLang or llama.cpp field name | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | ai/compat_tests "compat: hosts, levels" |
 | M216 | matched | supportsThinkingTokenBudget is an alias for the vLLM budget field | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | serum/models_file_tests "a switch of compat" |
@@ -271,9 +271,9 @@ See [README.md](README.md) for how to read and update a row.
 | M221 | matched | cacheControlFormat "anthropic" puts cache markers on the system prompt, last tool and last message text | models-configuration.md:220 | ai/openai-completions-cache-control-format | ai/routers_tests "completions: requests, events and replies" |
 | M222 | matched | sendSessionAffinityHeaders sends session-affinity headers (default only for OpenRouter) | models-configuration.md:220 | ai/openai-completions-prompt-cache | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M223 | matched | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:220 | ai/openai-completions-prompt-cache | side by side with pi, 13,500 random cases; a varied 65 in routers_tests.blood |
-| M224 | matched | promptCacheKeyMode auto, enabled or disabled controls prompt_cache_key | models-configuration.md:220 | ai/openai-completions-prompt-cache, ca/model-registry | 159 requests of pi's, `packages/ai/cache_tests.blood` |
-| M225 | matched | supportsLongCacheRetention controls whether long cache retention is requested | models-configuration.md:220 | ai/openai-completions-prompt-cache, ai/cache-retention | 159 requests of pi's, `packages/ai/cache_tests.blood` |
-| M226 | matched | vllmPriority sends a vLLM scheduler priority | models-configuration.md:220 | ai/openai-completions-vllm-priority | 159 requests of pi's, `packages/ai/cache_tests.blood` |
+| M224 | matched | promptCacheKeyMode auto, enabled or disabled controls prompt_cache_key | models-configuration.md:220 | ai/openai-completions-prompt-cache, ca/model-registry | 165 requests of pi's, `packages/ai/cache_tests.blood` |
+| M225 | matched | supportsLongCacheRetention controls whether long cache retention is requested | models-configuration.md:220 | ai/openai-completions-prompt-cache, ai/cache-retention | 165 requests of pi's, `packages/ai/cache_tests.blood` |
+| M226 | matched | vllmPriority sends a vLLM scheduler priority | models-configuration.md:220 | ai/openai-completions-vllm-priority | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 
 ## Compat openai-responses
 
@@ -283,12 +283,12 @@ See [README.md](README.md) for how to read and update a row.
 | M228 | todo | supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:255 | ai/transcript-tool-changes | - |
 | M229 | matched | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:255 | ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M230 | matched | promptCacheKeyMode disabled leaves out prompt_cache_key | models-configuration.md:255 | ai/openai-responses-prompt-cache | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
-| M231 | matched | supportsLongCacheRetention requests a 30m TTL on GPT-5.6 and later, 24h on earlier models | models-configuration.md:255 | ai/cache-retention | 159 requests of pi's, `packages/ai/cache_tests.blood` |
+| M231 | matched | supportsLongCacheRetention requests a 30m TTL on GPT-5.6 and later, 24h on earlier models | models-configuration.md:255 | ai/cache-retention | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 | M232 | matched | supportsStrictMode sends strict JSON-schema tools | models-configuration.md:255 | ai/azure-openai-base-url, ai/openai-codex-stream | 1392 requests of pi's, `packages/ai/strict_tests.blood` |
 | M233 | todo | supportsOpenAIGrammarTools sends grammar tools as custom Responses tools | models-configuration.md:255 | ai/constrained-sampling | - |
 | M234 | todo | supportsAdditionalTools declares tools in additional_tools input items at their message | models-configuration.md:255 | ai/transcript-tool-changes | - |
 | M235 | todo | supportsToolSearch adds later tools through client-executed tool search | models-configuration.md:255 | ai/transcript-tool-changes | - |
-| M236 | matched | supportsExplicitPromptCacheMode sends prompt_cache_options only to models that accept it | models-configuration.md:255 | ai/cache-retention, ai/openai-responses-chatgpt-sign-in | 159 requests of pi's, `packages/ai/cache_tests.blood` |
+| M236 | matched | supportsExplicitPromptCacheMode sends prompt_cache_options only to models that accept it | models-configuration.md:255 | ai/cache-retention, ai/openai-responses-chatgpt-sign-in | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 | M237 | todo | supportsMidConvoEffort sends thinking changes as input items so the prompt cache survives | models-configuration.md:255 | ai/openai-responses-mid-convo-effort, ai/openai-codex-stream | - |
 | M238 | matched | supportsMaxOutputTokens false leaves out max_output_tokens | models-configuration.md:255 | ai/openai-responses-compat, ai/openai-codex-stream | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 
@@ -297,7 +297,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M239 | matched | supportsEagerToolInputStreaming false uses the legacy fine-grained tool streaming beta header | models-configuration.md:274 | ai/anthropic-eager-tool-input-compat, ai/anthropic-eager-tool-input-e2e | e2e test is live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
-| M240 | matched | supportsLongCacheRetention false omits the cache TTL | models-configuration.md:274 | ai/cache-retention, ai/anthropic-long-cache-retention-e2e | 159 requests of pi's, `packages/ai/cache_tests.blood` |
+| M240 | matched | supportsLongCacheRetention false omits the cache TTL | models-configuration.md:274 | ai/cache-retention, ai/anthropic-long-cache-retention-e2e | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 | M241 | matched | sendSessionAffinityHeaders sends x-session-affinity when caching is on | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M242 | matched | sessionAffinityFormat "openrouter" sends x-session-id instead | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 3,376 requests to 744 models; a varied 52 in routers_tests.blood |
 | M243 | matched | supportsCacheControlOnTools false omits cache markers on tools | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
@@ -347,7 +347,7 @@ See [README.md](README.md) for how to read and update a row.
 | M277 | todo | Extensions can inspect or replace the payload, read response headers and observe provider events on every request | custom-provider.md:178 | ai/provider-error-response, ai/bedrock-response-headers, ai/openai-completions-provider-stream-event, ca/sdk-stream-options | - |
 | M278 | todo | Error and aborted replies carry an errorMessage, and successful ones carry usage and cost | custom-provider.md:206 | ai/faux-provider, ai/tokens | - |
 | M279 | todo | Extensions can replace a finished reply's cost in message_end | - | ca/suite/regressions/3982-message-end-cost-override | - |
-| M280 | todo | Extension commands can call models through ctx.modelRegistry | models.md:243 | ca/suite/regressions/8964-extension-provider-streaming | - |
+| M280 | matched | Extension commands can call models through ctx.modelRegistry | models.md:243 | ca/suite/regressions/8964-extension-provider-streaming | `extension_models_tests.blood`: a command talks with a model |
 | M281 | todo | Extensions can import the pi-ai models entry point | - | ca/suite/regressions/11156-pi-ai-models-virtual-module | relies on running TypeScript |
 
 ## Virtual models
@@ -382,7 +382,7 @@ See [README.md](README.md) for how to read and update a row.
 | M302 | different | Built-in decision models come from typesafe, openrouter, cloudflare-workers-ai, vercel-ai-gateway, opencode, opencode-go, openai, baseten and github-copilot | models.md:158 | ai/classifier-models, ai/cloudflare-workers-ai-system-one | all but github-copilot, which Serum has no provider for |
 | M303 | matched | Decision and image models never appear in /model and are rejected as chat models | models.md:158, models.md:243 | ai/images-models, ai/classifier-models, ca/model-runtime-images | `media_models_tests` |
 | M304 | matched | Codemode scripts list decision models and call models.classify() | models.md:158 | ca/suite/agent-session-codemode | - |
-| M305 | todo | Extensions call decision models through ctx.modelRegistry.classify() | models.md:158, virtual-models.md:88 | ca/model-runtime-classifiers | - |
+| M305 | matched | Extensions call decision models through ctx.modelRegistry.classify() | models.md:158, virtual-models.md:88 | ca/model-runtime-classifiers | `extension_models_tests.blood` |
 | M306 | matched | Decision models with image input judge images; text-only ones return an error | models.md:158 | ai/classifier-models, ai/classifier-images-live | `ai/media_tests`: 500 calls as real pi |
 | M307 | matched | Image format and count limits are checked before sending: PNG and JPEG for Jev, up to 32 or 4 images for Clef | models.md:158 | ai/typesafe-system-one, ai/cloudflare-workers-ai-system-one | `ai/media_tests`: 500 calls as real pi |
 | M308 | matched | OpenAI's Decisions API takes API keys only, up to 128 images, and explains gateway timeouts instead of retrying | models.md:158 | ai/openai-decisions, ai/classifier-models | `ai/media_tests`: 500 calls as real pi; Serum has no ChatGPT login to refuse |
@@ -400,7 +400,7 @@ See [README.md](README.md) for how to read and update a row.
 | M315 | matched | aspectRatio and size options are passed to the image service | models.md:243 | ai/openrouter-chat-images, ai/openrouter-images | `ai/media_tests`: 500 calls as real pi |
 | M316 | matched | Generated images are not saved to disk | models.md:243 | - | one shown with `image()` is saved to a file, as in pi 1.12.0 |
 | M317 | matched | Image failures return stopReason error with a message instead of throwing | models.md:243 | ai/images-models, ai/openrouter-images | `ai/media_tests`: 500 calls as real pi |
-| M318 | todo | Extensions generate images through ctx.modelRegistry.generateImages() | models.md:243 | ca/model-runtime-images | - |
+| M318 | matched | Extensions generate images through ctx.modelRegistry.generateImages() | models.md:243 | ca/model-runtime-images | `extension_models_tests.blood` |
 | M319 | matched | The pi-image API posts image requests to a gateway's /image endpoint | models.md:207 | ai/pi-image | `ai/media_tests`: 500 calls as real pi |
 
 ## Llama.cpp
@@ -425,7 +425,7 @@ See [README.md](README.md) for how to read and update a row.
 | M335 | matched | Native decision models on llama.cpp 0.6.0 or later appear only as classifiers and use /v1/systemone | llama-cpp.md:119 | ca/llama-extension | `llama_tests`: pi's own entries for a catalog, and a script that asks one |
 | M336 | matched | Chat models are also listed as classifiers through llama-cpp-classify | llama-cpp.md:119, models.md:158 | ca/llama-extension | `llama_tests`: as above |
 | M337 | matched | Chat-model classification reads next-token label probabilities, up to 62 choice options and 10 score levels | llama-cpp.md:128 | ai/llama-cpp-classify | `ai/llama_decisions_tests`: 170 calls as real pi makes them |
-| M338 | todo | A temperature option softens classification probabilities without changing the answer | llama-cpp.md:128 | ai/llama-cpp-classify | the library takes one and answers as pi does (`ai/llama_decisions_tests`); nothing sets it yet |
+| M338 | matched | A temperature option softens classification probabilities without changing the answer | llama-cpp.md:128 | ai/llama-cpp-classify | side by side with pi; `ai/llama_decisions_tests`; an extension sets it in `extension_models_tests` |
 | M339 | matched | All questions of a request share one prompt prefix so the server's cache is reused | llama-cpp.md:128 | ai/llama-cpp-classify | `ai/llama_decisions_tests`: the prompts are pi's |
 | M340 | matched | An unreachable router is reported with the server address and the cause | llama-cpp.md:137 | ca/llama-extension | `llama_tests` |
 | M341 | different | The llama.cpp provider and /llama can be disabled in pi config or with "-builtin:llama.cpp" | llama-cpp.md:137 | ca/package-manager, ca/resource-loader | built in; without `LLAMA_BASE_URL` it does nothing |

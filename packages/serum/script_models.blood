@@ -18,6 +18,32 @@ service Models {
     /// Those that decide or draw. With `ready`, only the ones whose provider has a key. `run` is as for `chat`.
     fn media(ready: bool, run: std.tasks.CancelToken) -> Vec<serum.ai.MediaModel>;
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult;
+    /// Asks one to talk with. What goes wrong is in the message.
+    fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage;
+    /// What Serum would send `model` of `provider` to be let in, or what goes to all of its models without one. `kind` is
+    /// that of a model which decides or draws, or "chat". `None` without a key.
+    fn key(provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey>;
+}
+
+struct OwnKey {
+    /// Empty when each request is signed instead.
+    key: str = "",
+    headers: Vec<(str, str)> = [],
+    address: str = "",
+    /// Why it can't be had, such as a command that failed.
+    trouble: str = "",
+}
+
+struct ChatAsk {
+    provider: str,
+    model: str,
+    context: serum.ai.TranscriptContext,
+    request: serum.ai.RequestOptions = serum.ai.RequestOptions {},
+    patience: serum.ai.Patience = serum.ai.Patience {},
+}
+
+fn no_answer(ask: ChatAsk, why: str) -> serum.ai.AssistantMessage {
+    serum.ai.AssistantMessage { provider: ask.provider.clone(), model: ask.model.clone(), stop_reason: serum.ai.StopReason.Error, error_message: .Some(why.clone()) }
 }
 
 layer Models.None: Models {
@@ -26,11 +52,18 @@ layer Models.None: Models {
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
         serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("Provider is not configured: ${model.provider}") }
     }
+    fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage {
+        no_answer(ask, "Provider is not configured: ${ask.provider}")
+    }
+    fn key(provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey> { .None }
 }
 
 /// Reads the user's files anew each time, so a login counts at once. `environment` is a copy, because threads can't
 /// share the real one.
-layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models needs { serum.ai.Fetch, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models needs { serum.ai.Wire, serum.ai.Fetch, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    // So that the command of a saved key runs once.
+    let keys: std.sync.Shared<std.sync.Mutex<SaidKeys>> = std.sync.Shared.new_mutex(SaidKeys {})
+    defer forget_keys(move keys)
     let known: std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> = no_tokens()
     defer forget_tokens(move known)
 
@@ -39,7 +72,7 @@ layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models ne
     }
 
     fn media(ready: bool, run: std.tasks.CancelToken) -> Vec<serum.ai.MediaModel> {
-        provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { media_ready(config, ready) }
+        provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { media_ready(own_models_file(config), ready) }
     }
 
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
@@ -54,6 +87,71 @@ layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models ne
             provide { serum.ai.Fetch.KnowsTokens(known) } { file.ask_media(now[0], context, options, run) }
         }
     }
+
+    fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage {
+        let found = provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run.token()) } { run_model_named(config, ask.provider, ask.model) }
+        let .Some(one) = found else { return no_answer(ask, "Provider is not configured: ${ask.provider}") }
+        let effort = if ask.request.reasoning_effort is .Some(level) { serum.ai.clamp_thinking_level(one.model, level) } else { "off" }
+        let request = serum.ai.RequestOptions { reasoning_effort: if effort == "off" { .None } else { .Some(effort) }, signal: .Some(run.token()), ..ask.request.clone() }
+        provide { serum.ai.Wire.Patient(ask.patience, run.share()) } { ask_chat_model(one.config, keys, one.model, ask.context, request, events) }
+    }
+
+    fn key(provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey> {
+        provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } {
+            if kind == "chat" && run_model_named(config, provider, model) is .Some(one) { talker_key(one, model.is_empty(), keys, run) } else { judge_key(config, provider, model, kind, run) }
+        }
+    }
+}
+
+/// What goes to a model to talk with. `for_all` leaves out what is only for this one.
+fn talker_key(one: RunModel, for_all: bool, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, run: std.tasks.CancelToken) -> Option<OwnKey> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let (config, headers) = (one.config.clone(), one.model.headers.clone())
+    if for_all {
+        config.own.model_headers = []
+        headers = []
+    }
+    let filled = key_to_send(config, keys, headers, .Some(run)) catch {
+        serum.mcp.Unfilled { why } => return .Some(OwnKey { trouble: why }),
+    }
+    let address = if for_all { "" } else if one.model.base_url.is_empty() { config.api_base } else { one.model.base_url }
+    .Some(own_key(filled, address))
+}
+
+/// The same for one that decides or draws. Without a model, any of its provider's tells what goes to all of them.
+fn judge_key(config: LiteLLMConfig, provider: str, model: str, kind: str, run: std.tasks.CancelToken) -> Option<OwnKey> needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let for_all = model.is_empty()
+    // The address and the key come from one look at the files.
+    let file = own_models_file(config)
+    let theirs = media_ready(file, true).filter { one => one.provider == provider && (for_all || one.kind == kind && one.id == model) }
+    let .Some(one) = theirs.get_cloned(0) else { return .None }
+    let way = file.way_to(one, for_all, run) catch {
+        NoWay { why, .. } => return .Some(OwnKey { trouble: why }),
+    }
+    .Some(own_key(way.filled, if for_all { "" } else { way.model.base_url }))
+}
+
+fn own_key(filled: FilledSettings, address: str) -> OwnKey {
+    // These two only say how requests are signed.
+    let is_signed = filled.key == serum.ai.AWS_LOGIN || filled.key == serum.ai.GOOGLE_LOGIN
+    OwnKey { key: if is_signed { "" } else { filled.key.clone() }, headers: filled.headers.clone(), address: address.clone() }
+}
+
+/// The model of this name with what it takes to reach it. The user may have picked one that isn't in the lists: that's
+/// reached like the others of its provider.
+fn run_model_named(config: LiteLLMConfig, provider: str, id: str) -> Option<RunModel> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let theirs = all_run_models(config).filter { one => one.model.provider == provider }
+    if theirs.is_empty() {
+        return .None
+    }
+    let named = theirs.filter { one => one.model.id == id }
+    if !named.is_empty() || id.is_empty() {
+        return .Some((if named.is_empty() { theirs } else { named })[0].clone())
+    }
+    .Some(RunModel { model: serum.ai.Model { id: id.clone(), name: id.clone(), ..theirs[0].model.clone() }, ..theirs[0].clone() })
+}
+
+fn forget_keys(move keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>) {
+    std.sync.Shared.release_mutex(move keys)
 }
 
 fn no_tokens() -> std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> {
@@ -64,8 +162,7 @@ fn forget_tokens(move known: std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.Fet
     std.sync.Shared.release_mutex(move known)
 }
 
-fn media_ready(config: LiteLLMConfig, ready: bool) -> Vec<serum.ai.MediaModel> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    let file = own_models_file(config)
+fn media_ready(file: ModelsFile, ready: bool) -> Vec<serum.ai.MediaModel> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let all = file.media(llama_judges(Refresh.WhenOld, file))
     if !ready {
         return all
@@ -198,14 +295,19 @@ fn model_entries(kind: str, provider: Option<str>, ready: bool, all: Vec<serum.a
     }
     for model in if ready { Models.media(true, stop) } else { all.clone() } {
         if model.kind == kind && (provider == .None || provider == .Some(model.provider.clone())) {
-            let entry = Obj {}
-            for (name, value) in serum.ai.members_of(model.entry) {
-                if name != "headers" { entry.set(name, value.encode()) }
-            }
-            out.push((model.id.clone(), entry.text()))
+            out.push((model.id.clone(), media_for_extensions(model)))
         }
     }
     out
+}
+
+/// A model as pi has it, without its headers.
+fn media_for_extensions(model: serum.ai.MediaModel) -> str {
+    let entry = Obj {}
+    for (name, value) in serum.ai.members_of(model.entry) {
+        if name != "headers" { entry.set(name, value.encode()) }
+    }
+    entry.text()
 }
 
 /// The model of `kind` that the first of `args` names.
@@ -374,14 +476,18 @@ fn picture_options(given: std.json.Value) -> serum.ai.MediaOptions fails { BadAs
 /// Takes one question and asks it. False when there is none.
 fn ask_one_model(asks: std.sync.Channel<MediaAsk>, told: std.sync.Channel<ModelTold>, stop: std.tasks.CancelToken) -> bool needs { Models } {
     let .Ok(ask) = asks.try_recv() else { return false }
-    let result = if ask.no_images && has_pictures(ask.context) {
-        // A judgement without the picture would be a guess that looks like one.
-        serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("No pictures are sent: images.blockImages in settings.json is on") }
-    } else {
-        Models.ask(ask.model, ask.context, ask.options, stop)
-    }
+    let result = ask_media_model(ask.model, ask.context, ask.options, ask.no_images, stop)
     let _ = told.try_send(ModelTold { ask, result })
     true
+}
+
+/// Asks, unless there are pictures and `no_images`.
+fn ask_media_model(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, no_images: bool, stop: std.tasks.CancelToken) -> serum.ai.MediaResult needs { Models } {
+    if no_images && has_pictures(context) {
+        // A judgement without the picture would be a guess that looks like one.
+        return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("No pictures are sent: images.blockImages in settings.json is on") }
+    }
+    Models.ask(model, context, options, stop)
 }
 
 /// Decision models get theirs in `images`, and image models among the blocks of `input`.
