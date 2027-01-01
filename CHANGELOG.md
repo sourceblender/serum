@@ -29,6 +29,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   to your draft restores the text and cursor position. [#180](https://github.com/sourceblender/serum/pull/180)
 - Move by word with `Alt+B` and `Alt+F`, undo edits with `Ctrl+-`, and start a new line
   with a backslash followed by Enter. [#183](https://github.com/sourceblender/serum/pull/183)
+- Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
+  to cycle through matches. Escape returns to the draft.
 - Type `/` to find commands, templates and skills. Type `@` to search for files or press Tab
   to complete a path. [#185](https://github.com/sourceblender/serum/pull/185)
 - Jump between prompts with `Ctrl+Up` and `Ctrl+Down`. Page keys move through
