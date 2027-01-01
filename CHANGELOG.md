@@ -6,9 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will use [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it leaves pre-alpha.
 
-nothing has been released yet, so everything is under "Unreleased", including us.
+each release has its own section. what's on `main` but not out yet is under "Unreleased", and so are we.
 
 ## [Unreleased]
+
+## [0.1.0] - 2027-01-01
+
+the first one you can install. it's early pre-alpha: flags and file formats will still change, and there is no built-in sandbox.
 
 ### Added
 
