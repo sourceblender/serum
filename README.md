@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Serum: a coding agent, spun down from Pi. Written in Blood. Early pre-alpha, still settling." width="100%">
+  <a href="https://sourceblender.github.io/serum/"><img src="docs/assets/banner.png" alt="Serum: a coding agent, spun down from Pi. Written in Blood. Early pre-alpha, still settling." width="100%"></a>
 </p>
 
 [![CI](https://github.com/sourceblender/serum/actions/workflows/ci.yml/badge.svg)](https://github.com/sourceblender/serum/actions/workflows/ci.yml)
@@ -10,6 +10,8 @@ serum is what's left when you spin blood down and keep the clear part.
 this one is a coding agent for your terminal. it takes the behavior of [Pi](https://pi.dev), a small
 agent harness we like a lot, and rebuilds it in [Blood](https://blood-lang.org), a stupidly fast
 language. first we match Pi. then we get weird.
+
+there's [a site](https://sourceblender.github.io/serum/). it has a centrifuge. please don't hold the button.
 
 > [!WARNING]
 > **early pre-alpha.** flags, APIs and file formats change without notice. the agent runs as you, with
@@ -42,7 +44,8 @@ a side-by-side run says so. feelings don't count.
   <img src="https://raw.githubusercontent.com/sourceblender/serum/parity-tube/parity.svg" alt="A test tube that fills up as Serum matches more of Pi's behaviors. The current count is in docs/parity." width="100%">
 </a>
 
-the tube redraws itself when the checklist changes on `main`. [read the rows](docs/parity/README.md).
+the tube redraws itself when the checklist changes on `main`. [read the rows](docs/parity/README.md), or
+[poke them](https://sourceblender.github.io/serum/).
 
 ## what works
 

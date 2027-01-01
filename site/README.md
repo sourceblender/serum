@@ -1,6 +1,6 @@
 # The Serum site
 
-one page, three files, no build step. it's made to live at <https://sourceblender.github.io/serum/>.
+one page, three files, no build step. it lives at <https://sourceblender.github.io/serum/>.
 
 [`site.yml`](../.github/workflows/site.yml) puts it there when something in this folder changes on `main`.
 It needs Settings > Pages > Source set to "GitHub Actions" once.

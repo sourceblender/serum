@@ -8,6 +8,25 @@ layer Show.RpcSerialized(gate: std.sync.Shared<std.sync.Mutex<()>>): Show needs 
     }
 }
 
+/// Says that a prompt was handled when the command it named is over and its own prompts aren't. `said` tells whether it did.
+layer Show.RpcHandled(reply: Option<str>, said: std.sync.Shared<std.sync.Mutex<bool>>, gate: std.sync.Shared<std.sync.Mutex<()>>, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>): Show needs { Show, std.sys.Stdio } {
+    fn show(event: TalkEvent) {
+        if event is TalkEvent.CommandOver {
+            if reply is .Some(line) {
+                rpc_tell(gate, line, lost)
+                said.with_mutex { one => one = true }
+            }
+        } else {
+            Show.show(event)
+        }
+    }
+}
+
+/// Writes a reply from beside the one who reads. The first error is kept for it.
+fn rpc_tell(gate: view std.sync.Shared<std.sync.Mutex<()>>, line: str, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>) needs { std.sys.Stdio } {
+    rpc_write(gate, "$line\n") catch { error => lost.with_mutex { first => if first.is_none() { first = .Some(error.clone()) } } }
+}
+
 fn rpc_write(gate: view std.sync.Shared<std.sync.Mutex<()>>, line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     gate.with_mutex { _ => write_out(line)? }
 }
@@ -343,21 +362,23 @@ fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, reply_id
             defer announced.close()
             let turn_interrupt = Interrupt.for_token(request_stop.token())
             let conversation = talk.clone()
-            let prepared = conversation.prepare_say(message, mut turn_interrupt, false, "rpc", "")
-            let quick = !prepared.starts_run() && !prepared.has_prompts() && !conversation.record.goes_on()
-            if needs_reply && !quick {
-                let reply = rpc_response(reply_id, "prompt", true)
-                reply.set("data", if prepared.starts_run() { r#"{"disposition":"started"}"# } else { r#"{"disposition":"handled"}"# })
-                rpc_write(gate, "${reply.text()}\n") catch { error => lost.with_mutex { first => if first.is_none() { first = .Some(error.clone()) } } }
+            let handled = rpc_disposed(reply_id, "handled")
+            let said = std.sync.Shared.new_mutex(!needs_reply)
+            defer std.sync.Shared.release_mutex(move said)
+            let same_gate = gate.share()
+            defer std.sync.Shared.release_mutex(move same_gate)
+            let prepared = provide { Show.RpcHandled(if needs_reply { .Some(handled.clone()) } else { .None }, said, same_gate, lost) } {
+                conversation.prepare_say(message, mut turn_interrupt, false, "rpc")
+            }
+            let answered = said.with_mutex { one => one }
+            let quick = !prepared.starts_run() && !conversation.record.goes_on()
+            if !answered && !quick {
+                rpc_tell(gate, if prepared.starts_run() { rpc_disposed(reply_id, "started") } else { handled.clone() }, lost)
             }
             let _ = conversation.finish_say(prepared, mut turn_interrupt)
             let _ = turn_interrupt.close() catch { std.sys.IoError { .. } => .None }
             announced.cancel()
-            if needs_reply && quick {
-                let reply = rpc_response(reply_id, "prompt", true)
-                reply.set("data", r#"{"disposition":"handled"}"#)
-                rpc_write(gate, "${reply.text()}\n") catch { error => lost.with_mutex { first => if first.is_none() { first = .Some(error.clone()) } } }
-            }
+            if !answered && quick { rpc_tell(gate, handled, lost) }
             conversation
         }
         let read_error: Option<std.sys.IoError> = .None
@@ -423,6 +444,12 @@ fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, reply_id
     for request in aborts {
         write_out("${rpc_response(request.id, "abort", true).text()}\n")?
     }
+}
+
+fn rpc_disposed(id: Option<str>, how: str) -> str {
+    let reply = rpc_response(id, "prompt", true)
+    reply.set("data", "{\"disposition\":\"$how\"}")
+    reply.text()
 }
 
 struct RpcRequest {
