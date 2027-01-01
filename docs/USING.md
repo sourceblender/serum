@@ -491,6 +491,9 @@ pi.registerCommand("review", {
 });
 ```
 
+extensions can talk to each other with `pi.events.on("my:event", (data) => …)` and `pi.events.emit("my:event", data)`.
+`pi.getSettings()` is a copy of your `settings.json`.
+
 `ctx.sessionManager` reads the conversation, and `pi.appendEntry("my-notes", { any: "data" })` keeps something in it that
 the model doesn't see. it's still there when you go on with the conversation later.
 

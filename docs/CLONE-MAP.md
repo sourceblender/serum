@@ -1119,3 +1119,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `getApiKeyAndHeaders` always names the address as well.
   - Not there yet: `getProvider`, `isUsingOAuth`, `registerProvider` and the calls for deferred replies. `getProviderAuthStatus` says
     only whether there's a key.
+- 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
+  `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
+  - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
+  - Different: an error from a listener that comes late, from something said while loading, is shown. pi drops it.

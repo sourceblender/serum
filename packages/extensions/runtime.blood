@@ -14,7 +14,9 @@ const RUNTIME: str = r##"(function (send) {
 	// The calls that Serum gave up on and that may still wake up, by number, with a name for each.
 	const stuck = new Map();
 	// What the host says about the session.
-	let facts = {};
+	let facts = {}, settings = "{}";
+	// What extensions tell each other, by channel.
+	const channels = new Map();
 	// All tools there are, the names of those the model has, and whether an extension changed these since Serum asked.
 	// `grown` is set when one registered a tool since then. `only` and `except` are the user's limits for names. A
 	// conversation that goes on had the tools `restored`, and until its first run those in `pending` may still come.
@@ -366,7 +368,9 @@ const RUNTIME: str = r##"(function (send) {
 	// Whether the model has something to answer. Another command isn't for the model.
 	const busy = ({ prompts }) => prompts.some(({ text, expand }) => !(expand && command_of(text).found));
 
-	const api = (path, found, heard, own) => new Proxy({
+	// `life` undoes what an extension began, should it fail while it loads. After that it can't begin anything more.
+	const alive = (path, life) => { if (life.failed) throw new Error(`Extension "${path}" failed to load and its API is no longer active.`); };
+	const api = (path, found, heard, own, life) => new Proxy({
 		on(event, handler) {
 			if (!EVENTS.includes(event)) throw new Error(`Serum doesn't have the "${event}" event yet`);
 			if (loaded.has(path)) throw new Error("Serum can't add a handler after loading yet");
@@ -377,6 +381,23 @@ const RUNTIME: str = r##"(function (send) {
 				if (all.includes(entry)) all.splice(all.indexOf(entry), 1);
 			};
 		},
+		events: {
+			on(channel, handler) {
+				alive(path, life);
+				const entry = { path, handler };
+				channels.set(channel, [...(channels.get(channel) ?? []), entry]);
+				const leave = () => channels.set(channel, (channels.get(channel) ?? []).filter((one) => one !== entry));
+				life.undo?.push(leave);
+				return leave;
+			},
+			emit(channel, data) {
+				alive(path, life);
+				for (const { path, handler } of channels.get(channel) ?? [])
+					(async () => handler(data))().catch((error) => complain(error, path));
+			},
+		},
+		// The user's `settings.json`. A copy, so changes stay with the extension.
+		getSettings() { ready(path); return JSON.parse(settings); },
 		exec,
 		appendEntry(customType, data) { ready(path); write("custom", { customType, data }); },
 		// What something outside the conversation used, such as an agent with a session of its own. `/session` counts it.
@@ -521,6 +542,16 @@ const RUNTIME: str = r##"(function (send) {
 	};
 
 	const load = async (post, path, code) => {
+		const life = { failed: false, undo: [] };
+		try { await loadWith(life, post, path, code); }
+		catch (error) {
+			life.failed = true;
+			for (const undo of life.undo.reverse()) undo();
+			throw error;
+		}
+		finally { life.undo = undefined; }
+	};
+	const loadWith = async (life, post, path, code) => {
 		const exports = {}, holder = { exports }, found = new Map(), heard = [], own = new Map();
 		const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
 		const script = __ts(code, path).replace(/\bimport\.meta\b/g, "__meta");
@@ -528,7 +559,7 @@ const RUNTIME: str = r##"(function (send) {
 			require, holder, exports, path, folder, { url: __node("url").pathToFileURL(path).href, filename: path, dirname: folder });
 		const factory = holder.exports?.default ?? holder.exports;
 		if (typeof factory !== "function") throw new Error("Extension does not export a valid factory function: " + path);
-		await factory(api(path, found, heard, own));
+		await factory(api(path, found, heard, own, life));
 		// Only now, so nothing is left of one that failed halfway.
 		for (const name of found.keys()) if (tools.has(name)) throw new Error(`Tool "${name}" conflicts with ${tools.get(name).path}`);
 		const added = [...found.values()].map(shown);
@@ -765,8 +796,8 @@ const RUNTIME: str = r##"(function (send) {
 	const say = (...message) => send(JSON.stringify(message));
 	// The error is shown with the oldest call that still has to answer: nobody reads on after that. Without one it goes to
 	// whoever looks in.
-	const complain = (error) => {
-		const trouble = `Extension error: ${about(error)}`;
+	const complain = (error, path) => {
+		const trouble = `Extension error${path ? ` (${path})` : ""}: ${about(error)}`;
 		for (const { said } of calls.values()) if (!said.some(([what]) => what === "done" || what === "failed")) return said.push(["trouble", trouble]);
 		logs.push(trouble);
 	};
@@ -833,6 +864,7 @@ const RUNTIME: str = r##"(function (send) {
 				call.said.push(["failed", "Operation aborted"]);
 			}
 		},
+		settings(text) { settings = text; },
 		// What Serum has now: `entries` come after the first `from`. Those it has `taken` are no longer our own.
 		history(about, from, entries, leaf, taken) {
 			book.facts = about;
