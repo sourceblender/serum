@@ -27,6 +27,12 @@ export LITELLM_MODEL="<model-id>"
 serum run "prompt"
 ```
 
+or save the first two once, and leave them out of your environment:
+
+```sh
+serum auth login litellm     # asks for the address and the key
+```
+
 - `/v1` is added to the address when it's missing. `LITELLM_BASE_URL` also works for the address.
 - `--api-base`, `--api-key` and `--model` override them for one run.
 - `--allow-private` permits a gateway on a private network. `--allow-http` permits a cleartext
@@ -34,12 +40,21 @@ serum run "prompt"
 
 ## with a provider's own key
 
-Set the key and name a model:
+save the key once, or set it in your environment, and name a model:
 
 ```sh
-export GROQ_API_KEY="..."
+serum auth login groq        # asks for the key, and doesn't show it
 serum run --model groq/gpt-oss "prompt"
+
+export GROQ_API_KEY="..."    # works too
 ```
+
+- a saved key goes before the ones in `models.json` and the environment. `serum auth logout groq` forgets it.
+- it's in `~/.serum/agent/auth.json`, as plain text that only you can read. it's the format of Pi's file.
+- want it somewhere safer? type `$NAME` for a variable, or `!command` for a password manager, such as
+  `!op read op://vault/groq/key`. the command runs for each request. it can't be used for LiteLLM's key yet.
+- saving doesn't try the key out. Bedrock, Vertex AI and llama.cpp can't be saved yet, and neither can a sign-in with
+  an account.
 
 | Provider | Id | Key |
 |---|---|---|

@@ -27,7 +27,7 @@ See [README.md](README.md) for how to read and update a row.
 | M17 | todo | /logout removes the stored credential only; environment variables, models.json auth and provider-side access stay | providers.md:12, models.md:17, subscriptions.md:12 | ca/auth-logout, ai/models-runtime | - |
 | M18 | todo | pi auth login <provider> signs in from the shell and requires an interactive terminal | - | ca/auth-login, ca/auth-terminal | command documented in cli.md (other lane) |
 | M19 | todo | pi auth login --no-browser uses a sign-in method that opens no browser; --api-key stores an API key instead | - | ca/auth-login | - |
-| M20 | todo | pi auth logout <provider> removes one stored credential and succeeds when nothing is stored | - | ca/auth-logout | - |
+| M20 | matched | pi auth logout <provider> removes one stored credential and succeeds when nothing is stored | - | ca/auth-logout | `auth_login_tests` |
 | M21 | todo | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | - |
 | M22 | todo | Credential print commands output the resolved API key or bearer token, refreshing expired OAuth first | - | ca/credential-print | prints secrets by design |
 
@@ -37,18 +37,18 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M23 | todo | Credential precedence is runtime --api-key, then auth.json, then models.json apiKey, then environment or ambient cloud credentials | models.md:17 | ca/runtime-credentials, ai/models-runtime, ca/model-registry | - |
 | M24 | todo | --api-key is used for the run without being written to auth.json | models.md:17 | ca/runtime-credentials | - |
-| M25 | todo | auth.json is created readable by its owner only, and an existing file's mode is kept | providers.md:12 | ca/auth-storage | POSIX file modes |
-| M26 | todo | auth.json writes are locked across processes, keep unrelated external edits and never overwrite a malformed file | - | ca/auth-storage | - |
+| M25 | different | auth.json is created readable by its owner only, and an existing file's mode is kept | providers.md:12 | ca/auth-storage | `auth_login_tests`. Serum always makes the file readable by its owner only, also one that was open to others |
+| M26 | matched | auth.json writes are locked across processes, keep unrelated external edits and never overwrite a malformed file | - | ca/auth-storage | `auth_login_tests` |
 | M27 | todo | An API key can come from the provider's environment variable, which must be set in the process that starts Pi | providers.md:22, models.md:17, models.md:274 | ai/env-api-keys, ai/providers | - |
 | M28 | todo | Generic GitHub tokens (GH_TOKEN, GITHUB_TOKEN) are not treated as Copilot credentials | - | ai/env-api-keys | - |
 | M29 | todo | A key in auth.json starting with ! runs a command and uses its trimmed output, cached for the process lifetime | providers.md:75 | ca/resolve-config-value, ca/auth-storage | runs through a shell |
 | M30 | todo | A key command that fails, times out or prints nothing leaves the key unresolved and /login shows "stored key did not resolve" | providers.md:75 | ca/suite/regressions/12164-stored-command-key-auth-status, ca/oauth-selector, ca/resolve-config-value | - |
 | M31 | todo | Entering the same !command again in /login runs it again | providers.md:75 | ca/auth-storage | - |
-| M32 | todo | A stored API-key credential can carry an env object whose values win over the process environment for that provider | providers.md:90 | ca/auth-storage, ca/resolve-config-value, ca/model-registry | - |
-| M33 | todo | $NAME and ${NAME} interpolate environment variables in keys and headers; $$ and $! give a literal $ and ! | models.md:45, custom-provider.md:126 | ca/resolve-config-value, ca/model-registry | - |
-| M34 | todo | Uppercase literal key and header values in auth.json and models.json stay literals | - | ca/config-value-migration, ca/suite/regressions/5661-uppercase-header-values | - |
+| M32 | matched | A stored API-key credential can carry an env object whose values win over the process environment for that provider | providers.md:90 | ca/auth-storage, ca/resolve-config-value, ca/model-registry | `auth_login_tests` |
+| M33 | matched | $NAME and ${NAME} interpolate environment variables in keys and headers; $$ and $! give a literal $ and ! | models.md:45, custom-provider.md:126 | ca/resolve-config-value, ca/model-registry | `auth_login_tests`, `models_file_tests` |
+| M34 | matched | Uppercase literal key and header values in auth.json and models.json stay literals | - | ca/config-value-migration, ca/suite/regressions/5661-uppercase-header-values | `models_file_tests` |
 | M35 | todo | Commands in models.json run at request time and are not cached | models.md:45 | ca/model-registry | - |
-| M36 | todo | Listing available models never runs a key command | - | ca/model-registry | - |
+| M36 | matched | Listing available models never runs a key command | - | ca/model-registry | `models_file_tests` |
 | M37 | todo | Login and logout of one provider run in order, while different providers can run at the same time | - | ca/model-runtime-credential-sync | - |
 | M38 | todo | A login that is saved but whose local refresh fails is reported as saved, not as a failed login | - | ca/model-runtime-credential-sync, ca/auth-login | - |
 
@@ -209,7 +209,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M165 | matched | models.json accepts "$schema" for editor validation, and the published schema agrees with the loader | models-configuration.md:9, models.md:45 | ca/config-schemas | `models_file_tests` |
 | M166 | matched | An unknown provider ID adds a provider, which needs baseUrl and an api at provider or model level | models-configuration.md:9 | ca/model-registry | `models_file_tests` |
-| M167 | todo | Provider field name sets the display name | models-configuration.md:9 | ca/model-registry | - |
+| M167 | matched | Provider field name sets the display name | models-configuration.md:9 | ca/model-registry | `auth_login_tests` |
 | M168 | matched | Provider field baseUrl also applies to the provider's built-in models | models-configuration.md:9 | ca/model-registry | `models_file_tests` |
 | M169 | matched | Provider field apiKey takes a literal, $NAME interpolation or !command | models-configuration.md:9 | ca/model-registry | `models_file_tests` |
 | M170 | matched | Provider field api sets the wire protocol of chat models only | models-configuration.md:9 | ca/model-registry, ca/model-runtime-classifiers | `models_file_tests` |

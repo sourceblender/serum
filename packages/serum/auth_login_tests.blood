@@ -1,0 +1,157 @@
+/// Tests for the saved keys and `serum auth` (pi `coding-agent/test/auth-login.test.ts`, `auth-logout.test.ts` and
+/// `auth-storage.test.ts`).
+namespace serum
+
+/// Someone who types one of `lines` each time there is nothing left to read. Nobody is there without any.
+layer Hands.Typing(lines: Vec<str>): Hands {
+    let next: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn open_page(_url: str) {}
+
+    fn take_keys() -> bool {
+        !lines.is_empty()
+    }
+
+    fn typed() -> Option<str> {
+        let at = next.with { mut n =>
+            n += 1
+            n - 1
+        }
+        lines.get_cloned(at)
+    }
+
+    fn leave_keys() {}
+}
+
+/// What `command` says and exits with when someone types `lines`. Everything on the screen is in it, questions too.
+fn auth_says(command: AuthCommand, lines: Vec<str>) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, Hands.Typing(lines) } {
+        let code = run_auth(command)?
+        let shown = "${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())}${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())}"
+        "$code ${shown.replace("\r\n", "|")}"
+    }
+}
+
+fn log_in(provider: str) -> AuthCommand {
+    AuthCommand.Login(AuthLoginArgs { provider: provider.clone(), api_key: false })
+}
+
+fn log_out(provider: str) -> AuthCommand {
+    AuthCommand.Logout(AuthLogoutArgs { provider: provider.clone() })
+}
+
+test "a key is asked for without showing it, saved for its owner only, and forgotten again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-auth")?
+        defer { let _ = try home.close() }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone())])?) } {
+            let folder = std.path.join(home.path(), ".serum/agent")
+            let path = std.path.join(folder, "auth.json")
+            std.test.assert_eq_str("nothing yet", auth_says(log_out("groq"), [])?, "0 No stored credentials for Groq. Environment variables and models.json config are unchanged.\n")
+            assert !std.sys.Fs.exists(path)?
+
+            // In pieces, with an arrow key and a slip in it. The name does as well as the id.
+            std.test.assert_eq_str("key", auth_says(log_in(" GROQ "), ["sk-x", "\u{1b}[D", "\u{7f}1", "2\u{1b}[1;5C3\u{1b}[3~ \r"])?, "0 Enter Groq API key: |Saved API key for Groq. Credentials saved to $path\n")
+            assert read_stored_keys().of("groq").key == "sk-123"
+            assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+
+            // What else is in the file stays, also what Serum doesn't know.
+            std.sys.write_text(path, r#"{"new":{"type":"later","x":[1]},"groq":{"type":"api_key","key":"old"}}"#)?
+            std.test.assert_eq_str("settings", auth_says(log_in("cloudflare ai gateway"), ["cf\r", "acc\r", "gate\r"])?, "0 Enter Cloudflare API key: |Enter Cloudflare account ID: acc|Enter Cloudflare AI Gateway ID: gate|Saved API key for Cloudflare AI Gateway. Credentials saved to $path\n")
+            let all = std.json.Value.parse(std.sys.Fs.read_text(path)?)?
+            std.test.assert_eq_str("file", all.encode(), r#"{"new":{"type":"later","x":[1]},"groq":{"type":"api_key","key":"old"},"cloudflare-ai-gateway":{"type":"api_key","key":"cf","env":{"CLOUDFLARE_ACCOUNT_ID":"acc","CLOUDFLARE_GATEWAY_ID":"gate"}}}"#)
+
+            std.test.assert_eq_str("out", auth_says(log_out("Groq"), [])?, "0 Removed stored API key for Groq. Environment variables and models.json config are unchanged.\n")
+            // Serum no longer knows this one, and it can still be forgotten.
+            std.test.assert_eq_str("gone", auth_says(log_out("new"), [])?, "0 Removed stored API key for new. Environment variables and models.json config are unchanged.\n")
+            std.test.assert_eq_str("unknown", auth_says(log_out("new"), [])?, "1 Unknown provider \"new\".\nStored credentials: cloudflare-ai-gateway\n")
+        }
+    }
+}
+
+test "nothing is saved unless every answer is there" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-auth")?
+        defer { let _ = try home.close() }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone())])?) } {
+            let folder = std.path.join(home.path(), ".serum/agent")
+            let cases: Vec<(str, Vec<str>, str)> = [
+                ("groq", [], "1 \"serum auth login\" requires an interactive terminal\n"),
+                ("groq", ["sk-1\u{3}"], "1 Enter Groq API key: |Login cancelled.\n"),
+                // The terminal has gone.
+                ("groq", ["sk-1"], "1 Enter Groq API key: |Login cancelled.\n"),
+                ("groq", ["  \r"], "1 Enter Groq API key: |Nothing was entered, so nothing was saved.\n"),
+                ("cloudflare-workers-ai", ["cf\r", "\r"], "1 Enter Cloudflare API key: |Enter Cloudflare account ID: |Nothing was entered, so nothing was saved.\n"),
+                ("litellm", ["gateway:4000\r", "k\r"], "1 Enter LiteLLM address (https://gateway.example.com): gateway:4000|The address has to start with http:// or https://. Nothing was saved.\n"),
+                ("amazon bedrock", ["k\r"], "1 Amazon Bedrock is set up outside Serum, with an AWS login or AWS_BEARER_TOKEN_BEDROCK.\n"),
+            ]
+            for (provider, lines, want) in cases {
+                std.test.assert_eq_str(provider, auth_says(log_in(provider), lines)?, want)
+            }
+            let lost = auth_says(log_in("gro"), ["k\r"])?
+            assert lost.starts_with("1 Unknown provider \"gro\".\nProviders: ant-ling, anthropic, ") && lost.contains("litellm") && !lost.contains("bedrock")
+            assert !std.sys.Fs.exists(std.path.join(folder, "auth.json"))?
+
+            // A file that makes no sense is left as it is.
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.write_text(std.path.join(folder, "auth.json"), "{\"groq\":")?
+            assert auth_says(log_in("groq"), ["k\r"])?.contains("Failed to save the API key for Groq: ")
+            assert auth_says(log_out("groq"), [])?.starts_with("1 Could not read the saved API keys: ")
+            assert std.sys.Fs.read_text(std.path.join(folder, "auth.json"))? == "{\"groq\":"
+            assert read_models_file().troubles()[0].starts_with("auth.json error: ")
+        }
+    }
+}
+
+/// `auth.json` and `models.json` as given, on a machine with `names` in the environment.
+fn with_keys(auth: str, models: str) -> ModelsFile needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+    std.sys.write_text("/home/me/.serum/agent/auth.json", auth)?
+    std.sys.write_text("/home/me/.serum/agent/models.json", models)?
+    read_models_file()
+}
+
+test "a saved key goes before models.json and the environment, and owns the provider" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(key_for(["GROQ_API_KEY", "CEREBRAS_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY", "CLOUDFLARE_API_KEY", "CLOUDFLARE_GATEWAY_ID"])?) } {
+        let file = with_keys(
+            r#"{"groq":{"type":"api_key","key":"saved"},"cerebras":{"type":"api_key","key":"$NOBODY"},"xai":{"type":"oauth","access":"a","refresh":"b","expires":1},
+"mistral":{"type":"api_key","env":{"X":"y"}},"house":{"type":"api_key","key":"$TEAM","env":{"TEAM":"ice"}},"llama.cpp":{"type":"api_key","key":"l"},
+"cloudflare-ai-gateway":{"type":"api_key","key":"cf","env":{"CLOUDFLARE_ACCOUNT_ID":"acc"}}}"#,
+            HOUSE.replace("{\"providers\":{", "{\"providers\":{\"groq\":{\"apiKey\":\"own\"},"),
+        )?
+        let ids = providers_with_keys(file).map { provider => provider.id.clone() }
+        // No other key is used for one whose own can't be. Mistral has settings saved and no key, so the usual one counts.
+        assert ids == ["cloudflare-ai-gateway", "groq", "mistral"].to_vec()
+        assert file.troubles().len() == 2 && file.troubles()[0].starts_with("auth.json: xai: Serum can't use a sign-in with an account yet")
+
+        let groq = reach(groq_models()[0], LiteLLMConfig {}, "", file).config
+        assert groq.own.key == "saved" && groq.api_key.is_empty()
+
+        let house = reach(file.own_catalogs(std.sys.Env.vars())[0].models[0], LiteLLMConfig {}, "", file).config
+        provide { std.sys.Host, std.tasks.PoolTasks } {
+            assert house.own.filled("", [], .None)?.key == "ice"
+        }
+        // One half of the address was saved, the other is in the environment. Another provider hears of neither.
+        let both = serum.ai.Model { id: "m", provider: "cloudflare-ai-gateway", base_url: "https://x/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}" }
+        std.test.assert_eq_str("both", reach(both, LiteLLMConfig {}, "", file).config.api_base, "https://x/acc/sk-secret")
+        let other = serum.ai.Model { provider: "cloudflare-workers-ai", ..both.clone() }
+        assert !reach(other, LiteLLMConfig {}, "", file).config.api_base.contains("acc")
+    }
+}
+
+test "the saved gateway's key only goes to its own address" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("LITELLM_API_BASE", "https://old.example.com"), ("LITELLM_API_KEY", "old")])?) } {
+        let _ = with_keys(r#"{"litellm":{"type":"api_key","key":"saved","env":{"LITELLM_API_BASE":"http://10.0.0.5:4000"}}}"#, "{}")?
+        let cases: Vec<(str, str, str)> = [
+            ("", "", "http://10.0.0.5:4000 saved true true"),
+            ("", "mine", "http://10.0.0.5:4000 mine true true"),
+            ("http://10.0.0.5:4000/v1/", "", "http://10.0.0.5:4000/v1/ saved false false"),
+            ("https://new.example.com", "", "https://new.example.com old false false"),
+            ("http://10.0.0.5:40001", "", "http://10.0.0.5:40001 old false false"),
+        ]
+        for (base, key, want) in cases {
+            let got = provide { Config.Env } { resolve_config(with_saved_gateway(LiteLLMConfig { api_base: base.clone(), api_key: key.clone() })) }
+            std.test.assert_eq_str(base, "${got.api_base} ${got.api_key} ${got.allow_http} ${got.allow_private_ips}", want)
+        }
+    }
+}

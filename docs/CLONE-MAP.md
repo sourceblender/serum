@@ -828,3 +828,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   asks again.
 - 2026-12-31 · `packages/serum/tools/image.blood` (`image_options`, `fitted_blocks`, `Hooks.Sized`): a model's own image
   limits, and the images of every tool, from pi's `utils/tool-result-images.ts` and `core/agent-session.ts`.
+- 2026-12-31 · `packages/serum/stored_keys.blood`, `auth_login.blood` and `packages/mcp/secret_file.blood`: saved API keys,
+  from pi's `core/auth-storage.ts`, `cli/auth-login.ts`, `cli/auth-logout.ts` and `cli/auth-terminal.ts`.
+  Different on purpose:
+  - An empty answer saves nothing, and spaces around an answer are dropped. pi saves both.
+  - An arrow key never ends up in the key. pi only drops one that comes by itself.
+  - A mistake in one entry of `auth.json` only takes that provider's key. In pi it takes them all.
+  - `litellm` can be saved too, with its address. Its key only goes there.
+  - An entry from a sign-in with an account isn't used, and then no other key is either.
+  Not here yet: accounts, `/login`, Bedrock, Vertex AI, llama.cpp, and keeping what a `!command` said (M29).

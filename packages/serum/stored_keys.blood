@@ -1,0 +1,120 @@
+/// serum — the keys that `serum auth login` saved, in `auth.json` (pi `core/auth-storage.ts`). A provider with a saved
+/// key uses that one, whatever the environment has.
+namespace serum
+
+/// The gateway's settings, as the environment calls them.
+const GATEWAY: str = "litellm"
+const GATEWAY_ADDRESS: str = "LITELLM_API_BASE"
+
+/// What is saved for one provider.
+struct StoredKey {
+    /// As it was written: `$NAME` and `!command` work as in `models.json`.
+    key: str = "",
+    /// Goes before the environment, for this provider only.
+    settings: Vec<(str, str)> = [],
+    /// Why it can't be used. The provider then has no key at all: another one may cost someone else's money.
+    trouble: str = "",
+}
+
+struct StoredKeys {
+    all: Vec<(str, StoredKey)> = [],
+    problems: Vec<str> = [],
+}
+
+fn key_file(folder: str) -> serum.mcp.SecretFile {
+    serum.mcp.SecretFile { path: std.path.join(folder, "auth.json"), what: "the saved API keys" }
+}
+
+fn read_stored_keys() -> StoredKeys needs { std.sys.Env, std.sys.Fs } {
+    let .Some(folder) = agent_dir() else { return StoredKeys {} }
+    let all = key_file(folder).read() catch {
+        serum.mcp.LoginTrouble { why } => return StoredKeys { problems: ["auth.json error: $why"] },
+    }
+    let out = StoredKeys {}
+    for (id, entry) in serum.ai.members_of(all) {
+        let stored = stored_key(entry)
+        if id == LLAMA {
+            stored.trouble = "Serum can't use a saved llama.cpp server yet. LLAMA_BASE_URL and LLAMA_API_KEY work."
+        }
+        if !stored.trouble.is_empty() {
+            out.problems.push("auth.json: $id: ${stored.trouble}")
+        }
+        out.all = out.all.filter { known => known.0 != id }
+        out.all.push((id.clone(), stored))
+    }
+    out
+}
+
+fn stored_key(entry: std.json.Value) -> StoredKey {
+    let kind = serum.ai.field_text(entry, "type") ?? ""
+    if kind == "oauth" {
+        return StoredKey { trouble: "Serum can't use a sign-in with an account yet. serum auth login saves an API key instead." }
+    }
+    let key = entry.get("key") ?? std.json.Value.Null
+    let settings = entry.get("env") ?? std.json.Value.Null
+    let pairs = serum.ai.members_of(settings)
+    let is_sound = kind == "api_key" && (key.is_null() || key.as_str().is_some()) && (settings.is_null() || settings.kind() == std.json.Kind.Object) && !pairs.any({ pair => pair.1.as_str().is_none() })
+    if !is_sound {
+        return StoredKey { trouble: "this isn't a saved API key" }
+    }
+    StoredKey { key: key.as_str() ?? "", settings: pairs.map { pair => (pair.0.clone(), pair.1.as_str() ?? "") } }
+}
+
+/// What is saved for the provider `id`. Empty when nothing is.
+fn StoredKeys.of(stored: StoredKeys, id: str) -> StoredKey {
+    for (known, entry) in stored.all {
+        if known == id {
+            return entry.clone()
+        }
+    }
+    StoredKey {}
+}
+
+/// `environment` with its settings over it.
+fn StoredKey.over(stored: StoredKey, environment: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out = environment.filter { pair => !stored.settings.any({ own => own.0 == pair.0 }) }
+    out.append_cloned(stored.settings)
+    out
+}
+
+/// Its settings, to put over the environment.
+fn StoredKey.patch(stored: StoredKey) -> std.sys.EnvPatch {
+    let out = std.sys.EnvPatch.new()
+    for (name, value) in stored.settings {
+        // One with a name or a value that no environment can have says nothing.
+        let next = try std.sys.EnvPatch.set(out.clone(), name, value)
+        if next is .Ok(more) {
+            out = more.clone()
+        }
+    }
+    out
+}
+
+/// `overrides` with the gateway that `serum auth login litellm` saved. The command line goes before it, and the
+/// environment comes after it. The saved key only goes to the address it was saved with.
+fn with_saved_gateway(move overrides: LiteLLMConfig) -> LiteLLMConfig needs { std.sys.Env, std.sys.Fs } {
+    let saved = read_stored_keys().of(GATEWAY)
+    let address = ""
+    for (name, value) in saved.settings {
+        if name == GATEWAY_ADDRESS {
+            address = value.clone()
+        }
+    }
+    if address.is_empty() {
+        return overrides
+    }
+    let is_same = overrides.api_base.is_empty() || serum.ai.normalize_base_url(overrides.api_base) == serum.ai.normalize_base_url(address)
+    if !is_same {
+        return overrides
+    }
+    if overrides.api_base.is_empty() {
+        // Someone who writes down an address on their own network, or one without TLS, means it.
+        overrides.allow_http = overrides.allow_http || std.text.lower(address).starts_with("http://")
+        overrides.allow_private_ips = true
+        overrides.api_base = address
+    }
+    if overrides.api_key.is_empty() && !saved.key.starts_with("!") {
+        overrides.api_key = (try serum.mcp.filled_text(saved.key, "", std.sys.Env.vars())).ok() ?? ""
+    }
+    overrides
+}
