@@ -61,7 +61,7 @@ See [README.md](README.md) for how to read and update a row.
 | M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | needs an account |
 | M42 | todo | Provider openai-codex: ChatGPT sign-in only, by browser or device code, no API key | subscriptions.md:45, subscriptions.md:28 | ai/openai-codex-oauth, ai/openai-codex-stream, ai/stream | needs a ChatGPT plan |
 | M43 | matched | Provider azure: API key (AZURE_OPENAI_API_KEY) plus AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME | providers.md:142 | ai/azure-openai-base-url, ai/azure-openai-completions | needs an account; formerly azure-openai-responses; Serum: `ai/azure_tests.blood` |
-| M44 | todo | Provider amazon-bedrock: bearer token, AWS profile, IAM keys or the ambient AWS credential chain | providers.md:182 | ai/bedrock-credentials, ai/bedrock-models, ai/providers | needs an AWS account |
+| M44 | matched | Provider amazon-bedrock: bearer token, AWS profile, IAM keys or the ambient AWS credential chain | providers.md:182 | ai/bedrock-credentials, ai/bedrock-models, ai/providers | needs an AWS account |
 | M45 | todo | Provider baseten: API key (BASETEN_API_KEY) | providers.md:22 | ai/baseten-models, ai/stream | needs an account |
 | M46 | todo | Provider cerebras: API key (CEREBRAS_API_KEY) | providers.md:22 | ai/stream | needs an account |
 | M47 | matched | Provider cloudflare-ai-gateway: token (CLOUDFLARE_API_KEY) plus account ID and gateway ID | providers.md:206 | ai/providers, ai/openai-completions-empty-tools | needs an account; Serum: `ai/cloudflare_tests.blood` |
@@ -130,11 +130,11 @@ See [README.md](README.md) for how to read and update a row.
 | M105 | matched | Azure: AZURE_OPENAI_API_VERSION overrides the API version (default v1) | providers.md:142 | - | Serum: `ai/azure_tests.blood` |
 | M106 | todo | Azure: unlisted Foundry models can be added in models.json; AZURE_OPENAI_BASE_URL and RESOURCE_NAME win over its baseUrl | providers.md:142 | - | - |
 | M107 | matched | Azure: Responses requests disable server-side storage | - | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
-| M108 | todo | Bedrock: region comes from AWS_REGION or AWS_DEFAULT_REGION, the profile, or the inference-profile ARN | providers.md:182 | ai/bedrock-endpoint-resolution | - |
+| M108 | matched | Bedrock: region comes from AWS_REGION or AWS_DEFAULT_REGION, the profile, or the inference-profile ARN | providers.md:182 | ai/bedrock-endpoint-resolution | - |
 | M109 | todo | Bedrock: a configured profile wins over ambient access keys | - | ai/bedrock-credentials | - |
-| M110 | todo | Bedrock: ECS task credentials and IRSA web-identity tokens work through the standard AWS variables | providers.md:182 | - | needs AWS |
+| M110 | matched | Bedrock: ECS task credentials and IRSA web-identity tokens work through the standard AWS variables | providers.md:182 | - | needs AWS |
 | M111 | todo | Bedrock: profile credentials resolve through a configured HTTP proxy | - | ai/bedrock-proxy-credentials | - |
-| M112 | todo | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
+| M112 | matched | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
 | M113 | todo | Bedrock: failures record status, error code and request ID as a diagnostic | - | ai/bedrock-error-metadata | - |
 | M114 | todo | Bedrock: a custom fetch is rejected | - | ai/fetch-option | - |
 | M115 | todo | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | from the environment; a saved credential comes with sign-in |
@@ -316,7 +316,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M253 | todo | Bedrock supportsStrictMode enables strict tool schemas | models-configuration.md:293 | ai/bedrock-convert-messages | - |
-| M254 | todo | Bedrock supportsReasoningReplay false drops earlier reasoning | models-configuration.md:293 | ai/bedrock-convert-messages | - |
+| M254 | matched | Bedrock supportsReasoningReplay false drops earlier reasoning | models-configuration.md:293 | ai/bedrock-convert-messages | - |
 | M255 | todo | Mistral supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:300 | - | request side done and tested; needs `models.json` to be set |
 | M256 | todo | Mistral supportsStrictMode (default false) enables strict tools | models-configuration.md:300 | ai/mistral-tool-schema | - |
 | M257 | todo | Google supportsStrictMode enables validated function calling (detected for Gemini 3 and later) | models-configuration.md:307 | ai/google-shared-convert-tools | - |
@@ -592,7 +592,7 @@ See [README.md](README.md) for how to read and update a row.
 | M462 | matched | Streams over google-generative-ai and google-vertex | custom-provider.md:168 | ai/google-raw-stop-reason, ai/google-stream-errors, ai/stream | Serum: `ai/google_tests.blood`, `ai/vertex_tests.blood` |
 | M463 | todo | Streams over google-interactions for the AI Ultra plan | - | ai/google-interactions, ai/google-interactions-replay | - |
 | M464 | matched | Streams over mistral-conversations | custom-provider.md:168 | ai/mistral-http-transport | Serum: `ai/mistral_tests.blood` |
-| M465 | todo | Streams over bedrock-converse-stream | custom-provider.md:168 | ai/bedrock-raw-stop-reason, ai/bedrock-stream-state | Node only, not in browsers |
+| M465 | matched | Streams over bedrock-converse-stream | custom-provider.md:168 | ai/bedrock-raw-stop-reason, ai/bedrock-stream-state | Node only, not in browsers |
 | M466 | todo | Streams over pi-messages, the protocol of Radius and other Pi gateways | - | ai/pi-messages | - |
 | M467 | todo | Parses SSE correctly for any chunking and line ending | - | ai/sse | - |
 | M468 | todo | Tool-call arguments are shown while still partial and parsed fully at the end; malformed final JSON is rejected | custom-provider.md:178 | ai/streaming-json, ai/streaming-tool-arguments, ai/json-parse, ai/openai-responses-partial-json-cleanup | - |

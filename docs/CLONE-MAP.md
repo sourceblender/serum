@@ -606,3 +606,30 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - In a proxy's address the query stays behind the path, and extra slashes at the end go.
   - Not here yet: logins of the kinds `external_account`, `impersonated_service_account` and
     `gdch_service_account`, `GOOGLE_CLOUD_QUOTA_PROJECT`, a sign-in screen, strict tools and `tool_choice`.
+- 2026-12-31 — `serum.ai` (`packages/ai/bedrock.blood`, `packages/ai/aws.blood`): **Amazon Bedrock**, from pi's
+  `api/bedrock-converse-stream.ts` and `providers/amazon-bedrock.ts`. pi leaves the signing, the sign-ins and the
+  frames to Amazon's library for JavaScript. Here they are ours, checked against that library: 3,000 signatures,
+  4,498 made-up sets of settings and files with what each asks for and which keys it gives, and its frames. The HMAC of a signature
+  is AWS-LC's; plain hashes of what is sent anyway are Blood's own. 9,000 random conversations went through pi and
+  through Serum. Requests, events and replies are the same but for two, where a stream used the number of an open block again: we keep the
+  thinking that was in it. All 211 models and 1,074 requests to them are the same too.
+  Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `aws.blood`, `sigv4.blood`,
+  `eventstream.blood` and `bedrock.blood`.
+  Different on purpose:
+  - An address that ends in `/` gets one slash before `model`. pi's gets two.
+  - A reply that stops inside a tool call is an error. The call isn't run.
+  - An HTTP error reads as it does for our other providers.
+  - The request says which kind of answer it takes (`accept`).
+  - A sign-in without a region says so, where Amazon's library fails with a `TypeError`.
+  - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine, a sign-in screen (so a profile only comes from
+    `AWS_PROFILE`), a proxy for the sign-in, the error's request id, strict tools and `tool_choice`.
+- 2026-12-31 — `serum.mcp` (`packages/mcp/config.blood`, `packages/mcp/names.blood`): **reading `mcp.json`** and the
+  names of MCP tools, from pi's `mcp/src/config.ts`, `mcp/src/naming.ts`, `core/mcp-servers.ts` and
+  `extensions/mcp/config.ts`. Written with [pi-blood](https://github.com/arhen/pi-blood)'s `mcp_config.blood` and
+  `mcp.blood` at `29ad5c4` alongside. 6,000 random files for all projects and for one went through pi's loader and
+  through ours: the servers, every setting, each tool's exposure and every complaint are the same. So are 2,001 names
+  of tools and servers. Nothing in the program calls it yet: connecting comes next.
+  Different on purpose:
+  - `oauth.clientRegistration: "cimd"` is refused. pi points servers at documents on pi.dev that say it's pi. Those
+    don't speak for Serum, which has none yet.
+  - A file that isn't JSON is reported in one sentence, without the parser's own words.
