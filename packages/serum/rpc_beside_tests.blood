@@ -25,6 +25,7 @@ fn heard_beside(out: str) -> str fails { std.json.Bad } {
         let row = std.json.Value.parse(line)?
         let kind = (row.get_view("type") ?? std.json.Value.Null).as_str() ?? ""
         if kind == "agent_start" || kind == "agent_settled" { heard.push(kind.clone()) }
+        if kind == "extension_error" { heard.push("${serum.ai.field_text(row, "extensionPath") ?? ""} ${serum.ai.field_text(row, "error") ?? ""}") }
         if kind != "response" { continue }
         let how: Option<str> = if row.get_view("data") is .Some(data) { serum.ai.field_text(data.to_owned(), "disposition") } else { .None }
         let fine = (row.get_view("success") ?? std.json.Value.Null).as_bool() ?? false
@@ -39,7 +40,7 @@ fn beside_rpc(steps: Vec<(str, str)>, leaves: bool, folder: Option<str> = .None)
         let code = run_rpc(TalkArgs { no_session: folder.is_none(), session_dir: folder.clone(), no_mcp: true, extension: ["packages/extensions/fixtures/beside.ts"] })?
         (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), code)
     }
-    assert code == 0
+    assert code == 0 && !out.contains("abort never reached the request")
     (heard_beside(out)?, told)
 }
 
@@ -53,6 +54,7 @@ fn replied_to(id: u64) -> str {
 }
 
 const ABORT: str = r#"{"type":"abort"}"#
+const QUEUED: str = r#"{"type":"prompt","message":"go on","streamingBehavior":"followUp"}"#
 
 test "RPC: commands run beside each other and beside an answer, and what stops that leaves them alone" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
@@ -70,6 +72,15 @@ test "RPC: commands run beside each other and beside an answer, and what stops t
                 "2 started|agent_start|agent_settled|3 ok|4 handled|1 handled|5 handled"),
             ("in an answer", [asks_beside(1, "wait", ""), asks_beside(2, "/quick", begun), asks_beside(3, "hi", replied_to(2)), asks_beside(4, ABORT, replied_to(3)), asks_beside(5, "/bye", replied_to(4))].to_vec(),
                 "1 started|agent_start|2 handled|3 error|agent_settled|4 ok|5 handled"),
+            ("stop, then queue at once", [asks_beside(1, "wait", ""), asks_beside(2, ABORT, begun), asks_beside(3, QUEUED, begun), asks_beside(4, "/bye", replied_to(2))].to_vec(),
+                "1 started|agent_start|3 queued|agent_settled|2 ok|4 handled"),
+            ("queue, then stop", [asks_beside(1, "wait", ""), asks_beside(2, QUEUED, begun), asks_beside(3, ABORT, replied_to(2)), asks_beside(4, "/bye", replied_to(3))].to_vec(),
+                "1 started|agent_start|2 queued|agent_settled|3 ok|4 handled"),
+            ("stop twice", [asks_beside(1, "wait", ""), asks_beside(2, ABORT, begun), asks_beside(3, ABORT, begun), asks_beside(4, "/bye", replied_to(3))].to_vec(),
+                "1 started|agent_start|agent_settled|2 ok|3 ok|4 handled"),
+            // pi answers this one before the prompt, and goes on with that.
+            ("stop before it began", [asks_beside(1, "wait", ""), asks_beside(2, ABORT, ""), asks_beside(3, "/bye", replied_to(2))].to_vec(),
+                "1 started|agent_start|agent_settled|2 ok|3 handled"),
             ("its own prompt", [asks_beside(1, "/says", ""), asks_beside(2, "/bye", replied_to(1))].to_vec(),
                 "agent_start|agent_settled|1 handled|2 handled"),
         ] {
@@ -82,15 +93,13 @@ test "RPC: commands run beside each other and beside an answer, and what stops t
 
 test "RPC: a command that nothing can wake any more doesn't hold the end" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
-        let waits = "serum: Extension error (/held): It waits for something Serum doesn't have yet\n"
+        let waits = "/held It waits for something Serum doesn't have yet"
         // The client is gone.
         let (heard, told) = beside_rpc([asks_beside(1, "/held", "")], true)?
-        std.test.assert_eq_str("gone", "$heard $told", "1 handled $waits")
-        // An extension wants to quit, and the client would stay.
-        let (heard, told) = beside_rpc([asks_beside(1, "/held", ""), asks_beside(2, "/bye", "")], false)?
-        // Both end at about the same time.
-        assert heard == "2 handled|1 handled" || heard == "1 handled|2 handled"
-        std.test.assert_eq_str("quits", told, waits)
+        std.test.assert_eq_str("gone", "$heard $told", "$waits|1 handled ")
+        // An extension wants to quit, and the client would stay. Both end at about the same time.
+        let (heard, _) = beside_rpc([asks_beside(1, "/held", ""), asks_beside(2, "/bye", "")], false)?
+        assert heard.contains("$waits|") && heard.contains("1 handled") && heard.contains("2 handled")
     }
 }
 
@@ -103,6 +112,17 @@ test "RPC: an export in the middle of a conversation has what was said so far" {
         let (heard, told) = beside_rpc([asks_beside(1, "go on", ""), asks_beside(2, export, "{\"type\":\"agent_start\"")], true, .Some(temp.path().clone()))?
         std.test.assert_eq_str("export", "$heard $told", "1 started|agent_start|agent_settled|2 ok ")
         assert std.sys.Fs.read_text(page)?.len() > 100_000
+    }
+}
+
+/// Always the same short answer.
+layer serum.ai.Wire.SameReply: serum.ai.Wire {
+    fn send(_request: serum.ai.WireRequest, _stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        on_head(serum.ai.WireHead { status: 200 })
+        for chunk in canned_text_turn() {
+            let _ = on_event(http.SseEvent { data: chunk.replace("data: ", "").trim() })
+        }
+        serum.ai.WireOutcome { status: 200 }
     }
 }
 
@@ -178,5 +198,31 @@ test "RPC: the next prompt may come as soon as the client hears that the one bef
             std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
         }
         std.test.assert_eq_str("one after the other", heard_beside(out)?, "1 handled|2 handled|3 started|agent_start|agent_settled|4 handled|5 started|agent_start|agent_settled")
+    }
+}
+
+test "RPC: what goes wrong in an extension is told with its path and the event, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let steps = [asks_beside(1, "/bad", ""), asks_beside(2, "/plain", replied_to(1)), asks_beside(3, "/bus", replied_to(2)), asks_beside(4, "go on", replied_to(3)), asks_beside(5, "/twice", "{\"type\":\"agent_settled\""), asks_beside(6, "/bye", replied_to(5))].to_vec()
+        let out = provide { std.sys.Stdio.Capture, RpcInput.Once(steps, false), std.sys.Signals.Test, serum.ai.Wire.SameReply, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+            assert run_rpc(TalkArgs { no_session: true, no_mcp: true, extension: ["packages/extensions/fixtures/wrong.ts"] })? == 0
+            assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+            std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        }
+        let told: Vec<str> = []
+        for line in out.lines() {
+            let row = std.json.Value.parse(line)?
+            if serum.ai.field_text(row, "type") == .Some("extension_error") {
+                let path = serum.ai.field_text(row, "extensionPath") ?? ""
+                told.push("${if path.ends_with("/wrong.ts") { "it" } else { path }} ${serum.ai.field_text(row, "event") ?? ""}: ${serum.ai.field_text(row, "error") ?? ""}")
+            }
+        }
+        for want in [
+            "it session_start: no session_start", "command:bad command: no command", "command:plain command: only text", "it events:bus: no bus", "it input: no input", "it prepare_loadout: no loadout",
+            "it before_agent_start: no before_agent_start", "it agent_start: no agent_start", "it context: no context", "it before_provider_request: no before_provider_request", "it agent_settled: no agent_settled",
+            "<runtime> send_user_message: Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.", "it session_shutdown: no session_shutdown",
+        ] {
+            if !told.contains(want) { std.test.assert_eq_str("told", std.text.join(told, "\n"), want) }
+        }
     }
 }
