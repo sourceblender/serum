@@ -1,0 +1,102 @@
+/// Tests for a chat that starts without a model, and gets one from its first login (pi
+/// `test/suite/regressions/7027-credential-refresh-hang.test.ts` and `modes/interactive/interactive-mode.ts`).
+namespace serum
+
+const GROQS: str = "openai/gpt-oss-120b"
+
+/// What the first login with `provider` leads to, the model of the conversation after that, and how often someone was asked
+/// for a list. `answer` is what they get.
+fn logs_in_first(provider: str, models: str = NO_PROVIDERS, settings: str = "{}", answer: serum.ai.Fetched = serum.ai.Fetched { failure: .Some("down") }, stops: bool = false) -> (str, str, u64) needs { serum.extensions.JsSys, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.json.Bad, NoTalk } {
+    let home = std.r#test.TempDir.with_prefix("serum-first")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "models.json"), models)?
+    std.sys.write_text(std.path.join(folder, "settings.json"), settings)?
+    let env = std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin")])?
+    let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let script = serum.ai.wire_script_turns([])
+    defer std.sync.Shared.release_mutex(move script)
+    provide {
+        std.sys.Env.Fixed(env.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned([answer.clone()], asked.share()), serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None,
+        serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.Live(LiteLLMConfig {}, serum.extensions.no_extensions(), env), Config.Fixed(LiteLLMConfig {}), Show.Afterwards,
+    } {
+        let talk = open_talk(RunOptions { no_mcp: true, session: SessionAsk { unsaved: true }, may_lack_model: true, mode: "tui" })?
+        let before = talk.lacks_model ?? "has one"
+        std.test.assert_msg(before.contains("Use /login to log in to a provider") && !before.contains("LITELLM_"), before)
+        std.sys.write_text(std.path.join(folder, "auth.json"), "{\"$provider\":{\"type\":\"api_key\",\"key\":\"k\"${if provider == "own" { ",\"origins\":[\"https://a.test\"]" } else { "" }}}}")?
+        talk.accounts_changed(provider)
+        let cancel = std.tasks.CancelSource.new()
+        defer cancel.close()
+        let interrupt = Interrupt.for_token(cancel.token())
+        defer { let _ = interrupt.close() catch { std.sys.IoError { .. } => .None } }
+        if stops { cancel.cancel() }
+        let said = match talk.first_model(provider, mut interrupt, cancel) {
+            .Told(text) => text.clone(),
+            .ModelFailed(text) => "failed: $text",
+            .ModelChosen { notice, .. } => notice.clone(),
+            _ => "something else",
+        }
+        if talk.lacks_model.is_none() {
+            let saved = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(folder, "settings.json"))?)?
+            std.test.assert_eq_str("saved", "${saved_text(saved, "defaultProvider")}/${saved_text(saved, "defaultModel")}", "${talk.model.provider}/${talk.model.id}")
+        }
+        (said, if talk.lacks_model.is_some() { "none" } else { "${talk.model.provider}/${talk.model.id}" }, asked.with_mutex { all => all.len() })
+    }
+}
+
+test "the first login chooses the model the provider is known for, or the one that was saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let written = "{\"providers\":{\"groq\":{\"models\":[{\"id\":\"mine\"},{\"id\":\"$GROQS\"}]}}}"
+        let gone = "{\"defaultProvider\":\"groq\",\"defaultModel\":\"gone\"}"
+        let listed = serum.ai.Fetched { status: 200, body: FIRST_LIST.replace("\"b\"", "\"$GROQS\"") }
+        let cases: Vec<((str, str, u64), str)> = [
+            // With the model in a list that's there, nobody is asked.
+            (logs_in_first("groq", written)?, "$GROQS, asked 0"),
+            (logs_in_first("groq", written, "{\"defaultProvider\":\"groq\",\"defaultModel\":\"mine\"}")?, "mine, asked 0"),
+            // One that was saved and is gone, or that someone else has, doesn't count.
+            (logs_in_first("groq", written, gone)?, "$GROQS, asked 0"),
+            (logs_in_first("groq", written, gone.replace("groq", "xai").replace("gone", "mine"))?, "$GROQS, asked 0"),
+            // Else its list is looked for first.
+            (logs_in_first("groq", NO_PROVIDERS, "{}", listed)?, "$GROQS, asked 1"),
+        ]
+        for (got, want) in cases {
+            let model = want.split(", ")[0].clone()
+            std.test.assert_eq_str("chosen", "${got.0}; ${got.1}, asked ${got.2}", "Selected groq/$model; groq/$want")
+        }
+    }
+}
+
+test "a first login without a model to choose says why, and what to do" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let own = "{\"providers\":{\"own\":{\"baseUrl\":\"https://a.test/v1\",\"api\":\"openai-completions\",\"apiKey\":\"$$NOT_SET\",\"models\":[{\"id\":\"m\"}]}}}"
+        let cases: Vec<((str, str, u64), str)> = [
+            (logs_in_first("groq")?, "No models are available for groq. Its list could not be refreshed. Use /model to choose one."),
+            (logs_in_first("groq", NO_PROVIDERS, "{}", serum.ai.Fetched { status: 200, body: FIRST_LIST })?, "The default model of groq, $GROQS, isn't available. Use /model to choose one."),
+            (logs_in_first("own", own)?, "No default model is known for own. Use /model to choose one."),
+            (logs_in_first(LLAMA)?, "Use /model to choose a llama.cpp model."),
+            (logs_in_first("groq", NO_PROVIDERS, "{}", serum.ai.Fetched { failure: .Some("stopped") }, true)?, "failed: Model selection cancelled"),
+        ]
+        for (got, want) in cases {
+            std.test.assert_eq_str("said", got.0, want)
+            std.test.assert_eq_str("model", got.1, "none")
+        }
+    }
+}
+
+test "a chat without a model opens, says how to get one, and goes on after the login" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-first-chat")?
+        defer { let _ = try home.close() }
+        let folder = std.path.join(home.path(), ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "models.json"), "{\"providers\":{\"groq\":{\"models\":[{\"id\":\"$GROQS\"}]}}}")?
+        let text = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone())])?) } {
+            let (shown, _, _) = served_until([.Prompt("hello"), .LogIn("groq"), .LogIn("groq"), .Prompt("again")], .None, "chat.ts", .Some([.Some(.Line("sk-typed")), .Some(.Line("sk-other"))]), LOOK_NS, "", LiteLLMConfig {})
+            std.text.join(shown, "|")
+        }
+        // The first prompt isn't sent, the last one is. Only the first login chooses.
+        std.test.assert_msg(text.contains(NOTHING_SET_UP) && text.contains("Saved API key for Groq.") && text.split("Selected groq/$GROQS").len() == 2 && text.split("reply: ").len() == 2, text)
+    }
+}

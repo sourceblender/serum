@@ -12,6 +12,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a

@@ -87,6 +87,9 @@ what is saved and forgets the one you pick. next to each provider it says how it
 `• not configured`, or `• stored key did not resolve` when a saved `!command` or `$NAME` gives nothing. enter the same command
 again and it's run again.
 
+`serum` also opens with nothing set up. after your first `/login` it picks a model of that provider: the one you saved as
+your default, or else the one the provider is known for. `/model` changes it. only LiteLLM needs a restart first.
+
 - a saved key goes before the ones in `models.json` and the environment. `serum auth logout groq` forgets it.
 - it's in `~/.serum/agent/auth.json`, as plain text that only you can read. it's the format of Pi's file.
 - want it somewhere safer? type `$NAME` for a variable, or `!command` for a password manager, such as
