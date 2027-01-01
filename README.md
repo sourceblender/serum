@@ -53,28 +53,32 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
   empty wallet doesn't.
 - **hands.** `read`, `bash`, `edit` and `write`, available to the model during a run.
 - **Pi's JSONL events.** `--mode json`, for when your program wants to watch.
-- **a terminal view.** `serum chat "prompt"` shows one reply you can scroll.
+- **a terminal view.** `serum chat` is a conversation you can scroll. it lets you have more than one turn now.
 - **a model list.** `--list-models` shows what your keys can reach.
 - **picking the tools.** `grep`, `find` and `ls` stay off until you ask. `--tools +grep,-write` changes
   the defaults, `--tools read,grep,find,ls` replaces them, `--exclude-tools 'w*'` filters what's left,
-  and `--no-tools` takes everything away. for `serum run` only.
-
-- **memory.** `serum run` saves every conversation under `~/.serum/agent/sessions`. `-c` picks up the
+  and `--no-tools` takes everything away.
+- **memory.** every conversation is saved under `~/.serum/agent/sessions`. `-c` picks up the
   last one in this folder, `--session` any other, `--fork` a copy. `--no-session` leaves no witnesses.
-- **a long memory, summarized.** when a conversation is nearly too long for the model, `serum run` sums up
+- **a long memory, summarized.** when a conversation is nearly too long for the model, serum sums up
   the older part and carries on. so do we, most mornings.
 - **skills and prompt files.** write down once how you like a thing done, and the model reads it when it
   matters. `/name` turns into a prompt you got tired of typing.
 - **MCP servers.** put one in `~/.serum/agent/mcp.json`, program or web address, set it to `direct`, and the model
   has its tools. [how](docs/USING.md#give-it-an-mcp-server). `serum mcp list` shows what each one offers,
   and `serum mcp login` signs in to the ones that want a browser.
-
+- **extensions.** a TypeScript file can add tools and commands, or stop a tool call before it runs. they're
+  written the way Pi's are, and need no node. [how](docs/USING.md#give-it-a-tool-of-your-own).
+- **saved keys.** `serum auth login groq` keeps a key, so your shell doesn't have to. with `openai` it signs in
+  to your ChatGPT plan instead. nobody has tried that one with a real plan yet.
+  [how](docs/PROVIDERS.md#with-a-providers-own-key).
 - **RPC.** `--mode rpc` streams text prompts as JSONL and returns the conversation with `get_messages`. `set_steering_mode` and `set_follow_up_mode` say how messages wait, and save that in your settings. `get_available_models`, `set_model`, `cycle_model` and the same for thinking levels change who answers and how much they think. Wait for `agent_settled` before the next command.
 
 ## what doesn't, yet
 
-- **a second prompt in the terminal view.** you get one. choose well.
 - **most of Pi's other flags.** see tube.
+- **interrupting, politely.** you can't type to it while it answers in `serum chat`. Ctrl+C works. it isn't polite.
+- **taking a conversation with you.** no `/export` and no `/share`. it's all in a file, and the file is JSONL.
 
 ## try it
 
