@@ -1232,7 +1232,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. Twelve moves (without a summary, with the model's, with an extension's, to the first question, cancelled, with a
   handler that throws, with other instructions, with labels) told an extension the same in pi 1.12.0 and Serum, left the same
   conversation and asked the model the same.
-  - Not there yet: a reply that `session_tree` asks for starts with your next prompt, and `ctx.navigateTree()`.
+  - Not there yet: a reply that `session_tree` asks for starts with your next prompt.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **a command goes elsewhere in the tree**
+  (`ctx.navigateTree`), from pi's `navigateTree` in `core/agent-session.ts` and `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
+  Compared with pi 1.12.0 over RPC in 12 cases: what the extension hears and in which order, where the conversation is then, and the
+  entries of the session. To a question, a reply, the place it's at and one that doesn't exist, with a label, a summary and other
+  instructions, refused by a handler, twice at once, after a summary, and while a prompt of the command waits.
+  - Different: after `ctx.compact()` a move is refused until the summary is there. pi makes the move first if it's asked for right after.
+  - Different: once its command is over, or while `session_tree` is heard, a `ctx` that was kept can't move any more.
 - 2027-01-01 · `packages/extensions/runtime.blood`, **the system prompt outside of `before_agent_start`**, from pi's
   `getSystemPrompt`, `getSystemPromptOptions` and `_baseSystemPromptOptions` in `core/agent-session.ts` at `65caf26a5a`: the
   prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
