@@ -88,9 +88,11 @@ tool selection flags are available in `serum run`.
 
 Send `/scoped-models` to choose which models the cycle keys use. Enter toggles a
 model; Ctrl+A enables all, Ctrl+X clears the list, Ctrl+P toggles a provider,
-and Alt+Up/Down changes the order. Esc applies the choice to this conversation.
+and Alt+Up/Down changes the order. Esc applies a changed choice to this conversation
+and leaves an unchanged choice alone.
 Ctrl+S also saves it as `enabledModels` in your `settings.json` for new
-conversations. A search narrows the visible list without changing the choice.
+conversations. A search narrows the visible list; Ctrl+A and Ctrl+X then affect
+only matching models.
 
 ### branch a conversation
 

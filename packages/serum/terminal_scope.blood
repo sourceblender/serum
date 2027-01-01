@@ -8,12 +8,31 @@ struct ScopeScreen {
     query: tui.TextInputState = tui.TextInputState.multiline(),
     cursor: u64 = 0,
     rows_per_page: u64 = 1,
+    dirty: bool = false,
 }
 
 enum ScopeAction {
     Stay,
     Close,
     Apply { ids: Option<Vec<str>>, save: bool },
+}
+
+/// Keep the model and its thinking level from the scope that opened the picker.
+/// `available` is that opening snapshot, not a second catalog request at Apply.
+fn scope_after_picker(before: Vec<ScopedModel>, selected: Vec<str>, available: Vec<serum.ai.Model>) -> Vec<ScopedModel> {
+    let chosen: Vec<ScopedModel> = []
+    for name in selected {
+        for model in available {
+            if "${model.provider}/${model.id}" == name && !chosen.any({ one => is_model(one.model, model.provider, model.id) }) {
+                let thinking: Option<str> = .None
+                for old in before {
+                    if is_model(old.model, model.provider, model.id) { thinking = old.thinking.clone() }
+                }
+                chosen.push(ScopedModel { model: model.clone(), thinking })
+            }
+        }
+    }
+    chosen
 }
 
 fn scope_screen(names: Vec<str>, enabled: Option<Vec<str>>) -> ScopeScreen {
@@ -83,6 +102,21 @@ fn ScopeScreen.reorder(mut screen: ScopeScreen, name: str, up: bool) {
     screen.enabled = .Some(result)
 }
 
+fn ScopeScreen.enable_visible(mut screen: ScopeScreen) {
+    let names = screen.enabled.clone() ?? screen.names.clone()
+    for at in screen.visible {
+        let name = screen.names[at]
+        if !names.contains(name) { names.push(name.clone()) }
+    }
+    screen.enabled = if names.len() == screen.names.len() { .None } else { .Some(names) }
+}
+
+fn ScopeScreen.clear_visible(mut screen: ScopeScreen) {
+    let targets = screen.visible.map { at => screen.names[at].clone() }
+    let names = screen.enabled.clone() ?? screen.names.clone()
+    screen.enabled = .Some(names.filter { one => !targets.contains(one) })
+}
+
 fn draw_scope(mut screen: ScopeScreen, notice: str, mut view: tui.View<ChatEvent>) {
     let height = view.height().to_u64()
     screen.rows_per_page = if height > 7 { height - 7 } else { 1 }
@@ -108,19 +142,19 @@ fn edit_scope(mut screen: ScopeScreen, event: terminal.Event, input: [u8]) -> Sc
     let selected = screen.current()
     let reordered = false
     if tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) {
-        return ScopeAction.Apply { ids: screen.enabled.clone(), save: false }
+        return if screen.dirty { ScopeAction.Apply { ids: screen.enabled.clone(), save: false } } else { .Close }
     }
     if tui.matches_chord(tui.chord('s', terminal.MOD_CTRL), event) {
         return ScopeAction.Apply { ids: screen.enabled.clone(), save: true }
     }
     if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
-        if screen.query.text().is_empty() { return ScopeAction.Apply { ids: screen.enabled.clone(), save: false } }
+        if screen.query.text().is_empty() { return if screen.dirty { ScopeAction.Apply { ids: screen.enabled.clone(), save: false } } else { .Close } }
         screen.query.clear()
         screen.search()
         return .Stay
     }
-    if tui.matches_chord(tui.chord('a', terminal.MOD_CTRL), event) { screen.enabled = .None; reordered = true }
-    else if tui.matches_chord(tui.chord('x', terminal.MOD_CTRL), event) { screen.enabled = .Some([]); reordered = true }
+    if tui.matches_chord(tui.chord('a', terminal.MOD_CTRL), event) { screen.enable_visible(); reordered = true }
+    else if tui.matches_chord(tui.chord('x', terminal.MOD_CTRL), event) { screen.clear_visible(); reordered = true }
     else if tui.matches_chord(tui.chord('p', terminal.MOD_CTRL), event) {
         if screen.current() is .Some(name) { screen.toggle_provider(name); reordered = true }
     } else if tui.matches_chord(tui.chord(terminal.KEY_UP, terminal.MOD_ALT), event) {
@@ -144,6 +178,7 @@ fn edit_scope(mut screen: ScopeScreen, event: terminal.Event, input: [u8]) -> Sc
     }
     // Toggling or moving a model can change the enabled-first order.
     if reordered {
+        screen.dirty = true
         screen.search()
         if selected is .Some(name) {
             for at in 0..screen.visible.len() {
@@ -159,7 +194,10 @@ fn scope_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], pr
     let .Some(scope_panel) = move panel else { return .None }
     match edit_scope(mut scope_panel, event, input) {
         .Stay => screen.scope_panel = .Some(move scope_panel),
-        .Close => screen.notice = "",
+        .Close => {
+            if screen.prompt.text().trim() == "/scoped-models" { screen.prompt.clear() }
+            screen.notice = ""
+        },
         .Apply { ids, save } => {
             if start_chat_command(.SetScope { ids, save }, prompts, active) {
                 screen.editing = false
@@ -197,4 +235,26 @@ test "scope picker reorders enabled models and saves only on Ctrl+S" {
     let back = terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }
     let .Apply { save: session_only, .. } = edit_scope(mut panel, back, []) else { fail std.Malformed { at: 0 } }
     assert !session_only
+}
+
+test "an unchanged scope closes without replacing its thinking levels" {
+    let panel = scope_screen(["house/beta", "house/gamma"], .Some(["house/beta"]))
+    let escape = terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }
+    assert edit_scope(mut panel, escape, []) is .Close
+    let beta = serum.ai.Model { provider: "house", id: "beta", name: "Beta" }
+    let gamma = serum.ai.Model { provider: "house", id: "gamma", name: "Gamma" }
+    let before: Vec<ScopedModel> = [ScopedModel { model: beta.clone(), thinking: .Some("high") }]
+    let chosen = scope_after_picker(before, ["house/beta"], [beta, gamma])
+    assert chosen.len() == 1
+    assert chosen[0].thinking == .Some("high")
+}
+
+test "scope bulk keys touch only models found by the search" {
+    let panel = scope_screen(["a/one", "a/two", "b/three"], .None)
+    panel.query.set_text("a/")
+    panel.search()
+    panel.clear_visible()
+    assert panel.enabled == .Some(["b/three"])
+    panel.enable_visible()
+    assert panel.enabled.is_none()
 }
