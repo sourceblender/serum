@@ -727,7 +727,7 @@ which has to be a project you trust. npm and git do the work, so you need them i
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
 
-for now serum uses a package's skills and prompt files. its extensions and themes aren't loaded yet, and there's no update.
+for now serum uses a package's skills and prompt files. its extensions and themes aren't loaded yet, and `serum update` only updates serum.
 
 ## ask other models from a script
 

@@ -8,10 +8,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C1 | todo | Installs on macOS and Linux with `curl -fsSL https://pi.dev/install.sh` piped to `sh`, on Windows with the install.ps1 script, with all dependencies pinned and updatable by `pi update`. | quickstart.md:7 | ca/package-command-paths | Installer scripts are outside the CLI; README adds that they can install Node.js; test covers only the managed update side |
+| C1 | different | Installs on macOS and Linux with `curl -fsSL https://pi.dev/install.sh` piped to `sh`, on Windows with the install.ps1 script, with all dependencies pinned and updatable by `pi update`. | quickstart.md:7 | ca/package-command-paths | Installer scripts are outside the CLI; README adds that they can install Node.js; test covers only the managed update side. `scripts/try_install.py`, on macOS and Linux. A release is one program, so there is nothing to pin and no Node.js. No Windows build |
 | C2 | todo | Installs from npm with `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` on Node.js 22.19 or newer, needing no dependency lifecycle scripts. | quickstart.md:7 | ca/package-distribution | Transitive dependencies are not pinned on this route; Node-specific |
 | C3 | todo | Installs from the Nix flake `github:earendil-works/pi/stable` or a version tag such as v1.0.0, building from source. | quickstart.md:7 | - | Updated with nix profile upgrade; pi update cannot do it |
-| C4 | todo | Uninstalls through npm uninstall, the installer's `Uninstall Pi` choice, or nix profile remove, always leaving ~/.pi/agent in place. | quickstart.md:120 | - | - |
+| C4 | different | Uninstalls through npm uninstall, the installer's `Uninstall Pi` choice, or nix profile remove, always leaving ~/.pi/agent in place. | quickstart.md:120 | - | `scripts/try_install.py`. `install.sh --uninstall`; npm and nix aren't ways to get serum |
 | C5 | todo | The published package runs the CLI from a bundled entry point and serves library imports from modular output. | - | ca/package-distribution | Node packaging detail |
 | C6 | todo | A packaged Bun binary restores its environment from /proc/self/environ when Bun starts with an empty process.env. | - | ca/restore-sandbox-env | Bun and Linux sandbox workaround |
 
@@ -156,10 +156,10 @@ See [README.md](README.md) for how to read and update a row.
 | C121 | todo | Ctrl+Z suspends Pi and restores the UI on resume, and shows a status message on Windows instead. | - | ca/interactive-mode-suspend | Unix job control |
 | C122 | todo | A lost terminal ends Pi with bounded session cleanup instead of a crash. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
 | C123 | todo | Queued stdout is written fully before exit, with a timeout when the reader never drains it. | - | ca/flush-stdout | - |
-| C124 | todo | An explicit `pi update` retries a transient version check, while the automatic check at start makes one request. | - | ca/version-check, ca/package-command-paths, ca/management-http | - |
+| C124 | matched | An explicit `pi update` retries a transient version check, while the automatic check at start makes one request. | - | ca/version-check, ca/package-command-paths, ca/management-http | `update_tests` |
 | C125 | todo | Shutdown waits for a token refresh in progress so the rotated credential is saved. | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | - |
 | C126 | todo | Shutdown during a tool call saves the aborted tool turn. | - | ca/suite/regressions/9124-runtime-dispose-tool-settlement | - |
-| C127 | todo | Checks pi.dev once for a newer version on interactive start and announces only newer releases. | environment-variables.md:75 | ca/version-check | Sends a Pi user agent with version, runtime and platform |
+| C127 | different | Checks pi.dev once for a newer version on interactive start and announces only newer releases. | environment-variables.md:75 | ca/version-check | Sends a Pi user agent with version, runtime and platform. `update_tests`. Asks GitHub's releases page, and only when the installer put serum there |
 | C128 | todo | Sends pi.dev requests with a Pi user agent string. | - | ca/pi-user-agent | - |
 | C129 | todo | Downloads missing managed helper tools at startup, showing status, and reports the cause when a download fails. | - | ca/tools-manager | Refuses x86-64 binaries on other architectures |
 | C130 | todo | Warns in the UI when the installation was changed or removed underneath a running Pi. | - | ca/config, ca/interactive-mode-bug-report-hint | - |
@@ -194,16 +194,16 @@ See [README.md](README.md) for how to read and update a row.
 | C144 | matched | `pi list` shows configured packages, including project ones only when the project is trusted. | cli.md:262, packages.md:7 | ca/package-command-paths | `packages_command_tests` |
 | C145 | todo | `pi config` opens a screen to enable or disable package resources and built-in extensions, with Tab switching between user and project scope. | cli.md:262, packages.md:118 | ca/package-command-paths, ca/config-selector, ca/config-selector-keybindings | - |
 | C146 | todo | `pi config --local` starts with project overrides and cycles each resource between inherit, on and off. | packages.md:118 | ca/package-command-paths | - |
-| C147 | todo | `pi update`, also `--self`, `self` or `pi`, updates Pi itself through the installer, npm, pnpm, yarn or bun install that owns it. | cli.md:273, cli.md:299 | ca/package-command-paths, ca/config | - |
+| C147 | different | `pi update`, also `--self`, `self` or `pi`, updates Pi itself through the installer, npm, pnpm, yarn or bun install that owns it. | cli.md:273, cli.md:299 | ca/package-command-paths, ca/config | `update_tests`, `scripts/try_install.py`. Only the installer's own installs update themselves, because there are no others |
 | C148 | todo | `pi update --extensions` updates every unpinned installed package, batching npm and running git updates in parallel. | cli.md:273, packages.md:7 | ca/package-manager, ca/git-update | - |
 | C149 | todo | `pi update <source>`, alias `--extension <source>`, updates one package and suggests the configured name when the npm or git prefix is missing. | cli.md:273, cli.md:299 | ca/package-command-paths, ca/package-manager | - |
 | C150 | todo | `pi update --models` refreshes only model catalogs, warns about a stale login, fails on other errors and rejects other targets. | cli.md:273 | ca/package-command-paths | - |
 | C151 | todo | `pi update --all` updates Pi and all installed packages. | cli.md:273 | - | - |
-| C152 | todo | `pi update --force` reinstalls Pi when the update includes Pi. | cli.md:273 | - | - |
-| C153 | todo | `pi update --force` on an installer-managed install is refused with exit status 1. | - | ca/package-command-paths | Disagrees with cli.md, which states no exception for --force |
-| C154 | todo | Refuses to self-update an install owned by an unknown wrapper such as Nix, or one it cannot write to. | cli.md:273 | ca/config | - |
+| C152 | different | `pi update --force` reinstalls Pi when the update includes Pi. | cli.md:273 | - | `update_tests`. Refused, as in C153 |
+| C153 | matched | `pi update --force` on an installer-managed install is refused with exit status 1. | - | ca/package-command-paths | Disagrees with cli.md, which states no exception for --force. `update_tests` |
+| C154 | matched | Refuses to self-update an install owned by an unknown wrapper such as Nix, or one it cannot write to. | cli.md:273 | ca/config | `update_tests`. An install it can't write to fails in install.sh and keeps the old version |
 | C155 | todo | PI_SELF_UPDATE_COMMAND or selfUpdateCommand replaces self-update, filling {packageName}, {version} and {installSpec}, and runs only when a newer release exists. | cli.md:273 | ca/config, ca/package-command-paths | Sub-heading `Custom update command` is level 4 |
-| C156 | todo | Installer-managed updates are staged and switched atomically, keep the old release on failure, reject concurrent updates and clean up old releases. | - | ca/package-command-paths | - |
+| C156 | matched | Installer-managed updates are staged and switched atomically, keep the old release on failure, reject concurrent updates and clean up old releases. | - | ca/package-command-paths | `scripts/try_install.py` |
 | C157 | todo | Self-update follows a renamed npm package and warns when the `pi` on PATH does not report the new version. | - | ca/package-command-paths, ca/config | - |
 | C158 | todo | `pi update` never asks for project trust and uses only a saved decision. | - | ca/package-command-paths | - |
 | C159 | todo | `-a` and `-na` trust or ignore project files for one package command. | cli.md:299 | ca/package-command-paths | Done for install, remove and list; update and config are missing |
@@ -547,7 +547,7 @@ See [README.md](README.md) for how to read and update a row.
 | C427 | todo | PI_CODING_AGENT_SESSION_DIR sets session storage, below --session-dir. | environment-variables.md:75 | - | - |
 | C428 | todo | PI_PACKAGE_DIR overrides the package directory for Nix or Guix store paths. | environment-variables.md:75 | ca/package-command-paths | - |
 | C429 | todo | PI_OFFLINE disables startup requests to pi.dev, and also package installs and update checks. | environment-variables.md:75, packages.md:7 | ca/package-manager, ca/package-command-paths | - |
-| C430 | todo | PI_SKIP_VERSION_CHECK disables only the version check at start, not explicit `pi update` checks. | environment-variables.md:75 | ca/version-check, ca/package-command-paths | - |
+| C430 | matched | PI_SKIP_VERSION_CHECK disables only the version check at start, not explicit `pi update` checks. | environment-variables.md:75 | ca/version-check, ca/package-command-paths | `update_tests`, with SERUM_SKIP_VERSION_CHECK |
 | C431 | todo | PI_SELF_UPDATE_COMMAND sets the update command, split on whitespace, above the setting. | environment-variables.md:75 | ca/config, ca/package-command-paths | - |
 | C432 | matched | PI_CODEMODE_MAX_WORKERS limits codemode workers alive at once, default 2, ignoring invalid values and queueing the rest. | environment-variables.md:75 | ca/codemode-worker-admission | `SERUM_CODEMODE_MAX_WORKERS`, W448 |
 | C433 | matched | PI_CACHE_RETENTION=long asks for extended prompt caching where supported. | environment-variables.md:75 | ai/cache-retention, ca/cache-warmer | `SERUM_CACHE_RETENTION`, M516 |
