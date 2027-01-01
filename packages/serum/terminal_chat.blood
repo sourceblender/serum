@@ -47,8 +47,8 @@ enum ChatEvent {
     Asked(serum.extensions.Question),
     /// Nobody waits any more for the answer to the question with this ID.
     Withdrawn(str),
-    /// An extension's text for the bottom of the screen has changed, or is gone.
-    Status { key: str, text: Option<str> },
+    /// An extension changes what is on the screen.
+    Extras(serum.extensions.Shown),
     /// Something was printed that isn't part of the conversation.
     Printed(str),
     ModelChosen { provider: str, id: str },
@@ -97,8 +97,7 @@ struct ChatScreen {
     next_session: Option<str> = .None,
     editing: bool = false,
     notice: str = "",
-    /// What extensions say at the bottom, by key.
-    statuses: Vec<(str, str)> = [],
+    extras: ScreenExtras = ScreenExtras {},
     /// To be sent, or opened, when the extensions have started.
     first: str = "",
     /// The user left while something was still running.
@@ -148,8 +147,12 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let width = if cols > 2 { cols - 2 } else { 1u64 }
     let rows = view.height().to_u64()
     let reserved = if question.is_some() { 11u64 } else if screen.editing { 7u64 } else { 4u64 }
-    let reserved = if screen.statuses.is_empty() { reserved } else { reserved + 1 }
-    let height = if rows > reserved { rows - reserved } else { 0u64 }
+    let reserved = if screen.extras.statuses.is_empty() { reserved } else { reserved + 1 }
+    // Widgets take their rows from the conversation, never from the prompt or a question.
+    let room = if rows > reserved { rows - reserved } else { 0u64 }
+    let above = screen.extras.widget_rows(false, width, room)
+    let below = screen.extras.widget_rows(true, width, room - above.len())
+    let height = room - above.len() - below.len()
     screen.page_rows = std.num.max<u64>(1, height)
     screen.questions.per_page = std.num.max<u64>(1, std.num.min<u64>(5, if rows > 9 { rows - 9 } else { 1 }))
     let lines: Vec<str> = []
@@ -195,6 +198,9 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         for at in first..end {
             body.text_untrusted(lines[at])
         }
+        for line in above {
+            body.text_untrusted(line)
+        }
         if question is .Some(asked) {
             body.rich(.{}) { mut line =>
                 line.span("Question from ", .{ bold: true })
@@ -234,6 +240,9 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             screen.prompt.sync_scroll(width.to_u16(), 3)
             tui.text_input_themed(mut body, "prompt", mut screen.prompt, "Type a prompt", tui.TextInputOptions { height: .Fixed(3) })
         }
+        for line in below {
+            body.text_untrusted(line)
+        }
         // The question has its own keys. The run's footer would contradict them.
         if question.is_none() {
             if !screen.notice.is_empty() {
@@ -241,30 +250,13 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             } else if screen.editing {
                 body.text("Enter to send · Alt+Enter for newline · Ctrl+C to clear · Esc to close", .{ dim: true })
             } else {
-                body.text("Running · Esc or Ctrl+C to cancel · PgUp/PgDn", .{ dim: true })
+                body.text(screen.extras.working_line(), .{ dim: true })
             }
         }
-        if !screen.statuses.is_empty() {
-            body.text(screen.status_line(width), .{ dim: true })
+        if !screen.extras.statuses.is_empty() {
+            body.text(screen.extras.status_line(width), .{ dim: true })
         }
     }
-}
-
-fn ChatScreen.set_status(mut screen: ChatScreen, key: str, text: Option<str>) {
-    screen.statuses = screen.statuses.filter { status => status.0 != key }
-    if text is .Some(now) {
-        screen.statuses.push((key.clone(), now.clone()))
-        std.sort.sort_by_key(mut screen.statuses) { status => status.0.clone() }
-    }
-}
-
-/// What extensions say at the bottom: one line, by key (pi `components/footer.ts`).
-fn ChatScreen.status_line(screen: ChatScreen, width: u64) -> str {
-    let texts = screen.statuses.map { status =>
-        let words = status.1.replace("\r", " ").replace("\n", " ").replace("\t", " ").split(" ").filter { word => !word.is_empty() }
-        std.text.join(words, " ")
-    }
-    ui.tokens.fit(terminal.sanitize(std.text.join(texts, " ")), width, ui.tokens.Cut.Right)
 }
 
 fn start_chat_command(command: ChatCommand, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> bool {
@@ -397,7 +389,9 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.Asked(question) => screen.questions.ask(question),
         ChatEvent.Withdrawn(id) => screen.questions.withdraw(id),
-        ChatEvent.Status { key, text } => screen.set_status(key, text),
+        ChatEvent.Extras(.PromptText(text)) => screen.prompt.set_text(text),
+        ChatEvent.Extras(.Pasted(text)) => { let _ = screen.prompt.paste(text.replace("\t", "    ")) },
+        ChatEvent.Extras(shown) => screen.extras.keep(shown),
         ChatEvent.Printed(text) => screen.transcript.rows.push(TranscriptRow.Note(text)),
         ChatEvent.ModelChosen { provider, id } => {
             finish_tree_command(mut screen, active)
@@ -674,14 +668,12 @@ fn pass_on(extensions: serum.extensions.Extensions, output: std.sync.Sink<ChatEv
                     open.push(question.id.clone())
                     if !dark { send_chat_event(.Asked(question.clone()), output, waker) }
                 },
-                .Status { key, text } => {
-                    send_chat_event(.Status { key: key.clone(), text: text.clone() }, output, waker)
-                },
                 .Withdrawn(id) => {
                     open = open.filter { one => one != id }
                     // Even in the dark: it may be about a question from before.
                     send_chat_event(.Withdrawn(id.clone()), output, waker)
                 },
+                _ => send_chat_event(.Extras(shown.clone()), output, waker),
             }
         }
         while replies.try_recv() is .Ok((id, reply)) {
@@ -907,6 +899,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
             { mut screen, mut view => draw_chat(mut screen, mut view) },
             { mut screen, move event =>
                 let begun = event is .Begun
+                if event is .Extras(.Title(text)) { set_window_title(text) }
                 let action = show_tree_event(mut screen, move event, active)
                 if begun { send_first(mut screen, folders, prompt_sink, active) }
                 action
@@ -944,6 +937,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
             },
         )
         cancel_chat(active)
+        if state.extras.titled { set_window_title("Serum") }
         if state.left_early {
             std.sys.Stdio.eprintln("serum: waiting for something that is still running. Ctrl+C ends it.")
         }

@@ -549,16 +549,16 @@ See [README.md](README.md) for how to read and update a row.
 | W399 | todo | Dialogs report Pi as blocked on a question, permission or login to the terminal | extensions.md:2852 | ca/interactive-mode-extension-dialogs, ca/startup-ui-program-status | terminal escape OSC 7501 |
 | W400 | todo | Several dialogs opened at once are stacked and all get answered | - | ca/interactive-mode-extension-dialogs | - |
 | W401 | matched | `ctx.ui.setStatus()` shows a keyed text in the footer | extensions.md:2932 | - | Serum: `status: extensions keep texts at the bottom, by key, until they take them away` |
-| W402 | todo | `ctx.ui.setWorkingMessage()` changes the text shown while the agent works | extensions.md:2932 | - | - |
-| W403 | todo | `ctx.ui.setWorkingVisible()` hides or shows the working row | extensions.md:2932 | - | - |
+| W402 | matched | `ctx.ui.setWorkingMessage()` changes the text shown while the agent works | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
+| W403 | matched | `ctx.ui.setWorkingVisible()` hides or shows the working row | extensions.md:2932 | - | Serum: `widgets: the words of an extension while it works` |
 | W404 | todo | `ctx.ui.setWorkingIndicator()` changes or removes the working animation | extensions.md:2932 | - | - |
 | W405 | todo | `ctx.ui.setHiddenThinkingLabel()` changes the label for hidden thinking | extensions.md:2932 | ca/assistant-message | - |
-| W406 | todo | `ctx.ui.setWidget()` shows lines or a component above or below the editor | extensions.md:2932 | ca/plan-mode-extension | - |
+| W406 | todo | `ctx.ui.setWidget()` shows lines or a component above or below the editor | extensions.md:2932 | ca/plan-mode-extension | Serum: lines work, `widgets: lines stay above and below the prompt, ten of each at most`. Components are missing |
 | W407 | todo | `ctx.ui.setFooter()` replaces the footer | extensions.md:2932 | - | - |
 | W408 | todo | `ctx.ui.setHeader()` replaces the startup header | extensions.md:2932 | - | - |
-| W409 | todo | `ctx.ui.setTitle()` sets the terminal title | extensions.md:2932 | - | - |
-| W410 | todo | `ctx.ui.setEditorText()` and `getEditorText()` write and read the prompt editor | extensions.md:2932 | - | - |
-| W411 | todo | `ctx.ui.pasteToEditor()` inserts text as a paste | extensions.md:2932 | - | - |
+| W409 | matched | `ctx.ui.setTitle()` sets the terminal title | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
+| W410 | todo | `ctx.ui.setEditorText()` and `getEditorText()` write and read the prompt editor | extensions.md:2932 | - | Serum: writing works, `extras: the title, the prompt and the words while it works`. Reading is missing |
+| W411 | matched | `ctx.ui.pasteToEditor()` inserts text as a paste | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
 | W412 | todo | `ctx.ui.onTerminalInput()` sees raw key input and can consume or change it | extensions.md:2932 | - | interactive mode only |
 | W413 | todo | `ctx.ui.getToolsExpanded()` and `setToolsExpanded()` read and set whether tool output is expanded | extensions.md:2932 | ca/interactive-mode-status | - |
 | W414 | todo | `ctx.ui.addAutocompleteProvider()` wraps editor suggestions and can add trigger characters | extensions.md:3044 | ca/interactive-mode-status | - |

@@ -299,7 +299,19 @@ question. your draft stays in the editor, and a second question waits its turn. 
 disappears without taking an answer from you.
 
 `ctx.ui.setStatus("build", "3 of 12")` keeps a text at the bottom of the screen. call it again to change it, or with
-`undefined` to take it away.
+`undefined` to take it away. there is more of that kind:
+
+```ts
+pi.on("session_start", (_, ctx) => {
+  ctx.ui.setWidget("plan", ["1. look", "2. fix"]); // above your prompt. { placement: "belowEditor" } puts it below
+  ctx.ui.setTitle("serum: fixing things");
+  ctx.ui.setWorkingMessage("Thinking hard");
+});
+pi.registerCommand("again", {
+  description: "puts a prompt in the editor, for you to change or send",
+  handler: async (_, ctx) => ctx.ui.setEditorText("try that again, but slower"),
+});
+```
 
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 

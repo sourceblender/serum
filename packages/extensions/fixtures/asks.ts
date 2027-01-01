@@ -25,6 +25,26 @@ export default function (pi: any) {
 		ctx.ui.setStatus("c", undefined);
 		if (what === "again") ctx.ui.setStatus("a", "changed");
 	});
+	command("widgets", (what: string, ctx: any) => {
+		ctx.ui.setWidget("under", ["below"], { placement: "belowEditor" });
+		ctx.ui.setWidget("plan", ["one", "", "two"]);
+		ctx.ui.setWidget("gone", ["gone"]);
+		ctx.ui.setWidget("gone", undefined);
+		ctx.ui.setWidget("long", Array.from({ length: 30 }, (_, at) => `line ${at}`));
+		if (what === "component") ctx.ui.setWidget("long", () => ({}));
+	});
+	command("prompt", (_: string, ctx: any) => {
+		ctx.ui.setTitle("my title");
+		ctx.ui.setWorkingMessage("Thinking hard");
+		ctx.ui.setEditorText("old");
+		ctx.ui.setEditorText("dear ");
+		ctx.ui.pasteToEditor("Ada\tL");
+	});
+	command("working", (what: string, ctx: any) => {
+		ctx.ui.setWorkingMessage("Thinking hard");
+		if (what === "hidden") ctx.ui.setWorkingVisible(false);
+		if (what === "default") ctx.ui.setWorkingMessage();
+	});
 	pi.on("session_before_switch", async (event: any, ctx: any) =>
 		event.targetSessionFile.includes("ask") ? { cancel: !(await ctx.ui.confirm("Leave?", "")) } : undefined);
 	pi.on("session_shutdown", async (_: any, ctx: any) => {
