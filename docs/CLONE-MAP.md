@@ -790,6 +790,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Direct providers still need a public address and TLS, unless the address is from this file.
   Not here yet: those settings, the display name of a provider (`name`), `oauth: "radius"`, and models for images and
   classifying.
+- 2026-12-31 — `serum` (`llama.blood`): **the models of a llama.cpp router**, from pi's `extensions/llama/` (`client.ts`,
+  `provider.ts`, `model-kind.ts`), with pi's own router catalog as a test (`test_data/pi_llama_router.json`).
+  `LLAMA_BASE_URL` and `LLAMA_API_KEY` are all it needs. Different on purpose:
+  - It's built in and not an extension, so there is nothing to turn off. Without an address nothing is asked.
+  - A loaded model that doesn't answer about its template stays in the list, thinking as it did before. In pi the whole
+    list fails.
+  - When the router doesn't say whether it loads models by itself, those that were usable stay, the reason is shown and
+    the saved list isn't replaced. pi drops them without a word.
+  - `LLAMA_API_KEY` only goes to the server of `LLAMA_BASE_URL`. An address in `models.json` is asked for its models too.
+  - The saved list belongs to one address and one key.
+  - An address that isn't `http://` or `https://` is named and doesn't stop the program.
+  Not here yet: `/login llama.cpp`, `/llama` with loading and downloading, and classifying.
 - 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
   login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
   Different on purpose:
