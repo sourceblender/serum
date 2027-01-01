@@ -1574,3 +1574,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
   - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions, `serum config`, and Tab for
     other folders in the list of `-r`.
+- 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
+  pickers. Pi 1.12.0 uses custom lists there. Serum maps a click to the existing Enter action
+  and retains its own paging and filtering.
