@@ -1189,6 +1189,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
   Which models take it is the same for all 459 that pi lists for this API, GitHub Copilot aside. Different from pi: a model of
   your own with `supportsMidConvoEffort` but without `forceAdaptiveThinking` thinks as hard as you chose. pi asks for `high`.
+- 2027-01-01 · `packages/serum/leaving.blood`, **extensions hear of moves in the tree**: `session_before_tree` and `session_tree`, from pi's
+  `navigateTree` in `core/agent-session.ts` and `collectEntriesForBranchSummary` in `core/compaction/branch-summarization.ts` at
+  `65caf26a5a`. Twelve moves (without a summary, with the model's, with an extension's, to the first question, cancelled, with a
+  handler that throws, with other instructions, with labels) told an extension the same in pi 1.12.0 and Serum, left the same
+  conversation and asked the model the same.
+  - Not there yet: a reply that `session_tree` asks for starts with your next prompt, and `ctx.navigateTree()`.
 - 2027-01-01 · `packages/extensions/runtime.blood`, **the system prompt outside of `before_agent_start`**, from pi's
   `getSystemPrompt`, `getSystemPromptOptions` and `_baseSystemPromptOptions` in `core/agent-session.ts` at `65caf26a5a`: the
   prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
