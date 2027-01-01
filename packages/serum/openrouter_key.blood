@@ -1,0 +1,60 @@
+/// serum — the list of OpenRouter models for the user's own key (pi `withPersonalizedCatalog` in
+/// `core/remote-catalog-provider.ts`). The key goes where a request with it would go, and nowhere else.
+namespace serum
+
+/// `catalog`, OpenRouter's, with only what the key may use. All of it stays when the key is a command, which isn't run for
+/// a list, and when whoever is at the address has no such list.
+fn Catalog.for_openrouter_key(catalog: Catalog, provider: serum.ai.Provider, file: ModelsFile, folder: Option<str>, refresh: Refresh, unreachable: std.Map<str, str>) -> Catalog needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let .Some(key) = openrouter_key(provider, file) else { return catalog.clone() }
+    let own = file.address_of(provider.id, "", "chat")
+    let url = "${if own.is_empty() { provider.base_url.clone() } else { own.clone() }}/models/user"
+    // Another key may use other models, so the saved list says whose it is.
+    let name = "$url#${key_mark(key, url)}"
+    let saved: Option<SavedList> = match folder { .Some(dir) => read_list(dir, name), .None => .None }
+    let now = serum.agent.now_ms()
+    let old = match saved { .Some(entry) => is_old(entry.tried_at, now), .None => true }
+    // When OpenRouter couldn't even give the list for everyone, it isn't made to fail twice.
+    if refresh == Refresh.Never || (refresh == Refresh.WhenOld && !old) || unreachable.lookup(host_of(url)).is_some() {
+        return catalog.narrowed(saved)
+    }
+    let answer = serum.ai.Fetch.get(serum.ai.FetchRequest { url, api_key: key, allow_http: !own.is_empty(), allow_private_ips: !own.is_empty() }, .None)
+    let fresh = SavedList { url: name, etag: "", checked_at: now, tried_at: now, body: "" }
+    let why = if answer.failure is .Some(failure) { failure.clone() } else if answer.status == 200u16 {
+        fresh.body = answer.body.clone()
+        ""
+    } else if answer.status == 401u16 || answer.status == 403u16 || answer.status == 404u16 { "" } else { "OpenRouter model list request failed: ${answer.status}" }
+    if why.is_empty() {
+        let out = catalog.narrowed(.Some(fresh.clone()))
+        if out.failure is .Some(odd) { why = odd.clone() } else {
+            if folder is .Some(dir) { out.failure = write_list(dir, fresh) }
+            return out
+        }
+    }
+    // What was there stays, and isn't asked for again at once.
+    if folder is .Some(dir) && saved is .Some(entry) { let _ = write_list(dir, SavedList { tried_at: now, ..entry.clone() }) }
+    Catalog { failure: .Some(why), ..catalog.narrowed(saved) }
+}
+
+/// The key as it is sent, or nothing when only a request can find it.
+fn openrouter_key(provider: serum.ai.Provider, file: ModelsFile) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if !file.brought_for(provider.id).is_null() { return .None }
+    let written = file.key_for(provider.id)
+    if written.is_empty() {
+        let key = key_or_own(provider, file).key
+        return if key.is_empty() { Option.None } else { Option.Some(key) }
+    }
+    if written.starts_with("!") { return .None }
+    let vars = provide { std.sys.Env.Overlay(file.stored.of(provider.id).patch()) } { std.sys.Env.vars() }
+    let filled = try serum.mcp.filled_text(written, "", vars)
+    if filled is .Ok(key) && !key.is_empty() { .Some(key) } else { .None }
+}
+
+/// With what `list` leaves of it. Without one, or with an empty answer, that is everything.
+fn Catalog.narrowed(catalog: Catalog, list: Option<SavedList>) -> Catalog {
+    let .Some(entry) = list else { return catalog.clone() }
+    if entry.body.is_empty() { return catalog.clone() }
+    let models = serum.ai.openrouter_models_of_key(catalog.models, entry.body) catch {
+        serum.ai.DiscoveryFailed { message } => return Catalog { failure: .Some(message), ..catalog.clone() }
+    }
+    Catalog { models, ..catalog.clone() }
+}
