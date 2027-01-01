@@ -125,6 +125,69 @@ fn append_chat_lines(mut lines: Vec<str>, text: str, width: u64) {
     }
 }
 
+/// Pi's codemode row keeps the script, recent nested calls, and the script's own output together.
+/// Nested calls are never separate model tool calls, so they have no other place in the transcript.
+fn append_codemode_lines(mut lines: Vec<str>, tool: TranscriptTool, width: u64) {
+    append_chat_lines(mut lines, if tool.is_error { "codemode · failed" } else { "codemode" }, width)
+    let script: Vec<str> = []
+    append_chat_lines(mut script, tool.script, width)
+    for line in script.slice(0, std.num.min<u64>(10, script.len())) { lines.push(line.clone()) }
+    if script.len() > 10 { lines.push("… (${script.len() - 10} more script lines)") }
+
+    if tool.result is .Some(result) {
+        if result.details.get_view("calls") is .Some(calls) {
+            let nested: Vec<str> = []
+            let at: u64 = 0
+            while calls.at_view(at) is .Some(call) {
+                let name = if call.get_view("name") is .Some(value) { value.as_str() ?? "tool" } else { "tool" }
+                let args = if call.get_view("args") is .Some(value) { value.as_str() ?? "" } else { "" }
+                let status = if call.get_view("status") is .Some(value) { value.as_str() ?? "" } else { "" }
+                let icon = match status {
+                    "running" => "…",
+                    "ok" => "✓",
+                    "error" => "✗",
+                    "cancelled" => "⊘",
+                    _ => "·",
+                }
+                let duration: Option<u64> = if call.get_view("durationMs") is .Some(value) { value.as_u64() } else { .None }
+                let elapsed = if duration is .Some(ms) { " ${ms}ms" } else { "" }
+                nested.push("$icon $name${if args.is_empty() { "" } else { " $args" }}$elapsed")
+                at += 1
+            }
+            if nested.len() > 8 { lines.push("… (${nested.len() - 8} earlier calls)") }
+            for line in nested.slice(if nested.len() > 8 { nested.len() - 8 } else { 0u64 }, nested.len()) {
+                append_chat_lines(mut lines, line, width)
+            }
+        }
+        if !tool.running {
+            let content = if result.content.len() > 0 {
+                match result.content[0] {
+                    .Text { text } if text.starts_with("Script completed\nWall time ") || text.starts_with("Script failed\nWall time ") => result.content.slice(1, result.content.len()),
+                    _ => result.content.clone(),
+                }
+            } else { result.content.clone() }
+            let output: Vec<str> = []
+            append_chat_lines(mut output, serum.ai.user_block_text(content), width)
+            for line in output.slice(0, std.num.min<u64>(5, output.len())) { lines.push(line.clone()) }
+            if output.len() > 5 { lines.push("… (${output.len() - 5} more output lines)") }
+            if result.details.get_view("fullOutputPath") is .Some(path) {
+                append_chat_lines(mut lines, "Full output: ${path.as_str() ?? ""}", width)
+            }
+        }
+    }
+    if tool.running { lines.push("Elapsed: running") }
+    else if tool.duration_ms is .Some(ms) { lines.push("Took: ${ms}ms") }
+    else if tool.result is .Some(result) {
+        if result.content.len() > 0 {
+            if result.content[0] is .Text { text } {
+                for line in text.lines() {
+                    if line.starts_with("Wall time ") { lines.push(line.clone()) }
+                }
+            }
+        }
+    }
+}
+
 fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let question = screen.questions.current()
     if question.is_none() && screen.editing && screen.resume.is_some() {
@@ -173,10 +236,13 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                 append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
             },
             TranscriptRow.Tool(tool) => {
-                let title = if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }
-                append_chat_lines(mut lines, title, width)
-                if tool.result is .Some(result) {
-                    append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
+                if tool.name == "codemode" { append_codemode_lines(mut lines, tool, width) }
+                else {
+                    let title = if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }
+                    append_chat_lines(mut lines, title, width)
+                    if tool.result is .Some(result) {
+                        append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
+                    }
                 }
             },
             TranscriptRow.Note(text) => append_chat_lines(mut lines, text, width),
@@ -1172,4 +1238,81 @@ test "terminal tool rows show commands and paths live and after resume" {
     assert app.contains("edit · src/other.blood")
     assert app.contains("edit finished")
     assert screen.transcript.rows.len() == 4
+}
+
+test "codemode row shows script, nested progress and output in one place" {
+    let screen = ChatScreen {}
+    let app = tui.TestApp.new<ChatEvent>(72, 26)
+    let code = std.json.Value.parse(r#"{"code":"text('script body')"}"#)?
+    screen.transcript.apply(serum.agent.AgentEvent.ToolExecutionStart {
+        tool_call_id: "script", tool_name: "codemode", args: code,
+    })
+    screen.transcript.apply(serum.agent.AgentEvent.ToolExecutionUpdate {
+        tool_call_id: "script", tool_name: "codemode", args: std.json.Value.Null,
+        partial_result: serum.agent.AgentToolResult {
+            details: std.json.Value.parse(r#"{"calls":[{"id":"one","name":"read","args":"notes.txt","status":"running"}]}"#)?,
+        },
+    })
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("text('script body')")
+    assert app.contains("… read notes.txt")
+    assert app.contains("Elapsed: running")
+
+    let result = serum.agent.AgentToolResult {
+        content: [.Text { text: "Script completed\nWall time 0.4 seconds\nOutput:\n" }, .Text { text: "first line\nsecond line" }],
+        details: std.json.Value.parse(r#"{"calls":[{"id":"one","name":"read","args":"notes.txt","status":"ok","durationMs":37}],"fullOutputPath":"/tmp/full-script.txt"}"#)?,
+    }
+    screen.transcript.apply(serum.agent.AgentEvent.ToolExecutionEnd {
+        tool_call_id: "script", tool_name: "codemode", result: result.clone(), is_error: false, duration_ms: .Some(400),
+    })
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("✓ read notes.txt 37ms")
+    assert app.contains("first line") && app.contains("second line")
+    assert app.contains("Full output: /tmp/full-script.txt")
+    assert app.contains("Took: 400ms")
+    assert !app.contains("Script completed")
+    assert screen.transcript.rows.len() == 1
+
+    let saved: Vec<serum.ai.Message> = [
+        .Assistant(serum.ai.AssistantMessage { content: [.ToolCall {
+            id: "script", name: "codemode", arguments: std.json.Value.parse(r#"{"code":"text('again')"}"#)?, arguments_error: .None,
+        }] }),
+        .ToolResult(serum.ai.ToolResultMessage {
+            tool_call_id: "script", tool_name: "codemode", content: result.content, details: result.details,
+        }),
+    ]
+    reset_transcript(mut screen, saved)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("text('again')") && app.contains("Wall time 0.4 seconds")
+    assert app.contains("✓ read notes.txt 37ms")
+}
+
+test "codemode preview bounds long scripts, call lists and output at narrow width" {
+    let lines: Vec<str> = []
+    let calls = std.json.Value.parse(r#"{"calls":[{"name":"one","args":"first","status":"ok"},{"name":"two","args":"second","status":"error","error":"bad"},{"name":"three","args":"third","status":"cancelled"},{"name":"four","status":"ok"},{"name":"five","status":"ok"},{"name":"six","status":"ok"},{"name":"seven","status":"ok"},{"name":"eight","status":"ok"},{"name":"nine","status":"running"}]}"#)?
+    let tool = TranscriptTool {
+        id: "script", name: "codemode",
+        script: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven",
+        result: .Some(serum.agent.AgentToolResult {
+            content: [.Text { text: "Script completed\nWall time 1.0 seconds\nOutput:\n" }, .Text { text: "a\nb\nc\nd\ne\nf" }],
+            details: calls,
+        }),
+        running: false,
+    }
+    append_codemode_lines(mut lines, tool, 24)
+    let shown = std.text.join(lines, "|")
+    assert shown.contains("10 more") == false
+    assert shown.contains("1 more script lines")
+    assert !shown.contains("first") && shown.contains("second")
+    assert shown.contains("1 earlier calls")
+    assert shown.contains("… (1 more output lines)")
+    assert !shown.contains("Script completed") && shown.contains("Wall time 1.0 seconds")
+
+    let failed: Vec<str> = []
+    append_codemode_lines(mut failed, TranscriptTool {
+        id: "bad", name: "codemode", script: "throw Error('bad')", is_error: true, running: false,
+        result: .Some(serum.agent.AgentToolResult { content: [.Text { text: "Script error: bad" }] }),
+    }, 24)
+    let error_text = std.text.join(failed, "|")
+    assert error_text.contains("codemode · failed") && error_text.contains("Script error: bad")
 }
