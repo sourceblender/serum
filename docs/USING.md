@@ -229,6 +229,19 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
 
+when a conversation gets too long, its older part becomes a summary. `session_before_compact` lets you write it
+yourself, without asking the model:
+
+```ts
+pi.on("session_before_compact", ({ preparation }) => {
+  const { messagesToSummarize, firstKeptEntryId, tokensBefore } = preparation;
+  return { compaction: { summary: mySummary(messagesToSummarize), firstKeptEntryId, tokensBefore } };
+});
+```
+
+return `{ cancel: true }` to keep the conversation as it is, or nothing to have the model write it as usual.
+`session_compact` and `session_compact_failed` tell you how it went.
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
