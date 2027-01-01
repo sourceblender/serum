@@ -581,8 +581,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `codemode.mode` and `codemode.inlineBudget` (2027-01-01; pi `createCodemodeSection` and `prepareCodemodeLoadout` in
     `extensions/codemode/tool.ts`, `_installHiddenDeclarationsProjection` in `core/agent-session.ts`): ten conversations
     of three prompts with `only`, and four budgets, gave the same requests and answers as pi 1.12.0. As in pi the saved
-    conversation still has the tools that requests leave out. The budget only matters for tools of `direct` servers that
-    no provider takes, until extensions can say `exposure` for theirs.
+    conversation still has the tools that requests leave out.
   - `input` and `before_agent_start` (`packages/serum/prompt_events.blood`, `packages/extensions/prompt.blood`, ours; pi
     `agent-session.ts` `_runInputHandlers` and `_prepareRun`): 22 cases in pi 1.12.0 and Serum sent and saved the same.
     Four of pi's examples for them run unchanged and send the same. Handlers see a prompt that is made in JavaScript,
@@ -799,7 +798,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
     tools were found when the conversation was left. So `getActiveTools` can have these a little earlier than in pi.
   - `getAllTools` has no `powershell`, and with `--tools` that names no server tool it leaves out those of servers. pi
     lists them, but they can't be turned on there either.
-  Not here yet: `defaultActive` and `exposure` of an extension's own tools, and `/reload`.
+  Not here yet: `/reload`.
+- 2027-01-01 — **who can call a tool** (`serum.agent.Exposure` and `Namespace` in `packages/agent/types.blood`; pi
+  `_getCallableTools`, `_isDeclarable` and `_applyToolLoadout` in `core/agent-session.ts`, `prepareCodemodeLoadout` in
+  `extensions/codemode/tool.ts`, `searchAndLoad` in `extensions/tool-search/tool.ts`): `exposure`, `defaultActive`,
+  `namespace` and `annotations` of an extension's tools. Tools of servers now go the same way. Seventeen conversations
+  of three prompts were compared with pi 1.12.0. Different:
+  - `getAllTools` says `hidden` for an exposure that doesn't exist. pi repeats the word, and nobody can call it either.
+  Not here yet: `prepareLoadout`, `directCallError`, `reachesTools`, `ctx.executeTool` and `ctx.tools`, so an extension
+  can't write a tool like `codemode` of its own.
 - 2027-01-01 — `tool_search` (`packages/serum/tool_search.blood`; pi `extensions/tool-search/tool.ts` and
   `ensureDiscoveryActive` in `extensions/mcp/index.ts`): the model finds tools it wasn't offered, and has them from its
   next request on. Tools can now change in the middle of a reply, which pi does in `prepareNextTurnWithContext`

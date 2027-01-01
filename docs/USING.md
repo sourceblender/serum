@@ -298,6 +298,23 @@ the model has them from its next request on, in the middle of a reply too, and t
 come back to the conversation later, and it still has them. `pi.getActiveTools()` says which are on, and
 `pi.getAllTools()` which there are, with what they do and where each one is from.
 
+a tool can also say who may call it. put `exposure` next to its name:
+
+| `exposure` | The model | Scripts |
+|---|---|---|
+| `"direct"`, or nothing | while it's on | while it's on |
+| `"model-only"` | while it's on | never |
+| `"codemode"` | once it's turned on | always, and the prompt names it |
+| `"deferred"` | once it's turned on | always, and the prompt keeps quiet about it |
+| `"hidden"` | never | never |
+
+the last three take no room among the model's tools. it reaches the middle two from `codemode`, or finds them with
+`tool_search`. check the spelling: a word that isn't in the table hides the tool. `defaultActive: false` leaves a tool
+off until `--tools +name` or an extension turns it on.
+
+many tools? give those that belong together the same `namespace: { name, description, instructions, aliases }`. the
+prompt then has one line for all of them, and a script reads the rest with `api("name")`.
+
 when a conversation gets too long, its older part becomes a summary. `session_before_compact` lets you write it
 yourself, without asking the model:
 
