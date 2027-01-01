@@ -5,6 +5,8 @@ namespace serum.mcp
 /// How soon to look again whether a server is free.
 const FREE_AGAIN_NS: u64 = 2_000_000
 const SHORT_LOOK_NS: u64 = 1_000_000
+/// How soon a question is asked again when the server was too busy.
+const ASK_AGAIN_NS: u64 = 250_000_000
 /// How often a call looks for a connection that holds.
 const MOST_BEGINNINGS: u64 = 5
 /// How much of a server's description the model sees.
@@ -40,10 +42,26 @@ pub struct ServerState {
     /// It was tried at least once, so `error` says why there is no connection.
     pub was_tried: bool = false,
     pub needs_sign_in: bool = false,
+    /// It shares resources, and its settings don't hide it from the model.
     pub has_resources: bool = false,
     pub error: str = "",
     /// What the server says about itself.
     pub instructions: str = "",
+}
+
+/// Something to ask a server that changes nothing there, so it may be asked twice.
+pub struct Question {
+    pub method: str,
+    /// A JSON object.
+    pub params: str,
+    /// What it is about, such as the address of a resource. Servers at an address get it in a header, too.
+    pub about: str = "",
+}
+
+/// What is carried to a server.
+enum Message {
+    Call { tool: str, arguments: mcp.JsonObject },
+    Ask { question: Question },
 }
 
 /// What there is to know about the servers before one of them is started.
@@ -68,6 +86,8 @@ pub shareable service Fleet {
     /// what the server says about its progress, as far as there is room. A result that is an error comes back
     /// like any other.
     fn call(server: str, tool: str, args: str, steps: std.sync.Channel<str>, signal: Option<std.tasks.CancelToken>) -> mcp.client.ToolResult fails { Failed };
+    /// Asks `server` something, connecting first when there is no connection.
+    fn ask(server: str, question: Question, signal: Option<std.tasks.CancelToken>) -> std.json.Value fails { Failed };
     /// Ends every connection. Otherwise that happens when the layer ends.
     fn close(signal: Option<std.tasks.CancelToken>);
 }
@@ -93,6 +113,10 @@ pub layer Fleet.Live(plan: Plan): Fleet needs { std.sys.Clock, std.sys.Process, 
         call_tool(rooms, plan, server, tool, args, steps, signal)?
     }
 
+    fn ask(server: str, question: Question, signal: Option<std.tasks.CancelToken>) -> std.json.Value fails { Failed } {
+        ask_server(rooms, plan, server, question, signal)?
+    }
+
     fn close(signal: Option<std.tasks.CancelToken>) {
         close_all(rooms, signal)
     }
@@ -111,6 +135,10 @@ pub layer Fleet.None: Fleet {
     }
 
     fn call(server: str, tool: str, args: str, steps: std.sync.Channel<str>, signal: Option<std.tasks.CancelToken>) -> mcp.client.ToolResult fails { Failed } {
+        fail Failed { reason: Reason.Broken, why: "there is no MCP server \"$server\"" }
+    }
+
+    fn ask(server: str, question: Question, signal: Option<std.tasks.CancelToken>) -> std.json.Value fails { Failed } {
         fail Failed { reason: Reason.Broken, why: "there is no MCP server \"$server\"" }
     }
 
@@ -191,9 +219,17 @@ fn states_of(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>) -> Vec<ServerSta
 fn tools_of(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan) -> Vec<ServedTool> {
     let all: Vec<ServedTool> = []
     let taken: Vec<str> = []
+    let sharing: Vec<Exposure> = []
     for at in 0..plan.servers.len() {
-        let (tools, instructions) = std.sync.Shared.with_mutex(rooms[at]) { mut room => (room.tools.clone(), room.instructions.clone()) }
+        let (tools, instructions, has_resources) = std.sync.Shared.with_mutex(rooms[at]) { mut room => (room.tools.clone(), room.instructions.clone(), room.state.has_resources) }
         offer(plan.servers[at], tools, instructions, mut taken, mut all)
+        if has_resources {
+            sharing.push(plan.servers[at].exposure)
+        }
+    }
+    let exposure = widest(sharing)
+    if exposure != Exposure.Hidden {
+        all.append_cloned(resource_tools(exposure))
     }
     all.filter { tool => !plan.taken.contains(tool.name) }
 }
@@ -289,38 +325,69 @@ fn shortened(text: str, most: u64) -> str {
 }
 
 fn call_tool(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, server: str, tool: str, args: str, steps: std.sync.Channel<str>, signal: Option<std.tasks.CancelToken>) -> mcp.client.ToolResult needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+    let at = server_called(plan, server)?
+    let arguments = mcp.JsonObject.parse(args) catch {
+        e => fail Failed { reason: Reason.Broken, why: "the arguments of $tool aren't a JSON object: ${e.message}" }
+    }
+    result_of(deliver(rooms, plan, at, Message.Call { tool: tool.clone(), arguments }, steps, signal)?, tool)?
+}
+
+fn ask_server(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, server: str, question: Question, signal: Option<std.tasks.CancelToken>) -> std.json.Value needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+    let at = server_called(plan, server)?
+    // Nobody listens to its progress.
+    let steps: std.sync.Channel<str> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move steps)
+    let .Some(.Raw { value }) = deliver(rooms, plan, at, Message.Ask { question: question.clone() }, steps, signal)? else {
+        fail Failed { reason: Reason.Broken, why: "the server answered something else than ${question.method} asks for" }
+    }
+    std.json.Value.parse(value.as_str()) catch {
+        std.json.Bad { .. } => fail Failed { reason: Reason.Broken, why: "the answer to ${question.method} isn't JSON" }
+    }
+}
+
+fn server_called(plan: Plan, server: str) -> u64 fails { Failed } {
     let .Some(at) = plan.servers.find_index({ other => other.name == server }) else {
         fail Failed { reason: Reason.Broken, why: "there is no MCP server \"$server\"" }
     }
     if !plan.servers[at].enabled {
         fail Failed { reason: Reason.Broken, why: "MCP server \"$server\" is disabled" }
     }
-    let arguments = mcp.JsonObject.parse(args) catch {
-        e => fail Failed { reason: Reason.Broken, why: "the arguments of $tool aren't a JSON object: ${e.message}" }
-    }
-    let (number, begun) = begin(rooms, plan, at, tool, arguments, signal)?
-    match try finish(rooms, at, number, begun, tool, steps, signal) {
-        .Ok(result) => result,
-        .Err(failed) => {
-            if failed.reason != Reason.Expired {
-                fail failed.clone()
-            }
-            // The server forgot us, so it didn't run anything. Once more, as somebody new.
-            leave_room(rooms, at, number, signal)
-            let (next, again) = begin(rooms, plan, at, tool, arguments, signal)?
-            finish(rooms, at, next, again, tool, steps, signal)?
-        }
-    }
+    at
 }
 
-/// Sends a call on the connection in use. That one may have ended, or be given up by another call at this very moment.
+/// Carries `message` to a server and brings the answer. There is a second try where the server surely did nothing, or
+/// nothing it does would matter.
+fn deliver(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, message: Message, steps: std.sync.Channel<str>, signal: Option<std.tasks.CancelToken>) -> Option<mcp.client.Response> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+    let (number, begun) = begin(rooms, plan, at, message, signal)?
+    let failed: Failed = match try finish(rooms, at, number, begun, steps, signal) {
+        .Ok(response) => return response,
+        .Err(failed) => failed,
+    }
+    if failed.reason == Reason.Expired {
+        // The server forgot us, so it didn't run anything. Once more, as somebody new.
+        leave_room(rooms, at, number, signal)
+    } else if failed.is_passing && message is .Ask { .. } {
+        let end = std.sys.Clock.now() + ASK_AGAIN_NS
+        while std.sys.Clock.now() < end {
+            wait_a_moment(signal)?
+        }
+    } else {
+        fail failed
+    }
+    let (next, again) = begin(rooms, plan, at, message, signal)?
+    finish(rooms, at, next, again, steps, signal)?
+}
+
+/// Sends a message on the connection in use. That one may have ended, or be given up by another call at this very moment.
 /// As long as nothing was sent, a new one will do.
-fn begin(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, tool: str, arguments: mcp.JsonObject, signal: Option<std.tasks.CancelToken>) -> (u64, Begun) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+fn begin(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, message: Message, signal: Option<std.tasks.CancelToken>) -> (u64, Begun) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
     for _ in 0..MOST_BEGINNINGS {
         let number = ready(rooms, plan, at, signal)?
-        let is_there = std.sync.Shared.with_mutex(rooms[at]) { mut room => room.tools.find_index({ one => one.name == tool }).is_some() }
-        if !is_there || exposure_of(plan.servers[at], tool) == Exposure.Hidden {
-            fail Failed { reason: Reason.Broken, why: "MCP tool \"${plan.servers[at].name}/$tool\" is no longer available" }
+        if message is .Call { tool, .. } {
+            let is_there = std.sync.Shared.with_mutex(rooms[at]) { mut room => room.tools.find_index({ one => one.name == tool }).is_some() }
+            if !is_there || exposure_of(plan.servers[at], tool) == Exposure.Hidden {
+                fail Failed { reason: Reason.Broken, why: "MCP tool \"${plan.servers[at].name}/$tool\" is no longer available" }
+            }
         }
         let taken: Result<Connection, Failed> = try take_out(rooms, at, number, signal)
         match move taken {
@@ -330,7 +397,10 @@ fn begin(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64,
                     put_back(rooms, at, move c)
                     continue
                 }
-                let begun: Result<Begun, Failed> = try c.begin_call(tool, arguments)
+                let begun: Result<Begun, Failed> = match message {
+                    .Call { tool, arguments } => try c.begin_call(tool, arguments),
+                    .Ask { question } => try c.begin_question(question),
+                }
                 let is_gone = c.is_gone
                 put_back(rooms, at, move c)
                 match begun {
@@ -344,7 +414,7 @@ fn begin(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64,
     fail Failed { reason: Reason.Lost, why: "the server ends again and again" }
 }
 
-fn finish(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, begun: Begun, tool: str, steps: std.sync.Channel<str>, signal: Option<std.tasks.CancelToken>) -> mcp.client.ToolResult needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+fn finish(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, begun: Begun, steps: std.sync.Channel<str>, signal: Option<std.tasks.CancelToken>) -> Option<mcp.client.Response> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
     let Begun { call, ask, wait_ms } = begun
     let heard: std.sync.Channel<Heard> = std.sync.Channel.new(MOST_WAITING)
     defer std.sync.Channel.release(move heard)
@@ -364,7 +434,7 @@ fn finish(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u6
         let _ = reader.join()
         answer
     }
-    result_of(response?, tool)?
+    response?
 }
 
 /// Like `Connection.listen`, for one of several calls.
@@ -531,7 +601,7 @@ fn open_room(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: 
             match listed {
                 .Ok(tools) => {
                     let instructions = c.instructions.clone()
-                    let state = ServerState { server, is_connected: true, was_tried: true, has_resources: c.has_resources, instructions: instructions.trim() }
+                    let state = ServerState { server, is_connected: true, was_tried: true, has_resources: c.has_resources && plan.servers[at].exposure != Exposure.Hidden, instructions: instructions.trim() }
                     let held = Option.Some(move c)
                     let number = std.sync.Shared.with_mutex(rooms[at]) { mut room =>
                         room.tools = tools.clone()

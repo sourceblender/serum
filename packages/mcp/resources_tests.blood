@@ -1,0 +1,173 @@
+/// The three tools for resources. The servers are a few lines of shell, see `connection_tests.blood`.
+namespace serum.mcp
+
+/// Two pages of resources, a template, and something to read at each address.
+const LIBRARY: str = r##"
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) sleep "${WAITS:-0}"; say "$hello" ;;
+    *'"tools/list"'*) say '{"tools":[]}' ;;
+    *'"resources/list"'*'"cursor":"two"'*) say '{"resources":[{"name":"b","uri":"doc://b","server":"other","size":12}],"nextCursor":""}' ;;
+    *'"resources/list"'*) say '{"resources":[{"uri":"doc://a","mimeType":"text/markdown","icons":[{"src":"x"}],"_meta":{"k":1}},{"uri":"ui://app","name":"app"},{"uri":"doc://c","name":"c","mimeType":"text/html; Profile = \"mcp-app\""}],"nextCursor":"two"}' ;;
+    *'"resources/templates/list"'*) say '{"resourceTemplates":[{"uriTemplate":"doc://{page}","name":"page"}],"nextCursor":null}' ;;
+    *'doc://a"'*) say '{"contents":[{"uri":"doc://a","mimeType":"text/markdown","text":"# A","_meta":{"k":1}}]}' ;;
+    *'doc://folder"'*) say '{"contents":[{"uri":"doc://a","text":"# A"},{"uri":"doc://p","mimeType":"image/png","blob":"AA=="},{"uri":"doc://x/z.zip","blob":"AAAA"}]}' ;;
+    *'doc://empty"'*) say '{"contents":[]}' ;;
+    *'doc://odd"'*) say '{"contents":[{"uri":"doc://odd"}]}' ;;
+    *'doc://long"'*) say "{\"contents\":[{\"uri\":\"doc://long\",\"text\":\"$(head -c 30000 /dev/zero | tr '\0' x)\"}]}" ;;
+    *'"resources/read"'*) deny -32002 'Resource not found' ;;
+  esac
+done
+"##
+
+/// Goes around in circles with its list, and has never heard of templates.
+const DIZZY: str = r#"
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*) say '{"tools":[]}' ;;
+    *'"resources/list"'*) say '{"resources":[],"nextCursor":"again"}' ;;
+    *) deny -32601 'Method not found' ;;
+  esac
+done
+"#
+
+/// What a tool for resources gives the model, or why it fails.
+fn used(tool: str, args: str, signal: Option<std.tasks.CancelToken> = .None) -> str needs { Fleet, OutputFiles, std.sys.Clock, std.tasks.Tasks } {
+    match (try use_resources(tool, std.json.Value.parse(args) ?? std.json.Value.Null, signal)) {
+        .Ok(result) => shown(result),
+        .Err(Failed { reason, why, .. }) => "$reason: $why".replace("Reason.", ""),
+    }
+}
+
+test "mcp resources: lists and templates of one server and of all" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline, OutputFiles.Pretend(true) } {
+        let servers = [program("Library", LIBRARY, "/dev/null"), program("dizzy", DIZZY, "/dev/null"), program("hidden", LIBRARY, "/dev/null"), program("broken", "exit 3", "/dev/null")].to_vec()
+        servers[2].exposure = Exposure.Hidden
+        provide { Fleet.Live(Plan { servers, environment: [("PATH", "/usr/bin:/bin")] }) } {
+            Fleet.connect(.None)
+            let a = r#"{"server":"Library","uri":"doc://a","mimeType":"text/markdown","name":"doc://a"}"#
+            let b = r#"{"server":"Library","name":"b","uri":"doc://b","size":12}"#
+            let page = r#"{"server":"Library","uriTemplate":"doc://{page}","name":"page"}"#
+            let circle = "MCP resources/list returned duplicate cursor: again"
+            for (tool, args, want) in [
+                // The apps, icons and `_meta` are left out, and an entry can't pass for another server's.
+                (LIST_RESOURCES, r#"{"server":"Library"}"#, "{\"server\":\"Library\",\"resources\":[$a],\"nextCursor\":\"two\"}"),
+                (LIST_RESOURCES, r#"{"server":" Library ","cursor":"two"}"#, "{\"server\":\"Library\",\"resources\":[$b]}"),
+                (LIST_RESOURCES, "{}", "{\"resources\":[$a,$b],\"errors\":[{\"server\":\"dizzy\",\"error\":\"$circle\"}]}"),
+                (LIST_TEMPLATES, r#"{"server":"Library","cursor":null}"#, "{\"server\":\"Library\",\"resourceTemplates\":[$page]}"),
+                (LIST_TEMPLATES, r#"{"server":""}"#, "{\"resourceTemplates\":[$page]}"),
+                (LIST_TEMPLATES, r#"{"server":"dizzy"}"#, r#"{"server":"dizzy","resourceTemplates":[]}"#),
+                (LIST_RESOURCES, r#"{"cursor":"two"}"#, "Broken: cursor can only be used when a server is specified"),
+                (LIST_RESOURCES, r#"{"server":1}"#, "Broken: server must be a string"),
+                (LIST_RESOURCES, r#"{"server":"hidden"}"#, "Broken: MCP server \"hidden\" has no resources. Servers with resources: dizzy, Library"),
+                (LIST_TEMPLATES, r#"{"server":"broken"}"#, "Broken: MCP server \"broken\" has no resources. Servers with resources: dizzy, Library"),
+            ] {
+                std.test.assert_eq_str("$tool $args", used(tool, args), want)
+            }
+        }
+    }
+}
+
+test "mcp resources: what is read comes as text, pictures and files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline, OutputFiles.Pretend(true) } {
+        provide { Fleet.Live(Plan { servers: [program("lib", LIBRARY, "/dev/null")], environment: [("PATH", "/usr/bin:/bin")] }) } {
+            Fleet.connect(.None)
+            for (uri, want) in [
+                ("doc://a", "# A"),
+                ("doc://folder", "doc://a:|# A|doc://p:|<image/png AA==>|doc://x/z.zip:|[Binary resource doc://x/z.zip (unknown type, 3B) saved to /saved/3.zip]"),
+                ("doc://empty", "Resource doc://empty is empty."),
+                ("doc://odd", "Broken: Invalid contents in MCP resources/read result"),
+                ("doc://gone", "Refused: Resource not found"),
+                ("", "Broken: uri must be provided"),
+            ] {
+                std.test.assert_eq_str(uri, used(READ_RESOURCE, "{\"server\":\"lib\",\"uri\":${std.json.encode(uri)}}"), want)
+            }
+            std.test.assert_eq_str("", used(READ_RESOURCE, r#"{"uri":"doc://a"}"#), "Broken: server must be provided")
+            // Scripts get all of it, and the model what fits.
+            let whole = use_resources(READ_RESOURCE, std.json.Value.parse(r#"{"server":"lib","uri":"doc://a"}"#)?, .None)?
+            std.test.assert_eq_str("", whole.whole.encode(), r##"{"server":"lib","uri":"doc://a","contents":[{"uri":"doc://a","mimeType":"text/markdown","text":"# A"}]}"##)
+            let long = use_resources(READ_RESOURCE, std.json.Value.parse(r#"{"server":"lib","uri":"doc://long"}"#)?, .None)?
+            std.test.assert_eq_str("", long.full_output_path, "/saved/30000.txt")
+            assert shown(long).contains("chars truncated") && long.whole.encode().len() > 30_000
+        }
+    }
+}
+
+fn exposures(servers: Vec<(Exposure, bool)>) -> str needs { std.sys.Host, std.tasks.Tasks, Web } {
+    let all: Vec<Server> = []
+    for (exposure, shares) in servers {
+        let script = if shares { LIBRARY } else { LIBRARY.replace("say \"$$hello\"", "say '{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"t\",\"version\":\"1\"}}'") }
+        all.push(Server { exposure, ..program("s${all.len()}", script, "/dev/null") })
+    }
+    provide { Fleet.Live(Plan { servers: all, environment: [("PATH", "/usr/bin:/bin")] }) } {
+        Fleet.connect(.None)
+        std.text.join(Fleet.tools().map({ tool => "${tool.name} ${tool.exposure}" }), ", ").replace("Exposure.", "")
+    }
+}
+
+test "mcp resources: the tools are offered like the most open of the servers with resources" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let rows: Vec<(Vec<(Exposure, bool)>, str)> = [
+            ([(Exposure.Deferred, true), (Exposure.Codemode, true), (Exposure.Direct, true)], "Direct"),
+            ([(Exposure.Deferred, true), (Exposure.Codemode, true), (Exposure.Direct, false)], "Codemode"),
+            ([(Exposure.Deferred, true), (Exposure.Hidden, true)], "Deferred"),
+            ([(Exposure.Direct, false), (Exposure.Hidden, true)], ""),
+        ]
+        for (servers, want) in rows {
+            let all = if want.is_empty() { "" } else { "list_mcp_resources $want, list_mcp_resource_templates $want, read_mcp_resource $want" }
+            std.test.assert_eq_str(want, exposures(servers), all)
+        }
+    }
+}
+
+test "mcp resources: servers that are still starting are waited for, until Ctrl+C" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline, OutputFiles.Pretend(true) } {
+        let late = program("late", "WAITS=0.4\n$LIBRARY", "/dev/null")
+        let stuck = program("stuck", "WAITS=5\n$LIBRARY", "/dev/null")
+        provide { Fleet.Live(Plan { servers: [late, stuck], environment: [("PATH", "/usr/bin:/bin")] }) } {
+            let person = std.tasks.CancelSource.new()
+            defer person.close()
+            scope {
+                let token = person.token()
+                let connecting = fork { Fleet.connect(.Some(token)) }
+                // Nobody waits for the other one.
+                std.test.assert_eq_str("", used(READ_RESOURCE, r#"{"server":"late","uri":"doc://a"}"#, .Some(token)), "# A")
+                assert !Fleet.states().filter({ state => state.server == "stuck" })[0].was_tried
+                let listing = fork { used(LIST_RESOURCES, "{}", .Some(token)) }
+                person.cancel()
+                std.test.assert_eq_str("", listing.join_ok(), "Stopped: stopped")
+                connecting.join_ok()
+            }
+        }
+    }
+}
+
+const SHARING: str = r#"{"jsonrpc":"2.0","id":ID,"result":{"protocolVersion":"2025-06-18","capabilities":{"resources":{}},"serverInfo":{"name":"t","version":"1"}}}"#
+const PAGE: str = r#"{"jsonrpc":"2.0","id":ID,"result":{"contents":[{"uri":"doc://ä","text":"page"}]}}"#
+
+fn at_read(says: Vec<Rule>) -> Vec<Rule> {
+    let rules: Vec<Rule> = [Rule { on: "\"initialize\"", say: answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", SHARING) }, news()]
+    rules.append_cloned(says)
+    rules.push(Rule { on: "resources/read", say: json(PAGE) })
+    rules
+}
+
+test "mcp resources: a busy server is asked once more, and so is one that forgot the session" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
+        for (status, turns, want, asked, greeted) in [
+            ("503 Busy", 1u64, "page", 2u64, 1u64),
+            ("429 Slow down", 1, "page", 2, 1),
+            ("503 Busy", 2, "Lost: the server answered with status 503", 2, 1),
+            ("501 Never", 1, "Lost: the server answered with status 501", 1, 1),
+            ("404 Not Found", 1, "page", 2, 2),
+        ] {
+            let v = visit(at_read([Rule { on: "resources/read", say: answer(status, "", ""), turns }]), false, 5_000, 0, true, 0, .None, "127.0.0.1", "doc://ä")?
+            std.test.assert_eq_str("$status $turns", "${v.said} ${how_often(v, "resources/read")} ${how_often(v, "\"initialize\"")}", "$want $asked $greeted")
+        }
+        // The newer protocol has the address in a header, too.
+        let newer = visit([Rule { on: "server/discover", say: json(NEWER.replace("{\"tools\":{}}", "{\"resources\":{}}")) }, Rule { on: "resources/read", say: json(PAGE) }], true, 5_000, 0, true, 0, .None, "127.0.0.1", "doc://a")?
+        std.test.assert_eq_str("", newer.said, "page")
+        assert about(newer, "resources/read").contains("mcp-name: doc://a\r\n")
+    }
+}
