@@ -57,6 +57,63 @@ test "mcp provider key: the login of a model provider goes along, as it is at th
     }
 }
 
+/// Cancels `source` as soon as the command has begun.
+fn stop_once_begun(mark: str, source: std.tasks.CancelSource) needs { std.sys.Clock, std.sys.Fs } {
+    let patience: u64 = 500
+    while patience > 0 && !(std.sys.Fs.exists(mark) ?? false) {
+        std.sys.Clock.sleep(std.time.millis(10))
+        patience -= 1
+    }
+    source.cancel()
+}
+
+test "mcp provider key: a slow command for the key ends with the request, which isn't sent" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-provider-key")?
+        defer { let _ = try home.close() }
+        let folder = std.path.join(home.path(), ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "models.json"), r#"{"providers":{"slow":{"baseUrl":"https://ai.example.com/v1","apiKey":"!echo >\"$HOME/begun\"; sleep 8; printf key","api":"openai-completions","models":[{"id":"m"}]}}}"#)?
+        let mark = std.path.join(home.path(), "begun")
+        let vars = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+        let seen = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move seen)
+        let heard: std.sync.Channel<serum.mcp.Heard> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move heard)
+        let question = serum.mcp.Ask { url: "https://mcp.example.com/mcp", headers: [], provider: "slow" }
+        provide { Web.Noted(seen) } {
+            provide { Web.ProviderKeys(vars) } {
+                for asks in [true, false] {
+                    let source = std.tasks.CancelSource.new()
+                    defer source.close()
+                    let began = std.sys.Clock.now()
+                    scope {
+                        let stopper = fork { stop_once_begun(mark, source) }
+                        let failure: Option<serum.mcp.Failed> = if asks {
+                            serum.mcp.Web.ask(question, heard, source.token())
+                            if heard.try_recv() is .Ok(.Failed { failed }) { .Some(failed.clone()) } else { .None }
+                        } else {
+                            serum.mcp.Web.tell(question, source.token()).failure
+                        }
+                        let _ = stopper.join()
+                        assert failure is .Some(failed) && failed.reason == serum.mcp.Reason.Stopped
+                    }
+                    assert std.sys.Clock.now() - began < 5_000_000_000
+                    std.sys.Fs.remove(mark)?
+                }
+                // The last word to a server has little time, and that is for the command as well.
+                let never = std.tasks.CancelSource.new()
+                defer never.close()
+                let began = std.sys.Clock.now()
+                let told = serum.mcp.Web.tell(serum.mcp.Ask { limit_ms: 300, ..question.clone() }, never.token())
+                assert told.failure is .Some(failed) && failed.reason == serum.mcp.Reason.TimedOut
+                assert std.sys.Clock.now() - began < 5_000_000_000
+            }
+        }
+        assert seen.with_mutex({ mut all => all.is_empty() })
+    }
+}
+
 /// Takes nobody's key.
 layer Web.Refusing: serum.mcp.Web {
     fn ask(ask: serum.mcp.Ask, heard: std.sync.Channel<serum.mcp.Heard>, _stop: std.tasks.CancelToken) {
