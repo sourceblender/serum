@@ -97,12 +97,12 @@ Ctrl+S also saves it as `enabledModels` in your `settings.json` for new
 conversations. A search narrows the visible list; Ctrl+A and Ctrl+X then affect
 only matching models.
 
-### branch a conversation
-
 The two lines at the bottom show the folder, its git branch and the session's name, and then what the session
 has used: tokens in (↑) and out (↓), from the cache (R) and into it (W), how much of the last prompt came from
 the cache (CH), the cost, and how full the context is. That turns yellow above 70% and red above 90%. Send
 `/session` between responses for the whole list, with the session's file.
+
+### branch a conversation
 
 Send `/tree` between responses to browse the saved conversation. Type to search,
 use the arrow keys to move, and press Enter to select a point. Alt+Left and
