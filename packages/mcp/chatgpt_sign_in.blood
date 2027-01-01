@@ -1,0 +1,179 @@
+/// Signing in with a ChatGPT plan (pi `ai/src/auth/oauth/openai-chatgpt.ts`, and OpenAI's own guide at
+/// <https://developers.openai.com/siwc/token-sharing-open-source>). No program has to be registered: the first
+/// sign-in makes a client of the user's own, and later ones use that.
+namespace serum.mcp
+
+const CHATGPT_PAGE: str = "https://auth.openai.com/api/accounts/authorize"
+pub const CHATGPT_TOKENS: str = "https://auth.openai.com/api/accounts/oauth/token"
+const CHATGPT_ISSUER: str = "https://auth.openai.com"
+/// Stands for the client that is still to be made.
+const NEW_CLIENT: str = "dynamic_agent_client"
+const CHATGPT_RESOURCE: str = "https://api.openai.com/v1"
+/// Lets the token pay with the plan.
+const PLAN_SCOPE: str = "chatgpt.tokens.use.direct"
+const CHATGPT_SCOPES: str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+const CHATGPT_PORT: u16 = 1455
+/// A token counts as over this long before it is.
+const ENDS_EARLY_MS: u64 = 180_000
+/// When a login ends that never does, as pi writes it.
+const NEVER_MS: u64 = 9_007_199_254_740_991
+
+/// What signing in to a model provider gives.
+pub struct AccountLogin {
+    pub access: str = "",
+    /// Gets the next `access`, once. Empty when there's nothing to renew.
+    pub refresh: str = "",
+    /// When `access` ends, in milliseconds since 1970.
+    pub ends_at: u64 = NEVER_MS,
+    /// The client that OpenAI made for this user.
+    pub client_id: str = "",
+    pub scopes: Vec<str> = [],
+    /// Who signed in, as the service calls them.
+    pub subject: str = "",
+}
+
+/// Why there are no tokens. `code` is the service's own word, if it gave one.
+pub struct NoTokens {
+    pub code: str = "",
+    pub why: str,
+}
+
+/// Waits for the person to allow it in the browser. Nothing is saved here. `device` names this installation, and
+/// `known` is the login from before, or an empty one.
+pub fn chatgpt_login(device: str, known: AccountLogin, limit_ms: u64, stop: std.tasks.CancelToken, port: u16 = CHATGPT_PORT) -> AccountLogin needs { Desk, Person, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { Failed, GaveUp } {
+    let ends = std.sys.Clock.now() + limit_ms * 1_000_000
+    if is_over(ends, stop) {
+        fail GaveUp {}
+    }
+    try {
+        let verifier = random_text()?
+        let state = random_text()?
+        let nonce = random_text()?
+        // OpenAI takes any port. pi only tries this one.
+        let porch = open_door(OAuth { callback_url: "http://127.0.0.1/auth/callback" }, port)?
+        defer porch.close()
+        Person.show(chatgpt_page(device, known.client_id, porch.redirect, [("state", state.clone()), ("code_challenge_method", "S256"), ("code_challenge", proof_of(verifier)), ("nonce", nonce.clone())]))
+        let arrival = {
+            defer Person.done()
+            porch.wait(Awaited { redirect: porch.redirect.clone(), state }, ends, stop)?
+        }
+        let done = try chatgpt_finish(arrival.code, arrival.client, known, verifier, porch.redirect, nonce, stop)
+        let is_stopped = stop.is_cancelled()
+        arrival.tell(match done {
+            _ if is_stopped => "it was cancelled in Serum",
+            .Ok(_) => "",
+            .Err(Failed { why, .. }) => why.clone(),
+        })
+        if is_stopped {
+            fail GaveUp {}
+        }
+        done?
+    } catch {
+        GaveUp {} => fail GaveUp {},
+        // What is cut short by Ctrl+C fails in many ways.
+        Failed { reason, why, is_passing, .. } => if stop.is_cancelled() { fail GaveUp {} } else { fail Failed { reason, why, is_passing } },
+    }
+}
+
+fn random_text() -> str needs { std.sys.Random } fails { Failed } {
+    std.enc.base64_str(random_bytes()?.view_of(), std.enc.Base64.UrlNoPad)
+}
+
+fn chatgpt_page(device: str, client_id: str, redirect: str, proofs: Vec<(str, str)>) -> str {
+    let fields: Vec<(str, str)> = [("client_id", if client_id.is_empty() { NEW_CLIENT } else { client_id.clone() }), ("ext_agent_host_id", "urn:uuid:$device")]
+    if client_id.is_empty() {
+        fields.push(("agent_name_hint", "Serum"))
+    }
+    fields.append_cloned([("response_type", "code"), ("redirect_uri", redirect.clone()), ("resource", CHATGPT_RESOURCE), ("scope", CHATGPT_SCOPES)])
+    fields.append_cloned(proofs)
+    "$CHATGPT_PAGE?${form_of(fields)}"
+}
+
+/// Trades the code for tokens. `came` is the client that the browser brought.
+fn chatgpt_finish(code: str, came: str, known: AccountLogin, verifier: str, redirect: str, nonce: str, stop: std.tasks.CancelToken) -> AccountLogin needs { Desk, std.sys.Clock } fails { Failed } {
+    if known.client_id.is_empty() && (came.is_empty() || came == NEW_CLIENT) {
+        fail Failed { reason: Reason.Broken, why: "OpenAI's answer names no client for this installation" }
+    }
+    if !known.client_id.is_empty() && !came.is_empty() && came != known.client_id {
+        fail Failed { reason: Reason.Broken, why: "OpenAI's answer is for another client than the one this sign-in is for" }
+    }
+    let client_id = if known.client_id.is_empty() { came.clone() } else { known.client_id.clone() }
+    let form = form_of([("grant_type", "authorization_code"), ("client_id", client_id.clone()), ("code", code.clone()), ("code_verifier", verifier.clone()), ("redirect_uri", redirect.clone()), ("resource", CHATGPT_RESOURCE)])
+    let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/x-www-form-urlencoded")]
+    let reply = Desk.send(Ask { url: CHATGPT_TOKENS, headers, body: form, limit_ms: DESK_MS * 2 }, stop)?
+    let login = chatgpt_tokens(reply.status, reply.body, unix_ms()) catch {
+        NoTokens { why, .. } => fail Failed { reason: Reason.Broken, why }
+    }
+    let subject = signed_in_as(text_at(json_in(reply.body), "id_token"), client_id, nonce, unix_ms())?
+    if !known.subject.is_empty() && subject != known.subject {
+        fail Failed { reason: Reason.Broken, why: "this is another ChatGPT account than the saved one. To change accounts, run serum auth logout openai first" }
+    }
+    AccountLogin { client_id, subject, ..login }
+}
+
+/// The form that asks for the next tokens of `login`.
+pub fn chatgpt_renewal(login: AccountLogin) -> str {
+    form_of([("grant_type", "refresh_token"), ("client_id", login.client_id.clone()), ("refresh_token", login.refresh.clone()), ("resource", CHATGPT_RESOURCE)])
+}
+
+/// The tokens in an answer of OpenAI's. Who they are for isn't in them.
+pub fn chatgpt_tokens(status: u16, body: str, now_ms: u64) -> AccountLogin fails { NoTokens } {
+    let said = json_in(body)
+    if status < 200 || status >= 300 {
+        // The code is the error itself, or a member of it.
+        let inner = text_at(member(said, "error"), "code")
+        let code = if inner.is_empty() { text_at(said, "error") } else { inner }
+        let detail = key_trouble(said)
+        fail NoTokens { code, why: "OpenAI gave no tokens: status $status${if detail.is_empty() { "" } else { ", $detail" }}" }
+    }
+    for name in ["access_token", "refresh_token", "scope"] {
+        if text_at(said, name).is_empty() {
+            fail NoTokens { why: "OpenAI's answer has no $name in it" }
+        }
+    }
+    let seconds = member(said, "expires_in").as_f64() ?? 0.0
+    if !(seconds > 0.0 && seconds < 10_000_000_000.0) {
+        fail NoTokens { why: "OpenAI's answer doesn't say how long the login is good for" }
+    }
+    let scopes = text_at(said, "scope").split(" ").filter { scope => !scope.is_empty() }
+    if !scopes.contains(PLAN_SCOPE) {
+        fail NoTokens { why: "this login may not use your ChatGPT plan ($PLAN_SCOPE is missing). Allow it when you sign in, or use an API key" }
+    }
+    let ends_at = now_ms + (seconds * 1000.0).to_u64()
+    AccountLogin {
+        access: text_at(said, "access_token"),
+        refresh: text_at(said, "refresh_token"),
+        ends_at: ends_at - std.num.min<u64>(ENDS_EARLY_MS, ends_at),
+        scopes,
+    }
+}
+
+/// Who an ID token is about, if it was made for this sign-in. It comes straight from OpenAI over TLS, and that may stand
+/// in for its signature (OpenID Connect Core 3.1.3.7).
+fn signed_in_as(token: str, client_id: str, nonce: str, now_ms: u64) -> str fails { Failed } {
+    let parts = token.split(".")
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(parts.get_cloned(1) ?? "").view_of(), std.enc.Base64.UrlNoPad) catch { std.Malformed { .. } => [] }
+    let claims = json_in(std.text.from_utf8_lossy(bytes.view_of()))
+    let audience = member(claims, "aud")
+    let is_for_us = audience.as_str() == .Some(client_id.clone()) || texts_in(claims, "aud").contains(client_id)
+    let ends = member(claims, "exp").as_f64() ?? 0.0
+    let wrong = if parts.len() != 3 || !claims.is_object() {
+        "it has no ID token"
+    } else if text_at(claims, "iss") != CHATGPT_ISSUER {
+        "its ID token is from someone else"
+    } else if !is_for_us {
+        "its ID token is for another client"
+    } else if text_at(claims, "nonce") != nonce {
+        "its ID token is for another sign-in"
+    } else if !(ends * 1000.0 > now_ms.to_f64()) {
+        "its ID token is over. Is this machine's clock right?"
+    } else if text_at(claims, "sub").is_empty() {
+        "its ID token names nobody"
+    } else {
+        ""
+    }
+    if !wrong.is_empty() {
+        fail Failed { reason: Reason.Broken, why: "OpenAI's answer can't be trusted: $wrong" }
+    }
+    text_at(claims, "sub")
+}

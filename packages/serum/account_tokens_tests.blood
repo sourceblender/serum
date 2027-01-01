@@ -1,0 +1,204 @@
+/// Tests for logins that are renewed (pi `ai/test/models-runtime.test.ts`, `oauth-auth.test.ts` and
+/// `coding-agent/test/auth-storage.test.ts`). `auth.json` is a real file, and OpenAI is pretended.
+namespace serum
+
+const NEXT_TOKENS: str = r#"{"access_token":"new","refresh_token":"r2","expires_in":3600,"scope":"openid chatgpt.tokens.use.direct"}"#
+
+/// Gives `answer`, and writes `meanwhile` into the file `path` first, unless it's empty. Status 0 is no answer.
+layer serum.ai.Fetch.Renews(status: u16, answer: str, path: str, meanwhile: str, asked: std.sync.Channel<serum.ai.FetchRequest>): serum.ai.Fetch needs { std.sys.Clock, std.sys.Fs } {
+    fn get(request: serum.ai.FetchRequest, cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        let _ = cancel
+        let _ = asked.send(request.clone())
+        std.sys.Clock.sleep(std.time.millis(50))
+        if !meanwhile.is_empty() {
+            let _: Result<(), std.sys.IoError> = try std.sys.write_text(path, meanwhile)
+        }
+        if status == 0 { serum.ai.Fetched { failure: .Some("the line is dead") } } else { serum.ai.Fetched { status, body: answer.clone() } }
+    }
+}
+
+/// `auth.json` with a ChatGPT login that ends in `left_ms`, and a key beside it.
+fn plan_login(left_ms: i64, access: str = "old", refresh: str = "r1") -> str needs { std.sys.Clock } {
+    "{\"groq\":{\"type\":\"api_key\",\"key\":\"sk-groq\"},\"openai\":{\"type\":\"oauth\",\"access\":\"$access\",\"refresh\":\"$refresh\",\"expires\":${serum.agent.now_ms() + left_ms},\"clientId\":\"oaiapp_1\",\"scopes\":[\"x\"],\"subject\":\"user-1\",\"later\":7}}"
+}
+
+struct RenewalTrial {
+    said: Vec<str> = [],
+    asked: Vec<serum.ai.FetchRequest> = [],
+    file: str = "",
+}
+
+/// Gets the token `times` times at once with `saved` in the file.
+fn renewal(saved: str, status: u16 = 200, answer: str = NEXT_TOKENS, meanwhile: str = "", times: u64 = 1, stop_first: bool = false, least_ms: u64 = RENEW_BEFORE_MS) -> RenewalTrial needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-renew")?
+    defer { let _ = try home.close() }
+    let path = std.path.join(home.path(), "auth.json")
+    std.sys.write_text(path, saved)?
+    let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+    let stop = std.tasks.CancelSource.new()
+    if stop_first {
+        stop.cancel()
+    }
+    let out = RenewalTrial {}
+    provide { serum.ai.Fetch.Renews(status, answer, path, meanwhile, asked) } {
+        let folder = home.path().clone()
+        let token = stop.token()
+        if times == 1 {
+            out.said.push(token_or_trouble(folder, token, least_ms))
+        } else {
+            scope {
+                let first = fork { token_or_trouble(folder, token, least_ms) }
+                let second = fork { token_or_trouble(folder, token, least_ms) }
+                let third = fork { token_or_trouble(folder, token, least_ms) }
+                out.said = [first.join_ok(), second.join_ok(), third.join_ok()]
+            }
+        }
+    }
+    stop.close()
+    out.asked = std.sync.Channel.into_vec(move asked)
+    out.file = std.sys.Fs.read_text(path)?
+    out
+}
+
+fn token_or_trouble(folder: str, stop: std.tasks.CancelToken, least_ms: u64) -> str needs { serum.ai.Fetch, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    chatgpt_token(folder, .Some(stop), least_ms) catch { NoToken { why } => "no: $why" }
+}
+
+test "a ChatGPT login is renewed five minutes before it ends, once for everybody, and saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fresh = plan_login(360_000)
+        let same = renewal(fresh)?
+        assert same.said == ["old"] && same.asked.is_empty() && same.file == fresh
+        // Somebody needs it for longer.
+        assert renewal(fresh, 200, NEXT_TOKENS, "", 1, false, 3_000_000)?.said == ["new"]
+
+        let trial = renewal(plan_login(240_000), 200, NEXT_TOKENS, "", 3)?
+        assert trial.said == ["new", "new", "new"]
+        assert trial.asked.len() == 1
+        let request = trial.asked[0]
+        std.test.assert_eq_str("form", "${request.url} ${request.form}", "https://auth.openai.com/api/accounts/oauth/token grant_type=refresh_token&client_id=oaiapp_1&refresh_token=r1&resource=https%3A%2F%2Fapi.openai.com%2Fv1")
+        assert request.limit_ms == 15_000 && request.api_key.is_empty()
+        let all = std.json.Value.parse(trial.file)?
+        let now = all.get("openai") ?? std.json.Value.Null
+        let ends = (now.get("expires") ?? std.json.Value.Null).as_i64() ?? 0
+        assert ends - serum.agent.now_ms() > 3_400_000 && ends - serum.agent.now_ms() <= 3_420_000
+        // All else stays as it was, what Serum doesn't know too.
+        std.test.assert_eq_str("file", all.encode(), "{\"groq\":{\"type\":\"api_key\",\"key\":\"sk-groq\"},\"openai\":{\"type\":\"oauth\",\"access\":\"new\",\"refresh\":\"r2\",\"expires\":$ends,\"clientId\":\"oaiapp_1\",\"scopes\":[\"openid\",\"chatgpt.tokens.use.direct\"],\"subject\":\"user-1\",\"later\":7}}")
+    }
+}
+
+test "a renewal that fails keeps the login and says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let old = plan_login(0)
+        let over = "no: Your ChatGPT login has ended. Log in again with serum auth login openai."
+        for (status, answer, want) in [
+            (400u16, r#"{"error":"invalid_grant"}"#, over.clone()),
+            (401u16, r#"{"error":{"code":"refresh_token_reused","message":"used"}}"#, over.clone()),
+            (400u16, r#"{"error":"invalid_client"}"#, "no: Your ChatGPT login couldn't be renewed: OpenAI gave no tokens: status 400, invalid_client"),
+            (503u16, "", "no: Your ChatGPT login couldn't be renewed: OpenAI gave no tokens: status 503"),
+            (0u16, "", "no: Your ChatGPT login couldn't be renewed: the line is dead"),
+            (200u16, NEXT_TOKENS.replace("r2", ""), "no: Your ChatGPT login couldn't be renewed: OpenAI's answer has no refresh_token in it"),
+        ].to_vec() {
+            let trial = renewal(old, status, answer)?
+            std.test.assert_eq_str(answer, trial.said[0], want)
+            assert trial.file == old && trial.asked.len() == 1
+        }
+        let gone = "no: There is no ChatGPT login any more. Log in with serum auth login openai."
+        for none in ["{}", r#"{"openai":{"type":"api_key","key":"sk"}}"#] {
+            let trial = renewal(none)?
+            assert trial.said == [gone.clone()] && trial.asked.is_empty()
+        }
+        assert renewal("{")?.said[0].starts_with("no: auth.json error: ")
+    }
+}
+
+test "whoever logs out or in again during a renewal is right" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let old = plan_login(0)
+        let out = renewal(old, 200, NEXT_TOKENS, "{\"groq\":1}")?
+        assert out.said == ["no: You have logged out of ChatGPT."] && out.file == "{\"groq\":1}"
+        let again = plan_login(3_000_000, "newer", "r9")
+        let other = renewal(old, 200, NEXT_TOKENS, again)?
+        assert other.said == ["newer"] && other.file == again
+    }
+}
+
+test "a stop ends the wait for another Serum, and not a renewal" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stopped = renewal(plan_login(0), 200, NEXT_TOKENS, "", 1, true)?
+        assert stopped.said == ["no: stopped"] && stopped.asked.is_empty()
+
+        let home = std.r#test.TempDir.with_prefix("serum-renew")?
+        defer { let _ = try home.close() }
+        let folder = home.path().clone()
+        let path = std.path.join(folder, "auth.json")
+        std.sys.write_text(path, plan_login(0))?
+        let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+        let stop = std.tasks.CancelSource.new()
+        let token = stop.token()
+        let said = provide { serum.ai.Fetch.Renews(200, NEXT_TOKENS, path, "", asked) } {
+            scope {
+                let task = fork { token_or_trouble(folder, token, RENEW_BEFORE_MS) }
+                // It's under way now.
+                while asked.len() == 0 {
+                    std.sys.Clock.sleep(std.time.millis(1))
+                }
+                stop.cancel()
+                task.join_ok()
+            }
+        }
+        stop.close()
+        std.sync.Channel.release(move asked)
+        assert said == "new" && std.sys.Fs.read_text(path)?.contains("\"r2\"")
+    }
+}
+
+/// Writes down what would be sent.
+layer serum.ai.Wire.Heard(heard: std.sync.Channel<str>): serum.ai.Wire {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let _ = stop
+        let headers = request.headers.map { header => "${header.0}=${header.1}" }
+        let _ = heard.send("${request.url} ${request.api_key} ${std.text.join(headers, ",")}")
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+test "the login goes into the request itself, and to OpenAI only" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-renew")?
+        defer { let _ = try home.close() }
+        let folder = home.path().clone()
+        std.sys.write_text(std.path.join(folder, "auth.json"), plan_login(3_000_000, "tok"))?
+        let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+        let fetched: Vec<str> = []
+        provide { serum.ai.Fetch.Renews(200, "", "", "", asked) } { provide { Fetch.LoggedIn(folder) } {
+            for url in ["https://api.openai.com/v1/images", "https://else.example.com/v1/images"] {
+                fetched.push(serum.ai.Fetch.get(serum.ai.FetchRequest { url: url.clone(), api_key: CHATGPT_MARK, headers: [("x", "Bearer $CHATGPT_MARK")] }, .None).failure ?? "sent")
+            }
+        } }
+        let got = std.sync.Channel.into_vec(move asked)
+        assert got.len() == 1 && got[0].api_key == "tok" && got[0].headers[0].1 == "Bearer tok" && fetched[0] == "sent" && fetched[1].contains("only good at")
+        let heard: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        let mark = CHATGPT_MARK
+        let out: Vec<str> = []
+        provide { serum.ai.Fetch.Offline, serum.ai.Wire.Heard(heard) } { provide { Wire.LoggedIn(folder) } {
+            for (url, key, header) in [
+                ("https://api.openai.com/v1/responses", mark.clone(), "a"),
+                ("https://api.openai.com/v1/responses", "", "Bearer $mark"),
+                ("https://else.example.com/v1/responses", mark.clone(), "a"),
+                ("https://else.example.com/v1/responses", "", "Bearer $mark"),
+                ("http://api.openai.com/v1/responses", mark.clone(), "a"),
+                ("https://else.example.com/v1/responses", "sk-1", "a"),
+            ].to_vec() {
+                let sent = serum.ai.Wire.send(serum.ai.WireRequest { url: url.clone(), api_key: key.clone(), headers: [("x", header.clone())] }, .None, |_: serum.ai.WireHead| {}, |_: http.SseEvent| -> bool { true })
+                out.push(sent.failure ?? "sent")
+            }
+        } }
+        assert out[0] == "sent" && out[1] == "sent" && out[5] == "sent"
+        for at in [2u64, 3, 4] {
+            assert out[at].starts_with("A ChatGPT login is only good at https://api.openai.com, and this request goes to ")
+        }
+        let sent = std.sync.Channel.into_vec(move heard)
+        assert sent == ["https://api.openai.com/v1/responses tok x=a", "https://api.openai.com/v1/responses  x=Bearer tok", "https://else.example.com/v1/responses sk-1 x=a"]
+    }
+}

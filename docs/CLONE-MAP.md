@@ -1132,3 +1132,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
   - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
   - Not there yet: `withFileMutationQueue`, `parseFrontmatter`, everything that makes tools, and everything for the screen.
+- 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
+  `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The
+  sign-in page has the same parameters in both programs, but for the name of the program.
+  - Different: a later sign-in uses the client that OpenAI made for the first one, and another account is refused until the old login is
+    forgotten. The ID token is checked: who it's from and for, its end and its nonce. OpenAI's documentation asks for both, pi does neither.
+  - Different: when port 1455 is taken, another one is used.
+  - Different: the login is read, and renewed if need be, just before each request is sent. Until then there is only a mark in
+    its place, and the login never goes anywhere but to `https://api.openai.com`. An extension that looks at the headers sees the mark. One
+    that asks for the key gets the real one.
