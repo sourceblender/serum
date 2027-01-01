@@ -1752,8 +1752,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a terminal that answers that it has all colors gets them, also if its variables don't say so, such as over SSH.
     pi only goes by the variables. `terminal.trueColor` and `PI_TRUE_COLOR` still turn them off.
   - Different: `NO_COLOR` and `TERM=dumb` stay without colors.
-  - Not there yet: pictures. `terminal.images`, `terminal.showImages`, `terminal.imageWidthCells` and `PI_IMAGE_PROTOCOL` are
-    read for them.
 - 2027-01-01 · `packages/serum/terminal_pictures.blood` and `chat_pictures.blood`: **pictures in the results of tools**, from
   pi's `tui/src/terminal-image.ts`, `components/image.ts`, `tui-alt-screen.ts` and the images of `tool-execution.ts` at
   `65caf26a5a`, adapted from pi-blood's `term_image.blood` and `screen_image.blood` at `29ad5c4`. Kitty's protocol in the

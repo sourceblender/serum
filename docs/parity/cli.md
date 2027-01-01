@@ -477,12 +477,12 @@ See [README.md](README.md) for how to read and update a row.
 | C367 | todo | `outputPad` sets transcript padding to 0 or 1, default 1. | settings.md:94 | ca/output-pad, ca/settings-manager | - |
 | C368 | matched | `autocompleteMaxVisible` shows 3 to 20 autocomplete entries, default 5. | settings.md:94 | - | Paired PTYs cycle 5 to 7. Bounds in editor_settings_tests.blood and menu height in terminal_chat.blood. |
 | C369 | todo | `showHardwareCursor` uses the terminal's cursor, default false. | settings.md:94 | - | - |
-| C370 | todo | `terminal.showImages` displays inline images when supported, default true. | settings.md:94 | - | - |
-| C371 | todo | `terminal.imageWidthCells` sets the preferred image width, default 60. | settings.md:94 | - | - |
+| C370 | matched | `terminal.showImages` displays inline images when supported, default true. | settings.md:94 | - | `false` sends no pictures: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
+| C371 | matched | `terminal.imageWidthCells` sets the preferred image width, default 60. | settings.md:94 | - | 20 cells, and 60 without the setting: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
 | C372 | todo | `terminal.clearOnShrink` clears empty rows when content shrinks, default false. | settings.md:94 | - | - |
 | C373 | matched | `terminal.showTerminalProgress` shows OSC 9;4 progress in the tab, default false. | settings.md:94 | - | serum/terminal_abilities_tests "settings: what they say about the terminal", serum/program_status_tests "progress: …", and run in a real terminal |
 | C374 | matched | `terminal.hyperlinks` forces OSC 8 links on or off, default auto. | settings.md:94 | ca/settings-manager | serum/terminal_abilities_tests "settings: what they say about the terminal", and run in a real terminal |
-| C375 | todo | `terminal.images` forces kitty, iterm2 or no images, default auto. | settings.md:94 | ca/settings-manager | - |
+| C375 | matched | `terminal.images` forces kitty, iterm2 or no images, default auto. | settings.md:94 | ca/settings-manager | All four values: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
 | C376 | matched | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | serum/terminal_abilities_tests "settings: what they say about the terminal", serum/chat_theme_tests, and run in a real terminal |
 | C377 | matched | `images.autoResize` shrinks images to at most 2000 by 2000 pixels before sending, default true. | settings.md:94 | ca/image-resize-callers, ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
 | C378 | different | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all"; serum/tools image_tests "without images", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
@@ -559,7 +559,7 @@ See [README.md](README.md) for how to read and update a row.
 | C439 | matched | PI_HYPERLINKS forces OSC 8 links with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image | serum/terminal_abilities_tests, and run in a real terminal |
 | C440 | matched | PI_PROGRAM_STATUS forces OSC 7501 status reports with 1 or 0, otherwise Pi reports once the terminal confirms support. | environment-variables.md:75 | tui/terminal, ca/program-status-reporter, ca/startup-ui-program-status | serum/program_status_tests "status: a variable forces it or turns it off", and run in a real terminal |
 | C441 | todo | OSC7577_TOKEN from the terminal makes Pi report its resume command, and is removed from child environments. | environment-variables.md:75 | tui/program-resume, ca/program-resume-reporter | - |
-| C442 | todo | PI_IMAGE_PROTOCOL forces kitty, iterm2, none or auto. | environment-variables.md:75 | tui/terminal-image | - |
+| C442 | matched | PI_IMAGE_PROTOCOL forces kitty, iterm2, none or auto. | environment-variables.md:75 | tui/terminal-image | All four values: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. |
 | C443 | matched | PI_TRUE_COLOR forces true colour with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image, ca/resource-loader-theme | serum/terminal_abilities_tests, serum/chat_theme_tests, and run in a real terminal |
 | C444 | todo | PI_TUI_ESC_TIMEOUT sets the wait after a lone ESC, default 10 ms or 100 ms over SSH. | environment-variables.md:75 | tui/terminal | - |
 | C445 | todo | VISUAL and EDITOR choose the external editor when externalEditor is unset. | environment-variables.md:75 | ca/settings-manager | - |

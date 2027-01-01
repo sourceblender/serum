@@ -35,6 +35,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
 - Ctrl+V in the chat pastes files you copied, a picture or text. A picture is saved to a file, and its path goes in your prompt.
 - Ctrl+X copies the address while you sign in somewhere, and a whole entry in `/tree` in any terminal.
+- The chat shows the pictures that tools return, in Kitty, Ghostty and other terminals that can. iTerm2 shows them once you leave.
+  `terminal.showImages`, `terminal.imageWidthCells` and `terminal.images` in settings change that.
 - Pages from `/export` and `export_html` have the colors of the theme, and a theme file can name their backgrounds under `export`.
 - Leaving the chat prints the command that brings the session back.
 - The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns

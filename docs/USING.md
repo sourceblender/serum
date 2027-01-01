@@ -232,6 +232,9 @@ to have another set in every conversation, put it in your settings, below. the f
 | `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
 | `shellPath` | the shell for commands | `/bin/bash` |
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
+| `terminal.showImages` | shows the pictures that tools return, in terminals that can (Kitty, Ghostty and others) | `true` |
+| `terminal.imageWidthCells` | how many columns wide they are at most | `60` |
+| `terminal.images` | `"kitty"`, `"iterm2"` or `false`: how pictures are drawn. iTerm2 shows them once you leave the chat | `"auto"` |
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
@@ -258,8 +261,8 @@ to have another set in every conversation, put it in your settings, below. the f
 | `retry.provider.timeoutMs` | how long until an answer has to begin | `httpIdleTimeoutMs` |
 | `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
 
-`PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as the two `terminal` settings for one time, with `1`, `0` or `auto`. the settings
-go first.
+`PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as `terminal.hyperlinks` and `terminal.trueColor` for one time, with `1`, `0` or
+`auto`. `PI_IMAGE_PROTOCOL` does it for `terminal.images`, with `kitty`, `iterm2`, `none` or `auto`. the settings go first.
 
 some terminals show how the programs in them are doing. serum tells those when it works, waits for you, is done or has failed, with
 the session's name, the title of a question or the first line of an error. it never tells them your messages or the answers.
