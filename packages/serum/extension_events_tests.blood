@@ -131,13 +131,13 @@ layer Show.Troubles(all: std.sync.Shared<std.sync.Mutex<str>>): Show {
 }
 
 /// Like `extended`, for several prompts in one conversation. One that starts with "slow" is stopped.
-fn chatted(file: str, turns: Vec<Vec<str>>, prompts: Vec<str>, tools: serum.ToolSelection = ToolSelection {}) -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+fn chatted(file: str, turns: Vec<Vec<str>>, prompts: Vec<str>, tools: serum.ToolSelection = ToolSelection {}, keep: u64 = KEEP_TOKENS) -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let script = serum.ai.wire_script_turns(turns.clone())
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
     let troubles = std.sync.Shared.new_mutex<str>("")
     let logs = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Config.Fixed(config), Show.Troubles(troubles) } {
         try {
-            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], tool_selection: tools.clone() })?
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], tool_selection: tools.clone(), keep_tokens: keep })?
             talk.start()
             for prompt in prompts {
                 let stop = std.tasks.CancelSource.new()
@@ -211,5 +211,137 @@ test "the tools an extension may turn on are those the command line leaves" {
         (ToolSelection { no_builtin_tools: true }, 7),
     ] {
         assert allowed_tools(selection, []).len() == want
+    }
+}
+
+test "extensions: one can write the summary, refuse it, or hear how it went" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let bash = canned_bash_turns("echo asked")
+        for (words, asks, want) in [
+            // The model isn't asked, and sees what the extension wrote.
+            ("mine", false, "after manual true true true MY SUMMARY {\"by\":\"me\"}"),
+            ("cancel", false, "failed manual true undefined false false"),
+            ("odd", false, "failed manual false Compaction failed: the extension's `compaction` has no `summary` true false"),
+            ("broken", true, "no summary today"),
+            ("plain", true, "after manual false false true "),
+        ] {
+            let turns = [bash[0].clone(), bash[1].clone(), canned_text_turn(), canned_text_turn()].to_vec()
+            if asks {
+                // Once more for the start of the last turn, which is cut in two.
+                turns.push(canned_text_turn())
+                turns.push(canned_text_turn())
+            }
+            let (err, sent) = chatted("summaries.ts", turns, ["first", "second", "/compact $words", "third"], ToolSelection {}, 1)
+            assert sent.len() == turns.len()
+            assert err.contains("before manual false user,assistant,toolResult,assistant 1 true") && err.contains("keep 1 false")
+            assert err.contains(want)
+            // Nobody is asked after one that cancels.
+            assert err.contains("second $words") == (words != "cancel")
+            let last = sent[sent.len() - 1].body
+            assert last.contains("MY SUMMARY") == (words == "mine") && last.contains("echo asked") == (words == "cancel" || words == "odd")
+        }
+        let (err, _) = chatted("summaries.ts", [canned_text_turn()], ["first", "/compact"])
+        assert err.contains("failed manual false Compaction failed: Nothing to compact (session too small) false false")
+    }
+}
+
+/// The values of the header `name`, which has to be there once at most.
+fn header_sent(request: serum.ai.WireRequest, name: str) -> str {
+    std.text.join(request.headers.filter({ one => std.text.lower(one.0) == name }).map({ one => one.1.clone() }), "+")
+}
+
+fn times(text: str, what: str) -> u64 {
+    text.split(what).len() - 1
+}
+
+test "extensions: one can see and change what is sent to the provider, and hear the answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let asks = ["plain", "headers", "key", "no key", "body", "inside", "throws", "nothing"]
+        let (err, sent) = chatted("requests.ts", [canned_text_turn()], asks.to_vec())
+        // `nothing` isn't sent at all.
+        assert sent.len() == 7 && err.contains("before_provider_request handler returned a payload that isn't an object")
+        // The user's message, both handlers of each event, the answer, and then the reply.
+        let first = err.find("headers {")?
+        assert err.find("message user")? < first && first < err.find("then undefined")?
+        assert err.find("then undefined")? < err.find("request test-model")? && err.find("request test-model")? < err.find("response 200 canned")?
+        assert err.find("response 200 canned")? < err.find("start assistant")? && err.find("start assistant")? < err.find("stream litellm openai-completions test-model true")?
+        assert err.find("stream litellm")? < err.find("message assistant")?
+        // A key is never shown.
+        assert !err.contains("sk-") && !std.text.lower(err).contains("authorization")
+        assert header_sent(sent[0], "x-mine").is_empty() && header_sent(sent[1], "x-mine") == "1" && err.contains("then 1")
+        assert !sent[1].api_key.is_empty() && sent[2].api_key.is_empty() && header_sent(sent[2], "authorization") == "Bearer other"
+        assert sent[3].api_key.is_empty() && header_sent(sent[3], "authorization").is_empty()
+        assert sent[4].body.contains("\"temperature\":0.5") && err.contains("then 0.5")
+        assert sent[5].body.contains("\"temperature\":0.25") && err.contains("then 0.25")
+        // One that throws stops nothing, and the header it had set counts.
+        assert header_sent(sent[6], "x-half") == "1"
+        for why in ["no headers", "no request", "no response", "no stream"] { assert err.contains(why) }
+    }
+}
+
+test "extensions: no key is shown, and it goes with the request all the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
+        let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/requests.ts"])
+        for name in ["Authorization", "x-api-key", "api-key", "X-Goog-Api-Key", "cf-aig-authorization"] {
+            let (sent, _) = with_their_headers(loaded.extensions, serum.ai.WireRequest { headers: [(name.clone(), "sk-secret")] }, .None)
+            assert header_sent(sent, std.text.lower(name)) == "sk-secret"
+        }
+        let seen = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+        assert times(seen, "headers {}") == 5 && !seen.contains("sk-secret")
+    } }
+}
+
+fn claude_said(name: str) -> http.SseEvent {
+    http.SseEvent { event: name.clone(), data: "{}" }
+}
+
+test "extensions: of Claude's stream they hear the message, and a changed request still asks for a stream" {
+    for name in ["message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"] {
+        assert is_told("anthropic-messages", claude_said(name))
+    }
+    for name in ["ping", "error", "new_one", ""] {
+        assert !is_told("anthropic-messages", claude_said(name)) && is_told("openai-completions", claude_said(name))
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
+        let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/requests.ts"])
+        let _ = loaded.extensions.emit("input", "{\"type\":\"input\",\"text\":\"bare\"}", .None)
+        for (streams, sent) in [("true", "{\"model\":\"m\",\"stream\":true}"), ("false", "{\"model\":\"m\"}")] {
+            let heard = loaded.extensions.emit("before_provider_request", "{\"type\":\"before_provider_request\",\"payload\":{\"model\":\"m\",\"stream\":true},\"streams\":$streams}", .None)
+            std.test.assert_eq_str("body", value_json(heard.value), "{\"payload\":$sent}")
+        }
+    } }
+}
+
+test "extensions: the request for a summary tells of its headers only" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (err, sent) = chatted("requests.ts", [canned_text_turn()], ["first", "second", "/compact"], ToolSelection {}, 1)
+        assert sent.len() > 2 && times(err, "headers {") == sent.len()
+        assert times(err, "request test-model") == 2 && times(err, "response 200") == 2
+    }
+}
+
+test "extensions: a header they set replaces ours, one they set to null goes, and a key stays hidden" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
+        let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/requests.ts"])
+        let ours = serum.ai.WireRequest { headers: [("X-Model", "yes"), ("x-two", "a"), ("x-api-key", "sk-secret"), ("x-three", "c")] }
+        let (sent, wrong) = with_their_headers(loaded.extensions, ours, .None)
+        assert wrong.is_empty() && !std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()).contains("sk-secret")
+        assert sent.headers.len() == 3 && header_sent(sent, "x-two") == "b" && header_sent(sent, "x-api-key") == "theirs" && header_sent(sent, "x-three") == "c"
+    } }
+}
+
+test "extensions: one brings skills and prompt files, from the first prompt on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (err, sent) = extended("brought.ts", [canned_text_turn()], "/evening Eric")
+        assert sent.len() == 1 && sent[0].body.contains("Good evening, Eric.") && sent[0].body.contains("night-shift")
+        // Whoever runs this may have skills of their own.
+        let then = err.find("then: ")?
+        assert err.find("start: ")? < err.find("discover: startup true\n")? && err.find("discover: ")? < then
+        assert !err[0..then].contains("extension:brought")
+        let after = err[then..err.len()]
+        assert after.contains("evening extension:brought") && after.contains("skill:night-shift extension:brought") && after.contains("night-shift extension:brought\n")
+        // What's wrong is said, and keeps nothing else from coming.
+        assert err.contains("nowhere.md: Prompt template path does not exist") && err.contains("nothing to bring")
+        assert err.contains("`skillPaths` needs a list of paths")
     }
 }

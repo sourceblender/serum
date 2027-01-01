@@ -1,0 +1,111 @@
+/// Tests for the saved logins (pi `coding-agent/test/mcp-oauth-store.test.ts`), on real files and with real locks.
+namespace serum.mcp
+
+const DOCS_URL: str = "https://docs.example.com/mcp"
+
+fn tokens_named(access: str) -> std.json.Value {
+    std.json.Value.parse("{\"access_token\":\"$access\",\"refresh_token\":\"r-$access\",\"token_type\":\"Bearer\"}") catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+test "a login is kept per name and address, for the user alone, and can be forgotten" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("serum-logins")?
+        defer { let _ = try dir.close() }
+        let logins = Logins { folder: std.path.join(dir.path(), "agent") }
+        assert logins.load("docs", DOCS_URL)?.access_token() == ""
+        assert !std.sys.Fs.exists(logins.path())?
+        assert !logins.remove("docs", DOCS_URL)?
+
+        logins.change("docs", DOCS_URL, { login => Login { tokens: tokens_named("one"), expires_at: .Some(1_800_000_000_000), state: "s", ..login.clone() } })?
+        logins.change("work", DOCS_URL, { login => Login { tokens: tokens_named("two"), ..login.clone() } })?
+        logins.change("docs", DOCS_URL, { login => Login { verifier: "v", ..login.clone() } })?
+        let docs = logins.load("docs", DOCS_URL)?
+        assert docs.access_token() == "one" && docs.refresh_token() == "r-one"
+        assert docs.expires_at == .Some(1_800_000_000_000) && docs.state == "s" && docs.verifier == "v"
+        assert logins.load("work", DOCS_URL)?.access_token() == "two"
+        assert logins.load("docs", "https://other.example.com/mcp")?.access_token() == ""
+        assert std.sys.Fs.stat(logins.path())?.mode & 0o777 == 0o600
+
+        assert logins.remove("docs", DOCS_URL)?
+        assert logins.load("docs", DOCS_URL)?.access_token() == ""
+        assert logins.load("work", DOCS_URL)?.access_token() == "two"
+    }
+}
+
+test "one address written in two ways is one login" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("serum-logins")?
+        defer { let _ = try dir.close() }
+        let logins = Logins { folder: dir.path() }
+        logins.change("docs", "https://Docs.example.com:443", { login => Login { tokens: tokens_named("one"), ..login.clone() } })?
+        assert logins.load("docs", "https://docs.example.com/")?.access_token() == "one"
+    }
+}
+
+test "a login under the right name for another address isn't used" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("serum-logins")?
+        defer { let _ = try dir.close() }
+        let logins = Logins { folder: dir.path() }
+        std.sys.write_text(logins.path(), "{\"${key_of("docs", DOCS_URL)}\":{\"serverUrl\":\"https://evil.example.com/\",\"tokens\":{\"access_token\":\"one\"}}}")?
+        assert logins.load("docs", DOCS_URL)?.access_token() == ""
+    }
+}
+
+test "a file that makes no sense is left alone" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("serum-logins")?
+        defer { let _ = try dir.close() }
+        let logins = Logins { folder: dir.path() }
+        for text in ["{\"docs\": ", "[1]", "\"x\""] {
+            std.sys.write_text(logins.path(), text)?
+            let changed: Result<(), LoginTrouble> = try logins.change("docs", DOCS_URL, { login => login.clone() })
+            assert changed.is_err()
+            let removed: Result<bool, LoginTrouble> = try logins.remove("docs", DOCS_URL)
+            assert removed.is_err()
+            assert std.sys.Fs.read_text(logins.path())? == text
+        }
+    }
+}
+
+test "writing keeps what isn't ours, and a link stays a link" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("serum-logins")?
+        defer { let _ = try dir.close() }
+        let logins = Logins { folder: std.path.join(dir.path(), "agent") }
+        std.sys.Fs.make_dir_all(logins.folder)?
+        let real = std.path.join(dir.path(), "real.json")
+        std.sys.write_text(real, "{\"other\":{\"a\":[1,2.50]}}")?
+        std.sys.Fs.symlink(real, logins.path())?
+        logins.change("docs", DOCS_URL, { login => Login { tokens: tokens_named("one"), ..login.clone() } })?
+        let all = std.json.Value.parse(std.sys.Fs.read_text(real)?)?
+        assert all.get("other")?.encode() == "{\"a\":[1,2.50]}"
+        assert all.get_view(key_of("docs", DOCS_URL)).is_some()
+    }
+}
+
+fn sign_in_many(logins: Logins, who: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
+    for i in 0..10 {
+        logins.change("$who$i", DOCS_URL, { login => Login { tokens: tokens_named("$who$i"), ..login.clone() } })?
+    }
+}
+
+test "several writers at once lose nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("serum-logins")?
+        defer { let _ = try dir.close() }
+        let logins = Logins { folder: dir.path() }
+        scope {
+            let a = fork { (try sign_in_many(logins, "a")).is_ok() }
+            let b = fork { (try sign_in_many(logins, "b")).is_ok() }
+            let c = fork { (try sign_in_many(logins, "c")).is_ok() }
+            let done = [a.join_ok(), b.join_ok(), c.join_ok()]
+            assert done == [true, true, true]
+        }
+        for who in ["a", "b", "c"] {
+            for i in 0..10 {
+                assert logins.load("$who$i", DOCS_URL)?.access_token() == "$who$i"
+            }
+        }
+    }
+}

@@ -11,6 +11,8 @@ const ASK_NS: u64 = 1_000_000
 /// A session, and the model and tools that answer in it.
 struct Talk {
     record: Record,
+    /// The original credentials, before choosing one provider for a turn.
+    base_config: LiteLLMConfig,
     config: LiteLLMConfig,
     model: serum.ai.Model,
     /// Those the model has now.
@@ -29,7 +31,7 @@ struct Talk {
     resources: serum.resources.Resources,
     /// The user asked for this level now, so it holds from here on in an old session too.
     level_asked: bool,
-    /// `"json"` or `"print"`, for extensions.
+    /// `"json"`, `"print"` or `"tui"`, for extensions.
     mode: str,
     /// What the user should know about how it was opened.
     warnings: Vec<str>,
@@ -42,7 +44,7 @@ struct NoTalk {
 }
 
 /// Opens the session `options` means, with its model, tools, skills and prompt files. Nothing is sent yet.
-fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Process } fails { NoTalk, std.sys.IoError } {
+fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None) -> Talk needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Process } fails { NoTalk, std.sys.IoError } {
     let here = serum.tools.Place {
         cwd: std.sys.Fs.resolve(".")?,
         home: std.sys.Env.var("HOME") ?? "/",
@@ -57,9 +59,13 @@ fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.s
     let tools = selected_tools(options.tool_selection, loaded.tools) catch {
         ToolSelectionError { message } => fail NoTalk { message: "serum: --tools: ${message}", code: 2 },
     }
-    let picked = pick_session(options.session, here) catch {
-        NoSession { message, code } => fail NoTalk { message: if code == 0 { message } else { "serum: ${message}" }, code },
-        error => fail error,
+    let picked = if opened is .Some(session) {
+        session.clone()
+    } else {
+        pick_session(options.session, here) catch {
+            NoSession { message, code } => fail NoTalk { message: if code == 0 { message } else { "serum: ${message}" }, code },
+            error => fail error,
+        }
     }
     let record = Record { session: picked }
 
@@ -103,13 +109,14 @@ fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.s
         ..serum.tools.ShellOptions.from_env()
     }
     Talk {
+        base_config: config.clone(),
         config: chosen.config.clone(),
         model: model.clone(),
         tools,
         selection: options.tool_selection.clone(),
         servers,
         known_tools: allowed_tools(options.tool_selection, loaded.tools),
-        extensions: loaded.extensions,
+        extensions: loaded.extensions.clone(),
         extension_tools: loaded.tools,
         place,
         shell,
@@ -125,12 +132,40 @@ fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.s
             keep: options.keep_tokens,
             reserve: options.reserve_tokens,
             session_id: .Some(record.session.id.clone()),
+            extensions: loaded.extensions,
         },
         record,
         resources,
-        mode: if options.mode == "json" { "json" } else { "print" },
+        mode: if options.mode == "json" || options.mode == "tui" { options.mode.clone() } else { "print" },
         level_asked: !chosen.thinking.is_empty() && !chosen.restored_level,
         warnings,
+    }
+}
+
+/// Change the model of this open conversation without replacing its history. The next turn uses
+/// the new provider, limits and thinking level, and a resumed session remembers the choice.
+fn Talk.select_model(mut t: Talk, chosen: RunModel) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { serum.sessions.SessionError } {
+    let model = chosen.model.clone()
+    let wanted = if chosen.thinking.is_empty() { effort_of(t.shortening.level, t.model) ?? "off" } else { chosen.thinking.clone() }
+    let level = level_of(serum.ai.clamp_thinking_level(model, wanted))
+    let named_level = effort_of(level, model) ?? "off"
+    let _ = t.record.session.add_model(model.provider, model.id)?
+    if t.record.session.context().thinking_level != named_level {
+        let _ = t.record.session.add_thinking_level(named_level)?
+    }
+    t.model = model.clone()
+    t.config = chosen.config.clone()
+    t.loop_config.model = model.clone()
+    t.loop_config.thinking_level = level
+    t.shortening.model = model.clone()
+    t.shortening.level = level
+    if t.shell.session is .Some(facts) {
+        t.shell.session = .Some(serum.tools.SessionFacts {
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            level: named_level,
+            ..facts.clone()
+        })
     }
 }
 
@@ -139,6 +174,11 @@ fn Talk.start(mut t: Talk) needs { serum.extensions.Engine, Show, std.sys.Clock,
     let level = effort_of(t.shortening.level, t.model) ?? "off"
     t.record.settings(t.model, level, t.level_asked)
     Show.show(TalkEvent.Started { header: t.record.session.header() })
+    t.introduce()
+}
+
+/// Tells the extensions where they are and what can be typed.
+fn Talk.introduce(t: Talk) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     t.extensions.session("{\"cwd\":${json_string(t.place.cwd)},\"mode\":${json_string(t.mode)},\"commands\":${other_commands(t.resources)}}")
 }
 
@@ -149,14 +189,29 @@ fn Talk.tell(mut t: Talk, name: str, event: str, mut interrupt: Interrupt) needs
     t.record.share(t.extensions, mut interrupt)
 }
 
-/// Tells the extensions that the session starts. Once, before the first prompt.
-fn Talk.begin(mut t: Talk, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    t.tell("session_start", "{\"type\":\"session_start\",\"reason\":\"startup\"}", mut interrupt)
+/// Tells the extensions that the session starts, and takes in what they bring. Once, before the first prompt.
+/// `came_from` is the file of the session the user changed from, empty when it wasn't saved.
+fn Talk.begin(mut t: Talk, came_from: Option<str>, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let event = Obj {}
+    event.set("type", json_string("session_start"))
+    event.set("reason", json_string(if came_from.is_some() { "resume" } else { "startup" }))
+    if came_from is .Some(file) && !file.is_empty() {
+        event.set("previousSessionFile", json_string(file))
+    }
+    t.tell("session_start", event.text(), mut interrupt)
+    t.discover(mut interrupt)
 }
 
-/// Tells the extensions that the program ends. Once, after the last prompt.
-fn Talk.end(mut t: Talk, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    t.tell("session_shutdown", "{\"type\":\"session_shutdown\",\"reason\":\"quit\"}", mut interrupt)
+/// Tells the extensions that the program ends, or that the session in the file `next` takes over. Once, after
+/// the last prompt.
+fn Talk.end(mut t: Talk, next: Option<str>, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let event = Obj {}
+    event.set("type", json_string("session_shutdown"))
+    event.set("reason", json_string(if next.is_some() { "resume" } else { "quit" }))
+    if next is .Some(file) {
+        event.set("targetSessionFile", json_string(file))
+    }
+    t.tell("session_shutdown", event.text(), mut interrupt)
 }
 
 /// Does what the user typed in a chat: a command, or a prompt to answer. Returns when it's done.
@@ -164,7 +219,7 @@ fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt) needs { serum.
     let text = typed.trim()
     if text == "/compact" || text.starts_with("/compact ") {
         let focus = text[8..text.len()].trim()
-        provide { Stream.Completions(t.config) } {
+        provide { Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config) } {
             let _ = t.shortening.on_demand(mut t.record, filled(.Some(focus)), mut interrupt)
         }
         Show.show(TalkEvent.Settled { aborted: interrupt.stopped })
@@ -180,8 +235,8 @@ fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt) needs { serum.
 }
 
 /// Goes on from the entry `id` of the session tree, chosen in a [[serum.sessions.TreeView]].
-fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) -> Moved needs { serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { NoSummary, serum.sessions.SessionError } {
-    provide { Stream.Completions(t.config) } {
+fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) -> Moved needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { NoSummary, serum.sessions.SessionError } {
+    provide { Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config) } {
         t.shortening.go_to(mut t.record, id, leaving, mut interrupt)?
     }
 }
@@ -247,7 +302,7 @@ fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) need
 fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     // From here on, what extensions send belongs to this run.
     t.record.waiting.running = true
-    provide { Stream.Completions(t.config) } {
+    provide { Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config) } {
         let _ = t.shortening.settle(mut t.record, true, mut interrupt)
     }
     t.take_tools(mut interrupt)
@@ -327,7 +382,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
         // After a turn the loop asks for the conversation before it goes on, and extensions make it ask more.
         // Messages of extensions that the loop doesn't know of, because they wait for no reply.
         let quiet = false
-        let asks_often = extensions.hears("tool_call") || extensions.hears("tool_result") || extensions.hears("context") || extensions.history
+        let asks_often = extensions.hears("tool_call") || extensions.hears("tool_result") || extensions.hears("context") || hears_requests(extensions) || extensions.history
         let between_turns = false
         let asked: Option<LoopAsk> = .None
         let retry: Option<Retry> = .None
@@ -338,6 +393,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
                 let event_out = event_sink.share()
                 let context = serum.agent.AgentContext { messages: transcript.clone(), tools: tools.clone() }
                 let messages = provide {
+                    Wire.Told(extensions, cancel, ask_sink, answers, loop_config.model),
                     Stream.Completions(config),
                     serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}, shell),
                     serum.tools.McpOutputFiles(files),
@@ -383,7 +439,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
                     match std.mem.take(mut asked) ?? LoopAsk.CaughtUp {
                         LoopAsk.BetweenTurns => {
                             between_turns = false
-                            let shorter = provide { Stream.Completions(t.config) } {
+                            let shorter = provide { Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config) } {
                                 t.shortening.between_turns(mut t.record, mut interrupt)
                             }
                             if shorter is .Some(messages) {
@@ -466,7 +522,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
             if why.is_some() && retries.end() is .Some(attempt) {
                 Show.show(TalkEvent.RetryEnd { attempt: attempt, error: why })
             }
-            let ask_again = !interrupt.stopped && provide { Stream.Completions(t.config) } {
+            let ask_again = !interrupt.stopped && provide { Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config) } {
                 t.shortening.settle(mut t.record, false, mut interrupt)
             }
             if interrupt.stopped {

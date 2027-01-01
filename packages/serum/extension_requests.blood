@@ -1,0 +1,143 @@
+/// serum — what extensions hear of the requests to a provider, and what they change in them (pi `core/sdk.ts`).
+namespace serum
+
+/// Headers that carry a key. Handlers don't see them, but they can put another in their place.
+const KEY_HEADERS: Vec<str> = ["authorization", "x-api-key", "api-key", "x-goog-api-key", "cf-aig-authorization"]
+
+const CLAUDE_API: str = "anthropic-messages"
+const CLAUDE_EVENTS: Vec<str> = ["message_start", "message_delta", "message_stop", "content_block_start", "content_block_delta", "content_block_stop"]
+
+fn hears_requests(extensions: serum.extensions.Extensions) -> bool {
+    for name in ["before_provider_headers", "before_provider_request", "after_provider_response", "provider_stream_event"] {
+        if extensions.hears(name) { return true }
+    }
+    false
+}
+
+/// Shows extensions each request of the loop, and its answer. It sits above the layers that sign
+/// requests, so what is signed is what they made of it.
+layer Wire.Told(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>, model: serum.ai.Model): serum.ai.Wire needs { serum.ai.Wire, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        if !hears_requests(extensions) {
+            return serum.ai.Wire.send(request, on_head, on_event)
+        }
+        // They hear of the message before they hear of its request.
+        catch_up(asks, answers)
+        let (sent, wrong) = with_their_headers(extensions, request, .Some(run.token()))
+        for message in wrong {
+            let _ = asks.try_send(LoopAsk.Trouble { message: message.clone() })
+        }
+        if extensions.hears("before_provider_request") {
+            let heard = extensions.emit("before_provider_request", "{\"type\":\"before_provider_request\",\"payload\":${sent.body},\"streams\":${model.api == CLAUDE_API}}", .Some(run.token()))
+            for message in troubles(heard, "before_provider_request") {
+                let _ = asks.try_send(LoopAsk.Trouble { message: message.clone() })
+            }
+            if heard.value.get_view("payload") is .Some(payload) {
+                if !(payload is std.json.Value.Object { .. }) {
+                    return serum.ai.WireOutcome { failure: .Some("An extension's before_provider_request handler returned a payload that isn't an object") }
+                }
+                sent.body = value_json(payload)
+            }
+        }
+        if run.is_cancelled() {
+            return serum.ai.WireOutcome {}
+        }
+        serum.ai.Wire.send(sent, |head: serum.ai.WireHead| {
+            if extensions.hears("after_provider_response") {
+                let event = Obj {}
+                event.set("type", json_string("after_provider_response"))
+                event.set("status", "${head.status}")
+                // In lowercase, as `fetch` has them.
+                event.set("headers", headers_json(head.headers.map { header => (std.text.lower(header.0), header.1.clone()) }))
+                hear(extensions, run, asks, "after_provider_response", event)
+            }
+            on_head(head)
+        }, |event: http.SseEvent| -> bool {
+            if extensions.hears("provider_stream_event") && is_told(model.api, event) {
+                catch_up(asks, answers)
+                let told = Obj {}
+                told.set("type", json_string("provider_stream_event"))
+                told.set("provider", json_string(model.provider))
+                told.set("api", json_string(model.api))
+                told.set("model", json_string(model.id))
+                told.set("data", event.data)
+                hear(extensions, run, asks, "provider_stream_event", told)
+            }
+            on_event(event)
+        })
+    }
+}
+
+/// For a summary. As in pi, its request only tells of its headers.
+layer Wire.ToldHeaders(extensions: serum.extensions.Extensions, move run: std.tasks.CancelSource): serum.ai.Wire needs { serum.ai.Wire, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    defer std.tasks.CancelSource.close(move run)
+
+    fn send(request: serum.ai.WireRequest, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let (sent, wrong) = with_their_headers(extensions, request, .Some(run.token()))
+        for message in wrong {
+            Show.show(TalkEvent.Trouble { message: message.clone() })
+        }
+        if run.is_cancelled() {
+            return serum.ai.WireOutcome {}
+        }
+        serum.ai.Wire.send(sent, on_head, on_event)
+    }
+}
+
+/// Whether extensions hear of `event`. Of Claude's, pi only passes on those of a message.
+fn is_told(api: str, event: http.SseEvent) -> bool {
+    (api != CLAUDE_API || CLAUDE_EVENTS.contains(event.event)) && is_json(event.data)
+}
+
+fn is_json(text: str) -> bool {
+    try { std.json.Value.parse(text)?; true } catch { std.json.Bad { .. } => false }
+}
+
+fn hear(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, asks: std.sync.Sink<LoopAsk>, name: str, event: Obj) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let heard = extensions.emit(name, event.text(), .Some(run.token()))
+    for message in troubles(heard, name) {
+        let _ = asks.try_send(LoopAsk.Trouble { message: message.clone() })
+    }
+}
+
+/// `request` with the headers that handlers made of its own, and what went wrong in them.
+fn with_their_headers(extensions: serum.extensions.Extensions, request: serum.ai.WireRequest, signal: Option<std.tasks.CancelToken>) -> (serum.ai.WireRequest, Vec<str>) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    if !extensions.hears("before_provider_headers") {
+        return (request.clone(), [])
+    }
+    let seen = request.headers.filter { header => !KEY_HEADERS.contains(std.text.lower(header.0)) }
+    let event = Obj {}
+    event.set("type", json_string("before_provider_headers"))
+    event.set("headers", headers_json(seen))
+    let heard = extensions.emit("before_provider_headers", event.text(), signal)
+    let wrong = troubles(heard, "before_provider_headers")
+    let std.json.Value.List { items } = heard.value else { return (request.clone(), wrong) }
+    let sent = request.clone()
+    sent.headers = request.headers.filter { header => KEY_HEADERS.contains(std.text.lower(header.0)) }
+    for item in items.view_of() {
+        let std.json.Value.List { items: pair } = item else { continue }
+        let .Some(name) = pair[0].as_str() else { continue }
+        let plain = std.text.lower(name)
+        // A name counts once, however it's written.
+        sent.headers = sent.headers.filter { header => std.text.lower(header.0) != plain }
+        if plain == "authorization" {
+            sent.api_key = ""
+        }
+        if pair[1].as_str() is .Some(value) {
+            sent.headers.push((name.clone(), value.clone()))
+        }
+    }
+    (sent, wrong)
+}
+
+/// Headers of one name become one, as `fetch` gives them.
+fn headers_json(headers: Vec<(str, str)>) -> str {
+    let all: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for header in headers {
+        let said = if all.get_cloned(header.0) is .Some(before) { "$before, ${header.1}" } else { header.1.clone() }
+        all.insert(header.0.clone(), said)
+    }
+    let out = Obj {}
+    all.for_each { name, value => out.set(name, json_string(value)) }
+    out.text()
+}

@@ -68,6 +68,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   record. Serum bounds a record to 16 MiB and closes the connection with a stderr diagnostic if
   it exceeds that limit. Parse errors use the same response envelope and report Blood's byte
   offset and expected token.
+- 2026-12-31 — RPC streams text turns through the shared conversation loop. It reads the next command after settlement. Images, in-flight abort and queued prompts are pending.
 - 2026-12-31 — `rpc` and `--mode rpc` can open a saved conversation with `--session` or `--continue`.
   `get_messages` returns the active branch using the saved message schema, without requiring provider
   credentials. Different on purpose: an ID found in another project fails with a stderr diagnostic
@@ -572,11 +573,46 @@ What is left, row by row: [docs/parity/](parity/README.md).
     takes a handler that asks for exactly those again as one that changed nothing.
   - Different: an `input` handler can't add images yet, and says so.
   - As in pi, these handlers get no `signal`. A prompt that is stopped waits for them and then has no run.
+  - `session_before_compact`, `session_compact` and `session_compact_failed` (pi `agent-session.ts` `compact` and
+    `_runAutoCompaction`): an extension's own summary, one without a place to start from, a cancelled one, one that
+    throws and the model's, seven cases in all, gave the same events, saved entries and requests in pi 1.12.0 and Serum.
+  - Different: a `compaction` without a `summary` fails in both, but pi has saved an entry without text by then.
+    Serum saves nothing.
+  - `before_provider_headers`, `before_provider_request`, `after_provider_response` and `provider_stream_event` (pi
+    `sdk.ts`, `runner.ts` and the providers in `packages/ai/src/api`): seven cases (only looking, with a 503 that is
+    tried again and a summary; changes; another key; no key; headers replaced outright; a body of `null`; handlers that
+    throw) gave the same events in the same order and the same requests in pi 1.12.0 and Serum, over Chat Completions.
+    As there, a summary's request has only the first of the four, and a handler that throws keeps what it had changed.
+  - So that the order is pi's, a reply now starts with the head of a good answer, not with the first piece of its body.
+  - Different: `headers` also has those pi doesn't show because its SDKs add them, but never a key. A body that isn't an
+    object is refused with a message of ours; pi's is a `TypeError`.
+  - Different: for Bedrock, `payload` is the body that is sent and `data` the event itself. pi has its SDK's command
+    and `{ [name]: data }`.
+  - From reading pi, not from running it: of Claude's events only the six of a message are told, and a changed body for
+    Claude always asks for a stream, in both. Different: for Google and Vertex, pi's `payload` is its SDK's
+    `{ model, contents, config }`, and it tells of a response only when that is an error; Serum tells of all. For
+    Mistral, pi shows the body before it takes on Mistral's names, Serum after.
+  - `resources_discover` (pi `runner.ts`, `extendResourcesFromExtensions`, `extendResources`): eleven cases (files,
+    folders, relative paths and `~`, missing ones, names that are taken, a handler that throws or takes its time, two
+    with something other than a list of paths, none, and with `-ns -np`). Ten gave the same skills, commands and prompts
+    in pi 1.12.0 and Serum. In the other, a number for a path, pi ends; Serum says so and goes on.
+  - Different: what's wrong with a path an extension brings is said on stderr; pi shows that only on its own screen.
+  - Different: the `baseDir` in the `sourceInfo` of such a skill is its own folder, pi's is the extension's.
+  - Not here yet: `themePaths`, which are left out without a word, and the reason `reload`.
+  - `serum chat -e` (pi `interactive-mode.ts`, `agent-session-runtime.ts`): six cases in a real terminal (a prompt and a
+    command, a first prompt, `/resume`, SIGTERM, and a `session_start` or `session_shutdown` that never returns). pi
+    1.12.0 and Serum told the extension the same events, with the same fields, in the same order.
+  - Different on purpose: what an extension prints is a line of the conversation on screen; pi writes it over its screen.
+    When a `session_start` never returns, pi no longer reacts to keys; in Serum a second Ctrl+C leaves. SIGTERM ends
+    with 143, pi's with 0.
+  - Different: when the session chosen in `/resume` can't be read, the old one ends and starts again for the extension,
+    because Serum closes a chat before it opens the next. pi reads the file first.
+  - Not here yet in `serum chat`: `ctx.ui`, the reasons `new`, `fork` and `reload`, and completion of commands.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
     `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager`, a
-    silent `ui` and, in `before_agent_start`, `getSystemPrompt`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
+    silent `ui` and, in `before_agent_start`, `getSystemPrompt`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -602,7 +638,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different on purpose: it says "inside Serum", and where pi names the docs installed beside it, Serum gives the
     addresses of ours on GitHub. Serum is one file and brings no docs.
   - `SYSTEM.md` and `APPEND_SYSTEM.md` of a project are read once it's trusted, and nothing can trust one yet.
-  - Not here yet: tools hidden from the list, and the flags in `serum chat`, which has the prompt itself. `--mode rpc` doesn't run prompts yet.
+  - Not here yet: tools hidden from the list, and the flags in `serum chat`, which has the prompt itself. `--mode rpc` accepts text prompts.
 - 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
   pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
   The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
@@ -713,3 +749,28 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - The tools of a server that took longer than that come with the next prompt. pi adds them in the middle of a reply.
   Not here yet: `--mode rpc`, the list of servers in the system prompt, the tools for resources, following changed
   tools, `/mcp`, signing in, and the servers of a project.
+- 2026-12-31 — `serum.mcp.logins` and `serum.mcp.sign_in_service` (`packages/mcp/`): **saved logins of MCP servers**, from
+  pi's `mcp/src/oauth/` (`discovery.ts`, `flow.ts`, `auth-provider.ts`) and `extensions/mcp/oauth.ts`, started from
+  pi-blood's `oauth.blood` at `29ad5c4`. A login in `~/.serum/agent/mcp-auth.json` goes along with every message, and
+  is renewed half a minute before it ends or when the server turns it down, once for all programs on this machine.
+  Different on purpose:
+  - The locks are those of the operating system, which end with the program that holds them. The lock files of pi and
+    pi-blood can outlive theirs, and count as abandoned after 20 seconds.
+  - When the key in an `Authorization` header of `mcp.json` is refused, the message says so.
+  - A login is only sent over HTTPS or to this machine, and a sign-in service that answers with a server error never ends
+    one. pi sends it over plain HTTP as well, and goes by the error in the answer whatever the status.
+  - There are no Client ID Metadata Documents. pi's say who pi is, and pi under another name doesn't use
+    them either.
+- 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
+  login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
+  Different on purpose:
+  - Nothing is saved before the sign-in worked, except that a client the service no longer knows is forgotten. pi saves the
+    client, the state and the verifier before the browser opens, and drops an old login first when its port is taken.
+  - The page in the browser says how it went, after the code was exchanged. pi says "complete" before that.
+  - The pasted address is read key by key. A terminal hands over 1,024 characters of a line at most, and addresses can be
+    longer.
+  - When a server answers without a sign-in, `login` says so instead of "already signed in".
+  - Port 0 in `callbackUrl` or `callbackPort` is any free port, and the service hears the real one. pi sends `:0`.
+  - `--timeout` takes whole seconds, a day at most.
+  Not here yet: `-l` for the servers of a project, signing in from `/mcp`, and sending the key of one of Serum's own
+  logins (`auth`).

@@ -74,8 +74,15 @@ the draft. Press Ctrl+C twice within half a second to close.
 Sessions are saved by default. Use `serum chat -c` to resume the latest session in
 this folder, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
-The model comes from `LITELLM_MODEL` or the provider default. The model and tool
-selection flags are available in `serum run`.
+Send `/resume` to search this folder's saved conversations. Use the arrow keys
+to choose one and Enter to open it; Esc returns to the current conversation.
+`/resume words` starts with the list filtered to those words. Opening a session
+restores its model and history without sending a prompt.
+The model comes from `LITELLM_MODEL` or the provider default. Between answers,
+send `/model provider/id` to switch models in the same conversation. A thinking
+level can follow the ID, for example `/model groq/gpt-oss:high`. Run
+`serum --list-models` to see the models your configured providers list. The
+tool selection flags are available in `serum run`.
 
 ### branch a conversation
 
@@ -198,6 +205,9 @@ export default function (pi) {
 serum run -e dice.ts "roll a d20 for me"
 ```
 
+`serum chat -e dice.ts` has it too. there, what an extension prints with `console.log` shows up in the conversation,
+and the model doesn't see it. if one gets stuck, Ctrl+C cancels it, and a second Ctrl+C leaves the chat.
+
 there's nothing to install or build, not even node. use something we don't have yet and serum names it.
 
 an extension can also watch what happens and step in. this one keeps your agent off production:
@@ -229,6 +239,41 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
 
+when a conversation gets too long, its older part becomes a summary. `session_before_compact` lets you write it
+yourself, without asking the model:
+
+```ts
+pi.on("session_before_compact", ({ preparation }) => {
+  const { messagesToSummarize, firstKeptEntryId, tokensBefore } = preparation;
+  return { compaction: { summary: mySummary(messagesToSummarize), firstKeptEntryId, tokensBefore } };
+});
+```
+
+return `{ cancel: true }` to keep the conversation as it is, or nothing to have the model write it as usual.
+`session_compact` and `session_compact_failed` tell you how it went.
+
+the requests to the model are yours too. `before_provider_headers` changes the headers (`null` removes one), and
+`before_provider_request` the body, which looks the way that provider wants it:
+
+```ts
+pi.on("before_provider_headers", ({ headers }) => {
+  headers["X-Team"] = "night shift";
+});
+pi.on("before_provider_request", ({ payload }) => ({ ...payload, temperature: 0 }));
+```
+
+your key isn't in `headers`, but setting `Authorization` replaces it. `after_provider_response` has the status and
+headers of every answer, and `provider_stream_event` each raw piece of it.
+
+an extension can bring skills and prompt files along, too. yours win when two have the same name:
+
+```ts
+pi.on("resources_discover", () => ({
+  skillPaths: [`${import.meta.dirname}/skills`],
+  promptPaths: [`${import.meta.dirname}/prompts`],
+}));
+```
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
@@ -253,9 +298,9 @@ the model doesn't see. it's still there when you go on with the conversation lat
 `pi.sendMessage({ customType: "my-tool", content: "the build is red", display: true })` is for what the model should
 see. add `{ triggerTurn: true }` to have it answered.
 
-`setTimeout`, `AbortController` and `console.log` work too. what you log goes to stderr, so it never ends up in
-the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
-its other modules, and `serum chat` doesn't load them.
+`setTimeout`, `AbortController` and `console.log` work too. with `serum run`, what you log goes to stderr, so it never
+ends up in the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
+its other modules.
 
 ## give it an MCP server
 
@@ -284,6 +329,17 @@ serum run "find the ticket about the red build"
 serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum run --no-mcp "no servers at all"
 ```
+
+some servers want to know who you are. sign in once, in the browser:
+
+```sh
+serum mcp login tickets      # opens the page, and waits five minutes for you (--timeout 60 for one)
+serum mcp logout tickets
+```
+
+no browser on that machine? open the address on another one, and paste the address you end up at. the login is kept in
+`~/.serum/agent/mcp-auth.json`, readable by you only, and renewed by itself. if a provider gave you a client of your
+own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICKETS_SECRET", "scope": "read" }`.
 
 the first prompt waits up to ten seconds for a server to start. after that serum goes ahead without it and says so.
 a server runs as you, with your files. only add ones you trust.

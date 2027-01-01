@@ -504,20 +504,20 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M397 | todo | A server that rejects an anonymous connection is shown as needing sign-in, through /mcp or pi mcp login | mcp.md:128 | ca/suite/agent-session-mcp-oauth, mcp/oauth | - |
-| M398 | todo | Sign-in uses PKCE with a loopback callback, or a pasted redirect URL | mcp.md:128 | mcp/loopback, mcp/oauth, ca/suite/agent-session-mcp-oauth | - |
-| M399 | todo | Tokens are stored in ~/.pi/agent/mcp-auth.json per server name and URL | mcp.md:128 | ca/mcp-oauth-store | - |
-| M400 | todo | Access tokens are refreshed when expired or rejected, once across processes | mcp.md:128 | mcp/auth-provider, mcp/oauth, ca/mcp-oauth-refresh | - |
-| M401 | todo | A request for more scope asks for sign-in again and keeps the scope already granted | mcp.md:128 | mcp/sign-in, mcp/oauth, ca/mcp-oauth-refresh | - |
-| M402 | todo | Signing out deletes the stored credentials | mcp.md:128 | ca/mcp-oauth-store, ca/suite/agent-session-mcp-oauth | - |
-| M403 | todo | pi mcp login gives up after --timeout | - | ca/suite/agent-session-mcp-oauth | - |
-| M404 | todo | oauth.clientId and clientSecret use a registered client | mcp.md:128 | ca/mcp-extension | - |
-| M405 | todo | oauth.callbackPort and callbackUrl set a loopback redirect; a missing port is filled in | mcp.md:128 | ca/suite/agent-session-mcp-oauth, ca/mcp-extension | - |
-| M406 | todo | oauth.scope adds scopes to request | mcp.md:128 | ca/suite/agent-session-mcp-oauth | - |
-| M407 | todo | oauth.clientName changes the registered name (default pi) | mcp.md:128 | ca/suite/agent-session-mcp-oauth | - |
+| M397 | matched | A server that rejects an anonymous connection is shown as needing sign-in, through /mcp or pi mcp login | mcp.md:128 | ca/suite/agent-session-mcp-oauth, mcp/oauth | Serum: `mcp/web_tests.blood`, `serum/mcp_login_tests.blood`; no `/mcp` yet |
+| M398 | matched | Sign-in uses PKCE with a loopback callback, or a pasted redirect URL | mcp.md:128 | mcp/loopback, mcp/oauth, ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood` |
+| M399 | matched | Tokens are stored in ~/.pi/agent/mcp-auth.json per server name and URL | mcp.md:128 | ca/mcp-oauth-store | Serum: `mcp/logins_tests.blood`, in `~/.serum/agent/mcp-auth.json` |
+| M400 | matched | Access tokens are refreshed when expired or rejected, once across processes | mcp.md:128 | mcp/auth-provider, mcp/oauth, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_service_tests.blood`, `mcp/web_tests.blood` |
+| M401 | matched | A request for more scope asks for sign-in again and keeps the scope already granted | mcp.md:128 | mcp/sign-in, mcp/oauth, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_tests.blood` |
+| M402 | matched | Signing out deletes the stored credentials | mcp.md:128 | ca/mcp-oauth-store, ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood`, `serum/mcp_login_tests.blood` |
+| M403 | matched | pi mcp login gives up after --timeout | - | ca/suite/agent-session-mcp-oauth | Serum: `serum/mcp_login_tests.blood` |
+| M404 | matched | oauth.clientId and clientSecret use a registered client | mcp.md:128 | ca/mcp-extension | Serum: `mcp/sign_in_tests.blood` |
+| M405 | matched | oauth.callbackPort and callbackUrl set a loopback redirect; a missing port is filled in | mcp.md:128 | ca/suite/agent-session-mcp-oauth, ca/mcp-extension | Serum: `mcp/sign_in_tests.blood` |
+| M406 | matched | oauth.scope adds scopes to request | mcp.md:128 | ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood` |
+| M407 | matched | oauth.clientName changes the registered name (default pi) | mcp.md:128 | ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood`; the default is `serum` |
 | M408 | todo | oauth.clientRegistration auto, dcr or cimd chooses dynamic registration or the pi.dev client document | mcp.md:128 | mcp/sign-in, ca/mcp-oauth-refresh | the documents are hosted on pi.dev |
 | M409 | todo | oauth.authServerMetadataUrl uses a given metadata document instead of discovery; HTTPS except on loopback | mcp.md:128 | mcp/oauth, ca/mcp-oauth-refresh | - |
-| M410 | todo | Sign-in rejects a response from another issuer or with another state | mcp.md:128 | mcp/oauth, mcp/sign-in, ca/mcp-oauth-refresh | - |
+| M410 | matched | Sign-in rejects a response from another issuer or with another state | mcp.md:128 | mcp/oauth, mcp/sign-in, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_tests.blood` |
 | M411 | todo | auth.provider sends a Pi provider's current credential as a bearer token, looked up for each call | mcp.md:204 | ca/mcp-extension, ca/mcp-command | - |
 | M412 | todo | auth.provider is accepted only in the user mcp.json and with HTTPS except on loopback | mcp.md:204 | ca/mcp-extension | - |
 | M413 | todo | A 401 with auth.provider reports that /login <provider> is needed | mcp.md:204 | ca/mcp-extension | - |

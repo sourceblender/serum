@@ -29,6 +29,8 @@ pub struct Ask {
     /// The longest time all of it may take, or 0 when someone else has an eye on that.
     pub limit_ms: u64 = 0,
     pub connect_ms: u64 = CONNECT_MS,
+    /// Whose login goes along.
+    pub client: Option<Client> = Option.None,
 }
 
 /// What came of a message that wants no answer.
@@ -57,7 +59,7 @@ pub layer Web.Offline: Web {
 }
 
 /// `http.Tls` can't be shared between tasks, so every message has one of its own.
-pub layer Web.Live: Web needs { http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls } {
+pub layer Web.Live: Web needs { Desk, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls } {
     fn ask(ask: Ask, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) {
         let done: Result<(), Failed> = provide { http.tls.Live } { try carry(ask, heard, stop) }
         if done is .Err(failed) {
@@ -70,15 +72,15 @@ pub layer Web.Live: Web needs { http.HostLookup, std.sys.Clock, std.sys.Net, std
     }
 }
 
-fn leave(ask: Ask, stop: std.tasks.CancelToken) -> Told needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
-    let answer = open_address(ask, stop) catch { Failed { reason, why, is_passing } => return Told { failure: .Some(Failed { reason, why, is_passing }) } }
+fn leave(ask: Ask, stop: std.tasks.CancelToken) -> Told needs { Desk, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let answer = open_signed_in(ask, stop) catch { Failed { reason, why, is_passing, challenge } => return Told { failure: .Some(Failed { reason, why, is_passing, challenge }) } }
     defer answer.close()
     let failure: Option<Failed> = if answer.is_ok() { .None } else { .Some(refusal(mut answer, ask, stop)) }
     Told { session: answer.header("mcp-session-id"), failure }
 }
 
-fn carry(ask: Ask, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
-    let answer = open_address(ask, stop)?
+fn carry(ask: Ask, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) needs { Desk, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed } {
+    let answer = open_signed_in(ask, stop)?
     defer answer.close()
     let status = answer.status()
     if !answer.is_ok() {
@@ -130,7 +132,7 @@ fn with_session(ask: Ask, id: Option<str>) -> Ask {
 }
 
 /// A server may end a stream before it answered. When it numbers its events, the rest can be had.
-fn resume(ask: Ask, mut events: StreamEvents, move broke: Option<Failed>, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
+fn resume(ask: Ask, mut events: StreamEvents, move broke: Option<Failed>, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) needs { Desk, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed } {
     let last = move broke
     let tries: u64 = 0
     while !ask.stateless && !events.last_id.is_empty() && tries < MOST_RESUMES {
@@ -165,8 +167,8 @@ fn resume(ask: Ask, mut events: StreamEvents, move broke: Option<Failed>, heard:
     fail Failed { reason: Reason.Lost, why: "the server's answer broke off: $why" }
 }
 
-fn hand_on_rest(rest: Ask, mut events: StreamEvents, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) -> bool needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
-    let answer = open_address(rest, stop)?
+fn hand_on_rest(rest: Ask, mut events: StreamEvents, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) -> bool needs { Desk, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed } {
+    let answer = open_signed_in(rest, stop)?
     defer answer.close()
     if !answer.is_ok() {
         fail refusal(mut answer, rest, stop)
@@ -228,6 +230,46 @@ fn hand_on_json(mut answer: http.HttpStream, heard: std.sync.Channel<Heard>, sto
     if !has_answer {
         fail Failed { reason: Reason.Broken, why: "the server answered with something that isn't an answer" }
     }
+}
+
+/// Opens `ask` with the login that is saved for the server. When the server turns it down, the login is renewed and
+/// the message sent once more. Nothing of a login goes where others on the way could read it.
+fn open_signed_in(ask: Ask, stop: std.tasks.CancelToken) -> http.HttpStream needs { Desk, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed } {
+    let .Some(client) = ask.client else { return open_address(ask, stop)? }
+    if !is_private(ask.url) {
+        return open_address(ask, stop)?
+    }
+    // Saying goodbye isn't worth a new login.
+    let is_leaving = ask.method == http.Method.Delete
+    try {
+        let token = if is_leaving { client.saved_token()? } else { client.token(stop)? }
+        let answer = open_address(with_token(ask, token), stop)?
+        let challenge = answer.header("www-authenticate") ?? ""
+        if is_leaving || !wants_sign_in(answer.status(), challenge) {
+            return answer
+        }
+        answer.close()
+        client.renew(token, read_challenge(challenge), stop) catch {
+            Failed { reason, why, is_passing, .. } => fail Failed { reason, why, is_passing, challenge: challenge.clone() }
+        }
+        open_address(with_token(ask, client.saved_token()?), stop)?
+    } catch {
+        LoginTrouble { why } => fail Failed { reason: Reason.Broken, why },
+        Failed { reason, why, is_passing, challenge } => fail Failed { reason, why, is_passing, challenge },
+    }
+}
+
+fn with_token(ask: Ask, token: str) -> Ask {
+    if token.is_empty() {
+        return ask.clone()
+    }
+    let headers = ask.headers.clone()
+    headers.push(("authorization", "Bearer $token"))
+    Ask { headers, ..ask.clone() }
+}
+
+fn wants_sign_in(status: u16, challenge: str) -> bool {
+    status == 401 || (status == 403 && read_challenge(challenge).error == "insufficient_scope")
 }
 
 /// Opens `ask`. A server may send us on to another address of its own, usually with a slash at the end. The
@@ -294,10 +336,21 @@ fn refusal(mut answer: http.HttpStream, ask: Ask, stop: std.tasks.CancelToken) -
     refused(status, start_of_body(mut answer, stop), challenge, ask)
 }
 
+/// Whether the same message may be taken in a moment.
+fn is_busy(status: u16) -> bool {
+    status == 408 || status == 429 || (status >= 500 && status != 501)
+}
+
 /// What an answer that isn't a 2xx means.
 fn refused(status: u16, body: str, challenge: str, ask: Ask) -> Failed {
-    if status == 401 || (status == 403 && challenge.contains("insufficient_scope")) {
-        return Failed { reason: Reason.SignIn, why: "the server wants you to sign in" }
+    if wants_sign_in(status, challenge) {
+        if ask.client.is_some() && !is_private(ask.url) {
+            return Failed { reason: Reason.Broken, why: "the server wants you to sign in, and Serum only sends logins over HTTPS" }
+        }
+        if ask.headers.any({ header => std.text.eq_ignore_ascii_case(header.0, "authorization") }) && ask.client.is_none() {
+            return Failed { reason: Reason.Broken, why: "the server doesn't accept the Authorization header in mcp.json (status $status)" }
+        }
+        return Failed { challenge: challenge.clone(), ..needs_person() }
     }
     if status == 404 && ask.has_session {
         return Failed { reason: Reason.Expired, why: "the server has forgotten this session" }
@@ -307,7 +360,7 @@ fn refused(status: u16, body: str, challenge: str, ask: Ask) -> Failed {
     Failed {
         reason: if status == 400 { Reason.Refused } else { Reason.Lost },
         why: "the server answered with status $status${if shown.is_empty() { "" } else { ": " }}$shown${if shown.len() < said.len() { "..." } else { "" }}",
-        is_passing: status == 408 || status == 429 || (status >= 500 && status != 501),
+        is_passing: is_busy(status),
     }
 }
 

@@ -1,0 +1,516 @@
+/// The service that signs people in for a server: finding it, and renewing a login there (pi `mcp/src/oauth/`:
+/// `discovery.ts`, `flow.ts`, `auth-provider.ts`). Started from pi-blood's `oauth.blood`, see docs/CLONE-MAP.md.
+namespace serum.mcp
+
+/// The longest one request to a sign-in service may take.
+const DESK_MS: u64 = 15_000
+const MOST_REPLY_BYTES: u64 = 1024 * 1024
+/// A token this close to its end is renewed before it is sent.
+const RENEW_EARLY_MS: u64 = 30_000
+/// What servers that publish papers about themselves are asked for (pi `LATEST_PROTOCOL_VERSION`).
+const PAPERS_VERSION: str = "2025-11-25"
+
+pub struct Reply {
+    pub status: u16,
+    pub body: str,
+}
+
+/// Plain requests to sign-in services.
+pub shareable service Desk {
+    fn send(ask: Ask, stop: std.tasks.CancelToken) -> Reply fails { Failed };
+}
+
+pub layer Desk.Offline: Desk {
+    fn send(_ask: Ask, _stop: std.tasks.CancelToken) -> Reply fails { Failed } {
+        fail Failed { reason: Reason.Lost, why: "offline" }
+    }
+}
+
+pub layer Desk.Live: Desk needs { http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls } {
+    fn send(ask: Ask, stop: std.tasks.CancelToken) -> Reply fails { Failed } {
+        provide { http.tls.Live } { reply_to(ask, stop)? }
+    }
+}
+
+fn reply_to(ask: Ask, stop: std.tasks.CancelToken) -> Reply needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
+    let answer = open_address(ask, stop)?
+    defer answer.close()
+    let body = std.bytes.Bytes.new()
+    loop {
+        let chunk = answer.next_chunk_with_cancel(stop) catch { e => fail unreachable(e) }
+        let .Some(bytes) = chunk else { break }
+        body.push_bytes(bytes)
+        if body.len() > MOST_REPLY_BYTES {
+            fail Failed { reason: Reason.Broken, why: "the sign-in service's answer is too long" }
+        }
+    }
+    Reply { status: answer.status(), body: std.text.from_utf8_lossy(body.view_of()) }
+}
+
+/// Serum as the sign-in service of one server sees it.
+pub struct Client {
+    pub logins: Logins,
+    pub name: str,
+    pub url: str,
+    /// As written in the settings. The secret is filled in when it is needed.
+    pub oauth: OAuth = OAuth {},
+    pub environment: Vec<(str, str)> = [],
+}
+
+/// What a server says when it turns someone away, in `WWW-Authenticate`. Empty means it didn't say.
+pub struct Challenge {
+    pub papers_url: str = "",
+    pub scope: str = "",
+    pub error: str = "",
+}
+
+/// The sign-in service said no, with a code of OAuth.
+struct Denied {
+    code: str,
+    why: str,
+    /// Whether the same request may be taken in a moment.
+    is_passing: bool = false,
+}
+
+/// A server, its sign-in service and what both publish. `Null` papers are ones that aren't there.
+struct Found {
+    service: str,
+    papers: std.json.Value,
+    server_papers: std.json.Value,
+}
+
+/// How Serum shows who it is.
+struct Identity {
+    id: str,
+    secret: str,
+    way: str,
+}
+
+pub fn read_challenge(header: str) -> Challenge {
+    let scheme = std.text.ascii_lower_str(header.trim().split(" ")[0])
+    if scheme != "bearer" && scheme != "dpop" {
+        return Challenge {}
+    }
+    let papers_url = named_part(header, "resource_metadata")
+    Challenge {
+        papers_url: if is_web_address(papers_url) { papers_url } else { "" },
+        scope: named_part(header, "scope"),
+        error: named_part(header, "error"),
+    }
+}
+
+/// The value of `name="value"` or `name=value` in a header. `error` isn't the end of `some_error`.
+fn named_part(header: str, name: str) -> str {
+    let lower = std.text.ascii_lower_str(header)
+    let from: u64 = 0
+    loop {
+        let at = lower.find_from("$name=", from) catch { std.NotFound => return "" }
+        from = at + name.len() + 1
+        if at == 0 || is_gap(header.byte(at - 1)) {
+            break
+        }
+    }
+    if from < header.len() && header.byte(from) == '"' {
+        let end = header.find_from("\"", from + 1) catch { std.NotFound => return "" }
+        return header[from + 1..end].clone()
+    }
+    let end = from
+    while end < header.len() && !is_gap(header.byte(end)) {
+        end += 1
+    }
+    header[from..end].clone()
+}
+
+fn is_gap(byte: u8) -> bool {
+    byte == ' ' || byte == ',' || byte == '\t'
+}
+
+/// Only the person can go on from here.
+fn needs_person() -> Failed {
+    Failed { reason: Reason.SignIn, why: "the server wants you to sign in" }
+}
+
+pub fn Client.saved_token(client: Client) -> str needs { std.sys.Fs } fails { LoginTrouble } {
+    client.logins.load(client.name, client.url)?.access_token()
+}
+
+/// The access token to send, renewed first when it is about to run out. Empty without a login.
+pub fn Client.token(client: Client, stop: std.tasks.CancelToken) -> str needs { Desk, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { LoginTrouble } {
+    let login = client.logins.load(client.name, client.url)?
+    let token = login.access_token()
+    let ends_soon = login.expires_at is .Some(at) && at <= unix_ms() + RENEW_EARLY_MS
+    if !ends_soon || login.refresh_token().is_empty() {
+        return token
+    }
+    // When that fails the old token is sent. The server's answer to it decides what happens.
+    let renewed: Result<(), Failed> = try client.renew(token, Challenge {}, stop)
+    if renewed.is_err() {
+        return token
+    }
+    client.saved_token()?
+}
+
+/// Renews a login whose access token `stale` was turned down or is about to run out. However many ask, it happens
+/// once: whoever comes second finds another token in the file. Fails with `Reason.SignIn` when only the person can help.
+pub fn Client.renew(client: Client, stale: str, challenge: Challenge, stop: std.tasks.CancelToken) needs { Desk, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed } {
+    // Renewing keeps the rights as they are, so more of them need the person.
+    if challenge.error == "insufficient_scope" {
+        fail needs_person()
+    }
+    try {
+        // Most servers that ask have no login yet. That needs no waiting.
+        let now = client.logins.load(client.name, client.url)?
+        if now.access_token() == stale && now.refresh_token().is_empty() {
+            fail needs_person()
+        }
+        let held = client.logins.renewing(client.name, client.url)?
+        defer held.release()
+        let login = client.logins.load(client.name, client.url)?
+        if login.access_token() != stale {
+            return
+        }
+        if login.refresh_token().is_empty() {
+            fail needs_person()
+        }
+        client.renew_login(login, challenge, stop)?
+    } catch {
+        LoginTrouble { why } => fail Failed { reason: Reason.Broken, why },
+        Failed { reason, why, is_passing, .. } => fail Failed { reason, why, is_passing },
+    }
+}
+
+fn Client.renew_login(client: Client, login: Login, challenge: Challenge, stop: std.tasks.CancelToken) needs { Desk, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed, LoginTrouble } {
+    let found = client.find_service(login, challenge.papers_url, stop)?
+    let .Some(who) = client.identity(login)? else { fail needs_person() }
+    let used = login.refresh_token()
+    let fields: Vec<(str, str)> = [("grant_type", "refresh_token"), ("refresh_token", used.clone())]
+    let asked: Result<std.json.Value, Denied> = try {
+        .Ok(ask_for_tokens(found, client.url, who, fields)?)
+    } catch {
+        Denied { code, why, is_passing } => .Err(Denied { code, why, is_passing }),
+        Failed { reason, why, is_passing, .. } => fail Failed { reason, why: "can't renew the login: $why", is_passing },
+    }
+    match asked {
+        .Ok(tokens) => {
+            // What the answer leaves out stays as it was.
+            let whole = with_default(with_default(tokens, "refresh_token", used), "scope", text_at(login.tokens, "scope"))
+            let expires_at = end_of(whole)
+            client.logins.change(client.name, client.url, { now =>
+                // Someone may have signed in again meanwhile. Theirs is newer.
+                if now.refresh_token() == used { Login { tokens: whole.clone(), expires_at, ..now.clone() } } else { now.clone() }
+            })?
+        }
+        .Err(denied) => {
+            if denied.code == "invalid_grant" {
+                client.logins.change(client.name, client.url, { now =>
+                    if now.refresh_token() == used { Login { tokens: std.json.Value.Null, expires_at: .None, ..now.clone() } } else { now.clone() }
+                })?
+                fail needs_person()
+            }
+            if denied.code == "invalid_client" || denied.code == "unauthorized_client" {
+                // A sign-in that is under way keeps its secrets.
+                let known = text_at(login.client, "client_id")
+                client.logins.change(client.name, client.url, { now =>
+                    if text_at(now.client, "client_id") == known && now.refresh_token() == used {
+                        Login { verifier: now.verifier.clone(), state: now.state.clone() }
+                    } else {
+                        now.clone()
+                    }
+                })?
+                fail needs_person()
+            }
+            fail Failed { reason: Reason.Broken, why: "can't renew the login: ${denied.why}", is_passing: denied.is_passing }
+        }
+    }
+}
+
+fn Client.identity(client: Client, login: Login) -> Option<Identity> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Failed } {
+    if !client.oauth.client_id.is_empty() {
+        let secret = filled_setting(client.oauth.client_secret, "MCP server \"${client.name}\" oauth.clientSecret", client.environment, .None) catch {
+            Unfilled { why } => fail Failed { reason: Reason.Broken, why }
+        }
+        return .Some(Identity { id: client.oauth.client_id.clone(), secret, way: "" })
+    }
+    let id = text_at(login.client, "client_id")
+    if id.is_empty() {
+        return .None
+    }
+    .Some(Identity { id, secret: text_at(login.client, "client_secret"), way: text_at(login.client, "token_endpoint_auth_method") })
+}
+
+/// The sign-in service as the login remembers it, or else found anew and remembered.
+fn Client.find_service(client: Client, login: Login, papers_url: str, stop: std.tasks.CancelToken) -> Found needs { Desk, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Failed, LoginTrouble } {
+    let known = Found {
+        service: text_at(login.discovery, "authorizationServerUrl"),
+        papers: member(login.discovery, "authorizationServerMetadata"),
+        server_papers: member(login.discovery, "resourceMetadata"),
+    }
+    // What the settings name isn't remembered, so a change there counts at once.
+    if !client.oauth.metadata_url.is_empty() {
+        return client.look_for_service(papers_url, stop)?
+    }
+    if !known.service.is_empty() && known.papers.kind() != std.json.Kind.Null {
+        return known
+    }
+    let found = if known.service.is_empty() {
+        client.look_for_service(papers_url, stop)?
+    } else {
+        Found { papers: papers_of_service(known.service, stop)?, ..known }
+    }
+    let discovery = found.discovery()
+    client.logins.change(client.name, client.url, { now => Login { discovery: discovery.clone(), ..now.clone() } })?
+    found
+}
+
+/// Asks the server who signs people in for it, and then that service what it can do.
+fn Client.look_for_service(client: Client, papers_url: str, stop: std.tasks.CancelToken) -> Found needs { Desk } fails { Failed } {
+    let server_papers = papers_of_server(client.url, papers_url, stop)?
+    let given = client.oauth.metadata_url
+    if !given.is_empty() {
+        // It is trusted, whatever it calls itself.
+        let reply = fetch_papers(given, stop)?
+        if !is_fine(reply) {
+            fail Failed { reason: Reason.Broken, why: "HTTP ${reply.status} loading authorization server metadata from $given" }
+        }
+        let papers = service_papers(reply.body)?
+        return Found { service: text_at(papers, "issuer"), papers, server_papers }
+    }
+    let named = texts_in(server_papers, "authorization_servers")
+    let service = if named.is_empty() { at_root(client.url, "/") } else { named[0].clone() }
+    Found { papers: papers_of_service(service, stop)?, service, server_papers }
+}
+
+/// As the login file keeps it.
+fn Found.discovery(found: Found) -> std.json.Value {
+    let out = with_default(std.json.Value.Null, "authorizationServerUrl", found.service)
+    for (key, value) in [("authorizationServerMetadata", found.papers.clone()), ("resourceMetadata", found.server_papers.clone())] {
+        if value.kind() != std.json.Kind.Null {
+            out = with_member(out, key, .Some(value.clone()))
+        }
+    }
+    out
+}
+
+fn fetch_papers(url: str, stop: std.tasks.CancelToken) -> Reply needs { Desk } fails { Failed } {
+    Desk.send(Ask {
+        method: http.Method.Get,
+        url: url.clone(),
+        headers: [("accept", "application/json"), ("mcp-protocol-version", PAPERS_VERSION.clone())],
+        limit_ms: DESK_MS,
+    }, stop)?
+}
+
+/// What the server says about who signs people in for it. `Null` when it says nothing that makes sense.
+fn papers_of_server(url: str, told: str, stop: std.tasks.CancelToken) -> std.json.Value needs { Desk } fails { Failed } {
+    let path = bare_path(url)
+    let reply = fetch_papers(if told.is_empty() { at_root(url, "/.well-known/oauth-protected-resource$path") } else { told.clone() }, stop)?
+    if told.is_empty() && !path.is_empty() && is_miss(reply) {
+        reply = fetch_papers(at_root(url, "/.well-known/oauth-protected-resource"), stop)?
+    }
+    let papers = json_in(reply.body)
+    let makes_sense = is_web_address(text_at(papers, "resource")) && texts_in(papers, "authorization_servers").all { service => is_web_address(service) }
+    if is_fine(reply) && makes_sense { papers } else { std.json.Value.Null }
+}
+
+/// What a sign-in service says about itself. `Null` when it publishes nothing.
+fn papers_of_service(service: str, stop: std.tasks.CancelToken) -> std.json.Value needs { Desk } fails { Failed } {
+    let path = bare_path(service)
+    let places = [at_root(service, "/.well-known/oauth-authorization-server$path"), at_root(service, "/.well-known/openid-configuration$path")].to_vec()
+    if !path.is_empty() {
+        places.push(at_root(service, "$path/.well-known/openid-configuration"))
+    }
+    for place in places {
+        let reply = fetch_papers(place, stop)?
+        if is_miss(reply) {
+            continue
+        }
+        if !is_fine(reply) {
+            fail Failed { reason: Reason.Broken, why: "HTTP ${reply.status} loading authorization server metadata from $place", is_passing: is_busy(reply.status) }
+        }
+        let papers = service_papers(reply.body)?
+        let calls_itself = text_at(papers, "issuer")
+        if without_slash(calls_itself) != without_slash(service) {
+            fail Failed { reason: Reason.Broken, why: "OAuth issuer mismatch: expected \"$service\", received \"$calls_itself\"" }
+        }
+        return papers
+    }
+    std.json.Value.Null
+}
+
+fn service_papers(body: str) -> std.json.Value fails { Failed } {
+    let papers = json_in(body)
+    for key in ["issuer", "authorization_endpoint", "token_endpoint"] {
+        if !is_web_address(text_at(papers, key)) {
+            fail Failed { reason: Reason.Broken, why: "the sign-in service's description has no usable $key" }
+        }
+    }
+    papers
+}
+
+/// Asks for tokens. Not to be interrupted: once the service has answered, the old refresh token may be worthless,
+/// so its answer has to be saved.
+fn ask_for_tokens(found: Found, server: str, who: Identity, what: Vec<(str, str)>) -> std.json.Value needs { Desk, std.tasks.Tasks } fails { Denied, Failed } {
+    let resource = resource_of(found, server)?
+    let named = text_at(found.papers, "token_endpoint")
+    let url = if named.is_empty() { at_root(found.service, "/token") } else { named }
+    if !is_private(url) {
+        fail Failed { reason: Reason.Broken, why: "Refusing to send OAuth credentials to non-HTTPS endpoint $url" }
+    }
+    let fields = what.clone()
+    fields.push(("resource", resource))
+    let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/x-www-form-urlencoded")]
+    let way = way_to_show(who, texts_in(found.papers, "token_endpoint_auth_methods_supported"))
+    if way == "client_secret_basic" {
+        headers.push(("authorization", "Basic ${std.enc.base64_str("${who.id}:${who.secret}", std.enc.Base64.Standard)}"))
+    } else {
+        fields.push(("client_id", who.id.clone()))
+        if way == "client_secret_post" {
+            fields.push(("client_secret", who.secret.clone()))
+        }
+    }
+    let never = std.tasks.CancelSource.new()
+    defer never.close()
+    let reply = Desk.send(Ask { url, headers, body: form_of(fields), limit_ms: DESK_MS }, never.token())?
+    // A service in trouble may say anything. Nobody loses a login over it.
+    let trouble = Denied { code: "server_error", why: "the sign-in service answered with status ${reply.status}", is_passing: is_busy(reply.status) }
+    if trouble.is_passing || reply.status >= 500 {
+        fail trouble
+    }
+    // Services give their errors with any other status, so the body counts before that.
+    let said = json_in(reply.body)
+    let code = text_at(said, "error")
+    if !code.is_empty() {
+        let more = text_at(said, "error_description")
+        fail Denied { why: if more.is_empty() { code.clone() } else { more }, is_passing: code == "server_error" || code == "temporarily_unavailable", code }
+    }
+    if !is_fine(reply) {
+        fail trouble
+    }
+    tokens_in(said)?
+}
+
+/// Only what we know of an answer is kept. Empty and `null` count as left out.
+fn tokens_in(said: std.json.Value) -> std.json.Value fails { Failed } {
+    if text_at(said, "access_token").is_empty() || text_at(said, "token_type").is_empty() {
+        fail Failed { reason: Reason.Broken, why: "the sign-in service gave no usable token" }
+    }
+    let tokens = std.json.Value.Null
+    for key in ["access_token", "token_type", "refresh_token", "scope", "id_token"] {
+        tokens = with_default(tokens, key, text_at(said, key))
+    }
+    let given = member(said, "expires_in")
+    // Some send the number as text.
+    let seconds = given.as_f64() ?? (std.num.parse_f64(given.as_str() ?? "") catch { std.Malformed { .. } => -1.0 })
+    if seconds >= 0.0 && seconds < 10_000_000_000.0 {
+        tokens = with_member(tokens, "expires_in", .Some(json_in("${seconds.to_u64()}")))
+    }
+    tokens
+}
+
+fn end_of(tokens: std.json.Value) -> Option<u64> needs { std.sys.Clock } {
+    let .Some(seconds) = member(tokens, "expires_in").as_u64() else { return .None }
+    .Some(unix_ms() + seconds * 1_000)
+}
+
+/// What the token is for. A server can't ask for one that is good somewhere else.
+fn resource_of(found: Found, server: str) -> str fails { Failed } {
+    let resource = text_at(found.server_papers, "resource")
+    if resource.is_empty() {
+        return ""
+    }
+    let is_ours = at_root(resource, "") == at_root(server, "") && "${bare_path(server)}/".starts_with("${bare_path(resource)}/")
+    if !is_ours {
+        fail Failed { reason: Reason.Broken, why: "Protected resource $resource does not match MCP server $server" }
+    }
+    resource
+}
+
+fn way_to_show(who: Identity, taken: Vec<str>) -> str {
+    let has_secret = !who.secret.is_empty()
+    let known = ["client_secret_basic", "client_secret_post", "none"].to_vec()
+    if known.contains(who.way) && (taken.is_empty() || taken.contains(who.way)) && (has_secret || who.way == "none") {
+        return who.way.clone()
+    }
+    if !has_secret {
+        return "none"
+    }
+    if taken.is_empty() || taken.contains("client_secret_basic") {
+        return "client_secret_basic"
+    }
+    if taken.contains("client_secret_post") || !taken.contains("none") { "client_secret_post" } else { "none" }
+}
+
+fn form_of(fields: Vec<(str, str)>) -> str {
+    let parts: Vec<str> = []
+    for (name, value) in fields {
+        if !value.is_empty() {
+            let part = "$name="
+            std.enc.push_percent(mut part, value, std.enc.PercentSet.Component)
+            parts.push(part)
+        }
+    }
+    std.text.join(parts, "&")
+}
+
+fn with_default(object: std.json.Value, key: str, text: str) -> std.json.Value {
+    if text.is_empty() || has(object, key) {
+        return object.clone()
+    }
+    with_member(object, key, .Some(std.json.Value.Str { value: text.clone() }))
+}
+
+fn texts_in(value: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if member(value, key) is .List { items } {
+        for at in 0..items.len() {
+            if items[at].as_str() is .Some(text) {
+                out.push(text)
+            }
+        }
+    }
+    out
+}
+
+fn json_in(text: str) -> std.json.Value {
+    std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+fn is_fine(reply: Reply) -> bool {
+    reply.status >= 200 && reply.status < 300
+}
+
+/// Whether there is nothing at this address, so the next one is worth a try.
+fn is_miss(reply: Reply) -> bool {
+    (reply.status >= 400 && reply.status < 500) || reply.status == 502
+}
+
+fn is_web_address(url: str) -> bool {
+    match address(url) {
+        .Some(read) => read.scheme == "https" || read.scheme == "http",
+        .None => false,
+    }
+}
+
+/// `path` at the server of `url`.
+fn at_root(url: str, path: str) -> str {
+    match address(url) {
+        .Some(read) => "${read.origin()}$path",
+        .None => "",
+    }
+}
+
+/// The path of `url` without the slash at its end.
+fn bare_path(url: str) -> str {
+    match address(url) {
+        .Some(read) => without_slash(read.path),
+        .None => "",
+    }
+}
+
+fn without_slash(text: str) -> str {
+    if text.ends_with("/") { text[0..text.len() - 1].clone() } else { text.clone() }
+}
+
+fn unix_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max<i64>(std.time.wall_ns() / 1_000_000, 0).to_u64()
+}
