@@ -1414,3 +1414,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Renaming an action does not imply its handler is implemented (T34).
 - 2027-01-01 · T233. Blood’s decoder already buffers split bracketed input. Adapted normalization
   and path separation from pi-blood editor.blood at 29ad5c4.
+- 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
+  Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
+  Drafts and undo records share immutable payloads until the prompt is submitted.
+- 2027-01-01 · T227. Applied pi-blood’s marker boundaries and insertion-order numbering to the draft.
+  Cuts keep expanded text so a subsequent yank still works after the draft is submitted.
+  The kill ring restores that text inline.
+- 2027-01-01 · T230. Share the pi-blood visual row calculation between arrows and page keys.
+  Keep the preferred UTF-16 column when the target cannot accommodate it.
+- 2027-01-01 · T231. Use pi-blood words.blood script classes and Blood graphemes. Pi uses Intl.Segmenter.
+  Serum keeps runs within a script together where a locale dictionary might split them.
+- 2027-01-01 · T232. Adapt pi-blood scroll borders and Pi viewport sizing to the chat layout.
+  On short terminals the prompt also leaves room for the header, footer and status.
