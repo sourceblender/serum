@@ -5,7 +5,7 @@ namespace serum
 fn extended(file: str, turns: Vec<Vec<str>>, prompt: str = "go", mode: str = "json", retry: serum.ai.RetryPolicy = serum.ai.RetryPolicy { base_delay_ms: 1 }) -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let script = serum.ai.wire_script_turns(turns.clone())
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
-    let err = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(config) } {
+    let err = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Web.Offline, Config.Fixed(config) } {
         let code = try {
             run(RunOptions { prompt: prompt.clone(), mode: mode.clone(), retry: retry.clone(), session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"] })?
         } catch {
@@ -118,5 +118,98 @@ test "extensions: a message after a failed or cut off reply changes nothing abou
         assert sent.len() == 2 && sent[1].body.contains("an aside") && !sent[1].body.contains("\"assistant\"")
         let (err, _) = extended("aside.ts", [canned_text_turn("length")], "go", "text")
         std.test.assert_eq_str("cut off", err, "1: thinking \nResponse was truncated: the model reached its output token limit.\n")
+    }
+}
+
+/// Notes what went wrong.
+layer Show.Troubles(all: std.sync.Shared<std.sync.Mutex<str>>): Show {
+    fn show(event: TalkEvent) {
+        if event is TalkEvent.Trouble { message } {
+            all.with_mutex { said => said.push("$message\n") }
+        }
+    }
+}
+
+/// Like `extended`, for several prompts in one conversation. One that starts with "slow" is stopped.
+fn chatted(file: str, turns: Vec<Vec<str>>, prompts: Vec<str>, tools: serum.ToolSelection = ToolSelection {}) -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let script = serum.ai.wire_script_turns(turns.clone())
+    let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+    let troubles = std.sync.Shared.new_mutex<str>("")
+    let logs = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Config.Fixed(config), Show.Troubles(troubles) } {
+        try {
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], tool_selection: tools.clone() })?
+            talk.start()
+            for prompt in prompts {
+                let stop = std.tasks.CancelSource.new()
+                defer { std.tasks.CancelSource.close(move stop) }
+                if prompt.starts_with("slow") {
+                    stop.cancel()
+                }
+                let interrupt = Interrupt.watch(StopOn.Token { token: stop.token() })?
+                talk.submit(prompt, mut interrupt)
+                let _ = interrupt.close()?
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("no conversation"),
+        }
+        std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+    }
+    let err = "$logs${troubles.with_mutex { said => said.clone() }}"
+    let sent = script.with_mutex { state => state.requests.clone() }
+    std.sync.Shared.release_mutex(move troubles)
+    std.sync.Shared.release_mutex(move script)
+    (err, sent)
+}
+
+/// The tools a request offers.
+fn tools_of_request(request: serum.ai.WireRequest) -> str {
+    std.text.join(list_items(field_value(json(request.body), "tools")).map({ tool => field_str(field_value(tool, "function"), "name") }), " ")
+}
+
+test "extensions: what the user typed can be changed or dealt with before the model sees it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (err, sent) = chatted("prompts.ts", [canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn()], ["answer me", "loud", "broken", "/both"])
+        assert sent.len() == 4
+        assert sent[0].body.contains("LOUD!") && !sent[0].body.contains("answer me")
+        assert sent[1].body.contains("broken") && err.contains("no input")
+        // Those of a command say where they come from, and that the second one waits.
+        assert sent[2].body.contains("LOUD ONE!") && err.contains("asked loud one now") && err.contains("asked two followUp")
+    }
+}
+
+test "extensions: what the model is told changes for one run, and the tools stay as they were set" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let turns = [canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn()].to_vec()
+        let (err, sent) = chatted("prompts.ts", turns, ["section", "only", "fewer", "hint", "nameless"])
+        // The last one has no run.
+        assert sent.len() == 4 && err.contains("\nInvalid system prompt section name: No Name\n")
+        assert sent[0].body.contains("be kind") && err.contains("sees the section")
+        assert sent[1].body.contains("Only this, twice") && !sent[1].body.contains("coding assistant") && !sent[1].body.contains("be kind")
+        assert tools_of_request(sent[1]) == "read bash edit write"
+        assert sent[2].body.contains("coding assistant") && !sent[2].body.contains("Only this, twice")
+        // Those that stay on come first, also where the prompt lists them.
+        assert sent[2].body.find("- read: ")? < sent[2].body.find("- grep: ")?
+        assert tools_of_request(sent[2]) == "read grep" && tools_of_request(sent[3]) == "read grep"
+        assert sent[3].body.find("a hint")? > sent[3].body.find("\"hint\"")?
+        // One that is stopped has no run, and changes nothing.
+        let (quiet, after) = chatted("prompts.ts", [canned_text_turn(), canned_text_turn()], ["slow", "then"])
+        assert after.len() == 1 && quiet.is_empty() && !after[0].body.contains("slow")
+        assert tools_of_request(after[0]) == "read bash edit write"
+        // Not one that `--tools` left out.
+        let (_, limited) = chatted("prompts.ts", [canned_text_turn()], ["fewer"], ToolSelection { tools: .Some("read,bash") })
+        assert tools_of_request(limited[0]) == "read"
+    }
+}
+
+test "the tools an extension may turn on are those the command line leaves" {
+    for (selection, want) in [
+        (ToolSelection {}, 7u64),
+        (ToolSelection { tools: .Some("read,gr*") }, 2),
+        (ToolSelection { tools: .Some("+grep,-read"), exclude: "b*" }, 6),
+        (ToolSelection { no_tools: true }, 0),
+        (ToolSelection { no_tools: true, tools: .Some("+ls") }, 1),
+        (ToolSelection { no_builtin_tools: true }, 7),
+    ] {
+        assert allowed_tools(selection, []).len() == want
     }
 }

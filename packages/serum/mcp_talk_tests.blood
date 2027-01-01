@@ -1,0 +1,264 @@
+/// MCP servers in a whole conversation. The servers are a few lines of shell.
+namespace serum
+
+/// Notes what it hears in `$1`. `add` answers, `slow` says how far it is, `fail` fails and `hang` never answers.
+const DOCS_SERVER: str = r#"
+say() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"; }
+while read -r line; do
+  printf '%s\n' "$line" >>"$1"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) sleep "$2"; say '{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}' ;;
+    *'"tools/list"'*) say '{"tools":[{"name":"add","description":"Adds","inputSchema":{"type":"object","properties":{"a":{"type":"number"}}}},{"name":"slow","inputSchema":{"type":"object"}},{"name":"fail","inputSchema":{"type":"object"}},{"name":"hang","inputSchema":{"type":"object"}}]}' ;;
+    *'"name":"add"'*) say '{"content":[{"type":"text","text":"forty-two"}]}' ;;
+    *'"name":"slow"'*)
+      printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%s,"progress":1,"message":"halfway"}}\n' "$(printf '%s' "$line" | sed 's/.*"progressToken":\([0-9]*\).*/\1/')"
+      say '{"content":[{"type":"text","text":"at last"}]}' ;;
+    *'"name":"hang"'*'"big"'*) say "{\"content\":[{\"type\":\"text\",\"text\":\"$(head -c 30000 /dev/zero | tr '\0' x)\"}]}" ;;
+    *'"name":"fail"'*) say '{"content":[{"type":"text","text":"no such page"}],"isError":true}' ;;
+  esac
+done
+"#
+
+/// The `mcp.json` entry of such a server.
+fn docs_entry(log: str, sleeps: str = "0", more: str = "\"exposure\":\"direct\"") -> str {
+    "{\"command\":\"/bin/sh\",\"args\":[\"-c\",${json_string(DOCS_SERVER)},\"docs\",${json_string(log)},\"$sleeps\"],$more}"
+}
+
+/// A reply that calls `tool`, and one that says hello.
+fn tool_turns(tool: str, arguments: str = "{\"a\":40}") -> Vec<Vec<str>> {
+    let call = "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"$tool\",\"arguments\":${json_string(arguments)}}}]}"
+    let finish = "{\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
+    [[sse(chunk_with_delta("c", "m", call)), sse(finish), sse("[DONE]")], canned_text_turn()]
+}
+
+struct McpRun {
+    code: u8,
+    out: str,
+    err: str,
+    sent: Vec<serum.ai.WireRequest>,
+    /// What the server heard.
+    heard: str,
+}
+
+/// The names of the tools a request offers.
+fn tools_sent(request: serum.ai.WireRequest) -> str {
+    std.text.join(list_items(field_value(json(request.body), "tools")).map({ tool => field_str(field_value(tool, "function"), "name") }), " ")
+}
+
+/// `serum run` in a home with these servers. `stops_at` is what the server has to hear before Ctrl+C comes.
+fn with_servers(entries: (str) -> str, turns: Vec<Vec<str>>, options: RunOptions = RunOptions {}, stops_at: str = "") -> McpRun needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-talk")?
+    defer { let _ = try home.close() }
+    let log = std.path.join(home.path(), "log")
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "mcp.json"), "{\"mcpServers\":{${entries(log)}}}")?
+    let script = serum.ai.wire_script_turns(turns.clone())
+    defer std.sync.Shared.release_mutex(move script)
+    let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin"), ("TMPDIR", home.path())])?
+    let (code, out, err) = provide {
+        std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()),
+        serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Web.Offline, Config.Fixed(config),
+    } {
+        let code = scope {
+            let stopping = fork {
+                if !stops_at.is_empty() {
+                    let patience = std.sys.Clock.now() + 5_000_000_000
+                    while !heard_in(log).contains(stops_at) && std.sys.Clock.now() < patience {
+                        std.sys.Clock.sleep(std.time.millis(5))
+                    }
+                    std.sys.Signals.Test.inject(std.sys.Signal.Int)
+                }
+            }
+            let code = try {
+                run(RunOptions { prompt: "go", mode: "json", session: SessionAsk { unsaved: true }, ..options.clone() })?
+            } catch {
+                std.sys.IoError { .. } => 99u8,
+            }
+            stopping.join_ok()
+            code
+        }
+        (code, std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+    let sent = script.with_mutex { state => state.requests.clone() }
+    McpRun { code, out, err, sent, heard: heard_in(log) }
+}
+
+fn heard_in(log: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(log) catch {
+        std.sys.IoError { .. } => "(nothing)",
+        std.Malformed { .. } => "(not text)",
+    }
+}
+
+test "mcp talk: the model has a server's tools from the first prompt on, and gets what they answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // The server takes a moment to start, and the prompt waits for it.
+        let r = with_servers({ log => "\"docs\":${docs_entry(log, "0.3")}" }, tool_turns("mcp__docs__add"))?
+        std.test.assert_eq_str("trouble", r.err, "")
+        assert r.code == 0 && r.sent.len() == 2
+        std.test.assert_eq_str("offered", tools_sent(r.sent[0]), "read bash edit write mcp__docs__add mcp__docs__slow mcp__docs__fail mcp__docs__hang")
+        assert r.heard.contains("\"arguments\":{\"a\":40}")
+        assert r.sent[1].body.contains("forty-two")
+        assert r.out.contains("\"details\":{\"server\":\"docs\",\"tool\":\"add\"")
+    }
+}
+
+test "mcp talk: progress is shown, and a tool that fails says so to the model" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let slow = with_servers({ log => "\"docs\":${docs_entry(log)}" }, tool_turns("mcp__docs__slow", "{}"))?
+        let updates = slow.out.lines().filter { line => line.contains("tool_execution_update") }
+        assert updates.len() == 1 && updates[0].contains("halfway")
+        assert slow.sent[1].body.contains("at last") && !slow.sent[1].body.contains("halfway")
+        let bad = with_servers({ log => "\"docs\":${docs_entry(log)}" }, tool_turns("mcp__docs__fail", "{}"))?
+        assert bad.sent[1].body.contains("no such page")
+        assert bad.out.lines().any({ line => line.contains("tool_execution_end") && line.contains("\"isError\":true") })
+    }
+}
+
+test "mcp talk: servers that can't be used aren't started, and the user is told why" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let scripts = with_servers({ log => "\"docs\":${docs_entry(log, "0", "\"timeout\":5000")}" }, [canned_text_turn()])?
+        assert scripts.code == 0 && scripts.heard == "(nothing)" && tools_sent(scripts.sent[0]) == "read bash edit write"
+        assert scripts.err.contains("MCP: the model can't use docs yet")
+        // Nobody has to be told about what they turned off.
+        for options in [RunOptions { no_mcp: true }, RunOptions { tool_selection: ToolSelection { tools: .Some("read,bash") } }, RunOptions { tool_selection: ToolSelection { no_tools: true } }] {
+            let off = with_servers({ log => "\"docs\":${docs_entry(log)}" }, [canned_text_turn()], options)?
+            assert off.code == 0 && off.heard == "(nothing)"
+            std.test.assert_eq_str("", off.err, "")
+        }
+        for exposure in ["direct", "codemode"] {
+            let settings = "\"enabled\":false,\"exposure\":\"$exposure\""
+            let off = with_servers({ log => "\"docs\":${docs_entry(log, "0", settings)}" }, [canned_text_turn()])?
+            assert off.code == 0 && off.heard == "(nothing)"
+            std.test.assert_eq_str("", off.err, "")
+        }
+        let broken = with_servers({ log => "\"bad\":{\"command\":\"/bin/sh\",\"args\":[\"-c\",\"exit 3\"],\"exposure\":\"direct\"},\"docs\":${docs_entry(log)}" }, tool_turns("mcp__docs__add"))?
+        assert broken.code == 0 && broken.err.contains("serum: MCP server bad failed: ")
+        assert broken.sent[1].body.contains("forty-two")
+    }
+}
+
+test "mcp talk: a result that is too long is cut, and saved whole" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = with_servers({ log => "\"docs\":${docs_entry(log)}" }, tool_turns("mcp__docs__hang", "{\"big\":1}"))?
+        let said = list_items(field_value(json(r.sent[1].body), "messages")).filter { message => field_str(message, "role") == "tool" }
+        let text = field_str(said[0], "content")
+        assert text.len() < 21_000 && text.contains("xxx") && text.contains("/serum-mcp-")
+    }
+}
+
+test "mcp talk: a single tool can be offered differently than its server" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (settings, want) in [
+            ("\"exposure\":\"direct\",\"toolExposure\":{\"*a*\":\"hidden\",\"add\":\"direct\"}", "read bash edit write mcp__docs__add mcp__docs__slow"),
+            ("\"toolExposure\":{\"slow\":\"direct\"}", "read bash edit write mcp__docs__slow"),
+        ] {
+            let r = with_servers({ log => "\"docs\":${docs_entry(log, "0", settings)}" }, [canned_text_turn()])?
+            std.test.assert_eq_str("", tools_sent(r.sent[0]), want)
+        }
+    }
+}
+
+test "mcp talk: --tools and --exclude-tools choose among a server's tools" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (selection, want) in [
+            (ToolSelection { tools: .Some("read,mcp__docs__*"), exclude: "mcp__docs__h*,mcp__docs__slow" }, "read mcp__docs__add mcp__docs__fail"),
+            (ToolSelection { no_builtin_tools: true, exclude: "*a*" }, "mcp__docs__slow"),
+        ] {
+            let r = with_servers({ log => "\"docs\":${docs_entry(log)}" }, [canned_text_turn()], RunOptions { tool_selection: selection.clone() })?
+            std.test.assert_eq_str("", tools_sent(r.sent[0]), want)
+        }
+    }
+    for (selection, want) in [
+        (ToolSelection {}, true), (ToolSelection { no_tools: true }, false), (ToolSelection { no_builtin_tools: true }, true),
+        (ToolSelection { tools: .Some("read") }, false), (ToolSelection { tools: .Some("r*") }, false), (ToolSelection { tools: .Some("*") }, true),
+        (ToolSelection { tools: .Some("read,mcp__a__b") }, true), (ToolSelection { tools: .Some("mc*") }, true), (ToolSelection { tools: .Some("-read") }, true),
+        (ToolSelection { no_tools: true, tools: .Some("+read") }, false), (ToolSelection { no_tools: true, tools: .Some("+mcp__a__b") }, true),
+    ] {
+        assert takes_servers(selection) == want
+    }
+}
+
+test "mcp talk: Ctrl+C ends the wait for a server and a call that hangs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let timer = std.time.Timer.start()
+        let waiting = with_servers({ log => "\"docs\":${docs_entry(log, "30")}" }, [canned_text_turn()], RunOptions {}, "initialize")?
+        assert waiting.code == 130 && waiting.sent.is_empty()
+        let hanging = with_servers({ log => "\"docs\":${docs_entry(log)}" }, tool_turns("mcp__docs__hang", "{}"), RunOptions {}, "\"name\":\"hang\"")?
+        assert hanging.code == 130 && hanging.sent.len() == 1
+        assert hanging.out.contains("Operation aborted")
+        assert timer.elapsed_ms() < 15000
+    }
+}
+
+/// The tools each prompt of a chat went with, and what the user was told. `waits_ms` is how long the first one waits.
+fn docs_chat(prompts: Vec<str>, sleeps: str, waits_ms: u64, extensions: Vec<str> = [], connects: bool = true) -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    let home = std.r#test.TempDir.with_prefix("serum-talk")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "mcp.json"), "{\"mcpServers\":{\"docs\":${docs_entry(std.path.join(home.path(), "log"), sleeps)}}}")?
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    let script = serum.ai.wire_script_turns(prompts.map({ _ => reply_turn("fine", 100) }))
+    defer std.sync.Shared.release_mutex(move script)
+    let lines = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move lines)
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    provide {
+        std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline,
+        serum.extensions.Engine.QuickJs, serum.mcp.Web.Offline, Config.Fixed(small_config()), Show.Noted(lines, stop),
+    } {
+        let talk = open_talk(RunOptions { overrides: small_config(), session: SessionAsk { unsaved: true }, extensions: extensions.clone() })?
+        talk.servers.wait_ms = waits_ms
+        provide { serum.mcp.Fleet.Live(talk.servers.plan) } {
+            scope {
+                let interrupt = Interrupt.watch(StopOn.Token { token: stop.token() })?
+                let connecting = fork {
+                    if connects {
+                        serum.mcp.Fleet.connect(.None)
+                    }
+                }
+                talk.start()
+                talk.submit(prompts[0], mut interrupt)
+                connecting.join_ok()
+                for prompt in prompts[1..] {
+                    talk.submit(prompt, mut interrupt)
+                }
+                let _ = interrupt.close()?
+            }
+        }
+    }
+    let sent = script.with_mutex { state => state.requests.clone() }
+    (sent.map({ request => tools_sent(request) }), std.text.join(lines.with_mutex({ all => all.clone() }), ", "))
+}
+
+test "mcp talk: a server that is late gives its tools to a later prompt" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (tools, told) = docs_chat(["first", "second", "third"], "0.5", 20)?
+        let all = "read bash edit write mcp__docs__add mcp__docs__slow mcp__docs__fail mcp__docs__hang"
+        std.test.assert_eq_str("tools", std.text.join(tools, " | "), "read bash edit write | $all | $all")
+        std.test.assert_eq_str("told", told, "started, MCP server docs is still starting; its tools come with a later prompt, settled, settled, settled")
+    }
+}
+
+test "mcp talk: only the first prompt waits for a server" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let timer = std.time.Timer.start()
+        let (tools, told) = docs_chat(["first", "second", "third", "fourth"], "0", 1_500, [], false)?
+        assert tools.len() == 4 && timer.elapsed_ms() >= 1_500 && timer.elapsed_ms() < 4_000
+        // And it is said once.
+        assert told.split("still starting").len() == 2
+    }
+}
+
+test "mcp talk: tools of a server that an extension turned off stay off" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (tools, _) = docs_chat(["first", "fewer", "third"], "0", 5_000, ["packages/extensions/fixtures/prompts.ts"])?
+        assert tools.len() == 3 && tools[0].contains("mcp__docs__add")
+        assert tools[1] == "read grep" && tools[2] == "read grep"
+    }
+}

@@ -558,11 +558,25 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `pi.sendMessage` (pi `core/agent-session.ts` `sendCustomMessage`): a message of an extension is a user message
     that remembers who wrote it, so providers need to know nothing of it. Every way to deliver one gives the
     events, the saved file and the requests of pi 1.12.0. `getEntries` right after sending doesn't have it yet.
+  - Node's modules (`packages/extensions/node.blood`, `vendor/quickjs/serum_sys.c`, ours): `path`, `fs`, `fs/promises`,
+    `os`, `url`, `process` and `Buffer`, as far as pi's examples use them. Of 1,084 calls in Node 24 and Serum, 1,077
+    gave the same answer or error. The rest are odd cases of `path` and the wording of three errors.
+  - Different: a file never holds Serum up. A named pipe nobody writes to reads as empty, where Node waits. A file over
+    128 MiB is refused. `process.env` is a copy: what an extension sets there, the programs it starts don't see.
+  - `input` and `before_agent_start` (`packages/serum/prompt_events.blood`, `packages/extensions/prompt.blood`, ours; pi
+    `agent-session.ts` `_runInputHandlers` and `_prepareRun`): 22 cases in pi 1.12.0 and Serum sent and saved the same.
+    Four of pi's examples for them run unchanged and send the same. Handlers see a prompt that is made in JavaScript,
+    because they can read it right after changing it. 60 of pi's prompts come out the same there and in Blood.
+  - As in pi, a prompt that replaces ours isn't saved, and a change of `selectedTools` stays for later prompts.
+  - Different: in the next prompt `selectedTools` then has the tools that are really on. pi shows those of the start, and
+    takes a handler that asks for exactly those again as one that changed nothing.
+  - Different: an `input` handler can't add images yet, and says so.
+  - As in pi, these handlers get no `signal`. A prompt that is stopped waits for them and then has no run.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
-    `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager` and a
-    silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
+    `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager`, a
+    silent `ui` and, in `before_agent_start`, `getSystemPrompt`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -588,8 +602,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different on purpose: it says "inside Serum", and where pi names the docs installed beside it, Serum gives the
     addresses of ours on GitHub. Serum is one file and brings no docs.
   - `SYSTEM.md` and `APPEND_SYSTEM.md` of a project are read once it's trusted, and nothing can trust one yet.
-  - Not here yet: a prompt forced by an extension, tools hidden from the list, sections of an extension's own, and
-    the flags in `serum chat`, which has the prompt itself. `--mode rpc` doesn't run prompts yet.
+  - Not here yet: tools hidden from the list, and the flags in `serum chat`, which has the prompt itself. `--mode rpc` doesn't run prompts yet.
 - 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
   pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
   The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
@@ -670,3 +683,33 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Errors are written in words.
   Not here yet: signing in, sending the key of one of Serum's own logins (`auth`), `x-mcp-header`, a new session when
   the server forgot the old one, and listening for news between requests (pi's long-lived GET).
+- 2026-12-31 — `serum.mcp` (`fleet.blood`, `schemas.blood`, `connection.blood`): **all MCP servers of a conversation**,
+  the tools they offer and calling one, from pi's `extensions/mcp/index.ts`, `runtime.ts` and `tools.ts`,
+  `mcp/src/input-schema.ts` and `mcp/src/result-schema.ts`. The schema rules are adapted from
+  [pi-blood](https://github.com/arhen/pi-blood)'s `mcp_content.blood` at `29ad5c4`; 401 random schemas went through
+  pi's functions and ours with the same result. `Fleet` is the service for the rest of Serum: `tools()` gives each tool
+  with its server, full name, schemas and exposure, and `call()` calls one. Nothing in a conversation uses it yet.
+  Different on purpose:
+  - A tool that a server lists twice is offered once. pi offers it a second time with a hash in its name.
+  - When a server forgets the session, calls it is still answering are waited for on the old one.
+  - A lost reply to a server's ping doesn't throw away what arrived with it.
+  Not here yet: turning results into text and images for the model with their size limit, connecting in the background
+  while a conversation starts, following changed tools, and `x-mcp-header`.
+- 2026-12-31 — `serum.mcp` (`content.blood`): **what the model sees of an MCP tool's result**, from pi's
+  `mcp/src/model-content.ts`, `output-limit.ts`, `protocol/content.ts` and `convertMcpResult` in
+  `extensions/mcp/tools.ts`. Adapted from [pi-blood](https://github.com/arhen/pi-blood)'s `mcp_content.blood` at
+  `29ad5c4`, but for three things where it differs from pi: the ending of a saved file never comes from a host name,
+  base64 may have line breaks or lack its padding, and an error that holds only a picture still says that it is one.
+  1,000 random results, 230 of them too long, went through pi's functions and ours with the same outcome. Nothing in a
+  conversation uses it yet, and where the files go is up to whoever does.
+- 2026-12-31 — `serum.mcp_talk` (`packages/serum/mcp_talk.blood`): **the model uses MCP tools in a conversation**, from
+  pi's `extensions/mcp/index.ts` and `tools.ts`. `serum run` and `serum chat` connect to the servers in the background,
+  and the first prompt waits up to ten seconds for those with tools set to `direct`. A tool is turned on when it first
+  comes, and then stays as an extension may have left it. Calls show their progress, and `--no-mcp` leaves all of it out.
+  Different on purpose:
+  - A server without any `direct` tool isn't started, and the user is told. There are no scripts and no tool search yet
+    that could reach its tools. pi starts every server.
+  - Servers aren't started when `--tools` or `--no-tools` leaves out all their tools.
+  - The tools of a server that took longer than that come with the next prompt. pi adds them in the middle of a reply.
+  Not here yet: `--mode rpc`, the list of servers in the system prompt, the tools for resources, following changed
+  tools, `/mcp`, signing in, and the servers of a project.

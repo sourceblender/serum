@@ -1,5 +1,5 @@
 /* The whole surface between Blood and QuickJS: evaluate code, call one global function with a
- * JSON string, and collect the strings JS passes to __send(). No other host access exists in the VM. */
+ * JSON string, and collect the strings JS passes to __send(). The only other way out is __sys() (serum_sys.c). */
 #include "quickjs.h"
 #include <stdatomic.h>
 #include <stdint.h>
@@ -19,6 +19,8 @@ typedef pthread_mutex_t Lock;
 #define lock_take(l) pthread_mutex_lock(l)
 #define lock_give(l) pthread_mutex_unlock(l)
 #endif
+
+JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
 
 typedef struct Msg {
     struct Msg *next;
@@ -149,6 +151,7 @@ uint64_t serum_js_new(uint64_t memory, uint64_t max_queued) {
     JS_SetContextOpaque(vm->ctx, vm);
     JSValue g = JS_GetGlobalObject(vm->ctx);
     JS_SetPropertyStr(vm->ctx, g, "__send", JS_NewCFunction(vm->ctx, js_send, "__send", 1));
+    JS_SetPropertyStr(vm->ctx, g, "__sys", JS_NewCFunction(vm->ctx, serum_js_sys, "__sys", 5));
     JS_FreeValue(vm->ctx, g);
     return (uint64_t)(uintptr_t)vm;
 }

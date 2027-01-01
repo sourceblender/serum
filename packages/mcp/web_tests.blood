@@ -4,6 +4,8 @@ namespace serum.mcp
 /// What the server does when a request contains `on`: the first rule that fits and has turns left.
 struct Rule {
     on: str,
+    /// When it contains this as well.
+    also: str = "",
     /// The whole HTTP answer. `ID` stands for the id of the request, `PAUSE` for 100 ms, `HANG` for never ending.
     say: str,
     turns: u64 = 1_000,
@@ -60,7 +62,7 @@ fn serve_callers(listener: std.os.Fd, rules: Vec<Rule>, turns: std.sync.Mutex<Ve
         let at = turns.with { mut left =>
             let fits = rules.len()
             for i in 0..rules.len() {
-                if fits == rules.len() && left[i] > 0 && request.contains(rules[i].on) {
+                if fits == rules.len() && left[i] > 0 && request.contains(rules[i].on) && request.contains(rules[i].also) {
                     left[i] -= 1
                     fits = i
                 }
@@ -133,8 +135,8 @@ struct Visit {
     took_ms: u64,
 }
 
-/// Connects, lists the tools, calls one and leaves. `stop_ms` presses Ctrl+C after so long.
-fn visit(rules: Vec<Rule>, stateless: bool = false, timeout_ms: u64 = 5_000, stop_ms: u64 = 0, call: bool = true) -> Visit needs { std.sys.Host, std.tasks.Tasks, Web } fails { std.sys.IoError } {
+/// Connects, lists the tools, calls one and leaves. With `calls`, a fleet makes that many at once. `stop_ms` presses Ctrl+C after so long.
+fn visit(rules: Vec<Rule>, stateless: bool = false, timeout_ms: u64 = 5_000, stop_ms: u64 = 0, call: bool = true, calls: u64 = 0) -> Visit needs { std.sys.Host, std.tasks.Tasks, Web } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
@@ -154,7 +156,7 @@ fn visit(rules: Vec<Rule>, stateless: bool = false, timeout_ms: u64 = 5_000, sto
             }
         }
         let site = Site { url: "http://127.0.0.1:$port/mcp", headers: [("X-Key", "k"), ("Accept", "mine")] }
-        let said = go(site, stateless, timeout_ms, call, person.token())
+        let said = if calls > 0 { go_together(site, timeout_ms, calls) } else { go(site, stateless, timeout_ms, call, person.token()) }
         over.cancel()
         let _ = server.join()
         let _ = key.join()
@@ -174,6 +176,27 @@ fn go(site: Site, stateless: bool, timeout_ms: u64, call: bool, signal: std.task
     }
     c.close(.Some(signal))
     said
+}
+
+fn go_together(site: Site, timeout_ms: u64, calls: u64) -> str needs { std.sys.Host, std.tasks.Tasks, Web } {
+    let server = Server {
+        reach: Reach.Address { url: site.url.clone(), headers: site.headers.clone(), oauth: OAuth {}, provider: "" },
+        timeout_ms,
+        ..program("s", "", "")
+    }
+    provide { Fleet.Live(Plan { servers: [server] }) } {
+        let outcomes: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        scope {
+            let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for at in 0..calls {
+                tasks.push_linear(fork {
+                    let _ = outcomes.send(outcome("s", "a", "{\"n\":$at}"))
+                })
+            }
+            Vec.drain_with(move tasks) { move task => task.join_ok() }
+        }
+        std.text.join(std.sync.Channel.into_vec(move outcomes), "|")
+    }
 }
 
 /// The first request that contains `text`.
@@ -270,7 +293,7 @@ test "mcp web: a session the server forgot" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
         let rules = at_call(answer("404 Not Found", "", "?"))
         rules[0] = Rule { on: "\"initialize\"", say: answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO) }
-        std.test.assert_eq_str("", visit(rules)?.said, "a, Lost: the server has forgotten this session")
+        std.test.assert_eq_str("", visit(rules)?.said, "a, Expired: the server has forgotten this session")
     }
 }
 
@@ -415,4 +438,53 @@ test "mcp web: a name that can't stand in a header goes as Base64" {
     std.test.assert_eq_str("", header_text("é"), "=?base64?w6k=?=")
     std.test.assert_eq_str("", header_text(" a"), "=?base64?IGE=?=")
     std.test.assert_eq_str("", header_text("=?base64?x?="), "=?base64?PT9iYXNlNjQ/eD89?=")
+}
+
+test "mcp web: calls side by side, and a session that is forgotten while they run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+        let hello = Rule { on: "\"initialize\"", say: answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO), turns: 1 }
+        // One that asks for our folders and then doesn't listen holds up nobody else.
+        let rules = [hello.clone(), Rule { on: "\"roots\":[", say: "HANG" }, Rule { on: "{\"n\":0}", say: events("data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"roots/list\"}\n\nHANG") }].to_vec()
+        rules.append_move(at_call(answer("200 OK", "content-type: application/json\r\n", "PAUSE$DONE")))
+        let v = visit(rules, false, 1_500, 0, true, 4)?
+        std.test.assert_eq_str("", v.said, ":1|:1|:1|TimedOut: the server didn't answer within 1500 ms")
+        assert how_often(v, "\"initialize\"") == 1 && how_often(v, "\"roots\":[") == 1 && v.took_ms < 2_500
+
+        // The server forgets everyone. Each call is made once more, in one new session for all.
+        let calls = [
+            hello.clone(),
+            Rule { on: "\"initialize\"", say: hello.say.replace("s1", "s2") },
+            Rule { on: "tools/call", also: "mcp-session-id: s1", say: answer("404 Not Found", "", "") },
+        ].to_vec()
+        calls.append_move(at_call(json(DONE)))
+        let back = visit(calls, false, 5_000, 0, true, 3)?
+        std.test.assert_eq_str("", back.said, ":1|:1|:1")
+        assert how_often(back, "\"initialize\"") == 2 && how_often(back, "tools/call") > 3 && how_often(back, "tools/call") < 7
+        assert how_often(back, "DELETE") == 1 && about(back, "DELETE").contains("mcp-session-id: s2")
+
+        // However many there are, and wherever each of them is at that moment.
+        for _ in 0..12 {
+            std.test.assert_eq_str("", visit(calls, false, 5_000, 0, true, 16)?.said, std.text.join(Vec.filled(16, ":1"), "|"))
+        }
+
+        // One that is already being answered isn't bothered when another finds out.
+        let late = [
+            hello.clone(),
+            Rule { on: "\"initialize\"", say: hello.say.replace("s1", "s2") },
+            Rule { on: "{\"n\":0}", say: answer("404 Not Found", "", ""), turns: 1 },
+            Rule { on: "{\"n\":1}", say: answer("200 OK", "content-type: application/json\r\n", "PAUSEPAUSEPAUSEPAUSE$DONE") },
+        ].to_vec()
+        late.append_move(at_call(json(DONE)))
+        let both = visit(late, false, 5_000, 0, true, 2)?
+        std.test.assert_eq_str("", both.said, ":1|:1")
+        assert how_often(both, "{\"n\":1}") == 1 && how_often(both, "{\"n\":0}") == 2
+        assert how_often(both, "DELETE") == 1
+
+        // Forgotten a second time, it is given up.
+        let hopeless = at_call(answer("404 Not Found", "", ""))
+        hopeless[0] = Rule { turns: 9, ..hello }
+        let lost = visit(hopeless, false, 5_000, 0, true, 1)?
+        std.test.assert_eq_str("", lost.said, "Expired: the server has forgotten this session")
+        assert how_often(lost, "tools/call") == 2
+    }
 }

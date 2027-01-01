@@ -65,11 +65,12 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
   the older part and carries on. so do we, most mornings.
 - **skills and prompt files.** write down once how you like a thing done, and the model reads it when it
   matters. `/name` turns into a prompt you got tired of typing.
+- **MCP servers.** put one in `~/.serum/agent/mcp.json`, program or web address, set it to `direct`, and the model
+  has its tools. [how](docs/USING.md#give-it-an-mcp-server). `serum mcp list` shows what each one offers.
 
 ## what doesn't, yet
 
-- **MCP tools.** `serum mcp list` connects to the servers in `~/.serum/agent/mcp.json`, programs and web
-  addresses alike, and shows what they offer. it can't sign in to one yet, but a key in a header works. the model can't call any of it yet. window shopping.
+- **signing in to an MCP server.** a key in a header works. a server that wants a browser has to wait.
 - **RPC.** `--mode rpc` answers `get_messages` on an idle process, and that's the whole conversation.
 - **most of Pi's other flags.** see tube.
 
