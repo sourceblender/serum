@@ -98,6 +98,9 @@ def wait_screen(fd, timeout):
 
 def exercise(kind, binary, output):
     requests = []
+    waiting = threading.Event()
+    release = threading.Event()
+    release.set()
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -109,7 +112,16 @@ def exercise(kind, binary, output):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            for delta, finish in [({"content": "fixture answer"}, None), ({}, "stop")]:
+            deltas = [({"content": "fixture answer"}, None), ({}, "stop")]
+            if not release.is_set():
+                if body["messages"][-1]["role"] == "user":
+                    call = {"index": 0, "id": "call_123", "type": "function",
+                            "function": {"name": "probe", "arguments": "{}"}}
+                    deltas = [({"role": "assistant", "tool_calls": [call]}, None), ({}, "tool_calls")]
+                else:
+                    waiting.set()
+                    release.wait(10)
+            for delta, finish in deltas:
                 c = {"id": "fixture", "object": "chat.completion.chunk", "model": body["model"],
                      "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
                 self.wfile.write(("data: " + json.dumps(c) + "\n\n").encode())
@@ -296,6 +308,53 @@ def exercise(kind, binary, output):
             recalled(fd, trace, b"", "Say the fixture greeting.\n")
             finish(pid, fd)
             traces["confirm"] = trace
+            bindings = agent / "keybindings.json"
+            bindings.write_text("\ufeff" + json.dumps({
+                "cursorLeft": ["f2"], "expandTools": "ctrl+x",
+                "cursorRight": "f3", "tui.editor.cursorRight": [],
+                "custom.action": ["ctrl+a"],
+            }))
+            pid, fd, trace, alive = start()
+            assert alive, trace
+            assert json.loads(bindings.read_text()) == {
+                "tui.editor.cursorLeft": ["f2"], "app.tools.expand": "ctrl+x",
+                "tui.editor.cursorRight": [], "custom.action": ["ctrl+a"],
+            }, (kind, bindings.read_text())
+            recalled(fd, trace, b"ab\x1bOQ\x1bORx", "axb")
+            finish(pid, fd)
+            traces["legacy-bindings"] = trace
+
+            # Hold the response after the tool call to test shortcuts while the prompt is locked.
+            ext = agent / "expand-probe.ts"
+            ext.write_text("""import { Text } from "@earendil-works/pi-tui";
+export default function (pi: any) {
+    pi.registerTool({
+        name: "probe", label: "probe", description: "test", parameters: {type: "object", properties: {}},
+        async execute() { return {content: [{type: "text", text: "ok"}], details: {}} },
+        renderResult: (_: any, { expanded }: any) => new Text(expanded ? "OPENVIEW" : "SHUTCASE", 0, 0),
+    });
+}""")
+            for value in ["ctrl+x", []]:
+                bindings.write_text(json.dumps({"expandTools": value}))
+                release.clear()
+                waiting.clear()
+                pid, fd, trace, alive = start("--extension", str(ext))
+                assert alive, trace
+                count = len(requests)
+                try:
+                    send(fd, b"probe expansion\r", trace, 1.3)
+                    assert waiting.is_set() and b"SHUTCASE" in trace, (kind, value, "missing tool result")
+                    send(fd, b"\x0f", trace)
+                    assert b"OPENVIEW" not in trace, (kind, value, "default still active")
+                    send(fd, b"\x18", trace, 0.8)
+                    assert (b"OPENVIEW" in trace) == bool(value), (kind, value, "custom shortcut")
+                    assert len(requests) == count + 2 and not release.is_set()
+                    print(kind, "expand during reply", value, "pass")
+                finally:
+                    release.set()
+                wait_screen(fd, 0.5)
+                finish(pid, fd)
+                traces["expand" if value else "disabled"] = trace
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)
