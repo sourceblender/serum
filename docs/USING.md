@@ -620,6 +620,25 @@ pi.registerCommand("again", { handler: async (_args, ctx) => {
 } });
 ```
 
+a command can also leave for another session: `ctx.newSession()`, `ctx.fork(id)` and `ctx.switchSession(path)`. they answer
+`{ cancelled }`, and what you typed after the command goes on over there. `setup` fills a new session before it begins, and
+`withSession` gets the new `ctx`:
+
+```ts
+pi.registerCommand("handoff", { handler: async (goal, ctx) => {
+  await ctx.newSession({
+    parentSession: ctx.sessionManager.getSessionFile(),
+    setup: async (session) => { session.appendSessionInfo("handoff"); },
+    withSession: async (next) => { await next.sendUserMessage(goal); },
+  });
+} });
+```
+
+the old `ctx` and `pi` are over after that and throw, so keep to what `withSession` gives you. the new session loads your
+extension again: variables of the file start fresh.
+
+`fork(id)` goes back to before that prompt, and `{ position: "at" }` keeps everything up to and with that entry.
+
 the requests to the model are yours too. `before_provider_headers` changes the headers (`null` removes one), and
 `before_provider_request` the body, which looks the way that provider wants it:
 

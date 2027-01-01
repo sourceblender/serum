@@ -465,12 +465,12 @@ See [README.md](README.md) for how to read and update a row.
 | W330 | todo | Command handlers get extra session controls that event handlers do not have | extensions.md:1320 | ca/extensions-runner | - |
 | W331 | matched | `ctx.getSystemPromptOptions()` returns the inputs used to build the system prompt | extensions.md:1324 | ca/suite/agent-session-model-extension | side by side with pi 1.12.0, at every event of a run and after a command changed them; `shown_prompt_tests` |
 | W332 | matched | `ctx.waitForIdle()` waits until the agent is fully settled | extensions.md:1337 | ca/suite/regressions/6363-agent-settled-event | Pi 1.12.0 and Serum in 14 cases, `what they send is answered beside the command, which can wait for it`; differences in CLONE-MAP |
-| W333 | todo | `ctx.newSession()` starts a new session, optionally with a parent and starting entries | extensions.md:1350 | ca/agent-session-runtime-events, ca/suite/print-mode-session-start-events, ca/suite/regressions/2860-replaced-session-context | - |
-| W334 | todo | `ctx.fork()` forks before or at an entry | extensions.md:1383 | ca/extensions-runner, ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | - |
+| W333 | matched | `ctx.newSession()` starts a new session, optionally with a parent and starting entries | extensions.md:1350 | ca/agent-session-runtime-events, ca/suite/print-mode-session-start-events, ca/suite/regressions/2860-replaced-session-context | `session_commands_tests` replays 21 runs recorded from pi 1.12.0; 28 more compared side by side |
+| W334 | matched | `ctx.fork()` forks before or at an entry | extensions.md:1383 | ca/extensions-runner, ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | `session_commands_tests` replays 21 runs recorded from pi 1.12.0; 28 more compared side by side |
 | W335 | matched | `ctx.navigateTree()` moves in the tree with optional summary, instructions and label | extensions.md:1409 | ca/suite/regressions/9154-prompt-during-tree-navigation, ca/agent-session-tree-navigation | Pi 1.12.0 and Serum over RPC in 12 cases; "a command goes elsewhere in the tree, and hears where it is" in serum/move_ask_tests |
-| W336 | todo | `ctx.switchSession()` opens another session file | extensions.md:1428 | ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | - |
+| W336 | matched | `ctx.switchSession()` opens another session file | extensions.md:1428 | ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | `session_commands_tests` replays 21 runs recorded from pi 1.12.0; 28 more compared side by side |
 | W337 | todo | `ctx.reload()` reloads extensions and resources | extensions.md:1514 | ca/agent-session-runtime-events, ca/suite/regressions/9221-reload-during-tool | refused during a running tool, compaction or summary |
-| W338 | todo | After a session is replaced, the old `pi` and `ctx` throw; follow-up work belongs in `withSession` | extensions.md:1471 | ca/suite/regressions/2860-replaced-session-context | - |
+| W338 | matched | After a session is replaced, the old `pi` and `ctx` throw; follow-up work belongs in `withSession` | extensions.md:1471 | ca/suite/regressions/2860-replaced-session-context | `stale` and `twice` in `session_commands_tests`, the same as in pi 1.12.0 |
 
 ## Extension api
 

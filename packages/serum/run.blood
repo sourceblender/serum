@@ -310,6 +310,68 @@ fn read_given(files: Vec<str>) -> serum.tools.GivenFiles needs { std.sys.Env, st
     }
 }
 
+/// Has the prompts answered, in one session after the other when commands want that.
+fn run_across(options: RunOptions, mut talk: Talk, left: Vec<(str, Vec<serum.ai.UserBlock>)>, json_mode: bool, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) -> (Answer, str) needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
+    let todo = left.clone()
+    let came: Option<RpcMove> = .None
+    loop {
+        let (said, last) = run_prompts(mut talk, came, mut todo, json_mode, lost, mut interrupt)
+        let .Some(change) = said.moves else { return (said, last) }
+        let there = rpc_enter(RunOptions { known_settings: talk.shortening.settings.known.clone(), ..options.clone() }, change, talk.record.session, .None, place, options.talk_mode()) catch {
+            // Neither that one nor this one can be opened.
+            NoTalk { message, .. } => return (Answer { refused: .Some(message) }, ""),
+            error => fail error,
+        }
+        for warning in there.opening.warnings { std.sys.Stdio.eprintln("serum: $warning") }
+        came = .Some(there.change.clone())
+        talk = there.talk
+    }
+}
+
+/// Answers the prompts that are `left`, until one fails or a command goes to another session.
+fn run_prompts(mut talk: Talk, came: Option<RpcMove>, mut left: Vec<(str, Vec<serum.ai.UserBlock>)>, json_mode: bool, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) -> (Answer, str) needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+    let (config, brought) = (talk.base_config.clone(), talk.extensions.clone())
+    // Which reply is the last is only known at the end: a command may deal with the last prompt, or bring several replies.
+    let holds = !json_mode && (came.is_some() || left.len() > 1 || left.any { one => talk.extensions.knows_command(one.0) })
+    provide { Show.Printed(json_mode, lost, came.is_none()), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(config, brought, std.sys.Env.snapshot()) } { provide { Show.Held(holds) } {
+        let leaving = std.tasks.CancelSource.new()
+        defer leaving.close()
+        scope {
+            let (token, servers, bringers) = (leaving.token(), talk.servers.clone(), talk.extensions.clone())
+            let connecting = fork { keep_servers(token, servers, bringers) }
+            let (extensions, gone) = (talk.extensions.clone(), leaving.token())
+            let going = fork { extensions.keep_going(gone) }
+            let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
+            let judging = fork { answer_extensions(theirs, no_images, gone) }
+            let said = Answer {}
+            talk.start()
+            if came is .Some(change) {
+                if change.guest is .Some(guest) && change.failed.is_none() { talk.fill(guest.left, mut interrupt) }
+                talk.begin(change.previous, mut interrupt, change.reason)
+                said = talk.go_on(change, mut interrupt)
+            } else { talk.begin(.None, mut interrupt) }
+            while said.moves.is_none() && !interrupt.stopped && said.refused.is_none() && !said.truncated && first_error(said.finished).is_none() {
+                let (prompt, images) = left.remove(0) catch { std.NotFound => break }
+                said = talk.say(prompt, mut interrupt, false, "interactive", images)
+            }
+            if interrupt.stopped { said.moves = .None }
+            let last = if said.moves.is_none() && (holds || (!json_mode && !said.ran)) { closing_reply(talk) } else { "" }
+            if said.moves is .Some(next) {
+                let change = next.clone()
+                talk.leave(mut change, mut interrupt)
+                said.moves = .Some(change)
+            } else { talk.end(.None, mut interrupt) }
+            leaving.cancel()
+            going.join_ok()
+            judging.join_ok()
+            connecting.join_ok()
+            leave_servers(mut interrupt)
+            (said, last)
+        }
+    } }
+}
+
 /// The prompts of `options` through the loop, one after the other. One that fails is the last, and as text only the
 /// answer to the last one is printed. Returns `1` on provider failure or truncated text output,
 /// `2` for usage or configuration errors, 128 and the signal's number when a signal ended it, and
@@ -339,38 +401,13 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
     }
     let lost = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(.None)
     defer std.sync.Shared.release_mutex(move lost)
-    // Which reply is the last is only known at the end: a command may deal with the last prompt.
-    let holds = !json_mode && !options.later.is_empty()
     let interrupt = Interrupt.watch()?
-    let (config, brought) = (talk.base_config.clone(), talk.extensions.clone())
-    let (answer, last) = provide { Show.Printed(json_mode, lost, true), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(config, brought, std.sys.Env.snapshot()) } { provide { Show.Held(holds) } {
-        let leaving = std.tasks.CancelSource.new()
-        defer leaving.close()
-        scope {
-            let (token, servers, bringers) = (leaving.token(), talk.servers.clone(), talk.extensions.clone())
-            let connecting = fork { keep_servers(token, servers, bringers) }
-            let (extensions, gone) = (talk.extensions.clone(), leaving.token())
-            let going = fork { extensions.keep_going(gone) }
-            let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
-            let judging = fork { answer_extensions(theirs, no_images, gone) }
-            talk.start()
-            talk.begin(.None, mut interrupt)
-            let said = talk.say(prompt, mut interrupt, false, "interactive", given.images)
-            for next in options.later {
-                if interrupt.stopped || said.refused.is_some() || said.truncated || first_error(said.finished).is_some() { break }
-                said = talk.say(next, mut interrupt)
-            }
-            let last = if holds || (!json_mode && !said.ran) { closing_reply(talk) } else { "" }
-            talk.end(.None, mut interrupt)
-            leaving.cancel()
-            going.join_ok()
-            judging.join_ok()
-            connecting.join_ok()
-            leave_servers(mut interrupt)
-            (said, last)
-        }
-    } }
+    // A command of an extension can go on in another session, and the prompts after it do so as well.
+    let left: Vec<(str, Vec<serum.ai.UserBlock>)> = [(prompt, given.images)]
+    for next in options.later { left.push((next.clone(), [])) }
+    let outcome = try run_across(options, mut talk, left, json_mode, lost, mut interrupt)
     let stopped = interrupt.close()?
+    let (answer, last) = outcome?
     if lost.with_mutex({ first => first.clone() }) is .Some(error) {
         fail error
     }

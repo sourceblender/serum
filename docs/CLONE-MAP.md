@@ -673,7 +673,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `ctx.ui.editor` (pi `components/extension-editor.ts`) works as in pi, without the external editor.
   - Not here yet: `getEditorText`, widgets that are components, the countdown of `timeout`, `blockedKind`, and the rest
     of `ctx.ui`.
-  - Not here yet in `serum chat`: the reasons `new`, `fork` and `reload`, and completion of commands.
+  - Not here yet in `serum chat`: the reason `reload`, and completion of commands.
   - `session_before_switch`, `model_select`, `thinking_level_select`, `session_info_changed`, `ctx.model`,
     `ctx.thinkingLevel` and `pi.getThinkingLevel()`: four cases in a real terminal (other models and a name, and a
     `/resume` that goes through, is stopped, or meets a handler that throws) told the extension the same in pi 1.12.0
@@ -691,6 +691,23 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the context, and one more reply. `boundaries_tests.blood` replays 39 runs of `fixtures/boundaries.ts` recorded from pi
     1.12.0, and 78 more were compared side by side.
   - Different: `sendUserMessage` in such a handler is in `pendingMessages` for the next handler already. In pi it may come later.
+  - 2027-01-01 · `ctx.newSession`, `ctx.fork` and `ctx.switchSession` with `setup` and `withSession` (pi
+    `agent-session-runtime.ts`, `extensions/runner.ts`, `modes/print-mode.ts`): in the chat, in one-shot runs and over RPC.
+    `session_commands_tests.blood` replays 21 one-shot runs of `fixtures/session_commands.ts` recorded from pi 1.12.0, and
+    28 more were compared side by side, over RPC and in one-shot runs.
+  - Different: a prompt that a command sent and that hasn't begun isn't begun any more when the command changes the session. Pi
+    begins it at once and stops it, so it's saved there with an empty reply.
+  - Different: a command that opens the same session again also sees what was added to it while it was left. Pi sees that the next
+    time.
+  - Different: each session loads its extensions afresh, so what a module keeps in its own variables is gone in the next one.
+    Pi keeps the modules and only calls their default function again.
+  - Different: when `setup` throws, the command hears of it and the new session works. In pi it stays half open, and everything
+    after that fails.
+  - Different: what `setup` writes isn't told as events. When the new session can't be opened, the conversation before it is opened
+    again and the command gets the error. Pi's chat ends there.
+  - Different: when the client changes the session over RPC while a command runs, the command is told to stop and has one second for
+    that. Then the client hears that it's over, and that the session changed. In pi the session changes at once, and the command goes
+    on beside the new one.
   - Not here yet: the other events, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
