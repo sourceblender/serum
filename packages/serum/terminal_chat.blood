@@ -202,6 +202,8 @@ struct ChatScreen {
     render_width: u64 = 0,
     render_version: u64 = 0,
     render_dirty: bool = true,
+    /// The calls of MCP tools by their IDs: `server/tool`, and the lines with that and the arguments.
+    mcp_calls: Map<str, (str, Vec<str>)> = Map.new<str, (str, Vec<str>)>(),
 }
 
 fn ask_to_render(mut screen: ChatScreen, width: u64) {
@@ -210,11 +212,14 @@ fn ask_to_render(mut screen: ChatScreen, width: u64) {
         screen.render_dirty = true
     }
     if !screen.render_dirty { return }
+    // Another conversation can have a call with the same ID.
+    screen.mcp_calls = Map.new<str, (str, Vec<str>)>()
     let ids: Vec<str> = []
     let rows: Vec<serum.extensions.Row> = []
     for row in screen.transcript.rows {
         if row is TranscriptRow.Tool(tool) {
             ids.push(tool.id.clone())
+            if mcp_call_lines(tool, width) is .Some(call) { screen.mcp_calls.insert(tool.id.clone(), call) }
             let result = if tool.result is .Some(got) {
                 Option.Some(serum.extensions.RowResult { content: user_blocks_json(got.content), details: got.details.clone() })
             } else { Option<serum.extensions.RowResult>.None }
@@ -232,10 +237,27 @@ fn ask_to_render(mut screen: ChatScreen, width: u64) {
 }
 
 fn rendered_tool(screen: ChatScreen, id: str) -> serum.extensions.Drawn {
+    let found = serum.extensions.Drawn.Nothing
     for (name, drawn) in screen.rendered {
-        if name == id { return drawn.clone() }
+        if name == id {
+            found = drawn.clone()
+            break
+        }
     }
-    .Nothing
+    let .Some(call) = screen.mcp_calls.lookup(id) else { return found }
+    // An extension that draws only the result.
+    let .Tool { own_shell, call: .None, result } = found else { return found }
+    let (label, lines) = call
+    if lines.len() > 0 && lines[0].starts_with(label) { lines[0] = "\u{1b}[1m$label\u{1b}[22m${lines[0][label.len()..]}" }
+    .Tool { own_shell, call: .Some(lines), result: result.clone() }
+}
+
+/// A call of an MCP tool with the name of its server, which needn't be there any more.
+fn mcp_call_lines(tool: TranscriptTool, width: u64) -> Option<(str, Vec<str>)> {
+    let .Some((label, shown)) = mcp_call_words(tool.name, tool.args) else { return .None }
+    let lines: Vec<str> = []
+    append_chat_lines(mut lines, if shown.is_empty() { label } else { "$label $shown" }, width)
+    .Some((label, lines))
 }
 
 fn append_rendered(mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, drawn: Vec<str>, prefix: str) {
@@ -472,6 +494,11 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                             append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns)
                             append_chat_lines(mut lines, screen.pictures.labels(tool), width)
                             screen.look.paint_tool(lines, mut painted, first, first + 1, tool, width)
+                        } else if screen.mcp_calls.lookup(tool.id) is .Some(call) {
+                            for line in call.1 { lines.push(line.clone()) }
+                            let call_end = lines.len()
+                            if tool.result is .Some(result) { append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width) }
+                            screen.look.paint_call(lines, mut painted, first, call_end, call.0.len(), tool, width)
                         } else {
                             let title = if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }
                             append_chat_lines(mut lines, title, width)
@@ -1558,7 +1585,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     if talk.trust_answer is .Some(answer) { trust_answers.push((talk.place.cwd.clone(), answer)) }
     let folders = chat_folders(talk.record.session, talk.place.cwd)
     let display = tui.RunConfig { title: "Serum" }
-    let runtime = tui.Runtime.new<ChatEvent>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), display)
+    let wishes = talk.shortening.settings.terminal.wishes.or(TerminalWishes.from_variables())
+    let caps = terminal.caps_from_env()
+    let abilities = TerminalAbilities.find(wishes, { => tmux_passes_links() })
+    abilities.tell(mut caps)
+    let runtime = tui.Runtime.new<ChatEvent>(80, 24, ui.tokens.Theme.Dark, caps, display)
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     if !wake.is_open() { return ChatFinished { code: 1, opened: true } }
@@ -1585,7 +1616,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         _ => .Auto,
     }
     if !state.bindings.warning.is_empty() { state.notice = state.bindings.warning.clone() }
-    state.look = ChatTheme.from_talk(talk, args.use_theme, runtime.caps.osc8)
+    state.look = ChatTheme.from_talk(talk, args.use_theme, abilities, wishes)
+    state.pictures.look = PictureLook.from_settings(talk.shortening.settings.terminal, abilities)
     // Empty cells and plain text are the terminal's, whichever theme is on.
     runtime.set_theme(tui.Theme { depth: runtime.caps.color })
     for problem in state.look.problems() { state.notice = if state.notice.is_empty() { problem.clone() } else { "${state.notice} · $problem" } }

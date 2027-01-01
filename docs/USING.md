@@ -221,6 +221,8 @@ to have another set in every conversation, put it in your settings, below. the f
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
+| `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
+| `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
@@ -241,6 +243,9 @@ to have another set in every conversation, put it in your settings, below. the f
 | `retry.provider.maxRetryDelayMs` | fails at once when a provider asks for a longer wait. `0` is no limit | `60000` |
 | `retry.provider.timeoutMs` | how long until an answer has to begin | `httpIdleTimeoutMs` |
 | `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
+
+`PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as the two `terminal` settings for one time, with `1`, `0` or `auto`. the settings
+go first.
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
@@ -955,6 +960,20 @@ it's long and a file with the rest, and the exit code. the model sees the comman
 
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
+
+these change to another session, in the same `serum rpc`:
+
+| `type` | where you are then |
+| --- | --- |
+| `new_session` | in an empty one. `"parentSession": "<file>"` notes where it came from |
+| `switch_session` | in the one that `"sessionPath": "<file>"` names, and in its folder. a file that isn't there yet begins one |
+| `fork` | in a copy up to just before something you said. `"entryId"` is from `get_fork_messages`, and the reply has the `text` |
+| `clone` | in a copy of all of it |
+
+what goes on is stopped first: the answer, what waits, and your shell commands. the reply says `"cancelled": true` when an extension
+keeps you where you are. settings are read again, and the model is the one you started with, or the session's own. requests that
+you send before the reply are for the session you come to. when it can't be opened, the reply is an error and you're back in the
+one before, where extensions begin again.
 
 `compact` sums up the conversation when you say so, with `customInstructions` if you like. the reply has the summary and how many
 tokens there were and are. what goes on is stopped first, what waits keeps waiting, and a `prompt` is refused until it's over.

@@ -503,8 +503,20 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Which Claude models always think is in Anthropic's list on models.dev. pi reads that when it's built, we do
     when we run. When it can't be had and no copy is saved, the models are still listed, with a warning, and
     every Claude that sets its own thinking counts as one that can't stop.
-  - Not here yet: the models your own key may use (`/models/user`), OpenRouter's sign-in, routing
-    preferences and the headers that say which app is asking.
+  - Not here yet: routing preferences and the headers that say which app is asking.
+- 2027-01-01 · `packages/ai/openrouter_key.blood`, `packages/serum/openrouter_key.blood` and `serum update --models`: **the
+  OpenRouter models that your key may use**, from pi's `ai/src/providers/openrouter-user-models.ts`,
+  `core/remote-catalog-provider.ts` and `package-manager-cli.ts`. Our own code. `test_data/pi_openrouter_key.json` is what
+  pi's function left of ten models. With the same key and a server that answers, refuses or fails, real pi 1.12.0 and Serum
+  said the same and had the same models, limits and exit statuses, but for what follows.
+  - Different: what is saved is OpenRouter's answer, for one key and one address, and the key isn't in it. Another key starts
+    with every model and asks at once. pi keeps showing the list of the key before, until the next refresh.
+  - Different: the list is asked for when it's four hours old, like every other one, and not at each start of the chat or each
+    `/model`. Serum also does that in a run and over RPC, where pi only uses what is saved.
+  - Different: one try of four seconds, since a start waits for it. pi gives it fifteen in the background.
+  - Different: a key that is a command isn't run for a list, so all models are listed.
+  - Different: `update --models` is refused with `SERUM_OFFLINE`. pi goes to the network all the same. It has no word about a
+    login that ran out, as none of our lists needs one.
 - 2026-12-31 — `serum.ai` (`packages/ai/reasoning.blood`): **thinking goes back with what came beside it**,
   OpenRouter's `reasoning_details` and Copilot's `reasoning_opaque` (pi
   `api/openai-completions-reasoning.ts`). Adapted from
@@ -1401,6 +1413,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the reply to `abort_retry` comes before `auto_retry_end`, not after. The wait is over within 50 ms.
   - Not there yet: while Serum sums up the conversation, or waits before it asks again, a request is answered when that's over, so
     `isCompacting` is always `false`. In pi it's answered at once.
+  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
+    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
+- 2027-01-01 · `packages/serum/rpc_sessions.blood`, and `run_rpc` in `packages/serum/rpc.blood`, **changing to another session over RPC**
+  (`new_session`, `switch_session`, `fork` and `clone`, with the events `session_before_switch` and `session_before_fork`), from pi's
+  `core/agent-session-runtime.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 24 conversations: first
+  thing and later, twice, with a parent, while the model answers, during a tool, beside a command and a shell command, with messages
+  that wait, kept by an extension, with changed settings, to the same file, to broken and missing ones, with settings that
+  make no sense any more, back to the first message, and without saving. What the client and extensions hear, and what the files have, is the same but for what follows.
+  - Different: when the other session can't be opened, the client is back in the one before in both. Extensions begin anew there, with
+    `session_start` and its reason `resume`. In pi theirs is over by then, so their handlers fail from there on.
+  - Different: what a client asks before the reply to these is for the session it comes to. Pi takes it in the old one and then stops it.
+  - Different: `parentSession`, `sessionPath` and `entryId` have to be text, which is checked before extensions are asked. Pi asks
+    them first, and then takes any `parentSession` or fails with an error of JavaScript.
+  - Different: a file that can't be read, or isn't a session, is refused in our words.
+  - Different: without a file, `session_start` has no `previousSessionFile`. In pi it has one that is `undefined`.
+  - Not there yet: `/new`, `/fork` and `/clone` in `serum chat`, and the same for commands of extensions.
 - 2027-01-01 · `packages/serum/rpc_bash.blood`, `packages/serum/tools/user_shell.blood` and `user_bash` in
   `packages/extensions/runtime.blood`, **shell commands of the user** (`bash` and `abort_bash` over RPC, and the event `user_bash`), from
   pi's `core/bash-executor.ts`, `core/agent-session.ts`, `core/extensions/runner.ts`, `utils/ansi.ts`, `utils/shell.ts` and
@@ -1447,6 +1475,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when the client hangs up, Serum still finishes the answer and the commands that can go on. One that nothing can wake
     is ended, with a message. pi leaves all of them.
   - In `serum run` and the chat, commands still run one at a time.
+- 2027-01-01 · **events and the queue, compared again**: 22 conversations over RPC with pi 1.12.0 about partial results, entries,
+  summaries that are retried, stopped or fail, request ids, messages that extensions queue, and a client that hangs up. They agree but
+  for what's listed elsewhere here, and these:
+  - Different: a provider's error reads `HTTP 503 from the provider: no`, and in pi `503 no`.
+  - Different: the cost of a summary has no `totalFromProvider` when it's false.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **an extension has the conversation summed up**
   (`ctx.compact`), from pi's `compact` in `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 over RPC in 14 cases: what the
   extension hears and in which order, the entries of the session and the number of requests. In a command that waits for it, one that
@@ -1470,6 +1503,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
   - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
     the first event.
+- 2027-01-01 · `mcp_call_lines` in `packages/serum/terminal_chat.blood`: **the chat names a call of an MCP tool as pi does**, from
+  `createMcpToolRenderers` in pi's `src/extensions/mcp/tools.ts`, with the words of the exported page.
+  - Not there yet: pi's opened row (`Ctrl+O`) has each argument on a line of its own, and its closed one cuts a long result.
 - 2027-01-01 · `packages/serum/export_page.blood`, `export_ansi.blood`, `export_template.blood` and `packages/sessions/export.blood`, **a
   conversation as a page or as JSONL** (`/export`, `export_html` in RPC), from pi's `core/export-html`, `core/session-export.ts` and
   `createMcpToolRenderers` at `65caf26a5a`. The page is pi's own, put together by `packages/serum/vendor/export/bundle_export.mjs`. The paths after
@@ -1646,3 +1682,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
   confirmations. Serum keeps No as the default and requires the Yes label to be visible
   before a mouse click can accept it. Hidden answer fields expose no cursor targets.
+- 2027-01-01 · `packages/serum/terminal_abilities.blood`: **what the terminal can show**, from pi's `tui/terminal-image.ts` at
+  `65caf26a5a`. Adapted from [pi-blood's `term_image.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/term_image.blood) at
+  `29ad5c4`. It decides on links instead of Blood's `terminal` package, so `FORCE_HYPERLINK` no longer counts.
+  - Different: a terminal that answers that it has all colors gets them, also if its variables don't say so, such as over SSH.
+    pi only goes by the variables. `terminal.trueColor` and `PI_TRUE_COLOR` still turn them off.
+  - Different: `NO_COLOR` and `TERM=dumb` stay without colors.
+  - Not there yet: pictures. `terminal.images`, `terminal.showImages`, `terminal.imageWidthCells` and `PI_IMAGE_PROTOCOL` are
+    read for them.
