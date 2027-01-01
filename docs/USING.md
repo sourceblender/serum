@@ -1007,7 +1007,7 @@ that fails you keep the one you have. a chat that's open carries on with the old
 the chat asks GitHub for the newest version when it opens, and says so when you're behind. `SERUM_SKIP_VERSION_CHECK=1`
 stops that, and `SERUM_OFFLINE=1` stops `serum update` too. a serum you built from source never looks: pull and build again.
 
-`serum --offline` does the same for one run: no looking for new versions, missing packages or model lists. The model itself is
+`serum --offline` does the same for one run: no looking for new versions, missing packages or model lists. the model itself is
 still asked.
 
 releases live in `~/.serum/agent/install`, with a link to `serum` in a folder on your `PATH`. to get a certain version, or to
