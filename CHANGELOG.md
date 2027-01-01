@@ -12,6 +12,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
+- OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
+  lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
