@@ -177,7 +177,8 @@ a model that runs best with certain settings can have them always. `samplingPara
 ```
 
 that works with `openai-completions`, `openai-responses` and `azure-openai-responses`. the other APIs ignore them. a field
-serum sends itself is replaced by yours, `model` and `stream` too, so name only what you mean.
+serum sends itself is replaced by yours, `model` too, so name only what you mean. only `stream` has to stay on, as serum
+can't read an answer that comes in one piece.
 
 pictures are made smaller before the model gets them: 2000 by 2000 pixels and 4.5 MB at most, whether they come from `read`,
 an MCP server or an extension. a model that takes more, or less, can say so. what you leave out stays as usual:
