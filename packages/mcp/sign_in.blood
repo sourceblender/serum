@@ -1,0 +1,470 @@
+/// Signing in to a server through the browser (pi `mcp/src/oauth/`: `sign-in.ts`, `loopback.ts`, `callback.ts`,
+/// `flow.ts`). Nothing is saved before it has worked, so giving up on one never costs the login that is there.
+namespace serum.mcp
+
+/// How long a browser that has connected may take to say what it wants. Some connect ahead and say nothing.
+const VISITOR_MS: u64 = 1_000
+const MOST_VISITOR_BYTES: u64 = 64 * 1024
+const DOOR_LOOK_MS: i64 = 20
+
+/// What the person has typed since the last look.
+pub enum Pasted {
+    Nothing,
+    Line { text: str },
+    GaveUp,
+}
+
+/// The person who signs in.
+pub shareable service Person {
+    /// Shows the address to sign in at, and opens it where that works.
+    fn show(url: str);
+    /// Not to wait long. Without a terminal there is never anything.
+    fn pasted() -> Pasted;
+    /// The browser is back, or nobody waits for it any more.
+    fn done();
+}
+
+/// What another task is to do for a [[Person]]: it has the terminal.
+pub enum Errand {
+    Show { url: str },
+    Done,
+}
+
+/// Leaves the terminal to whoever reads `errands`. They send what is typed, a line at a time. An empty one gives up.
+pub layer Person.Elsewhere(errands: std.sync.Channel<Errand>, typed: std.sync.Channel<str>): Person {
+    fn show(url: str) {
+        let _ = errands.try_send(Errand.Show { url: url.clone() })
+    }
+
+    fn pasted() -> Pasted {
+        match typed.try_recv() {
+            .Ok(text) => if text.trim().is_empty() { Pasted.GaveUp } else { Pasted.Line { text } },
+            .Err(_) => Pasted.Nothing,
+        }
+    }
+
+    fn done() {
+        let _ = errands.try_send(Errand.Done)
+    }
+}
+
+/// The person stopped the sign-in, or took too long.
+pub struct GaveUp {}
+
+/// A sign-in that waits for the browser.
+struct Step {
+    url: str,
+    redirect: str,
+    state: str,
+    verifier: str,
+    scope: str,
+    found: Found,
+    who: Identity,
+    /// As the service registered Serum. `Null` when the settings name the client.
+    client: std.json.Value,
+}
+
+/// Where the browser comes back to.
+linear struct Porch {
+    listener: std.os.Fd,
+    redirect: str,
+}
+
+/// The answer of the sign-in service, and the browser that brought it, which still waits for a page.
+linear struct Arrival {
+    code: str,
+    iss: str,
+    browser: Option<std.os.Fd>,
+}
+
+/// What a request at the porch means.
+enum Knock {
+    /// Not ours. It gets this page, and the wait goes on.
+    Stray { status: str, text: str },
+    /// The service said no.
+    No { why: str },
+    Yes { code: str, iss: str },
+}
+
+/// Signs in and saves the login. `challenge` is what the server said when it turned us away.
+pub fn Client.sign_in(client: Client, challenge: str, limit_ms: u64, stop: std.tasks.CancelToken) needs { Desk, Person, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed, GaveUp } {
+    let ends = std.sys.Clock.now() + limit_ms * 1_000_000
+    try {
+        let login = client.logins.load(client.name, client.url)?
+        let porch = open_door(client.oauth, registered_port(login))?
+        defer porch.close()
+        let step = client.prepare(login, read_challenge(challenge), porch.redirect, stop)?
+        Person.show(step.url)
+        let arrival = {
+            defer Person.done()
+            porch.wait(step, ends, stop)?
+        }
+        let code = arrival.code.clone()
+        let iss = arrival.iss.clone()
+        let done: Result<(), Failed> = try client.finish(step, code, iss)
+        arrival.tell(match done {
+            .Ok(_) => "",
+            .Err(Failed { why, .. }) => why.clone(),
+        })
+        if done is .Err(failed) {
+            fail failed
+        }
+    } catch {
+        GaveUp {} => fail GaveUp {},
+        LoginTrouble { why } => fail Failed { reason: Reason.Broken, why },
+        // What is cut short by Ctrl+C fails in many ways.
+        Failed { reason, why, is_passing, .. } => if stop.is_cancelled() { fail GaveUp {} } else { fail Failed { reason, why, is_passing } },
+    }
+}
+
+/// Forgets the login. False when there was none.
+pub fn Client.sign_out(client: Client) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
+    client.logins.remove(client.name, client.url)?
+}
+
+/// Finds the service, registers Serum there when it has to, and makes up the address to sign in at.
+fn Client.prepare(client: Client, login: Login, challenge: Challenge, redirect: str, stop: std.tasks.CancelToken) -> Step needs { Desk, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed } {
+    // Afresh, since a server may have moved to another service.
+    let found = client.look_for_service(challenge.papers_url, stop)?
+    let resource = resource_of(found, client.url)?
+    let kinds = texts_in(found.papers, "response_types_supported")
+    if !kinds.is_empty() && !kinds.contains("code") {
+        fail Failed { reason: Reason.Broken, why: "the sign-in service does not support authorization codes" }
+    }
+    let proofs = texts_in(found.papers, "code_challenge_methods_supported")
+    if has(found.papers, "code_challenge_methods_supported") && !proofs.contains("S256") {
+        fail Failed { reason: Reason.Broken, why: "the sign-in service does not support PKCE S256" }
+    }
+    let scope = scope_to_ask(client.oauth.scope, text_at(login.tokens, "scope"), challenge, texts_in(found.server_papers, "scopes_supported"))
+    let usual = text_at(found.papers, "authorization_endpoint")
+    let url = if usual.is_empty() { at_root(found.service, "/authorize") } else { usual }
+    let known = text_at(login.discovery, "authorizationServerUrl")
+    let registered = std.json.Value.Null
+    if client.oauth.client_id.is_empty() {
+        // A client is good at one service, and for the addresses it was registered with.
+        let fits = without_slash(known) == without_slash(found.service) && texts_in(login.client, "redirect_uris").contains(redirect)
+        registered = if fits { login.client.clone() } else { client.register(found, redirect, scope, stop)? }
+    }
+    let .Some(who) = client.identity(Login { client: registered.clone() })? else {
+        fail Failed { reason: Reason.Broken, why: "the sign-in service gave Serum no client id" }
+    }
+    let verifier = std.enc.base64_str(random_bytes()?.view_of(), std.enc.Base64.UrlNoPad)
+    let state = std.enc.hex_str(random_bytes()?.view_of())
+    let proof = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier).view_of()), std.enc.Base64.UrlNoPad)
+    let fields: Vec<(str, str)> = [
+        ("response_type", "code"),
+        ("client_id", who.id.clone()),
+        ("code_challenge", proof),
+        ("code_challenge_method", "S256"),
+        ("redirect_uri", redirect.clone()),
+        ("state", state.clone()),
+        ("scope", scope.clone()),
+        ("prompt", if scope.split(" ").contains("offline_access") { "consent" } else { "" }),
+        ("resource", resource),
+    ]
+    for (name, value) in fields {
+        if !value.is_empty() {
+            let longer = ""
+            std.url.push_with_query(mut longer, without_field(url, name), name, value)
+            url = longer
+        }
+    }
+    Step { url, redirect: redirect.clone(), state, verifier, scope, found, who, client: registered }
+}
+
+/// `url` without the `name` it may bring along, since nothing may be said twice.
+fn without_field(url: str, name: str) -> str {
+    let at = url.find("?") ?? url.len()
+    if at == url.len() {
+        return url.clone()
+    }
+    let kept = url[at + 1..].clone().split("&").filter { field => field != name && !field.starts_with("$name=") }
+    if kept.is_empty() { url[..at].clone() } else { "${url[..at]}?${std.text.join(kept, "&")}" }
+}
+
+/// What the settings want, with what the server asks for. A server that asks for more rights may name only the ones
+/// that are missing, so those we have are asked for again.
+fn scope_to_ask(wanted: str, granted: str, challenge: Challenge, offered: Vec<str>) -> str {
+    let all: Vec<str> = []
+    let is_more = challenge.error == "insufficient_scope" && !challenge.scope.is_empty()
+    for list in [wanted.clone(), if is_more { granted.clone() } else { "" }, challenge.scope.clone()] {
+        for scope in list.split(" ") {
+            let plain = scope.trim()
+            if !plain.is_empty() && !all.contains(plain) {
+                all.push(plain)
+            }
+        }
+    }
+    std.text.join(if all.is_empty() { offered.clone() } else { all }, " ")
+}
+
+/// Registers Serum with the service (RFC 7591).
+fn Client.register(client: Client, found: Found, redirect: str, scope: str, stop: std.tasks.CancelToken) -> std.json.Value needs { Desk } fails { Failed } {
+    let has_papers = found.papers.kind() != std.json.Kind.Null
+    let url = if has_papers { text_at(found.papers, "registration_endpoint") } else { at_root(found.service, "/register") }
+    if url.is_empty() {
+        fail Failed { reason: Reason.Broken, why: "the sign-in service doesn't let programs register themselves. Register Serum there, and put its id into oauth.clientId in mcp.json" }
+    }
+    if !is_private(url) {
+        fail Failed { reason: Reason.Broken, why: "Refusing to register at non-HTTPS endpoint $url" }
+    }
+    let about = with_default(std.json.Value.Null, "client_name", if client.oauth.client_name.is_empty() { "serum" } else { client.oauth.client_name.clone() })
+    for (name, values) in [("redirect_uris", [redirect.clone()].to_vec()), ("grant_types", ["authorization_code", "refresh_token"].to_vec()), ("response_types", ["code"].to_vec())] {
+        about = with_member(about, name, .Some(json_in(std.json.encode(values))))
+    }
+    about = with_default(with_default(with_default(about, "token_endpoint_auth_method", "none"), "application_type", "native"), "scope", scope)
+    let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/json")]
+    let reply = Desk.send(Ask { url, headers, body: about.encode(), limit_ms: DESK_MS }, stop)?
+    if !is_fine(reply) {
+        let said = reply.body[..reply.body.floor_char_boundary(std.num.min(reply.body.len(), 500))].trim()
+        fail Failed { reason: Reason.Broken, why: "the sign-in service didn't register Serum: status ${reply.status} $said".trim() }
+    }
+    let registered = json_in(reply.body)
+    // Needed to know later whether the client still fits.
+    if has(registered, "redirect_uris") { registered } else { with_member(registered, "redirect_uris", .Some(json_in(std.json.encode([redirect.clone()].to_vec())))) }
+}
+
+/// Turns the code into a login and saves it. Not to be interrupted: a code is good once.
+fn Client.finish(client: Client, step: Step, code: str, iss: str) needs { Desk, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Failed } {
+    // A code of another service must never reach this one (RFC 9207).
+    let issuer = text_at(step.found.papers, "issuer")
+    let promised = member(step.found.papers, "authorization_response_iss_parameter_supported").as_bool() ?? false
+    if (promised || !iss.is_empty()) && iss != issuer {
+        fail Failed { reason: Reason.Broken, why: "OAuth issuer mismatch: expected \"$issuer\", received \"$iss\"" }
+    }
+    let fields: Vec<(str, str)> = [("grant_type", "authorization_code"), ("code", code.clone()), ("code_verifier", step.verifier.clone()), ("redirect_uri", step.redirect.clone())]
+    try {
+        // An answer that names no rights gives the ones that were asked for.
+        let tokens = with_default(ask_for_tokens(step.found, client.url, step.who, fields)?, "scope", step.scope)
+        let login = Login { client: step.client.clone(), tokens, expires_at: end_of(tokens), discovery: step.found.discovery() }
+        client.logins.change(client.name, client.url, { _ => login.clone() })?
+    } catch {
+        Denied { code, why, .. } => {
+            if code == "invalid_client" || code == "unauthorized_client" {
+                client.forget_client(step.who.id)
+            }
+            fail Failed { reason: Reason.Broken, why }
+        }
+        LoginTrouble { why } => fail Failed { reason: Reason.Broken, why },
+        Failed { reason, why, is_passing, .. } => fail Failed { reason, why, is_passing },
+    }
+}
+
+/// The service doesn't know this client any more, so the next sign-in registers another.
+fn Client.forget_client(client: Client, id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    // The sign-in has failed anyway, and its reason says more.
+    let _ = try client.logins.change(client.name, client.url, { now =>
+        if text_at(now.client, "client_id") == id { Login { client: std.json.Value.Null, ..now.clone() } } else { now.clone() }
+    })
+}
+
+/// The port the saved client was registered with. It can only come back there.
+fn registered_port(login: Login) -> u16 {
+    let uris = texts_in(login.client, "redirect_uris")
+    if uris.is_empty() {
+        return 0
+    }
+    match loopback_address(uris[0]) {
+        .Some(read) => read.port ?? 0,
+        .None => 0,
+    }
+}
+
+/// Listens on this machine, where the settings say or else at a free port. `liked` is tried first.
+fn open_door(oauth: OAuth, liked: u16) -> Porch needs { std.sys.Net } fails { Failed } {
+    let wanted = if oauth.callback_url.is_empty() { "http://127.0.0.1/callback" } else { oauth.callback_url.clone() }
+    let .Some(read) = loopback_address(wanted) else {
+        fail Failed { reason: Reason.Broken, why: "oauth.callbackUrl isn't an address on this machine" }
+    }
+    // 0 means any free port, as when none is given.
+    let own_port = read.port ?? 0
+    let port = if own_port > 0 { own_port } else { oauth.callback_port }
+    let listener = listen_here(read.host, if port > 0 { port } else { liked }) catch {
+        std.sys.IoError { kind, .. } => {
+            if port > 0 || liked == 0 {
+                fail Failed { reason: Reason.Broken, why: "can't listen for the browser on port $port: ${kind.message()}" }
+            }
+            listen_here(read.host, 0) catch {
+                std.sys.IoError { kind, .. } => fail Failed { reason: Reason.Broken, why: "can't listen for the browser: ${kind.message()}" }
+            }
+        }
+    }
+    errdefer std.sys.Net.close_quiet(move listener)
+    let got = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        std.sys.Net.local_port(listener)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { reason: Reason.Broken, why: "can't listen for the browser: ${kind.message()}" }
+    }
+    // An address with a port is sent exactly as written, since services compare it letter by letter.
+    let redirect = if own_port > 0 { wanted } else { "http://${read.host}:$got${read.path}" }
+    Porch { listener: move listener, redirect }
+}
+
+/// `localhost` is served on 127.0.0.1. Browsers try that when `::1` refuses.
+fn listen_here(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let place = if host == "[::1]" { std.sys.SocketAddr.localhost_v6(port) } else { std.sys.SocketAddr.localhost(port) }
+    std.sys.Net.listen(place, std.sys.ListenOptions {})?
+}
+
+fn Porch.close(move porch: Porch) needs { std.sys.Net } {
+    let Porch { listener, .. } = move porch
+    std.sys.Net.close_quiet(move listener)
+}
+
+/// Waits for the browser, or for the address it was sent to, pasted by the person.
+fn Porch.wait(porch: Porch, step: Step, ends: u64, stop: std.tasks.CancelToken) -> Arrival needs { Person, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Failed, GaveUp } {
+    loop {
+        if is_over(ends, stop) {
+            fail GaveUp {}
+        }
+        match Person.pasted() {
+            .Nothing => (),
+            .GaveUp => fail GaveUp {},
+            .Line { text } => {
+                let (code, iss) = read_pasted(text, step)?
+                return Arrival { code, iss, browser: .None }
+            }
+        }
+        let came = try std.sys.Net.accept_nonblocking(porch.listener)
+        let .Ok(browser) = move came else {
+            std.sys.Clock.sleep(std.time.millis(DOOR_LOOK_MS))
+            continue
+        }
+        let line = asked_by(browser, ends, stop)
+        if is_over(ends, stop) {
+            // Even the right code is too late now.
+            send_page(move browser, "400 Bad Request", "Serum no longer waits for this sign-in. You can close this window.")
+            fail GaveUp {}
+        }
+        match read_knock(line, step) {
+            .Stray { status, text } => send_page(move browser, status, text),
+            .No { why } => {
+                send_page(move browser, "400 Bad Request", "The sign-in failed: $why. You can close this window.")
+                fail Failed { reason: Reason.Broken, why }
+            }
+            .Yes { code, iss } => return Arrival { code, iss, browser: .Some(move browser) },
+        }
+    }
+}
+
+fn is_over(ends: u64, stop: std.tasks.CancelToken) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    stop.is_cancelled() || std.sys.Clock.now() >= ends
+}
+
+/// Method and target of a request. Empty when it doesn't come, so that a silent visitor holds up nobody for long,
+/// and never past the end of the wait.
+fn asked_by(browser: std.os.Fd, wait_ends: u64, stop: std.tasks.CancelToken) -> str needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let bytes = std.bytes.Bytes.new()
+    let ends = std.num.min<u64>(wait_ends, std.sys.Clock.now() + VISITOR_MS * 1_000_000)
+    while !is_over(ends, stop) && bytes.len() < MOST_VISITOR_BYTES {
+        let text = std.text.from_utf8_lossy(bytes.view_of())
+        if text.contains("\r\n\r\n") {
+            return text.lines()[0].clone()
+        }
+        // 0 is the end, a failure is mostly nothing to read yet.
+        let got = std.sys.Net.recv_upto(browser, mut bytes, 16_384) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            }
+        }
+        if got == 0 {
+            break
+        }
+    }
+    ""
+}
+
+fn read_knock(line: str, step: Step) -> Knock {
+    let words = line.split(" ")
+    if words.len() < 2 || !words[1].starts_with("/") {
+        return Knock.Stray { status: "400 Bad Request", text: "Bad request." }
+    }
+    let here = address("${at_root(step.redirect, "")}${words[1]}")
+    let home = address(step.redirect)
+    if words[0] != "GET" || here.is_none() || home.is_none() || path_in(here) != path_in(home) {
+        return Knock.Stray { status: "404 Not Found", text: "Nothing is here." }
+    }
+    let query = query_in(here)
+    if field_in(query, "state") != step.state {
+        return Knock.Stray { status: "400 Bad Request", text: "This sign-in isn't the one Serum waits for. It may be an old one." }
+    }
+    read_answer(query)
+}
+
+fn path_in(url: Option<std.url.Url>) -> str {
+    match url {
+        .Some(read) => read.path.clone(),
+        .None => "",
+    }
+}
+
+fn query_in(url: Option<std.url.Url>) -> str {
+    match url {
+        .Some(read) => read.query.clone() ?? "",
+        .None => "",
+    }
+}
+
+/// What the service said in the address it sent the browser to.
+fn read_answer(query: str) -> Knock {
+    let error = field_in(query, "error")
+    if !error.is_empty() {
+        let more = field_in(query, "error_description")
+        return Knock.No { why: if more.is_empty() { error } else { more } }
+    }
+    let code = field_in(query, "code")
+    if code.is_empty() {
+        return Knock.No { why: "the sign-in service sent no authorization code" }
+    }
+    Knock.Yes { code, iss: field_in(query, "iss") }
+}
+
+fn field_in(query: str, name: str) -> str {
+    std.url.query_param(query, name) ?? ""
+}
+
+fn read_pasted(text: str, step: Step) -> (str, str) fails { Failed } {
+    let given = address(text.trim())
+    if given.is_none() {
+        fail Failed { reason: Reason.Broken, why: "that isn't the whole address the browser was sent to" }
+    }
+    if at_root(text.trim(), "") != at_root(step.redirect, "") || path_in(given) != path_in(address(step.redirect)) {
+        fail Failed { reason: Reason.Broken, why: "that address isn't the one this sign-in comes back to" }
+    }
+    let query = query_in(given)
+    if field_in(query, "state") != step.state {
+        fail Failed { reason: Reason.Broken, why: "that address belongs to a different sign-in" }
+    }
+    match read_answer(query) {
+        .Yes { code, iss } => (code, iss),
+        .No { why } => fail Failed { reason: Reason.Broken, why },
+        .Stray { text, .. } => fail Failed { reason: Reason.Broken, why: text },
+    }
+}
+
+/// Tells the waiting browser how it went. `trouble` is empty when all is well.
+fn Arrival.tell(move arrival: Arrival, trouble: str) needs { std.sys.Net } {
+    let Arrival { browser, .. } = move arrival
+    let .Some(there) = move browser else { return }
+    if trouble.is_empty() {
+        send_page(move there, "200 OK", "You are signed in. You can close this window.")
+    } else {
+        send_page(move there, "502 Bad Gateway", "The sign-in failed: $trouble. You can close this window.")
+    }
+}
+
+fn send_page(move browser: std.os.Fd, status: str, text: str) needs { std.sys.Net } {
+    defer std.sys.Net.close_quiet(move browser)
+    // Services and strangers choose some of these words.
+    let plain = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    let page = "<!doctype html><meta charset=\"utf-8\"><title>Serum</title><p>$plain</p>\n"
+    let whole = "HTTP/1.1 $status\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: ${page.len()}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n$page"
+    // It fits into the socket's buffer. A browser that has gone needs no page.
+    let _ = try std.sys.Net.send(browser, std.bytes.of_str(whole).view_of())
+}
+
+fn random_bytes() -> Vec<u8> needs { std.sys.Random } fails { Failed } {
+    std.sys.Random.bytes(32) catch { std.os.Errno { .. } => fail Failed { reason: Reason.Broken, why: "there are no random numbers" } }
+}
