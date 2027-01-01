@@ -551,10 +551,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the programs it started have one second to end, pi gives them five, because Serum itself ends after two. What an
     extension starts after that, to clean up, isn't hurried. Timers only run during a call, so one can't tick
     between two prompts.
+  - The conversation (pi `session-manager.ts`): extensions have a copy in the VM, because pi's calls answer at once.
+    Serum sends what is new before they run, and saves what they add while they still run. The copy is only kept when one
+    of them names `sessionManager` or a call that needs it. What handlers, tools and commands see, and the saved
+    file, are those of pi 1.12.0, side by side.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
-    `registerCommand`, `getCommands` and `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`,
-    `hasUI`, `signal` and a silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
+    `registerCommand`, `getCommands`, `appendEntry`, `setLabel`, `setSessionName`, `getSessionName` and
+    `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager` and a
+    silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214

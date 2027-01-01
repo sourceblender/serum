@@ -448,7 +448,7 @@ See [README.md](README.md) for how to read and update a row.
 | W318 | todo | `ctx.hasUI` is true only in interactive and RPC mode | extensions.md:1175 | ca/extensions-runner | - |
 | W319 | matched | `ctx.cwd` is the session's working folder | extensions.md:1179 | ca/tools | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W320 | todo | `ctx.isProjectTrusted()` reports the trust decision in effect | extensions.md:1197 | ca/extensions-runner, ca/project-trust-saved-decision | - |
-| W321 | todo | `ctx.sessionManager` gives read-only access to entries, the branch, the leaf and the session file | extensions.md:1163, extensions.md:1203 | - | - |
+| W321 | different | `ctx.sessionManager` gives read-only access to entries, the branch, the leaf and the session file | extensions.md:1163, extensions.md:1203 | - | Serum: `history: extensions see what Serum shows them, and what they added themselves` and side by side with pi 1.12.0. `buildContextEntries` and `buildSessionProjection` are missing |
 | W322 | todo | `ctx.modelRegistry` finds models, resolves their login, and makes text, classifier and image requests | extensions.md:1216 | ca/compaction-extensions-example | - |
 | W323 | todo | `ctx.model`, `ctx.thinkingLevel` and `ctx.scopedModels` report the current model choices | extensions.md:1216 | ca/extensions-runner | - |
 | W324 | matched | `ctx.signal` is the abort signal of the current run | extensions.md:1230 | ca/extensions-runner | Serum: `a tool hears that the run was stopped` |
@@ -480,11 +480,11 @@ See [README.md](README.md) for how to read and update a row.
 | W340 | todo | `pi.registerTool()` adds a tool at load time or later, active from the next request | extensions.md:1582 | ca/agent-session-dynamic-tools, ca/extensions-runner | first registration wins between extensions |
 | W341 | todo | `pi.sendMessage()` adds a custom message now, as steering, as follow-up or with the next prompt, and can start a turn | extensions.md:1627 | ca/suite/agent-session-queue, ca/suite/agent-session-prompt, ca/suite/agent-session-boundaries | - |
 | W342 | todo | `pi.sendUserMessage()` sends text or images as the user; while streaming it needs a queue mode | extensions.md:1651 | ca/suite/agent-session-prompt, ca/suite/agent-session-queue | templates and commands expand only on request |
-| W343 | todo | `pi.appendEntry()` saves extension data in the session | extensions.md:1683 | ca/suite/print-mode-session-start-events, ca/session-manager/save-entry | - |
+| W343 | matched | `pi.appendEntry()` saves extension data in the session | extensions.md:1683 | ca/suite/print-mode-session-start-events, ca/session-manager/save-entry | Serum: `extensions: what they note is in the conversation where pi has it` and side by side with pi 1.12.0 |
 | W344 | todo | `pi.appendUsage()` adds an outside cost to the session totals | extensions.md:1701 | ca/suite/agent-session-extension-usage | - |
-| W345 | todo | `pi.setSessionName()` names the session | extensions.md:1718 | ca/suite/regressions/3686-session-name-event, ca/suite/regressions/5996-session-name-newlines | - |
-| W346 | todo | `pi.getSessionName()` returns the session name | extensions.md:1726 | ca/session-manager/session-name | - |
-| W347 | todo | `pi.setLabel()` sets or clears an entry's label | extensions.md:1737 | ca/session-manager/labels | - |
+| W345 | different | `pi.setSessionName()` names the session | extensions.md:1718 | ca/suite/regressions/3686-session-name-event, ca/suite/regressions/5996-session-name-newlines | Side by side with pi 1.12.0. Serum has no `session_info_changed` event yet |
+| W346 | matched | `pi.getSessionName()` returns the session name | extensions.md:1726 | ca/session-manager/session-name | Serum: `history: extensions see what Serum shows them, and what they added themselves` and side by side with pi 1.12.0 |
+| W347 | matched | `pi.setLabel()` sets or clears an entry's label | extensions.md:1737 | ca/session-manager/labels | Side by side with pi 1.12.0 |
 | W348 | different | `pi.registerCommand()` adds a slash command with optional argument completion | extensions.md:1754 | ca/extensions-discovery, ca/extensions-runner | Serum: `commands: the last of one extension counts, and those of two are numbered` and side by side with pi 1.12.0. `getArgumentCompletions` waits for `serum chat` |
 | W349 | todo | Extension commands with the same name all stay available with a number suffix such as `:1` | extensions.md:1754 | ca/extensions-runner, ca/resource-loader | - |
 | W350 | different | `pi.getCommands()` lists extension commands, templates and skills with their source | extensions.md:1789 | - | Serum: `commands: the last of one extension counts, and those of two are numbered`. For prompts and skills, `sourceInfo` always says `local` and `temporary` |
