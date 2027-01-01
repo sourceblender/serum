@@ -524,7 +524,7 @@ See [README.md](README.md) for how to read and update a row.
 | W379 | todo | Registering a tool with a built-in's name replaces it, keeping the built-in drawing where none is given | extensions.md:2387 | ca/tool-execution-component | prompt text is not inherited |
 | W380 | todo | Built-in tools accept replacement file and process operations, so they can work over SSH or in containers | extensions.md:2420 | ca/tools, ca/grep-operations, ca/suite/agent-session-bash-persistence | SDK and extension option |
 | W381 | todo | A bash spawn hook can change the command, folder or environment before it runs | extensions.md:2420 | - | - |
-| W382 | todo | Truncation helpers cut text by lines and bytes from the head or tail; tools should stay under 50KB and 2000 lines | extensions.md:2482 | ca/truncate-surrogates | exported functions |
+| W382 | matched | Truncation helpers cut text by lines and bytes from the head or tail; tools should stay under 50KB and 2000 lines | extensions.md:2482 | ca/truncate-surrogates | side by side with pi 1.12.0; `exports_tests` |
 | W383 | todo | Tools can draw their own call and result, with state, elapsed time and configured keys | extensions.md:2554 | ca/tool-execution-component, ca/extension-keybinding-hints | terminal only |
 | W384 | todo | If a tool renderer is missing or fails, Pi shows the tool's name and text output | extensions.md:2554 | ca/tool-execution-component | - |
 | W385 | todo | Tools can be loaded during a session without breaking the prompt cache | extensions.md:2682 | ca/agent-session-dynamic-tools, ca/system-prompt-updates | depends on provider support |

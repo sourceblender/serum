@@ -1106,7 +1106,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Pi remembers the sessions that go without in a list for the whole program. Here an open conversation knows its own.
 - 2027-01-01, `packages/ai/grammar.blood`: **tools with a grammar**, from pi's `constrained-sampling.ts`, `openai-responses-shared.ts`
   and `openai-completions.ts`, and the grammar of `codemode` from `packages/codemode/src/source.ts`. Requests, events and replies of
-  4700 conversations are those of pi's own code. 300 of them are in `test_data/pi_grammar.jsonl`.
+  6700 conversations are those of pi's own code. 300 of them are in `test_data/pi_grammar.jsonl`.
   - Different: an earlier call that lacks the one argument, such as one of another model's that went wrong, is sent as what it
     had. Pi refuses every further request of that conversation.
   - Different: `supportsLongCacheRetention: false` holds on Bedrock too. Pi only has it for the other APIs, and asks for the hour.
@@ -1131,3 +1131,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   pi's `openai-responses-shared.ts`, `openai-responses.ts` and `catalog/families/openai.ts`: later system messages,
   `additional_tools`, tools as if searched for, and `configuration_update` for the thinking level. The requests of 5400
   conversations are those of pi's own code. 300 of them are in `test_data/pi_later_changes.jsonl`.
+- 2027-01-01 · `packages/extensions/exports.blood`, what extensions import from pi's package without a screen or a session, from pi's
+  `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
+  `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
+  - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
+  - Not there yet: `withFileMutationQueue`, `parseFrontmatter`, everything that makes tools, and everything for the screen.
