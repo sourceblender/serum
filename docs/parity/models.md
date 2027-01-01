@@ -362,8 +362,8 @@ See [README.md](README.md) for how to read and update a row.
 | M287 | matched | Registering the same provider and ID replaces the virtual model; pi.unregisterVirtualModel() removes it | virtual-models.md:31 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
 | M288 | matched | Replies record the physical model while the session keeps the virtual selection | virtual-models.md:7 | ca/suite/virtual-models, ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
 | M289 | matched | Resuming restores the virtual selection, or the last physical model if the virtual one is gone | virtual-models.md:7 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
-| M290 | todo | The footer shows the routed model next to the selection | virtual-models.md:7 | ca/footer-width | - |
-| M291 | todo | /session lists cost per physical model | virtual-models.md:7 | ca/agent-session-stats | - |
+| M290 | matched | The footer shows the routed model next to the selection | virtual-models.md:7 | ca/footer-width | serum/footer_tests |
+| M291 | matched | /session lists cost per physical model | virtual-models.md:7 | ca/agent-session-stats | serum/footer_tests; 40 sessions as in pi |
 | M292 | matched | Context limits come from the physical model that answered last, and Pi compacts before sending to a model with a smaller window | virtual-models.md:7 | ca/suite/virtual-models | `virtual_models_tests.blood`, side by side with pi |
 | M293 | matched | route() receives a reason: user, continuation, retry or direct | virtual-models.md:63 | ca/suite/virtual-models | `virtual_models_tests.blood`, side by side with pi |
 | M294 | matched | route() receives the previous model and, on retry, the failed request | virtual-models.md:63 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |

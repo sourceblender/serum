@@ -99,6 +99,11 @@ only matching models.
 
 ### branch a conversation
 
+The two lines at the bottom show the folder, its git branch and the session's name, and then what the session
+has used: tokens in (↑) and out (↓), from the cache (R) and into it (W), how much of the last prompt came from
+the cache (CH), the cost, and how full the context is. That turns yellow above 70% and red above 90%. Send
+`/session` between responses for the whole list, with the session's file.
+
 Send `/tree` between responses to browse the saved conversation. Type to search,
 use the arrow keys to move, and press Enter to select a point. Alt+Left and
 Alt+Right fold and unfold branches, and Ctrl+O cycles the filters. Shift+L edits
@@ -542,6 +547,22 @@ too, like `serializeConversation` and `getAgentDir`. whatever isn't there yet sa
 
 `ctx.getContextUsage()` says how full the model's window is: `{ tokens, contextWindow, percent }`. right after a compaction
 `tokens` is `null`, until the model has answered.
+
+a command can wait for the answers, and go on from there:
+
+```ts
+pi.registerCommand("fix", {
+  description: "Ask until the tests pass",
+  handler: async (_args, ctx) => {
+    for (let round = 0; round < 3; round++) {
+      const { code, stdout } = await pi.exec("npm", ["test"]);
+      if (code === 0) return;
+      pi.sendUserMessage(`Fix what fails:\n\n${stdout}`);
+      await ctx.waitForIdle();
+    }
+  },
+});
+```
 
 `ctx.isIdle()` says whether anything is being answered or summed up. `ctx.abort()` stops that, and `ctx.shutdown()` ends the
 chat or `serum rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message

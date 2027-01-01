@@ -351,7 +351,6 @@ fn Talk.shorten_for_extensions(mut t: Talk, mut interrupt: Interrupt) needs { se
         t.record.share(extensions, mut interrupt)
         t.take_model()
         for trouble in heard.troubles { Show.show(TalkEvent.Trouble { message: trouble.clone() }) }
-        for prompt in heard.prompts { t.record.waiting.prompts.push(prompt.clone()) }
     }
 }
 
@@ -376,8 +375,16 @@ fn Talk.move_for_extensions(mut t: Talk, mut interrupt: Interrupt) needs { serum
     }
 }
 
-/// Runs a command of an extension. `None` when there's none of that name. It may wait for what it asks Serum to do.
-fn Talk.run_command(mut t: Talk, typed: str, mut interrupt: Interrupt) -> Option<serum.extensions.Ran> needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+/// What a command of an extension did.
+struct CommandWent {
+    troubles: Vec<str>,
+    /// Of the prompts that were answered beside it.
+    answer: Answer,
+}
+
+/// Runs a command of an extension. `None` when there's none of that name. What it asks Serum to do meanwhile is done beside
+/// it, because it may wait for that.
+fn Talk.run_command(mut t: Talk, typed: str, mut interrupt: Interrupt) -> Option<CommandWent> needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let extensions = t.extensions.clone()
     t.record.share(extensions, mut interrupt)
     // Its own, because an extension may stop what the command waits for, and not the command.
@@ -386,25 +393,63 @@ fn Talk.run_command(mut t: Talk, typed: str, mut interrupt: Interrupt) -> Option
     let token = over.token()
     let done: std.sync.Channel<bool> = std.sync.Channel.new(1)
     defer std.sync.Channel.release(move done)
+    let more = t.record.waiting.more
+    let beside = std.sync.Shared.new_mutex(Beside {})
+    defer std.sync.Shared.release_mutex(move beside)
+    let answer = Answer {}
     let ran = scope {
         let working = fork {
             let ran = extensions.command(typed, .Some(token))
+            let goes_on = beside.with_mutex { b =>
+                b.is_over = true
+                b.is_busy
+            }
+            // Somebody may want to know it before the answer is there.
+            if goes_on && !more && ran.is_some() { Show.show(TalkEvent.CommandOver) }
             let _ = done.try_send(true)
             ran
         }
         while done.recv_timeout(LOOK_NS).is_err() {
-            t.shorten_for_extensions(mut interrupt)
-            t.move_for_extensions(mut interrupt)
+            t.record.save_notes(extensions)
+            if !t.record.is_wanted() {
+                t.rest(mut interrupt)
+            } else if (beside.with_mutex { b => b.begin() }) {
+                t.record.waiting.more = true
+                t.run_waiting(mut answer, mut interrupt)
+                t.record.waiting.more = more
+                beside.with_mutex { b => b.is_busy = false }
+            }
             interrupt.look()
             if interrupt.stopped { over.cancel() }
         }
         std.tasks.Task.join_ok(move working)
     }
-    // It may not have waited.
-    t.move_for_extensions(mut interrupt)
     t.record.share(extensions, mut interrupt)
     t.take_model()
-    ran
+    let .Some(ran) = ran else { return .None }
+    .Some(CommandWent { troubles: ran.troubles.clone(), answer })
+}
+
+/// What goes on beside a command, and whether the command is over.
+struct Beside {
+    is_busy: bool = false,
+    is_over: bool = false,
+}
+
+/// Not when the command is over: then it comes after it.
+fn Beside.begin(mut b: Beside) -> bool {
+    b.is_busy = !b.is_over
+    b.is_busy
+}
+
+/// Tells the extensions when all they wanted is done. Returns whether it is.
+fn Talk.rest(mut t: Talk, mut interrupt: Interrupt) -> bool needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    if !t.extensions.are_there() { return true }
+    let extensions = t.extensions.clone()
+    t.record.share(extensions, mut interrupt)
+    let (wants, rests) = t.extensions.rest(t.record.waiting.wants)
+    t.record.waiting.wants = wants
+    rests
 }
 
 /// Goes on from the entry `id` of the session tree, chosen in a [[serum.sessions.TreeView]].
@@ -435,14 +480,14 @@ fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) 
 
 /// Answers what the user typed: a skill or prompt file it names is put in first. Returns when the reply is
 /// there, or won't come. After that the next prompt can be sent. A command of an extension runs instead, and
-/// what it asks is answered. With `as_is`, `typed` is only a prompt. `from` and `how` are for the extensions.
-fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = false, from: str = "interactive", how: str = "") -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
-    let prepared = t.prepare_say(typed, mut interrupt, as_is, from, how)
+/// what it asks is answered. With `as_is`, `typed` is only a prompt. `from` is for the extensions.
+fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = false, from: str = "interactive") -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    let prepared = t.prepare_say(typed, mut interrupt, as_is, from)
     t.finish_say(prepared, mut interrupt)
 }
 
 enum PreparedSay {
-    Command { command: serum.extensions.Ran },
+    Command { command: CommandWent },
     Prompt { text: str },
     Handled,
 }
@@ -451,12 +496,8 @@ fn PreparedSay.starts_run(prepared: PreparedSay) -> bool {
     prepared is PreparedSay.Prompt { .. }
 }
 
-fn PreparedSay.has_prompts(prepared: PreparedSay) -> bool {
-    if prepared is PreparedSay.Command { command } { !command.prompts.is_empty() } else { false }
-}
-
 /// Resolve commands and input hooks before RPC acknowledges a prompt.
-fn Talk.prepare_say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool, from: str, how: str) -> PreparedSay needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+fn Talk.prepare_say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool, from: str) -> PreparedSay needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     if !as_is {
         if typed.starts_with("/") {
             if t.run_command(typed, mut interrupt) is .Some(command) {
@@ -464,7 +505,7 @@ fn Talk.prepare_say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bo
             }
         }
     }
-    let .Some(prompt) = t.input(typed, from, how, mut interrupt) else { return PreparedSay.Handled }
+    let .Some(prompt) = t.input(typed, from, "", mut interrupt) else { return PreparedSay.Handled }
     if !as_is {
         prompt = serum.resources.with_skill(prompt, t.resources.skills.skills) catch {
             std.sys.IoError { .. } => {
@@ -485,23 +526,8 @@ fn Talk.finish_say(mut t: Talk, prepared: PreparedSay, mut interrupt: Interrupt)
             for trouble in command.troubles {
                 Show.show(TalkEvent.Trouble { message: trouble.clone() })
             }
-            let all = Answer {}
-            let left = command.prompts.len()
-            // This command may be one of several things that another one asked for.
-            let more = t.record.waiting.more
-            for wanted in command.prompts {
-                left -= 1
-                if !interrupt.stopped {
-                    t.record.waiting.more = more || left > 0
-                    let one = t.say(wanted.text, mut interrupt, !wanted.expand, "extension", wanted.how)
-                    all.add(one)
-                }
-            }
-            // The rest was left out if the user stopped one.
-            t.record.waiting.more = more
-            let later = Answer {}
-            t.run_waiting(mut later, mut interrupt)
-            all.add(later)
+            let all = command.answer.clone()
+            t.run_waiting(mut all, mut interrupt)
             return all
         },
         PreparedSay.Prompt { text: prompt } => t.run(serum.ai.Message.User(serum.ai.UserMessage {
@@ -523,17 +549,25 @@ fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) need
     loop {
         if t.record.goes_on() { all.went_on = true }
         t.shorten_for_extensions(mut interrupt)
+        t.move_for_extensions(mut interrupt)
         if interrupt.stopped {
             t.record.waiting.prompts = []
+            t.extensions.forget()
             return
         }
         let prompt = try t.record.waiting.prompts.remove(0)
         if prompt is .Ok(wanted) {
-            all = t.say(wanted.text, mut interrupt, !wanted.expand, "extension", wanted.how)
+            let one = t.say(wanted.text, mut interrupt, !wanted.expand, "extension")
+            all.follow(one)
             continue
         }
-        let message = t.record.waiting.runs.remove(0) catch { std.NotFound => return }
-        all = t.run_one(message, mut interrupt)
+        let message = try t.record.waiting.runs.remove(0)
+        if message is .Ok(message) {
+            let one = t.run_one(message, mut interrupt)
+            all.follow(one)
+        } else if t.rest(mut interrupt) {
+            return
+        }
     }
 }
 
@@ -597,7 +631,7 @@ fn Talk.run_knowing(mut t: Talk, message: serum.ai.Message, keys: std.sync.Share
 
 /// How a prompt was answered.
 struct Answer {
-    /// The finished messages of the last try. Of every prompt, when a command sent several.
+    /// The finished messages of the last try.
     finished: Vec<serum.agent.AgentEvent> = [],
     /// A reply was cut off for its length.
     truncated: bool = false,
@@ -609,13 +643,14 @@ struct Answer {
     refused: Option<str> = .None,
 }
 
-fn Answer.add(mut all: Answer, one: Answer) {
-    for event in one.finished {
-        all.finished.push(event.clone())
+/// `one` came after it. As in pi, the last reply says how it went.
+fn Answer.follow(mut all: Answer, one: Answer) {
+    if one.ran {
+        all.finished = one.finished.clone()
+        all.truncated = one.truncated
+        all.went_on = one.went_on
+        all.ran = true
     }
-    all.went_on = if one.ran { one.went_on } else { all.went_on }
-    all.truncated = all.truncated || one.truncated
-    all.ran = all.ran || one.ran
     if all.refused.is_none() {
         all.refused = one.refused.clone()
     }
