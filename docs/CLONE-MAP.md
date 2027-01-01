@@ -690,7 +690,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a message changed during `message_start` or `message_update` stays as it was. In pi it is the run's own.
   - Different: a reply that a handler builds without a `stopReason` ends with `stop`. Pi leaves it out. Keys that pi
     doesn't know are dropped.
-  - Not here yet: the other events, turns added at `turn_end`, adding a
+  - 2027-01-01 · `turn_end` and `agent_before_settle` (pi `_dispatchTurnEndBoundary` and `_runBeforeSettleBoundary` in
+    `agent-session.ts`, `emitBoundary` in `extensions/runner.ts`, the checks of `SessionManager`): drafts of entries, previews of
+    the context, and one more reply. `boundaries_tests.blood` replays 39 runs of `fixtures/boundaries.ts` recorded from pi
+    1.12.0, and 78 more were compared side by side.
+  - Different: `sendUserMessage` in such a handler is in `pendingMessages` for the next handler already. In pi it may come later.
+  - Not here yet: the other events, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
     `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
