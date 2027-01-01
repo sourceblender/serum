@@ -30,7 +30,7 @@ See [README.md](README.md) for how to read and update a row.
 | T20 | todo | `/share` uploads the session and returns a viewer link. | slash-commands.md:33 | ca/session-share | destination is Radius or a GitHub gist; needs an account |
 | T21 | todo | `/bug [description]` prepares a private bug report for the Pi developers, with secrets redacted. | slash-commands.md:33 | ca/bug-report | - |
 | T22 | todo | `/trust` opens a selector to save a project trust decision for future Pi processes. | slash-commands.md:44 | ca/trust-selector | marks the saved decision, labels inherited ones, offers trusting the parent folder |
-| T23 | todo | `/mcp` manages MCP servers: sign in, reconnect, enable or disable, change exposure. | slash-commands.md:44 | ca/mcp-manager-view, ca/suite/agent-session-mcp-oauth, ca/config-schemas | Signing in and out and reconnecting: `serum/mcp_chat_tests.blood`. The rest as in M366 |
+| T23 | matched | `/mcp` manages MCP servers: sign in, reconnect, enable or disable, change exposure. | slash-commands.md:44 | ca/mcp-manager-view, ca/suite/agent-session-mcp-oauth, ca/config-schemas | `serum/mcp_menu_tests.blood`, `serum/mcp_chat_tests.blood`, as in M365 to M368 |
 | T24 | todo | `/reload` reloads keybindings, extensions, skills, templates, themes and context files; it is refused while a tool or other session operation is active. | slash-commands.md:44, slash-commands.md:55, keybindings.md:7, themes.md:59 | ca/suite/regressions/9221-reload-during-tool, ca/suite/regressions/5943-session-start-notify, ca/suite/regressions/2753-reload-stale-resource-settings | editor input is blocked until the reload ends |
 | T25 | todo | `/hotkeys` prints the active shortcuts, including shortcuts registered by extensions. | slash-commands.md:44, terminal-setup.md:7 | - | - |
 | T26 | todo | `/changelog` shows changelog entries. | slash-commands.md:44 | ca/changelog | test covers parsing and link rewriting, not the command |
@@ -55,7 +55,7 @@ See [README.md](README.md) for how to read and update a row.
 | T40 | todo | One key may serve several actions in different contexts; rebinding one action never removes another action's defaults, and direct conflicts between user bindings are detectable. | - | tui/keybindings | - |
 | T41 | matched | Old un-namespaced action names in keybindings.json (e.g. `expandTools`) are accepted and rewritten to the new ids; the new id wins when both exist. | - | ca/keybindings-migration | All 59 names checked against Pi 1.12.0. `keybindings_migration_tests.blood` covers both orders, in-memory use and unchanged files. `parity/reconcile_terminal.py` checks the rewrite and effective shortcuts. Action coverage tracked separately under T34. |
 | T42 | todo | Native Windows and WSL get their own default shortcuts; WT_SESSION alone does not trigger them. | keybindings.md:45, keybindings.md:120, terminal-setup.md:168, windows.md:96 | ca/keybindings, ca/wsl | - |
-| T43 | todo | The `pi config` selector also honours the user's keybindings.json. | - | ca/config-selector-keybindings | - |
+| T43 | matched | The `pi config` selector also honours the user's keybindings.json. | - | ca/config-selector-keybindings | `config_screen` loads the same `EditorBindings` as the chat, and serum/config_screen_tests "serum config: the keys of keybindings.json count" |
 | T44 | todo | On-screen hints (dialogs, tool output, settings, bash) name the user's configured keys, and extension renderers receive the same key text. | - | ca/extension-keybinding-hints, ca/extension-editor, ca/settings-submenu, tui/settings-list, ca/bash-execution-width, ca/session-selector-rename | - |
 | T45 | todo | Extension shortcuts that collide with a reserved built-in action are blocked with a warning; collisions with other built-ins are allowed with a warning. | - | ca/extensions-runner | reserved keys follow the user's rebinding |
 
@@ -390,8 +390,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T306 | todo | The footer marks subscription, pay-as-you-go or estimated billing, and the physical model behind a virtual model. | - | ca/footer-width | - |
 | T307 | todo | Consecutive status messages replace each other instead of piling up. | - | ca/interactive-mode-status | - |
 | T308 | todo | Working, compaction, summary and retry indicators show in the editor border or on their own row without moving the layout. | - | ca/status-indicator, ca/interactive-tui, ca/interactive-mode-compaction | - |
-| T309 | todo | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | off by default; test covers the clear sequence |
-| T310 | todo | The terminal title is set with control characters removed. | - | tui/terminal | - |
+| T309 | matched | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | serum/program_status_tests "progress: shown while a turn or a summary runs, again each second, for who wants it", and run in a real terminal |
+| T310 | matched | The terminal title is set with control characters removed. | - | tui/terminal | serum/program_status_tests "title: the session's name and the folder, without control characters", and run in a real terminal |
 | T311 | todo | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | - |
 
 ## Images
@@ -448,8 +448,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T347 | todo | Pi reports `working`, `blocked`, `done`, `error` and `idle` to the terminal with OSC 7501, with the session name, dialog title or first error line as message. | terminal-setup.md:250 | tui/program-status, ca/program-status-reporter, ca/startup-ui-program-status, ca/interactive-mode-extension-dialogs | - |
-| T348 | todo | Status is sent only after the terminal answers the support query; `PI_PROGRAM_STATUS=1` forces it and `0` turns it off. | terminal-setup.md:250 | tui/terminal, tui/program-status | not forwarded by tmux or screen |
+| T347 | matched | Pi reports `working`, `blocked`, `done`, `error` and `idle` to the terminal with OSC 7501, with the session name, dialog title or first error line as message. | terminal-setup.md:250 | tui/program-status, ca/program-status-reporter, ca/startup-ui-program-status, ca/interactive-mode-extension-dialogs | serum/program_status_tests "status: …", and run in a real terminal. Questions before the chat starts are only told with `PI_PROGRAM_STATUS=1` |
+| T348 | matched | Status is sent only after the terminal answers the support query; `PI_PROGRAM_STATUS=1` forces it and `0` turns it off. | terminal-setup.md:250 | tui/terminal, tui/program-status | serum/program_status_tests "status: it's told once the terminal answers, each one once, and taken back at the end", "status: a variable forces it or turns it off", and run in a real terminal |
 
 ## Program resume
 

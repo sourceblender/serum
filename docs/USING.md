@@ -226,6 +226,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
 | `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
+| `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
@@ -249,6 +250,10 @@ to have another set in every conversation, put it in your settings, below. the f
 
 `PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as the two `terminal` settings for one time, with `1`, `0` or `auto`. the settings
 go first.
+
+some terminals show how the programs in them are doing. serum tells those when it works, waits for you, is done or has failed, with
+the session's name, the title of a question or the first line of an error. it never tells them your messages or the answers.
+`PI_PROGRAM_STATUS=0` turns that off, and `1` is for a terminal that wants it but doesn't say so, such as one behind tmux.
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
@@ -753,6 +758,9 @@ serum mcp add tickets --url https://tickets.example.com/mcp --bearer-token-env-v
 serum mcp remove docs
 ```
 
+`-l` after `add`, `remove`, `login` or `logout` means the project's own `.serum/mcp.json`. serum reads that file once you've
+trusted the project.
+
 the model reaches a server's tools from scripts. each request only names the server, so a hundred tools cost no more
 room than one. `codemode` comes on by itself for that, and a script looks up what it needs:
 
@@ -806,6 +814,10 @@ a server of your own may take the key you have for a model provider. name that p
 `"auth": { "provider": "litellm" }`. the key goes along with every message to the server's `url`, as it is at that moment.
 if the server doesn't take it, `serum auth login litellm` saves another one.
 
+in the chat, `/mcp` lists your servers and how they're doing. pick one to sign in or out, connect again, see its tools, turn
+it off or change its exposure. that's saved in the file the server is in. "Disable in this project" goes into the
+project's `.serum/mcp.json` instead. a server that an extension brought changes until you leave the conversation.
+
 the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
 nothing up: a script that calls a tool of theirs waits for them, a minute at most, and so does `tool_search`.
@@ -838,6 +850,10 @@ set up a git credential helper, or use ssh: `serum install git:git@github.com:me
 **a package runs with everything you can do**, and npm runs its install scripts. read it first.
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
+
+`serum config` lists every extension, skill, prompt and theme there is, from packages, settings and folders, and turns them on
+and off one by one. Space changes the one you're on, and typing searches. `Tab`, or `serum config -l` from the start, is for
+this project alone: there each file goes from what you have everywhere (dimmed) to its own on `[+]` or off `[-]`, and back.
 
 serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet.
 `serum update --all` updates serum as well. an update leaves a project's packages alone unless you've trusted the project.
