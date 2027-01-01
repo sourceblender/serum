@@ -1303,11 +1303,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a command is over when those that it sent are, too. In pi it doesn't wait for them, and they go on.
   - Different: when the user stops the answer, the command that waits for it is stopped too.
   - Not there yet: a prompt that a timer sends while nothing goes on.
+- 2027-01-01 · `packages/extensions/extensions.blood` (`Failure`) and `packages/serum/rpc.blood`, **`extension_error` over RPC**, from
+  pi's `core/extensions/runner.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 through an extension in which
+  everything throws, in nine conversations: the same paths, events and words.
+  - Different: some come at another moment. `prepare_loadout` is also asked when a session starts, `before_agent_start` is told
+    after the prompt's `started`, and a tool's `directCallError` after the events of its call.
+  - Different: a second `sendUserMessage` without `deliverAs` is refused before `input` handlers see it.
+  - What goes wrong beside an event, in a listener on the event bus say, is told at once, whatever command still runs.
+  - Different: an error that a timer throws itself goes to stderr. It ends pi.
 - 2027-01-01 · `packages/serum/rpc.blood` and `packages/extensions/runtime.blood`, **commands of extensions run beside each other and
   beside an answer over RPC**, from pi's `modes/rpc/rpc-mode.ts` and `core/agent-session.ts` at `65caf26a5a`. One task reads what the
   client sends, one works on the conversation, and each command has its own. Compared with pi 1.12.0 in 19 orders of commands,
-  prompts, levels and stops (18 agree), and in 10 cases of queued prompts, templates, skills and a server that refuses.
-  - Different: a command that throws isn't told as `extension_error` yet. That's the nineteenth.
+  prompts, levels and stops, which all agree, and in 10 cases of queued prompts, templates, skills and a server that refuses.
+  - Different: `abort` right after a prompt stops that prompt. pi answers `abort` first, and then goes on with the prompt.
   - Different: a prompt that waits in the queue gets a run of its own. In pi it goes into the run that is going on.
   - Different: what isn't a prompt, a command or `abort` waits until the answer is over.
   - Different: when the client hangs up, Serum still finishes the answer and the commands that can go on. One that nothing can wake
