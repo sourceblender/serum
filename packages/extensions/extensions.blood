@@ -12,11 +12,35 @@ pub struct Extensions {
     priv events: Vec<str> = [],
 }
 
+/// What went wrong in an extension (pi `ExtensionError`).
+@derive(Eq)
+pub struct Failure {
+    /// Which one it was, or `command:name`.
+    pub path: str = "",
+    /// What it was doing. Empty when pi has no event for it.
+    pub event: str = "",
+    pub error: str,
+}
+
+/// How pi writes it down.
+pub fn Failure.line(failure: Failure) -> str {
+    let who = if failure.path.is_empty() { "" } else { " (${failure.path})" }
+    "Extension error$who: ${failure.error}"
+}
+
+fn text_of(said: std.json.Value, name: str) -> str {
+    if said.get_view(name) is .Some(found) { found.as_str() ?? "" } else { "" }
+}
+
+fn failure_of(said: std.json.Value) -> Failure {
+    Failure { path: text_of(said, "path"), event: text_of(said, "event"), error: text_of(said, "error") }
+}
+
 /// What the handlers of an event made of it. `null` when they changed nothing.
 pub struct Heard {
     pub value: std.json.Value = std.json.Value.Null,
-    /// What went wrong in a handler, one line each.
-    pub troubles: Vec<str> = [],
+    /// What went wrong in a handler, one after the other.
+    pub troubles: Vec<Failure> = [],
     /// Why there is no answer.
     pub failed: Option<str> = Option.None,
 }
@@ -206,8 +230,8 @@ pub struct Loadout {
     pub descriptions: Vec<(str, str)> = [],
     /// Tools that requests leave out. They stay on.
     pub hidden: Vec<str> = [],
-    /// What went wrong, one line each.
-    pub troubles: Vec<str> = [],
+    /// What went wrong, one after the other.
+    pub troubles: Vec<Failure> = [],
 }
 
 /// Asks the tools that are on (pi `prepareLoadout`), after [[Extensions.show_tools]] showed them.
@@ -215,12 +239,12 @@ pub fn Extensions.prepare_loadout(extensions: Extensions) -> Loadout needs { Eng
     let out = Loadout {}
     let .Some(vm) = extensions.vm else { return out }
     let all = Engine.exchange(vm, "[\"prepare_loadout\"]") catch {
-        Threw { text, .. } => return Loadout { troubles: ["Extensions can't change what the model sees of the tools: $text"] },
+        Threw { text, .. } => return Loadout { troubles: [Failure { event: "prepare_loadout", error: "Extensions can't change what the model sees of the tools: $text" }] },
     }
     for text in all {
         let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
         if said.len() == 2 && said[0].as_str() == .Some("trouble") {
-            out.troubles.push(said[1].as_str() ?? "")
+            out.troubles.push(failure_of(said[1]))
         } else if said.len() == 3 && said[1] is .Object { keys, values } {
             for at in 0..keys.len() {
                 if values[at].as_str() is .Some(description) { out.descriptions.push((keys[at].clone(), description)) }
@@ -233,16 +257,16 @@ pub fn Extensions.prepare_loadout(extensions: Extensions) -> Loadout needs { Eng
 
 /// What a model hears that calls the tool `name`, which it doesn't have (pi `directCallError`), and what went wrong in
 /// extensions that were asked. `ours` is what Serum's own `codemode` says to it.
-pub fn Extensions.missing_tool(extensions: Extensions, name: str, ours: Option<str>) -> (Option<str>, Vec<str>) needs { Engine } {
+pub fn Extensions.missing_tool(extensions: Extensions, name: str, ours: Option<str>) -> (Option<str>, Vec<Failure>) needs { Engine } {
     let .Some(vm) = extensions.vm else { return (ours.clone(), []) }
     let theirs = if ours is .Some(text) { text_json(text) } else { "null" }
-    let all = Engine.exchange(vm, "[\"missing\",${text_json(name)},$theirs]") catch { Threw { text, .. } => return (ours.clone(), [text]) }
-    let troubles: Vec<str> = []
+    let all = Engine.exchange(vm, "[\"missing\",${text_json(name)},$theirs]") catch { Threw { text, .. } => return (ours.clone(), [Failure { event: "direct_call_error", error: text }]) }
+    let troubles: Vec<Failure> = []
     let answer = ours.clone()
     for text in all {
         let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
         if said.len() != 2 { continue }
-        if said[0].as_str() == .Some("trouble") { troubles.push(said[1].as_str() ?? "") } else { answer = said[1].as_str() }
+        if said[0].as_str() == .Some("trouble") { troubles.push(failure_of(said[1])) } else { answer = said[1].as_str() }
     }
     (answer, troubles)
 }
@@ -406,15 +430,15 @@ pub struct Wanted {
 
 /// What a command did. What it wants to be asked is in [[Extensions.additions]].
 pub struct Ran {
-    /// What went wrong in it, one line each.
-    pub troubles: Vec<str> = [],
+    /// What went wrong in it, one after the other.
+    pub troubles: Vec<Failure> = [],
 }
 
 /// Runs the command that `text` names, `/name arguments`. `None` when no extension has it.
 pub fn Extensions.command(extensions: Extensions, text: str, signal: Option<std.tasks.CancelToken>) -> Option<Ran> needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let .Some(vm) = extensions.vm else { return .None }
     let answer = vm.ask("command", [text_json(text)], signal) catch {
-        Threw { text: why, .. } => return .Some(Ran { troubles: ["Extension error ($text): $why"] }),
+        Threw { text: why, .. } => return .Some(Ran { troubles: [Failure { path: text.clone(), event: "command", error: why }] }),
     }
     if answer.value.is_null() {
         return .None
@@ -429,6 +453,20 @@ pub fn Extensions.expect_commands(extensions: Extensions, come: bool) needs { En
     }
 }
 
+/// From here on, what goes wrong beside an event is there for [[Extensions.wrongs]] at once. Without that it comes with
+/// the answer to a call.
+pub fn Extensions.tell_at_once(extensions: Extensions) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = try Engine.exchange(vm, "[\"at_once\"]")
+    }
+}
+
+/// What went wrong since the last time. Never waits for extensions.
+pub fn Extensions.wrongs(extensions: Extensions) -> Vec<Failure> needs { Engine } {
+    let .Some(vm) = extensions.vm else { return [] }
+    Engine.wrongs(vm).map { text => failure_of((elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }).get_cloned(1)) ?? std.json.Value.Null) }
+}
+
 /// Whether `text` names a command of an extension.
 pub fn Extensions.knows_command(extensions: Extensions, text: str) -> bool needs { Engine } {
     let .Some(vm) = extensions.vm else { return false }
@@ -441,7 +479,7 @@ pub fn Extensions.knows_command(extensions: Extensions, text: str) -> bool needs
 pub fn Extensions.shortened(extensions: Extensions, id: u64, result: str, error: str, signal: Option<std.tasks.CancelToken>) -> Ran needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let .Some(vm) = extensions.vm else { return Ran {} }
     ran(vm.ask("shortened", ["$id", result.clone(), text_json(error)], signal) catch {
-        Threw { text, .. } => return Ran { troubles: ["Extension error: $text"] },
+        Threw { text, .. } => return Ran { troubles: [Failure { error: text }] },
     })
 }
 
@@ -450,7 +488,7 @@ pub fn Extensions.shortened(extensions: Extensions, id: u64, result: str, error:
 pub fn Extensions.moved(extensions: Extensions, id: u64, cancelled: bool, error: str, signal: Option<std.tasks.CancelToken>) -> Ran needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let .Some(vm) = extensions.vm else { return Ran {} }
     ran(vm.ask("moved", ["$id", "$cancelled", text_json(error)], signal) catch {
-        Threw { text, .. } => return Ran { troubles: ["Extension error: $text"] },
+        Threw { text, .. } => return Ran { troubles: [Failure { error: text }] },
     })
 }
 
@@ -468,7 +506,7 @@ pub struct Loaded {
 /// An answer from the VM, after what it sent on the way.
 struct Answer {
     value: std.json.Value,
-    troubles: Vec<str> = [],
+    troubles: Vec<Failure> = [],
 }
 
 /// Loads `files` in order. One that fails is a problem, and the others still load. `rules` say which providers of models
@@ -613,7 +651,7 @@ fn Vm.ask_with(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.Cance
 
 /// Looks after the VM until `call` has its answer.
 fn Vm.follow(vm: Vm, call: u64, signal: Option<std.tasks.CancelToken>, updates: std.sync.Sink<std.json.Value>) -> Answer needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Threw } {
-    let troubles: Vec<str> = []
+    let troubles: Vec<Failure> = []
     let told = false
     loop {
         let stopped = cancelled(signal)
@@ -631,8 +669,8 @@ fn Vm.follow(vm: Vm, call: u64, signal: Option<std.tasks.CancelToken>, updates: 
             match message[0].as_str() ?? "" {
                 "done" => return Answer { value, troubles },
                 "failed" => fail Threw { text: value.as_str() ?? "" },
-                "trouble" => troubles.push(value.as_str() ?? ""),
-                "log" => std.sys.Stdio.eprintln(value.as_str() ?? ""),
+                "trouble" => troubles.push(failure_of(value)),
+                "log" => std.sys.Stdio.eprintln(value.as_str() ?? failure_of(value).line()),
                 "ask" => {
                     if Engine.start_program(vm, id, message[3], stopped) is .Some(result) {
                         vm.answer(id, result)
@@ -686,7 +724,7 @@ fn Vm.look_in(vm: Vm, mut last: str) -> u64 needs { Engine, std.sys.Clock, std.s
         let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
         let id = message[1].as_u64() ?? 0
         match message[0].as_str() ?? "" {
-            "log" => std.sys.Stdio.eprintln(message[1].as_str() ?? ""),
+            "log" => std.sys.Stdio.eprintln(message[1].as_str() ?? failure_of(message[1]).line()),
             "ask" => {
                 if Engine.start_program(vm, id, message[3], false) is .Some(result) {
                     vm.answer(id, result)

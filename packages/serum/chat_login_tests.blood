@@ -34,6 +34,8 @@ test "the chat asks who to log in to and how, saves the key for its owner only, 
         assert all.len() == 4 && all[1].contains("Anthropic/") && all[1].contains("/Groq/") && all[3].starts_with("Saved API key for Groq.")
         // Part of a name narrows the list, and never picks one by itself.
         std.test.assert_eq_str("part", std.text.join(login_talk(home.path(), [.LogIn("groq ")], [.Some(.Cancelled)])?, "|"), "$LOGIN_STOPPED|* asks: Enter Groq API key:")
+        // By the name that is shown, which isn't the ID.
+        std.test.assert_eq_str("by name", std.text.join(login_talk(home.path(), [.LogIn("ant LING")], [.Some(.Cancelled)])?, "|"), "$LOGIN_STOPPED|* asks: Enter Ant Ling API key:")
         std.test.assert_eq_str("narrow", std.text.join(login_talk(home.path(), [.LogIn("openrou")], [.Some(.Cancelled)])?, "|"), "$LOGIN_STOPPED|asks: Select provider to configure: OpenRouter")
         std.test.assert_eq_str("nobody", std.text.join(login_talk(home.path(), [.LogIn("nobody")], [])?, "|"), "Unknown provider \"nobody\". /login lists all of them.")
         assert login_talk(home.path(), [.LogIn("amazon-bedrock")], [])? [0].contains("is set up outside Serum")
@@ -73,4 +75,59 @@ test "an account is signed in to from the chat, with the page in the question" {
         assert said[2] == said[1]
         std.test.assert_eq_str("rest", std.text.join(said[3..].to_vec(), "|"), "withdrawn|Logged in to OpenRouter. Credentials saved to ~/.serum/agent/auth.json|asks: Select provider to logout: OpenRouter|Logged out of OpenRouter")
     }
+}
+
+/// What is saved for `keys`, as `auth.json` has it.
+fn saved_keys(keys: Vec<(str, str)>) -> str {
+    "{${std.text.join(keys.map { one => "\"${one.0}\":{\"type\":\"api_key\",\"key\":\"${one.1}\",\"origins\":[\"https://fake.example.com\"]}" }, ",")}}"
+}
+
+test "a login counts at once: for the model in use, and for what extensions see" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-chat-counts")?
+        defer { let _ = try home.close() }
+        let folder = std.path.join(home.path(), ".serum/agent")
+        let keys = std.path.join(folder, "auth.json")
+        std.sys.Fs.make_dir_all(folder)?
+        let provider = "\"baseUrl\":\"https://fake.example.com/v1\",\"api\":\"openai-completions\",\"apiKey\":\"$$NOT_SET\",\"models\":[{\"id\":\"m\"}]"
+        std.sys.write_text(std.path.join(folder, "models.json"), "{\"providers\":{\"fake\":{$provider},\"shut\":{$provider}}}")?
+        std.sys.write_text(keys, saved_keys([("fake", "old")]))?
+        let script = serum.ai.wire_script_turns([canned_text_turn(), canned_text_turn(), canned_text_turn()])
+        defer std.sync.Shared.release_mutex(move script)
+        let env = std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin")])?
+        let noted = provide {
+            std.sys.Env.Fixed(env.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None,
+            serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.Live(LiteLLMConfig {}, serum.extensions.no_extensions(), env), Config.Fixed(LiteLLMConfig {}), Show.Afterwards,
+        } {
+            let talk = open_talk(RunOptions { overrides: LiteLLMConfig { model: "fake/m" }, no_mcp: true, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/available.ts"] })?
+            let interrupt = Interrupt.watch()?
+            show_models(talk.extensions)
+            for prompt in ["/available", "one"] { talk.submit(prompt, mut interrupt) }
+            let first = try std.sys.write_text(keys, saved_keys([("fake", "new"), ("shut", "k")]))
+            talk.accounts_changed("shut")
+            talk.submit("/available", mut interrupt)
+            talk.accounts_changed("fake")
+            talk.submit("two", mut interrupt)
+            // Without one the next request isn't sent with the key of before.
+            let second = try std.sys.write_text(keys, "{}")
+            talk.accounts_changed("fake")
+            for prompt in ["/available", "three"] { talk.submit(prompt, mut interrupt) }
+            let _ = interrupt.close()?
+            assert first.is_ok() && second.is_ok()
+            std.sys.Stdio.Capture.stderr_text()?
+        }
+        std.test.assert_msg(noted.starts_with("fake/m\n") && noted.contains("\nfake/m shut/m\n"), noted)
+        std.test.assert_eq_str("keys", std.text.join(script.with_mutex({ state => state.requests.clone() }).map { request => request.api_key.clone() }, " "), "old new")
+    }
+}
+
+test "the key isn't drawn while it's typed" {
+    let screen = ChatScreen { editing: true }
+    screen.questions.ask(serum.extensions.Question { id: "serum:ask-1", extension: "", ask: .Line { title: "Enter Groq API key:", placeholder: "sk-" }, hidden: true })
+    assert drawn(mut screen, 14).contains("Enter Groq API key:\n Type or paste it. It isn't shown")
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: 9 } }
+    assert question_key(mut screen.questions, paste, std.bytes.of_str("sk-SECRET").view_of()).is_none()
+    let text = drawn(mut screen, 14)
+    std.test.assert_msg(text.contains("9 characters, not shown") && !text.contains("SECRET") && !text.contains("sk-"), text)
+    assert question_key(mut screen.questions, pressed(terminal.KEY_ENTER), []) is .Some(("serum:ask-1", .Line("sk-SECRET")))
 }
