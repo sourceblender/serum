@@ -119,7 +119,7 @@ See [README.md](README.md) for how to read and update a row.
 | C89 | todo | Enables read, bash, edit and write by default, with powershell, grep, find and ls available on request. | cli.md:115 | ca/default-tools-setting | powershell is for Windows |
 | C90 | todo | `codemode` can be enabled per session with `--tools +codemode` or for all sessions with `"defaultTools": ["+codemode"]`. | cli.md:162 | ca/default-tools-setting | - |
 | C91 | todo | codemode runs scripts in a QuickJS sandbox that call other tools through `tools.<name>(args)` and return only the script output to the model. | cli.md:180 | ca/suite/agent-session-codemode | Needs an embedded JavaScript engine |
-| C92 | todo | `tool_search` is off by default and, when enabled, finds undeclared tools and declares the matches for the next model call. | cli.md:184 | - | Loaded tools stay declared on that session branch |
+| C92 | matched | `tool_search` is off by default and, when enabled, finds undeclared tools and declares the matches for the next model call. | cli.md:184 | - | Serum: `serum/tool_search_tests.blood`. Turned on with `--tools`; the `defaultTools` setting is not read yet |
 | C93 | todo | `-e`, `--extension <path>` loads an extension file, directory, package source or `builtin:<name>`, and can repeat. | cli.md:190, packages.md:7 | ca/args, ca/resource-loader, ca/package-manager | Extensions are TypeScript or JavaScript |
 | C94 | todo | `-ne`, `--no-extensions` disables discovered, configured and built-in extensions while explicit -e paths still load. | cli.md:190 | ca/args, ca/resource-loader | - |
 | C95 | matched | `--no-mcp` turns off built-in MCP for the run: no servers, tools or /mcp. | cli.md:190 | ca/args, ca/resource-loader | Serum: `serum/mcp_talk_tests.blood` |

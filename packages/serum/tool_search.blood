@@ -1,0 +1,158 @@
+/// Tools that come in the middle of a reply: those the model finds with `tool_search` (pi
+/// `extensions/tool-search/tool.ts`), and those of a server that started late.
+namespace serum
+
+const TOOL_SEARCH: str = "tool_search"
+/// How many tools a search finds unless the model asks for another number.
+const USUAL_MATCHES: u64 = 8
+
+const TOOL_SEARCH_DESCRIPTION: str = """
+    # Tool discovery
+
+    Searches over deferred tool metadata with BM25 and exposes matching tools for the next model call.
+
+    Some of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.
+    """
+
+fn tool_search_tool() -> serum.agent.AgentTool {
+    serum.agent.AgentTool {
+        name: TOOL_SEARCH,
+        label: TOOL_SEARCH,
+        description: TOOL_SEARCH_DESCRIPTION.trim(),
+        parameters: std.json.Value.parse("{\"type\":\"object\",\"required\":[\"query\"],\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query for deferred tools.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum number of tools to return. Defaults to $USUAL_MATCHES.\"}}}") ?? std.json.Value.Null,
+        snippet: .Some("Search for tools that are not loaded yet and load the matches"),
+    }
+}
+
+/// Whether `tool_search` may offer `tool` to the model. One whose arguments have names that providers refuse would
+/// make every request fail.
+fn can_be_loaded(selection: ToolSelection, tool: serum.mcp.ServedTool) -> bool {
+    tool.exposure != serum.mcp.Exposure.Direct && serum.mcp.is_declarable(tool.parameters) && scripts_may_call(selection, tool.name)
+}
+
+/// The tools that match `query` best, and aren't `taken`.
+fn found_tools(all: Vec<serum.mcp.ServedTool>, taken: Vec<str>, selection: ToolSelection, query: str, limit: u64) -> Vec<serum.mcp.ServedTool> {
+    let candidates = all.filter { tool => !taken.contains(tool.name) && can_be_loaded(selection, tool) }
+    let catalog = serum.discovery.Catalog {
+        tools: candidates.map { tool => script_declaration(served_tool(tool), tool.prefix) },
+        spaces: script_spaces(candidates),
+    }
+    serum.discovery.search(catalog, query, limit, [], false).map { at => candidates[at].clone() }
+}
+
+/// What the model is told of the tools it has now.
+fn loaded_result(found: Vec<serum.mcp.ServedTool>) -> serum.agent.AgentToolResult {
+    let lines = found.map { tool => "- ${tool.name}: ${tool.description.trim().split("\n")[0].trim()}" }
+    let text = if found.is_empty() {
+        "No matching tools found."
+    } else {
+        "Loaded ${found.len()} tool${if found.len() == 1 { "" } else { "s" }}. They are available from your next call:\n${std.text.join(lines, "\n")}"
+    }
+    let names = json_array(found.map { tool => json_string(tool.name) })
+    serum.agent.AgentToolResult {
+        content: [text_block(text)],
+        details: std.json.Value.parse("{\"loaded\":$names}") ?? std.json.Value.Null,
+    }
+}
+
+/// Runs `tool_search`, and hands on the other calls. `active` are the tools the model had when the run began; those it
+/// gets on the way are in the `room`.
+layer Tools.Searched(active: Vec<str>, selection: ToolSelection, room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>): serum.agent.Tools needs { serum.agent.Tools, serum.mcp.Fleet, std.sys.Clock, std.tasks.Tasks } {
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        serum.agent.Tools.prepare_arguments(tool_name, args)
+    }
+
+    fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
+        serum.agent.Tools.changed_files(tool_name, args)
+    }
+
+    fn execute(
+        call: serum.agent.ToolCall,
+        args: std.json.Value,
+        signal: Option<std.tasks.CancelToken>,
+        updates: serum.agent.ToolUpdates,
+    ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
+        if call.name != TOOL_SEARCH {
+            return serum.agent.Tools.execute(call, args, signal, updates)?
+        }
+        // Any server may have what is wanted.
+        while serum.mcp.Fleet.states().any({ state => !state.was_tried }) && !was_stopped(signal) {
+            std.sys.Clock.sleep(std.time.millis(STARTUP_LOOK_MS.to_i64()))
+        }
+        if was_stopped(signal) {
+            fail serum.agent.ToolError { message: "Operation aborted" }
+        }
+        let query = saved_text(args, "query")
+        if query.trim().is_empty() {
+            fail serum.agent.ToolError { message: "query must not be empty" }
+        }
+        let limit = USUAL_MATCHES
+        if saved_field(args, "limit") is .Some(given) {
+            let wanted = given.as_f64() ?? 0.0
+            if wanted <= 0.0 || wanted.trunc() != wanted {
+                fail serum.agent.ToolError { message: "limit must be a positive integer" }
+            }
+            limit = std.num.min<f64>(wanted, 1_000_000.0).to_u64()
+        }
+        let all = serum.mcp.Fleet.tools()
+        // Two searches can run side by side.
+        let found = room.with_mutex { mut shared =>
+            let taken = active.clone()
+            for tool in shared.added {
+                taken.push(tool.name.clone())
+            }
+            let found = found_tools(all, taken, selection, query, limit)
+            shared.added.append_cloned(found)
+            found
+        }
+        loaded_result(found)
+    }
+}
+
+/// `tools` with those that came on the way, as the model is offered them.
+fn with_added(tools: Vec<serum.agent.AgentTool>, added: Vec<serum.mcp.ServedTool>) -> Vec<serum.agent.AgentTool> {
+    let writes_scripts = tools.any { tool => tool.name == CODEMODE }
+    let all = tools.clone()
+    for tool in added {
+        if !all.any({ one => one.name == tool.name }) {
+            all.push(if writes_scripts { described_for_scripts(served_tool(tool)) } else { served_tool(tool) })
+        }
+    }
+    all
+}
+
+/// Gives the model what came since the last request, also the `direct` tools of a server that is there only now.
+layer Hooks.Grown(late: LateServers, room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>): serum.agent.Hooks needs { serum.agent.Hooks, serum.mcp.Fleet } {
+    fn prepare_next_turn(turn: serum.agent.TurnContext) -> serum.agent.TurnUpdate {
+        let update = serum.agent.Hooks.prepare_next_turn(turn)
+        let new = late.arrived().filter { tool => tool.exposure == serum.mcp.Exposure.Direct }
+        let added = room.with_mutex { mut shared =>
+            for tool in new {
+                if !shared.added.any({ one => one.name == tool.name }) {
+                    shared.added.push(tool.clone())
+                }
+            }
+            shared.added.clone()
+        }
+        let context = update.context ?? turn.context.clone()
+        let tools = with_added(context.tools, added)
+        if tools.len() == context.tools.len() {
+            return update
+        }
+        serum.agent.TurnUpdate { context: .Some(serum.agent.AgentContext { messages: context.messages.clone(), tools }), ..update }
+    }
+
+    fn missing_tool_error(tool_name: str) -> Option<str> {
+        // Calls that run one after another: a search just before found it, and the next request has it.
+        if room.with_mutex({ shared => shared.added.any({ tool => tool.name == tool_name }) }) {
+            return .None
+        }
+        // Its server wasn't there yet when the prompt was sent.
+        if late.arrived().any({ tool => tool.name == tool_name && tool.exposure != serum.mcp.Exposure.Direct }) {
+            return .Some(only_from_scripts(tool_name))
+        }
+        serum.agent.Hooks.missing_tool_error(tool_name)
+    }
+
+    ..
+}
