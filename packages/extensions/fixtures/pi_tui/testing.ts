@@ -166,6 +166,8 @@ class VirtualTerminal {
 					else if (![25, 1000, 1002, 1003, 1004, 1006, 2004, 2026].includes(mode)) throw new Error(`The test terminal doesn't know mode ${mode}`);
 				}
 				break;
+			// How large a cell is in pixels. pi asks where it can show images, and does without an answer.
+			case "t": if (numbers[0] !== 16) throw new Error(`The test terminal doesn't know CSI ${numbers.join(";")} t`); break;
 			default: throw new Error(`The test terminal doesn't know CSI ${kind}`);
 		}
 	}
@@ -187,6 +189,9 @@ class VirtualTerminal {
 		await new Promise<void>((resolve) => setTimeout(resolve, 20));
 	}
 }
+
+// What the terminal around the tests can do doesn't count. `images.ts` says that this one shows images.
+Object.assign(process.env, { PI_IMAGE_PROTOCOL: "none", PI_HYPERLINKS: "0", PI_TRUE_COLOR: "1" });
 
 (globalThis as any).testing = { assert, describe, it, finish, VirtualTerminal };
 export default function () {}
