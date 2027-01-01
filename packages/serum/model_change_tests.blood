@@ -1,0 +1,89 @@
+/// Extensions change the model and how much it thinks. What they see was compared with pi 1.12.0, line by line.
+namespace serum
+
+const SWITCH_MODELS: str = r#"{"providers":{"fake":{"baseUrl":"https://fake.example.com/v1","api":"openai-completions","apiKey":"k1","models":[{"id":"eye","reasoning":true},{"id":"ear","reasoning":false},{"id":"nose","reasoning":true}]},"other":{"baseUrl":"https://other.example.com/v1","api":"openai-completions","apiKey":"k2","models":[{"id":"toe","reasoning":true}]}}}"#
+
+/// What `chooses.ts` notes for the prompts `typed` and at the end, and where the requests went, for which model.
+fn switched(typed: Vec<str>) -> (str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.tasks.Tasks, serum.extensions.JsSys, std.sys.Host } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    let temp = std.r#test.TempDir.with_prefix("serum-chooses")?
+    defer { let _ = try temp.close() }
+    let folder = std.path.join(temp.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "models.json"), SWITCH_MODELS)?
+    let turns = tool_turns("ask", "{}")
+    for _ in 0..4 { turns.push(canned_text_turn()) }
+    let script = serum.ai.wire_script_turns(turns)
+    defer std.sync.Shared.release_mutex(move script)
+    let home = std.sys.EnvMap.from([("HOME", temp.path().clone()), ("PATH", "/usr/bin:/bin")])?
+    let noted = provide {
+        std.sys.Env.Fixed(home.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline,
+        serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.Live(LiteLLMConfig {}, serum.extensions.no_extensions(), home), Config.Fixed(LiteLLMConfig {}), Show.Afterwards,
+    } {
+        let settings = Settings { levels: LevelSettings { for_models: [("other/toe", "high")] } }
+        let talk = open_talk(RunOptions { overrides: LiteLLMConfig { model: "fake/eye" }, thinking: "medium", no_mcp: true, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/chooses.ts"], settings: .Some(settings) })?
+        let interrupt = Interrupt.watch()?
+        talk.start()
+        talk.begin(.None, mut interrupt)
+        for prompt in typed { talk.submit(prompt, mut interrupt) }
+        talk.end(.None, mut interrupt)
+        let _ = interrupt.close()?
+        std.sys.Stdio.Capture.stderr_text()?
+    }
+    let sent = script.with_mutex({ state => state.requests.clone() }).map { request =>
+        let body = std.json.Value.parse(request.body) catch { std.json.Bad { .. } => std.json.Value.Null }
+        let model = saved_text(body, "model")
+        // What the prompt says last about the model has to be true.
+        let named = request.body.split("powered by the model ")
+        let wrong = if named[named.len() - 1].starts_with("$model (") { "" } else { " but the prompt names another" }
+        "${request.url.split("/")[2]} ${request.api_key} $model ${saved_text(body, "reasoning_effort")}$wrong"
+    }
+    (noted, std.text.join(sent, ", "))
+}
+
+test "extensions: they change the model and its level, and the next request goes by it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let change = "from eye medium\nasked eye medium\nheard eye > nose set nose medium\nnose true nose medium\nlevel medium > high nose high\nhigh nose high\nagain nose high\nlevel high > off ear off\nheard nose > ear set ear off\near true ear off\nlow ear off\nlocked false ear off\nheard ear > nose set nose off\nnose true nose off\nlevel off > high nose high\nxhigh nose high\nlevel high > off nose off\nodd nose off\nlevel off > low nose low\nend nose low\nsame true nose low\n"
+        let changed = "M:nose T:high M:ear T:off M:nose T:high T:off T:low M:nose"
+        let (eye, nose) = ("fake.example.com k1 eye medium", "fake.example.com k1 nose low")
+        for (at, wanted, entries, sent) in [
+            ("/change", "$change", "M:eye T:medium $changed", ""),
+            ("before_agent_start", "before_agent_start eye medium\n${change}turn_start nose low\nturn_end nose low\nturn_start nose low\nturn_end nose low\nagent_end nose low\n", "M:eye T:medium $changed system user assistant toolResult assistant", "$nose, $nose"),
+            // pi has made the prompt by then, too.
+            ("turn_start", "before_agent_start eye medium\nturn_start eye medium\n${change}turn_end nose low\nturn_start nose low\nturn_end nose low\nagent_end nose low\n", "M:eye T:medium $changed system user assistant toolResult system assistant", "$nose but the prompt names another, $nose"),
+            ("tool", "before_agent_start eye medium\nturn_start eye medium\n${change}turn_end nose low\nturn_start nose low\nturn_end nose low\nagent_end nose low\n", "M:eye T:medium system user assistant $changed toolResult system assistant", "$eye, $nose"),
+            ("turn_end", "before_agent_start eye medium\nturn_start eye medium\nturn_end eye medium\n${change}turn_start nose low\nturn_end nose low\nagent_end nose low\n", "M:eye T:medium system user assistant toolResult $changed system assistant", "$eye, $nose"),
+            ("agent_end", "before_agent_start eye medium\nturn_start eye medium\nturn_end eye medium\nturn_start eye medium\nturn_end eye medium\nagent_end eye medium\n$change", "M:eye T:medium system user assistant toolResult assistant $changed", "$eye, $eye"),
+        ] {
+            let (noted, requests) = switched([at.clone()])?
+            std.test.assert_eq_str(at, noted.replace("\n\n", "\n"), "$wanted$entries\n")
+            std.test.assert_eq_str("$at sent", requests, sent)
+        }
+        // Another provider has another address and key. The level of the settings comes first, and then what a handler wants.
+        let (noted, requests) = switched(["other"])?
+        assert noted.contains("level medium > high toe high\nheard eye > toe set toe high\nlevel high > low toe low\ntoe true toe low\n")
+        std.test.assert_eq_str("other", requests, "other.example.com k2 toe low but the prompt names another, other.example.com k2 toe low")
+        // A request that has its model keeps the address and key that go with it. The change is for the next one.
+        for at in ["context", "before_provider_headers", "before_provider_request"] {
+            let (noted, requests) = switched(["$at other"])?
+            assert noted.contains("$at toe true toe low\n")
+            std.test.assert_eq_str(at, requests, "$eye, other.example.com k2 toe low")
+        }
+        let (strange, _) = switched(["/strange"])?
+        assert strange.starts_with("Serum doesn't know the model fake/gone eye medium\n")
+        // A command chose it for the prompts after it.
+        let (_, later) = switched(["/change", "hi"])?
+        std.test.assert_eq_str("later", later, "$nose, $nose")
+    }
+}
+
+test "chat: the title follows a model that an extension chose" {
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer {
+        std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+    }
+    let screen = ChatScreen { model_name: "fake/eye" }
+    show_chat(mut screen, .ModelChanged { provider: "fake", id: "nose" }, 0, active)
+    std.test.assert_eq_str("title", screen.model_name, "fake/nose")
+}
