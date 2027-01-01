@@ -420,6 +420,19 @@ pi.on("session_before_compact", ({ preparation }) => {
 return `{ cancel: true }` to keep the conversation as it is, or nothing to have the model write it as usual.
 `session_compact` and `session_compact_failed` tell you how it went.
 
+`ctx.compact({ customInstructions, onComplete, onError })` asks for a summary now. like in pi it stops the run that goes on,
+and the summary follows. a command can wait for it:
+
+```ts
+pi.registerCommand("tidy", { handler: (args, ctx) => new Promise((resolve) => ctx.compact({
+  customInstructions: args || undefined,
+  onComplete: () => { ctx.ui.notify("all tidy"); resolve(); },
+  onError: (error) => { ctx.ui.notify(error.message, "error"); resolve(); },
+})) });
+```
+
+only commands can wait like that. everywhere else the summary comes after your handler is done.
+
 the requests to the model are yours too. `before_provider_headers` changes the headers (`null` removes one), and
 `before_provider_request` the body, which looks the way that provider wants it:
 
