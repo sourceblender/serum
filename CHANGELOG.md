@@ -49,6 +49,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Up and Down remember the prompt column across short lines and wrapped rows.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
   Combining marks and joined emoji stay together.
+- Drag the scrollbar or click its track to navigate. Click `Jump to latest message`
+  to follow new output. Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
 - Long prompts scroll with the cursor. The top and bottom borders show how many
   rows are hidden on each side.
 - Remap or disable chat editor and completion menu shortcuts in
