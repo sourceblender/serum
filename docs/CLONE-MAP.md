@@ -1144,6 +1144,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `--model` with a provider whose key isn't set says "not found", where pi says "No API key found".
   - Different: `litellm` can't be registered, as in `models.json`. An unknown `api` is an error at once, where pi fails later.
   - Serum ties a saved key to an address. One that an extension gives counts as agreed to: its code can read the key anyway.
+- 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
+  `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
+  `core/agent-session.ts`. `routers.ts` ran in real pi 1.12.0 and here, 20 runs with the same words, requests and saved state
+  (`test_data/pi_routers.txt`). pi's example `jev-router.ts` ran unchanged in both and went to the same models.
+  - Different: a prompt for a virtual model that's gone gets a reply that says it isn't registered. pi refuses the prompt, says that
+    its provider has no key, and suggests `/login`.
+  - Different: when the user stops a route, the reply says "Request was aborted", where pi has the route's own error.
+  - Different: `apiKey`, `headers` and `env` for `streamSimple()` on a virtual model never reach another provider, as in pi. For a
+    route within the same provider they're an error, as they are for every other model here.
+  - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
+  - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
 - 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
   - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.

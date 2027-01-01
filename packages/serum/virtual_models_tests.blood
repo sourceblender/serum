@@ -1,0 +1,182 @@
+/// Virtual models. `routers.ts` ran in real pi 1.12.0 as well, with the same files, prompts and answers:
+/// `pi_routers.txt` is what it wrote there and what pi sent to models.
+namespace serum
+
+const ROUTERS: str = "packages/extensions/fixtures/routers.ts"
+
+/// An answer that says how many tokens it took. The small model has room for 1000.
+fn turn_of(tokens: u64) -> Vec<str> {
+    let usage = "{\"id\":\"c\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":$tokens,\"completion_tokens\":10,\"total_tokens\":${tokens + 10}}}"
+    [sse(chunk_with_delta("c", "m", r#"{"role":"assistant","content":"hi"}"#)), sse(r#"{"id":"c","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#), sse(usage), sse("[DONE]")]
+}
+
+fn routers_env(home: str) -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/usr/bin:/bin")])?
+}
+
+/// Goes through the runs in `want`, all in one session, and gives back the same lines as they are here.
+fn routed_runs(want: Vec<str>, settings: str, turns: Map<str, Vec<Vec<str>>>) -> Vec<str> needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let home = std.r#test.TempDir.with_prefix("serum-routers")?
+    defer { let _ = try home.close() }
+    std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+    std.sys.write_text("${home.path()}/.serum/agent/models.json", std.sys.Fs.read_text("packages/serum/test_data/routers_models.json")?)?
+    std.sys.write_text("${home.path()}/.serum/agent/settings.json", settings)?
+    let file = "${home.path()}/s.jsonl"
+    let out: Vec<str> = []
+    for line in want {
+        if !line.starts_with("# ") { continue }
+        let words = line.split(" ")
+        let script = serum.ai.wire_script_turns(turns.lookup(words[2]) ?? [canned_text_turn()].to_vec())
+        defer std.sync.Shared.release_mutex(move script)
+        let told = provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, Wire.Breaking(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+            let _ = run(RunOptions { prompt: words[2].clone(), no_mcp: true, overrides: LiteLLMConfig { model: words[1].clone() }, session: SessionAsk { open: .Some(file.clone()) }, extensions: [ROUTERS] })?
+            std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+        }
+        out.push(line.clone())
+        out.append_cloned(told.lines().filter { one => one.starts_with("@ ") })
+        let sent = script.with_mutex { state => state.requests.clone() }
+        for request in sent {
+            let body = std.json.Value.parse(request.body)?
+            let level = saved_text(body, "reasoning_effort")
+            let limit = saved_count(body, "max_completion_tokens") ?? saved_count(body, "max_tokens") ?? 0
+            out.push("> ${saved_text(body, "model")} ${if level.is_empty() { "-" } else { level }} $limit ${request.api_key}${if request.headers.contains(("x-mine", "1")) { " x-mine" } else { "" }}")
+        }
+    }
+    for line in std.sys.Fs.read_text(file)?.lines() {
+        let entry = std.json.Value.parse(line)?
+        if saved_text(entry, "customType") == "pi.virtual-model-state" { out.push("= ${value_json(saved_field(entry, "data") ?? std.json.Value.Null)}") }
+    }
+    out
+}
+
+/// The lines for a comparison: models without a key come last in Serum's lists, and where they stand in pi's.
+fn in_any_order(lines: Vec<str>) -> Vec<str> {
+    let (out, listed): (Vec<str>, Vec<str>) = ([], [])
+    for line in lines {
+        if line.starts_with("@ has ") {
+            listed.push(line.clone())
+            continue
+        }
+        listed.sort()
+        out.append_cloned(listed)
+        listed = []
+        out.push(line.clone())
+    }
+    out
+}
+
+fn same_lines(got: Vec<str>, want: Vec<str>) needs { std.test.Asserts } {
+    let (got, want) = (in_any_order(got), in_any_order(want))
+    for at in 0..std.num.min<u64>(got.len(), want.len()) {
+        std.test.assert_eq_str("line $at", got[at], want[at])
+    }
+    std.test.assert_eq_str("lines", "${got.len()}", "${want.len()}")
+}
+
+test "virtual models: listing, routing, retries, state and errors are as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let want = std.sys.Fs.read_text("packages/serum/test_data/pi_routers.txt")?.split("## short\n")[0].trim().lines()
+        assert want.len() > 100
+        let (bad, tool, text) = (["fail: overloaded_error"].to_vec(), calling([("echo", "{}")]), canned_text_turn())
+        let turns = Map.new<str, Vec<Vec<str>>>()
+        turns.insert("one", [bad.clone(), tool.clone(), text.clone()])
+        turns.insert("three", [bad, text.clone()])
+        turns.insert("four", [tool, text])
+        same_lines(routed_runs(want, r#"{"retry":{"baseDelayMs":1}}"#, turns)?, want)
+    }
+}
+
+test "virtual models: a conversation too long for the model it's routed to is shortened first, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let want = std.sys.Fs.read_text("packages/serum/test_data/pi_routers.txt")?.split("## short\n")[1].trim().lines()
+        assert want.len() > 10
+        let turns = Map.new<str, Vec<Vec<str>>>()
+        turns.insert("one", [turn_of(900)])
+        turns.insert("two", [turn_of(900)])
+        turns.insert("three", [turn_of(50)])
+        same_lines(routed_runs(want, r#"{"compaction":{"enabled":true,"reserveTokens":200,"keepRecentTokens":1}}"#, turns)?, want)
+    }
+}
+
+/// What `serum rpc` writes for `lines` with the models of `routers.ts` and `more`, and what it sent.
+fn routed_rpc(more: str, model: str, lines: Vec<str>) -> (str, str, Vec<serum.ai.WireRequest>) needs { RpcInput, serum.extensions.JsSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let home = std.r#test.TempDir.with_prefix("serum-routers")?
+    defer { let _ = try home.close() }
+    std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+    std.sys.write_text("${home.path()}/.serum/agent/models.json", std.sys.Fs.read_text("packages/serum/test_data/routers_models.json")?)?
+    std.sys.write_text("${home.path()}/more.ts", "export default (pi: any) => { $more }")?
+    let script = serum.ai.wire_script_turns([canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    let (out, told) = provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        std.sys.Stdio.Capture.feed_text("${std.text.join(lines, "\n")}\n")
+        let _ = run_rpc(TalkArgs { no_session: true, no_mcp: true, model: model.clone(), extension: [ROUTERS, "${home.path()}/more.ts"] })?
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+    (out, told, script.with_mutex { state => state.requests.clone() })
+}
+
+test "virtual models: stopping ends a route that is still being decided" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (_, told, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { routed_rpc("", "router/slow:low", [r#"{"type":"prompt","message":"go"}"#, r#"{"type":"abort"}"#])? }
+        assert sent.is_empty() && !told.contains("Serum doesn't have")
+        assert told.contains("aborted") || !told.contains("@ reply")
+    }
+}
+
+test "virtual models: one with the name of a real model ends the start" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let clash = r#"pi.registerVirtualModel({ provider: "phys", id: "small", name: "Mine", route: () => {} });"#
+        let (_, told, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { routed_rpc(clash, "phys/large", typed(["hi"]))? }
+        assert sent.is_empty()
+        assert told.contains("more.ts\" error: Virtual model phys/small conflicts with a physical model.")
+    }
+}
+
+// pi says that there's no key for router, and to use /login.
+test "virtual models: one that is gone gets no request, and says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let drop = r#"pi.registerCommand("drop", { handler: async () => pi.unregisterVirtualModel("router", "auto") });"#
+        let (out, _, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { routed_rpc(drop, "router/auto:high", typed(["/drop", "hi"]))? }
+        assert sent.is_empty()
+        assert out.contains("Virtual model router/auto is not registered.")
+    }
+}
+
+test "virtual models: a resumed conversation keeps the virtual model, or the last real one when it's gone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-routers")?
+        defer { let _ = try home.close() }
+        std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+        std.sys.write_text("${home.path()}/.serum/agent/models.json", std.sys.Fs.read_text("packages/serum/test_data/routers_models.json")?)?
+        let script = serum.ai.wire_script_turns([canned_text_turn()])
+        defer std.sync.Shared.release_mutex(move script)
+        let told = ""
+        for (model, prompt, is_there) in [("router/auto:high", "hi", true), ("", "hi", true), ("", "get lost", true), ("", "hi", false)] {
+            let extensions: Vec<str> = if is_there { [ROUTERS] } else { [] }
+            provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+                let code = run(RunOptions { prompt: prompt.clone(), no_mcp: true, overrides: LiteLLMConfig { model: model.clone() }, session: SessionAsk { open: .Some("${home.path()}/s.jsonl") }, extensions })?
+                // A request that found no model fails, and doesn't count as a reply of one.
+                assert (code == 0) == (prompt == "hi")
+                told.push(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+            }
+        }
+        assert told.split("@ then router/auto").len() == 4
+        let sent = script.with_mutex { state => state.requests.clone() }
+        assert sent.len() == 3
+        for request in sent {
+            std.test.assert_eq_str("model", saved_text(std.json.Value.parse(request.body)?, "model"), "large")
+        }
+    }
+}
+
+test "virtual models: one that doesn't say how much it takes has no limit" {
+    assert input_limit(serum.ai.Model { id: "auto", provider: "router", context_window: .Some(0) }).is_none()
+}
+
+test "virtual models: a real one that comes later under the same name stays hidden" {
+    let real = ["auto", "other"].to_vec().map { id => serum.ai.Model { id: id.clone(), provider: "router", name: "real" } }
+    let mine = VirtualModel { path: "x.ts", model: serum.ai.Model { id: "auto", provider: "router", name: "mine" } }
+    let all = with_virtuals([Catalog { provider: "router", models: real }], [mine], ModelsFile {})
+    assert all.len() == 1
+    std.test.assert_eq_str("names", std.text.join(all[0].models.map { one => "${one.id}=${one.name}" }, " "), "other=real auto=mine")
+}

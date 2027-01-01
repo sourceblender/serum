@@ -24,6 +24,8 @@ struct Shortening {
     recovered: bool = false,
     /// They may write the summary, or keep the conversation as it is.
     extensions: serum.extensions.Extensions = serum.extensions.no_extensions(),
+    /// The real models, when `model` is a virtual one.
+    real: Vec<serum.ai.Model> = [],
 }
 
 /// What to do about the length of a conversation.
@@ -48,7 +50,8 @@ struct NoSummary {
 fn input_limit(model: serum.ai.Model) -> Option<u64> {
     match (model.context_window, model.max_input_tokens) {
         (.Some(window), .Some(input)) => .Some(std.num.min(window, input)),
-        (window, input) => if window.is_some() { window } else { input },
+        // A virtual model that doesn't say has 0.
+        (window, input) => if window is .Some(tokens) && tokens > 0 { window } else { input },
     }
 }
 
@@ -56,8 +59,8 @@ fn Shortening.limits(how: Shortening) -> CompactionLimits {
     how.settings.compaction.limits_for(how.model)
 }
 
-fn Shortening.is_full(how: Shortening, tokens: u64) -> bool {
-    let limit = input_limit(how.model) ?? 0
+fn Shortening.is_full(how: Shortening, tokens: u64, model: serum.ai.Model) -> bool {
+    let limit = input_limit(model) ?? 0
     limit > 0 && tokens + how.limits().reserve > limit
 }
 
@@ -96,11 +99,12 @@ fn Shortening.look(how: Shortening, session: serum.sessions.Session, prompting: 
     if older {
         return Length.Fine
     }
-    if reply.provider == how.model.provider && reply.model == how.model.id {
+    let behind = how.model_behind(reply.provider, reply.model)
+    if behind is .Some(model) {
         // A count from before an edit says nothing about now. A plain refusal does.
-        let limit: Option<u64> = if edited_since { .None } else { input_limit(how.model) }
+        let limit: Option<u64> = if edited_since { .None } else { input_limit(model) }
         let too_long = serum.ai.is_context_overflow(reply, limit)
-        if too_long || serum.ai.is_recoverable_length(reply, how.model.max_tokens) {
+        if too_long || serum.ai.is_recoverable_length(reply, model.max_tokens) {
             if reply.stop_reason == serum.ai.StopReason.Stop {
                 return Length.Shorten { reason: "overflow" }
             }
@@ -124,7 +128,7 @@ fn Shortening.look(how: Shortening, session: serum.sessions.Session, prompting: 
         }
         tokens = size.tokens
     }
-    if how.is_full(tokens) { Length.Shorten { reason: "threshold" } } else { Length.Fine }
+    if how.is_full(tokens, behind ?? how.model) { Length.Shorten { reason: "threshold" } } else { Length.Fine }
 }
 
 /// Whether message `index` is one the latest compaction kept.
@@ -331,6 +335,7 @@ fn one_reply(how: Shortening, prompt: str, mut record: Record, mut interrupt: In
 
 /// Writes the summary `plan` asks for, with the files it touched at the end.
 fn Shortening.summary(how: Shortening, plan: serum.sessions.CompactionPlan, focus: Option<str>, reason: str, mut record: Record, mut interrupt: Interrupt) -> (str, serum.ai.Usage) needs { std.sys.Stdio, serum.agent.Stream, std.sys.Clock, std.sys.Process, std.sys.Signals, Show, std.tasks.Tasks, serum.extensions.Engine, std.sys.Fs, std.sys.Random } fails { NoSummary } {
+    let how = how.routed(mut record, mut interrupt)?
     let text: str = plan.previous.clone() ?? "No prior history."
     let usage: Option<serum.ai.Usage> = .None
     if !plan.to_sum_up.is_empty() || plan.turn_start.is_empty() {
@@ -546,7 +551,14 @@ fn why_not(reason: str, message: str) -> str {
 
 /// Shortens the conversation when it's nearly full. `None` when it stays as it is.
 fn Shortening.between_turns(how: Shortening, mut record: Record, mut interrupt: Interrupt) -> Option<Vec<serum.ai.Message>> needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, Show, std.tasks.Tasks } {
-    if interrupt.stopped || !how.settings.compaction.automatic || !how.is_full(record.session.context_size().tokens) {
+    // With a virtual model it depends on who gets the next request.
+    if is_virtual(how.model) { return .None }
+    how.before_request(how.model, mut record, mut interrupt)
+}
+
+/// The same before a request to `model`, which the chosen one may have picked.
+fn Shortening.before_request(how: Shortening, model: serum.ai.Model, mut record: Record, mut interrupt: Interrupt) -> Option<Vec<serum.ai.Message>> needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, Show, std.tasks.Tasks } {
+    if interrupt.stopped || !how.settings.compaction.automatic || !how.is_full(record.session.context_size().tokens, model) {
         return .None
     }
     let shorter = how.run(mut record, "threshold", false, mut interrupt)
