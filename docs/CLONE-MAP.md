@@ -980,3 +980,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   think with**, from pi's `api/simple-options.ts` and `getGoogleBudget`. `ai/test_data/pi_budgets.jsonl` has 370 requests of
   pi's. As in pi, a summary doesn't use them. Different on purpose: a number that isn't whole, or is below 0, is named and
   doesn't count. pi sends it, and only Gemini knows what -1 means.
+
+- 2027-01-01 · `packages/serum/model_scope.blood`, `--models` and `enabledModels`: **the models to choose between**, from pi's
+  `resolveModelScopeFromModels`. `packages/serum/glob.blood` does what pi has `minimatch` for, with `nocase`. Out of 114,433
+  random pairs, 43 came out differently: broken patterns such as `*(`, texts that are only a slash, and a few like `***/x`. Serum has
+  one rule more: `LITELLM_MODEL` counts as the saved model. So with `enabledModels` it's used if it is one of them.
