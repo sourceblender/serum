@@ -175,7 +175,7 @@ pub fn Client.renew(client: Client, stale: str, challenge: Challenge, stop: std.
         client.renew_login(login, challenge, stop)?
     } catch {
         LoginTrouble { why } => fail Failed { reason: Reason.Broken, why },
-        Failed { reason, why, is_passing } => fail Failed { reason, why, is_passing },
+        Failed { reason, why, is_passing, .. } => fail Failed { reason, why, is_passing },
     }
 }
 
@@ -188,7 +188,7 @@ fn Client.renew_login(client: Client, login: Login, challenge: Challenge, stop: 
         .Ok(ask_for_tokens(found, client.url, who, fields)?)
     } catch {
         Denied { code, why, is_passing } => .Err(Denied { code, why, is_passing }),
-        Failed { reason, why, is_passing } => fail Failed { reason, why: "can't renew the login: $why", is_passing },
+        Failed { reason, why, is_passing, .. } => fail Failed { reason, why: "can't renew the login: $why", is_passing },
     }
     match asked {
         .Ok(tokens) => {
@@ -240,10 +240,34 @@ fn Client.identity(client: Client, login: Login) -> Option<Identity> needs { std
 
 /// The sign-in service as the login remembers it, or else found anew and remembered.
 fn Client.find_service(client: Client, login: Login, papers_url: str, stop: std.tasks.CancelToken) -> Found needs { Desk, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Failed, LoginTrouble } {
-    let given = client.oauth.metadata_url.clone()
+    let known = Found {
+        service: text_at(login.discovery, "authorizationServerUrl"),
+        papers: member(login.discovery, "authorizationServerMetadata"),
+        server_papers: member(login.discovery, "resourceMetadata"),
+    }
+    // What the settings name isn't remembered, so a change there counts at once.
+    if !client.oauth.metadata_url.is_empty() {
+        return client.look_for_service(papers_url, stop)?
+    }
+    if !known.service.is_empty() && known.papers.kind() != std.json.Kind.Null {
+        return known
+    }
+    let found = if known.service.is_empty() {
+        client.look_for_service(papers_url, stop)?
+    } else {
+        Found { papers: papers_of_service(known.service, stop)?, ..known }
+    }
+    let discovery = found.discovery()
+    client.logins.change(client.name, client.url, { now => Login { discovery: discovery.clone(), ..now.clone() } })?
+    found
+}
+
+/// Asks the server who signs people in for it, and then that service what it can do.
+fn Client.look_for_service(client: Client, papers_url: str, stop: std.tasks.CancelToken) -> Found needs { Desk } fails { Failed } {
+    let server_papers = papers_of_server(client.url, papers_url, stop)?
+    let given = client.oauth.metadata_url
     if !given.is_empty() {
-        // Not remembered, so a change in the settings counts at once. It is trusted, whatever it calls itself.
-        let server_papers = papers_of_server(client.url, papers_url, stop)?
+        // It is trusted, whatever it calls itself.
         let reply = fetch_papers(given, stop)?
         if !is_fine(reply) {
             fail Failed { reason: Reason.Broken, why: "HTTP ${reply.status} loading authorization server metadata from $given" }
@@ -251,24 +275,20 @@ fn Client.find_service(client: Client, login: Login, papers_url: str, stop: std.
         let papers = service_papers(reply.body)?
         return Found { service: text_at(papers, "issuer"), papers, server_papers }
     }
-    let known = text_at(login.discovery, "authorizationServerUrl")
-    let found = Found { service: known, papers: member(login.discovery, "authorizationServerMetadata"), server_papers: member(login.discovery, "resourceMetadata") }
-    if found.service.is_empty() {
-        found.server_papers = papers_of_server(client.url, papers_url, stop)?
-        let named = texts_in(found.server_papers, "authorization_servers")
-        found.service = if named.is_empty() { at_root(client.url, "/") } else { named[0].clone() }
-    } else if found.papers.kind() != std.json.Kind.Null {
-        return found
-    }
-    found.papers = papers_of_service(found.service, stop)?
-    let discovery = with_member(std.json.Value.Null, "authorizationServerUrl", .Some(std.json.Value.Str { value: found.service.clone() }))
+    let named = texts_in(server_papers, "authorization_servers")
+    let service = if named.is_empty() { at_root(client.url, "/") } else { named[0].clone() }
+    Found { papers: papers_of_service(service, stop)?, service, server_papers }
+}
+
+/// As the login file keeps it.
+fn Found.discovery(found: Found) -> std.json.Value {
+    let out = with_default(std.json.Value.Null, "authorizationServerUrl", found.service)
     for (key, value) in [("authorizationServerMetadata", found.papers.clone()), ("resourceMetadata", found.server_papers.clone())] {
         if value.kind() != std.json.Kind.Null {
-            discovery = with_member(discovery, key, .Some(value.clone()))
+            out = with_member(out, key, .Some(value.clone()))
         }
     }
-    client.logins.change(client.name, client.url, { now => Login { discovery: discovery.clone(), ..now.clone() } })?
-    found
+    out
 }
 
 fn fetch_papers(url: str, stop: std.tasks.CancelToken) -> Reply needs { Desk } fails { Failed } {

@@ -608,10 +608,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when the session chosen in `/resume` can't be read, the old one ends and starts again for the extension,
     because Serum closes a chat before it opens the next. pi reads the file first.
   - Not here yet in `serum chat`: `ctx.ui`, the reasons `new`, `fork` and `reload`, and completion of commands.
+  - `session_before_switch`, `model_select`, `thinking_level_select`, `session_info_changed`, `ctx.model`,
+    `ctx.thinkingLevel` and `pi.getThinkingLevel()`: four cases in a real terminal (other models and a name, and a
+    `/resume` that goes through, is stopped, or meets a handler that throws) told the extension the same in pi 1.12.0
+    and Serum, apart from the names of the models. A changed thinking level comes before the model, as there.
+  - Different: when an extension keeps the conversation open, Serum says so; pi says nothing.
+  - Different: `ctx.model` leaves out `headers`, and `contextWindow` or `maxTokens` when nobody reported them.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
-    `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
-    `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager`, a
+    `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
+    `getThinkingLevel` and `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, a
     silent `ui` and, in `before_agent_start`, `getSystemPrompt`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
@@ -787,3 +793,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - The saved list belongs to one address and one key.
   - An address that isn't `http://` or `https://` is named and doesn't stop the program.
   Not here yet: `/login llama.cpp`, `/llama` with loading and downloading, and classifying.
+- 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
+  login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
+  Different on purpose:
+  - Nothing is saved before the sign-in worked, except that a client the service no longer knows is forgotten. pi saves the
+    client, the state and the verifier before the browser opens, and drops an old login first when its port is taken.
+  - The page in the browser says how it went, after the code was exchanged. pi says "complete" before that.
+  - The pasted address is read key by key. A terminal hands over 1,024 characters of a line at most, and addresses can be
+    longer.
+  - When a server answers without a sign-in, `login` says so instead of "already signed in".
+  - Port 0 in `callbackUrl` or `callbackPort` is any free port, and the service hears the real one. pi sends `:0`.
+  - `--timeout` takes whole seconds, a day at most.
+  Not here yet: `-l` for the servers of a project, signing in from `/mcp`, and sending the key of one of Serum's own
+  logins (`auth`).

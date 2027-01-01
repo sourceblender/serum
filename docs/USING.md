@@ -274,6 +274,13 @@ pi.on("resources_discover", () => ({
 }));
 ```
 
+in `serum chat` it hears of a new model, and can keep you from leaving a conversation:
+
+```ts
+pi.on("model_select", (event) => console.log(`now talking to ${event.model.id}`));
+pi.on("session_before_switch", () => ({ cancel: true }));
+```
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
@@ -329,6 +336,17 @@ serum run "find the ticket about the red build"
 serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum run --no-mcp "no servers at all"
 ```
+
+some servers want to know who you are. sign in once, in the browser:
+
+```sh
+serum mcp login tickets      # opens the page, and waits five minutes for you (--timeout 60 for one)
+serum mcp logout tickets
+```
+
+no browser on that machine? open the address on another one, and paste the address you end up at. the login is kept in
+`~/.serum/agent/mcp-auth.json`, readable by you only, and renewed by itself. if a provider gave you a client of your
+own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICKETS_SECRET", "scope": "read" }`.
 
 the first prompt waits up to ten seconds for a server to start. after that serum goes ahead without it and says so.
 a server runs as you, with your files. only add ones you trust.
