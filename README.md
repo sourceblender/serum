@@ -167,6 +167,7 @@ life. (the small helpers are in [`test_support.blood`](packages/agent/test_suppo
 more reading:
 
 - [using serum](docs/USING.md), once it's installed
+- [build your first tool](docs/FIRST-TOOL.md), a centrifuge, in about forty lines
 - [the port plan](docs/CLONE-MAP.md), with a dated log of every place we differ from Pi on purpose
 - [the log](docs/log/README.md), for what happened and what broke
 - [the docs index](docs/README.md)
