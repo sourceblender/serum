@@ -333,7 +333,29 @@ your own go in `models.json` too, next to the others:
 - `compat` of a decision model says how it takes pictures: `imageInput` is `assets`, `images` or `state-image-urls`, and
   `sendImageOptInHeader` is for TypeSafe's own header.
 
-scripts can [ask them](USING.md#ask-other-models-from-a-script). extensions can't yet.
+scripts can [ask them](USING.md#ask-other-models-from-a-script), and extensions with `ctx.modelRegistry`.
+
+### providers from an extension
+
+an extension can bring a provider, or change one:
+
+```ts
+export default function (pi) {
+  pi.registerProvider("house", {
+    baseUrl: "https://models.example.com/v1", api: "openai-completions", apiKey: "$HOUSE_KEY",
+    models: [{ id: "big", name: "Big", reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 8192,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+  });
+  pi.registerProvider("groq", { baseUrl: "https://proxy.example.com/groq" });  // same models, other address
+}
+```
+
+- `apiKey` and `headers` take `$NAME` and `!command`, like in `models.json`. `modelOverrides` there still has the last word.
+- `models` takes the place of all models that provider had. without it they stay.
+- it can wait for something first: `export default async function`. serum starts when it's done.
+- a command may do it too, and the next prompt goes there. `pi.unregisterProvider("groq")` puts back what was there.
+- a provider's own sign-in, and its own code for streaming, don't work yet.
+- `serum --list-models -e house.ts` lists them.
 
 ### llama.cpp
 

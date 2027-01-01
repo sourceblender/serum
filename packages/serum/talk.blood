@@ -34,6 +34,8 @@ struct Talk {
     /// What they make of them.
     loadout: serum.extensions.Loadout = serum.extensions.Loadout {},
     extensions: serum.extensions.Extensions,
+    /// Which of the providers they brought `base_config` has, see [[serum.extensions.Extensions.providers]].
+    providers_known: u64 = 0,
     /// The tools that are the extensions'.
     extension_tools: Vec<serum.agent.AgentTool>,
     place: serum.tools.Place,
@@ -59,16 +61,21 @@ struct NoTalk {
     code: u8,
 }
 
-/// Loads the files of `--extension`. Each time, their code runs again.
-fn extensions_of(options: RunOptions, here: serum.tools.Place) -> serum.extensions.Loaded needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
-    let files = try { options.extensions.map({ path => serum.tools.resolve_path(path, here)? }) } catch {
-        serum.agent.ToolError { message } => fail NoTalk { message: "serum: --extension: ${message}", code: 2 },
-    }
-    let loaded = serum.extensions.load_extensions(files)
+/// Loads the files of `--extension`, `paths`. Each time, their code runs again.
+fn extensions_of(paths: Vec<str>, here: serum.tools.Place) -> serum.extensions.Loaded needs { serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
+    let loaded = loadable_extensions(paths, here)?
     if !loaded.problems.is_empty() {
         fail NoTalk { message: "serum: ${std.text.join(loaded.problems, "\nserum: ")}", code: 1 }
     }
     loaded
+}
+
+/// The same, with those that work when others don't.
+fn loadable_extensions(paths: Vec<str>, here: serum.tools.Place) -> serum.extensions.Loaded needs { serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
+    let files = try { paths.map({ path => serum.tools.resolve_path(path, here)? }) } catch {
+        serum.agent.ToolError { message } => fail NoTalk { message: "serum: --extension: ${message}", code: 2 },
+    }
+    serum.extensions.load_extensions(files, if files.is_empty() { "" } else { provider_rules() })
 }
 
 /// Opens the session `options` means, with its model, tools, skills and prompt files. Nothing is sent yet.
@@ -78,7 +85,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         cwd: std.sys.Fs.resolve(".")?,
         home: std.sys.Env.var("HOME") ?? "/",
     }
-    let loaded = if ready is .Some(them) { them.clone() } else { extensions_of(options, here)? }
+    let loaded = if ready is .Some(them) { them.clone() } else { extensions_of(options.extensions, here)? }
     let settings = options.settings.clone() ?? read_settings()
     let selection = ToolSelection { usual: settings.default_tools.clone(), ..options.tool_selection.clone() }
     let tools = selected_tools(selection, loaded.tools) catch {
@@ -103,7 +110,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
     let scope = ModelScope {}
     let (config, chosen) = try {
         let has_list = (options.models.is_some() || !settings.model_patterns.is_empty()) && record.session.context().messages.is_empty()
-        let first = run_config(options.overrides, asked, has_list)?
+        let first = with_providers(run_config(options.overrides, asked, has_list)?, loaded.extensions)
         scope = named_scope(first, options.models, settings.model_patterns)
         if !first.run_key.key.is_empty() && asked.model.is_empty() && scope.models.is_empty() {
             fail NoSuchModel { message: KEY_NEEDS_MODEL }
@@ -194,6 +201,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         known_tools,
         restored,
         extensions: loaded.extensions.clone(),
+        providers_known: if loaded.extensions.providers(0) is .Some(brought) { brought.0 } else { 0 },
         extension_tools: loaded.tools,
         place,
         shell,
@@ -257,7 +265,7 @@ fn Talk.tell(mut t: Talk, name: str, event: str, mut interrupt: Interrupt) needs
 
 /// Tells the extensions that the session starts, and takes in what they bring. Once, before the first prompt.
 /// `came_from` is the file of the session the user changed from, empty when it wasn't saved.
-fn Talk.begin(mut t: Talk, came_from: Option<str>, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+fn Talk.begin(mut t: Talk, came_from: Option<str>, mut interrupt: Interrupt) needs { serum.extensions.Engine, Models, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let event = Obj {}
     event.set("type", json_string("session_start"))
     event.set("reason", json_string(if came_from.is_some() { "resume" } else { "startup" }))
@@ -265,6 +273,7 @@ fn Talk.begin(mut t: Talk, came_from: Option<str>, mut interrupt: Interrupt) nee
         event.set("previousSessionFile", json_string(file))
     }
     t.tell("session_start", event.text(), mut interrupt)
+    t.renew_providers()
     t.discover(mut interrupt)
 }
 
@@ -345,6 +354,7 @@ fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = fal
                 for trouble in command.troubles {
                     Show.show(TalkEvent.Trouble { message: trouble.clone() })
                 }
+                t.renew_providers()
                 let all = Answer {}
                 for wanted in command.prompts {
                     if !interrupt.stopped {
@@ -394,7 +404,7 @@ fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) need
 fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let keys = std.sync.Shared.new_mutex(t.said_keys.clone())
     let answer = t.run_knowing(message, keys, mut interrupt)
-    t.said_keys = keys.with_mutex { said => said.clone() }
+    t.said_keys = keys.with_mutex { said => SaidKeys { now: .None, ..said.clone() } }
     std.sync.Shared.release_mutex(move keys)
     answer
 }
@@ -410,6 +420,7 @@ fn Talk.run_knowing(mut t: Talk, message: serum.ai.Message, keys: std.sync.Share
     let chosen = t.take_choice()
     t.take_tools(chosen, mut interrupt)
     t.show_tools()
+    t.renew_providers()
     let start: Result<RunStart, NoRun> = try t.start_of_run(message, mut interrupt)
     // Sent while this was about to start: pi puts them before it.
     let _ = t.record.put_waiting()
@@ -500,6 +511,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
     let tries: u64 = 0
     loop {
         t.settle_tools(room)
+        t.settle_providers(keys)
         if tries > 0 && !started && t.extensions.are_there() {
             let sections = prompt_changes(transcript, t.sections_now(start))
             if !sections.is_empty() {
@@ -593,6 +605,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                                 said = messages.clone()
                             }
                             t.settle_tools(room)
+                            t.settle_providers(keys)
                             if t.extensions.are_there() {
                                 let sections = prompt_changes(said, t.sections_now(start))
                                 room.with_mutex { mut shared => shared.sections = sections }
@@ -603,6 +616,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                         LoopAsk.CaughtUp => {
                             t.record.share(t.extensions, mut interrupt)
                             t.settle_tools(room)
+                            t.settle_providers(keys)
                             let _ = answers.try_send(.None)
                         }
                         LoopAsk.Steering => {
