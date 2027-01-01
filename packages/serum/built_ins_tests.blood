@@ -1,0 +1,117 @@
+/// Serum's own parts by name, next to what pi's package manager says for the same settings.
+namespace serum
+
+@derive(std.Json)
+struct RecordedParts {
+    user: Vec<str>,
+    project: Vec<str>,
+    on: Vec<str>,
+}
+
+fn listing(entries: Vec<str>) -> serum.resources.FileSettings { serum.resources.read_file_settings("{\"extensions\":${std.json.encode(entries)}}") }
+
+fn search_with(user: Vec<str>, project: Option<Vec<str>>) -> serum.resources.FileSearch {
+    serum.resources.FileSearch {
+        place: serum.tools.Place { cwd: "/home/me/work", home: "/home/me" },
+        agent_dir: "/home/me/.serum/agent",
+        user: listing(user),
+        project: if project is .Some(entries) { .Some(listing(entries)) } else { .None },
+    }
+}
+
+fn BuiltIns.names(b: BuiltIns) -> str {
+    let out: Vec<str> = []
+    for (name, is_on) in [("mcp", b.mcp), ("llama.cpp", b.llama), ("codemode", b.codemode), ("tool-search", b.tool_search)] {
+        if is_on { out.push(name.clone()) }
+    }
+    std.text.join(out, " ")
+}
+
+test "built-in parts: settings turn them on and off as in pi" {
+    let recorded = provide { std.sys.Host } { std.sys.Fs.read_text("packages/serum/test_data/pi_built_ins.jsonl")? }
+    let seen: u64 = 0
+    for line in recorded.lines() {
+        if line.is_empty() { continue }
+        let one: RecordedParts = std.json.decode(line)?
+        std.test.assert_eq_str(line, built_ins([], false, search_with(one.user, .Some(one.project.clone()))).names(), std.text.join(one.on, " "))
+        seen += 1
+    }
+    assert seen == 357
+}
+
+test "built-in parts: the command line goes before settings, and --no-extensions leaves only what it names" {
+    let off = search_with(["-builtin:mcp", "-builtin:codemode"], .None)
+    for (named, none, want) in [
+        (Vec.new<str>(), false, "llama.cpp tool-search"),
+        (["builtin:mcp"].to_vec(), false, "mcp llama.cpp tool-search"),
+        (["builtin:mcp"].to_vec(), true, "mcp"),
+        (["x.ts"].to_vec(), true, ""),
+    ] {
+        std.test.assert_eq_str("parts", built_ins(named, none, off).names(), want)
+    }
+    std.test.assert_eq_str("unknown", std.text.join(unknown_built_ins(["builtin:mcp", "builtin:llama.cpp", "builtin:codemode", "builtin:tool-search", "builtin:mpc", "builtin:", "x.ts"]), " "), "builtin:mpc builtin:")
+}
+
+const WITH_COMMAND: str = r#"export default function (pi) { pi.registerCommand("mcp", { description: "mine", handler: async () => {} }); }"#
+const WITH_TOOL: str = r#"export default function (pi) { pi.registerTool({ name: "tool_search", description: "mine", parameters: { type: "object" }, execute: async () => ({ content: [] }) }); }"#
+
+test "built-in parts: a conversation has those that are on, and makes room for an extension's" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide {
+        std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("LLAMA_BASE_URL", "http://127.0.0.1:8080")])?),
+        serum.extensions.Engine.QuickJs, std.sys.Stdio.Capture, serum.ai.Fetch.Offline, Config.Fixed(small_config()),
+    } {
+        for (path, text) in [
+            ("/home/me/.serum/agent/mcp.json", r#"{"mcpServers":{"docs":{"command":"docs"}}}"#),
+            ("/home/me/command.ts", WITH_COMMAND), ("/home/me/tool.ts", WITH_TOOL),
+        ] {
+            std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+            std.sys.write_text(path, text)?
+        }
+        let (command, tool) = ("/home/me/command.ts", "/home/me/tool.ts")
+        let all = "docs llama codemode tool_search"
+        // Nobody answers, so the user hears which places were asked for the model.
+        let plain = RunOptions { may_lack_model: true, overrides: small_config(), session: SessionAsk { unsaved: true } }
+        let cases: Vec<(str, RunOptions, str, str)> = [
+            ("", plain.clone(), all.clone(), ""),
+            ("\"-builtin:mcp\"", plain.clone(), "llama codemode tool_search", ""),
+            ("\"-builtin:llama.cpp\"", plain.clone(), "docs codemode tool_search", ""),
+            ("\"-builtin:codemode\"", plain.clone(), "docs llama tool_search", ""),
+            ("\"-builtin:tool-search\"", plain.clone(), "docs llama codemode", ""),
+            ("\"!builtin:*\"", plain.clone(), "", ""),
+            ("\"-builtin:mcp\"", RunOptions { extensions: ["builtin:mcp"], ..plain.clone() }, all.clone(), ""),
+            ("", RunOptions { no_extensions: true, ..plain.clone() }, "", ""),
+            ("\"-builtin:mcp\"", RunOptions { no_extensions: true, extensions: ["builtin:mcp"], ..plain.clone() }, "docs", ""),
+            // The flag goes before all.
+            ("", RunOptions { no_mcp: true, extensions: ["builtin:mcp"], ..plain.clone() }, "llama codemode tool_search", ""),
+            ("", RunOptions { extensions: [command.clone()], ..plain.clone() }, "llama codemode tool_search", "Extension $command registers command `/mcp`, so built-in extension `mcp` was not loaded."),
+            // The tool is there, and it's theirs.
+            ("", RunOptions { extensions: [tool.clone()], ..plain.clone() }, all.clone(), "An extension registers tool `tool_search`, so built-in extension `tool-search` was not loaded."),
+            ("\"-builtin:tool-search\",\"-builtin:mcp\"", RunOptions { extensions: [tool.clone(), command.clone()], ..plain.clone() }, "llama codemode tool_search", ""),
+        ]
+        for (settings, options, want, warning) in cases {
+            std.sys.write_text("/home/me/.serum/agent/settings.json", "{\"extensions\":[$settings]}")?
+            let talk = open_talk(options) catch {
+                NoTalk { message, .. } => {
+                    std.test.assert_msg(false, "$settings: $message")
+                    return
+                }
+                error => fail error,
+            }
+            let has = talk.servers.plan.servers.map { server => server.name.clone() }
+            if talk.lacks_model is .Some(why) && why.contains("llama.cpp: Could not reach") { has.push("llama") }
+            for name in [CODEMODE, TOOL_SEARCH] { if talk.known_tools.any({ one => one.name == name }) { has.push(name.clone()) } }
+            std.test.assert_eq_str("parts with $settings", std.text.join(has, " "), want)
+            let said = talk.warnings.filter { one => one.contains("built-in extension") }
+            std.test.assert_msg(said.len() == (if warning.is_empty() { 0u64 } else { 1 }) && (said.is_empty() || said[0].starts_with(warning)), std.text.join(talk.warnings, "\n"))
+            if options.extensions.contains(tool) { assert talk.known_tools.any({ one => one.name == TOOL_SEARCH && one.description == "mine" }) }
+        }
+        let refused = open_talk(RunOptions { extensions: ["builtin:mpc"], ..plain.clone() }) catch {
+            NoTalk { message, code } => {
+                assert code == 1 && message.starts_with("serum: Failed to load extension \"builtin:mpc\": Unknown built-in extension: builtin:mpc")
+                return
+            }
+            error => fail error,
+        }
+        std.test.assert_msg(false, refused.place.cwd)
+    } }
+}
