@@ -295,7 +295,7 @@ pi.on("tool_call", async (event, ctx) => {
 something. without the chat nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
 
 the question shows which extension asked. use the arrow keys and Enter to choose; Esc or Ctrl+C cancels just that
-question. long text wraps; PgUp and PgDn let you read anything that does not fit. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
+question. long text wraps; PgUp and PgDn let you read anything that does not fit. a Yes waits until you've reached the end of a long confirmation. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
 disappears without taking an answer from you.
 
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
