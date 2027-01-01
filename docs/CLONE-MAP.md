@@ -21,7 +21,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 | `tui` | ~21k | `packages/tui` | **Decided 2026-12-31: adapter, not port.** Blood `tui`+`terminal` cover pi's renderer half (diffing, raw mode, Kitty input, `VList` scrollback, headless `TestApp`); port only editor semantics + markdown-transcript widget behavior (~3–5k LOC). See docs/tui-evaluation.md. |
 | `mcp` | ~5.9k | `packages/mcp` | **Decided 2026-12-31: use Blood's `mcp` family as-is + thin adapter (~400–700 LOC).** Protocol layer fully covered (`mcp.client`/`.stdio`/`.http`/`.oauth`); port 5 small helpers when tools register MCP servers; defer ~5k agent bridge to the coding-agent slice. See docs/mcp-evaluation.md. |
 | `schema` | ~4.9k | `serum.schema` | Ported. `blood pkg search` has no JSON Schema validator. |
-| `telemetry` | ~1.6k | — | Maps to `std.Log` + Blood `otel`/`metrics` packages. Add `packages/telemetry` only when wiring spans. |
+| `telemetry` | ~1.6k | `packages/telemetry` | Ported. Pi's contract, its in-memory adapter and its text tree. Blood's `otel` can stand behind it as an adapter. |
 | `durable` | ~38k | — | Deferred. If wanted later, maps to Blood `sql`/`bsqlite` + a commit log; big divergence candidate. |
 | `env` | ~3.9k | — | Deferred; remote-exec is a harness decision we haven't made. |
 | `chord` | ~87k | — | **Not implementing.** Distributed-object framework; our harness needs are served by `std.tasks` + channels. Revisit only if multi-process UI appears. |
@@ -203,6 +203,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Two calls that share no file still wait for each other when a third shares a file with both.
   - pi's queue covers every session in the process; this order covers the calls of one message. It
     matters once one process runs several sessions.
+- 2027-01-01 · `serum.telemetry`: **spans and measurements** (pi `packages/telemetry`), and a model request as one
+  (`stream_reply_within`, pi `packages/ai/src/telemetry.ts`). Like pi's, Serum's own program sends nothing anywhere: this is
+  for programs that build on these packages. What differs:
+  - An adapter is a layer of the service `Telemetry`. A place in the tree is a value, `Spot`, that you pass along.
+  - Work that fails marks its span as wrong without a name or message, unless it set a status itself. Pi copies them from
+    JavaScript's `Error`.
+  - Instead of a schema written as data, attributes are a struct with `Facts`. The compiler checks them; there's no schema to
+    read at run time.
+  - Times of spans are whole microseconds where pi has milliseconds with a fraction. The text tree looks the same, except that
+    it also writes out DEL and C1 control characters inside attribute values. Pi lets those through to the terminal.
+  - Pi's list of checks for other people's adapters (`/testing`) isn't a library here. They are the tests of this package.
+  - Serum has no deferred replies, so there is no `pi.ai.poll`. Extensions can't hand in a place for their requests yet.
 - 2026-12-31 — `serum.schema`: **JSON Schema (drafts 2020-12 and 7) with pi's messages and argument
   repair** (pi `packages/schema`). `packages/schema/fixtures/` holds pi's answers to the JSON Schema
   project's test suite and to every call pi's own schema tests make. Divergences:
@@ -1600,6 +1612,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: over RPC every new session loads the extensions afresh, where pi keeps what it loaded. Both ask about a folder once.
   - Different: until the chat has its screen, `ctx.ui.select`, `confirm` and `input` ask with plain lines.
   - Different: inside `project_trust`, a part of `ctx.ui` that isn't there is refused in Serum's own words.
+- 2027-01-01 · `packages/serum/startup_notes.blood`: **warnings at the start of the chat are rows of the conversation**, each once
+  until Serum ends, from pi's `showRuntimeDiagnostics` and `core/settings-diagnostics.ts` at `65caf26a5a`.
+  - Different: outside the chat a warning starts with `serum:` on stderr, where pi writes `Warning:`.
+  - Different: settings that broke since the last conversation opened stay as they were for the next one, in the chat and over RPC,
+    with what was saved from Serum in the meantime.
+    pi keeps them only when it reads them again within a session, and starts the next one without them.
 - 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
@@ -1675,8 +1693,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/package-manager.ts`, `omitReplacedExtensions` in `core/resource-loader.ts` and `extensions/index.ts` at `65caf26a5a`. In pi
   they are extensions, in Serum they are switches. `packages/serum/test_data/pi_built_ins.jsonl` has what pi's own package manager
   says for 357 pairs of user and project settings.
-  - Different: the word about a part that made room for an extension doesn't mention `pi config`, which Serum doesn't have yet.
-    For a tool it doesn't name the extension's file.
+  - Different: the word about a part that made room for an extension is shorter than pi's. For a tool it doesn't name the
+    extension's file.
   - Different: `serum auth` still knows `llama.cpp` when it's off.
   - Different: `serum update --models` asks the llama.cpp server too, unless the part is off. Pi's command loads no extensions
     and so never asks it.
@@ -1713,7 +1731,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `-p` and one message the answer is printed as it comes. pi waits for its end, as Serum does with several.
   - Different: in print mode the messages after one that failed aren't sent. pi sends them.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
-  - Not there yet: `--verbose`, `--tui-mode` and options of extensions.
+  - Not there yet: `--verbose` and `--tui-mode`.
 - 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
   as it was drawn last, or only the command that resumes it (`fullscreenExitOutput`), from pi's `tui-alt-screen.ts` and
   `interactive-mode.ts`. It isn't printed when the chat goes on with another session.
@@ -1789,10 +1807,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `PI_PROGRAM_STATUS=1`. It's typed as a line, and the terminal's answer to the query would end up in it.
 - 2027-01-01 · `packages/serum/config_screen.blood` and `packages/serum/resources/switches.blood`: **`serum config`**, from pi's
   `cli/config-selector.ts` and `components/config-selector.ts` in the npm package of 1.12.0. `pi_config.json` is what pi shows and
-  writes when each file of eight lists is changed three times.
+  writes when each file of fourteen lists is changed three times.
   - Different: a change for the user shows at once in the project's list. pi shows it there when it's opened again.
   - Different: another program's changes to the same settings in the meantime stay. A file of settings that isn't JSON is left alone.
   - Different: in a package whose list is empty (`"extensions": []`, so none is on), turning one file on leaves the others off.
     pi writes only that file, which turns the others on too. Serum writes `"!**"` before it.
   - Different: clicks and the wheel work, without a terminal it's refused, and there are no lines above and below.
-  - Not there yet: built-in extensions in the list. What pi has as those (MCP, code mode, tool search and llama.cpp) is part of Serum.
+- 2027-01-01 · `packages/serum/extension_options.blood` and `registerFlag` in `packages/extensions/runtime.blood`: **options that
+  extensions add to the command line**, from pi's `cli/args.ts`, `core/agent-session-services.ts` and `core/extensions/loader.ts`
+  in the npm package of 1.12.0. The tests want what pi answers to the same extension and words.
+  - Different: a word after an option that takes no value is an error. pi drops it without a word, also when it was the prompt.
+  - Different: of two extensions with the same option the second doesn't load, as with tools. pi loads both, and stops as well.
+  - Different: an option's default that changed in the file counts after the extensions load again. pi keeps the earlier one.
+  - Different: `-p --help` prints on stdout. pi prints that on stderr too, as both do with `--mode json`.
