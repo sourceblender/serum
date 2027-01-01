@@ -823,3 +823,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `--timeout` takes whole seconds, a day at most.
   Not here yet: `-l` for the servers of a project, signing in from `/mcp`, and sending the key of one of Serum's own
   logins (`auth`).
+- 2026-12-31 · `packages/ai/model_settings.blood`: sampling fields of a model, from pi's `api/simple-options.ts`
+  (`resolveSamplingParams`) and `core/provider-composer.ts`. `test_data/pi_sampling.jsonl` holds 396 requests of pi's own.
+  Different on purpose: a `stream` other than true is a mistake in `models.json`. pi sends it, can't read the answer, and
+  asks again.
