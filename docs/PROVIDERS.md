@@ -83,7 +83,9 @@ serum auth logout openai               # forgets it. do this first to change acc
   and turns down a made-up login as expected, and that's as far as we got.
 
 in `serum chat`, `/login` does the same: alone it asks how and who, and `/login groq` goes straight to the key. `/logout` shows
-what is saved and forgets the one you pick.
+what is saved and forgets the one you pick. next to each provider it says how it stands: `✓` and where its key comes from,
+`• not configured`, or `• stored key did not resolve` when a saved `!command` or `$NAME` gives nothing. enter the same command
+again and it's run again.
 
 - a saved key goes before the ones in `models.json` and the environment. `serum auth logout groq` forgets it.
 - it's in `~/.serum/agent/auth.json`, as plain text that only you can read. it's the format of Pi's file.

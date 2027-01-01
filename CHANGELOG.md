@@ -12,12 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
-- `/bug` makes a zip file with what helps to find a fault in Serum, without your keys. You choose whether the conversation
-  goes in, or a summary of it, and who gets the file: Serum sends it to nobody.
-  Only for a summary the conversation goes to your model. Without the conversation the words of errors stay out too.
-- When the chat crashed, was killed or lost its terminal, the next start says so.
-- `/debug` or Shift+Ctrl+D writes every row of the chat and the messages to `~/.serum/agent/serum-debug.log`.
-  `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
+- `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
+  Entering the same `!command` again runs it again.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
   model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
@@ -102,9 +98,17 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
   choosing the model and how hard it thinks, summing up, retries, shell commands of your own, and changing to
   another session. It opens without a model too.
+- `/bug` makes a zip file with what helps to find a fault in Serum, without your keys. You choose whether the conversation
+  goes in, or a summary of it, and who gets the file: Serum sends it to nobody.
+  Only for a summary the conversation goes to your model. Without the conversation the words of errors stay out too.
+- When the chat crashed, was killed or lost its terminal, the next start says so.
+- `/debug` or Shift+Ctrl+D writes every row of the chat and the messages to `~/.serum/agent/serum-debug.log`.
+  `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
 
 ### Fixed
 
+- When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
+  Such a reply could end as "Its result doesn't fit".
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
