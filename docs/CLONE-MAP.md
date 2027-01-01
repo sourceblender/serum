@@ -1462,6 +1462,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     don't read what's typed to Serum; git and ssh ask for passwords at the terminal itself. Serum doesn't tell Dropbox and iCloud to
     leave the npm folder alone. Names say `serum` where pi's say `pi`, such as `serum-extensions` in the npm folder's
     `package.json`.
+  - Different: pi installs from an address with a password or token in it, keeps it in settings and prints it. Serum refuses
+    it, for https also a name alone, which can be a token. What's in settings already is shown without it.
   - A package that can't be installed when a run starts is a warning, and the run goes on.
   - Not there yet: themes of packages aren't loaded, and there's no
     `serum config`.
