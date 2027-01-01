@@ -100,11 +100,11 @@ def exercise(kind, binary, output):
                    "multiline home", "multiline end", "multiline ctrl+a", "multiline ctrl+e",
                    "multiline ctrl+u", "multiline ctrl+k"}
         children = {}
-        def start():
+        def start(*extra):
             pid, fd = pty.fork()
             if pid == 0:
                 os.chdir(root)
-                os.execve(cmd[0], cmd, env)
+                os.execve(cmd[0], [*cmd, *extra], env)
             children[pid] = fd
             fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 0, 0))
             seen, alive = wait_screen(fd, 0.8)
@@ -128,6 +128,14 @@ def exercise(kind, binary, output):
             seen, alive = wait_screen(fd, seconds)
             trace.extend(seen)
             return alive
+        def recalled(fd, trace, keys, expected):
+            count = len(requests)
+            send(fd, keys + b"\r", trace, 0.8)
+            assert len(requests) == count + 1, (kind, "missing recalled prompt", expected)
+            value = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"][-1]
+            actual = value[0]["text"] if isinstance(value, list) else value
+            assert actual == expected, (kind, "recall", actual, expected)
+            print(kind, "recalled", actual)
         try:
             pid, fd, trace, alive = start()
             assert alive, trace
@@ -163,11 +171,13 @@ def exercise(kind, binary, output):
                         picker = b"Resume Session" if kind == "pi" else b"Resume a conversation"
                         assert alive and picker in trace and len(requests) == count
                         send(fd, b"\r", trace)
+                        recalled(fd, trace, b"\x1b[A\x1b[A", "xdraft")
+                        count = len(requests)
                         send(fd, b"resumed followup\r", trace)
                         assert len(requests) - count == 1
                         tail = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"][-2:]
                         tail = [content[0]["text"] if isinstance(content, list) else content for content in tail]
-                        assert tail == ["abcdef", "resumed followup"]
+                        assert tail == ["xdraft", "resumed followup"]
                         print(kind, "resume replay", tail)
                     elif command == "/hello-template":
                         assert len(requests) == count + 1
@@ -176,6 +186,13 @@ def exercise(kind, binary, output):
                         print(kind, "template prompt", content)
                 finish(pid, fd)
                 traces[command[1:]] = trace
+                if command == "/resume":
+                    pid, fd, trace, alive = start("--continue")
+                    assert alive, trace
+                    send(fd, b"/model fixture/fixture-model\r", trace, 0.8)
+                    recalled(fd, trace, b"\x1b[A", "resumed followup")
+                    finish(pid, fd)
+                    traces["continue"] = trace
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)
