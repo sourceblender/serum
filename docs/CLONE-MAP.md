@@ -860,6 +860,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `--provider` takes the name as well as the id, in any case.
   - A key that can't be used, or whose `!command` fails, is `not_ready` with `credential_not_available`. pi says
     `invalid` when it can't read such an entry. `invalid` is for a file that can't be read.
+  - Why a `!command` gave nothing never shows the command, here and for every other setting. It may have a secret
+    among its arguments. pi shows it whole.
   - `--no-refresh` also leaves a `!command` alone, unless `--credentials` asks for what it says.
   - `--model` looks in the lists that were saved before, since Serum has no list of its own. With `provider/model` the
     provider is enough.
