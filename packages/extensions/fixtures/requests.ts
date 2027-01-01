@@ -24,6 +24,7 @@ export default function (pi: ExtensionAPI) {
 		const body = payload as Record<string, unknown>;
 		console.log(`request ${body.model}`);
 		if (mode === "body") return { ...body, temperature: 0.5 };
+		if (mode === "bare") return { model: body.model };
 		if (mode === "inside") body.temperature = 0.25;
 		if (mode === "nothing") return null;
 		if (mode === "throws") throw new Error("no request");

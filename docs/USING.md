@@ -258,6 +258,15 @@ pi.on("before_provider_request", ({ payload }) => ({ ...payload, temperature: 0 
 your key isn't in `headers`, but setting `Authorization` replaces it. `after_provider_response` has the status and
 headers of every answer, and `provider_stream_event` each raw piece of it.
 
+an extension can bring skills and prompt files along, too. yours win when two have the same name:
+
+```ts
+pi.on("resources_discover", () => ({
+  skillPaths: [`${import.meta.dirname}/skills`],
+  promptPaths: [`${import.meta.dirname}/prompts`],
+}));
+```
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
