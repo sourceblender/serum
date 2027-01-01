@@ -850,4 +850,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `auth.json` is read before the sign-in begins, since a key that can't be saved stays behind at OpenRouter.
   - The browser always comes back to 127.0.0.1. There is no `PI_OAUTH_CALLBACK_HOST`.
   - A second visit while the code is traded gets no page. pi sends one with a 409.
+  As in pi, a random path tells this sign-in from others, without `state`. pi's comment says that OpenRouter sends none.
+  Its documentation says it does, except after a refusal.
   Not here yet: every other account, `/login`, and choosing between ways to sign in (C163).
