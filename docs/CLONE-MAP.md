@@ -618,6 +618,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `setWidget` with lines, `setTitle`, `setWorkingMessage`, `setWorkingVisible`, `setEditorText` and `pasteToEditor`
     work as in pi. While it works, the chat still says how to cancel. A title
     set when the session starts stays; pi writes its own over it. On a small screen widgets give way to the prompt.
+  - `ctx.ui.editor` (pi `components/extension-editor.ts`) works as in pi, without the external editor.
   - Not here yet: `getEditorText`, widgets that are components, the countdown of `timeout`, `blockedKind`, and the rest
     of `ctx.ui`.
   - Not here yet in `serum chat`: the reasons `new`, `fork` and `reload`, and completion of commands.
