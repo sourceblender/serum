@@ -1702,8 +1702,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
   - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
     each time, where pi draws only its changed blocks.
-  - Not there yet: the theme in `/settings`, `/reload` and changes to a theme file, themes of packages and of the `themes` setting,
+  - Not there yet: `/reload` and changes to a theme file, themes of packages and of the `themes` setting,
     Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
+- 2027-01-01 · `packages/serum/theme_menu.blood`, **the theme in `/settings`**, from `ThemeSubmenu` in pi's
+  `components/settings-selector.ts` at `65caf26a5a`.
+  - Different: `/settings` covers the chat in Serum, so the menu shows a few sample lines in the theme under the cursor.
 - 2027-01-01 · `packages/serum/command_line.blood`, `run.blood`, `terminal_chat.blood`: **one command, as in pi**, from pi's
   `cli/args.ts`, `main.ts`, `cli/initial-message.ts` and `cli/file-processor.ts` at `65caf26a5a`. Plain `serum` is the chat,
   messages and `@files` follow it, and `-p`, a pipe or `--mode json` answer without one. `chat`, `run`, `rpc` and
@@ -1729,6 +1732,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
   confirmations. Serum keeps No as the default and requires the Yes label to be visible
   before a mouse click can accept it. Hidden answer fields expose no cursor targets.
+- 2027-01-01 · `packages/serum/export_colors.blood`, **exported pages in the theme's colors**, from `generateThemeVars` in pi's
+  `core/export-html/index.ts` at `65caf26a5a`. `pi_page_colors.jsonl` has what pi gives its own themes, made-up terminals and made-up files.
+  - Different: without a theme and a word of the terminal about its colors, as in `serum rpc`, pi's page is
+    gray. Serum's has both of pi's themes and is light or dark as the reader's system is.
+  - Different: pi puts what `export` in a theme file says into the page as it is. Serum puts in only what is a color.
+  - Different: what extensions drew keeps the dark theme's colors, so on a light page it stays dark.
 - 2027-01-01 · `packages/serum/terminal_abilities.blood`: **what the terminal can show**, from pi's `tui/terminal-image.ts` at
   `65caf26a5a`. Adapted from [pi-blood's `term_image.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/term_image.blood) at
   `29ad5c4`. It decides on links instead of Blood's `terminal` package, so `FORCE_HYPERLINK` no longer counts.
