@@ -56,6 +56,86 @@ const LOADS: str = "named loads | users loads"
 const ASKED: str = "asked /home/me/code/app print false"
 const ALL: str = "named project users"
 
+/// An extension with options, which says what it has for them when it loads and when it's asked about the project.
+const WITH_OPTIONS: str = r##"
+export default (pi: any) => {
+    pi.registerFlag("plan", { description: "Start in plan mode", type: "boolean", default: false });
+    pi.registerFlag("color", { type: "string" });
+    pi.registerFlag("who", { description: "Whom to greet", type: "string", default: "you" });
+    const now = () => JSON.stringify(["plan", "color", "who", "other"].map((name) => pi.getFlag(name) ?? null));
+    console.log("loads " + now());
+    pi.registerCommand("now", { handler: async () => { console.log("has " + now()); } });
+};
+"##
+
+/// The same as `serum`: what's wrong, or what the extension has before and after.
+fn with_line(line: str, later: bool = false) -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk, cli.Usage } {
+    provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        put("/x/one.ts", WITH_OPTIONS)?
+        std.sys.Fs.make_dir_all(WORK)?
+        provide { std.sys.Stdio.Capture, serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs } {
+            let words = ["-p", "-e", "/x/one.ts"].to_vec()
+            words.append_cloned(line.split("|"))
+            let .Print(options) = read_command_line(words, true, true)? else { return "not a prompt" }
+            if later { options.extension_options = options.extension_options.for_another() }
+            let place = serum.tools.Place { cwd: WORK, home: "/home/me" }
+            let opening = opening_for(options, "print", place, place) catch { NoTalk { message, code } => return "$code $message" }
+            let _ = opening.loaded.extensions.command("/now", .None)
+            let said = std.sys.Stdio.Capture.stderr_text()?.trim().lines()
+            said.append_cloned(opening.warnings)
+            "${options.prompt}: ${std.text.join(said, " | ")}"
+        }
+    }
+}
+
+// The answers are those of pi 1.12.0 with the same extension and words, but for the words after --plan. pi drops them.
+test "options of extensions: they get what the command line says, and Serum knows which there are" {
+    let loads = r#"loads [false,null,"you",null]"#
+    let cases: Vec<(str, str)> = [
+        ("hi", r#"has [false,null,"you",null]"#),
+        ("hi|--plan", r#"has [true,null,"you",null]"#),
+        ("hi|--plan|--color|red|--who=a=b", r#"has [true,"red","a=b",null]"#),
+        ("--color|red|hi|--color=blue", r#"has [false,"blue","you",null]"#),
+        ("--color=|--plan|--|hi", r#"has [true,"","you",null]"#),
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for (line, want) in cases { std.test.assert_eq_str(line, with_line(line)?, "hi: $loads | $want") }
+        let wrong: Vec<(str, str)> = [
+            ("hi|--bogus", "Unknown option: --bogus"),
+            ("hi|--bogus|--nope|x|--plan", "Unknown options: --bogus, --nope"),
+            ("hi|--given-to-extensions|plan", "Unknown option: --given-to-extensions"),
+            ("hi|--who", "Extension flag \"--who\" requires a value"),
+            ("hi|--who|--color|--nope", "Extension flag \"--who\" requires a value\nError: Extension flag \"--color\" requires a value\nError: Unknown option: --nope"),
+            ("--plan|fix it|hi", "--plan takes no value, but \"fix it\" follows it. A prompt goes before it, or after --"),
+        ]
+        for (line, want) in wrong { std.test.assert_eq_str(line, with_line(line)?, "1 Error: $want") }
+        // Another conversation still opens.
+        std.test.assert_eq_str("later", with_line("hi|--plan|--bogus", true)?, "hi: $loads | has [true,null,\"you\",null] | Unknown option: --bogus")
+    }
+}
+
+test "options of extensions: two with one name don't both load, and a default has to fit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let clash = opened_with(Deciding { named: "pi.registerFlag(\"plan\", { type: \"boolean\" });", users: "pi.registerFlag(\"plan\", { type: \"string\" });", project: "none" }) catch { NoTalk { message, .. } => message, error => fail error }
+        assert clash.contains("users.ts\": Flag \"--plan\" conflicts with /x/named.ts")
+        let unfit = opened_with(Deciding { named: "pi.registerFlag(\"plan\", { type: \"boolean\", default: \"yes\" });", project: "none" }) catch { NoTalk { message, .. } => message, error => fail error }
+        assert unfit.contains("Invalid default for flag \"plan\": expected boolean, got string")
+    }
+}
+
+test "options of extensions: the help has them, and says what's wrong first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Stdio.Capture, serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs } {
+            put("/x/one.ts", WITH_OPTIONS)?
+            let .Help(args) = read_command_line(["-e", "/x/one.ts", "--help", "--bogus"], true, true)? else { assert false; return }
+            assert help_for(args)? == 0
+            let (help, said) = (std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+            for want in ["Options from extensions:", "--plan ", "Start in plan mode", "--color <value> ", "From /x/one.ts", "--who <value> ", "serum auth <command>"] { assert help.contains(want) }
+            assert said.contains("Error: Unknown option: --bogus") && !help.contains("given-to-extensions")
+        }
+    }
+}
+
 test "trust: an extension decides about a project before its own extensions load" {
     let (yes, no, either) = (deciding("named", "return { trusted: \"yes\" };"), deciding("named", "return { trusted: \"no\" };"), deciding("named", "return { trusted: \"undecided\", remember: true };"))
     let cases: Vec<(str, Deciding, str)> = [
