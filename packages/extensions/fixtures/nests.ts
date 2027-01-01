@@ -8,6 +8,7 @@ export default function (pi: any) {
 		pi.on(event, ({ toolCallId, toolName, parentToolCallId }: any) => {
 			if (toolName !== "heard") heard.push(`${event.replace("tool_", "").replace("execution_", "")} ${toolCallId}<${parentToolCallId ?? ""}`);
 			if (event === "tool_call" && toolName === "refused") return { block: true, reason: "not today" };
+			if (event === "tool_call" && toolName === "held") return new Promise(() => {});
 			if (event === "tool_result" && toolName === "changed") return { content: [{ type: "text", text: "by a hook" }] };
 		});
 	pi.on("message_end", ({ message }: any) => {
@@ -43,6 +44,14 @@ export default function (pi: any) {
 	};
 	add("slow", "codemode", slow);
 	add("slow_alone", "codemode", slow, { executionMode: "sequential" });
+	add("held", "codemode", async () => text("ran anyway"));
+	// Doesn't care whether it should stop, and wakes up long after that.
+	add("stubborn", "codemode", async (_id: string, _args: any, _signal: any, update: any, ctx: any) => {
+		await wait(2600);
+		update(text("awake"));
+		heard.push(`stubborn woke: ${(await ctx.executeTool("half", { n: 1 })).result.content[0].text}`);
+		return text("at last");
+	});
 	let late: any;
 	const ways: any = {
 		async plain({ tools, executeTool }: any) {
@@ -64,6 +73,9 @@ export default function (pi: any) {
 			return [await all("busy"), await all("lonely"), (await executeTool("nested_lonely")).result.content[0].text];
 		},
 		async left({ executeTool }: any) { executeTool("slow"); await executeTool("half", { n: 3 }); return ["left them"]; },
+		async abandon({ executeTool }: any) { executeTool("stubborn"); await wait(30); return ["left it"]; },
+		async abandon_held({ executeTool }: any) { executeTool("held"); await wait(30); return ["left it"]; },
+		async rests() { await wait(1200); return ["rested"]; },
 		async signal({ executeTool }: any) {
 			const stop = new AbortController();
 			setTimeout(() => stop.abort(), 50);

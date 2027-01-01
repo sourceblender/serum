@@ -813,7 +813,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `_executeNestedToolCall` in `core/agent-session.ts`): `ctx.executeTool` and `ctx.tools`. A script's calls go the same
   way, so their events and their record are the same. One loop around the model's call serves all those below it,
   however deep. Ten conversations were compared with pi 1.12.0. Different:
-  - A call that a tool left behind is stopped when the tool is done, and the reply goes on once it has stopped. In pi it
+  - A call that a tool left behind is stopped when the tool is done, and the reply goes on once it has stopped, or after two
+    seconds without it: an extension can ignore that it should stop. In pi it
     runs on beside the reply. The record says `unfinished` in both.
   - Calls that start side by side may reach `tool_call` in another order than they were made.
   - A tool that is over can't call others with the `ctx` it kept. It gets an error as the result.

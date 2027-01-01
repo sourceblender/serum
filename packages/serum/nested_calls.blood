@@ -256,6 +256,7 @@ layer Tools.Nesting(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, extension
         let over: std.sync.Channel<()> = std.sync.Channel.unbounded()
         let ending = over.sink()
         let jobs: std.sync.Channel<NestedJob> = std.sync.Channel.unbounded()
+        let served: std.sync.Channel<()> = std.sync.Channel.unbounded()
         let notes: Option<serum.agent.NestedCalls> = .None
         let result = scope {
             let running: std.tasks.Task<std.Result<serum.agent.AgentToolResult, serum.agent.ToolError>, std.tasks.NoError> = fork {
@@ -266,6 +267,7 @@ layer Tools.Nesting(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, extension
                 result
             }
             let handles: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
+            let open: u64 = 0
             let runs = true
             while runs {
                 if over.recv_timeout(NESTED_LOOK_NS) is .Err(why) && why is .Closed { runs = false }
@@ -275,12 +277,20 @@ layer Tools.Nesting(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, extension
                     if runs {
                         let (tools, late) = room.with_mutex { shared => (shared.reached.clone(), shared.late.clone()) }
                         let _ = jobs.try_send(NestedJob { call: nested, tools: in_reach(tools, late).tools, ask: ask.id })
-                        handles.push(fork { serve_nested(jobs, room, extensions, token, out) })
+                        open += 1
+                        handles.push(fork {
+                            serve_nested(jobs, room, extensions, token, out)
+                            let _ = served.try_send(())
+                        })
                     }
                 }
             }
             notes = room.with_mutex { mut all => all.nest.take(call.id) }
             stop.cancel()
+            let patience = std.sys.Clock.now() + LEFT_BEHIND_NS
+            while open > 0 {
+                if served.recv_timeout(NESTED_LOOK_NS) is .Ok(_) { open -= 1 } else { give_up_on(extensions, call.id, patience) }
+            }
             handles.drain_with { move handle => std.tasks.Task.join_ok(move handle) }
             std.tasks.Task.join_ok(move running)
         }
@@ -288,12 +298,21 @@ layer Tools.Nesting(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, extension
         std.sync.Sink.release(move ending)
         std.sync.Channel.release(move over)
         std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move served)
         std.tasks.CancelSource.close(move stop)
         with_notes(result, notes)?
     }
 }
 
 const NESTED_LOOK_NS: u64 = 2_000_000
+/// How long a call that was left behind has to stop. Stopping a stubborn program takes a second.
+const LEFT_BEHIND_NS: u64 = 2_000_000_000
+
+/// Stops waiting for what the tool call `id` left behind when that hasn't stopped by `patience`. Only the code of an
+/// extension can ignore that it should.
+fn give_up_on(extensions: serum.extensions.Extensions, id: str, patience: u64) needs { serum.extensions.Engine, std.sys.Clock } {
+    if std.sys.Clock.now() >= patience { extensions.leave(id) }
+}
 
 struct NestedJob {
     call: serum.agent.ToolCall,

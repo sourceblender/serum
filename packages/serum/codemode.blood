@@ -145,7 +145,7 @@ fn was_stopped(signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.
 
 /// Runs scripts, which can call the tools in `room`. What they call goes through the hooks like a call of the model, so
 /// this layer comes after them.
-layer Tools.Scripted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
+layer Tools.Scripted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>, extensions: serum.extensions.Extensions): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
         serum.agent.Tools.prepare_arguments(tool_name, args)
     }
@@ -173,7 +173,7 @@ layer Tools.Scripted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: st
         let source = serum.extensions.Source.read(saved_text(args, "code")) catch {
             serum.extensions.BadSource { message } => fail serum.agent.ToolError { message },
         }
-        run_script(call.id, source, others, late, room, asks, signal, updates)
+        run_script(call.id, source, others, late, room, asks, extensions, signal, updates)
     }
 }
 
@@ -231,6 +231,7 @@ fn run_script(
     late: LateServers,
     room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
     asks: std.sync.Sink<LoopAsk>,
+    extensions: serum.extensions.Extensions,
     signal: Option<std.tasks.CancelToken>,
     updates: serum.agent.ToolUpdates,
 ) -> serum.agent.AgentToolResult needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
@@ -272,7 +273,7 @@ fn run_script(
         store: store.text(),
         pending: within.starting.map { one => one.space.name.clone() },
     }
-    let (said, end) = drive_script(call_id, timed, reach, mut within, late, room, signal, updates, mut calls)
+    let (said, end) = drive_script(call_id, timed, reach, mut within, late, room, extensions, signal, updates, mut calls)
     room.with_mutex { mut all => all.running -= 1 }
 
     for call in mut calls {
@@ -320,6 +321,7 @@ fn drive_script(
     mut within: InReach,
     late: LateServers,
     room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
+    extensions: serum.extensions.Extensions,
     signal: Option<std.tasks.CancelToken>,
     updates: serum.agent.ToolUpdates,
     mut calls: Vec<NestedCall>,
@@ -436,10 +438,16 @@ fn drive_script(
         }
         // What still runs is of no use any more.
         stop.cancel()
-        handles.drain_with { move handle => std.tasks.Task.join_ok(move handle) }
-        while done.try_recv() is .Ok(made) {
-            end_call(mut calls[made.at], made)
+        let patience = std.sys.Clock.now() + LEFT_BEHIND_NS
+        while !open.is_empty() {
+            if done.recv_timeout(SCRIPT_LOOK_NS) is .Ok(made) {
+                open = open.filter { one => one.at != made.at }
+                end_call(mut calls[made.at], made)
+            } else {
+                give_up_on(extensions, call_id, patience)
+            }
         }
+        handles.drain_with { move handle => std.tasks.Task.join_ok(move handle) }
         std.sync.Channel.close(answers)
         std.tasks.Task.join_ok(move playing)
     }
