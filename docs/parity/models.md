@@ -675,9 +675,9 @@ See [README.md](README.md) for how to read and update a row.
 | M520 | matched | One-hour cache writes are priced at twice the input rate | - | ai/anthropic-cache-write-1h-cost, ai/bedrock-cache-write-1h-cost | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M521 | matched | Total tokens equal the sum of input, output and cache tokens | custom-provider.md:206 | ai/total-tokens | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`: replies, all three APIs |
 | M522 | matched | OpenRouter's billed cost replaces the catalog price, including BYOK upstream cost | - | ai/openrouter-cost, ai/openai-completions-provider-stream-event, ai/openrouter-cache-write-repro | the repro test is live; side by side with pi, 13,500 random cases; a varied 65 in routers_tests.blood |
-| M523 | todo | Session totals include tool, summary, cache-warming and extension usage | models.md:158 | ca/agent-session-stats, ca/usage-totals, ca/suite/agent-session-extension-usage | - |
-| M524 | todo | The footer shows cost and cache hit rate and marks subscription usage | - | ca/footer-width | - |
-| M525 | todo | Pi detects prompt-cache misses and reports wasted tokens and cost | - | ca/cache-stats | - |
+| M523 | matched | Session totals include tool, summary, cache-warming and extension usage | models.md:158 | ca/agent-session-stats, ca/usage-totals, ca/suite/agent-session-extension-usage | sessions/totals_tests, serum/usage_tests |
+| M524 | matched | The footer shows cost and cache hit rate and marks subscription usage | - | ca/footer-width | serum/footer_tests; 150 cases from pi. Radius billing is M97 |
+| M525 | matched | Pi detects prompt-cache misses and reports wasted tokens and cost | - | ca/cache-stats | serum/cache_notices_tests, sessions/totals_tests; 45 sessions with pi's answers |
 
 ## Schema library
 
