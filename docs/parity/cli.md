@@ -471,7 +471,7 @@ See [README.md](README.md) for how to read and update a row.
 | C361 | todo | `tuiMode` is fullscreen (default) or regular. | settings.md:94, usage.md:84 | ca/settings-manager, ca/interactive-tui | - |
 | C362 | todo | `fullscreenExitOutput` prints the transcript (default) or a resume hint when fullscreen exits. | settings.md:94 | ca/interactive-tui, ca/settings-manager | - |
 | C363 | todo | `fullscreenScrollbar` is auto (default), always or hidden. | settings.md:94 | ca/settings-manager, ca/settings-selector | - |
-| C364 | todo | `fullscreenCopyOnSelect` copies selected text automatically, default true. | settings.md:94 | ca/interactive-tui, ca/settings-manager | - |
+| C364 | matched | `fullscreenCopyOnSelect` copies selected text automatically, default true. | settings.md:94 | ca/interactive-tui, ca/settings-manager | `transcript_selection_tests.blood`. Default and manual mode verified in paired Pi and Serum terminals. |
 | C365 | todo | `fullscreenWheelScrollLines` sets 1 to 100 lines per wheel event, or auto (default). | settings.md:94 | ca/settings-manager, ca/settings-selector, ca/config-schemas | Alt+wheel moves five times as far |
 | C366 | matched | `editorPaddingX` sets editor padding from 0 to 3, default 0. | settings.md:94 | - | Paired PTYs set padding to 1. Bounds in editor_settings_tests.blood and prompt insets in terminal_chat.blood. |
 | C367 | todo | `outputPad` sets transcript padding to 0 or 1, default 1. | settings.md:94 | ca/output-pad, ca/settings-manager | - |

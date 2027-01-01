@@ -61,6 +61,9 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Move over or delete a paste marker in one keystroke. Undo restores the full paste,
   even when deleting an earlier marker renumbers the rest.
 - Up and Down remember the prompt column across short lines and wrapped rows.
+- Drag across the transcript to select text. Double-click a word or triple-click a line.
+  Hold the pointer at an edge to scroll. Selection copies automatically unless you set
+  `fullscreenCopyOnSelect` to false, in which case Ctrl+X copies the selection.
 - Copy the last assistant reply with `/copy` or Ctrl+X. Empty failed or interrupted replies leave the previous answer available.
 - Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
   `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
