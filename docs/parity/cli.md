@@ -47,8 +47,8 @@ See [README.md](README.md) for how to read and update a row.
 | C27 | todo | `/reload` applies manual changes to settings, keybindings, instructions and resources. | configuration.md:7 | ca/settings-manager, ca/suite/regressions/2753-reload-stale-resource-settings | Stated in the configuration.md introduction, above its first heading |
 | C28 | todo | `/new`, `/resume`, `/name` and `/session` start, open, name and describe a session. | usage.md:55, quickstart.md:90 | - | - |
 | C29 | todo | `/tree`, `/fork`, `/clone` and `/compact` branch, copy or shorten the conversation. | usage.md:55 | - | - |
-| C30 | todo | `!command` runs a shell command and adds its output to the conversation. | usage.md:68 | ca/suite/agent-session-bash-persistence | - |
-| C31 | todo | `!!command` runs a shell command without sending its output to the model. | usage.md:68 | - | - |
+| C30 | matched | `!command` runs a shell command and adds its output to the conversation. | usage.md:68 | ca/suite/agent-session-bash-persistence | Typed into Pi 1.12.0 and Serum in a real terminal; the model got the same. serum/chat_shell_tests. While an answer runs the chat has no prompt yet |
+| C31 | matched | `!!command` runs a shell command without sending its output to the model. | usage.md:68 | - | Typed into Pi 1.12.0 and Serum in a real terminal; the model got the same. serum/chat_shell_tests. While an answer runs the chat has no prompt yet |
 | C32 | matched | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | `reply_copy_tests`, as in T18 and T118 |
 | C33 | todo | `/hotkeys` lists the shortcuts active in the session. | usage.md:84 | - | - |
 | C34 | todo | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | The file can contain secrets |
@@ -289,7 +289,7 @@ See [README.md](README.md) for how to read and update a row.
 | C214 | todo | `summarization_retry_scheduled` announces a delayed retry of a compaction or branch summary. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
 | C215 | todo | `summarization_retry_attempt_start` carries source compaction or branchSummary, and the reason for compactions. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
 | C216 | todo | `summarization_retry_finished` closes the summary retry. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
-| C217 | todo | `bash_execution_update` streams all output of an RPC bash command, repeating the command ID. | json.md:182, rpc.md:35 | ca/suite/agent-session-bash-persistence | The test covers the session event, not the RPC ID |
+| C217 | matched | `bash_execution_update` streams all output of an RPC bash command, repeating the command ID. | json.md:182, rpc.md:35 | ca/suite/agent-session-bash-persistence | chat_shell_tests, rpc_bash_tests; typed into Pi and Serum |
 | C218 | matched | `extension_error` reports the extension path, event and error when a handler throws in RPC mode. | json.md:182 | ca/suite/regressions/9068-user-bash-fail-closed | Pi 1.12.0 and Serum side by side with an extension in which every handler, command and tool hook throws: the same path, event and error each time. serum/rpc_beside_tests "RPC: what goes wrong in an extension is told with its path and the event, as in pi" |
 
 ## Message types
@@ -306,7 +306,7 @@ See [README.md](README.md) for how to read and update a row.
 | C226 | todo | Assistant messages record api, provider, model, usage and a stopReason of pending, stop, length, toolUse, error, aborted or deferred. | message-types.md:119 | - | pending is never saved to the session file |
 | C227 | todo | A deferred assistant message carries a handle with provider, model, ID, expiry and poll delay. | message-types.md:119 | - | - |
 | C228 | matched | Tool results carry details, isError, optional nested usage and bounded records of nested tool calls. | message-types.md:161 | ca/agent-session-stats | `packages/serum/nested_calls.blood` |
-| C229 | todo | bashExecution messages hold command, output, exit code and truncation details, and become user text unless excludeFromContext is set. | message-types.md:200 | ca/rpc, ca/output-file-failures | rpc.test.ts needs an Anthropic key |
+| C229 | matched | bashExecution messages hold command, output, exit code and truncation details, and become user text unless excludeFromContext is set. | message-types.md:200 | ca/rpc, ca/output-file-failures | chat_shell_tests, rpc_bash_tests |
 | C230 | todo | custom messages from extensions reach the model as user content, with `display` controlling rendering and `details` kept local. | message-types.md:221 | - | - |
 | C231 | todo | branchSummary messages are built from saved branch_summary entries. | message-types.md:238 | - | - |
 | C232 | todo | compactionSummary messages are built from saved compaction entries with tokensBefore. | message-types.md:251 | - | - |
