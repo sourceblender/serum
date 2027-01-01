@@ -17,7 +17,7 @@ See [README.md](README.md) for how to read and update a row.
 | T7 | todo | `/logout` opens a picker to remove stored provider authentication. | slash-commands.md:7 | - | no test found for the interactive picker (auth-logout.test.ts covers the CLI) |
 | T8 | todo | `/llama` manages models on the configured llama.cpp router: list, search Hugging Face, download, load. | slash-commands.md:7 | ca/llama-extension, ca/llama-ui | provided by a bundled extension, not the built-in command table; needs a llama.cpp router |
 | T9 | todo | `/new` starts a new session. | slash-commands.md:19 | - | tests cover session replacement, not the command |
-| T10 | todo | `/resume` opens the session picker to resume another session. | slash-commands.md:19 | ca/session-selector-selection, ca/session-selector-rename, ca/interactive-mode-resume-missing-cwd | - |
+| T10 | matched | `/resume` opens the session picker to resume another session. | slash-commands.md:19 | ca/session-selector-selection, ca/session-selector-rename, ca/interactive-mode-resume-missing-cwd | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: the picker opens without a model request, and the next prompt uses the selected history. |
 | T11 | todo | `/name [name]` sets the session display name, or shows the current one when omitted. | slash-commands.md:19 | ca/suite/regressions/5996-session-name-newlines | newlines are stripped from names |
 | T12 | todo | `/session` shows current session information and statistics (tokens, cost, context use). | slash-commands.md:19 | ca/agent-session-stats | test covers the statistics, not the screen |
 | T13 | matched | `/tree` opens the session tree navigator. | slash-commands.md:19 | ca/tree-selector, ca/interactive-mode-tree-navigation | - |
@@ -36,7 +36,7 @@ See [README.md](README.md) for how to read and update a row.
 | T26 | todo | `/changelog` shows changelog entries. | slash-commands.md:44 | ca/changelog | test covers parsing and link rewriting, not the command |
 | T27 | todo | `/quit` quits Pi. | slash-commands.md:44 | ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
 | T28 | todo | Extensions register commands with their own arguments and argument completion. | slash-commands.md:55 | tui/editor, ca/interactive-mode-status | invalid completion results are ignored |
-| T29 | todo | Each prompt template is a command under its template name. | slash-commands.md:55 | - | loading is covered by prompt-templates.test.ts in another lane |
+| T29 | matched | Each prompt template is a command under its template name. | slash-commands.md:55 | - | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: a named prompt template expands to the same provider input. |
 | T30 | todo | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | - |
 | T31 | todo | Undocumented `/debug` (also Shift+Ctrl+D anywhere) writes every rendered line with its width plus the agent messages to a debug log file. | - | - | source only: interactive-mode.ts handleDebugCommand |
 | T32 | todo | Undocumented easter-egg commands `/arminsayshi` and `/dementedelves` play an animation or print an announcement. | - | ca/easter-egg-radius | source only; the test covers the related Radius animation, whose `/radius` command is switched off |
@@ -71,8 +71,8 @@ See [README.md](README.md) for how to read and update a row.
 | T51 | todo | `tui.editor.cursorRight` (`right`, `ctrl+f`) moves the cursor right. | keybindings.md:47 | tui/editor | tests press the arrow only |
 | T52 | todo | `tui.editor.cursorWordLeft` (`alt+left`, `ctrl+left`, `alt+b`) moves one word left. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
 | T53 | todo | `tui.editor.cursorWordRight` (`alt+right`, `ctrl+right`, `alt+f`) moves one word right. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
-| T54 | todo | `tui.editor.cursorLineStart` (`home`, `ctrl+a`) moves to the line start. | keybindings.md:47 | tui/editor, tui/keybindings | - |
-| T55 | todo | `tui.editor.cursorLineEnd` (`end`, `ctrl+e`) moves to the line end. | keybindings.md:47 | tui/editor, tui/keybindings | - |
+| T54 | matched | `tui.editor.cursorLineStart` (`home`, `ctrl+a`) moves to the line start. | keybindings.md:47 | tui/editor, tui/keybindings | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Home and Ctrl+A move to the current line start, including in multiline input. |
+| T55 | matched | `tui.editor.cursorLineEnd` (`end`, `ctrl+e`) moves to the line end. | keybindings.md:47 | tui/editor, tui/keybindings | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: End and Ctrl+E move to the current line end, including in multiline input. |
 | T56 | todo | `tui.editor.jumpForward` (`ctrl+]`) waits for a character and jumps forward to it, across lines, case-sensitively; pressing it again or Escape cancels. | keybindings.md:47 | tui/editor | - |
 | T57 | todo | `tui.editor.jumpBackward` (`ctrl+alt+]`) waits for a character and jumps backward to it. | keybindings.md:47 | tui/editor | - |
 | T58 | todo | `tui.editor.pageUp` (`pageUp`, `ctrl+pageUp`) scrolls the editor up by a page. | keybindings.md:47 | tui/keybindings | test covers the default keys only; fullscreen takes plain pageUp |
@@ -81,8 +81,8 @@ See [README.md](README.md) for how to read and update a row.
 | T61 | todo | `tui.editor.deleteCharForward` (`delete`, `shift+delete`, `ctrl+d`) deletes the character after the cursor. | keybindings.md:47 | tui/editor, tui/input | `ctrl+d` exits when the editor is empty |
 | T62 | todo | `tui.editor.deleteWordBackward` (`ctrl+w`, `alt+backspace`) deletes the word before the cursor. | keybindings.md:47 | tui/editor, tui/input | - |
 | T63 | todo | `tui.editor.deleteWordForward` (`alt+d`, `alt+delete`) deletes the word after the cursor; at a line end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | - |
-| T64 | todo | `tui.editor.deleteToLineStart` (`ctrl+u`) deletes to the line start. | keybindings.md:47 | tui/editor, tui/input | - |
-| T65 | todo | `tui.editor.deleteToLineEnd` (`ctrl+k`) deletes to the line end; at the end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | - |
+| T64 | matched | `tui.editor.deleteToLineStart` (`ctrl+u`) deletes to the line start. | keybindings.md:47 | tui/editor, tui/input | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Ctrl+U removes only the text before the cursor on the current line. |
+| T65 | matched | `tui.editor.deleteToLineEnd` (`ctrl+k`) deletes to the line end; at the end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Ctrl+K deletes to the line end and joins with the next line when already at the end. |
 | T66 | todo | `tui.editor.yank` (`ctrl+y`) pastes the most recently deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T67 | todo | `tui.editor.yankPop` (`alt+y`) right after a yank cycles through older deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | - |
