@@ -138,6 +138,7 @@ to have another set in every conversation, put it in your settings, below. the f
 
 | Setting | What it does | Without it |
 |---|---|---|
+| `enabledModels` | the models you choose between. a new conversation starts with your default model if it's one of them, or else with the first. names, or patterns such as `groq/*` and `*sonnet*:high`. `--models a,b` does it for one time, and `--models ""` means all | all of them |
 | `defaultProvider`, `defaultModel` | the model a new conversation starts with. both or neither. `--model` and `LITELLM_MODEL` go first | the first provider you have a key for |
 | `defaultThinkingLevel` | how hard a model thinks, if it's known to think | `medium` |
 | `modelThinkingLevels` | the same for one model, by `provider/id` | none |
