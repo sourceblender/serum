@@ -340,6 +340,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Entries without an ID, or that aren't objects, are left out of the tree. Parents that form a circle end
     the branch, where pi never returns.
   - A line nested deeper than 256 levels counts as damaged.
+- 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
+  matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
   **`serum run` saves and resumes** (pi `core/session-manager.ts` `list`, `listAll` and `findById`,
   `core/messages.ts` `convertToLlm`, `main.ts` `createSessionManager`). Adapted from
@@ -532,6 +534,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     events, `tool_call`, `tool_result` and `context`. The same extension in pi 1.12.0 and Serum, against the same
     scripted model, heard the same 19 events in the same order. pi's `permission-gate.ts` runs unchanged. The loop
     waits for earlier events to be heard before it asks for a tool call, a result or a request, as pi does.
+  - Content that isn't a list (pi `test/suite/lax-message-content.test.ts`): `null` or nothing is an empty list, and a
+    field that a `tool_result` handler makes `null` stays what the tool said, but for `structuredContent`. Different: plain text counts as text, in a
+    reply of an old session and from a tool. pi 1.12.0 fails on it or loses it. An unknown block is always left out,
+    where pi sends it to chat models as an image without data.
   - `pi.exec` (pi `core/exec.ts`), timers, `AbortController`, `console` and the `signal` of a tool and of `ctx`. Twelve
     calls in pi 1.12.0 and Serum gave the same answers, but for a missing program: Node says `EACCES` when a folder
     of `PATH` can't be read, and Serum always `ENOENT`.
