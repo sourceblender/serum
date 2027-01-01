@@ -201,8 +201,14 @@ serum run --no-approve "what does this repo do?"
 
 `defaultProjectTrust` in your own `settings.json` is for projects without an answer: `"ask"`, `"always"` or `"never"`.
 
-two things don't wait for your answer, as in pi: `AGENTS.md` and its kin, and the `sessionDir` of the project's
-settings. and trust isn't a sandbox: the model's tools can do what you can, trusted or not.
+two things don't wait for your answer, as in pi, and `--no-approve` doesn't stop them either:
+
+- `AGENTS.md` and its kin.
+- the `sessionDir` of the project's settings. so a project you don't trust can still choose the folder your conversations
+  are written to, and that can be a folder others can read. to choose it yourself, use `--session-dir` or set
+  `SERUM_CODING_AGENT_SESSION_DIR`: both go before the project's.
+
+and trust isn't a sandbox: the model's tools can do what you can, trusted or not.
 
 ## tell it how you work
 

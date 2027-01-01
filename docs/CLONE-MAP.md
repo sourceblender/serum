@@ -1318,6 +1318,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   changes recorded from pi's own code.
   - Different: the chat asks with a numbered list before its screen opens, where pi has a selector. `trust.json` keeps the
     order of the answers, where pi sorts it. A `trust.json` that can't be read means no trust and a warning, where pi stops.
+  - Remembered while the chat runs: only an answer that isn't saved. Each conversation that opens looks at the project and
+    at `trust.json` again. pi remembers every decision it made about a project with files to trust.
   - Not there yet: `/trust`, the `project_trust` event and `ctx.isProjectTrusted()`, and a project's extensions, themes and
     packages.
 - 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
