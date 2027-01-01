@@ -1,0 +1,98 @@
+name: Release
+
+# Builds Serum for each platform, and installs and updates it there in a temporary home. Started by hand on `main` it also
+# drafts a release of the version in packages/serum/update.blood. Nobody can install that before it's published, which
+# is a button on the draft. docs/RELEASING.md has the steps.
+on:
+  workflow_dispatch:
+  # What goes into an install, so that it can't break unnoticed. The code has its tests in ci.yml.
+  pull_request:
+    paths:
+      - install.sh
+      - scripts/package_release.sh
+      - scripts/try_install.py
+      - packages/serum/update.blood
+      - workspace.blood
+      - .github/actions/setup-blood/**
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64, runner: macos-15 }
+          # Debian 12, because a program runs only where glibc is as new as where it was built.
+          - { platform: linux-x64, runner: ubuntu-latest, container: "debian:12" }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm, container: "debian:12" }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 45
+    steps:
+      - name: Install Clang and the rest
+        if: matrix.container
+        run: |
+          apt-get update -q
+          apt-get install -yq ca-certificates clang-16 curl git lld-16 python3
+          for tool in clang clang++ ld.lld; do ln -s "$(command -v "$tool-16")" "/usr/local/bin/$tool"; done
+
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-blood
+
+      - name: Build and pack
+        run: |
+          scripts/package_release.sh dist
+          tar -tvzf dist/*.tar.gz
+
+      - name: Install, update and uninstall it
+        run: python3 scripts/try_install.py dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Draft the release
+        run: |
+          version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' packages/serum/update.blood)
+          cd dist
+          for platform in macos-arm64 linux-x64 linux-arm64; do test -f "serum-$version-$platform.tar.gz"; done
+          sha256sum serum-*.tar.gz | tee SHA256SUMS
+          # Its section of the changelog, without the heading.
+          awk -v heading="## [$version]" 'index($0, "## [") == 1 { on = index($0, heading) == 1; next } on' ../CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no section for $version" >&2; exit 1; }
+          case "$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null || true)" in
+            false) echo "$version is out already. Change VERSION in packages/serum/update.blood" >&2; exit 1 ;;
+            true) gh release delete "v$version" --yes ;;
+          esac
+          # `serum update` only offers what isn't marked as a pre-release.
+          case "$version" in *-*) early=--prerelease ;; *) early= ;; esac
+          gh release create "v$version" --draft $early --target "$GITHUB_SHA" --title "Serum $version" \
+            --notes-file "$RUNNER_TEMP/notes.md" serum-*.tar.gz SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"

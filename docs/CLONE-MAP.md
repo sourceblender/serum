@@ -1407,6 +1407,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
   pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
   and terminal height. The Blood text field still scrolls long lines horizontally.
+- 2027-01-01 · `install.sh` and `packages/serum/update.blood`, **installs and updates** (C1, C4, C124, C127, C147, C152–C154, C156, C430),
+  from pi's `package-manager-cli.ts` and `utils/version-check.ts` at `65caf26a5a` and its installer's layout: releases side by
+  side under `<agent>/install/releases`, a marker file, a lock, and a try of the new one before the switch.
+  - Different: a release is one program, so pi's npm step is a download with a SHA-256. `bin/serum` is a link, where pi has a
+    launcher script and a `current-version` file. `serum update` runs the `install.sh` of its own release, so there's one
+    implementation. The newest version comes from the address that GitHub's `releases/latest` leads to, not from a service
+    of ours, so a release has no note to show.
+  - Different: the installer asks nothing and edits no shell profile. It prints the line to add. A chat looks for a new
+    version only in an install: a serum built from source is usually newer than any release.
+  - Not there yet: Windows, `SERUM_SELF_UPDATE_COMMAND` and `selfUpdateCommand` (C155), and everything about packages.
 - 2027-01-01 · Legacy keybindings (T41). The 59 aliases from pi-blood’s
   keybindings_migration.blood at 29ad5c4 agree with Pi’s core/keybindings.ts at
   65caf26a5a. Serum keeps the file’s key order and indentation when migrating
