@@ -15,7 +15,14 @@ import termios
 import threading
 import time
 
+PAGE_DRAFT = b"00\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10"
 KEYS = {
+    "page up": (PAGE_DRAFT + b"\x1b[5~X\r", PAGE_DRAFT.decode()+"X"),
+    "page down": (PAGE_DRAFT + b"\x1b[5;5~\x1b[5;5~\x1b[6~X\r", PAGE_DRAFT.decode().replace("00", "00X")),
+    "page ctrl up": (PAGE_DRAFT + b"\x1b[5;5~X\r", PAGE_DRAFT.decode().replace("02", "02X")),
+    "page ctrl down": (PAGE_DRAFT + b"\x1b[5;5~\x1b[5;5~\x1b[6;5~X\r", PAGE_DRAFT.decode().replace("08", "08X")),
+    "page wrapped": (b"\x1b[200~"+b"a"*203+b"\n1\n2\n3\n4\n5\n6\n77\x1b[201~\x1b[5;5~X\r",
+                     "a"*101+"X"+"a"*102+"\n1\n2\n3\n4\n5\n6\n77"),
     "left": (b"ac\x1b[Db\r", "abc"), "ctrl+b": (b"ac\x02b\r", "abc"),
     "right": (b"ac\x1b[D\x1b[Db\x1b[Cx\r", "baxc"), "ctrl+f": (b"ac\x02\x02b\x06x\r", "baxc"),
     "home": (b"bc\x1b[Ha\r", "abc"), "ctrl+a": (b"bc\x01a\r", "abc"),
@@ -40,6 +47,14 @@ KEYS = {
     "underscore kill": (b"keep-_\x17\r", "keep"),
     "undo": (b"hello world\x1b[45;5u\r", "hello"),
     "undo paste": (b"hello\x1b[200~ world\x1b[201~\x1b[45;5u\r", "hello"),
+    "jump DEL": (b"ab\x1d\x7fX\r", "abX"),
+    "jump Kitty Backspace": (b"ab\x1d\x1b[127uX\r", "aX"),
+    "jump mixed Backspace": (b"abc\x7f\x1d\x1b[127u\x1d\x7fX\r", "aX"),
+    "jump forward": (b"hello world\x01\x1do\x1doX\r", "hello wXorld"),
+    "jump backward": (b"abc\ndef\x1b\x1dbX\r", "aXbc\ndef"),
+    "jump miss": (b"abc\x01\x1dBX\r", "Xabc"),
+    "jump cancel": (b"abc\x01\x1d\x1db\r", "babc"),
+    "jump kitty": (b"hello world\x1b[93;7uoX\r", "hello wXorld"),
     "word left": (b"one two\x1bbx\r", "one xtwo"),
     "word right": (b"one two\x01\x1bfx\r", "onex two"),
     "ctrl+left": (b"one two\x1b[1;5Dx\r", "one xtwo"),
@@ -122,7 +137,10 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"typed folder", "typed dot", "tab folder", "exact command", "backspace command", "later slash",
+        matched = {"page wrapped", "page up", "page down", "page ctrl up", "page ctrl down",
+                   "jump DEL", "jump Kitty Backspace", "jump mixed Backspace",
+                   "jump forward", "jump backward", "jump miss", "jump cancel", "jump kitty",
+                   "typed folder", "typed dot", "tab folder", "exact command", "backspace command", "later slash",
                    "tab file", "at file", "undo completion", "undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
                    "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
                    "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",

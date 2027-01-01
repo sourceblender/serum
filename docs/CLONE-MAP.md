@@ -1136,14 +1136,29 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
   `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
   before and after a change went to the same places with the same keys and headers.
-  - Not there yet: a complete `Provider`, `oauth`, `streamSimple`, `refreshModels`, `images` and `classifiers`. Serum says so and
-    changes nothing.
+  - Not there yet: a complete `Provider`, `oauth`, `refreshModels`, `images` and `classifiers`. Serum says so and changes nothing.
   - Different: `apiKey: ""` is no key, as in `models.json`. pi sends such requests without one.
   - Different: a provider that loses its key stops being available at once. pi offers its models until it next looks.
   - Different: `getAll()` leaves out the built-in providers without a key. Those of `models.json` and extensions are in it.
   - Different: `--model` with a provider whose key isn't set says "not found", where pi says "No API key found".
   - Different: `litellm` can't be registered, as in `models.json`. An unknown `api` is an error at once, where pi fails later.
   - Serum ties a saved key to an address. One that an extension gives counts as agreed to: its code can read the key anyway.
+- 2027-01-01 · `packages/serum/own_streams.blood`, `packages/extensions/pi_ai.blood`, and `streamSimple` and the built-in APIs in
+  `packages/extensions/runtime.blood`: **providers that talk to their models by themselves**, from pi's
+  `core/provider-composer.ts`, and `models.ts`, `utils/` and `api/` of its `packages/ai`. `own_streams.ts` ran in real pi 1.12.0
+  and here, 18 runs with the same events, results and requests (`test_data/pi_own_streams.txt`).
+  - Different: a stream that is closed with neither `done` nor `error` ends the reply with an error. pi waits for ever.
+  - Different: what came of a reply is kept when its last word doesn't come: the result never does, or fails, or the stream breaks.
+    It's an aborted reply after a stop, and one with an error otherwise. pi waits for ever, or ends with an empty reply.
+  - Different: only the first `start` counts, and nothing before it. pi shows a second one as another message.
+  - Different: the options are those that pi documents. In pi the loop's own ones (`afterToolCall`, `identity`, …) are in there, too.
+  - Different: a request that an extension makes through `ctx.modelRegistry` has a `signal`, `headers` and time limits as well.
+  - Different: `message_start` has no content yet. In pi it has all that came by the time it's written, as it's the same object.
+  - Different: with `systemPrompt` in the context, `openAICompletionsApi().streamSimple()` and the others send it. pi only does so in
+    `streamSimple()` of `pi-ai/compat`, and here leaves it out without a word.
+  - Different: an error from a built-in API has Serum's words ("HTTP 402 from the provider: …").
+  - Not there yet: `parseStreamingJson` and `ToolCallArgumentsStream`, `createProvider` and `createModels`, and settings for a
+    built-in API, such as `anthropicMessagesApi({ … })`. A login that Serum signs with (AWS, Google) isn't passed on.
 - 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
   `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
   `core/agent-session.ts`. `routers.ts` ran in real pi 1.12.0 and here, 20 runs with the same words, requests and saved state
@@ -1163,6 +1178,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Not there yet: "Cache Warming" in `/session`, as Serum has no cache warming, the mark for pay-as-you-go accounts, which
     only Radius has in pi, and `xp` for experimental features.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
+  - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
+  - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end. Different: in an
+    unattended `serum run` such a tool waits until Ctrl+C. `pi -p` ends at once, without an answer.
 - 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
   - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
@@ -1358,3 +1376,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
   (29ad5c4) as a reference. Other preferences and submenus remain open.
+- 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
+  pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
+  and terminal height. The Blood text field still scrolls long lines horizontally.
