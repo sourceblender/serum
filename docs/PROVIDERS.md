@@ -77,6 +77,9 @@ serum auth logout openai               # forgets it. do this first to change acc
 - OpenAI offers this for programs that run on your own machine. nobody has signed in with a real plan yet: OpenAI takes our sign-in page
   and turns down a made-up login as expected, and that's as far as we got.
 
+in `serum chat`, `/login` does the same: alone it asks how and who, and `/login groq` goes straight to the key. `/logout` shows
+what is saved and forgets the one you pick.
+
 - a saved key goes before the ones in `models.json` and the environment. `serum auth logout groq` forgets it.
 - it's in `~/.serum/agent/auth.json`, as plain text that only you can read. it's the format of Pi's file.
 - want it somewhere safer? type `$NAME` for a variable, or `!command` for a password manager, such as
