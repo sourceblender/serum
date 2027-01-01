@@ -21,6 +21,7 @@ export default (pi: any) => {
 		...more,
 	});
 	const usual = (request: any, find: any) => {
+		if (request.messages.at(-1).content?.[0]?.text === "get lost") throw new Error("lost");
 		if (request.reason === "direct") return { model: find("large"), thinkingLevel: "low" };
 		const same = request.failed ?? request.previous;
 		if (request.reason !== "user" && same) return { model: same.model, thinkingLevel: same.thinkingLevel ?? "high" };
