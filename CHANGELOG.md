@@ -10,6 +10,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+### Added
+
+- `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
+  extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
+- Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
+  `-e` takes folders too, and `-ne` leaves the others out.
+
 ## [0.1.0] - 2027-01-01
 
 the first one you can install. it's early pre-alpha: flags and file formats will still change, and there is no built-in sandbox.
@@ -20,10 +27,6 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   terminal UI adapter, and MCP adapter.
 - `serum run` streams one prompt through a LiteLLM / OpenAI-compatible gateway,
   including `--mode json` for Pi's JSONL event stream.
-- `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
-  extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
-- Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
-  `-e` takes folders too, and `-ne` leaves the others out.
 - `serum chat` holds a conversation in the terminal, with `/model`, `/scoped-models`, `/resume`, `/tree`,
   `/compact`, `/settings` and `/quit`.
 - Cut words or parts of a line in chat. `Ctrl+Y` pastes the most recent cut, and `Alt+Y`
