@@ -18,6 +18,13 @@ export default function (pi: any) {
 		ctx.ui.notify("careful", "warning");
 		ctx.ui.notify("broken", "error");
 	});
+	command("status", (what: string, ctx: any) => {
+		ctx.ui.setStatus("b", ctx.ui.theme.fg("accent", ctx.ui.theme.bold("two\n  lines")));
+		ctx.ui.setStatus("a", "first");
+		ctx.ui.setStatus("c", "gone");
+		ctx.ui.setStatus("c", undefined);
+		if (what === "again") ctx.ui.setStatus("a", "changed");
+	});
 	pi.on("session_before_switch", async (event: any, ctx: any) =>
 		event.targetSessionFile.includes("ask") ? { cancel: !(await ctx.ui.confirm("Leave?", "")) } : undefined);
 	pi.on("session_shutdown", async (_: any, ctx: any) => {

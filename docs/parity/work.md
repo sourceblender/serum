@@ -541,14 +541,14 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | W393 | matched | `ctx.ui.select()` asks the user to pick from a list | extensions.md:2846, extensions.md:2852 | ca/extension-selector, ca/interactive-mode-extension-dialogs | Serum: `questions: the answer comes back as pi gives it` |
-| W394 | matched | `ctx.ui.confirm()` asks a yes or no question | extensions.md:2852 | ca/interactive-mode-extension-dialogs | Serum: `questions: the answer comes back as pi gives it` |
+| W394 | different | `ctx.ui.confirm()` asks a yes or no question | extensions.md:2852 | ca/interactive-mode-extension-dialogs | Serum: `questions: the answer comes back as pi gives it`. It starts on No, in pi on Yes |
 | W395 | matched | `ctx.ui.input()` asks for one line of text | extensions.md:2852 | ca/startup-ui-program-status | Serum: `questions: the answer comes back as pi gives it` |
 | W396 | todo | `ctx.ui.editor()` asks for multi-line text | extensions.md:2852 | ca/extension-editor | - |
 | W397 | different | `ctx.ui.notify()` shows a message without waiting | extensions.md:2852 | ca/suite/regressions/5943-session-start-notify | levels: info, warning, error. Serum: `questions: without a screen nobody is asked, and notices are shown in a chat`. Each notice stays; in pi an `info` one takes the place of the last |
 | W398 | todo | Dialogs can time out with a visible countdown or be closed by a signal, returning no answer or false | extensions.md:2852 | ca/interactive-mode-extension-dialogs | tests cover the signal only. Serum: both work, the countdown is missing |
 | W399 | todo | Dialogs report Pi as blocked on a question, permission or login to the terminal | extensions.md:2852 | ca/interactive-mode-extension-dialogs, ca/startup-ui-program-status | terminal escape OSC 7501 |
 | W400 | todo | Several dialogs opened at once are stacked and all get answered | - | ca/interactive-mode-extension-dialogs | - |
-| W401 | todo | `ctx.ui.setStatus()` shows a keyed text in the footer | extensions.md:2932 | - | - |
+| W401 | matched | `ctx.ui.setStatus()` shows a keyed text in the footer | extensions.md:2932 | - | Serum: `status: extensions keep texts at the bottom, by key, until they take them away` |
 | W402 | todo | `ctx.ui.setWorkingMessage()` changes the text shown while the agent works | extensions.md:2932 | - | - |
 | W403 | todo | `ctx.ui.setWorkingVisible()` hides or shows the working row | extensions.md:2932 | - | - |
 | W404 | todo | `ctx.ui.setWorkingIndicator()` changes or removes the working animation | extensions.md:2932 | - | - |
@@ -565,7 +565,7 @@ See [README.md](README.md) for how to read and update a row.
 | W415 | todo | `ctx.ui.custom()` shows a component with keyboard focus until it calls `done` | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | returns undefined in RPC mode |
 | W416 | todo | Custom components can be shown as overlays with position, size and a handle to hide them | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | - |
 | W417 | todo | `ctx.ui.setEditorComponent()` replaces the prompt editor and `getEditorComponent()` returns the current one | extensions.md:3157 | ca/interactive-mode-extension-dialogs, ca/custom-editor-keybindings | - |
-| W418 | todo | `ctx.ui.theme` styles text with theme colours, bold, italic, underline and strikethrough | extensions.md:3252 | - | - |
+| W418 | todo | `ctx.ui.theme` styles text with theme colours, bold, italic, underline and strikethrough | extensions.md:3252 | - | Serum: the functions are there, the colours are missing |
 | W419 | todo | `ctx.ui.getAllThemes()` and `getTheme()` list and load themes | extensions.md:3252 | - | - |
 | W420 | todo | `ctx.ui.setTheme()` switches the theme and saves the choice if it is valid | extensions.md:3252 | ca/interactive-mode-status | - |
 | W421 | todo | In RPC mode dialogs go to the client and component functions are ignored; in print and JSON mode all UI calls do nothing | extensions.md:3303 | ca/extensions-runner | - |

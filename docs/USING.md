@@ -298,6 +298,9 @@ the question shows which extension asked. use the arrow keys and Enter to choose
 question. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
 disappears without taking an answer from you.
 
+`ctx.ui.setStatus("build", "3 of 12")` keeps a text at the bottom of the screen. call it again to change it, or with
+`undefined` to take it away.
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
