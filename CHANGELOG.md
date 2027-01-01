@@ -18,6 +18,7 @@ nothing has been released yet, so everything is under "Unreleased", including us
   including `--mode json` for Pi's JSONL event stream.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
+- `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
 - `serum chat` holds a conversation in the terminal, with `/model`, `/scoped-models`, `/resume`, `/tree`,

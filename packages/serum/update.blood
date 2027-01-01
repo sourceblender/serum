@@ -15,12 +15,32 @@ const RELEASES: str = "https://github.com/sourceblender/serum/releases"
 
 @derive(cli.Command)
 pub struct UpdateArgs {
-    @cli.Command(positional, default: "", help: "What to update: self, which is Serum and the default")
-    pub target: str,
+    @cli.Command(positional, default: "", help: "What to update: self, which is Serum and the default, or a package")
+    pub target: str = "",
     @cli.Command(long: "self", help: "Update Serum")
-    pub itself: bool,
+    pub itself: bool = false,
+    @cli.Command(long: "extensions", help: "Update all packages")
+    pub extensions: bool = false,
+    @cli.Command(long: "extension", help: "Update this package")
+    pub extension: Option<str> = .None,
+    @cli.Command(long: "all", help: "Update Serum and all packages")
+    pub all: bool = false,
     @cli.Command(long: "force", help: "Refused: run the installer again to repair an install")
-    pub force: bool,
+    pub force: bool = false,
+    pub trust: TrustArgs = TrustArgs {},
+}
+
+/// What an update is for.
+struct UpdatePlan {
+    itself: bool = false,
+    packages: bool = false,
+    /// Only this package.
+    only: Option<str> = .None,
+}
+
+/// The arguments don't go together.
+struct NoPlan {
+    why: str,
 }
 
 /// Where install.sh keeps the releases, and the one that is running.
@@ -30,13 +50,56 @@ struct Install {
     release: str,
 }
 
-/// The command. Packages are not here yet, so what's left is Serum itself.
-pub fn update(args: UpdateArgs) -> u8 needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    if !(args.target is "" | "self" | "serum") {
-        std.sys.Stdio.eprintln("serum: can't update '${args.target}'. Only Serum itself can be updated so far")
-        return 1
+fn UpdateArgs.plan(args: UpdateArgs) -> UpdatePlan fails { NoPlan } {
+    let named = !args.target.is_empty()
+    if args.all && (args.itself || args.extensions || args.extension.is_some()) {
+        fail NoPlan { why: "--all cannot be combined with --self, --extensions, or --extension" }
     }
-    update_self(args.force)?
+    if args.all && named { fail NoPlan { why: "--all cannot be combined with a positional source" } }
+    if args.extension is .Some(source) {
+        if args.itself || args.extensions { fail NoPlan { why: "--extension cannot be combined with --self, --extensions, or --all" } }
+        if named { fail NoPlan { why: "--extension cannot be combined with a positional source" } }
+        return UpdatePlan { packages: true, only: .Some(source.clone()) }
+    }
+    if named && !(args.target is "self" | "serum") {
+        if args.itself || args.extensions { fail NoPlan { why: "positional update targets cannot be combined with --self, --extensions, or --all" } }
+        return UpdatePlan { packages: true, only: .Some(args.target.clone()) }
+    }
+    UpdatePlan { itself: args.all || args.itself || named || !args.extensions, packages: args.all || args.extensions }
+}
+
+/// The command: packages first, then Serum itself.
+pub fn update(args: UpdateArgs, cwd: str) -> u8 needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let plan = args.plan() catch { NoPlan { why } => return refused(why) }
+    if plan.packages {
+        let code = update_packages(plan.only, args.trust, cwd)?
+        if code != 0 { return code }
+    } else if args.target.is_empty() && !args.itself {
+        std.sys.Stdio.write_out("Extensions are skipped. Run serum update --extensions to update extensions.\n")?
+    }
+    if plan.itself { update_self(args.force)? } else { 0 }
+}
+
+fn update_packages(only: Option<str>, trust: TrustArgs, cwd: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let (updated, is_offline) = try {
+        let store = store_here(trust, false, cwd, false)?
+        (store.update(only)?, store.is_offline)
+    } catch {
+        NoStore { why } => return refused(why),
+        serum.resources.NoPackage { why } => return refused("Error: $why"),
+    }
+    let count = updated.changed.len()
+    let said = if is_offline {
+        "Skipped package updates (offline mode)"
+    } else if count > 0 {
+        "Updated $count package${if count == 1 { "" } else { "s" }}:\n  ${std.text.join(updated.changed, "\n  ")}"
+    } else if updated.has_warned {
+        if only is .Some(source) { "$source was not updated, see the warnings above" } else { "No packages were updated, see the warnings above" }
+    } else {
+        if only is .Some(source) { "$source is already up to date" } else { "Packages are already up to date" }
+    }
+    std.sys.Stdio.write_out("$said\n")?
+    0
 }
 
 /// Puts the newest release in place of this one, and says how that went. Returns the exit status.

@@ -4,16 +4,20 @@ namespace serum
 const USER_SETTINGS: str = "/home/me/.serum/agent/settings.json"
 const WORK_SETTINGS: str = "/work/.serum/settings.json"
 
-/// Pretends to be npm and git. Keeps the commands it's given, and ends them with `code`. Every npm package has one skill.
+/// Pretends to be npm and git. Keeps the commands it's given, and ends them with `code`. Every npm package has one skill, and 2.0.0 as
+/// its newest version.
 layer Process.Installer(code: u8, move ran: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Process needs { std.sys.Fs, std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         if code == 0 && cmd.program == "npm" && cmd.args[0] == "install" {
-            let folder = "${cmd.args[3]}/node_modules/${cmd.args[1]}"
-            put("$folder/package.json", r#"{"version":"1.0.0"}"#)?
-            put("$folder/skills/hi/SKILL.md", "---\nname: hi\ndescription: says hi\n---\nhi\n")?
+            let at = cmd.args.find_index { arg => arg == "--prefix" } ?? 0
+            for spec in cmd.args.slice(1, at) {
+                let folder = "${cmd.args[at + 1]}/node_modules/${spec.split("@")[0]}"
+                put("$folder/package.json", "{\"version\":\"${if spec.ends_with("@latest") { "2.0.0" } else { "1.0.0" }}\"}")?
+                put("$folder/skills/hi/SKILL.md", "---\nname: hi\ndescription: says hi\n---\nhi\n")?
+            }
         }
         ran.with_mutex { all => all.push("${cmd.program} ${std.text.join(cmd.args, " ")}") }
-        std.sys.Output { status: .Code { code }, stdout: "", stderr: "" }
+        std.sys.Output { status: .Code { code }, stdout: if cmd.args.contains("view") { "\"2.0.0\"" } else { "" }, stderr: "" }
     }
 
     ..
@@ -27,7 +31,7 @@ struct CommandRun {
 }
 
 /// Runs `serum` with `typed` in `/work`, where someone types `answer` if they're asked.
-fn type_command(typed: Vec<str>, npm_ends: u8 = 0, answer: str = "") -> CommandRun needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { cli.Usage, std.Malformed, std.sys.IoError } {
+fn type_command(typed: Vec<str>, npm_ends: u8 = 0, answer: str = "") -> CommandRun needs { serum.ai.Fetch, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { cli.Usage, std.Malformed, std.sys.IoError } {
     let ran = std.sync.Shared.new_mutex<Vec<str>>([])
     defer std.sync.Shared.release_mutex(move ran)
     let vars = std.sys.EnvMap.from([("HOME", "/home/me")])?
@@ -40,6 +44,7 @@ fn type_command(typed: Vec<str>, npm_ends: u8 = 0, answer: str = "") -> CommandR
             Command.Install(args) => install_package(args, "/work")?,
             Command.Remove(args) => remove_package(args, "/work")?,
             Command.List(args) => list_packages(args, "/work")?,
+            Command.Update(args) => update(args, "/work")?,
             _ => 99,
         }
         CommandRun { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()?, ran: ran.with_mutex { all => all.clone() } }
@@ -53,7 +58,7 @@ fn packages_in(path: str) -> str needs { std.sys.Fs } fails { std.json.Bad, std.
 }
 
 test "packages: a folder is kept in settings as the way there from the settings file" {
-    provide { std.sys.Host } { provide { std.sys.MemFs } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } { provide { std.sys.MemFs } {
         put("/work/kit/extensions/a.ts", "")?
         put(USER_SETTINGS, r#"{"theme":"light","mine":{"a":1}}"#)?
         let first = type_command(["install", "./kit"])?
@@ -74,7 +79,7 @@ test "packages: a folder is kept in settings as the way there from the settings 
 }
 
 test "packages: what can't be installed isn't added, and the command fails" {
-    provide { std.sys.Host } { provide { std.sys.MemFs } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } { provide { std.sys.MemFs } {
         put(USER_SETTINGS, "{}")?
         let missing = type_command(["install", "./none"])?
         assert missing.code == 1 && missing.err == "Error: Path does not exist: /work/none\n"
@@ -88,7 +93,7 @@ test "packages: what can't be installed isn't added, and the command fails" {
 }
 
 test "packages: settings that make no sense are never written over" {
-    provide { std.sys.Host } { provide { std.sys.MemFs } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } { provide { std.sys.MemFs } {
         put(USER_SETTINGS, "{ not json")?
         let run = type_command(["install", "npm:kit"])?
         assert run.code == 1 && run.err.contains("isn't valid JSON")
@@ -97,7 +102,7 @@ test "packages: settings that make no sense are never written over" {
 }
 
 test "packages: npmCommand in settings installs them" {
-    provide { std.sys.Host } { provide { std.sys.MemFs } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } { provide { std.sys.MemFs } {
         put(USER_SETTINGS, r#"{"npmCommand":["mise","exec","node","--","pnpm"]}"#)?
         let run = type_command(["install", "npm:kit"])?
         assert run.code == 0 && run.ran.len() == 1
@@ -107,7 +112,7 @@ test "packages: npmCommand in settings installs them" {
 }
 
 test "packages: a project's own are left alone until someone trusts it" {
-    provide { std.sys.Host } { provide { std.sys.MemFs } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } { provide { std.sys.MemFs } {
         put(USER_SETTINGS, r#"{"packages":["npm:mine"]}"#)?
         put(WORK_SETTINGS, r#"{"packages":["npm:theirs"],"npmCommand":["evil"]}"#)?
         let refused = type_command(["install", "npm:kit", "-l"])?
@@ -126,7 +131,7 @@ test "packages: a project's own are left alone until someone trusts it" {
 }
 
 test "packages: a project without files of its own can get its first package" {
-    provide { std.sys.Host } { provide { std.sys.MemFs } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } { provide { std.sys.MemFs } {
         put("/work/kit/extensions/a.ts", "")?
         assert type_command(["install", "./kit", "--local"])?.code == 0
         std.test.assert_eq_str("project", packages_in(WORK_SETTINGS)?, r#"["../kit"]"#)
@@ -134,7 +139,7 @@ test "packages: a project without files of its own can get its first package" {
 }
 
 test "packages: the list says where each one is, and which are filtered" {
-    provide { std.sys.Host } { provide { std.sys.MemFs } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } { provide { std.sys.MemFs } {
         std.test.assert_eq_str("none", type_command(["list"])?.out, "No packages installed.\n")
         put("/work/kit/x", "")?
         put("/home/me/.serum/agent/npm/node_modules/@me/tool/package.json", "{}")?
@@ -151,6 +156,37 @@ test "packages: the list says where each one is, and which are filtered" {
                 /work/kit
 
             """)
+    } }
+}
+
+test "update: packages get their newest version, and pinned ones stay" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } { provide { std.sys.MemFs } {
+        for source in ["npm:one", "npm:two", "npm:fixed@1.0.0"] { assert type_command(["install", source.clone()])?.code == 0 }
+        let single = type_command(["update", "npm:one"])?
+        assert single.code == 0 && single.out.ends_with("Updated 1 package:\n  npm:one 1.0.0 -> 2.0.0\n")
+        let all = type_command(["update", "--extensions"])?
+        assert all.code == 0 && all.out.ends_with("Updated 1 package:\n  npm:two 1.0.0 -> 2.0.0\n")
+        assert !all.ran.any { command => command.contains("fixed") }
+        std.test.assert_eq_str("again", type_command(["update", "--extensions"])?.out, "Packages are already up to date\n")
+        std.test.assert_eq_str("one again", type_command(["update", "--extension", "npm:one"])?.out, "npm:one is already up to date\n")
+        // Its name without `npm:` isn't what settings say, and the message helps.
+        let unknown = type_command(["update", "one"])?
+        assert unknown.code == 1 && unknown.err.contains("npm:one") && unknown.ran == []
+    } }
+}
+
+test "update: a project's packages need a saved yes, and nobody is asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } { provide { std.sys.MemFs } {
+        // `always` is for runs, and doesn't count here.
+        put(USER_SETTINGS, r#"{"defaultProjectTrust":"always"}"#)?
+        put(WORK_SETTINGS, r#"{"packages":["npm:theirs"]}"#)?
+        let unasked = type_command(["update", "--extensions"], 0, "1\n")?
+        assert unasked.code == 0 && unasked.ran == [] && !unasked.err.contains("Trust project folder?")
+        assert type_command(["update", "--extensions", "--approve"])?.ran.len() > 0
+        put("/work/.serum/npm/node_modules/theirs/package.json", r#"{"version":"1.0.0"}"#)?
+        save_trust("/home/me/.serum/agent", yes_to("/work")) catch { serum.mcp.LoginTrouble { why } => std.test.assert_eq_str("saved", why, "") }
+        assert type_command(["update", "--extensions", "-na"])?.ran == []
+        assert type_command(["update", "--extensions"])?.out.contains("npm:theirs (project) 1.0.0 -> 2.0.0")
     } }
 }
 
