@@ -519,6 +519,11 @@ too, like `serializeConversation` and `getAgentDir`. whatever isn't there yet sa
 `ctx.getContextUsage()` says how full the model's window is: `{ tokens, contextWindow, percent }`. right after a compaction
 `tokens` is `null`, until the model has answered.
 
+`ctx.isIdle()` says whether anything is being answered or summed up. `ctx.abort()` stops that, and `ctx.shutdown()` ends the
+chat or `serum rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message
+before the next request, and `"followUp"` after the last answer. `ctx.hasPendingMessages()` says whether one still waits.
+`ctx.scopedModels` are the models of `--models`, and `pi.on()` returns a function that takes the handler off again.
+
 `ctx.getSystemPrompt()` is what the model is told right now. In a command, `ctx.getSystemPromptOptions()` has the parts
 it's made of. Change them there and it stays that way until other tools are switched on or off.
 

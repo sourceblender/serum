@@ -11,6 +11,12 @@ const RUNTIME: str = r##"(function (send) {
 	const commands = new Map();
 	// The running command: the number of its call, and what it wants to be asked next. `null` while none runs.
 	let running = null;
+	// Whether Serum answers a prompt or sums up, and the prompts of extensions that wait until it takes them. Those in
+	// `heard` were told to handlers, and aren't in the conversation yet.
+	let active = false;
+	const pending = [], heard = [];
+	const take = (list, text) => { const at = list.indexOf(text); if (at >= 0) list.splice(at, 1); return at >= 0; };
+	const words = (content) => typeof content === "string" ? content : (content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
 	// The calls that Serum gave up on and that may still wake up, by number, with a name for each.
 	const stuck = new Map();
 	// What the host says about the session.
@@ -398,7 +404,16 @@ const RUNTIME: str = r##"(function (send) {
 	const FOR_COMMANDS = Object.fromEntries(["getSystemPromptOptions", "waitForIdle", "newSession", "fork", "navigateTree", "switchSession", "reload"].map((name) => [name, undefined]));
 	// `over` ends with the run. `signal` is the same, where pi has one.
 	const contextOf = (path, over, signal, others = FOR_COMMANDS) => module("ctx", { ...others, ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
-		get model() { return facts.model; }, get thinkingLevel() { return facts.level; }, getSystemPrompt: promptNow,
+		get model() { return facts.model; }, get thinkingLevel() { return facts.level; }, get scopedModels() { return facts.scoped ?? []; }, getSystemPrompt: promptNow,
+		isIdle: () => !active, hasPendingMessages: () => pending.length > 0,
+		// Ends the run or the summary that goes on. Serum stops it as soon as it looks.
+		abort() {
+			if (!active) return;
+			for (const { controller } of calls.values()) controller.abort();
+			say("stop");
+		},
+		// The chat and `serum rpc` end when nothing is being answered. `serum run` ends by itself, and doesn't look.
+		shutdown() { say("show", "quit", null); },
 		getContextUsage() {
 			const contextWindow = facts.model?.contextWindow ?? 0;
 			if (contextWindow <= 0) return undefined;
@@ -604,13 +619,16 @@ const RUNTIME: str = r##"(function (send) {
 			];
 		},
 		sendUserMessage(content, options) {
-			if (!running) throw new Error("Serum can only use `pi.sendUserMessage` in a command so far");
+			if (!running && !active) throw new Error("Serum can only use `pi.sendUserMessage` in a command or during a run so far");
 			const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
 			if (parts.some((part) => part.type !== "text")) throw new Error("Serum can't send images from an extension yet");
 			const text = parts.map((part) => part.text).join("\n"), expand = !!options?.expandPromptTemplates;
 			// In pi the first message is already being answered now, and a second one needs to say when it is meant.
-			if (busy(running) && options?.deliverAs !== "steer" && options?.deliverAs !== "followUp")
-				return running.post("trouble", "Extension error (<runtime>): Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
+			if (!running) {
+				if (expand) throw new Error("Serum can only expand a prompt that a command sends so far");
+				return void queue(text, options?.deliverAs);
+			}
+			if (busy(running) && options?.deliverAs !== "steer" && options?.deliverAs !== "followUp") return complain(UNTIMED, "<runtime>");
 			running.prompts.push({ text, expand, how: busy(running) ? options.deliverAs : undefined });
 		},
 		registerToolRenderer(resolver) { paint(path, life, { kind: "tool", draw: resolver }); },
@@ -863,6 +881,15 @@ const RUNTIME: str = r##"(function (send) {
 	};
 	// For what an extension itself set off. It doesn't wait for those who hear of it.
 	const tell = (event) => void each((...message) => { for (const { said } of calls.values()) return said.push(message); }, event.type, (ask) => ask(event));
+	// A prompt during a run. The handlers of `input` see it first.
+	const UNTIMED = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
+	const queue = async (text, deliverAs) => {
+		const input = await events.input((_what, trouble) => report(trouble), { text, source: "extension", streamingBehavior: deliverAs });
+		if (input.handled) return;
+		if (deliverAs !== "steer" && deliverAs !== "followUp") return complain(UNTIMED, "<runtime>");
+		pending.push(input.text);
+		say("message", { role: "user", content: [{ type: "text", text: input.text }], timestamp: Date.now() }, { deliverAs, triggerTurn: true });
+	};
 	const events = {
 		// One that throws blocks the call, so it isn't caught here.
 		async tool_call(post, event) {
@@ -871,7 +898,7 @@ const RUNTIME: str = r##"(function (send) {
 				result = (await handler(event, contextOf(path, post.signal, post.signal))) || result;
 				if (result?.block) break;
 			}
-			return { block: !!result?.block, reason: result?.reason, terminate: !!result?.terminate, input: event.input };
+			return { block: !!result?.block, reason: result?.reason, terminate: !!result?.terminate, input: event.input, stopped: post.signal.aborted || undefined };
 		},
 		async tool_result(post, event) {
 			let changed = false;
@@ -920,6 +947,7 @@ const RUNTIME: str = r##"(function (send) {
 		async before_provider_headers(post, { type, headers }) {
 			const before = JSON.stringify(headers);
 			await each(post, type, (ask) => ask({ type, headers }));
+			if (post.signal.aborted) return { stopped: true };
 			if (JSON.stringify(headers) === before) return null;
 			return Object.entries(headers).filter(([, value]) => value !== undefined).map(([name, value]) => [name, value === null ? null : String(value)]);
 		},
@@ -995,6 +1023,7 @@ const RUNTIME: str = r##"(function (send) {
 		if (event.type === "agent_start") turnIndex = 0;
 		if (event.type === "agent_end") delete event.willRetry;
 		if (event.type === "agent_settled") run = null;
+		if (event.type === "message_start" && event.message.role === "user" && take(pending, words(event.message.content))) heard.push(words(event.message.content));
 		if (event.type === "turn_start") Object.assign(event, { turnIndex, timestamp: Date.now() });
 		if (event.type === "turn_end") event.turnIndex = turnIndex++;
 		if (events[event.type]) return post("done", await events[event.type](post, event));
@@ -1014,7 +1043,7 @@ const RUNTIME: str = r##"(function (send) {
 			return post("done", []);
 		}
 		const own = running = { id: post.id, post, prompts: [] };
-		const ctx = Object.assign(contextOf(found.path, post.signal, undefined, {}), { isIdle: () => !busy(own), waitForIdle: async () => {
+		const ctx = Object.assign(contextOf(found.path, post.signal, undefined, {}), { isIdle: () => !busy(own), hasPendingMessages: () => own.prompts.some(({ how }) => how !== undefined), waitForIdle: async () => {
 			if (busy(own)) throw new Error("Serum can't wait for a prompt in a command yet");
 		}, getSystemPromptOptions() {
 			basis.isGiven = true;
@@ -1032,9 +1061,9 @@ const RUNTIME: str = r##"(function (send) {
 	const say = (...message) => send(JSON.stringify(message));
 	// The error is shown with the oldest call that still has to answer: nobody reads on after that. Without one it goes to
 	// whoever looks in.
-	const complain = (error, path) => {
-		const trouble = `Extension error${path ? ` (${path})` : ""}: ${about(error)}`;
-		for (const { said } of calls.values()) if (!said.some(([what]) => what === "done" || what === "failed")) return said.push(["trouble", trouble]);
+	const complain = (error, path) => report(`Extension error${path ? ` (${path})` : ""}: ${about(error)}`);
+	const report = (trouble) => {
+		for (const { said, isTool } of calls.values()) if (!isTool && !said.some(([what]) => what === "done" || what === "failed")) return said.push(["trouble", trouble]);
 		logs.push(trouble);
 	};
 	// Runs the next timer if it's time, and hands over what is for the host. How long nothing will happen, or null.
@@ -1057,7 +1086,9 @@ const RUNTIME: str = r##"(function (send) {
 		const names = { command: () => `/${command_of(rest[0]).name}`, execute: () => `the tool ${rest[0]}` };
 		// The call of a tool that it belongs to.
 		const tool = what === "execute" ? rest[1] : what === "emit" && ["tool_call", "tool_result"].includes(rest[0].type) ? rest[0].toolCallId : undefined;
-		const call = { said, controller, tool, over: false, name: names[what]?.() ?? "another handler" };
+		// What goes wrong beside a tool isn't part of its result.
+		const isTool = tool !== undefined || what === "prepare";
+		const call = { said, controller, tool, isTool, over: false, name: names[what]?.() ?? "another handler" };
 		calls.set(id, call);
 		// What it says after its answer reaches nobody.
 		const post = (...message) => { said.push(message); };
@@ -1106,6 +1137,7 @@ const RUNTIME: str = r##"(function (send) {
 			book.facts = about;
 			book.entries.length = from;
 			book.entries.push(...entries);
+			for (const { type, message } of entries) if (type === "message" && message?.role === "user") take(heard, words(message.content)) || take(pending, words(message.content));
 			book.leaf = leaf;
 			book.own = book.own.filter(({ id }) => !taken.includes(id));
 			index = null;
@@ -1170,6 +1202,8 @@ const RUNTIME: str = r##"(function (send) {
 		},
 		// A run begins. What the conversation had and nobody registered by now isn't waited for any more.
 		begins() { loadout.pending.clear(); },
+		// Whether Serum is at work from now on (pi `isIdle`).
+		active(now) { active = now; },
 		// The namespaces whose tools are still coming, and how those with these numbers ended.
 		spaces(ids) { say("spaces", [...spaces.values()].map(({ id, namespace }) => ({ id, namespace })), ids.map((id) => spaceEnds.get(id) ?? null)); },
 		// What extensions draw for these rows of the chat.

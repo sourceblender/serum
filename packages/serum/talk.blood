@@ -233,9 +233,19 @@ fn Talk.level_name(t: Talk) -> str {
     effort_of(t.shortening.level, t.model) ?? "off"
 }
 
+/// As in pi's `ctx.scopedModels`.
+fn scoped_json(one: ScopedModel) -> str {
+    let out = Obj {}
+    out.set("model", model_for_extensions(one.model))
+    if one.thinking is .Some(level) {
+        out.set("thinkingLevel", json_string(level))
+    }
+    out.text()
+}
+
 /// Tells the extensions where they are, what can be typed and which model answers.
 fn Talk.introduce(t: Talk) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    t.extensions.session("{\"cwd\":${json_string(t.place.cwd)},\"mode\":${json_string(t.mode)},\"model\":${model_for_extensions(t.model)},\"level\":${json_string(t.level_name())},\"dialogs\":${t.dialogs},\"commands\":${other_commands(t.resources)}}")
+    t.extensions.session("{\"cwd\":${json_string(t.place.cwd)},\"mode\":${json_string(t.mode)},\"model\":${model_for_extensions(t.model)},\"level\":${json_string(t.level_name())},\"scoped\":${json_array(t.scope.map { one => scoped_json(one) })},\"dialogs\":${t.dialogs},\"commands\":${other_commands(t.resources)}}")
 }
 
 /// Tells the extensions that something happened, outside of the loop.
@@ -277,7 +287,9 @@ fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt) needs { serum.
         let focus = text[8..text.len()].trim()
         let keys = std.sync.Shared.new_mutex(t.said_keys.clone())
         provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config, keys) } {
+            t.extensions.at_work(true)
             let _ = t.shortening.on_demand(mut t.record, filled(.Some(focus)), mut interrupt)
+            t.extensions.at_work(false)
         }
         t.said_keys = keys.with_mutex { said => said.clone() }
         std.sync.Shared.release_mutex(move keys)
@@ -303,7 +315,10 @@ fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) 
     }
     provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config, keys) } {
         let before = t.record.session.leaf.clone()
+        t.extensions.at_work(true)
+        errdefer t.extensions.at_work(false)
         let moved = t.shortening.go_to(mut t.record, id, leaving, mut interrupt)?
+        t.extensions.at_work(false)
         // What an extension chose before was for the other branch.
         let _ = t.take_choice()
         if tools_of_branch(t.record, t.tools, t.known_tools, []) is .Some(left) {
@@ -337,7 +352,9 @@ fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = fal
                         all.add(one)
                     }
                 }
-                t.run_waiting(mut all, mut interrupt)
+                let later = Answer {}
+                t.run_waiting(mut later, mut interrupt)
+                all.add(later)
                 return all
             }
         }
@@ -366,11 +383,11 @@ fn Talk.run(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) ->
     all
 }
 
+/// What extensions asked for once the run was over. As in pi, the last reply says how it went.
 fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     while !interrupt.stopped {
         let message = t.record.waiting.runs.remove(0) catch { std.NotFound => return }
-        let one = t.run_one(message, mut interrupt)
-        all.add(one)
+        all = t.run_one(message, mut interrupt)
     }
 }
 
@@ -385,6 +402,8 @@ fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt
 fn Talk.run_knowing(mut t: Talk, message: serum.ai.Message, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     // From here on, what extensions send belongs to this run.
     t.record.waiting.running = true
+    t.record.waiting.stop = false
+    t.extensions.at_work(true)
     provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config, keys) } {
         let _ = t.shortening.settle(mut t.record, true, mut interrupt)
     }
@@ -398,6 +417,7 @@ fn Talk.run_knowing(mut t: Talk, message: serum.ai.Message, keys: std.sync.Share
         .Ok(start) => start.clone(),
         .Err(NoRun { why }) => {
             t.record.waiting.running = false
+            t.extensions.at_work(false)
             return Answer { refused: why.clone() }
         }
     }
@@ -450,6 +470,8 @@ fn Answer.add(mut all: Answer, one: Answer) {
 /// that `start` forces when there is one.
 fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let prompts = first.clone()
+    // A handler of `before_agent_start` may have wanted it: then the model isn't asked.
+    t.record.stop_if_asked(t.extensions, mut interrupt)
     let cancel = interrupt.run.share()
     let token = cancel.token()
     // The loop runs on a thread of its own, while this one saves what it says.
@@ -558,7 +580,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                 }
                 let received = events.recv_timeout(if between_turns || asks_often { ASK_NS } else { LOOK_NS })
                 // A tool that never ends says nothing more, and its notes have to be there when Serum does end.
-                t.record.save_notes(t.extensions)
+                t.record.stop_if_asked(t.extensions, mut interrupt)
                 interrupt.look()
                 if received is .Err(_) && asked.is_some() {
                     match std.mem.take(mut asked) ?? LoopAsk.CaughtUp {
@@ -619,6 +641,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                     if heard || event is serum.agent.AgentEvent.MessageEnd { .. } {
                         t.record.share(t.extensions, mut interrupt)
                     }
+                    t.record.stop_if_asked(t.extensions, mut interrupt)
                     if event is serum.agent.AgentEvent.AgentEnd { messages } {
                         if !interrupt.stopped {
                             retry = retries.after(messages)
@@ -692,7 +715,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
         if t.record.hide_reply() is .Some(entry) {
             Show.show(TalkEvent.EntryAdded { entry })
         }
-        if !interrupt.wait(again.delay_ms) {
+        if !t.record.waited(again.delay_ms, t.extensions, mut interrupt) {
             if retries.end() is .Some(attempt) {
                 Show.show(TalkEvent.RetryEnd { attempt: attempt, error: .Some("Retry cancelled") })
             }
@@ -710,8 +733,10 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
     let aborted = interrupt.stopped || was_aborted(finished)
     t.record.save_notes(t.extensions)
     let _ = t.record.put_waiting()
+    interrupt.run_ended()
     t.record.waiting.running = false
     t.record.waiting.settling = true
+    t.extensions.at_work(false)
     t.tell("agent_settled", agent_settled_line(aborted), mut interrupt)
     t.record.waiting.settling = false
     Show.show(TalkEvent.Settled { aborted })
