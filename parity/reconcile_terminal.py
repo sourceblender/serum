@@ -233,6 +233,25 @@ def exercise(kind, binary, output):
                     recalled(fd, trace, b"\x1b[A", "resumed followup")
                     finish(pid, fd)
                     traces["continue"] = trace
+            for query, label, field, expected in (
+                (b"autocomplete", b"Autocomplete max items", "autocompleteMaxVisible", 7),
+                (b"padding", b"Editor padding", "editorPaddingX", 1),
+                (b"skill commands", b"Skill commands", "enableSkillCommands", False),
+            ):
+                pid, fd, trace, alive = start()
+                assert alive, trace
+                count = len(requests)
+                send(fd, b"/settings\r", trace, 0.8)
+                send(fd, query, trace)
+                send(fd, b"\r", trace)
+                assert label in trace and len(requests) == count, (kind, field)
+                saved = json.loads((agent / "settings.json").read_text())
+                assert saved[field] == expected, (kind, field, saved)
+                assert saved["autocompleteMaxVisible"] == 7
+                print(kind, field, saved[field])
+                send(fd, b"\x1b", trace)
+                finish(pid, fd)
+                traces[field] = trace
             (agent / "keybindings.json").write_text(json.dumps({
                 "tui.editor.historyPrevious": "ctrl+p",
                 "tui.editor.historyNext": "ctrl+n",
