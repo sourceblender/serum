@@ -121,3 +121,109 @@ test "mcp log: what goes wrong later is there too, and a stop isn't trouble" {
 s {"level":"error","logger":"serum","data":"Failed to refresh tools: no more"}"#)
     }
 }
+
+/// Makes the log at `path` too long, without taking the room for it.
+fn outgrow(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str("the old ones\n"))?
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    let done: Result<(), std.sys.IoError> = try std.sys.Fs.truncate(fd, LONGEST_LOG + 1)
+    std.sys.Fs.close_quiet(move fd)
+    done?
+}
+
+test "mcp log: several that find it too long at once lose nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-log")?
+        defer { let _ = try home.close() }
+        for round in 0..20 {
+            let path = std.path.join(home.path(), "$round.log")
+            outgrow(path)?
+            provide { Log.File(path) } {
+                scope {
+                    let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+                    for at in 0..8 {
+                        tasks.push_linear(fork { Log.write("s$at", "{\"data\":\"here\"}") })
+                    }
+                    Vec.drain_with(move tasks) { move task => task.join_ok() }
+                }
+            }
+            assert std.sys.Fs.stat("$path.1")?.len == LONGEST_LOG + 1
+            assert std.sys.Fs.read_text(path)?.lines().len() == 8
+        }
+    }
+}
+
+test "mcp log: while another Serum has the file, a line is added and nothing moves" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-log")?
+        defer { let _ = try home.close() }
+        let path = std.path.join(home.path(), "mcp.log")
+        outgrow(path)?
+        provide { Log.File(path) } {
+            let lock = std.sys.Fs.lock_path(path)?
+            let before = std.sys.Clock.now()
+            Log.write("a", "{\"data\":\"one\"}")
+            let took = std.sys.Clock.now() - before
+            let seen: Result<(bool, u64), std.sys.IoError> = try { (std.sys.Fs.exists("$path.1")?, std.sys.Fs.stat(path)?.len) }
+            lock.release()
+            let (was_moved, length) = seen?
+            assert !was_moved && length > LONGEST_LOG + 1 && took < 3_000_000_000
+            Log.write("a", "{\"data\":\"two\"}")
+            assert std.sys.Fs.stat("$path.1")?.len == length && std.sys.Fs.read_text(path)?.ends_with("[a] info two\n")
+        }
+    }
+}
+
+test "mcp log: a file that others could read is closed to them, also when it moves" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-log")?
+        defer { let _ = try home.close() }
+        for is_long in [false, true] {
+            let path = std.path.join(home.path(), "$is_long.log")
+            if is_long { outgrow(path)? } else { std.sys.Fs.write(path, std.bytes.of_str("before\n"))? }
+            let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+            let opened: Result<(), std.sys.IoError> = try std.sys.set_file_mode(fd, 0o644)
+            std.sys.Fs.close_quiet(move fd)
+            opened?
+            provide { Log.File(path) } { Log.write("a", "{\"data\":\"secret\"}") }
+            assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+            assert is_long || std.sys.Fs.read_text(path)?.starts_with("before\n")
+            if is_long { assert std.sys.Fs.stat("$path.1")?.mode & 0o777 == 0o600 }
+        }
+    }
+}
+
+/// Ends after a call, and can't be started a second time.
+const ONCE: str = r#"
+[ -s "$1" ] && exit 1
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*) say '{"tools":[{"name":"t","inputSchema":{}}]}' ;;
+    *'"tools/call"'*) say '{"content":[]}'; exit 0 ;;
+  esac
+done
+"#
+
+test "mcp log: a server that can't be started again is there too, once each time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-log")?
+        defer { let _ = try home.close() }
+        let lines: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        let (first, second) = ("", "")
+        provide { Log.Told(lines) } {
+            provide { Fleet.Live(Plan { servers: [program("s", ONCE, std.path.join(home.path(), "heard"))], environment: [("PATH", "/usr/bin:/bin")] }) } {
+                Fleet.connect(.None)
+                first = outcome("s", "t", "{}")
+                // It takes a moment until it's gone, and until then a call gets lost with it.
+                let patience = std.sys.Clock.now() + 4_000_000_000
+                while !second.contains("failed to connect") && std.sys.Clock.now() < patience {
+                    second = outcome("s", "t", "{}")
+                }
+            }
+        }
+        let told = std.sync.Channel.into_vec(move lines)
+        std.test.assert_eq_str("", "$first $second", ":0 Lost: MCP server \"s\" failed to connect: the server ended")
+        std.test.assert_eq_str("", std.text.join(told, "\n"), r#"s {"level":"error","logger":"serum","data":"MCP server \"s\" failed to connect: the server ended"}"#)
+    }
+}

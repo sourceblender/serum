@@ -3,6 +3,8 @@ namespace serum.mcp
 
 /// The file moves aside once it is longer than this, so there are never more than two of about this size.
 const LONGEST_LOG: u64 = 5 * 1024 * 1024
+/// Whoever has the file is done in no time. A server's messages don't wait longer for one that hangs.
+const LOG_WAIT_MS: i64 = 100
 
 /// Each message is written at once: a server that hangs, or ends while it starts, said the most important things last.
 pub shareable service Log {
@@ -31,14 +33,40 @@ fn log_trouble(server: str, what: str) needs { Log } {
     Log.write(server, "{\"level\":\"error\",\"logger\":\"serum\",\"data\":${std.json.encode(what)}}")
 }
 
-fn add_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn add_line(path: str, line: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
-    if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.len > LONGEST_LOG {
-        std.sys.Fs.rename(path, "$path.1")?
+    let held: Result<std.sys.Fs.Lock, std.sys.IoError> = try std.sys.Fs.lock_path_within(path, std.time.millis(LOG_WAIT_MS))
+    match move held {
+        .Ok(lock) => {
+            let written: Result<(), std.sys.IoError> = try {
+                // Two that both found it too long would move the new file over the old one.
+                if write_private(path, "")? > LONGEST_LOG {
+                    std.sys.Fs.rename(path, "$path.1")?
+                }
+                let _ = write_private(path, line)?
+            }
+            lock.release()
+            written?
+        }
+        // Without the lock the line can still go to the end. Moving the file is for someone else then.
+        .Err(_) => { let _ = write_private(path, line)? }
     }
-    // Servers may log what nobody else should read.
+}
+
+/// Adds `text` and gives the length there was before. Servers may log what nobody else should read, so a file that others
+/// can read is closed to them first. When that can't be done, nothing is written.
+fn write_private(path: str, text: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Append, 0o600)?
-    let written: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, std.bytes.of_str(line))
+    let written: Result<u64, std.sys.IoError> = try {
+        let found = std.sys.Fs.stat_fd(fd)?
+        if found.mode & 0o077 != 0 {
+            std.sys.set_file_mode(fd, 0o600)?
+        }
+        if !text.is_empty() {
+            std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        }
+        found.len
+    }
     std.sys.Fs.close_quiet(move fd)
     written?
 }

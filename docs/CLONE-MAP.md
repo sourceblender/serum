@@ -1083,4 +1083,5 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Serum adds lines of its own, from a logger called `serum`: why a server couldn't connect, a tool it had to leave out,
     a list of tools it couldn't get again, a message that was too long.
   - Control characters are spelled out (`\x1b`), so that looking at the log doesn't change the terminal.
-  - Only its owner can read the file.
+  - Only its owner can read the file. One that others could read is closed to them before anything is added.
+  - One Serum at a time moves the file, so that two can't lose what was in it. pi looks once more before it moves it, without a lock.
