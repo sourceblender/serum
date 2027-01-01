@@ -343,6 +343,19 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
 
+`user_bash` gets the shell commands that you run yourself, over RPC. say what came of it, run it somewhere else, or return nothing
+and it runs here:
+
+```ts
+pi.on("user_bash", ({ command }) => {
+  if (command === "deploy") return { result: { output: "not on a friday", exitCode: 1, cancelled: false, truncated: false } };
+  return { operations: { exec: (line, cwd, { onData, signal }) => onTheServer(line, { onData, signal }) } };
+});
+```
+
+`exec` passes output on with `onData` and returns `{ exitCode }`. if the handler breaks, or returns something else, the command
+doesn't run.
+
 you can also switch tools at any other time, even from inside a tool:
 
 ```ts
@@ -861,6 +874,16 @@ look at the conversation whenever you like. these are answered at once, also whi
 | `get_fork_messages` | what you said, with the entries to go back to |
 | `get_last_assistant_text` | the last reply |
 | `get_commands` | what can be typed after a slash: commands of extensions, prompt files and skills, and where each is from |
+
+`bash` runs a shell command for you, at once, whatever else goes on:
+
+```json
+{"id":4,"type":"bash","command":"git status --short"}
+```
+
+what it prints arrives as `bash_execution_update` events, with the `id` of your request. the reply has all of it, or the end when
+it's long and a file with the rest, and the exit code. the model sees the command with your next prompt, unless you say
+`"excludeFromContext": true`. `abort_bash` stops every command that is running. `abort` leaves them alone.
 
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
