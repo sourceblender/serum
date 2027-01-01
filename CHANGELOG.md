@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Ctrl+V in the chat pastes files you copied, a picture or text. A picture is saved to a file, and its path goes in your prompt.
+- Ctrl+X copies the address while you sign in somewhere, and a whole entry in `/tree` in any terminal.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all

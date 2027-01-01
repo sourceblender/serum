@@ -29,7 +29,7 @@ See [README.md](README.md) for how to read and update a row.
 | C9 | todo | Enter sends the prompt, Shift+Enter adds a line, and Ctrl+G opens the prompt in the external editor. | usage.md:11 | ca/external-editor | - |
 | C10 | todo | Typing `@` searches files and inserts the chosen file or folder as a plain path, and continues the search inside a selected folder. | usage.md:11, quickstart.md:70 | - | - |
 | C11 | todo | Tab completes a path in the editor. | usage.md:11 | - | - |
-| C12 | todo | Pasting or dragging an image into a compatible terminal attaches it to the prompt. | usage.md:11 | - | Terminal-dependent |
+| C12 | matched | Pasting or dragging an image into a compatible terminal attaches it to the prompt. | usage.md:11 | - | A pasted picture, and the path that a terminal pastes for a dragged one, side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`. Both put the path in the prompt. |
 | C13 | todo | Shows every tool call and result as it runs, without asking for approval first. | quickstart.md:70, usage.md:21 | - | - |
 | C14 | todo | Ctrl+O expands or collapses tool output. | usage.md:21 | ca/interactive-mode-status | - |
 | C15 | todo | Ctrl+T shows or hides thinking blocks. | usage.md:21 | - | - |
@@ -555,7 +555,7 @@ See [README.md](README.md) for how to read and update a row.
 | C435 | todo | PI_RADIUS_GATEWAY overrides the gateway used by /bug uploads. | environment-variables.md:75 | - | - |
 | C436 | todo | PI_CLEAR_ON_SHRINK=1 clears empty rows on shrink, below the setting. | environment-variables.md:75 | - | - |
 | C437 | todo | PI_HARDWARE_CURSOR=1 shows the hardware cursor. | environment-variables.md:75 | - | - |
-| C438 | todo | PI_CLIPBOARD_OSC52=1 also sends copied text to the terminal with OSC 52. | environment-variables.md:75 | ca/clipboard | - |
+| C438 | matched | PI_CLIPBOARD_OSC52=1 also sends copied text to the terminal with OSC 52. | environment-variables.md:75 | ca/clipboard | The same OSC 52 text as Pi 1.12.0 in `parity/reconcile_clipboard.py`. |
 | C439 | todo | PI_HYPERLINKS forces OSC 8 links with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image | - |
 | C440 | todo | PI_PROGRAM_STATUS forces OSC 7501 status reports with 1 or 0, otherwise Pi reports once the terminal confirms support. | environment-variables.md:75 | tui/terminal, ca/program-status-reporter, ca/startup-ui-program-status | - |
 | C441 | todo | OSC7577_TOKEN from the terminal makes Pi report its resume command, and is removed from child environments. | environment-variables.md:75 | tui/program-resume, ca/program-resume-reporter | - |

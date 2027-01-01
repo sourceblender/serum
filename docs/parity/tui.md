@@ -116,7 +116,7 @@ See [README.md](README.md) for how to read and update a row.
 | T96 | todo | `app.suspend` (`ctrl+z`) suspends Pi to the background and restores the screen on `fg`. | keybindings.md:120 | ca/interactive-mode-suspend, tui/suspend-signal | Unix job control; also reacts to an external SIGTSTP |
 | T97 | todo | On native Windows `app.suspend` has no default key and only shows a status message when bound. | keybindings.md:120 | ca/interactive-mode-suspend | Windows only |
 | T98 | todo | `app.editor.external` (`ctrl+g`) opens the prompt in `externalEditor`, `$VISUAL`, `$EDITOR`, then Notepad on Windows or `nano` elsewhere, and loads the result back. | keybindings.md:120 | ca/external-editor, ca/settings-manager, ca/interactive-tui | a failing editor keeps the original text |
-| T99 | todo | `app.clipboard.pasteImage` (`ctrl+v`; `alt+v` or `ctrl+v` on Windows and WSL) pastes copied files on macOS, else an image, else text. | keybindings.md:120 | ca/clipboard-paste-file-paths, ca/clipboard-image-native-errors, ca/keybindings | an image is saved to a temp file and its path is inserted |
+| T99 | todo | `app.clipboard.pasteImage` (`ctrl+v`; `alt+v` or `ctrl+v` on Windows and WSL) pastes copied files on macOS, else an image, else text. | keybindings.md:120 | ca/clipboard-paste-file-paths, ca/clipboard-image-native-errors, ca/keybindings | Files, a picture or text on macOS, side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; moving the key in `clipboard_paste_tests.blood`. `alt+v` on Windows and WSL is missing. |
 | T100 | todo | `app.session.new` (unbound) starts a new session. | keybindings.md:133 | - | - |
 | T101 | todo | `app.session.tree` (unbound) opens the session tree. | keybindings.md:133 | - | - |
 | T102 | todo | `app.session.fork` (unbound) opens the fork picker. | keybindings.md:133 | - | - |
@@ -136,7 +136,7 @@ See [README.md](README.md) for how to read and update a row.
 | T116 | todo | `app.thinking.toggle` (`ctrl+t`) collapses or expands thinking blocks without losing running tool output. | keybindings.md:148 | ca/suite/regressions/8611-thinking-toggle-pending-bash-output, ca/suite/regressions/4167-thinking-toggle-pending-tool-render | - |
 | T117 | todo | `app.tools.expand` (`ctrl+o`) collapses or expands tool output, bash output, header and resource listing together. | keybindings.md:160 | ca/interactive-mode-status | Migrated and disabled tool expansion keys verified during active replies in `parity/reconcile_terminal.py` and `keybindings_migration_tests.blood`. Header and resource expansion still pending. |
 | T118 | matched | `app.message.copy` (`ctrl+x`) copies the last assistant message. | keybindings.md:160 | ca/interactive-tui | `reply_copy_tests.blood` covers #12119 and key overrides. Paired Pi and Serum PTYs copied the same text using a stub clipboard and kept the draft on Ctrl+X. |
-| T119 | different | `ctrl+x` in `/tree` copies the full selected message. | keybindings.md:160 | ca/tree-selector | Uses OSC 52 when the terminal supports clipboard writes. |
+| T119 | matched | `ctrl+x` in `/tree` copies the full selected message. | keybindings.md:160 | ca/tree-selector | Side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`. |
 | T120 | matched | `ctrl+x` in fullscreen copies the active selection when `fullscreenCopyOnSelect` is false. | keybindings.md:160 | ca/interactive-tui, tui/tui-alt-screen | `transcript_selection_tests.blood`. Manual mode copies the selection on Ctrl+X and keeps /copy for the reply. |
 | T121 | todo | `ctrl+x` on an OAuth sign-in screen copies the sign-in URL. | keybindings.md:160 | ca/auth-url-copy | also on the MCP sign-in screen |
 | T122 | todo | `app.message.followUp` (`alt+enter`; `ctrl+q` on Windows and WSL) queues the message as a follow-up. | keybindings.md:160, tmux.md:35, terminal-setup.md:187 | ca/custom-editor-keybindings, ca/keybindings | accepts an open slash-command suggestion first |
@@ -409,13 +409,13 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T318 | todo | Copy uses the native clipboard, then command-line tools (pbcopy, wl-copy, xclip, xsel), and OSC 52 over SSH or without a display. | - | ca/clipboard, ca/clipboard-command, tui/native-platform | `PI_CLIPBOARD_OSC52=1` always adds OSC 52 |
-| T319 | todo | Oversized OSC 52 copies are not sent, and an unverified copy on local Linux is reported as failed. | - | ca/clipboard | - |
-| T320 | todo | Paste reads text, images and copied files; copied macOS files insert their original paths, shell-quoted in bash mode. | - | ca/clipboard-paste-file-paths, ca/clipboard-image, ca/clipboard | paths with control characters are refused |
-| T321 | todo | Pasted BMP images are converted to PNG. | - | ca/clipboard-image-bmp-conversion, ca/image-process | - |
-| T322 | todo | A clipboard read error is shown and leaves the editor unchanged. | - | ca/clipboard-image-native-errors, ca/clipboard-paste-file-paths | - |
+| T318 | todo | Copy uses the native clipboard, then command-line tools (pbcopy, wl-copy, xclip, xsel), and OSC 52 over SSH or without a display. | - | ca/clipboard, ca/clipboard-command, tui/native-platform | macOS, SSH and no clipboard program side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; Serum asks `pbcopy` instead of a module in C. The Linux programs answer from a list in `clipboard_tests.blood`; not tried on Linux. |
+| T319 | todo | Oversized OSC 52 copies are not sent, and an unverified copy on local Linux is reported as failed. | - | ca/clipboard | The size limit side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`. The failure on local Linux only in `clipboard_tests.blood`; not tried on Linux. |
+| T320 | matched | Paste reads text, images and copied files; copied macOS files insert their original paths, shell-quoted in bash mode. | - | ca/clipboard-paste-file-paths, ca/clipboard-image, ca/clipboard | Text, pictures, files, files in a `!` command and paths with control characters side by side with Pi 1.12.0 on macOS in `parity/reconcile_clipboard.py`; also `clipboard_paste_tests.blood`. |
+| T321 | matched | Pasted BMP images are converted to PNG. | - | ca/clipboard-image-bmp-conversion, ca/image-process | Side by side with Pi 1.12.0 on macOS in `parity/reconcile_clipboard.py`; `image/bmp` as Linux gives it in `clipboard_tests.blood`. |
+| T322 | matched | A clipboard read error is shown and leaves the editor unchanged. | - | ca/clipboard-image-native-errors, ca/clipboard-paste-file-paths | A damaged picture side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; `clipboard_paste_tests.blood`. |
 | T323 | todo | On X11, large and slow clipboard transfers are bounded and time out without freezing Pi. | - | tui/native-clipboard-linux, tui/native-platform | Linux native helper written in C |
-| T324 | todo | On WSL the clipboard goes through Windows (PowerShell or OSC 52) when no Linux display is available. | - | ca/clipboard, ca/clipboard-image | - |
+| T324 | todo | On WSL the clipboard goes through Windows (PowerShell or OSC 52) when no Linux display is available. | - | ca/clipboard, ca/clipboard-image | The code is there, with made-up answers in `clipboard_tests.blood`. Not tried on WSL. |
 | T325 | todo | Native helpers are found both in an npm install and in a standalone binary. | - | tui/native-module-path | - |
 
 ## Terminal setup
@@ -476,8 +476,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T359 | todo | Pi installs on Android in Termux through npm (`nodejs`, `git`, `--ignore-scripts`) and runs with text input, file tools and shell. | termux.md:5, termux.md:11 | - | Android only; relies on Node |
-| T360 | todo | Copy uses `termux-clipboard-set` and paste uses `termux-clipboard-get`, text only. | termux.md:58, termux.md:5 | ca/clipboard, ca/clipboard-image | needs the Termux:API app and package |
-| T361 | todo | A failed Termux copy names the Termux:API requirement. | termux.md:95 | ca/clipboard | - |
+| T360 | todo | Copy uses `termux-clipboard-set` and paste uses `termux-clipboard-get`, text only. | termux.md:58, termux.md:5 | ca/clipboard, ca/clipboard-image | The code is there, with made-up answers in `clipboard_tests.blood`. Not tried in Termux; needs the Termux:API app and package. |
+| T361 | todo | A failed Termux copy names the Termux:API requirement. | termux.md:95 | ca/clipboard | The code is there, with made-up answers in `clipboard_tests.blood`. Not tried in Termux. |
 | T362 | todo | Pi detects that it runs in Termux; Android instructions go in `~/.pi/agent/AGENTS.md`. | termux.md:77 | tui/tui-render, ca/clipboard | - |
 | T363 | todo | After `termux-setup-storage`, Pi's tools can use shared storage under `/storage/emulated/0`. | termux.md:46, termux.md:104 | - | Android permission, not Pi code |
 
