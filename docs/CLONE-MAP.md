@@ -1720,5 +1720,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   writes when each file of eight lists is changed three times.
   - Different: a change for the user shows at once in the project's list. pi shows it there when it's opened again.
   - Different: another program's changes to the same settings in the meantime stay. A file of settings that isn't JSON is left alone.
+  - Different: in a package whose list is empty (`"extensions": []`, so none is on), turning one file on leaves the others off.
+    pi writes only that file, which turns the others on too. Serum writes `"!**"` before it.
   - Different: clicks and the wheel work, without a terminal it's refused, and there are no lines above and below.
   - Not there yet: built-in extensions in the list. What pi has as those (MCP, code mode, tool search and llama.cpp) is part of Serum.
