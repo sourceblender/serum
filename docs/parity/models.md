@@ -436,10 +436,10 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M343 | matched | pi mcp add <name> -- <command> adds a stdio server and --url adds an HTTP server, to the user file by default | mcp.md:5, mcp.md:89 | ca/mcp-command | As C174 and C175: `serum/mcp_add_tests.blood` |
-| M344 | todo | pi mcp add --local or -l writes the project's .pi/mcp.json | mcp.md:5 | ca/mcp-command | - |
+| M344 | matched | pi mcp add --local or -l writes the project's .pi/mcp.json | mcp.md:5 | ca/mcp-command | `serum/mcp_add_tests.blood`, "--local means the project's file", and side by side with Pi 1.12.0 |
 | M345 | matched | pi mcp add --bearer-token-env-var sends a bearer token from an environment variable | mcp.md:5 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
 | M346 | matched | pi mcp add --env sets the server's environment | mcp.md:5 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
-| M347 | todo | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | The user's servers: `serum/mcp_add_tests.blood`. `--local` for a project's is missing (C181) |
+| M347 | matched | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | `serum/mcp_add_tests.blood`, "--local means the project's file", and side by side with Pi 1.12.0 |
 | M348 | matched | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M349 | matched | pi mcp list can print JSON | - | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M350 | matched | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | `.serum` and `~/.serum/agent`. serum/trust_tests "a project's MCP servers are only there with it" |

@@ -1130,7 +1130,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A name that clashes with another one (`a-b` and `a_b`) is refused. Pi writes it and complains when it reads the file.
   - An empty file counts as one without servers. Pi stops at it.
   - `--env` and `--header` without a name aren't shown again when they're wrong, as they may hold a key.
-  - `-l` for the project's file isn't there yet: serum doesn't read that file.
+  `-l` is there too, also for `login` and `logout`: it means the project's `.serum/mcp.json`. 16 more command lines said and
+  wrote the same as pi. Two hints are ours: after `add --local` the sign-in command has `--local` too, and for a project
+  that isn't trusted nobody is told to omit it. In pi both lead to a server of your own with the same name.
 - 2027-01-01, judging with a llama.cpp server: `packages/ai/llama_decisions.blood`, from pi's `api/llama-cpp-classify.ts`
   with much of it taken from pi-blood's `src/classify_llama.blood` (29ad5c4, MIT), and `LlamaModel.as_judge` in
   `packages/serum/llama.blood`, from `toPiClassifierModel` in pi's `extensions/llama/provider.ts`. 170 calls recorded from

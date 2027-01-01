@@ -238,7 +238,7 @@ See [README.md](README.md) for how to read and update a row.
 | C178 | matched | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C179 | matched | `pi mcp login <server>` signs in through the browser or a pasted redirect URL, limited by --timeout (default 300 seconds). | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
 | C180 | matched | `pi mcp logout <server>` deletes the server's stored OAuth credentials. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
-| C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Serum reads a trusted project's file now (M350), but `serum mcp add` and `remove` have no `--local` yet |
+| C181 | matched | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | `serum/mcp_add_tests.blood`, "--local means the project's file", and side by side with Pi 1.12.0 |
 
 ## Print mode
 
@@ -531,7 +531,7 @@ See [README.md](README.md) for how to read and update a row.
 | C416 | matched | APPEND_SYSTEM.md in the agent directory or a trusted project's .pi adds to the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | `.serum` and `~/.serum/agent`. serum.resources/resources_tests |
 | C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | Extensions, skills and prompts are. Themes are not yet |
 | C418 | todo | `.pi/settings.json` holds project settings and is created only when something is written. | configuration.md:26 | ca/settings-manager | - |
-| C419 | todo | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | - |
+| C419 | matched | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | `mcp/config_tests.blood` for reading it, next to what Pi made of 229 pairs of files; `serum/mcp_add_tests.blood` for changing it |
 | C420 | matched | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
 | C421 | matched | AGENTS.override.md replaces AGENTS.md or CLAUDE.md in its own directory only. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
 | C422 | matched | In a git worktree nested in its main repository, a context file duplicated in the main repository is loaded once. | - | ca/resource-loader | Serum: `a worktree inside its repository has the repository's file once`, and 600 random folder trees against pi's loader |

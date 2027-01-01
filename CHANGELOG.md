@@ -166,7 +166,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   watch what happens, block or change tool calls, change their results and what the model is
   sent, run programs, add `/commands`, read the conversation, keep notes
   in it, and send messages of their own. In `serum chat` it can also ask you questions and draw its own rows.
-- MCP servers from `~/.serum/agent/mcp.json`, with `serum mcp add`, `remove`, `list`, `login` and `logout`.
+- MCP servers from `~/.serum/agent/mcp.json`, with `serum mcp add`, `remove`, `list`, `login` and `logout`. With `-l` they work
+  on the project's `.serum/mcp.json`.
 - `codemode` lets the model call tools from a script, and `tool_search` lets it find tools it wasn't offered.
 - Scripts and extensions can ask models that classify and models that draw.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
