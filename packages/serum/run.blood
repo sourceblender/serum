@@ -222,6 +222,19 @@ fn write_out(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
 }
 
+/// The text of the reply that the conversation ends with, as pi prints it. Empty when it ends otherwise, or with a failure.
+fn closing_reply(talk: Talk) -> str {
+    let messages = model_messages(talk.record.session.context().messages)
+    if messages.is_empty() { return "" }
+    let serum.ai.Message.Assistant(reply) = messages[messages.len() - 1] else { return "" }
+    if reply.stop_reason == serum.ai.StopReason.Error || reply.stop_reason == serum.ai.StopReason.Aborted { return "" }
+    let out: str = ""
+    for block in reply.content {
+        if block is serum.ai.AssistantContent.Text { text, .. } { out.push("$text\n") }
+    }
+    out
+}
+
 fn says_something(reply: serum.ai.AssistantMessage) -> bool {
     for block in reply.content {
         if block is serum.ai.AssistantContent.Text { text, .. } && !text.is_empty() {
@@ -323,11 +336,11 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
     }
     let lost = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(.None)
     defer std.sync.Shared.release_mutex(move lost)
-    let more = std.sync.Shared.new_mutex<bool>(!json_mode && !options.later.is_empty())
-    defer std.sync.Shared.release_mutex(move more)
+    // Which reply is the last is only known at the end: a command may deal with the last prompt.
+    let holds = !json_mode && !options.later.is_empty()
     let interrupt = Interrupt.watch()?
     let (config, brought) = (talk.base_config.clone(), talk.extensions.clone())
-    let answer = provide { Show.Printed(json_mode, lost, true), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(config, brought, std.sys.Env.snapshot()) } { provide { Show.LastAnswer(more) } {
+    let (answer, last) = provide { Show.Printed(json_mode, lost, true), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(config, brought, std.sys.Env.snapshot()) } { provide { Show.Held(holds) } {
         let leaving = std.tasks.CancelSource.new()
         defer leaving.close()
         scope {
@@ -340,18 +353,18 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
             talk.start()
             talk.begin(.None, mut interrupt)
             let said = talk.say(prompt, mut interrupt, false, "interactive", given.images)
-            for index in 0..options.later.len() {
+            for next in options.later {
                 if interrupt.stopped || said.refused.is_some() || said.truncated || first_error(said.finished).is_some() { break }
-                if index + 1 == options.later.len() { more.with_mutex { yes => yes = false } }
-                said = talk.say(options.later[index], mut interrupt)
+                said = talk.say(next, mut interrupt)
             }
+            let last = if holds || (!json_mode && !said.ran) { closing_reply(talk) } else { "" }
             talk.end(.None, mut interrupt)
             leaving.cancel()
             going.join_ok()
             judging.join_ok()
             connecting.join_ok()
             leave_servers(mut interrupt)
-            said
+            (said, last)
         }
     } }
     let stopped = interrupt.close()?
@@ -366,6 +379,7 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
         std.sys.Stdio.eprintln("serum: ${why}")
         return 1
     }
+    if !last.is_empty() { write_out(last)? }
     match first_error(answer.finished) {
         .Some(text) => {
             std.sys.Stdio.eprintln("serum: ${text}")

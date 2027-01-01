@@ -1649,7 +1649,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `list-models` were commands in 0.1.0. They still work as the first word, where pi would take them for a message.
   - Different: no prompt at all is an error with a hint. pi ends without a word. The commands such as `serum install` keep
     the messages and exit status 2 of Blood's `cli`.
-  - Different: with `-p` and several messages the last answer is printed as it comes. pi waits for its end.
+  - Different: with `-p` and one message the answer is printed as it comes. pi waits for its end, as Serum does with several.
   - Different: in print mode the messages after one that failed aren't sent. pi sends them.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
   - Not there yet: `--verbose`, `--tui-mode`, options of extensions and `serum config`.
