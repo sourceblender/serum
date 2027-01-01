@@ -462,10 +462,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M365 | matched | /mcp lists servers with state, tool count, exposure and source, those needing attention first | mcp.md:89, mcp.md:5 | ca/mcp-manager-view | Serum: `serum/mcp_chat_tests.blood`. A printed list, where pi opens a menu |
-| M366 | todo | /mcp can reconnect, sign in or out, change exposure, and enable or disable a server | mcp.md:89 | - | Signing in and out and reconnecting: `serum/mcp_chat_tests.blood`. Changing exposure and turning servers on and off are missing |
-| M367 | todo | /mcp saves changes to the defining file without replacing other content | mcp.md:89 | ca/config-schemas | - |
-| M368 | todo | /mcp can enable or disable a user server for one trusted project | mcp.md:89 | - | - |
+| M365 | matched | /mcp lists servers with state, tool count, exposure and source, those needing attention first | mcp.md:89, mcp.md:5 | ca/mcp-manager-view | Serum: `serum/mcp_chat_tests.blood`. `serum/mcp_menu_tests.blood` for the menu |
+| M366 | matched | /mcp can reconnect, sign in or out, change exposure, and enable or disable a server | mcp.md:89 | - | `serum/mcp_menu_tests.blood`, `serum/mcp_chat_tests.blood`; side by side with Pi 1.12.0 in a terminal: turning off |
+| M367 | matched | /mcp saves changes to the defining file without replacing other content | mcp.md:89 | ca/config-schemas | `serum/mcp_menu_tests.blood`, "what /mcp saves is what pi saves, and the rest of the file stays": 188 changes by Pi's own function |
+| M368 | matched | /mcp can enable or disable a user server for one trusted project | mcp.md:89 | - | `serum/mcp_menu_tests.blood`, "the menu of /mcp turns a server off for one project, if that's trusted" |
 | M369 | todo | Outside the TUI /mcp prints status, and /mcp login, logout and reconnect act directly | mcp.md:89 | ca/suite/agent-session-mcp-oauth | The commands are there in the chat (M366), not over RPC yet |
 | M370 | matched | Servers connect in the background at session start; only direct-tool servers hold the first prompt, up to 10 seconds | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `only the first prompt waits for a server`, `a script waits for a server that is still starting` |
 | M371 | matched | A script's call to a tool of a connecting server waits for it, and a call to a failed server says why | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `mcp talk: a script waits for a server that is still starting` and `a script hears why a server doesn't come` |
