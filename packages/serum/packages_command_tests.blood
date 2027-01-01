@@ -4,9 +4,14 @@ namespace serum
 const USER_SETTINGS: str = "/home/me/.serum/agent/settings.json"
 const WORK_SETTINGS: str = "/work/.serum/settings.json"
 
-/// Pretends to be npm and git. Keeps the commands it's given, and ends them with `code`.
-layer Process.Installer(code: u8, move ran: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Process needs { std.sys.Process } {
+/// Pretends to be npm and git. Keeps the commands it's given, and ends them with `code`. Every npm package has one skill.
+layer Process.Installer(code: u8, move ran: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Process needs { std.sys.Fs, std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if code == 0 && cmd.program == "npm" && cmd.args[0] == "install" {
+            let folder = "${cmd.args[3]}/node_modules/${cmd.args[1]}"
+            put("$folder/package.json", r#"{"version":"1.0.0"}"#)?
+            put("$folder/skills/hi/SKILL.md", "---\nname: hi\ndescription: says hi\n---\nhi\n")?
+        }
         ran.with_mutex { all => all.push("${cmd.program} ${std.text.join(cmd.args, " ")}") }
         std.sys.Output { status: .Code { code }, stdout: "", stderr: "" }
     }
@@ -146,5 +151,42 @@ test "packages: the list says where each one is, and which are filtered" {
                 /work/kit
 
             """)
+    } }
+}
+
+/// Opens a conversation with `settings`. Gives its skills, its warnings and the programs that ran.
+fn talk_with_packages(settings: str, npm_ends: u8 = 0, offline: bool = false) -> (Vec<str>, Vec<str>, Vec<str>) needs { Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { NoTalk, std.Malformed, std.sys.IoError } {
+    put(USER_SETTINGS, settings)?
+    let ran = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move ran)
+    let script = serum.ai.wire_script_turns([])
+    defer std.sync.Shared.release_mutex(move script)
+    let vars = std.sys.EnvMap.from([("HOME", "/home/me"), ("SERUM_OFFLINE", if offline { "1" } else { "" })])?
+    provide { std.sys.Env.Fixed(vars), std.sys.Stdio.Capture, std.sys.Signals.Test, Process.Installer(npm_ends, ran.share()), Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(small_config()) } {
+        let talk = open_talk(RunOptions { overrides: small_config(), session: SessionAsk { unsaved: true } })?
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        (talk.resources.skills.skills.map { one => one.name.clone() }, talk.warnings.clone(), ran.with_mutex { all => all.clone() })
+    }
+}
+
+test "packages: a conversation installs what's missing, and has its skills" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs, Show.Afterwards } {
+        let kit = r#"{"packages":["npm:kit"]}"#
+        let (skills, warnings, ran) = talk_with_packages(kit)?
+        assert skills == ["hi"] && warnings == [] && ran.len() == 1
+        // It's there the next time, unless settings ask for another version.
+        assert talk_with_packages(kit)?.2 == []
+        assert talk_with_packages(r#"{"packages":["npm:kit@^1"]}"#)?.2 == []
+        assert talk_with_packages(r#"{"packages":["npm:kit@2.0.0"]}"#)?.2[0].starts_with("npm install kit@2.0.0")
+    } }
+}
+
+test "packages: a conversation goes on without one that can't be installed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs, Show.Afterwards } {
+        let (skills, warnings, ran) = talk_with_packages(r#"{"packages":["npm:kit"]}"#, 1)?
+        assert skills == [] && ran.len() == 1 && warnings.len() == 1
+        assert warnings[0].starts_with("The package npm:kit can't be installed: npm install kit")
+        let offline = talk_with_packages(r#"{"packages":["npm:kit"]}"#, 0, true)?
+        assert offline.0 == [] && offline.1 == [] && offline.2 == []
     } }
 }
