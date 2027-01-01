@@ -29,6 +29,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
+- Bind `app.session.tree` and `app.session.resume` to open either picker without losing a draft. Paste takes priority
+  when it shares a shortcut with a picker. You can also
+  rebind model and thinking cycles. The previous model shortcut defaults to Alt+P on Windows and WSL.
 - Use `/thinking` to browse levels or `/thinking high` to change this session. Ctrl+S saves a default.
 - Use `/trust` to see the saved decision and current session side by side. Changes take effect on restart.
 - In `/settings`, search for a model to set or clear its thinking level. The check mark stays on the saved level
