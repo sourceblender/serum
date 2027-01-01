@@ -305,9 +305,9 @@ See [README.md](README.md) for how to read and update a row.
 | M245 | matched | forceAdaptiveThinking switches a model to or from adaptive thinking | models-configuration.md:274 | ai/anthropic-force-adaptive-thinking | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M246 | matched | allowEmptySignature replays unsigned thinking instead of turning it into text | models-configuration.md:274 | ai/anthropic-empty-thinking-signature-compat, ai/xiaomi-token-plan-ams-anthropic-empty-signature-smoke | smoke test is live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M247 | matched | supportsStrictTools sends strict tool schemas | models-configuration.md:274 | ai/anthropic-strict-tool-schema | 1392 requests of pi's, `packages/ai/strict_tests.blood` |
-| M248 | todo | supportsMidConvoEffort sends effort changes as system messages with thinking binding | models-configuration.md:274 | ai/anthropic-mid-conversation-effort, ai/anthropic-thinking-binding-e2e | e2e test is live |
-| M249 | todo | supportsMidConvoSystemMessages sends later system messages in place | models-configuration.md:274 | ai/transcript-tool-changes | - |
-| M250 | todo | supportsMidConvoToolChanges sends tool additions and removals as native blocks | models-configuration.md:274 | ai/transcript-tool-changes | - |
+| M248 | matched | supportsMidConvoEffort sends effort changes as system messages with thinking binding | models-configuration.md:274 | ai/anthropic-mid-conversation-effort, ai/anthropic-thinking-binding-e2e | 4500 conversations of pi's, `packages/ai/claude_later_tests.blood`; pi 1.12.0 and serum side by side |
+| M249 | matched | supportsMidConvoSystemMessages sends later system messages in place | models-configuration.md:274 | ai/transcript-tool-changes | the same |
+| M250 | matched | supportsMidConvoToolChanges sends tool additions and removals as native blocks | models-configuration.md:274 | ai/transcript-tool-changes | the same |
 | M251 | todo | supportsMessageThreads continues from the previous reply on the server and sends only new messages (default on api.anthropic.com only) | models-configuration.md:274 | ai/anthropic-message-threads | tests cover the URL default, not the flag |
 | M252 | todo | allowedFallbackModels lets Anthropic answer a refusal with a listed fallback model, priced as that model | models-configuration.md:274 | ai/anthropic-sse-parsing, ai/anthropic-mid-conversation-effort, ca/model-registry | - |
 
