@@ -162,7 +162,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T140 | todo | While an overlay, open autocomplete or a scrollable list has focus, scroll and prompt-jump keys go to it instead of the transcript; search keys keep working. | keybindings.md:47 | tui/tui-alt-screen, ca/mcp-manager-view | Autocomplete takes page keys and defers transcript jumps in `transcript_prompts_tests.blood`. Search routing still pending. |
+| T140 | matched | While an overlay, open autocomplete or a scrollable list has focus, scroll and prompt-jump keys go to it instead of the transcript; search keys keep working. | keybindings.md:47 | tui/tui-alt-screen, ca/mcp-manager-view | Autocomplete takes page keys and defers transcript jumps in `transcript_prompts_tests.blood`. Search takes priority and restores focus in `transcript_search_tests.blood`. |
 | T141 | todo | Fullscreen is the default screen mode; `tuiMode` "regular" (or `--tui-mode regular`) uses the terminal's own scrollback. | windows.md:100 | ca/settings-manager, ca/interactive-tui, ca/args | unsupported values fall back to fullscreen |
 | T142 | todo | The screen mode can be switched while Pi runs without losing content or focus. | - | ca/interactive-tui | - |
 | T143 | todo | The transcript scrolls while the editor and footer stay fixed; it follows new output only while at the end. | - | tui/tui-alt-screen, tui/layout | README: packages/tui/README.md Rendering modes |
