@@ -1141,6 +1141,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · A chat without a model, and the one that the first login chooses: `Talk.first_model` in
   `packages/serum/model_picker_chat.blood`, from `completeProviderAuthentication` in pi's `interactive-mode.ts`. With nothing
   set up, pi 1.12.0 and serum both open in a terminal, turn a prompt down, and use `openai/gpt-oss-120b` after `/login groq`.
+  - Different: a saved default of that provider stays. With `groq/openai/gpt-oss-20b` saved, pi chose its own default and saved
+    that. It only keeps one when the provider itself recommends a model.
   - Different: pi looks for the provider's models after every login, for at most 15 seconds. Serum does when it has no model and
     its own list lacks the one to choose. `/model` looks again by itself.
   - Different: the login is confirmed first, and the model that was chosen is said after that. Pi says both at the end.
