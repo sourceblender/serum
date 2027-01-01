@@ -1682,16 +1682,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `list-models` were commands in 0.1.0. They still work as the first word, where pi would take them for a message.
   - Different: no prompt at all is an error with a hint. pi ends without a word. The commands such as `serum install` keep
     the messages and exit status 2 of Blood's `cli`.
-  - Different: with `-p` and several messages every answer is printed. pi prints the last.
+  - Different: with `-p` and one message the answer is printed as it comes. pi waits for its end, as Serum does with several.
   - Different: in print mode the messages after one that failed aren't sent. pi sends them.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
-  - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions and `serum config`.
+  - Not there yet: `--verbose`, `--tui-mode`, options of extensions and `serum config`.
 - 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
   as it was drawn last, or only the command that resumes it (`fullscreenExitOutput`), from pi's `tui-alt-screen.ts` and
   `interactive-mode.ts`. It isn't printed when the chat goes on with another session.
 - 2027-01-01 · `packages/serum/session_picker.blood` and `session_search.blood`: **the list of `-r` and `/resume`**, from pi's
   `session-selector.ts`, `session-selector-search.ts` and `tui/fuzzy.ts` in the npm packages of 1.12.0.
   - Different: a message such as "Session deleted" stays until the next key. In pi it goes after some seconds.
+  - Different: key names in the hints start with a capital, as elsewhere in Serum. pi writes `ctrl+s` there.
   - Different: forks that name each other as parents are still in the list. pi leaves them out.
   - Not there yet: sessions that appear while others are still being read.
 - 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
@@ -1700,6 +1701,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
   confirmations. Serum keeps No as the default and requires the Yes label to be visible
   before a mouse click can accept it. Hidden answer fields expose no cursor targets.
+- 2027-01-01 · `packages/environ`: `--agent-dir` and `--offline`, from pi's `cli/agent-dir-arg.ts` and `main.ts` in 1.12.0. Like
+  in pi they set environment variables, so the programs that Serum starts follow them. Blood can't set one, so a few lines
+  of C call `setenv` before anything else runs.
+  - Different: `--agent-dir=folder` works too, as for the other options. pi knows only the form with a space.
 - 2027-01-01 · T3. Keep Serum's existing `/model provider/id:level` shorthand after checking
   for a literal model ID. Pi 1.12.0 searches when the full name has no exact match.
   The model picker also supports the same mouse gestures as Serum's other pickers.
