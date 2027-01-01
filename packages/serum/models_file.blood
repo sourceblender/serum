@@ -7,6 +7,8 @@ pub struct ModelsFile {
     /// Every provider that makes sense, by its id.
     providers: Vec<(str, std.json.Value)> = [],
     problems: Vec<str> = [],
+    /// Providers left out, and why. What an extension brings may still make sense of one.
+    unsure: Vec<(str, std.json.Value, str)> = [],
     /// Settings that are fine and that Serum doesn't use yet.
     unused: Vec<str> = [],
     /// The keys that were saved with `serum auth login`. They go before the file's own.
@@ -28,6 +30,8 @@ pub struct OwnSettings {
     /// The key also goes out as `Authorization: Bearer`.
     is_bearer: bool = false,
     environment: Vec<(str, str)> = [],
+    /// A whole provider of an extension makes the key. This is what `models.json` has for it, or nothing.
+    for_whole: Option<str> = .None,
 }
 
 /// The key and headers as they are sent.
@@ -77,7 +81,11 @@ fn models_in(text: str, path: str) -> ModelsFile {
             check_provider(id, settings)?
             out.providers.push((id.clone(), settings.clone()))
         } catch {
-            NoSuchModel { message } => out.problems.push("Provider \"$id\": $message"),
+            NoSuchModel { message } => {
+                let why = "Provider \"$id\": $message"
+                out.problems.push(why.clone())
+                out.unsure.push((id.clone(), settings.clone(), why))
+            }
         }
         note_unused(settings, mut out.unused)
     }
@@ -203,7 +211,8 @@ fn dotted(pointer: str) -> str {
 // What a provider needs
 // ---------------------------------------------------------------------------
 
-fn check_provider(id: str, settings: std.json.Value) fails { NoSuchModel } {
+/// `whole` is the complete provider of this name that an extension brought, whose models and APIs count too.
+fn check_provider(id: str, settings: std.json.Value, whole: std.json.Value = std.json.Value.Null) fails { NoSuchModel } {
     // A model is asked for without regard to case, so any spelling would be taken for the gateway.
     if std.text.lower(id) == "litellm" {
         fail NoSuchModel { message: "this is the gateway. What it offers is set up in LiteLLM, and its address with LITELLM_API_BASE." }
@@ -211,7 +220,7 @@ fn check_provider(id: str, settings: std.json.Value) fails { NoSuchModel } {
     if settings.get_view("oauth").is_some() {
         fail NoSuchModel { message: "Serum can't sign in to Radius yet." }
     }
-    let is_known = serum.ai.providers().any { provider => provider.id == id }
+    let is_known = !whole.is_null() || serum.ai.providers().any { provider => provider.id == id }
     let has_overrides = ["modelOverrides", "imageModelOverrides", "classifierModelOverrides"].to_vec().any { name => member_count(settings, name) > 0 }
     let has_more = ["baseUrl", "headers", "compat", "apiKey", "authHeader"].to_vec().any { name => settings.get_view(name).is_some() }
     let models = chat_entries(settings)
@@ -225,7 +234,7 @@ fn check_provider(id: str, settings: std.json.Value) fails { NoSuchModel } {
         check_stream(name, change)?
     }
     // A model takes what it doesn't say from one that is there, also from one before it in this file.
-    let has_like = serum.ai.providers().any { provider => provider.id == id && !provider.api.is_empty() }
+    let has_like = if whole.is_null() { serum.ai.providers().any { provider => provider.id == id && !provider.api.is_empty() } } else { !chat_entries(whole).is_empty() }
     for entry in models {
         let name = serum.ai.field_text(entry, "id") ?? ""
         let api = own_or(entry, settings, "api")
@@ -233,7 +242,7 @@ fn check_provider(id: str, settings: std.json.Value) fails { NoSuchModel } {
             fail NoSuchModel { message: "model $name: no \"api\" specified. Set at provider or model level." }
         }
         check_kind(name, "chat", api)?
-        if !api.is_empty() && !serum.ai.CHAT_APIS.contains(api) {
+        if !api.is_empty() && !serum.ai.CHAT_APIS.contains(api) && !saved_items(whole, "ownStreams").any({ own => own.as_str() == .Some(api.clone()) }) {
             fail NoSuchModel { message: "model $name: Serum doesn't speak the API \"$api\". It knows ${std.text.join(serum.ai.CHAT_APIS, ", ")}." }
         }
         if own_or(entry, settings, "baseUrl").is_empty() && !has_like {
@@ -241,7 +250,7 @@ fn check_provider(id: str, settings: std.json.Value) fails { NoSuchModel } {
         }
         has_like = true
     }
-    check_media(id, settings)?
+    check_media(id, settings, whole)?
     if member_count(settings, "models") > 0 && !is_known && settings.get_view("apiKey").is_none() {
         fail NoSuchModel { message: "\"apiKey\" is missing. Any text will do for a server that asks for none." }
     }
@@ -324,6 +333,19 @@ fn ModelsFile.settings_of(file: ModelsFile, id: str) -> std.json.Value {
     with_brought(file.written_for(id), file.brought_for(id))
 }
 
+/// With the providers that only make sense over a complete one, which an extension brought.
+fn ModelsFile.with_sense(file: ModelsFile) -> ModelsFile {
+    let out = file.clone()
+    for (id, settings, why) in file.unsure {
+        let whole = file.brought_for(id)
+        if !is_whole(whole) || (try check_provider(id, settings, whole)).is_err() { continue }
+        out.providers.push((id.clone(), settings.clone()))
+        out.problems = out.problems.filter { problem => problem != why }
+        out.unsure = out.unsure.filter { one => one.0 != id }
+    }
+    out
+}
+
 /// What the file alone says, or null.
 fn ModelsFile.written_for(file: ModelsFile, id: str) -> std.json.Value {
     for (known, settings) in file.providers {
@@ -397,8 +419,10 @@ fn ModelsFile.laid_over(file: ModelsFile, provider: serum.ai.Provider, listed: V
     if settings.is_null() && brought.is_null() {
         return listed.clone()
     }
-    let out = with_entries(listed, provider, settings)
-    if brought.get_view("models").is_some() {
+    let out = with_entries(if is_whole(brought) { with_entries([], provider, with_plain_headers(brought)) } else { listed.clone() }, provider, settings)
+    if is_whole(brought) {
+        // The file's own go over it.
+    } else if brought.get_view("models").is_some() {
         out = with_entries([], provider, serum.mcp.with_member(brought, "compat", .None), .Some(out))
     } else if serum.ai.field_text(brought, "baseUrl") is .Some(address) {
         out = out.map { model => serum.ai.Model { base_url: address.clone(), ..model.clone() } }
@@ -481,7 +505,7 @@ fn model_like(models: Vec<serum.ai.Model>, id: str, api: str) -> Option<serum.ai
 fn ModelsFile.key_for(file: ModelsFile, id: str) -> str {
     let stored = file.stored.of(id)
     // A llama.cpp server has its own rules, and a saved one isn't used yet.
-    if !stored.key.is_empty() && id != LLAMA {
+    if (!stored.key.is_empty() || stored.is_settled) && id != LLAMA {
         return if stored.trouble.is_empty() { stored.key.clone() } else { "" }
     }
     serum.ai.field_text(file.settings_of(id), "apiKey") ?? ""
@@ -535,6 +559,7 @@ fn ModelsFile.settings_for_id(file: ModelsFile, provider: str, id: str, kind: st
         model_headers: of_model,
         is_bearer: serum.ai.field_flag(settings, "authHeader") ?? false,
         environment: environment.clone(),
+        for_whole: if is_whole(file.brought_for(provider)) { .Some(serum.ai.field_text(file.written_for(provider), "apiKey") ?? "") } else { .None },
     }
 }
 

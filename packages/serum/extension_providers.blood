@@ -38,11 +38,14 @@ fn provider_rules() -> str needs { std.sys.Env, std.sys.Fs } {
     let logins = stored.filter({ one => one.1.is_account && !one.1.trouble.is_empty() }).map { one => one.0.clone() }
     let vars = std.sys.Env.vars().filter({ one => !one.1.is_empty() }).map { one => one.0.clone() }
     let file = Obj {}
-    for (id, settings) in read_models_json().providers {
+    let (written, unsure) = { let all = read_models_json(); (all.providers.clone(), all.unsure.clone()) }
+    written.append_cloned(unsure.map { one => (one.0.clone(), one.1.clone()) })
+    for (id, settings) in written {
         let about = Obj {}
-        for name in ["name", "modelOverrides", "imageModelOverrides", "classifierModelOverrides"] {
+        for name in ["name", "compat", "models", "modelOverrides", "imageModelOverrides", "classifierModelOverrides"] {
             if settings.get_view(name) is .Some(value) { about.set(name, value.encode()) }
         }
+        if serum.ai.field_text(settings, "apiKey") is .Some(key) { about.set("hasKey", if can_fill(key, std.sys.Env.vars()) { "true" } else { "false" }) }
         file.set(id, about.text())
     }
     "{\"apis\":${apis.text()},\"has\":${known.text()},\"file\":${file.text()},\"saved\":${json_array(saved.map(json_string))},\"logins\":${json_array(logins.map(json_string))},\"vars\":${json_array(vars.map(json_string))}}"
@@ -59,14 +62,16 @@ fn with_providers(config: LiteLLMConfig, extensions: serum.extensions.Extensions
 
 /// What the files say, with what extensions brought over it. The key of the command line isn't in it yet.
 fn models_file_of(config: LiteLLMConfig) -> ModelsFile needs { std.sys.Env, std.sys.Fs } {
-    let file = ModelsFile { brought: config.brought.clone(), ..read_models_json() }
+    let file = ModelsFile { brought: config.brought.clone(), ..read_models_json() }.with_sense()
     let stored = read_stored_keys()
     // An extension can read every key as it is, so the address it names is as good as one the user saved the key for.
     for (id, settings) in config.brought {
         if serum.ai.field_text(settings, "baseUrl").is_some() || settings.get_view("models").is_some() {
             stored.free(id)
         }
-        if settings.get_view("oauth").is_some() { stored.leave_to_extension(id) }
+        if is_whole(settings) {
+            stored.ask_whole(id, settings, file.written_for(id), std.sys.Env.vars())
+        } else if settings.get_view("oauth").is_some() { stored.leave_to_extension(id) }
     }
     stored.keep_to_places(file)
     ModelsFile { stored, ..file }
@@ -87,12 +92,42 @@ fn ModelsFile.brought_for(file: ModelsFile, id: str) -> std.json.Value {
     std.json.Value.Null
 }
 
+/// Whether `settings` are of a whole provider of an extension (pi `registerNativeProvider`). Nothing is left of Serum's own
+/// one of this name, and `models.json` goes over it.
+fn is_whole(settings: std.json.Value) -> bool { saved_flag(settings, "native") }
+
+/// `models.json` over a whole provider, as if all stood in the file. Without the provider's headers: pi doesn't send them.
+fn over_whole(whole: std.json.Value, written: std.json.Value) -> std.json.Value {
+    let out = if written.is_null() { object_of([]) } else { written.clone() }
+    for name in ["name", "baseUrl"] {
+        if out.get_view(name).is_none() && whole.get_view(name) is .Some(value) { out = serum.mcp.with_member(out, name, .Some(value.to_owned())) }
+    }
+    let models = saved_items(whole, "models").filter { entry =>
+        !entries_of(written, kind_of(entry)).any { one => serum.ai.field_text(one, "id") == serum.ai.field_text(entry, "id") }
+    }
+    if written.get_view("baseUrl").is_some() { models = models.map { entry => serum.mcp.with_member(entry, "baseUrl", .None) } }
+    models.append_cloned(saved_items(written, "models"))
+    serum.mcp.with_member(out, "models", .Some(json_list(models)))
+}
+
+fn kind_of(entry: std.json.Value) -> str { serum.ai.field_text(entry, "type") ?? "chat" }
+
+/// `whole` with models whose headers mean themselves, as code wrote them.
+fn with_plain_headers(whole: std.json.Value) -> std.json.Value {
+    let models = saved_items(whole, "models").map { entry =>
+        let headers = serum.ai.members_of(member_of(entry, "headers")).map { one => (one.0.clone(), std.json.Value.Str { value: as_written(one.1.as_str() ?? "") }) }
+        if headers.is_empty() { entry.clone() } else { serum.mcp.with_member(entry, "headers", .Some(object_of(headers))) }
+    }
+    serum.mcp.with_member(whole, "models", .Some(json_list(models)))
+}
+
 /// The settings of a provider in the file with those of an extension over them, as if all stood in the file. The
 /// extension's models take the place of the file's, so what the file says about its own no longer counts.
 fn with_brought(written: std.json.Value, brought: std.json.Value) -> std.json.Value {
     if brought.is_null() {
         return written.clone()
     }
+    if is_whole(brought) { return over_whole(with_plain_headers(brought), written) }
     let out = if written.is_null() { object_of([]) } else { written.clone() }
     for name in ["name", "baseUrl", "apiKey", "authHeader"] {
         if brought.get_view(name) is .Some(value) {
