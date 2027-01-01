@@ -137,7 +137,50 @@ const RUNTIME: str = r##"(function (send) {
 		setEditorText: nothing, getEditorText: () => "", addAutocompleteProvider: nothing, setEditorComponent: nothing, getEditorComponent: nothing,
 		onTerminalInput: () => nothing, getToolsExpanded: () => false, setToolsExpanded: nothing,
 	});
-	const contextOf = (signal) => module("ctx", { ui, hasUI: false, signal, get cwd() { return facts.cwd; }, get mode() { return facts.mode; } });
+	// The conversation as Serum has it, and after that what extensions added and Serum hasn't saved yet.
+	const book = { facts: {}, entries: [], own: [], leaf: null };
+	let index = null;
+	const byId = () => index ??= new Map([...book.entries, ...book.own].map((entry) => [entry.id, entry]));
+	const leafId = () => book.own.at(-1)?.id ?? book.leaf;
+	const branchOf = (from) => {
+		const entries = byId(), path = [], seen = new Set();
+		for (let entry = entries.get(from ?? leafId()); entry && !seen.has(entry.id); entry = entries.get(entry.parentId)) { seen.add(entry.id); path.push(entry); }
+		return path.reverse();
+	};
+	const labels = () => {
+		const all = new Map();
+		for (const entry of [...book.entries, ...book.own])
+			if (entry.type === "label") entry.label ? all.set(entry.targetId, entry) : all.delete(entry.targetId);
+		return all;
+	};
+	const nameOf = () => [...book.entries, ...book.own].findLast((entry) => entry.type === "session_info")?.name?.trim() || undefined;
+	const treeOf = () => {
+		const named = labels(), roots = [];
+		const nodes = new Map([...byId()].map(([id, entry]) => [id, { entry, children: [], label: named.get(id)?.label, labelTimestamp: named.get(id)?.timestamp }]));
+		for (const node of nodes.values()) {
+			const { parentId, id } = node.entry, parent = parentId === id ? undefined : nodes.get(parentId);
+			(parent ? parent.children : roots).push(node);
+		}
+		for (const node of nodes.values()) node.children.sort((a, b) => Date.parse(a.entry.timestamp) - Date.parse(b.entry.timestamp));
+		return roots;
+	};
+	const sessionManager = module("ctx.sessionManager", {
+		getCwd: () => facts.cwd, getSessionDir: () => book.facts.dir ?? "", getSessionId: () => book.facts.id, getSessionFile: () => book.facts.file ?? undefined,
+		getSessionName: nameOf, getHeader: () => book.facts.header ?? null, getLeafId: leafId, getLeafEntry: () => byId().get(leafId()),
+		getEntry: (id) => byId().get(id), getEntries: () => [...book.entries, ...book.own], getBranch: branchOf, getLabel: (id) => labels().get(id)?.label, getTree: treeOf,
+	});
+	// Adds an entry in the order of pi's fields. Serum saves it as soon as it looks.
+	const write = (type, before, after) => {
+		const taken = byId();
+		let id;
+		do id = Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, "0"); while (taken.has(id));
+		const entry = JSON.parse(JSON.stringify({ type, ...before, id, parentId: leafId(), timestamp: new Date().toISOString(), ...after }));
+		say("entry", entry);
+		book.own.push(entry);
+		index = null;
+	};
+
+	const contextOf = (signal) => module("ctx", { ui, hasUI: false, signal, sessionManager, get cwd() { return facts.cwd; }, get mode() { return facts.mode; } });
 
 	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context"];
@@ -175,6 +218,14 @@ const RUNTIME: str = r##"(function (send) {
 			};
 		},
 		exec,
+		appendEntry(customType, data) { ready(path); write("custom", { customType, data }); },
+		setLabel(targetId, label) {
+			ready(path);
+			if (!byId().has(targetId)) throw new Error(`Entry ${targetId} not found`);
+			write("label", {}, { targetId, label });
+		},
+		setSessionName(name) { ready(path); write("session_info", {}, { name: name.replace(/[\r\n]+/g, " ").trim() }); },
+		getSessionName() { ready(path); return nameOf(); },
 		registerCommand(name, options) {
 			if (typeof name !== "string" || name.length === 0)
 				throw new Error(`Command registered by extension "${path}" must have a non-empty string name. Use pi.registerCommand("name", { description, handler }).`);
@@ -182,7 +233,7 @@ const RUNTIME: str = r##"(function (send) {
 			own.set(name, { name, path, ...options });
 		},
 		getCommands() {
-			if (!loaded.has(path)) throw new Error("Extension runtime not initialized. Action methods cannot be called during extension loading.");
+			ready(path);
 			return [
 				...named_commands().map(({ typed, description, path }) => ({ name: typed, description, source: "extension", sourceInfo: sourceOf(path, "cli") })),
 				...(facts.commands ?? []).map(({ name, description, source, path }) => ({ name, description, source, sourceInfo: sourceOf(path, "local") })),
@@ -212,6 +263,9 @@ const RUNTIME: str = r##"(function (send) {
 
 	const sourceOf = (path, source) => ({ path, source, scope: "temporary", origin: "top-level", baseDir: path.slice(0, Math.max(0, path.lastIndexOf("/"))) });
 	const loaded = new Set();
+	const ready = (path) => {
+		if (!loaded.has(path)) throw new Error("Extension runtime not initialized. Action methods cannot be called during extension loading.");
+	};
 	const listen = (entry) => handlers.set(entry.event, [...(handlers.get(entry.event) ?? []), entry]);
 
 	const about = (error) => error instanceof Error ? error.message : String(error);
@@ -361,6 +415,15 @@ const RUNTIME: str = r##"(function (send) {
 			calls.delete(id);
 			if (call && !call.over) stuck.set(id, call.name);
 			if (running?.id === id) running = null;
+		},
+		// What Serum has now: `entries` come after the first `from`. Those it has `taken` are no longer our own.
+		history(about, from, entries, leaf, taken) {
+			book.facts = about;
+			book.entries.length = from;
+			book.entries.push(...entries);
+			book.leaf = leaf;
+			book.own = book.own.filter(({ id }) => !taken.includes(id));
+			index = null;
 		},
 		stop(id) { calls.get(id)?.controller.abort(); },
 		answer(id, value) { const resolve = waiting.get(id); waiting.delete(id); resolve?.(value); },

@@ -12,18 +12,19 @@ enum LoopAsk {
 }
 
 /// Tells the extensions that something happened. Their mistakes are shown and don't stop anything.
-fn tell(extensions: serum.extensions.Extensions, name: str, event: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+fn tell(mut record: Record, extensions: serum.extensions.Extensions, name: str, event: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     if !extensions.hears(name) {
         return
     }
-    let heard = while_looking(mut interrupt) { token => extensions.emit(name, event, .Some(token)) }
+    let heard = while_looking(mut record, extensions, mut interrupt) { token => extensions.emit(name, event, .Some(token)) }
     for trouble in troubles(heard, name) {
         Show.show(TalkEvent.Trouble { message: trouble.clone() })
     }
 }
 
-/// Runs `work` in a task of its own, so Ctrl+C still works when it takes long.
-fn while_looking<T: std.Portable>(mut interrupt: Interrupt, work: std.tasks.CancelToken -> T) -> T needs { std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+/// Runs `work` in a task of its own, so Ctrl+C still works when it takes long. What extensions add to the
+/// conversation meanwhile is saved at once: Serum may end before `work` does.
+fn while_looking<T: std.Portable>(mut record: Record, extensions: serum.extensions.Extensions, mut interrupt: Interrupt, work: std.tasks.CancelToken -> T) -> T needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
     let run = interrupt.run.share()
     let token = run.token()
     let done: std.sync.Channel<bool> = std.sync.Channel.new(1)
@@ -34,6 +35,7 @@ fn while_looking<T: std.Portable>(mut interrupt: Interrupt, work: std.tasks.Canc
             result
         }
         while done.recv_timeout(LOOK_NS).is_err() {
+            record.save_notes(extensions)
             interrupt.look()
         }
         std.tasks.Task.join_ok(move working)
@@ -73,10 +75,10 @@ fn troubles(heard: serum.extensions.Heard, name: str) -> Vec<str> {
 }
 
 /// Tells the extensions what the loop said.
-fn tell_loop_event(extensions: serum.extensions.Extensions, event: serum.agent.AgentEvent, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+fn tell_loop_event(mut record: Record, extensions: serum.extensions.Extensions, event: serum.agent.AgentEvent, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let name = serum.agent.event_name(event)
     if extensions.hears(name) {
-        tell(extensions, name, event_line(event), mut interrupt)
+        tell(mut record, extensions, name, event_line(event), mut interrupt)
     }
 }
 
@@ -84,10 +86,13 @@ fn tell_loop_event(extensions: serum.extensions.Extensions, event: serum.agent.A
 /// earlier event is done by then, so this waits until the loop's events have been told.
 layer Hooks.Extended(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     fn before_tool_call(call: serum.agent.BeforeToolCall) -> serum.agent.BeforeToolCallResult {
+        // The tool itself may read the conversation.
+        if extensions.history || extensions.hears("tool_call") {
+            catch_up(asks, answers)
+        }
         if !extensions.hears("tool_call") {
             return serum.agent.Hooks.before_tool_call(call)
         }
-        catch_up(asks, answers)
         let event = call_event("tool_call", call.tool_call, call.args)
         let heard = extensions.emit("tool_call", event.text(), .Some(run.token()))
         if heard.failed is .Some(why) {
