@@ -29,6 +29,16 @@ pub struct MessagesCompat {
     pub tool_changes: bool = false,
     /// Takes how hard to think in them, one for each reply (pi `supportsMidConvoEffort`).
     pub effort_marks: bool = false,
+    /// Keeps the conversation, so that a request brings only what is new (pi `supportsMessageThreads`). Unset goes by the address.
+    pub threads: Option<bool> = Option.None,
+}
+
+/// A model that answers in another's place, with its own prices.
+@derive(std.Eq)
+pub struct FallbackModel {
+    pub provider: str = "",
+    pub model: str = "",
+    pub cost: ModelCost = ModelCost {},
 }
 
 /// The most tokens to ask for from a model whose limit nobody gave: the API won't do without one.
@@ -71,7 +81,7 @@ fn messages_key_problem(model: Model, options: RequestOptions) -> Option<str> {
 }
 
 /// Every header of the request, a model's own over ours.
-fn messages_headers(model: Model, options: RequestOptions, has_tools: bool, changes_tools: bool = false) -> Vec<(str, str)> {
+fn messages_headers(model: Model, options: RequestOptions, has_tools: bool, changes_tools: bool = false, threads: bool = false) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = [("anthropic-version", "2023-06-01")]
     if !options.api_key.is_empty() {
         out.push(if options.key_is_token {
@@ -87,12 +97,18 @@ fn messages_headers(model: Model, options: RequestOptions, has_tools: bool, chan
     if thinks_now(model, options) && !model.messages_compat.adaptive_thinking && !model.messages_compat.effort_marks {
         betas.push("interleaved-thinking-2025-05-14")
     }
+    if !model.fallbacks.is_empty() {
+        betas.push("server-side-fallback-2026-07-01")
+    }
     if model.messages_compat.effort_marks {
         betas.push("mid-conversation-output-config-2026-07-01")
         betas.push("thinking-binding-controls-2026-08-01")
     }
     if changes_tools {
         betas.push("inline-tools-2026-09-15")
+    }
+    if threads {
+        betas.push(THREADS_BETA.clone())
     }
     if !betas.is_empty() {
         out.push(("anthropic-beta", std.text.join(betas, ",")))
@@ -230,6 +246,9 @@ pub fn build_messages_body(model: Model, context: TranscriptContext, options: Re
     }
     if options.chosen() is .Some(choice) {
         body.set("tool_choice", if choice.as_str() is .Some(word) { "{\"type\":${litellm_json_string(word)}}" } else { choice.encode() })
+    }
+    if !model.fallbacks.is_empty() {
+        body.set("fallbacks", litellm_json_array(model.fallbacks.map { other => "{\"model\":${litellm_json_string(other.model)}}" }))
     }
     body.text()
 }
@@ -443,7 +462,7 @@ fn convert_to_messages(model: Model, messages: Vec<Message>, mark: str, later: L
             parts[last] = with_cache_mark(parts[last], mark)
         }
         let content = match out[i].plain {
-            .Some(text) if !newest => litellm_json_string(text),
+            .Some(text) if !newest || mark.is_empty() => litellm_json_string(text),
             _ => litellm_json_array(parts),
         }
         if out[i].effort is .Some(word) {
@@ -596,6 +615,13 @@ fn StreamState.begin_message(mut state: StreamState, message: std.json.Value) {
     state.note_changed_input(message)
     let served = litellm_string_field(message, "model")
     if !served.is_empty() && served != state.model {
+        // It costs what the one that answered costs.
+        for other in state.request_model.fallbacks {
+            if other.provider == state.request_model.provider && other.model == served {
+                state.request_model.cost = other.cost.clone()
+                break
+            }
+        }
         state.response_model = Option.Some(served)
     }
     let raw = inside(message, "usage")
@@ -803,13 +829,16 @@ pub fn stream_messages(
     })
     let problem = messages_key_problem(model, options)
     let loose_tools = options.loose_tools
+    let thread = if keeps_threads(model) && options.session().is_some() { options.thread.clone() } else { Option.None<Thread> }
+    let moved: Option<Thread> = Option.None
     let outcome = WireOutcome { failure: problem.clone() }
     while problem.is_none() && !options.is_cancelled() {
         let asked = RequestOptions { loose_tools, ..options.clone() }
         let request = WireRequest {
             url: messages_url(model),
             body: build_messages_body(model, context, asked),
-            headers: messages_headers(model, options, !current_tools(context.messages).is_empty(), lasting_tools(model, context.messages).is_some()),
+            headers: messages_headers(model, options, !current_tools(context.messages).is_empty(), lasting_tools(model, context.messages).is_some(), thread.is_some()),
+            thread: thread.clone(),
             allow_http: options.allow_http,
             allow_private_ips: options.allow_private_ips,
         }
@@ -824,6 +853,16 @@ pub fn stream_messages(
             }
             produced.keep && !options.is_cancelled()
         })
+        if outcome.thread is .Some(sent) {
+            let when = std.time.wall_ns() / 1_000_000
+            for (reason, said) in sent.given_up {
+                state.with_mutex { current => current.diagnostics.push(Diagnostic { kind: "anthropic_thread_fallback", when, error: Option.Some(said.clone()), details: object_of([("reason", std.json.Value.Str { value: reason.clone() })]) }) }
+            }
+            if sent.refused || sent.used {
+                moved = Option.Some(if sent.refused { Thread.Refused } else { Thread.New })
+                thread = moved.clone()
+            }
+        }
         let .Some(reason) = refused_strict(model, context, asked, outcome) else { break }
         let (said, when) = (outcome.failure.clone(), std.time.wall_ns() / 1_000_000)
         state.with_mutex { current => current.note_strict(reason, said, when) }
@@ -844,7 +883,13 @@ pub fn stream_messages(
         let _ = events.try_send(one.clone())
     }
     std.sync.Shared.release_mutex(move state)
-    settled.message
+    let reply = settled.message
+    if outcome.thread is .Some(sent) {
+        // A reply that can't be gone on from leaves the place as it was, unless this request used it.
+        let next = if sent.refused { Option.None<Thread> } else { sent.after(model, reply) }
+        reply.thread = if next.is_some() { next } else { moved }
+    }
+    reply
 }
 
 /// Streams one reply with the API the model speaks.
