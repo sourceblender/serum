@@ -1,0 +1,472 @@
+/// Markdown as styled lines, with the margins and tables that pi draws (`packages/tui/src/components/markdown.ts`).
+/// Adapted from pi-blood's `markdown.blood` at `29ad5c4`.
+namespace serum.markdown
+
+/// The codes that turn a style on and off. Without codes the text stays as it is.
+pub struct Style {
+    open: str = "",
+    close: str = "",
+    /// Whether the style goes on after the same style ends inside it, and after a line break.
+    resumes: bool = false,
+}
+
+/// How the parts of Markdown look.
+pub struct Look {
+    heading: Style = Style {},
+    link: Style = Style {},
+    link_url: Style = Style {},
+    code: Style = Style {},
+    code_block: Style = Style {},
+    /// The parts of code in a known language. Without any, all code looks like `code_block`.
+    tones: Map<serum.highlight.Tone, Style> = Map.new<serum.highlight.Tone, Style>(),
+    code_border: Style = Style {},
+    quote: Style = Style {},
+    quote_border: Style = Style {},
+    rule: Style = Style {},
+    bullet: Style = Style {},
+    bold: Style = Style { open: "\x1b[1m", close: "\x1b[22m", resumes: true },
+    italic: Style = Style { open: "\x1b[3m", close: "\x1b[23m", resumes: true },
+    strikethrough: Style = Style { open: "\x1b[9m", close: "\x1b[29m", resumes: true },
+    underline: Style = Style { open: "\x1b[4m", close: "\x1b[24m", resumes: true },
+}
+
+pub struct Options {
+    look: Look = Look {},
+    /// Empty columns on both sides, and empty lines above and below.
+    pad_x: u64 = 0,
+    pad_y: u64 = 0,
+    /// The styles of plain text, inner ones first.
+    base: Vec<Style> = [],
+    background: Style = Style {},
+    /// Whether formulas are drawn. Otherwise they stay as written.
+    math: bool = true,
+    /// Keeps the numbers and bullets of lists, and the backslashes of escapes, as written.
+    keep_markers: bool = false,
+    keep_escapes: bool = false,
+    /// Whether the terminal opens links, and whether their addresses are printed even then.
+    hyperlinks: bool = false,
+    show_urls: bool = false,
+    /// Stands before each line of a code block.
+    code_indent: str = "  ",
+}
+
+fn paint(style: Style, text: str) -> str {
+    if !style.resumes { return "${style.open}$text${style.close}" }
+    if text.is_empty() { return "" }
+    let inner = text.replace(style.close, "${style.close}${style.open}").replace("\n", "${style.close}\n${style.open}")
+    "${style.open}$inner${style.close}"
+}
+
+/// How plain text looks inside a block: its styles, inner ones first, and the codes that bring them back after other ones.
+struct Context {
+    styles: Vec<Style>,
+    prefix: str,
+    /// Whether a quote is around the block. Its codes come back after bullets and cells too.
+    quoted: bool = false,
+}
+
+fn context(styles: Vec<Style>) -> Context {
+    let prefix = ""
+    let k = styles.len()
+    while k > 0 {
+        k -= 1
+        prefix.push(styles[k].open)
+    }
+    Context { styles: styles.clone(), prefix }
+}
+
+fn Context.outer_prefix(ctx: Context) -> str { if ctx.quoted { ctx.prefix.clone() } else { "" } }
+
+fn Context.apply(ctx: Context, text: str) -> str {
+    let out = text.clone()
+    for style in ctx.styles { out = paint(style, out) }
+    out
+}
+
+/// `text` with the styles of `ctx`, each line on its own.
+fn styled(ctx: Context, text: str) -> str { std.text.join(text.split("\n").map { line => ctx.apply(line) }, "\n") }
+
+/// Whether a terminal can open `address`. Where a relative one leads isn't known here.
+fn opens(address: str) -> bool {
+    let low = std.text.lower(address)
+    low.starts_with("http:") || low.starts_with("https:") || low.starts_with("mailto:") || low.starts_with("file:")
+}
+
+fn inline_text(opts: Options, nodes: Vec<Node>, ctx: Context) -> str {
+    let out = ""
+    let strip = false
+    for i in 0..nodes.len() {
+        let drop = strip
+        strip = false
+        match nodes[i] {
+            .Plain { s } => out.push(styled(ctx, if drop { s[blank_start(s)..].clone() } else { s.clone() })),
+            .Escape { raw, s } => out.push(styled(ctx, if opts.keep_escapes { raw } else { s })),
+            .Codespan { s } => {
+                out.push(paint(opts.look.code, s))
+                out.push(ctx.prefix)
+            }
+            .Strong { kids } => {
+                out.push(paint(opts.look.bold, inline_text(opts, kids, ctx)))
+                out.push(ctx.prefix)
+            }
+            .Em { kids } => {
+                out.push(paint(opts.look.italic, inline_text(opts, kids, ctx)))
+                out.push(ctx.prefix)
+            }
+            .Del { kids } => {
+                out.push(paint(opts.look.strikethrough, inline_text(opts, kids, ctx)))
+                out.push(ctx.prefix)
+            }
+            .Link { kids, href, text } => {
+                let label = inline_text(opts, kids, ctx)
+                let clickable = opens(href) && opts.hyperlinks
+                let show = (!clickable || opts.show_urls) && text != href && "mailto:$text" != href
+                let target = if show { paint(opts.look.link_url, " ($href)") } else { "" }
+                if !opens(href) {
+                    out.push(label)
+                    out.push(target)
+                } else {
+                    let link = paint(opts.look.link, paint(opts.look.underline, label))
+                    if clickable { out.push("\x1b]8;;$href\x1b\\$link\x1b]8;;\x1b\\") } else { out.push(link) }
+                    out.push(target)
+                }
+                out.push(ctx.prefix)
+            }
+            .Image { s } => out.push(styled(ctx, s)),
+            .Break => out.push("\n"),
+            .Tag { raw } => {
+                if raw.starts_with("<!--") {
+                    strip = i == 0 || nodes[i - 1] is .Plain { s } && (s.ends_with(" ") || s.ends_with("\t"))
+                } else { out.push(styled(ctx, raw)) }
+            }
+            .Formula { raw, text, pending } => {
+                let shown = if !pending && opts.math { render_latex(text, false) ?? raw.clone() } else { raw.clone() }
+                out.push(styled(ctx, shown))
+            }
+        }
+    }
+    while !ctx.prefix.is_empty() && out.ends_with(ctx.prefix) { out = out[0..out.len() - ctx.prefix.len()].clone() }
+    out
+}
+
+fn blank_start(s: str) -> u64 {
+    let at: u64 = 0
+    while at < s.len() && (s.byte(at) == ' ' || s.byte(at) == '\t') { at += 1 }
+    at
+}
+
+fn text_of(opts: Options, source: str, mut reader: InlineReader, ctx: Context) -> str {
+    inline_text(opts, reader.read(source), ctx)
+}
+
+/// Whether an empty line comes between a block and the next one, when there's none in the source.
+fn is_spaced(kind: Kind, next: Kind) -> bool {
+    if next is .Space { return false }
+    match kind {
+        .Paragraph { .. } => !(next is .List { .. }),
+        .Heading { .. } | .Code { .. } | .Formula { .. } | .Table { .. } | .Quote { .. } | .Rule => true,
+        _ => false,
+    }
+}
+
+/// Code in its colors, line by line.
+fn code_lines(look: Look, code: str, language: str) -> Vec<str> {
+    let highlighter = serum.highlight.Highlighter {}
+    let colored: Option<Vec<Vec<serum.highlight.Piece>>> = .None
+    if look.tones.len() > 0 { colored = highlighter.lines(code, language) }
+    let .Some(lines) = colored else { return code.split("\n").map { line => paint(look.code_block, line) } }
+    let plain = Style {}
+    let out: Vec<str> = []
+    for line in lines {
+        out.push(std.text.join(line.map { piece => paint(look.tones.lookup(piece.tone) ?? plain, piece.text) }, ""))
+    }
+    out
+}
+
+/// The lines of `blocks`, not yet wrapped to `max`.
+fn draw(opts: Options, blocks: Vec<Block>, mut reader: InlineReader, max: u64, ctx: Context) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..blocks.len() {
+        draw_block(opts, blocks[i], mut reader, max, ctx, mut out)
+        // A quote without a border has no line after it either.
+        let bare = max < 3 && blocks[i].kind is .Quote { .. }
+        if i + 1 < blocks.len() && !bare && is_spaced(blocks[i].kind, blocks[i + 1].kind) { out.push("") }
+    }
+    out
+}
+
+fn draw_block(opts: Options, block: Block, mut reader: InlineReader, max: u64, ctx: Context, mut out: Vec<str>) {
+    match block.kind {
+        .Space => out.push(""),
+        .Reference => (),
+        .Heading { depth, text } => {
+            let styles: Vec<Style> = []
+            if depth == 1 { styles.push(opts.look.underline.clone()) }
+            styles.push(opts.look.bold.clone())
+            styles.push(opts.look.heading.clone())
+            let own = context(styles)
+            let body = text_of(opts, text, mut reader, own)
+            out.push(if depth >= 3 { "${styled(own, "${"#".repeat(depth)} ")}$body" } else { body })
+        }
+        .Paragraph { text } => out.push(text_of(opts, text, mut reader, ctx)),
+        .Text { text } => out.push(text_of(opts, text, mut reader, ctx)),
+        .Formula { text, pending } => {
+            let shown = if !pending && opts.math { render_latex(text, true) ?? "" } else { "" }
+            // A formula over several lines can't be wrapped, so one that's too wide is shown as written.
+            if shown.is_empty() || shown.split("\n").any({ line => text_width(line) > max }) {
+                shown = trimmed(block.raw)
+            }
+            for line in shown.split("\n") { out.push(styled(ctx, line)) }
+        }
+        .Code { lang, text } => {
+            out.push(paint(opts.look.code_border, "```$lang"))
+            for line in code_lines(opts.look, text, lang) { out.push("${opts.code_indent}$line") }
+            out.push(paint(opts.look.code_border, "```"))
+        }
+        .List { ordered, start, loose, items } => draw_list(opts, ordered, start, loose, items, mut reader, max, ctx, 0, mut out),
+        .Table { header, rows } => draw_table(opts, header, rows, block.raw, mut reader, max, ctx, mut out),
+        .Quote { blocks } => {
+            // Without room for a border, deeper quotes would wrap their text again and again.
+            if max < 3 {
+                out.append_move(draw(opts, blocks, mut reader, max, ctx))
+                return
+            }
+            let prefix = context([opts.look.italic.clone(), opts.look.quote.clone()]).prefix
+            let inner = draw(opts, blocks, mut reader, max - 2, Context { styles: [], prefix: prefix.clone(), quoted: true })
+            while inner.len() > 0 && inner[inner.len() - 1].is_empty() { inner.truncate(inner.len() - 1) }
+            for line in inner {
+                let again = if prefix.is_empty() { line.clone() } else { line.replace("\x1b[0m", "\x1b[0m$prefix") }
+                let shown = paint(opts.look.quote, paint(opts.look.italic, again))
+                for part in move wrap_text(shown, max - 2) { out.push("${paint(opts.look.quote_border, "│ ")}$part") }
+            }
+        }
+        .Rule => out.push(paint(opts.look.rule, "─".repeat(std.num.min<u64>(max, 80)))),
+        .Html => out.push(ctx.apply(trimmed(without_comments(block.raw)))),
+    }
+}
+
+/// The bullet or number of an item as it was written.
+fn written_mark(raw: str) -> Option<str> {
+    let end = bullet_end(raw) ?? return .None
+    let mark = trimmed(raw[..end])
+    let bare = mark.len() == 1 && (end == raw.len() || raw.byte(end) == '\n')
+    if bare || is_byte(raw, end, ' ') { .Some("$mark ") } else { .None }
+}
+
+fn draw_list(
+    opts: Options,
+    ordered: bool,
+    start: u64,
+    loose: bool,
+    items: Vec<Item>,
+    mut reader: InlineReader,
+    max: u64,
+    ctx: Context,
+    depth: u64,
+    mut out: Vec<str>,
+) {
+    let indent = "    ".repeat(depth)
+    for i in 0..items.len() {
+        let bullet = if ordered { "${start + i}. " } else { "- " }
+        if opts.keep_markers { bullet = written_mark(items[i].raw) ?? bullet }
+        let task = if items[i].task is .Some(done) { if done { "[x] " } else { "[ ] " } } else { "" }
+        let mark = "$bullet$task"
+        let first = "$indent${paint(opts.look.bullet, mark)}${ctx.outer_prefix()}"
+        let rest = "$indent${" ".repeat(text_width(mark))}"
+        let used = text_width(first)
+        let room: u64 = if max > used { max - used } else { 1 }
+        let drawn = false
+        for block in items[i].blocks {
+            if block.kind is .List { ordered: o, start: s, loose: l, items: inner } {
+                draw_list(opts, o, s, l, inner, mut reader, max, ctx, depth + 1, mut out)
+                drawn = true
+                continue
+            }
+            let lines: Vec<str> = []
+            draw_block(opts, block, mut reader, room, ctx, mut lines)
+            for line in lines {
+                for part in move wrap_text(line, room) {
+                    if drawn { out.push("$rest$part") } else { out.push("$first$part") }
+                    drawn = true
+                }
+            }
+        }
+        if !drawn { out.push(first) }
+        if loose && i + 1 < items.len() { out.push("") }
+    }
+}
+
+fn longest_word(s: str) -> u64 {
+    let n: u64 = 0
+    for part in without_codes(s).split(" ") {
+        for word in part.split("\n") {
+            let w = text_width(word)
+            if w > n { n = w }
+        }
+    }
+    std.num.min<u64>(n, 30)
+}
+
+fn total(v: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    for x in v { n += x }
+    n
+}
+
+/// How much of `all` a part of `whole` gets, rounded the way pi does.
+fn share(part: u64, whole: u64, all: u64) -> u64 {
+    if whole == 0 { 0 } else { (part.to_f64() / whole.to_f64() * all.to_f64()).to_u64() }
+}
+
+/// Column widths that fit `room`: as wide as the content, or else no word broken while that fits.
+fn columns(natural: Vec<u64>, words: Vec<u64>, room: u64) -> Vec<u64> {
+    let n = natural.len()
+    let least = words.clone()
+    if total(least) > room {
+        let spare = room - n
+        let weight: u64 = 0
+        for w in words { weight += w - 1 }
+        for i in 0..n { least[i] = 1 + share(words[i] - 1, weight, spare) }
+        let left = room - total(least)
+        for i in 0..n {
+            if left == 0 { break }
+            least[i] += 1
+            left -= 1
+        }
+    }
+    let out: Vec<u64> = []
+    if total(natural) <= room {
+        for i in 0..n { out.push(std.num.max<u64>(natural[i], least[i])) }
+        return out
+    }
+    let potential: u64 = 0
+    for i in 0..n { if natural[i] > least[i] { potential += natural[i] - least[i] } }
+    let low = total(least)
+    let extra = if room > low { room - low } else { 0 }
+    for i in 0..n {
+        let delta = if natural[i] > least[i] { natural[i] - least[i] } else { 0 }
+        out.push(least[i] + share(delta, potential, extra))
+    }
+    let used = total(out)
+    let left = if room > used { room - used } else { 0 }
+    let grew = true
+    while left > 0 && grew {
+        grew = false
+        for i in 0..n { if left > 0 && out[i] < natural[i] {
+            out[i] += 1
+            left -= 1
+            grew = true
+        } }
+    }
+    out
+}
+
+fn table_row(cells: Vec<str>, wide: Vec<u64>, ctx: Context, bold: Style, mut out: Vec<str>) {
+    let wrapped: Vec<Vec<str>> = []
+    let high: u64 = 1
+    for i in 0..wide.len() {
+        let lines = wrap_text(cells[i], wide[i])
+        for k in 0..lines.len() {
+            // Text styles end inside the cell, then the style around the table comes back.
+            if k + 1 < lines.len() { lines[k].push("\x1b[22;23;24;25;27;28;29;39m") }
+            lines[k].push(ctx.outer_prefix())
+        }
+        if lines.len() > high { high = lines.len() }
+        wrapped.push(lines)
+    }
+    for k in 0..high {
+        let parts: Vec<str> = []
+        for i in 0..wide.len() {
+            let text = if k < wrapped[i].len() { wrapped[i][k].clone() } else { "" }
+            let w = text_width(text)
+            if wide[i] > w { text.push(" ".repeat(wide[i] - w)) }
+            parts.push(paint(bold, text))
+        }
+        out.push("│ ${std.text.join(parts, " │ ")} │")
+    }
+}
+
+fn border(wide: Vec<u64>, left: str, mid: str, right: str) -> str {
+    let cells: Vec<str> = []
+    for w in wide { cells.push("─".repeat(w)) }
+    "$left${std.text.join(cells, mid)}$right"
+}
+
+fn draw_table(
+    opts: Options,
+    header: Vec<str>,
+    rows: Vec<Vec<str>>,
+    raw: str,
+    mut reader: InlineReader,
+    max: u64,
+    ctx: Context,
+    mut out: Vec<str>,
+) {
+    let n = header.len()
+    let overhead = 3 * n + 1
+    if max < overhead + n {
+        out.append_move(wrap_text(raw, max))
+        return
+    }
+    let natural: Vec<u64> = []
+    let words: Vec<u64> = []
+    let head_cells: Vec<str> = []
+    for i in 0..n {
+        let text = text_of(opts, header[i], mut reader, ctx)
+        natural.push(text_width(text))
+        words.push(std.num.max<u64>(1, longest_word(text)))
+        head_cells.push(text)
+    }
+    let body: Vec<Vec<str>> = []
+    for row in rows {
+        let cells: Vec<str> = []
+        for i in 0..n {
+            let text = text_of(opts, row[i], mut reader, ctx)
+            let w = text_width(text)
+            if w > natural[i] { natural[i] = w }
+            let word = longest_word(text)
+            if word > words[i] { words[i] = word }
+            cells.push(text)
+        }
+        body.push(cells)
+    }
+    let wide = columns(natural, words, max - overhead)
+    out.push(border(wide, "┌─", "─┬─", "─┐"))
+    table_row(head_cells, wide, ctx, opts.look.bold, mut out)
+    let between = border(wide, "├─", "─┼─", "─┤")
+    out.push(between.clone())
+    for k in 0..body.len() {
+        table_row(body[k], wide, ctx, Style {}, mut out)
+        if k + 1 < body.len() { out.push(between.clone()) }
+    }
+    out.push(border(wide, "└─", "─┴─", "─┘"))
+}
+
+fn is_image(line: str) -> bool { line.contains("\x1b_G") || line.contains("\x1b]1337;File=") }
+
+/// The lines of `text`, `cols` columns wide.
+pub fn draw_markdown(text: str, cols: u64, opts: Options) -> Vec<str> {
+    let out: Vec<str> = []
+    if trimmed(text).is_empty() { return out }
+    let room = if cols > opts.pad_x * 2 { cols - opts.pad_x * 2 } else { 1 }
+    let document = read_blocks(text.replace("\t", "   "))
+    let reader = InlineReader { links: document.links }
+    let margin = " ".repeat(opts.pad_x)
+    let empty = " ".repeat(cols)
+    for _ in 0..opts.pad_y { out.push(paint(opts.background, empty)) }
+    for line in draw(opts, document.blocks, mut reader, room, context(opts.base)) {
+        if is_image(line) {
+            for part in line.split("\n") { out.push(part.clone()) }
+            continue
+        }
+        for w in move wrap_text(line, room) {
+            let full = "$margin$w$margin"
+            let used = text_width(full)
+            if cols > used { full.push(" ".repeat(cols - used)) }
+            out.push(paint(opts.background, full))
+        }
+    }
+    for _ in 0..opts.pad_y { out.push(paint(opts.background, empty)) }
+    if out.is_empty() { out.push("") }
+    out
+}
