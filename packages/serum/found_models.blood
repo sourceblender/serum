@@ -1,0 +1,142 @@
+/// serum — models that a provider of an extension looks up by itself (pi `refreshModels`, in `ai/src/models.ts` and
+/// `core/model-runtime.ts`). It's asked twice: first without the network, for what it kept from the last time, and then
+/// with the network and the key, if there is one. The extension runtime lays what it finds over its models.
+namespace serum
+
+/// How an extension wants them looked up.
+struct ModelSearch {
+    /// Whether the network may be used. Nobody says: unless the user wants no requests.
+    online: Option<bool> = .None,
+    force: bool = false,
+    /// Only these providers, or all.
+    only: Option<Vec<str>> = .None,
+    /// A provider never goes back to an earlier search once it has heard of a later one.
+    turn: u64 = 0,
+}
+
+/// What the providers kept, by provider. Serum's own lists are in another file.
+fn found_file(folder: str) -> serum.mcp.JsonFile {
+    serum.mcp.JsonFile { path: std.path.join(folder, "models-found.json"), what: "the models that extensions found" }
+}
+
+/// Whether the user wants no requests that nobody asked for.
+fn is_offline() -> bool needs { std.sys.Env } { has_var("SERUM_OFFLINE") }
+
+/// Whether a provider of `extensions` can be asked.
+fn can_look(extensions: serum.extensions.Extensions) -> bool needs { serum.extensions.Engine } {
+    let .Some((_, brought)) = extensions.providers(0) else { return false }
+    brought.any { one => saved_flag(one.1, "refreshModels") }
+}
+
+/// Has the providers look for their models, all at once. Gives back who failed, and why.
+fn find_models(given: LiteLLMConfig, extensions: serum.extensions.Extensions, search: ModelSearch, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, stop: std.tasks.CancelToken) -> Vec<(str, str)> needs { serum.extensions.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let config = with_providers(given, extensions)
+    let asked = config.brought.filter { one => saved_flag(one.1, "refreshModels") && (if search.only is .Some(only) { only.contains(one.0) } else { true }) }
+    let failed: std.sync.Shared<std.sync.Mutex<Vec<(str, str)>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move failed)
+    // Threads can't share the real environment.
+    let environment = std.sys.Env.snapshot()
+    provide { std.sys.Env.Fixed(environment) } {
+        scope {
+            let handles = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for (provider, _) in asked {
+                handles.push_linear(fork {
+                    let _ = find_models_of(config, extensions, provider, search, keys, stop) catch {
+                        NoToken { why } => failed.with_mutex { mut all => all.push((provider.clone(), why.clone())) }
+                    }
+                })
+            }
+            handles.drain_with { move handle => handle.join_ok() }
+        }
+    }
+    failed.with_mutex { all => all.clone() }
+}
+
+fn find_models_of(config: LiteLLMConfig, extensions: serum.extensions.Extensions, provider: str, search: ModelSearch, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, stop: std.tasks.CancelToken) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+    let folder = agent_dir() ?? ""
+    let login = kept_in(key_file(folder), provider)?
+    // The address and the key come from one look at the files, and both are for one registration. The user may change the
+    // files, and the extension may register another, while it's asked.
+    let file = models_file_of(config)
+    let about = Obj {}
+    about.set("turn", "${search.turn}")
+    about.set("registration", value_json(file.brought_for(provider).get("registration") ?? std.json.Value.Null))
+    let own = serum.ai.providers().filter { one => one.id == provider }
+    let address = file.address_of(provider, "", "chat")
+    if address.is_empty() && !own.is_empty() { address = own[0].base_url.clone() }
+    if !address.is_empty() { about.set("baseUrl", json_string(address)) }
+    let first = Obj { entries: about.entries.clone() }
+    first.set("allowNetwork", "false")
+    if !login.is_null() { first.set("credential", value_json(login)) }
+    look_once(extensions, provider, first, login, folder, stop)?
+    if !(search.online ?? !is_offline()) || stop.is_cancelled() || !is_still(login, folder, provider) { return }
+    let .Some((credential, used)) = key_to_look(config, file, extensions, provider, login, folder, keys, stop)? else { return }
+    about.set("allowNetwork", "true")
+    about.set("credential", credential)
+    if search.force { about.set("force", "true") }
+    look_once(extensions, provider, about, used, folder, stop)?
+}
+
+fn kept_in(file: serum.mcp.JsonFile, name: str) -> std.json.Value needs { std.sys.Fs } fails { NoToken } {
+    let all = file.read() catch { serum.mcp.LoginTrouble { why } => fail NoToken { why } }
+    all.get(name) ?? std.json.Value.Null
+}
+
+/// Asks once, and keeps what it finds and what the provider wants to have the next time. Nothing stays of it when `login`,
+/// what was saved for the provider when it got the key, isn't there any more: the models may not be for the user now.
+fn look_once(extensions: serum.extensions.Extensions, provider: str, about: Obj, login: std.json.Value, folder: str, stop: std.tasks.CancelToken) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+    let file = found_file(folder)
+    let known = Obj { entries: about.entries.clone() }
+    let stored = kept_in(file, provider)?
+    if !stored.is_null() { known.set("stored", value_json(stored)) }
+    // It waits until the search is over, because the login can change before that.
+    let kept: Option<std.json.Value> = .None
+    let heard = extensions.find_models(provider, known.text(), .Some(stop)) { part =>
+        if part.get_view("persist") is .Some(entry) { kept = .Some(entry.to_owned()) }
+    }
+    if stop.is_cancelled() { return }
+    let why = if heard.failed is .Some(why) { Option.Some(why) } else { saved_word(heard.value, "why") }
+    if kept.is_some() || saved_flag(heard.value, "found") {
+        try {
+            // Nobody logs in or out in between.
+            let held = key_file(folder).hold()?
+            defer held.release()
+            if is_still(login, folder, provider) && saved_flag(extensions.keep_found(provider, known.text(), .Some(stop)).value, "isLast") && kept is .Some(entry) {
+                let _ = file.set(provider, if entry.is_null() { .None } else { .Some(entry) })?
+            }
+        } catch { serum.mcp.LoginTrouble { why: trouble } => fail NoToken { why: why ?? trouble } }
+    }
+    if why is .Some(why) { fail NoToken { why } }
+}
+
+/// Whether `login` is what `auth.json` has for `provider`. A file that can't be read says nothing of it.
+fn is_still(login: std.json.Value, folder: str, provider: str) -> bool needs { std.sys.Fs } {
+    let now = kept_in(key_file(folder), provider) catch { NoToken { .. } => return false }
+    value_json(now) == value_json(login)
+}
+
+/// What the provider gets to ask the network with, as JSON like an entry of `auth.json`, and the entry it came with. `None` when the user has neither
+/// a key for it nor a login. A login that is ending is renewed first.
+fn key_to_look(config: LiteLLMConfig, file: ModelsFile, extensions: serum.extensions.Extensions, provider: str, login: std.json.Value, folder: str, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, stop: std.tasks.CancelToken) -> Option<(str, std.json.Value)> needs { serum.extensions.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+    if serum.ai.field_text(login, "type") == .Some("oauth") {
+        if file.brought_for(provider).get_view("oauth").is_none() { return .None }
+        if is_ending(login) { let _ = their_key(extensions, provider, folder, .Some(stop))? }
+        let now = their_login(key_file(folder), provider)?
+        return .Some((value_json(now), now))
+    }
+    let way = reach(serum.ai.Model { provider: provider.clone() }, config, "", file).config
+    let environment = file.stored.of(provider).over(std.sys.Env.vars())
+    if way.api_key.is_empty() && (way.own.key.is_empty() || !can_fill(way.own.key, environment)) { return .None }
+    let filled = key_to_send(way, keys, [], .Some(stop)) catch { serum.mcp.Unfilled { why } => fail NoToken { why } }
+    let out = Obj {}
+    out.set("type", json_string("api_key"))
+    out.set("key", json_string(if filled.key.is_empty() { way.api_key } else { filled.key }))
+    .Some((out.text(), login.clone()))
+}
+
+/// The answer for an extension that asked: who failed, and why.
+fn search_json(failed: Vec<(str, str)>) -> str {
+    let errors = Obj {}
+    for (provider, why) in failed { errors.set(provider, json_string(why)) }
+    "{\"errors\":${errors.text()}}"
+}
