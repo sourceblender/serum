@@ -1567,8 +1567,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `cli/args.ts`, `main.ts`, `cli/initial-message.ts` and `cli/file-processor.ts` at `65caf26a5a`. Plain `serum` is the chat,
   messages and `@files` follow it, and `-p`, a pipe or `--mode json` answer without one. `chat`, `run`, `rpc` and
   `list-models` were commands in 0.1.0. They still work as the first word, where pi would take them for a message.
-  - Different: a wrong option, a missing file or no prompt at all exits 2 with a reason. pi exits 1, and without a prompt it
-    ends without a word.
+  - Different: no prompt at all is an error with a hint. pi ends without a word. The commands such as `serum install` keep
+    the messages and exit status 2 of Blood's `cli`.
+  - Different: with `-p` and several messages every answer is printed. pi prints the last.
   - Different: in print mode the messages after one that failed aren't sent. pi sends them.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
   - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions, `serum config`, and Tab for

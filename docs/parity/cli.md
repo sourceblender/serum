@@ -82,12 +82,12 @@ See [README.md](README.md) for how to read and update a row.
 | C52 | matched | Piped stdin is placed before file text and the first message in one prompt, or becomes the prompt when there is none. | cli.md:23 | ca/initial-message | serum/command_line_tests |
 | C53 | matched | `--` ends option parsing so prompts can start with `-`, while `@file` arguments after it still work. | cli.md:23 | ca/suite/regressions/7269-cli-end-of-options, ca/args | serum/command_line_tests |
 | C54 | matched | Selects print mode automatically when stdin or stdout is not a terminal and no JSON or RPC mode was chosen. | cli.md:23, cli-integration.md:20 | - | serum/command_line_tests |
-| C55 | different | `-p`, `--print` runs the prompts, prints the final assistant text and exits; it also takes the next argument as a prompt, even one starting with `---`. | cli.md:23, cli-integration.md:20 | ca/args, ca/print-mode | The text streams as it comes, where Pi prints the last reply at the end. serum/command_line_tests |
+| C55 | different | `-p`, `--print` runs the prompts, prints the final assistant text and exits; it also takes the next argument as a prompt, even one starting with `---`. | cli.md:23, cli-integration.md:20 | ca/args, ca/print-mode | Every answer is printed as it comes, where Pi prints only the last one at the end. serum/command_line_tests |
 | C56 | matched | `--mode text` selects text output but still opens the terminal UI when both streams are terminals. | cli.md:23 | ca/args | serum/command_line_tests |
 | C57 | matched | `--mode json` runs the prompts, writes JSONL events to stdout and exits. | cli.md:23, cli-integration.md:34, json.md:21 | ca/args, ca/print-mode, ca/suite/print-mode-session-start-events | serum/command_line_tests, `parity/reconcile_core.py` |
 | C58 | todo | `--mode rpc` reads JSONL commands from stdin and writes responses and events until shutdown. | cli.md:23, cli-integration.md:54, rpc.md:12 | ca/args, ca/rpc | rpc.test.ts needs an Anthropic key and is skipped without one. Prompts, live events, queues and abort work, see the RPC rows below. Shutdown is C242 and C243 |
-| C59 | different | `--mode` with a missing or unknown value reports an error naming text, json and rpc. | - | ca/args | It exits 2, as for every wrong option, where Pi exits 1. serum/command_line_tests |
-| C60 | different | `--mode rpc` rejects `@file` arguments. | cli.md:23, rpc.md:12 | - | As C59. Messages are refused too, where Pi ignores them |
+| C59 | matched | `--mode` with a missing or unknown value reports an error naming text, json and rpc. | - | ca/args | serum/command_line_tests "command line: what makes no sense is refused" |
+| C60 | matched | `--mode rpc` rejects `@file` arguments. | cli.md:23, rpc.md:12 | - | As C59. Different: messages are refused too, where Pi ignores them |
 | C61 | matched | `--export <input> [output]` converts a session file to HTML and exits, deriving the output path when omitted. | cli.md:23 | ca/args | serum/command_line_tests "export: a session file becomes a page, and anything else is left alone" |
 | C62 | matched | `--provider <name>` limits --model lookup to one provider and requires --model. | cli.md:57 | ca/args, ca/model-resolver | serum/run_model_tests "an error says what to do" |
 | C63 | matched | `--model <pattern>` selects by exact ID, `provider/id` or fuzzy ID or name, with an optional `:<thinking>` suffix. | cli.md:57 | ca/args, ca/model-resolver | An invalid suffix is kept as part of the model ID. serum/model_choice_tests "a name finds the model pi finds" |
@@ -141,7 +141,7 @@ See [README.md](README.md) for how to read and update a row.
 | C111 | todo | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | Flags of extensions are missing, see C113 |
 | C112 | matched | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | serum/command_line_tests |
 | C113 | todo | Extensions can add long options taking `--flag`, `--flag value` or `--flag=value`. | cli.md:225 | ca/args, ca/extensions-discovery | - |
-| C114 | different | Rejects unknown short options with an error. | cli.md:225 | - | It exits 2, in the words of Blood's `cli` |
+| C114 | matched | Rejects unknown short options with an error. | cli.md:225 | - | As C59 |
 
 ## Startup and shutdown
 
