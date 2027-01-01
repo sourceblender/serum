@@ -28,6 +28,11 @@ KEYS = {
     "alt+backspace": (b"abc wrong\x1b\x7fright\r", "abc right"),
     "ctrl+u": (b"wrongabc\x01\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x15\r", "abc"),
     "ctrl+k": (b"abcwrong\x01\x1b[C\x1b[C\x1b[C\x0b\r", "abc"),
+    "alt+d": (b"wrong right\x01\x1bdx\r", "x right"),
+    "alt+delete": (b"wrong right\x01\x1b[3;3~x\r", "x right"),
+    "alt+y": (b"first\x15second\x15\x19\x1by\r", "first"),
+    "boundary kill": (b"abc def\x01\x1b[C\x1b[C\x1b[C\x17\x17\x1bd\x19\r", "abc def"),
+    "consecutive kills": (b"one two three\x17\x17\x17\x19\r", "one two three"),
     "ctrl+y": (b"abc\x15\x19\r", "abc"),
     "multiline home": (b"older\x0abcd\x1b[Ha\r", "older\nabcd"),
     "multiline end": (b"older\x0aabc\x01\x1b[Fd\r", "older\nabcd"),
@@ -87,7 +92,9 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"home", "ctrl+a", "end", "ctrl+e", "ctrl+u", "ctrl+k",
+        matched = {"backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
+                   "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "boundary kill", "consecutive kills", "ctrl+y",
+                   "home", "ctrl+a", "end", "ctrl+e", "ctrl+u", "ctrl+k",
                    "multiline home", "multiline end", "multiline ctrl+a", "multiline ctrl+e",
                    "multiline ctrl+u", "multiline ctrl+k"}
         children = {}
@@ -140,6 +147,7 @@ def exercise(kind, binary, output):
             if alive:
                 alive = send(fd, b"\x04", trace)
                 print(kind, "empty ctrl+d", "live" if alive else "exit")
+                assert not alive, (kind, "empty ctrl+d")
             finish(pid, fd)
             traces["keys"] = trace
             for command in ("/resume", "/hello-template", "/quit"):

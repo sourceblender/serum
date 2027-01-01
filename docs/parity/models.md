@@ -354,25 +354,25 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M282 | todo | An extension registers a virtual model that routes each request to a physical model and thinking level | virtual-models.md:7, virtual-models.md:31 | ca/virtual-models, ca/suite/virtual-models | relies on running TypeScript |
-| M283 | todo | A virtual model appears in /model, --model, scoped models and settings, under any provider ID | virtual-models.md:31 | ca/virtual-models | - |
-| M284 | todo | A virtual model under a physical provider needs that provider's credentials; under an unused ID it is always available | virtual-models.md:31 | ca/virtual-models | - |
-| M285 | todo | A virtual model hides a physical model that later gets the same ID | virtual-models.md:31 | - | - |
-| M286 | todo | thinkingLevels defaults to off; contextWindow, maxTokens and input describe the model before its first reply | virtual-models.md:31 | - | - |
-| M287 | todo | Registering the same provider and ID replaces the virtual model; pi.unregisterVirtualModel() removes it | virtual-models.md:31 | ca/virtual-models | test covers unregistering |
-| M288 | todo | Replies record the physical model while the session keeps the virtual selection | virtual-models.md:7 | ca/suite/virtual-models, ca/virtual-models | - |
-| M289 | todo | Resuming restores the virtual selection, or the last physical model if the virtual one is gone | virtual-models.md:7 | ca/virtual-models | - |
+| M282 | matched | An extension registers a virtual model that routes each request to a physical model and thinking level | virtual-models.md:7, virtual-models.md:31 | ca/virtual-models, ca/suite/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M283 | matched | A virtual model appears in /model, --model, scoped models and settings, under any provider ID | virtual-models.md:31 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi; settings, `--model`, `--models` and RPC; the chat's `/model` has the same list |
+| M284 | matched | A virtual model under a physical provider needs that provider's credentials; under an unused ID it is always available | virtual-models.md:31 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M285 | matched | A virtual model hides a physical model that later gets the same ID | virtual-models.md:31 | - | `virtual_models_tests.blood`, side by side with pi |
+| M286 | matched | thinkingLevels defaults to off; contextWindow, maxTokens and input describe the model before its first reply | virtual-models.md:31 | - | `virtual_models_tests.blood`, side by side with pi |
+| M287 | matched | Registering the same provider and ID replaces the virtual model; pi.unregisterVirtualModel() removes it | virtual-models.md:31 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M288 | matched | Replies record the physical model while the session keeps the virtual selection | virtual-models.md:7 | ca/suite/virtual-models, ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M289 | matched | Resuming restores the virtual selection, or the last physical model if the virtual one is gone | virtual-models.md:7 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
 | M290 | todo | The footer shows the routed model next to the selection | virtual-models.md:7 | ca/footer-width | - |
 | M291 | todo | /session lists cost per physical model | virtual-models.md:7 | ca/agent-session-stats | - |
-| M292 | todo | Context limits come from the physical model that answered last, and Pi compacts before sending to a model with a smaller window | virtual-models.md:7 | ca/suite/virtual-models | - |
-| M293 | todo | route() receives a reason: user, continuation, retry or direct | virtual-models.md:63 | ca/suite/virtual-models | - |
-| M294 | todo | route() receives the previous model and, on retry, the failed request | virtual-models.md:63 | ca/virtual-models | - |
-| M295 | todo | The returned thinking level is clamped to the returned model | virtual-models.md:63 | ca/virtual-models | - |
-| M296 | todo | A route that throws, names a virtual model or a model without credentials ends the request with an error reply | virtual-models.md:63 | ca/suite/virtual-models, ca/virtual-models | - |
-| M297 | todo | route() can return JSON state that is stored on the session branch and passed to later requests | virtual-models.md:88 | ca/suite/virtual-models | - |
-| M298 | todo | Direct requests, such as compaction summaries, have no router state | virtual-models.md:88 | ca/suite/virtual-models | test covers the direct reason, not missing state |
-| M299 | todo | A virtual model never forwards the caller's credentials to another provider | - | ca/virtual-models | - |
-| M300 | todo | The bundled jev-router example plans on a strong model and switches once to a cheaper one after the first edit | virtual-models.md:88 | ca/jev-router-example | example extension |
+| M292 | matched | Context limits come from the physical model that answered last, and Pi compacts before sending to a model with a smaller window | virtual-models.md:7 | ca/suite/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M293 | matched | route() receives a reason: user, continuation, retry or direct | virtual-models.md:63 | ca/suite/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M294 | matched | route() receives the previous model and, on retry, the failed request | virtual-models.md:63 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M295 | matched | The returned thinking level is clamped to the returned model | virtual-models.md:63 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M296 | matched | A route that throws, names a virtual model or a model without credentials ends the request with an error reply | virtual-models.md:63 | ca/suite/virtual-models, ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M297 | matched | route() can return JSON state that is stored on the session branch and passed to later requests | virtual-models.md:88 | ca/suite/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M298 | matched | Direct requests, such as compaction summaries, have no router state | virtual-models.md:88 | ca/suite/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M299 | matched | A virtual model never forwards the caller's credentials to another provider | - | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
+| M300 | matched | The bundled jev-router example plans on a strong model and switches once to a cheaper one after the first edit | virtual-models.md:88 | ca/jev-router-example | pi's own example file ran in both, by hand |
 
 ## Decision models
 
