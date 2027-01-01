@@ -14,6 +14,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
+- In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
+  Custom wheel counts stay available as you cycle through the choices.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
   model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
@@ -22,6 +24,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Serum's own parts can be turned off by name: `"extensions": ["-builtin:mcp"]` in settings, and the same for `codemode`,
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- Page through `/settings` with Page Up and Page Down. Settings and the theme menu show your configured selection keys.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
@@ -63,7 +66,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
-  extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
+  extensions, skills, prompt files and themes, and install what's missing.
+- Themes also come from `themes` in settings, from extensions (`themePaths`) and from `--theme`. `--no-themes` leaves the others out.
 - Extensions can add options to the command line with `pi.registerFlag` and read them with `pi.getFlag`. `serum --help` lists them.
 - `serum config` turns extensions, skills, prompts and themes on and off, for you or with `-l` for one project.
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
