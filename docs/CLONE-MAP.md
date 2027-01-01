@@ -1104,7 +1104,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `test_data/pi_strict.jsonl`. Beside real pi 1.12.0 against one server: the same requests, the same fallback when Claude refuses,
   and the same note on the reply (`diagnostics`).
   - Pi remembers the sessions that go without in a list for the whole program. Here an open conversation knows its own.
-  - Not here yet: grammars (`{ type: "grammar" }`). Such a tool is sent as a plain one, as pi does for a provider without them.
+- 2027-01-01, `packages/ai/grammar.blood`: **tools with a grammar**, from pi's `constrained-sampling.ts`, `openai-responses-shared.ts`
+  and `openai-completions.ts`, and the grammar of `codemode` from `packages/codemode/src/source.ts`. Requests, events and replies of
+  6700 conversations are those of pi's own code. 300 of them are in `test_data/pi_grammar.jsonl`.
+  - Different: an earlier call that lacks the one argument, such as one of another model's that went wrong, is sent as what it
+    had. Pi refuses every further request of that conversation.
   - Different: `supportsLongCacheRetention: false` holds on Bedrock too. Pi only has it for the other APIs, and asks for the hour.
 - 2027-01-01 · `packages/serum/extension_models.blood` and `ctx.modelRegistry` in `packages/extensions/runtime.blood`: **models
   for extensions**, from pi's `core/model-registry.ts` and `core/model-runtime.ts`. The extension `judges.ts` ran in real pi 1.12.0
