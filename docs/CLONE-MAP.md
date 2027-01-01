@@ -687,10 +687,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A lost reply to a server's ping doesn't throw away what arrived with it.
   Not here yet: turning results into text and images for the model with their size limit, connecting in the background
   while a conversation starts, following changed tools, and `x-mcp-header`.
-- 2026-12-31 — `serum.mcp` (`content.blood`) and `packages/serum/tools/mcp_results.blood`: **what the model sees of an
-  MCP tool's result**, from pi's `mcp/src/model-content.ts`, `output-limit.ts`, `protocol/content.ts` and
-  `convertMcpResult` in `extensions/mcp/tools.ts`. Adapted from [pi-blood](https://github.com/arhen/pi-blood)'s
-  `mcp_content.blood` at `29ad5c4`, but for three things where it differs from pi: the ending of a saved file never
-  comes from a host name, base64 may have line breaks or lack its padding, and an error that holds only a picture still
-  says that it is one. 1,000 random results, 230 of them too long, went through pi's functions and ours with the same
-  outcome. Different on purpose: files are called `serum-mcp-…` instead of `pi-mcp-…`.
+- 2026-12-31 — `serum.mcp` (`content.blood`): **what the model sees of an MCP tool's result**, from pi's
+  `mcp/src/model-content.ts`, `output-limit.ts`, `protocol/content.ts` and `convertMcpResult` in
+  `extensions/mcp/tools.ts`. Adapted from [pi-blood](https://github.com/arhen/pi-blood)'s `mcp_content.blood` at
+  `29ad5c4`, but for three things where it differs from pi: the ending of a saved file never comes from a host name,
+  base64 may have line breaks or lack its padding, and an error that holds only a picture still says that it is one.
+  1,000 random results, 230 of them too long, went through pi's functions and ours with the same outcome. Nothing in a
+  conversation uses it yet, and where the files go is up to whoever does.
