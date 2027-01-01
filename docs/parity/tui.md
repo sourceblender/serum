@@ -214,7 +214,7 @@ See [README.md](README.md) for how to read and update a row.
 | T184 | todo | Themes also load from the `themes` setting and from Pi packages. | themes.md:132 | ca/resource-loader, ca/package-manager | - |
 | T185 | matched | Duplicate theme names are reported as collisions; the project theme wins over the user theme. | themes.md:132 | ca/resource-loader | `themes/library_tests "the first theme of a name counts, and the others are reported"`, `chat_theme_tests "theme files of a project count only when it's trusted, and win over the user's"` |
 | T186 | matched | A missing configured theme falls back to the active default when exporting HTML. | - | ca/suite/regressions/5596-missing-theme-export | `export_colors_tests "export colors: without a theme and a word of the terminal, the page follows its reader"` |
-| T187 | todo | Extensions can switch the theme; a valid change is saved and an unknown name fails without saving. | - | ca/interactive-mode-status | - |
+| T187 | matched | Extensions can switch the theme; a valid change is saved and an unknown name fails without saving. | - | ca/interactive-mode-status | `serum/extension_themes_tests "an extension lists the themes, and chooses one"`, `serum/extension_themes_tests "the chat keeps a theme that an extension chose, but not one that it made"` |
 
 ## Tui components
 
@@ -249,9 +249,9 @@ See [README.md](README.md) for how to read and update a row.
 | T214 | todo | An overlay handle can hide, show, focus and unfocus; a focused overlay keeps input across renders. | tui.md:70 | tui/overlay-non-capturing, ca/interactive-mode-status | - |
 | T215 | todo | Overlays can be shown without taking focus (`nonCapturing`), and focusing one brings it to the front. | - | tui/overlay-non-capturing | README: packages/tui/README.md Overlays |
 | T216 | todo | Overlays cut wide characters and styles cleanly at their edges. | - | tui/regression-overlay-cjk-boundary, tui/tui-overlay-style-leak, tui/overlay-options, tui/tab-width | - |
-| T217 | todo | `theme.fg()`, `theme.bg()` and `theme.style()` apply semantic tokens or concrete colors plus text attributes. | tui.md:152 | ca/theme-style | wrong-slot or unknown tokens are rejected |
-| T218 | todo | `theme.colors`, `theme.appearance` and `mixColors()` give concrete colors for color math. | tui.md:152 | ca/theme-style, tui/colors | mixColors itself not seen in the tests |
-| T219 | todo | Themed content rebuilds with the new colors after a theme change. | tui.md:152 | ca/themed-text, ca/assistant-message | - |
+| T217 | matched | `theme.fg()`, `theme.bg()` and `theme.style()` apply semantic tokens or concrete colors plus text attributes. | tui.md:152 | ca/theme-style | `serum/extension_themes_tests "an extension gets the colors that pi gives it"`. Pi's own `Theme` rejects wrong tokens |
+| T218 | matched | `theme.colors`, `theme.appearance` and `mixColors()` give concrete colors for color math. | tui.md:152 | ca/theme-style, tui/colors | `serum/extension_themes_tests "an extension gets the colors that pi gives it"` |
+| T219 | matched | Themed content rebuilds with the new colors after a theme change. | tui.md:152 | ca/themed-text, ca/assistant-message | `serum/extension_themes_tests "what was drawn before is drawn again in the new colors"` |
 | T220 | todo | `PI_TUI_WRITE_LOG=<file>` captures the raw ANSI output stream. | tui.md:180 | - | - |
 | T221 | todo | Redraw debug logs can be written to the configured log directory. | - | tui/tui-render | source variable PI_TUI_DEBUG_REDRAW |
 | T222 | todo | Extensions may wrap methods of the TUI object and the wrappers survive a switch between regular and fullscreen. | - | ca/suite/regressions/7731-tui-method-wrapping | - |

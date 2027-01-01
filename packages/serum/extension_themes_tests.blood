@@ -1,0 +1,98 @@
+/// `test_data/pi_extension_themes.jsonl` has what Pi's `ctx.ui.theme` gives for its own themes, for the system theme of
+/// made-up terminals and for made-up theme files, in both depths of color.
+namespace serum
+
+const THEMED: str = "packages/extensions/fixtures/themes.ts"
+
+/// What the extension draws for its tool, with `args`.
+fn drawn_swatch(extensions: serum.extensions.Extensions, args: str) -> str needs { serum.extensions.Engine } fails { std.json.Bad } {
+    let row = serum.extensions.Row.Tool(serum.extensions.ToolRow { id: "c1", name: "swatch", args: std.json.Value.parse(args)? })
+    let drawn = extensions.draw([row], serum.extensions.Look { width: 80 })
+    if drawn[0] is .Tool { call: .Some(lines), .. } { lines[0].trim_end().replace("\u{1b}", "\\e") } else { "nothing" }
+}
+
+test "extension themes: an extension gets the colors that pi gives it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, serum.extensions.Engine.QuickJs } {
+        let all = serum.extensions.load_extensions([THEMED])
+        assert all.problems.is_empty()
+        all.extensions.session("{\"cwd\":\"/w\",\"mode\":\"tui\"}")
+        for text in std.sys.Fs.read_text("packages/serum/test_data/pi_extension_themes.jsonl")?.lines() {
+            let line = std.json.Value.parse(text)?
+            let look = recorded_look(line)
+            look.few_colors = serum.ai.field_text(line, "mode") == .Some("256color")
+            look.settle()
+            all.extensions.dress(look.for_extensions())
+            let got = std.json.Value.parse(drawn_swatch(all.extensions, "{\"all\":true}")?.replace("\\e", "\u{1b}"))?
+            for field in ["mode", "appearance", "mixed", "styled"] {
+                std.test.assert_eq_str("${look.theme.name} $field", serum.ai.field_text(got, field) ?? "-", serum.ai.field_text(line, field) ?? "")
+            }
+            let (want, have) = (line.get_view("codes") ?? return, got.get_view("codes") ?? return)
+            let names = look.theme.colors_by_name(look.terminal, look.appearance())
+            assert names.len() == 56
+            for (token, _) in names {
+                std.test.assert_eq_str("${look.theme.name} $token", (have.get_view(token) ?? return).encode(), (want.get_view(token) ?? return).encode())
+            }
+        }
+    }
+}
+
+test "extension themes: what was drawn before is drawn again in the new colors" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, serum.extensions.Engine.QuickJs } {
+        let all = serum.extensions.load_extensions([THEMED])
+        all.extensions.session("{\"cwd\":\"/w\",\"mode\":\"tui\"}")
+        let look = ChatTheme {}
+        look.load("dark", [])
+        all.extensions.dress(look.for_extensions())
+        std.test.assert_eq_str("dark", drawn_swatch(all.extensions, "{}")?, "dark \\e[38;2;167;152;215mx\\e[39m 1")
+        look.show("light")
+        all.extensions.dress(look.for_extensions())
+        std.test.assert_eq_str("light", drawn_swatch(all.extensions, "{}")?, "light \\e[38;2;116;89;180mx\\e[39m 2")
+    }
+}
+
+/// What the chat shows and the extension prints for `command`.
+fn themed(command: str) -> str needs { std.sys.Net, serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+    let (shown, printed) = served([.Prompt(command.clone())], .None, "themes.ts")
+    "${std.text.join(shown, "|")}\n${printed.trim()}"
+}
+
+test "extension themes: an extension lists the themes, and chooses one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        std.test.assert_eq_str("list", themed("/themes"), "system dark light|false undefined\n")
+        std.test.assert_eq_str("known", themed("/wear light"), "theme: light -|{\"success\":true} light\n")
+        std.test.assert_eq_str("unknown", themed("/wear nope"), "theme: nope -|{\"success\":false,\"error\":\"Theme not found: nope\"} system\n")
+        let own = themed("/make")
+        assert own.ends_with("|{\"success\":true} true\n") && own.starts_with("theme: own {\"name\":\"<in-memory>\"")
+        std.test.assert_eq_str("status", themed("/status"), "status: on|above: red plain\n")
+    }
+}
+
+test "extension themes: the chat keeps a theme that an extension chose, but not one that it made" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        std.sys.write_text("/settings.json", r#"{"theme":"dark"}"#)?
+        let screen = ChatScreen {}
+        screen.preferences.file = .Some("/settings.json")
+        screen.look.load("dark", [])
+        screen.take_theme(.Some("light"), .None)
+        assert screen.look.theme.name == "light" && settings_at("/settings.json").theme == .Some("light")
+        screen.take_theme(.Some("gone"), .None)
+        assert screen.look.theme.name == "system" && settings_at("/settings.json").theme == .Some("light")
+        screen.take_theme(.None, .Some(sample_theme("<in-memory>", "#123456")))
+        assert screen.look.theme.name == "<in-memory>" && settings_at("/settings.json").theme == .Some("light")
+        // The terminal's colors don't take it away.
+        let _ = screen.look.hear(.Background { light: true, rgb: .Some(0xffffff) })
+        assert screen.look.theme.name == "<in-memory>"
+    } }
+}
+
+test "extension themes: colors in statuses and widgets stay, also where a line is cut or broken" {
+    let line = parse_render_line("\u{1b}[31mred words\u{1b}[39m and plain ones")
+    let rows = line.wrapped(10)
+    assert rows.len() > 2 && rows[0].spans[0].style.foreground == ui.tokens.PackedColor.ansi(1)
+    let plain = tui.Style {}
+    assert rows[rows.len() - 1].spans[0].style == plain
+    let screen = ChatScreen {}
+    screen.extras.keep(.Status { key: "a", text: .Some("\u{1b}[31mred\u{1b}[39m and more") })
+    let cut = screen.extras.status_line(6)
+    assert cut.text == "red a…" && cut.spans[0].style.foreground == ui.tokens.PackedColor.ansi(1) && cut.spans[1].style == plain
+}

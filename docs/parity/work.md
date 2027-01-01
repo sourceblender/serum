@@ -565,9 +565,9 @@ See [README.md](README.md) for how to read and update a row.
 | W415 | todo | `ctx.ui.custom()` shows a component with keyboard focus until it calls `done` | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | returns undefined in RPC mode |
 | W416 | todo | Custom components can be shown as overlays with position, size and a handle to hide them | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | - |
 | W417 | todo | `ctx.ui.setEditorComponent()` replaces the prompt editor and `getEditorComponent()` returns the current one | extensions.md:3157 | ca/interactive-mode-extension-dialogs, ca/custom-editor-keybindings | - |
-| W418 | todo | `ctx.ui.theme` styles text with theme colours, bold, italic, underline and strikethrough | extensions.md:3252 | - | Serum: the functions are there, the colours are missing |
-| W419 | todo | `ctx.ui.getAllThemes()` and `getTheme()` list and load themes | extensions.md:3252 | - | - |
-| W420 | todo | `ctx.ui.setTheme()` switches the theme and saves the choice if it is valid | extensions.md:3252 | ca/interactive-mode-status | - |
+| W418 | matched | `ctx.ui.theme` styles text with theme colours, bold, italic, underline and strikethrough | extensions.md:3252 | - | `serum/extension_themes_tests "an extension gets the colors that pi gives it"` |
+| W419 | matched | `ctx.ui.getAllThemes()` and `getTheme()` list and load themes | extensions.md:3252 | - | `serum/extension_themes_tests "an extension lists the themes, and chooses one"` |
+| W420 | matched | `ctx.ui.setTheme()` switches the theme and saves the choice if it is valid | extensions.md:3252 | ca/interactive-mode-status | `serum/extension_themes_tests "an extension lists the themes, and chooses one"`, `serum/extension_themes_tests "the chat keeps a theme that an extension chose, but not one that it made"` |
 | W421 | todo | In RPC mode dialogs go to the client and component functions are ignored; in print and JSON mode all UI calls do nothing | extensions.md:3303 | ca/extensions-runner | - |
 | W422 | todo | Extensions that replace terminal methods still work together with Pi's own renderer | - | ca/suite/regressions/7731-tui-method-wrapping | JavaScript method wrapping |
 

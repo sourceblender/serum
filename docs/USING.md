@@ -670,6 +670,10 @@ pi.registerCommand("review", {
 });
 ```
 
+`ctx.ui.theme` has the colors of your chat, for text in statuses, widgets and what an extension draws:
+`ctx.ui.setStatus("build", ctx.ui.theme.fg("success", "green"))`. `ctx.ui.setTheme("light")` switches the chat to another theme and
+saves that, and `ctx.ui.getAllThemes()` lists them.
+
 extensions can talk to each other with `pi.events.on("my:event", (data) => …)` and `pi.events.emit("my:event", data)`.
 `pi.getSettings()` is a copy of your `settings.json`.
 
