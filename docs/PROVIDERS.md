@@ -180,8 +180,17 @@ that works with `openai-completions`, `openai-responses` and `azure-openai-respo
 serum sends itself is replaced by yours, `model` too, so name only what you mean. only `stream` has to stay on, as serum
 can't read an answer that comes in one piece.
 
-serum reads `inputLimits`, `promptCache`, image and classifier models and a few switches of `compat`, and does nothing
-with them yet. it tells you which when it starts.
+pictures are made smaller before the model gets them: 2000 by 2000 pixels and 4.5 MB at most, whether they come from `read`,
+an MCP server or an extension. a model that takes more, or less, can say so. what you leave out stays as usual:
+
+```json
+{ "id": "llava", "input": ["text", "image"],
+  "inputLimits": { "images": { "resize": { "maxWidth": 1024, "maxHeight": 1024, "maxBytes": 1000000, "jpegQuality": 80 } } } }
+```
+
+that happens once. after switching models, pictures already in the chat stay as they are.
+
+serum reads `promptCache`, image and classifier models and a few switches of `compat`, and does nothing with them yet. it tells you which when it starts.
 
 ### llama.cpp
 

@@ -236,9 +236,9 @@ See [README.md](README.md) for how to read and update a row.
 | M191 | matched | modelOverrides changes a built-in or extension chat model, merging object fields; unknown IDs are ignored | models-configuration.md:120, models.md:45, models.md:207 | ca/model-registry | `models_file_tests` |
 | M192 | todo | imageModelOverrides changes image models without touching a chat model of the same ID | models-configuration.md:151, models.md:207 | ca/model-runtime-images | - |
 | M193 | todo | classifierModelOverrides changes decision models, including headers, limits and compat | models-configuration.md:175, models.md:207 | ca/model-runtime-classifiers | - |
-| M194 | todo | inputLimits.images.resize sets maximum width, height, encoded bytes and JPEG quality for new images (default 2000x2000, 4.5 MiB, 80) | models-configuration.md:200, models.md:81 | ca/model-registry, ca/image-resize-callers, ca/suite/agent-session-tool-result-images, ai/providers | - |
-| M195 | todo | Images are encoded once; switching models does not rewrite images already in history | models.md:81 | - | - |
-| M196 | todo | inputLimits.maxRequestBytes, images.maxPerMessage and images.maxPerRequest are accepted but chat history is not rewritten for them | models-configuration.md:200, models.md:81 | ai/providers, ca/config-schemas | - |
+| M194 | matched | inputLimits.images.resize sets maximum width, height, encoded bytes and JPEG quality for new images (default 2000x2000, 4.5 MiB, 80) | models-configuration.md:200, models.md:81 | ca/model-registry, ca/image-resize-callers, ca/suite/agent-session-tool-result-images, ai/providers | `models_file_tests`, `tools/image_tests` |
+| M195 | matched | Images are encoded once; switching models does not rewrite images already in history | models.md:81 | - | `tools/image_tests` |
+| M196 | matched | inputLimits.maxRequestBytes, images.maxPerMessage and images.maxPerRequest are accepted but chat history is not rewritten for them | models-configuration.md:200, models.md:81 | ai/providers, ca/config-schemas | `models_file_tests` |
 
 ## Compat openai-completions
 
