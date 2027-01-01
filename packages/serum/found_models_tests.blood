@@ -14,7 +14,7 @@ fn shelf_says(prompts: Vec<str>, vars: Vec<(str, str)> = [], files: Vec<(str, st
     let folder = std.path.join(home.path(), ".serum/agent")
     std.sys.Fs.make_dir_all(folder)?
     for (name, text) in files { std.sys.write_text(std.path.join(folder, name), text)? }
-    let all: Vec<(str, str)> = [("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin"), ("OWN_KEY", "k")]
+    let all: Vec<(str, str)> = [("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin")]
     all.append_cloned(vars)
     let env = std.sys.EnvMap.from(all)?
     let script = serum.ai.wire_script_turns([canned_text_turn()])
@@ -82,7 +82,8 @@ test "a search asks the network with the key, lays what it found over the models
 
 test "without a key or when the user wants no requests, a search stays offline unless it's told to go online" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
-        let (said, kept, _) = shelf_says(["/look"], [], [], "own/m")?
+        let own = r#"{"providers":{"own":{"baseUrl":"https://own.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m"}]}}}"#
+        let (said, kept, _) = shelf_says(["/look"], [], [("models.json", own)], "own/m")?
         std.test.assert_msg(said[1].contains(SHELF_OFFLINE) && !said[1].contains("online {") && said[1].contains("done false [] old old") && kept.is_empty(), said[1])
         let (said, _, _) = shelf_says(["/look", "/look {\"allowNetwork\":true}"], [("SHELF_KEY", "k1"), ("SERUM_OFFLINE", "1")])?
         std.test.assert_msg(!said[1].contains("online {") && said[2].contains(SHELF_ONLINE), std.text.join(said, "|"))
@@ -129,5 +130,53 @@ test "a provider with a login looks with that, renewed and saved before" {
         let (said, _, saved) = shelf_says(["/look"], [("SHELF_KEY", "k1")], [("auth.json", club_login(-1))])?
         std.test.assert_msg(said[1].contains("club offline {\"by\":{\"type\":\"oauth\",\"access\":\"a\"") && said[1].contains("club online {\"by\":{\"type\":\"oauth\",\"access\":\"new\",\"refresh\":\"r2\"}"), said[1])
         assert saved.contains("\"refresh\": \"r2\"")
+    }
+}
+
+/// Needs no variable: the key is a saved one.
+fn saved_shelf(folder: str) -> std.sys.EnvMap needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all("$folder/.serum/agent")?
+    std.sys.write_text("$folder/.serum/agent/auth.json", r#"{"shelf":{"type":"api_key","key":"k1"}}"#)?
+    std.sys.EnvMap.from([("HOME", folder.clone()), ("PATH", "/usr/bin:/bin")])?
+}
+
+test "RPC and the chat search by themselves once the session has started, and RPC lists what was found" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-searches")?
+        defer { let _ = try home.close() }
+        let env = saved_shelf(home.path())?
+        let script = serum.ai.wire_script_turns([])
+        defer std.sync.Shared.release_mutex(move script)
+        let (out, told) = provide { std.sys.Stdio.Capture, RpcInput.InTurn } {
+            provide { std.sys.Env.Fixed(env.clone()), std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+                let lines = typed(["/searched"])
+                lines.push("{\"type\":\"get_available_models\"}")
+                std.sys.Stdio.Capture.feed_text("${std.text.join(lines, "\n")}\n")
+                let code = run_rpc(TalkArgs { no_session: true, no_mcp: true, model: "shelf/old", extension: [FINDS] })?
+                assert code == 0
+                (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+            }
+        }
+        std.test.assert_msg(told.contains("searched shelf-found old") && out.contains("\"id\":\"shelf-found\"") && !out.contains("\"id\":\"old\""), "$told $out")
+        let again = std.r#test.TempDir.with_prefix("serum-searches")?
+        defer { let _ = try again.close() }
+        let env = saved_shelf(again.path())?
+        let (shown, _) = provide { std.sys.Env.Fixed(env) } { served([.Begin, .Prompt("/searched")], .None, "finds_models.ts") }
+        let text = std.text.join(shown, "|")
+        std.test.assert_msg(text.contains("searched shelf-found old"), text)
+    }
+}
+
+test "the list of models has what a provider kept, without a request" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-kept")?
+        defer { let _ = try home.close() }
+        let env = saved_shelf(home.path())?
+        std.sys.write_text(found_file("${home.path()}/.serum/agent").path, r#"{"shelf":{"models":[{"id":"kept","name":"kept"}]}}"#)?
+        provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig {}) } {
+            let code = list_models(ListModelsArgs { search: "", api_base: "", api_key: "", allow_http: false, allow_private: false, extension: [FINDS] })?
+            let (out, told) = (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+            std.test.assert_msg(code == 0 && out.contains("kept") && !out.contains("old") && !told.contains("online {"), "$told $out")
+        }
     }
 }

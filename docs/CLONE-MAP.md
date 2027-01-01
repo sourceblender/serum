@@ -1151,11 +1151,24 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `getApiKeyAndHeaders` always names the address as well.
   - Not there yet: `getProvider`, `isUsingOAuth` and the calls for deferred replies. `getProviderAuthStatus` says
     only whether there's a key.
+- 2027-01-01 · `packages/serum/found_models.blood`, and `findModels` in `packages/extensions/runtime.blood`: **models that a provider
+  looks up by itself** (`refreshModels`), from pi's `Models.refresh` in `ai/src/models.ts` and `core/model-runtime.ts`. One
+  extension ran in real pi 1.12.0 and here in 19 situations, before a session, in RPC and from a command: with a key, a login or
+  neither, offline, failing, and keeping its list for the next start. It was asked the same things in the same order, and the same
+  models were there afterwards, but for what follows.
+  - Different: a search before the session runs once. pi repeats the same offline question up to three times.
+  - Different: what a provider keeps is in `models-found.json`. pi's `models-store.json` also holds it. Serum writes that file anew
+    with its own lists.
+  - Different: a found model with an API that Serum doesn't speak is refused, like one that is registered. pi lists it.
+  - Different: a provider that is registered again is asked alone. pi asks all of them, without the network.
+  - Different: a login is renewed five minutes before its end here as well, as for a request. pi waits for the end.
+  - Different: `publish` says yes before the list is written. When that fails, it's in `errors`.
+  - Not there yet: `/model` doesn't start a search. `getDefaultModelId` is still refused.
 - 2027-01-01 · `packages/serum/extension_providers.blood`, and `registerProvider` and `unregisterProvider` in
   `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
   `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
   before and after a change went to the same places with the same keys and headers.
-  - Not there yet: a complete `Provider`, `refreshModels`, `images` and `classifiers`. Serum says so and changes nothing.
+  - Not there yet: a complete `Provider`, `images` and `classifiers`. Serum says so and changes nothing.
   - Different: `apiKey: ""` is no key, as in `models.json`. pi sends such requests without one.
   - Different: a provider that loses its key stops being available at once. pi offers its models until it next looks.
   - Different: `getAll()` leaves out the built-in providers without a key. Those of `models.json` and extensions are in it.

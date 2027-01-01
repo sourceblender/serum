@@ -48,6 +48,13 @@ export default function (pi: ExtensionAPI) {
 			for (const { aborted, errors } of await Promise.all(both)) say("done", aborted, [...errors].map(([name, why]: any) => `${name}: ${why.message}`), there(ctx));
 		},
 	});
+	// Waits for the search that Serum starts by itself.
+	pi.registerCommand("searched", {
+		handler: async (_args, ctx) => {
+			for (let i = 0; i < 400 && !there(ctx).includes("found"); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+			say("searched", there(ctx));
+		},
+	});
 	// Registers `shelf` once more, and says what is there at once and a little later.
 	pi.registerCommand("shelf-again", {
 		handler: async (_args, ctx) => {
