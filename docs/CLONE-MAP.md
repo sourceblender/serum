@@ -1150,6 +1150,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `buildContextEntries`, `buildSessionProjection` and `buildSessionContext` in `core/session-manager.ts` and `getContextUsage`
   in `core/agent-session.ts` at `65caf26a5a`. `packages/sessions/test_data/pi_contexts.jsonl` has 60 sessions put together at
   random and what pi 1.12.0 makes of each. extensions get the same from it, and `Session.context_tokens` the same size.
+- 2027-01-01 · `packages/extensions/pi_tui.blood`, **pi's own screen components and themes for extensions**: `@earendil-works/pi-tui`
+  1.12.0 and, of pi's package, `Theme`, `getMarkdownTheme`, `highlightCode`, `DynamicBorder`, `BorderedLoader` and what belongs to them.
+  Bundled by `vendor/scripts/bundle_tui.ts` and not edited. `tui.blood` has what the VM lacks: characters as Unicode 17 splits them (the
+  same as Node's `Intl.Segmenter` in 2.6 million texts), words and an `EventEmitter`. It starts when an extension first asks for it.
+  `test_data/pi_tui.txt` is what pi 1.12.0 draws for 399 random cases, and Serum's is the same.
+  - Different: Chinese, Japanese, Thai, Lao, Khmer and Burmese words need a dictionary, so each character counts as one.
+  - Different: colors are always 24-bit, the theme is pi's `dark`, and the terminal shows no pictures.
+  - Not there yet: pi's `CustomEditor` and its other components.
+- 2027-01-01 · `packages/extensions/drawing.blood`, **rows of the chat that extensions draw**, from pi's `ToolExecutionComponent`,
+  `CustomMessageComponent`, `CustomEntryComponent` in `modes/interactive/components/` and `resolveToolRenderers` in
+  `core/extensions/runner.ts` at `65caf26a5a`: `renderCall`, `renderResult`, `renderShell`, `pi.registerToolRenderer()`,
+  `registerMessageRenderer()` and `registerEntryRenderer()`. The same extension gives the same rows in pi 1.12.0.
+  - Different: a component that fails while it's drawn is left out, and Serum draws that part. pi ends.
+  - Different: for a built-in tool, `next()` in `registerToolRenderer` has nothing. pi has its own renderers there.
+  - Not there yet: the chat doesn't ask for these rows, `keyHint` names pi's keys, and `ctx.ui.theme` has no colors.
 - 2027-01-01 · `packages/extensions/runtime.blood`, **the system prompt outside of `before_agent_start`**, from pi's
   `getSystemPrompt`, `getSystemPromptOptions` and `_baseSystemPromptOptions` in `core/agent-session.ts` at `65caf26a5a`: the
   prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
