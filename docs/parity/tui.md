@@ -34,7 +34,7 @@ See [README.md](README.md) for how to read and update a row.
 | T24 | todo | `/reload` reloads keybindings, extensions, skills, templates, themes and context files; it is refused while a tool or other session operation is active. | slash-commands.md:44, slash-commands.md:55, keybindings.md:7, themes.md:59 | ca/suite/regressions/9221-reload-during-tool, ca/suite/regressions/5943-session-start-notify, ca/suite/regressions/2753-reload-stale-resource-settings | editor input is blocked until the reload ends |
 | T25 | todo | `/hotkeys` prints the active shortcuts, including shortcuts registered by extensions. | slash-commands.md:44, terminal-setup.md:7 | - | - |
 | T26 | todo | `/changelog` shows changelog entries. | slash-commands.md:44 | ca/changelog | test covers parsing and link rewriting, not the command |
-| T27 | todo | `/quit` quits Pi. | slash-commands.md:44 | ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
+| T27 | matched | `/quit` quits Pi. | slash-commands.md:44 | ca/suite/regressions/5080-signal-shutdown-extension-cleanup | Pi 1.12.0 and Serum: `/quit` exits 0 in a PTY without a model request; Serum `quit closes the chat without sending a model prompt` checks dispatch. |
 | T28 | todo | Extensions register commands with their own arguments and argument completion. | slash-commands.md:55 | tui/editor, ca/interactive-mode-status | invalid completion results are ignored |
 | T29 | todo | Each prompt template is a command under its template name. | slash-commands.md:55 | - | loading is covered by prompt-templates.test.ts in another lane |
 | T30 | todo | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | - |
@@ -437,7 +437,7 @@ See [README.md](README.md) for how to read and update a row.
 | T342 | todo | `PI_IMAGE_PROTOCOL=kitty\|iterm2\|none\|auto` or `terminal.images` overrides image detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager | the setting wins over the variable |
 | T343 | todo | `PI_TRUE_COLOR=1\|0\|auto` or `terminal.trueColor` overrides truecolor detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager, ca/resource-loader-theme | the setting wins over the variable |
 | T344 | todo | Under GNU screen (`TERM` starts with `screen`) Pi uses 256 colors and no hyperlinks. | terminal-setup.md:210 | tui/terminal-image | - |
-| T345 | todo | Pi restores terminal modes on exit, even when the process exits without a clean stop. | terminal-setup.md:226 | tui/exit-restore, tui/tui-alt-screen | not after `kill -9`; docs give a reset sequence |
+| T345 | todo | Pi restores terminal modes on exit, even when the process exits without a clean stop. | terminal-setup.md:226 | tui/exit-restore, tui/tui-alt-screen | not after `kill -9`; docs give a reset sequence. In a macOS PTY, Serum leaves PENDIN set after `/quit` and Esc; Pi restores the exact prior settings. |
 | T346 | todo | Losing the terminal or getting SIGTERM/SIGHUP runs session cleanup with a time limit; a lost terminal exits 129. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit | - |
 
 ## Program status
