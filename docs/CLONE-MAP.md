@@ -650,7 +650,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     in pi 1.12.0 and Serum. In the other, a number for a path, pi ends; Serum says so and goes on.
   - Different: what's wrong with a path an extension brings is said on stderr; pi shows that only on its own screen.
   - Different: the `baseDir` in the `sourceInfo` of such a skill is its own folder, pi's is the extension's.
-  - Not here yet: `themePaths`, which are left out without a word, and the reason `reload`.
+  - Not here yet: the reason `reload`.
   - `serum chat -e` (pi `interactive-mode.ts`, `agent-session-runtime.ts`): six cases in a real terminal (a prompt and a
     command, a first prompt, `/resume`, SIGTERM, and a `session_start` or `session_shutdown` that never returns). pi
     1.12.0 and Serum told the extension the same events, with the same fields, in the same order.
@@ -1684,7 +1684,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi installs from an address with a password or token in it, keeps it in settings and prints it. Serum refuses
     it, for https also a name alone, which can be a token. What's in settings already is shown without it.
   - A package that can't be installed when a run starts is a warning, and the run goes on.
-  - Not there yet: themes of packages aren't loaded.
 - 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
   Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
   Drafts and undo records share immutable payloads until the prompt is submitted.
@@ -1861,3 +1860,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: of two extensions with the same option the second doesn't load, as with tools. pi loads both, and stops as well.
   - Different: an option's default that changed in the file counts after the extensions load again. pi keeps the earlier one.
   - Different: `-p --help` prints on stdout. pi prints that on stderr too, as both do with `--mode json`.
+- 2027-01-01 · `packages/serum/resources/themes.blood`: **themes from packages, settings, extensions and `--theme`**, from pi's
+  `core/resource-loader.ts` and `modes/interactive/theme/theme.ts` at `65caf26a5a`. `pi_found_themes.jsonl` is what pi's
+  `DefaultResourceLoader` finds in twelve setups, before and after an extension adds paths.
+  - Different: `--no-themes` also leaves out the user's own folder, as pi's documentation has it. pi still offers those.
+  - Different: a chosen theme that an extension brings is put on once it's there. pi says at the start that it's missing, and
+    uses `system` until the next conversation.
+  - Different: pages of `--mode rpc` can have these themes too. pi only knows the user's own folder there.

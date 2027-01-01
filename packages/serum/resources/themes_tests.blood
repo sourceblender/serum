@@ -1,0 +1,111 @@
+/// serum.resources — which themes a run has, as pi's `test/resource-loader.test.ts` has it for skills and prompt files.
+namespace serum.resources
+
+/// A whole theme: pi's schema wants every color.
+fn theme(name: str) -> str {
+    let all = serum.themes.TOKENS.to_vec().map { token => "\"${token.token.name()}\":\"#102030\"" }
+    "{\"name\":\"$name\",\"colors\":{${std.text.join(all, ",")}}}"
+}
+
+fn themes_of(ask: ResourceAsk) -> str needs { std.sys.Fs } {
+    let here = serum.tools.Place { cwd: WORK, home: HOME }
+    std.text.join(load_themes(ask, here, here, .Some("$HOME/.serum/agent")).library.custom.map({ one => one.name.clone() }), " ")
+}
+
+test "themes come from a trusted project, the user, settings and packages, and settings choose among them" {
+    provide { std.sys.MemFs } {
+        let agent = "$HOME/.serum/agent"
+        let kit = "$agent/npm/node_modules/kit"
+        keep("$kit/package.json", r#"{"version":"1.0.0"}"#)?
+        keep("$kit/themes/sea.json", theme("sea"))?
+        keep("$kit/themes/sun.json", theme("sun"))?
+        keep("$agent/themes/own.json", theme("own"))?
+        keep("$HOME/more/listed.json", theme("listed"))?
+        keep("$WORK/.serum/themes/project.json", theme("project"))?
+        keep("$agent/settings.json", r#"{"packages":["npm:kit"],"themes":["~/more"]}"#)?
+        std.test.assert_eq_str("all", themes_of(ResourceAsk {}), "listed own sea sun")
+        std.test.assert_eq_str("trusted", themes_of(ResourceAsk { trusted: true }), "project listed own sea sun")
+        keep("$agent/settings.json", r#"{"packages":[{"source":"npm:kit","themes":["!sun*"]}],"themes":["-themes/own.json"]}"#)?
+        std.test.assert_eq_str("chosen", themes_of(ResourceAsk {}), "sea")
+        // What was named for this run stays without the others.
+        keep("$WORK/named.json", theme("named"))?
+        keep("$WORK/kit/themes/run.json", theme("run"))?
+        let ask = ResourceAsk { no_themes: true, themes: ["named.json"], run_sources: ["$WORK/kit"] }
+        std.test.assert_eq_str("for this run", themes_of(ask), "run named")
+        std.test.assert_eq_str("none", themes_of(ResourceAsk { no_themes: true, trusted: true }), "")
+    }
+}
+
+test "themes that extensions bring come last, and what's wrong with them is said once" {
+    provide { std.sys.MemFs } {
+        let here = serum.tools.Place { cwd: WORK, home: HOME }
+        keep("$HOME/.serum/agent/themes/same.json", theme("same"))?
+        keep("$HOME/.serum/agent/themes/bad.json", "{}")?
+        keep("$WORK/kit/same.json", theme("same"))?
+        keep("$WORK/kit/late.json", theme("late"))?
+        let files = load_themes(ResourceAsk {}, here, here, .Some("$HOME/.serum/agent"))
+        let wrong = files.extend([Brought { path: "kit", source: "extension:kit" }, Brought { path: "gone.json", source: "extension:kit" }], here)
+        assert files.library.names() == ["system", "dark", "late", "light", "same"]
+        assert files.library.custom[0].path == .Some("$HOME/.serum/agent/themes/same.json")
+        assert wrong == ["$WORK/kit/same.json: name \"same\" collision", "$WORK/gone.json: theme path does not exist"]
+        assert files.extend([], here).is_empty()
+    }
+}
+
+/// The themes with their files, and the files with something wrong, as `test_data/pi_found_themes.jsonl` has them.
+fn told_themes(files: ThemeFiles) -> str {
+    let found = files.library.custom.map { one => "${one.name}=${(one.path ?? "")[1..]}" }
+    let wrong = files.library.problems.map { one => one.path[1..].clone() }
+    wrong.sort()
+    "${std.text.join(found, " ")} | ${std.text.join(wrong, " ")}"
+}
+
+fn recorded_themes(told: std.json.Value) -> str fails { NotFound } {
+    let found = serum.ai.litellm_list_items(told.get_view("themes") ?? fail NotFound {}).map { one =>
+        let pair = serum.ai.litellm_list_items(one).map { part => part.as_str() ?? "" }
+        "${pair[0]}=${pair[1]}"
+    }
+    let wrong = serum.ai.litellm_list_items(told.get_view("wrong") ?? fail NotFound {}).map { one => one.as_str() ?? "" }
+    wrong.sort()
+    "${std.text.join(found, " ")} | ${std.text.join(wrong, " ")}"
+}
+
+fn words_of(setup: std.json.Value, key: str) -> Vec<str> {
+    serum.ai.litellm_list_items(setup.get_view(key) ?? std.json.Value.Null).map { one => one.as_str() ?? "" }
+}
+
+// Recorded from pi's `DefaultResourceLoader`, in folders that differ only in their name: `.serum` is `.pi` there.
+test "themes: each setup has the themes that pi finds in it, and the same files are reported" {
+    provide { std.sys.Host } {
+        let at: u64 = 0
+        for line in std.sys.Fs.read_text("packages/serum/test_data/pi_found_themes.jsonl")?.lines() {
+            at += 1
+            let setup = std.json.Value.parse(line)?
+            provide { std.sys.MemFs } {
+                for (path, what) in serum.ai.members_of(setup.get_view("files") ?? std.json.Value.Null) {
+                    keep("/$path", match what {
+                        .Str("bad") => "{}",
+                        .Str("text") => "not json",
+                        .Str(name) => theme(name),
+                        manifest => std.json.encode(manifest),
+                    })?
+                }
+                let (home, work) = ("/home", "/home/code")
+                for (folder, key) in [("$home/.serum/agent", "user"), ("$work/.serum", "project")] {
+                    keep("$folder/settings.json", std.json.encode(setup.get_view(key) ?? std.json.Value.Null).replace("HOME", home))?
+                }
+                let here = serum.tools.Place { cwd: work.clone(), home: home.clone() }
+                let ask = ResourceAsk {
+                    trusted: setup.get_view("trusted") is .Some(.Bool(true)),
+                    no_themes: setup.get_view("none") is .Some(.Bool(true)),
+                    themes: words_of(setup, "named"),
+                    run_sources: words_of(setup, "run").map { one => named_path(one, here) },
+                }
+                let files = load_themes(ask, here, here, .Some("$home/.serum/agent"))
+                std.test.assert_eq_str("$at found", told_themes(files), recorded_themes(setup.get_view("found") ?? std.json.Value.Null)?)
+                let _ = files.extend(words_of(setup, "brought").map({ path => Brought { path: path.clone(), source: "extension:kit" } }), here)
+                std.test.assert_eq_str("$at with extensions", told_themes(files), recorded_themes(setup.get_view("after") ?? std.json.Value.Null)?)
+            }
+        }
+    }
+}
