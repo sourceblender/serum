@@ -221,6 +221,20 @@ def exercise(kind, binary, output):
                     recalled(fd, trace, b"\x1b[A", "resumed followup")
                     finish(pid, fd)
                     traces["continue"] = trace
+            (agent / "keybindings.json").write_text(json.dumps({
+                "tui.editor.historyPrevious": "ctrl+p",
+                "tui.editor.historyNext": "ctrl+n",
+                "tui.editor.cursorLeft": ["f2"],
+                "tui.editor.cursorRight": [],
+            }))
+            pid, fd, trace, alive = start()
+            assert alive, trace
+            recalled(fd, trace, b"older", "older")
+            recalled(fd, trace, b"draft\x1bOQ\x10\x0ex", "drafxt")
+            recalled(fd, trace, b"ab\x1bOQ\x1b[Cx", "axb")
+            recalled(fd, trace, b"ab\x1b[Dx", "abx")
+            finish(pid, fd)
+            traces["bindings"] = trace
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)

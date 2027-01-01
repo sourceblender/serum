@@ -1,0 +1,160 @@
+namespace serum
+
+// Editor defaults adapted from pi-blood src/keybindings.blood at 29ad5c4.
+// First key in each row is the canonical event consumed by the prompt.
+const EDITOR_KEYS: str = "tui.editor.cursorUp=up
+tui.editor.cursorDown=down
+tui.editor.historyPrevious=
+tui.editor.historyNext=
+tui.editor.cursorLeft=left ctrl+b
+tui.editor.cursorRight=right ctrl+f
+tui.editor.cursorWordLeft=alt+left ctrl+left alt+b
+tui.editor.cursorWordRight=alt+right ctrl+right alt+f
+tui.editor.cursorLineStart=home ctrl+a
+tui.editor.cursorLineEnd=end ctrl+e
+tui.editor.deleteCharBackward=backspace shift+backspace
+tui.editor.deleteCharForward=delete shift+delete ctrl+d
+tui.editor.deleteWordBackward=ctrl+w alt+backspace
+tui.editor.deleteWordForward=alt+d alt+delete
+tui.editor.deleteToLineStart=ctrl+u
+tui.editor.deleteToLineEnd=ctrl+k
+tui.editor.yank=ctrl+y
+tui.editor.yankPop=alt+y
+tui.editor.undo=ctrl+-
+tui.input.newLine=shift+enter ctrl+j
+tui.input.submit=enter
+tui.input.tab=tab
+tui.select.up=up
+tui.select.down=down
+tui.select.confirm=enter
+tui.select.cancel=escape ctrl+c
+app.exit=ctrl+d
+app.clear=ctrl+c"
+
+@derive(Copy)
+enum PromptRoute {
+    None,
+    Older,
+    Newer,
+    Key { code: u32, mods: u8 },
+}
+
+struct EditorBinding {
+    id: str,
+    bound: Vec<tui.KeyChord>,
+    defaults: Vec<tui.KeyChord>,
+    custom: bool,
+}
+
+struct EditorBindings {
+    actions: Vec<EditorBinding> = [],
+    warning: str = "",
+}
+
+fn editor_chord(raw: str) -> Option<tui.KeyChord> {
+    let key = std.text.ascii_lower_str(raw)
+    let mods: u8 = 0
+    while key.len() > 1 && key.contains("+") {
+        let split = key.find("+") ?? return .None
+        mods = mods | match key[0..split] {
+            "ctrl" => terminal.MOD_CTRL,
+            "alt" => terminal.MOD_ALT,
+            "shift" => terminal.MOD_SHIFT,
+            "super" => terminal.MOD_SUPER,
+            _ => return .None,
+        }
+        key = key[split + 1..].clone()
+    }
+    let code: u32 = match key {
+        "up" => terminal.KEY_UP, "down" => terminal.KEY_DOWN,
+        "left" => terminal.KEY_LEFT, "right" => terminal.KEY_RIGHT,
+        "home" => terminal.KEY_HOME, "end" => terminal.KEY_END,
+        "enter" | "return" => terminal.KEY_ENTER, "tab" => terminal.KEY_TAB,
+        "insert" => terminal.KEY_INSERT, "delete" => terminal.KEY_DELETE,
+        "escape" | "esc" => terminal.KEY_ESCAPE, "backspace" => terminal.KEY_BACKSPACE,
+        "pageup" => terminal.KEY_PAGE_UP, "pagedown" => terminal.KEY_PAGE_DOWN,
+        "space" => 32,
+        _ => {
+            if key.len() == 1 { key.byte(0).to_u32() }
+            else if key.starts_with("f") {
+                let n = std.num.parse_u64(key[1..]) ?? return .None
+                if n < 1 || n > 12 { return .None }
+                terminal.KEY_F1 + (n - 1).to_u32()
+            } else { return .None }
+        },
+    }
+    .Some(tui.chord(code, mods))
+}
+
+fn EditorBindings.load(folder: str) -> EditorBindings needs { std.sys.Fs } {
+    if folder.is_empty() { return EditorBindings {} }
+    let path = std.path.join(folder, "keybindings.json")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => return EditorBindings { warning: if kind == std.sys.IoKind.NotFound { "" } else { "Invalid keybindings file $path: ${kind.message()}" } },
+        std.Malformed { .. } => return EditorBindings { warning: "Invalid keybindings file $path: expected UTF-8" },
+    }
+    EditorBindings.parse(path, text)
+}
+
+fn EditorBindings.parse(path: str, text: str) -> EditorBindings {
+    let config = std.json.Value.parse(text) ?? return EditorBindings { warning: "Invalid keybindings file $path: invalid JSON" }
+    if !config.is_object() { return EditorBindings { warning: "Invalid keybindings file $path: expected a JSON object" } }
+    let keys = EditorBindings {}
+    let claims: Map<str, str> = Map.new()
+    for line in EDITOR_KEYS.lines() {
+        let pair = line.split("=")
+        let id = pair[0].clone()
+        let defaults: Vec<tui.KeyChord> = []
+        for word in pair[1].split(" ") {
+            if editor_chord(word) is .Some(key) { defaults.push(key) }
+        }
+        let bound: Vec<tui.KeyChord> = []
+        let custom = false
+        if config.get_view(id) is .Some(value) {
+            let names: Vec<str> = []
+            if value.as_str() is .Some(name) { names.push(name.clone()); custom = true }
+            else if value.is_array() {
+                custom = true
+                for i in 0..value.len() {
+                    if value.at_view(i) is .Some(one) && one.as_str() is .Some(name) { names.push(name.clone()) }
+                }
+            }
+            for name in names {
+                let .Some(key) = editor_chord(name) else { continue }
+                if bound.contains(key) { continue }
+                bound.push(key)
+                if claims.lookup(name) is .Some(other) { keys.warning = "Key $name is bound to both $other and $id" }
+                let _ = claims.insert(name.clone(), id.clone())
+            }
+        }
+        if !custom { bound = defaults.clone() }
+        keys.actions.push(EditorBinding { id, bound, defaults, custom })
+    }
+    keys
+}
+
+fn EditorBindings.route(keys: EditorBindings, event: terminal.Event, menu: bool, empty: bool) -> PromptRoute {
+    let terminal.Event.Key { code, mods, .. } = event else { return .None }
+    let original = PromptRoute.Key { code, mods }
+    let fallback = original
+    // A menu and a prompt can assign the same physical key different meanings.
+    for context in 0..3 {
+        for action in keys.actions {
+            let selector = action.id.starts_with("tui.select.")
+            if selector && !menu { continue }
+            if action.id == "app.exit" && !empty { continue }
+            let priority = if selector || action.id == "app.exit" { 0u64 } else if action.custom { 1u64 } else { 2u64 }
+            if context != priority { continue }
+            let key = tui.chord(code, mods)
+            if action.bound.contains(key) {
+                if action.id == "tui.editor.historyPrevious" { return .Older }
+                if action.id == "tui.editor.historyNext" { return .Newer }
+                if !action.custom && action.id != "tui.editor.deleteCharForward" { return original }
+                let target = action.defaults[0]
+                return .Key { code: target.code, mods: target.mods }
+            }
+            if action.custom && action.defaults.contains(key) { fallback = .None }
+        }
+    }
+    fallback
+}
