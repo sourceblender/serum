@@ -1,14 +1,17 @@
-/* RS256 over AWS-LC: loads a PEM private key and signs with it. Nothing is kept between calls. */
+/* RS256 over AWS-LC: signs with a PEM private key, and checks a signature with a public one. Nothing is kept between
+ * calls. */
 
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include <openssl/bio.h>
+#include <openssl/bn.h>
 #include <openssl/digest.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 
 #ifndef OPENSSL_IS_AWSLC
 #error "serum.signer requires AWS-LC headers"
@@ -53,6 +56,51 @@ done:
     EVP_MD_CTX_free(ctx);
     EVP_PKEY_free(key);
     BIO_free(bio);
+    ERR_clear_error();
+    return result;
+}
+
+/* A public key with fewer bits than this is refused. */
+#define LEAST_BITS 2048
+
+/* 1 when `sig` is the signature of `msg` by the key of modulus `n` and exponent `e` (both big-endian), or else 0. */
+int32_t serum_rs256_verify(
+    const uint8_t *n, size_t n_len,
+    const uint8_t *e, size_t e_len,
+    const uint8_t *msg, size_t msg_len,
+    const uint8_t *sig, size_t sig_len
+) {
+    int32_t result = 0;
+    BIGNUM *modulus = NULL;
+    BIGNUM *exponent = NULL;
+    RSA *rsa = NULL;
+    EVP_PKEY *key = NULL;
+    EVP_MD_CTX *ctx = NULL;
+
+    ERR_clear_error();
+    if (n == NULL || n_len == 0 || e == NULL || e_len == 0 || msg == NULL || sig == NULL || sig_len == 0) goto done;
+    modulus = BN_bin2bn(n, n_len, NULL);
+    exponent = BN_bin2bn(e, e_len, NULL);
+    rsa = RSA_new();
+    key = EVP_PKEY_new();
+    ctx = EVP_MD_CTX_new();
+    if (modulus == NULL || exponent == NULL || rsa == NULL || key == NULL || ctx == NULL) goto done;
+    if (BN_num_bits(modulus) < LEAST_BITS) goto done;
+    if (RSA_set0_key(rsa, modulus, exponent, NULL) != 1) goto done;
+    /* They belong to `rsa` now. */
+    modulus = NULL;
+    exponent = NULL;
+    if (EVP_PKEY_set1_RSA(key, rsa) != 1) goto done;
+    if (EVP_DigestVerifyInit(ctx, NULL, EVP_sha256(), NULL, key) != 1) goto done;
+    if (EVP_DigestVerify(ctx, sig, sig_len, msg, msg_len) != 1) goto done;
+    result = 1;
+
+done:
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(key);
+    RSA_free(rsa);
+    BN_free(exponent);
+    BN_free(modulus);
     ERR_clear_error();
     return result;
 }
