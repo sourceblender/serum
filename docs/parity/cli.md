@@ -454,18 +454,18 @@ See [README.md](README.md) for how to read and update a row.
 | C344 | todo | `doubleEscapeAction` makes double Escape in an empty editor open tree (default), fork or nothing. | settings.md:30 | - | - |
 | C345 | todo | `treeFilterMode` sets the initial /tree filter: default, no-tools, user-only, labeled-only or all. | settings.md:30 | - | - |
 | C346 | todo | `defaultProjectTrust` is ask (default), always or never, and is read from user settings only. | settings.md:30, security.md:59 | ca/settings-manager, ca/package-command-paths | - |
-| C347 | todo | `defaultTools` replaces the startup tools by name or edits them with +name and -name, with project lists applied on top of the user's. | settings.md:41 | ca/settings-manager, ca/default-tools-setting | An empty list disables built-ins but not extension tools |
+| C347 | todo | `defaultTools` replaces the startup tools by name or edits them with +name and -name, with project lists applied on top of the user's. | settings.md:41 | ca/settings-manager, ca/default-tools-setting | The user's list works: serum/settings_tests "defaultTools is what a run starts with". A project's isn't read yet |
 | C348 | todo | `/reload` enables tools newly added to defaultTools without disabling removed ones or undoing --tools choices. | settings.md:41, cli.md:115 | ca/default-tools-setting | - |
 | C349 | todo | `codemode.mode` is on (default) or only, the latter hiding other tools so the model reaches them through codemode. | settings.md:41 | ca/suite/agent-session-codemode | - |
 | C350 | todo | `codemode.inlineBudget` limits the estimated tokens spent on tool declarations in the prompt, default 0. | settings.md:41 | ca/suite/agent-session-codemode, ca/config-schemas | - |
 | C351 | todo | `sessionDir` sets session storage, with relative paths from the working directory and ~ expanded. | settings.md:65 | ca/settings-manager | Read from project settings before trust is decided |
 | C352 | todo | `sessionShareDestination` is auto (default), gist or radius, and radius never falls back to a gist. | settings.md:65, usage.md:78 | ca/session-share, ca/settings-selector | - |
-| C353 | todo | `compaction.enabled` turns automatic compaction on, default true. | settings.md:72 | ca/settings-manager-compaction | - |
-| C354 | todo | `compaction.reserveTokens` sets the free tokens below which compaction starts, default 16384. | settings.md:72 | ca/settings-manager-compaction | Invalid values are reported |
-| C355 | todo | `compaction.keepRecentTokens` sets the recent tokens kept unsummarised, default 20000. | settings.md:72 | ca/settings-manager-compaction | Invalid values are reported |
-| C356 | todo | `compaction.modelOverrides` sets both token values per exact provider/modelId, each falling back independently. | settings.md:72 | ca/settings-manager-compaction, ca/suite/agent-session-compaction-model-overrides | - |
-| C357 | todo | `branchSummary.reserveTokens` reserves tokens for branch summaries, default 16384. | settings.md:87 | - | - |
-| C358 | todo | `branchSummary.skipPrompt` skips the summary question and makes no summary, default false. | settings.md:87 | - | - |
+| C353 | matched | `compaction.enabled` turns automatic compaction on, default true. | settings.md:72 | ca/settings-manager-compaction | serum/settings_tests "a long conversation is shortened when the file says" and "with automatic shortening off" |
+| C354 | different | `compaction.reserveTokens` sets the free tokens below which compaction starts, default 16384. | settings.md:72 | ca/settings-manager-compaction | serum/settings_tests "a long conversation is shortened when the file says", "every file means what it means to pi"; a wrong value is named at the start and counts as left out |
+| C355 | different | `compaction.keepRecentTokens` sets the recent tokens kept unsummarised, default 20000. | settings.md:72 | ca/settings-manager-compaction | serum/settings_tests "every file means what it means to pi"; serum/shortening_tests; a wrong value is named at the start and counts as left out |
+| C356 | matched | `compaction.modelOverrides` sets both token values per exact provider/modelId, each falling back independently. | settings.md:72 | ca/settings-manager-compaction, ca/suite/agent-session-compaction-model-overrides | serum/settings_tests "a long conversation is shortened when the file says", "every file means what it means to pi" |
+| C357 | matched | `branchSummary.reserveTokens` reserves tokens for branch summaries, default 16384. | settings.md:87 | - | serum/leaving_tests "branchSummary.reserveTokens says how much" |
+| C358 | matched | `branchSummary.skipPrompt` skips the summary question and makes no summary, default false. | settings.md:87 | - | serum/terminal_tree "the tree asks about a summary" |
 | C359 | todo | `theme` picks a built-in or custom theme, default system, which follows the terminal colours. | settings.md:94 | ca/theme-controller, ca/settings-manager | - |
 | C360 | todo | `quietStartup` true hides header and resource list, and `header` hides only the model scope line and resource list. | settings.md:94 | ca/interactive-mode-status, ca/interactive-mode-model-scope | - |
 | C361 | todo | `tuiMode` is fullscreen (default) or regular. | settings.md:94, usage.md:84 | ca/settings-manager, ca/interactive-tui | - |
@@ -493,10 +493,10 @@ See [README.md](README.md) for how to read and update a row.
 | C383 | todo | `httpProxy` sets HTTP_PROXY and HTTPS_PROXY for Pi's HTTP clients without replacing existing values, from user settings only. | settings.md:124 | ca/http-dispatcher | - |
 | C384 | todo | `httpIdleTimeoutMs` sets the HTTP idle timeout, default 300000, with 0 or `disabled` turning it off. | settings.md:124 | ca/settings-manager, ca/sdk-stream-options, ca/config-schemas | - |
 | C385 | todo | `websocketConnectTimeoutMs` sets the WebSocket connection timeout, default 15000, with 0 or `disabled` turning it off. | settings.md:124 | ca/sdk-stream-options, ca/config-schemas, ai/openai-codex-stream | - |
-| C386 | todo | `retry.enabled` retries transient failures automatically, default true. | settings.md:124 | ca/suite/agent-session-retry-events, ca/agent-session-retry | - |
-| C387 | todo | `retry.maxRetries` caps retry attempts, default 3. | settings.md:124 | ca/suite/agent-session-retry-events, ca/agent-session-retry | - |
-| C388 | todo | `retry.baseDelayMs` sets the first exponential backoff delay, default 2000. | settings.md:124 | ca/agent-session-retry | - |
-| C389 | todo | `retry.maxAgentDelayMs` caps the retry delay, default 60000. | settings.md:124 | ca/agent-session-retry, ca/settings-manager | - |
+| C386 | matched | `retry.enabled` retries transient failures automatically, default true. | settings.md:124 | ca/suite/agent-session-retry-events, ca/agent-session-retry | serum/settings_tests "retries are as many as the file says" |
+| C387 | matched | `retry.maxRetries` caps retry attempts, default 3. | settings.md:124 | ca/suite/agent-session-retry-events, ca/agent-session-retry | serum/settings_tests "retries are as many as the file says" |
+| C388 | matched | `retry.baseDelayMs` sets the first exponential backoff delay, default 2000. | settings.md:124 | ca/agent-session-retry | serum/settings_tests "every file means what it means to pi"; ai/retry_tests |
+| C389 | matched | `retry.maxAgentDelayMs` caps the retry delay, default 60000. | settings.md:124 | ca/agent-session-retry, ca/settings-manager | serum/settings_tests "every file means what it means to pi"; ai/retry_tests |
 | C390 | todo | `retry.provider.timeoutMs` sets the provider request timeout, default httpIdleTimeoutMs. | settings.md:124 | ca/sdk-stream-options, ca/suite/regressions/7572-provider-retry-settings-merge | - |
 | C391 | todo | `retry.provider.maxRetries` sets provider-level retries, default 0. | settings.md:124 | ca/sdk-stream-options, ca/suite/regressions/7572-provider-retry-settings-merge | - |
 | C392 | todo | `retry.provider.maxRetryDelayMs` caps server-requested delays, default 60000, with 0 for no limit. | settings.md:124 | ca/sdk-stream-options, ai/provider-retry | - |
@@ -521,7 +521,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | C408 | todo | User configuration lives in ~/.pi/agent, moved by PI_CODING_AGENT_DIR, --agent-dir or the SDK's agentDir. | configuration.md:7 | ca/agent-dir-arg, ca/sdk-session-manager | - |
-| C409 | todo | `<agent-dir>/settings.json` holds user settings. | configuration.md:7 | ca/settings-manager | - |
+| C409 | matched | `<agent-dir>/settings.json` holds user settings. | configuration.md:7 | ca/settings-manager | serum/settings_tests |
 | C410 | todo | `<agent-dir>/keybindings.json` holds custom keybindings. | configuration.md:7 | ca/config-selector-keybindings | - |
 | C411 | matched | `<agent-dir>/mcp.json` holds MCP servers for all projects. | configuration.md:7 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C412 | todo | `<agent-dir>/models.json` holds endpoints, models and overrides. | configuration.md:7 | ca/agent-dir-arg | - |

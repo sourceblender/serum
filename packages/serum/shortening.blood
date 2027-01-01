@@ -10,12 +10,6 @@ const SUMMARY_UPDATE: str = "The messages above are NEW conversation messages to
 
 const SUMMARY_TURN_START: str = "The messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.\n\nCreate a concise checkpoint of the user's request and the progress shown above. This checkpoint will be placed before the later messages so the conversation can continue with the necessary context.\n\n## Original Request\n[What did the user ask for?]\n\n## Progress So Far\n- [Key decisions and work completed in these messages]\n\n## Context Needed to Continue\n- [Information from these messages needed to understand the later work]\n\nOnly summarize information explicitly present above. Do not infer or recreate later messages."
 
-/// What stays free for the next reply, in tokens.
-const RESERVE_TOKENS: u64 = 16384
-
-/// About how much of the latest conversation stays word for word.
-const KEEP_TOKENS: u64 = 20000
-
 /// How much of one tool result the summary is written from, in characters as JavaScript counts them.
 const RESULT_CHARS: u64 = 2000
 
@@ -23,9 +17,7 @@ const RESULT_CHARS: u64 = 2000
 struct Shortening {
     model: serum.ai.Model,
     level: serum.agent.ThinkingLevel,
-    retry: serum.ai.RetryPolicy,
-    keep: u64 = KEEP_TOKENS,
-    reserve: u64 = RESERVE_TOKENS,
+    settings: Settings = Settings {},
     /// The conversation's own. A host may need it to route a summary, though it keeps nothing for one.
     session_id: Option<str> = Option.None,
     /// A reply was already asked for again on a shortened conversation. Once is enough.
@@ -60,9 +52,13 @@ fn input_limit(model: serum.ai.Model) -> Option<u64> {
     }
 }
 
+fn Shortening.limits(how: Shortening) -> CompactionLimits {
+    how.settings.compaction.limits_for(how.model)
+}
+
 fn Shortening.is_full(how: Shortening, tokens: u64) -> bool {
     let limit = input_limit(how.model) ?? 0
-    limit > 0 && tokens + how.reserve > limit
+    limit > 0 && tokens + how.limits().reserve > limit
 }
 
 /// Whether the conversation has to be shortened after its last reply, or before a new prompt (pi
@@ -284,7 +280,7 @@ fn both_counts(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 /// One request for a summary, without tools. Asks again as often as a reply is. `label` starts the errors, and
 /// `reason` is why the conversation is shortened. `None` when a branch is summed up instead.
 fn Shortening.ask(how: Shortening, prompt: str, label: str, reason: Option<str>, mut interrupt: Interrupt) -> (str, serum.ai.Usage) needs { serum.agent.Stream, std.sys.Clock, std.sys.Process, std.sys.Signals, Show, std.tasks.Tasks } fails { NoSummary } {
-    let retries = Retries { policy: how.retry.clone(), limit: input_limit(how.model) }
+    let retries = Retries { policy: how.settings.retry.clone(), limit: input_limit(how.model) }
     loop {
         let reply = one_reply(how, prompt, mut interrupt)
         if reply.stop_reason == serum.ai.StopReason.Aborted || interrupt.stopped {
@@ -384,13 +380,13 @@ fn Shortening.run(how: Shortening, mut record: Record, reason: str, will_retry: 
     if record.failed {
         return false
     }
-    let .Some(plan) = record.session.plan_compaction(how.keep) else { return false }
+    let .Some(plan) = record.session.plan_compaction(how.limits().keep) else { return false }
     how.carry_out(plan, mut record, .None, reason, will_retry, mut interrupt)
 }
 
 /// Shortens it because the user said so, however long it is. The summary looks at `focus`.
 fn Shortening.on_demand(how: Shortening, mut record: Record, focus: Option<str>, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
-    if !record.failed && record.session.plan_compaction(how.keep) is .Some(plan) {
+    if !record.failed && record.session.plan_compaction(how.limits().keep) is .Some(plan) {
         return how.carry_out(plan, mut record, focus, "manual", false, mut interrupt)
     }
     let branch = record.session.branch_of(record.session.leaf)
@@ -477,7 +473,7 @@ fn Shortening.ask_extensions(how: Shortening, plan: serum.sessions.CompactionPla
         about.set("previousSummary", json_string(summary))
     }
     about.set("fileOps", files.text())
-    about.set("settings", "{\"enabled\":true,\"reserveTokens\":${how.reserve},\"keepRecentTokens\":${how.keep}}")
+    about.set("settings", "{\"enabled\":${how.settings.compaction.automatic},\"reserveTokens\":${how.limits().reserve},\"keepRecentTokens\":${how.limits().keep}}")
     let event = Obj {}
     event.set("type", json_string(name))
     event.set("preparation", about.text())
@@ -557,7 +553,7 @@ fn why_not(reason: str, message: str) -> str {
 
 /// Shortens the conversation when it's nearly full. `None` when it stays as it is.
 fn Shortening.between_turns(how: Shortening, mut record: Record, mut interrupt: Interrupt) -> Option<Vec<serum.ai.Message>> needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, Show, std.tasks.Tasks } {
-    if interrupt.stopped || !how.is_full(record.session.context_size().tokens) {
+    if interrupt.stopped || !how.settings.compaction.automatic || !how.is_full(record.session.context_size().tokens) {
         return .None
     }
     let shorter = how.run(mut record, "threshold", false, mut interrupt)
@@ -567,6 +563,9 @@ fn Shortening.between_turns(how: Shortening, mut record: Record, mut interrupt: 
 /// Looks at the conversation before a prompt or after a run, and shortens it when it has to be. `true` when the
 /// last reply has to be asked for again.
 fn Shortening.settle(mut how: Shortening, mut record: Record, prompting: bool, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, Show, std.tasks.Tasks } {
+    if !how.settings.compaction.automatic {
+        return false
+    }
     match how.look(record.session, prompting) {
         Length.Fine => false,
         Length.Shorten { reason } => {

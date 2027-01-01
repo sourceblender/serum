@@ -1,0 +1,213 @@
+/// serum — `settings.json`, what the user wants different from Serum's usual way (pi `core/settings-manager.ts` and
+/// `core/settings-schema.ts`). Pi's names and defaults. Only the user's own file is read, not a project's.
+namespace serum
+
+/// The largest whole number that JavaScript counts exactly, and the most a setting can be.
+const MOST: u64 = 9_007_199_254_740_991
+
+/// What the file says, with the usual value for what it leaves out or gets wrong.
+pub struct Settings {
+    /// The tools that are on without `--tools`. `None` is Serum's own choice.
+    pub default_tools: Option<Vec<str>> = .None,
+    pub compaction: CompactionSettings = CompactionSettings {},
+    /// What stays free for a summary of a branch, in tokens.
+    pub branch_reserve: u64 = 16_384,
+    /// Leave a branch without asking for a summary, and without one.
+    pub skip_branch_question: bool = false,
+    pub retry: serum.ai.RetryPolicy = serum.ai.RetryPolicy {},
+    pub codemode: CodemodeSettings = CodemodeSettings {},
+    /// What the user should know about the file.
+    pub problems: Vec<str> = [],
+}
+
+/// When and how a long conversation is shortened.
+pub struct CompactionSettings {
+    /// Without being asked to.
+    pub automatic: bool = true,
+    pub limits: CompactionLimits = CompactionLimits {},
+    /// What single models have instead, by `provider/id`.
+    pub for_models: Vec<(str, CompactionLimits)> = [],
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct CompactionLimits {
+    /// What stays free for the next reply, in tokens. A conversation that would need it is shortened.
+    pub reserve: u64 = 16_384,
+    /// About how much of the latest conversation stays word for word, in tokens.
+    pub keep: u64 = 20_000,
+}
+
+/// How scripts are offered to the model.
+@derive(Copy, std.Eq, std.Show)
+pub struct CodemodeSettings {
+    /// The model only gets `codemode`, and reaches the other tools through it.
+    pub only: bool = false,
+    /// How many tokens the declarations of tools may take in the prompt.
+    pub inline_budget: f64 = 0.0,
+}
+
+fn CompactionSettings.limits_for(c: CompactionSettings, model: serum.ai.Model) -> CompactionLimits {
+    let name = "${model.provider}/${model.id}"
+    for (of, own) in c.for_models {
+        if of == name {
+            return own
+        }
+    }
+    c.limits
+}
+
+/// The user's file. Without one everything is as usual.
+fn read_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let .Some(folder) = agent_dir() else { return Settings {} }
+    let path = std.path.join(folder, "settings.json")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            let problems: Vec<str> = if kind == std.sys.IoKind.NotFound { [] } else { ["Invalid settings file $path: ${kind.message()}"] }
+            return Settings { problems }
+        }
+        std.Malformed { .. } => return Settings { problems: ["Invalid settings file $path: it isn't text"] },
+    }
+    settings_in(text, path)
+}
+
+fn settings_in(text: str, path: str) -> Settings {
+    let plain = if text.starts_with("\u{feff}") { text[3..] } else { text[0..] }
+    if plain.is_empty() {
+        return Settings {}
+    }
+    let whole = std.json.Value.parse(plain) catch {
+        std.json.Bad { .. } => return Settings { problems: ["Invalid settings file $path: it isn't valid JSON"] },
+    }
+    if !whole.is_object() {
+        return Settings { problems: ["Invalid settings file $path: it isn't an object"] }
+    }
+    let look = SettingsLook {}
+    let usual = Settings {}
+    let retry = look.group(whole, "", "retry")
+    let branch = look.group(whole, "", "branchSummary")
+    let scripts = look.group(whole, "", "codemode")
+    let found = Settings {
+        default_tools: look.tools(whole),
+        compaction: look.compaction(whole),
+        branch_reserve: look.count(branch, "branchSummary.", "reserveTokens", usual.branch_reserve),
+        skip_branch_question: look.flag(branch, "branchSummary.", "skipPrompt", false),
+        retry: serum.ai.RetryPolicy {
+            enabled: look.flag(retry, "retry.", "enabled", usual.retry.enabled),
+            max_retries: look.count(retry, "retry.", "maxRetries", usual.retry.max_retries),
+            base_delay_ms: look.count(retry, "retry.", "baseDelayMs", usual.retry.base_delay_ms),
+            max_delay_ms: look.count(retry, "retry.", "maxAgentDelayMs", usual.retry.max_delay_ms),
+        },
+        codemode: CodemodeSettings { only: look.scripts_only(scripts), inline_budget: look.budget(scripts) },
+    }
+    found.problems = look.wrong.map { what => "settings.json: $what" }
+    found
+}
+
+// ---------------------------------------------------------------------------
+// One setting
+// ---------------------------------------------------------------------------
+
+/// Reads settings and notes those that make no sense. They count as left out.
+struct SettingsLook {
+    wrong: Vec<str> = [],
+}
+
+/// The value of `name`. `null` is none.
+fn given(from: std.json.Value, name: str) -> Option<std.json.Value> {
+    let value = from.get_view(name) ?? return .None
+    if value.is_null() { .None } else { .Some(value.to_owned()) }
+}
+
+/// The settings grouped under `name`, or an empty object.
+fn SettingsLook.group(mut look: SettingsLook, from: std.json.Value, before: str, name: str) -> std.json.Value {
+    let .Some(value) = given(from, name) else { return std.json.Value.Null }
+    if value.is_object() {
+        return value
+    }
+    look.wrong.push("$before$name has to be an object")
+    std.json.Value.Null
+}
+
+fn SettingsLook.flag(mut look: SettingsLook, from: std.json.Value, before: str, name: str, usual: bool) -> bool {
+    let .Some(value) = given(from, name) else { return usual }
+    if value.as_bool() is .Some(flag) {
+        return flag
+    }
+    look.wrong.push("$before$name has to be true or false")
+    usual
+}
+
+fn SettingsLook.count(mut look: SettingsLook, from: std.json.Value, before: str, name: str, usual: u64) -> u64 {
+    let .Some(value) = given(from, name) else { return usual }
+    if value.as_f64() is .Some(number) && number >= 0.0 && number <= MOST.to_f64() && number.to_u64().to_f64() == number {
+        return number.to_u64()
+    }
+    look.wrong.push("$before$name has to be a whole number, 0 or more")
+    usual
+}
+
+fn SettingsLook.compaction(mut look: SettingsLook, whole: std.json.Value) -> CompactionSettings {
+    let usual = CompactionLimits {}
+    let from = look.group(whole, "", "compaction")
+    let limits = CompactionLimits {
+        reserve: look.count(from, "compaction.", "reserveTokens", usual.reserve),
+        keep: look.count(from, "compaction.", "keepRecentTokens", usual.keep),
+    }
+    let own = look.group(from, "compaction.", "modelOverrides")
+    let for_models: Vec<(str, CompactionLimits)> = []
+    for (name, _) in serum.ai.members_of(own) {
+        let before = "compaction.modelOverrides[\"$name\"]"
+        let some = given(own, name) ?? std.json.Value.Null
+        if !some.is_object() {
+            look.wrong.push("$before has to be an object")
+            continue
+        }
+        for_models.push((name.clone(), CompactionLimits {
+            reserve: look.count(some, "$before.", "reserveTokens", limits.reserve),
+            keep: look.count(some, "$before.", "keepRecentTokens", limits.keep),
+        }))
+    }
+    CompactionSettings { automatic: look.flag(from, "compaction.", "enabled", true), limits, for_models }
+}
+
+/// Names replace Serum's choice. With only `+name` and `-name`, they change it (pi `resolveDefaultTools`).
+fn SettingsLook.tools(mut look: SettingsLook, whole: std.json.Value) -> Option<Vec<str>> {
+    let .Some(value) = given(whole, "defaultTools") else { return .None }
+    let entries: Vec<str> = []
+    let is_list = value.is_array()
+    for i in 0..value.len() {
+        if value.at_view(i) is .Some(entry) && entry.as_str() is .Some(name) {
+            entries.push(name)
+        } else {
+            is_list = false
+        }
+    }
+    if !is_list {
+        look.wrong.push("defaultTools has to be a list of tool names")
+        return .None
+    }
+    let plain = entries.filter { entry => !is_tool_modifier(entry) }
+    let names = if plain.is_empty() && !entries.is_empty() { usual_tools() } else { plain }
+    .Some(with_tool_changes(names, entries))
+}
+
+fn SettingsLook.scripts_only(mut look: SettingsLook, from: std.json.Value) -> bool {
+    let .Some(value) = given(from, "mode") else { return false }
+    match value.as_str() ?? "" {
+        "only" => true,
+        "on" => false,
+        _ => {
+            look.wrong.push("codemode.mode has to be \"on\" or \"only\"")
+            false
+        }
+    }
+}
+
+fn SettingsLook.budget(mut look: SettingsLook, from: std.json.Value) -> f64 {
+    let .Some(value) = given(from, "inlineBudget") else { return 0.0 }
+    if value.as_f64() is .Some(number) && number >= 0.0 && number <= MOST.to_f64() {
+        return number
+    }
+    look.wrong.push("codemode.inlineBudget has to be a number, 0 or more")
+    0.0
+}
