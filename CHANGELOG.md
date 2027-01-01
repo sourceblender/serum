@@ -71,6 +71,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
 
+- Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
   order, so `codex52` can find `gpt-5.2-codex`.
 - `/scoped-models` searches model names and labels and uses provider ranks to break close matches. Moving the

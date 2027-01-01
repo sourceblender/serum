@@ -288,7 +288,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T239 | matched | Tab completes file paths, including `./`, absolute, quoted and wrapped ones; a single match is applied at once. | - | tui/autocomplete, tui/editor | Paired PTYs check Enter after typed paths and Tab-completed folders. Unit tests check filtering after Tab. Absolute, quoted and wrapped paths in `completion_tests.blood` and `prompt_completion_tests.blood`. |
 | T240 | matched | Autocomplete works after CJK punctuation and ignores email addresses. | - | tui/autocomplete, tui/editor | CJK punctuation and email cases in `completion_tests.blood`. Paired PTYs check file suggestions. |
 | T241 | todo | Suggestions are debounced and an outdated lookup is aborted when typing continues. | - | tui/editor | - |
-| T242 | matched | Fuzzy matching prefers exact, contiguous and word-start matches and accepts swapped letters and digits. | - | tui/fuzzy | `picker_rank_tests.blood`, `session_picker_tests.blood` and `completion_tests.blood`. Pi 1.12.0 returned the same command order for /skill and /codex52. |
+| T242 | matched | Fuzzy matching prefers exact, contiguous and word-start matches and accepts swapped letters and digits. | - | tui/fuzzy | `picker_rank_tests.blood`, `session_picker_tests.blood` and `completion_tests.blood`. Pi 1.12.0 returned the same command order for /skill and /codex52. Pasted queries and word starts use JavaScript whitespace, including nonbreaking spaces. |
 
 ## Pickers
 
