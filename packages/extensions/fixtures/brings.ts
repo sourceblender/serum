@@ -5,9 +5,11 @@ export default function (pi: any) {
 	const lab = { name: "lab", description: "Lab tools" };
 	const add = (name: string, exposure = "codemode") => pi.registerTool({ name: `lab__${name}`, description: `Does ${name}`, exposure, namespace: lab, parameters: { type: "object", properties: {} },
 		async execute() { return text(`${name} ran`); } });
+	// Isn't announced, so a script that runs already doesn't hear of it.
+	const solo = () => pi.registerTool({ name: "solo", description: "Works alone", exposure: "codemode", parameters: { type: "object", properties: {} }, async execute() { return text("solo ran"); } });
 	const listed = () => pi.getPendingNamespaces().map(({ namespace, ready }: any) => `${namespace.name}:${namespace.description}:${typeof ready.then}`).join() || "none";
 	const ways: Record<string, () => void> = {
-		comes: () => pi.registerPendingNamespace(lab, later(300).then(() => { add("run"); add("look_at"); })),
+		comes: () => pi.registerPendingNamespace(lab, later(300).then(() => { add("run"); add("look_at"); solo(); })),
 		fails: () => pi.registerPendingNamespace(lab, later(300).then(() => { throw new Error("no power"); })),
 		empty: () => pi.registerPendingNamespace(lab, later(300)),
 		// The first one fails, and only the second counts.
