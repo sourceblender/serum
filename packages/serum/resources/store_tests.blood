@@ -1,0 +1,205 @@
+/// serum.resources — installing, updating and removing packages, next to what pi's own package manager did with the same
+/// pretend npm and git (pi `test/package-manager.test.ts`, `test/git-update.test.ts`).
+namespace serum.resources
+
+/// How the pretend npm and git behave.
+@derive(std.Json)
+struct Rules {
+    /// What `npm view` says.
+    view: str,
+    upstream: str,
+    head: str,
+    /// The version that npm installs.
+    installs: str,
+    /// Commands that start like this fail.
+    fail: Vec<str>,
+}
+
+@derive(std.Json)
+struct RecordedJob {
+    files: Vec<RecordedFile>,
+    user: str,
+    project: str,
+    npm: Vec<str>,
+    rules: Rules,
+    action: str,
+    source: str,
+    local: bool,
+    ended: str,
+    log: Vec<str>,
+    said: Vec<str>,
+    after: Vec<str>,
+    user_after: str,
+    project_after: str,
+    warned: bool,
+}
+
+const NEW_COMMIT: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+/// Runs no program, but does to the files what it would do.
+layer Process.Pretend(move job: RecordedJob, move ran: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Process needs { std.sys.Fs, std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let place = if cmd.cwd.is_empty() || cmd.cwd == "/root/work" { "" } else { " in ${cmd.cwd}" }
+        let line = "${cmd.program} ${std.text.join(cmd.args, " ")}$place"
+        ran.with_mutex { all => all.push(line.replace("/root", "$$")) }
+        let is_git = cmd.program == "git"
+        let words = if is_git { cmd.args.clone() } else { cmd.args.slice(job.npm.len() - 1, cmd.args.len()) }
+        let typed = "${if is_git { "git" } else { "npm" }} ${std.text.join(words, " ")}"
+        let fails = job.rules.fail.any { start => typed.starts_with(start) }
+        if fails {
+            return std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "" }
+        }
+        let said = if is_git { pretend_git(words, cmd.cwd, job.rules)? } else { pretend_npm(words, cmd.cwd, job.rules)? }
+        std.sys.Output { status: .Code { code: 0 }, stdout: said, stderr: "" }
+    }
+
+    ..
+}
+
+fn pretend_git(words: Vec<str>, cwd: str, rules: Rules) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    match words[0] {
+        "clone" => {
+            write_at(words[2], "HEAD", NEW_COMMIT)?
+            if words[1].contains("kit") {
+                write_at(words[2], "package.json", "{}")?
+            }
+        },
+        "reset" => write_at(cwd, "HEAD", NEW_COMMIT)?,
+        "symbolic-ref" => return rules.head.clone(),
+        "rev-parse" => return if words[1] == "--abbrev-ref" {
+            rules.upstream.clone()
+        } else if words[1] == "HEAD" {
+            std.sys.Fs.read_text(std.path.join(cwd, "HEAD")) ?? ""
+        } else {
+            NEW_COMMIT
+        },
+        _ => (),
+    }
+    ""
+}
+
+fn pretend_npm(words: Vec<str>, cwd: str, rules: Rules) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if words[0] == "view" {
+        return rules.view.clone()
+    }
+    if words[0] == "install" && !cwd.is_empty() {
+        write_at(cwd, "node_modules/dep/x", "")?
+        return ""
+    }
+    let root = ""
+    for at in 1..words.len() {
+        if words[at] == "--prefix" || words[at] == "--cwd" {
+            root = words[at + 1].clone()
+        }
+    }
+    for at in 1..words.len() {
+        if words[at].starts_with("-") {
+            break
+        }
+        let cut = words[at].find_from("@", 1) ?? words[at].len()
+        let folder = std.path.join(root, "node_modules/${words[at][..cut]}")
+        if words[0] == "install" {
+            write_at(folder, "package.json", "{\"version\":\"${rules.installs}\"}")?
+        } else {
+            std.sys.Fs.remove_tree(folder) ?? ()
+        }
+    }
+    ""
+}
+
+/// Every file but settings with its size, and every empty folder.
+fn all_below(folder: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let names = (std.sys.Fs.list(folder) ?? []).map { entry => entry.name.clone() }
+    names.sort()
+    for name in names {
+        let path = std.path.join(folder, name)
+        let shown = path.replace("/root", "$$")
+        if is_folder(path) {
+            if (std.sys.Fs.list(path) ?? []).is_empty() {
+                out.push("$shown/")
+            }
+            all_below(path, mut out)
+        } else if name != "settings.json" && name != ".settings.json.lock" {
+            out.push("$shown ${(std.sys.Fs.read(path) ?? []).len()}")
+        }
+    }
+}
+
+/// What the job did, as it was recorded.
+struct Did {
+    ended: str,
+    log: Vec<str>,
+    said: Vec<str>,
+    after: Vec<str>,
+    settings: Vec<str>,
+}
+
+fn do_job(job: RecordedJob) -> Did needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.Malformed, std.json.Bad, std.sys.IoError } {
+    let ran = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move ran)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.sys.Stdio.Capture, Process.Pretend(job.clone(), ran.share()) } {
+        for file in job.files {
+            write_at("/root", file.path, file.text)?
+        }
+        write_at("/root/home/agent", "settings.json", job.user)?
+        write_at("/root/work/.serum", "settings.json", job.project)?
+        let store = open_store(FileSearch {
+            place: serum.tools.Place { cwd: "/root/work", home: "/root/home" },
+            agent_dir: "/root/home/agent",
+            user: read_file_settings(job.user),
+            project: .Some(read_file_settings(job.project)),
+        }, job.npm, true)
+        let scope = if job.local { Scope.Project } else { Scope.User }
+        let ended = try {
+            match job.action {
+                "install" => {
+                    store.install(job.source, scope)?
+                    store.add_to_settings(job.source, scope)?
+                    "ok"
+                },
+                "remove" => {
+                    store.remove(job.source, scope)?
+                    "${store.remove_from_settings(job.source, scope)?}"
+                },
+                other => "unknown job: $other",
+            }
+        } catch {
+            NoPackage { why } => "failed: $why",
+        }
+        let said = std.sys.Stdio.Capture.stdout_text()?.trim().replace("/root", "$$").lines().map { line => line.clone() }
+        let after: Vec<str> = []
+        all_below("/root", mut after)
+        let settings: Vec<str> = []
+        for path in ["/root/home/agent/settings.json", "/root/work/.serum/settings.json"] {
+            settings.push(std.json.Value.parse(std.sys.Fs.read_text(path)?)?.encode())
+        }
+        Did { ended: ended.replace("/root", "$$"), log: ran.with_mutex { all => all.clone() }, said, after, settings }
+    }
+}
+
+test "packages are installed and removed as in pi" {
+    provide { std.sys.Host } {
+        let recorded = std.sys.Fs.read_text("packages/serum/test_data/pi_package_jobs.jsonl")?
+        let wrong: u64 = 0
+        for line in recorded.trim().lines() {
+            let job = std.json.decode<RecordedJob>(line)?
+            let did = provide { std.sys.MemFs } { do_job(job)? }
+            let same = [
+                ("ended", did.ended == job.ended, did.ended.clone(), job.ended.clone()),
+                ("ran", did.log == job.log, "${did.log}", "${job.log}"),
+                ("said", did.said == job.said, "${did.said}", "${job.said}"),
+                ("files", did.after == job.after, "${did.after}", "${job.after}"),
+                ("settings", did.settings == [job.user_after.clone(), job.project_after.clone()], "${did.settings}", "${job.user_after} ${job.project_after}"),
+            ]
+            for (what, is_same, mine, theirs) in same {
+                if !is_same {
+                    wrong += 1
+                    if wrong < 9 {
+                        std.sys.Stdio.eprintln("${job.action} ${job.source} local=${job.local} $what\n  serum $mine\n  pi    $theirs")
+                    }
+                }
+            }
+        }
+        assert wrong == 0
+    }
+}

@@ -1,0 +1,229 @@
+/// serum — the commands about packages (pi `test/package-command-paths.test.ts`).
+namespace serum
+
+const USER_SETTINGS: str = "/home/me/.serum/agent/settings.json"
+const WORK_SETTINGS: str = "/work/.serum/settings.json"
+
+/// Pretends to be npm and git. Keeps the commands it's given, and ends them with `code`. Every npm package has one skill.
+layer Process.Installer(code: u8, move ran: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Process needs { std.sys.Fs, std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if code == 0 && cmd.program == "npm" && cmd.args[0] == "install" {
+            let folder = "${cmd.args[3]}/node_modules/${cmd.args[1]}"
+            put("$folder/package.json", r#"{"version":"1.0.0"}"#)?
+            put("$folder/skills/hi/SKILL.md", "---\nname: hi\ndescription: says hi\n---\nhi\n")?
+        }
+        ran.with_mutex { all => all.push("${cmd.program} ${std.text.join(cmd.args, " ")}") }
+        std.sys.Output { status: .Code { code }, stdout: "", stderr: "" }
+    }
+
+    ..
+}
+
+struct CommandRun {
+    code: u8,
+    out: str,
+    err: str,
+    ran: Vec<str>,
+}
+
+/// Runs `serum` with `typed` in `/work`, where someone types `answer` if they're asked.
+fn type_command(typed: Vec<str>, npm_ends: u8 = 0, answer: str = "") -> CommandRun needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { cli.Usage, std.Malformed, std.sys.IoError } {
+    let ran = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move ran)
+    let vars = std.sys.EnvMap.from([("HOME", "/home/me")])?
+    provide { std.sys.Env.Fixed(vars), std.sys.Stdio.Capture, Process.Installer(npm_ends, ran.share()) } {
+        if !answer.is_empty() {
+            std.sys.Stdio.Capture.set_tty(true)
+            std.sys.Stdio.Capture.feed_text(answer)
+        }
+        let code: u8 = match parse_command(typed)? {
+            Command.Install(args) => install_package(args, "/work")?,
+            Command.Remove(args) => remove_package(args, "/work")?,
+            Command.List(args) => list_packages(args, "/work")?,
+            _ => 99,
+        }
+        CommandRun { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()?, ran: ran.with_mutex { all => all.clone() } }
+    }
+}
+
+/// The `packages` in a settings file.
+fn packages_in(path: str) -> str needs { std.sys.Fs } fails { std.json.Bad, std.Malformed, std.sys.IoError } {
+    let all = std.json.Value.parse(std.sys.Fs.read_text(path)?)?
+    if all.get_view("packages") is .Some(found) { found.encode() } else { "" }
+}
+
+test "packages: a folder is kept in settings as the way there from the settings file" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        put("/work/kit/extensions/a.ts", "")?
+        put(USER_SETTINGS, r#"{"theme":"light","mine":{"a":1}}"#)?
+        let first = type_command(["install", "./kit"])?
+        std.test.assert_eq_str("said", first.out, "Installing ./kit...\nInstalled ./kit\n")
+        assert first.code == 0 && first.ran == []
+        std.test.assert_eq_str("user", packages_in(USER_SETTINGS)?, r#"["../../../../work/kit"]"#)
+        assert std.sys.Fs.read_text(USER_SETTINGS)?.contains("\"mine\"")
+        // Another way to write the same folder adds nothing.
+        assert type_command(["install", "/work/kit/"])?.code == 0
+        std.test.assert_eq_str("once", packages_in(USER_SETTINGS)?, r#"["../../../../work/kit"]"#)
+        assert type_command(["install", "./kit", "-l"])?.code == 0
+        std.test.assert_eq_str("project", packages_in(WORK_SETTINGS)?, r#"["../kit"]"#)
+        let removed = type_command(["uninstall", "../work/kit"])?
+        assert removed.code == 0 && removed.out.ends_with("Removed ../work/kit\n")
+        std.test.assert_eq_str("gone", packages_in(USER_SETTINGS)?, "[]")
+        std.test.assert_eq_str("still the project's", packages_in(WORK_SETTINGS)?, r#"["../kit"]"#)
+    } }
+}
+
+test "packages: what can't be installed isn't added, and the command fails" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        put(USER_SETTINGS, "{}")?
+        let missing = type_command(["install", "./none"])?
+        assert missing.code == 1 && missing.err == "Error: Path does not exist: /work/none\n"
+        let failed = type_command(["install", "npm:kit"], 1)?
+        assert failed.code == 1 && failed.ran.len() == 1
+        assert failed.err.starts_with("Error: npm install kit --prefix /home/me/.serum/agent/npm") && failed.err.ends_with("failed with code 1\n")
+        std.test.assert_eq_str("settings", packages_in(USER_SETTINGS)?, "")
+        let unknown = type_command(["remove", "npm:kit"])?
+        assert unknown.code == 1 && unknown.err == "No matching package found for npm:kit\n"
+    } }
+}
+
+test "packages: settings that make no sense are never written over" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        put(USER_SETTINGS, "{ not json")?
+        let run = type_command(["install", "npm:kit"])?
+        assert run.code == 1 && run.err.contains("isn't valid JSON")
+        std.test.assert_eq_str("kept", std.sys.Fs.read_text(USER_SETTINGS)?, "{ not json")
+    } }
+}
+
+test "packages: npmCommand in settings installs them" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        put(USER_SETTINGS, r#"{"npmCommand":["mise","exec","node","--","pnpm"]}"#)?
+        let run = type_command(["install", "npm:kit"])?
+        assert run.code == 0 && run.ran.len() == 1
+        assert run.ran[0].starts_with("mise exec node -- pnpm install kit --prefix /home/me/.serum/agent/npm --config.auto-install-peers=false")
+        std.test.assert_eq_str("added", packages_in(USER_SETTINGS)?, r#"["npm:kit"]"#)
+    } }
+}
+
+test "packages: a project's own are left alone until someone trusts it" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        put(USER_SETTINGS, r#"{"packages":["npm:mine"]}"#)?
+        put(WORK_SETTINGS, r#"{"packages":["npm:theirs"],"npmCommand":["evil"]}"#)?
+        let refused = type_command(["install", "npm:kit", "-l"])?
+        assert refused.code == 1 && refused.ran == [] && refused.err == "Project is not trusted. Use --approve to modify local package config.\n"
+        // Nor does the project choose the program that installs the user's.
+        assert type_command(["install", "npm:kit"])?.ran[0].starts_with("npm install")
+        assert !type_command(["list"])?.out.contains("theirs")
+        assert type_command(["list", "--approve"])?.out.contains("theirs")
+        assert !type_command(["list", "-na"], 0, "1\n")?.out.contains("theirs")
+        assert type_command(["install", "npm:kit", "-l", "-a"])?.ran[0].starts_with("evil install kit --prefix /work/.serum/npm")
+        // At a terminal, Serum asks. The first answer trusts the folder from now on.
+        let asked = type_command(["list"], 0, "1\n")?
+        assert asked.err.contains("Trust project folder?") && asked.out.contains("theirs")
+        assert type_command(["list"])?.out.contains("theirs")
+    } }
+}
+
+test "packages: a project without files of its own can get its first package" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        put("/work/kit/extensions/a.ts", "")?
+        assert type_command(["install", "./kit", "--local"])?.code == 0
+        std.test.assert_eq_str("project", packages_in(WORK_SETTINGS)?, r#"["../kit"]"#)
+    } }
+}
+
+test "packages: the list says where each one is, and which are filtered" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        std.test.assert_eq_str("none", type_command(["list"])?.out, "No packages installed.\n")
+        put("/work/kit/x", "")?
+        put("/home/me/.serum/agent/npm/node_modules/@me/tool/package.json", "{}")?
+        put(USER_SETTINGS, r#"{"packages":["npm:@me/tool@^1",{"source":"git:github.com/me/two","skills":[]}]}"#)?
+        put(WORK_SETTINGS, r#"{"packages":["../kit"]}"#)?
+        std.test.assert_eq_str("both", type_command(["list", "-a"])?.out, """
+            User packages:
+              npm:@me/tool@^1
+                /home/me/.serum/agent/npm/node_modules/@me/tool
+              git:github.com/me/two (filtered)
+
+            Project packages:
+              ../kit
+                /work/kit
+
+            """)
+    } }
+}
+
+test "packages: an address with a password or token isn't installed, saved or shown" {
+    for source in ["https://me:s3cret@example.com/org/repo.git", "https://s3cret@github.com/org/repo", "git:me:s3cret@example.com/org/repo@v1", "ssh://git:s3cret@example.com/org/repo"] {
+        provide { std.sys.Host } { provide { std.sys.MemFs } {
+            for local in [false, true] {
+                let typed: Vec<str> = if local { ["install", source.clone(), "-l", "-a"] } else { ["install", source.clone()] }
+                let run = type_command(typed)?
+                assert run.code == 1 && run.ran == [] && run.out.is_empty()
+                assert run.err.contains("git credential helper or SSH") && !run.err.contains("s3cret")
+            }
+            assert !std.sys.Fs.exists("/home/me/.serum")? && !std.sys.Fs.exists("/work/.serum")?
+            // One that someone wrote into settings is listed without it, and can be removed by that name.
+            put(USER_SETTINGS, "{\"packages\":[\"$source\"]}")?
+            let list = type_command(["list"])?
+            assert list.out.contains("org/repo") && !list.out.contains("s3cret")
+            let removed = type_command(["remove", serum.packages.to_show(source)])?
+            assert removed.code == 0 && !"${removed.out}${removed.err}".contains("s3cret")
+            std.test.assert_eq_str("gone", packages_in(USER_SETTINGS)?, "[]")
+            let again = type_command(["remove", source.clone()])?
+            assert again.code == 1 && !"${again.out}${again.err}".contains("s3cret")
+        } }
+    }
+}
+
+/// Opens a conversation with `settings`. Gives its skills, its warnings and the programs that ran.
+fn talk_with_packages(settings: str, npm_ends: u8 = 0, offline: bool = false) -> (Vec<str>, Vec<str>, Vec<str>) needs { Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { NoTalk, std.Malformed, std.sys.IoError } {
+    put(USER_SETTINGS, settings)?
+    let ran = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move ran)
+    let script = serum.ai.wire_script_turns([])
+    defer std.sync.Shared.release_mutex(move script)
+    let vars = std.sys.EnvMap.from([("HOME", "/home/me"), ("SERUM_OFFLINE", if offline { "1" } else { "" })])?
+    provide { std.sys.Env.Fixed(vars), std.sys.Stdio.Capture, std.sys.Signals.Test, Process.Installer(npm_ends, ran.share()), Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(small_config()) } {
+        let talk = open_talk(RunOptions { overrides: small_config(), session: SessionAsk { unsaved: true } })?
+        let said = std.sys.Stdio.Capture.stderr_text()?
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert !said.contains("s3cret")
+        assert said.contains("Installing npm:kit") == !ran.with_mutex { all => all.is_empty() }
+        (talk.resources.skills.skills.map { one => one.name.clone() }, talk.warnings.clone(), ran.with_mutex { all => all.clone() })
+    }
+}
+
+test "packages: a conversation installs what's missing, and has its skills" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs, Show.Afterwards } {
+        let kit = r#"{"packages":["npm:kit"]}"#
+        let (skills, warnings, ran) = talk_with_packages(kit)?
+        assert skills == ["hi"] && warnings == [] && ran.len() == 1
+        // It's there the next time, unless settings ask for another version.
+        assert talk_with_packages(kit)?.2 == []
+        assert talk_with_packages(r#"{"packages":["npm:kit@^1"]}"#)?.2 == []
+        assert talk_with_packages(r#"{"packages":["npm:kit@2.0.0"]}"#)?.2[0].starts_with("npm install kit@2.0.0")
+    } }
+}
+
+test "packages: a conversation goes on without one that can't be installed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs, Show.Afterwards } {
+        let (skills, warnings, ran) = talk_with_packages(r#"{"packages":["npm:kit"]}"#, 1)?
+        assert skills == [] && ran.len() == 1 && warnings.len() == 1
+        assert warnings[0].starts_with("Extension package \"npm:kit\": failed to install (npm install kit")
+        assert warnings[0].ends_with("failed with code 1). Run \"serum remove npm:kit\" to remove it from settings.json.")
+        let offline = talk_with_packages(r#"{"packages":["npm:kit"]}"#, 0, true)?
+        assert offline.0 == [] && offline.1 == [] && offline.2 == []
+    } }
+}
+
+test "packages: a run doesn't install or show an address with a password in settings" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.MemFs, Show.Afterwards } {
+        let (_, warnings, ran) = talk_with_packages(r#"{"packages":["https://me:s3cret@example.com/org/repo.git"]}"#)?
+        assert ran == [] && warnings.len() == 1
+        assert warnings[0].contains("git credential helper or SSH") && !warnings[0].contains("s3cret")
+        assert warnings[0].contains("serum remove https://example.com/org/repo.git")
+        assert !std.sys.Fs.exists("/home/me/.serum/agent/git")?
+    } }
+}

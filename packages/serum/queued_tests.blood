@@ -87,3 +87,73 @@ test "RPC: what waits in the queue goes into the run that is going on, and can b
         }
     }
 }
+
+const PNG_4_BY_3: str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAKklEQVR4nAXBsQEAAAQDsLKUBUv5/1MJAJCsKkkws4jo7t2Fu2fmzNzdAxrHAZ8tp2cUAAAAAElFTkSuQmCC"
+const BMP_5_BY_4: str = "Qk12AAAAAAAAADYAAAAoAAAABQAAAAQAAAABABgAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+
+/// The messages that go to the model, as the client hears of them, with the kind of each image.
+fn pictures_heard(out: str) -> str fails { std.json.Bad } {
+    let heard: Vec<str> = []
+    for line in out.lines() {
+        let row = std.json.Value.parse(line)?
+        let message = (row.get_view("message") ?? std.json.Value.Null).to_owned()
+        match serum.ai.field_text(row, "type") ?? "" {
+            "message_start" => {
+                let role = saved_text(message, "role")
+                if role != "system" && role != "assistant" { heard.push(pictured(message)) }
+            }
+            "queue_update" => heard.push(queue_words(row))
+            "response" => {
+                if serum.ai.field_text(row, "error") is .Some(why) { heard.push(why) }
+            }
+            _ => ()
+        }
+    }
+    std.text.join(heard, " | ")
+}
+
+fn pictured(message: std.json.Value) -> str {
+    if serum.ai.field_text(message, "content") is .Some(text) { return text.clone() }
+    let parts = saved_items(message, "content").map { one => if saved_text(one, "type") == "text" { saved_text(one, "text").replace("\n", "/") } else { "<${saved_text(one, "mimeType")}>" } }
+    std.text.join(parts, "")
+}
+
+test "RPC: a prompt can have images, also in the queue, and extensions see, change and send them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let png = "{\"type\":\"image\",\"data\":\"$PNG_4_BY_3\",\"mimeType\":\"image/png\"}"
+        let bmp = "{\"type\":\"image\",\"data\":\"$BMP_5_BY_4\",\"mimeType\":\"image/bmp\"}"
+        let cut = "{\"type\":\"image\",\"data\":\"Qk0=\",\"mimeType\":\"image/bmp\"}"
+        let note = "[Image converted from image/bmp to image/png.]"
+        let begun = "{\"type\":\"agent_start\""
+        // pi 1.12.0 asked the model for the same.
+        for (name, steps, wanted) in [
+            ("as they are", [pictures(1, "prompt", "a", png, "")].to_vec(), "a<image/png>"),
+            ("made to fit", [pictures(1, "prompt", "a", "$bmp,$cut,$png", "")].to_vec(), "a//$note/[Image omitted: could not be converted to a supported inline image format.]<image/png><image/png>"),
+            ("only an image", [pictures(1, "prompt", "", png, "")].to_vec(), "<image/png>"),
+            ("in the queue", [sends(1, "prompt", "hold", ""), pictures(2, "follow_up", "f", bmp, begun), pictures(9, "steer", "s", png, replied_to(2))].to_vec(), "hold | [;f] | [s;f] | [;f] | s<image/png> | [;] | f//$note<image/png>"),
+            ("the same words twice", [sends(1, "prompt", "hold", ""), pictures(2, "steer", "x", bmp, begun), sends(9, "steer", "x", replied_to(2))].to_vec(), "hold | [x;] | [x,x;] | [x;] | x//$note<image/png> | [;] | x"),
+            ("told of", [pictures(1, "prompt", "told", "$png,$bmp", "")].to_vec(), "told image/png,image/bmp//$note<image/png><image/png>"),
+            ("told of at the start", [pictures(1, "prompt", "start", bmp, "")].to_vec(), "start//$note<image/png> | sees image/bmp"),
+            ("replaced", [pictures(1, "prompt", "swap", png, "")].to_vec(), "swapped image/bmp//$note<image/png>"),
+            ("added", [sends(1, "prompt", "swap", "")].to_vec(), "swapped image/bmp//$note<image/png>"),
+            ("kept", [pictures(1, "prompt", "keep", png, "")].to_vec(), "kept<image/png>"),
+            ("taken away", [pictures(1, "prompt", "drop", png, "")].to_vec(), "dropped"),
+            ("from an extension", [sends(1, "prompt", "/several", "")].to_vec(), "a/b//$note/$note<image/png><image/png>"),
+            ("queued by an extension", [sends(1, "prompt", "/queues", "")].to_vec(), "[now;] | [now;then] | first | [;then] | now//$note<image/png> | [;] | then//$note<image/png>"),
+            ("not images", [("", "{\"id\":1,\"type\":\"prompt\",\"message\":\"a\",\"images\":3}"), pictures(2, "steer", "b", "{\"type\":\"image\"}", replied_to(1))].to_vec(),
+                "Expected prompt images to be a list of { type: \"image\", data, mimeType } | Expected steer images to be a list of { type: \"image\", data, mimeType }"),
+        ] {
+            let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move asked)
+            let heard = provide { std.sys.Stdio.Capture, RpcInput.Once(steps, true), std.sys.Signals.Test, serum.ai.Wire.Held(asked), serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+                assert run_rpc(TalkArgs { no_session: true, no_mcp: true, extension: ["packages/extensions/fixtures/prompt-pictures.ts"] })? == 0
+                pictures_heard(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()))?
+            }
+            std.test.assert_eq_str(name, heard, wanted)
+        }
+    }
+}
+
+fn pictures(id: u64, kind: str, text: str, images: str, after: str) -> (str, str) {
+    (after.clone(), "{\"id\":$id,\"type\":${json_string(kind)},\"message\":${json_string(text)},\"images\":[$images]}")
+}

@@ -1,0 +1,473 @@
+/// serum.resources — installs and removes packages with npm and git (pi `core/package-manager.ts`).
+/// Adapted from pi-blood's `packages.blood` at `29ad5c4`.
+namespace serum.resources
+
+const LOOKUP_NS: u64 = 10_000_000_000
+/// How much of a program's output an error carries.
+const SHOWN_OUTPUT: u64 = 8000
+const HAS_LOGIN: str = "its address has a name, password or token in it, which settings and messages would show. Leave that out, and use a git credential helper or SSH"
+
+/// A package can't be installed or removed.
+pub struct NoPackage {
+    pub why: str,
+}
+
+pub struct Store {
+    pub search: FileSearch,
+    /// The program that installs npm packages, and the arguments that go before any other.
+    pub npm: Vec<str> = ["npm"],
+    /// Someone is watching: say what happens, let programs write to the terminal and ask for passwords there.
+    pub is_shown: bool = true,
+    /// For programs that can't ask anything.
+    env: Vec<str>,
+    is_offline: bool,
+}
+
+pub fn open_store(search: FileSearch, npm: Vec<str>, is_shown: bool) -> Store needs { std.sys.Env } {
+    Store { search: search.clone(), npm: if npm.is_empty() { ["npm"].to_vec() } else { npm.clone() }, is_shown, env: env_without_questions(), is_offline: is_offline() }
+}
+
+/// Installs a package. Settings stay as they are.
+pub fn Store.install(store: Store, written: str, scope: Scope) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoPackage } {
+    if serum.packages.without_login(written).is_some() {
+        fail NoPackage { why: "${serum.packages.to_show(written)}: $HAS_LOGIN" }
+    }
+    store.say("Installing $written...")
+    match serum.packages.read_source(written) {
+        .Npm(npm) => store.install_npm([npm.spec.clone()], scope)?,
+        .Git(git) => { let _ = store.install_git(git, scope)? },
+        .Local(path) => {
+            let found = named_path(path, store.search.place)
+            if kind_of(found).is_none() {
+                fail NoPackage { why: "Path does not exist: $found" }
+            }
+        },
+    }
+}
+
+/// Installs the packages in settings that aren't there, or not in the version settings ask for. Gives what went wrong:
+/// the run goes on without those, and the next one tries again.
+pub fn Store.install_missing(store: Store) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let wrong: Vec<str> = []
+    if store.is_offline {
+        return wrong
+    }
+    for one in store.search.find().missing {
+        let shown = serum.packages.to_show(one.source)
+        if shown == one.source { std.sys.Stdio.eprintln("Installing $shown...") }
+        store.install(one.source, one.scope) catch {
+            NoPackage { why } => {
+                let local = if one.scope == Scope.Project { " --local" } else { "" }
+                wrong.push("Extension package \"$shown\": failed to install ($why). Run \"serum remove $shown$local\" to remove it from settings.json.")
+            }
+        }
+    }
+    wrong
+}
+
+/// Takes a package's files away. Settings stay as they are.
+pub fn Store.remove(store: Store, written: str, scope: Scope) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoPackage } {
+    let shown = serum.packages.to_show(written)
+    store.say("Removing $shown...")
+    let source = serum.packages.read_source(shown)
+    match source {
+        .Npm(npm) => {
+            let root = store.search.npm_root(scope)
+            if kind_of(root).is_none() {
+                return
+            }
+            let real = std.sys.Fs.resolve(root) ?? root
+            let args = match store.npm_kind()? {
+                "bun" => ["uninstall", npm.name.clone(), "--cwd", real].to_vec(),
+                "pnpm" => ["uninstall", npm.name.clone(), "--prefix", real].to_vec(),
+                _ => ["uninstall", npm.name.clone(), "--prefix", real, "--legacy-peer-deps", "--no-audit", "--no-fund"].to_vec(),
+            }
+            store.run_npm(args, "")?
+        },
+        .Git(_) => {
+            let folder = store.search.package_folder(source, scope)
+            remove_all(folder)?
+            remove_all(marker_of(folder))?
+            store.remove_empty_above(folder, scope)
+        },
+        .Local(_) => (),
+    }
+}
+
+/// Adds a package to settings, or writes it there as it's named now. Its filters stay.
+pub fn Store.add_to_settings(store: Store, written: str, scope: Scope) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { NoPackage } {
+    let named = store.name_for_settings(written, scope)
+    let wanted = store.search.identity(written, Scope.OneRun)
+    store.change_packages(scope) { all =>
+        let out: Vec<std.json.Value> = []
+        let is_there = false
+        for entry in all {
+            if is_there || store.search.identity(source_in(entry), scope) != wanted {
+                out.push(entry.clone())
+                continue
+            }
+            is_there = true
+            out.push(with_source(entry, named))
+        }
+        if !is_there {
+            out.push(.Str { value: named.clone() })
+        }
+        out
+    }?
+}
+
+/// Takes a package out of settings. False if it isn't there.
+pub fn Store.remove_from_settings(store: Store, written: str, scope: Scope) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { NoPackage } {
+    let wanted = store.search.identity(written, Scope.OneRun)
+    let settings = if scope == .Project { store.search.project.clone() ?? FileSettings {} } else { store.search.user.clone() }
+    let is_there = settings.packages.any { entry => store.search.identity(entry.source, scope) == wanted }
+    if !is_there {
+        return false
+    }
+    store.change_packages(scope) { all => all.filter { entry => store.search.identity(source_in(entry), scope) != wanted } }?
+    true
+}
+
+/// A local package is named from the folder of the settings file, so that the file can move with it.
+fn Store.name_for_settings(store: Store, written: str, scope: Scope) -> str {
+    let .Local(path) = serum.packages.read_source(written) else { return written.clone() }
+    let from = std.path.relative(store.search.folder(scope), named_path(path, store.search.place))
+    if from.is_empty() { "." } else { from }
+}
+
+fn Store.change_packages(store: Store, scope: Scope, change: (Vec<std.json.Value>) -> Vec<std.json.Value>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { NoPackage } {
+    let path = std.path.join(store.search.folder(scope), "settings.json")
+    let _ = serum.mcp.JsonFile { path: path.clone(), what: "the settings", is_secret: false }.change("packages") { now =>
+        let all: Vec<std.json.Value> = if now is .Some(.List { items }) { items.view_of().to_vec() } else { [] }
+        .Some(.List { items: change(all).items })
+    } catch {
+        serum.mcp.LoginTrouble { why } => fail NoPackage { why: "Could not update $path: $why" },
+    }
+}
+
+/// What an entry of `packages` in settings names.
+fn source_in(entry: std.json.Value) -> str {
+    if entry.as_str() is .Some(source) { return source }
+    let source = entry.get_view("source") ?? return ""
+    source.as_str() ?? ""
+}
+
+fn with_source(entry: std.json.Value, source: str) -> std.json.Value {
+    let .Object { keys, values } = entry else { return .Str { value: source.clone() } }
+    let new = values.clone()
+    for at in 0..keys.len() {
+        if keys[at] == "source" {
+            new[at] = .Str { value: source.clone() }
+        }
+    }
+    .Object { keys: keys.clone(), values: new }
+}
+
+// ---------------------------------------------------------------------------
+// npm
+// ---------------------------------------------------------------------------
+
+/// Where npm puts the packages of a scope, in `node_modules`.
+fn FileSearch.npm_root(search: FileSearch, scope: Scope) -> str {
+    if scope == .OneRun { search.run_folder("npm", "", .None) } else { std.path.join(search.folder(scope), "npm") }
+}
+
+/// Which of the programs that Serum knows `npm` is, also behind another, such as `mise exec node -- pnpm`.
+fn Store.npm_kind(store: Store) -> str fails { NoPackage } {
+    let names = store.npm.map { word => program_name(word) }
+    if names.is_empty() { return "npm" }
+    let known: Vec<str> = ["npm", "pnpm", "bun"]
+    for at in 0..names.len() {
+        let from_end = names.len() - 1 - at
+        if from_end > 0 && store.npm[from_end] == "--" {
+            return names.get_cloned(from_end + 1) ?? names[0].clone()
+        }
+    }
+    if known.contains(names[0]) { return names[0].clone() }
+    let found: Vec<str> = []
+    for name in names {
+        if known.contains(name) && !found.contains(name) {
+            found.push(name.clone())
+        }
+    }
+    if found.len() > 1 {
+        fail NoPackage { why: "Ambiguous npmCommand package managers: ${std.text.join(found, ", ")}" }
+    }
+    found.get_cloned(0) ?? names[0].clone()
+}
+
+fn program_name(path: str) -> str {
+    let name = file_name(path)
+    for ending in [".cmd", ".exe"] {
+        if std.text.lower(name).ends_with(ending) { return name[..name.len() - ending.len()].clone() }
+    }
+    name
+}
+
+/// Installs without the packages that an extension expects from Serum itself ("peers").
+fn Store.install_npm(store: Store, specs: Vec<str>, scope: Scope) needs { std.sys.Fs, std.sys.Process } fails { NoPackage } {
+    let root = store.search.npm_root(scope)
+    make_folder(root)?
+    keep_out_of_git(root)?
+    let about = std.path.join(root, "package.json")
+    if !is_there(about) {
+        write_file(about, "{\n  \"name\": \"serum-extensions\",\n  \"private\": true\n}")?
+    }
+    // npm writes wrong paths in its lock file when its folder is a link.
+    let real = std.sys.Fs.resolve(root) ?? root
+    let args = ["install"].to_vec()
+    args.append_cloned(specs)
+    args.append_cloned(match store.npm_kind()? {
+        "bun" => ["--cwd", real, "--omit=peer"].to_vec(),
+        "pnpm" => ["--prefix", real, "--config.auto-install-peers=false", "--config.strict-peer-dependencies=false", "--config.strict-dep-builds=false"].to_vec(),
+        _ => ["--prefix", real, "--legacy-peer-deps", "--no-audit", "--no-fund"].to_vec(),
+    })
+    store.run_npm(args, "")?
+}
+
+/// Installs what the git package in `folder` depends on, if it says so.
+fn Store.install_needed(store: Store, folder: str) needs { std.sys.Fs, std.sys.Process } fails { NoPackage } {
+    if !is_there(std.path.join(folder, "package.json")) {
+        return
+    }
+    let args = match store.npm_kind()? {
+        "bun" => ["install", "--omit=dev", "--omit=peer"].to_vec(),
+        "pnpm" => ["install", "--prod", "--config.auto-install-peers=false", "--config.strict-peer-dependencies=false", "--config.strict-dep-builds=false"].to_vec(),
+        "npm" => ["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"].to_vec(),
+        _ => ["install"].to_vec(),
+    }
+    store.run_npm(args, folder)?
+}
+
+fn Store.run_npm(store: Store, args: Vec<str>, cwd: str) needs { std.sys.Process } fails { NoPackage } {
+    let all = store.npm.slice(1, store.npm.len())
+    all.append_cloned(args)
+    store.run(store.npm[0], all, cwd)?
+}
+
+/// Where an update of a git package goes.
+struct Target {
+    fetch: Vec<str>,
+    ref: str,
+}
+
+/// Stays beside a package whose update was cut off, until one is done.
+fn marker_of(folder: str) -> str { std.path.join(std.path.parent(folder) ?? "/", ".${file_name(folder)}.serum-update-incomplete") }
+
+/// Installs a package, or brings it to where it is now. False if old files had to stay.
+fn Store.install_git(store: Store, git: serum.packages.GitSource, scope: Scope) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoPackage } {
+    let folder = store.search.package_folder(.Git(git.clone()), scope)
+    if is_there(folder) {
+        let target = store.target_of(git, folder)?
+        return store.move_to(folder, target)?
+    }
+    if scope != .OneRun {
+        keep_out_of_git(std.path.join(store.search.folder(scope), "git"))?
+    }
+    make_folder(std.path.parent(folder) ?? "/")?
+    remove_all(marker_of(folder))?
+    store.clone_git(git, folder) catch {
+        NoPackage { why } => {
+            remove_all(folder)?
+            store.remove_empty_above(folder, scope)
+            fail NoPackage { why }
+        }
+    }
+    true
+}
+
+fn Store.clone_git(store: Store, git: serum.packages.GitSource, folder: str) needs { std.sys.Fs, std.sys.Process } fails { NoPackage } {
+    store.run("git", ["clone", git.repo.clone(), folder.clone()], "")?
+    if git.ref is .Some(ref) {
+        store.run("git", ["checkout", ref.clone()], folder)?
+    }
+    store.install_needed(folder)?
+}
+
+/// The ref that settings name, or the branch the package came from, or else the main one.
+fn Store.target_of(store: Store, git: serum.packages.GitSource, folder: str) -> Target needs { std.sys.Process } fails { NoPackage } {
+    if git.ref is .Some(ref) {
+        return Target { fetch: ["fetch", "origin", ref.clone()], ref: "FETCH_HEAD" }
+    }
+    let upstream = store.read("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], folder) ?? ""
+    if upstream.starts_with("origin/") && upstream != "origin/" && (store.read("git", ["rev-parse", "@{upstream}"], folder) ?? "") != "" {
+        return Target { fetch: fetch_branch(upstream["origin/".len()..]), ref: "@{upstream}" }
+    }
+    store.run("git", ["remote", "set-head", "origin", "-a"], folder) ?? ()
+    let _ = store.read("git", ["rev-parse", "origin/HEAD"], folder)?
+    let head = store.read("git", ["symbolic-ref", "refs/remotes/origin/HEAD"], folder) ?? ""
+    let start = "refs/remotes/origin/"
+    let branch = if head.starts_with(start) { head[start.len()..].clone() } else { head }
+    Target { fetch: if branch.is_empty() { ["fetch", "--prune", "--no-tags", "origin", "+HEAD:refs/remotes/origin/HEAD"] } else { fetch_branch(branch) }, ref: "origin/HEAD" }
+}
+
+/// Only that branch, so that others and tags don't get in the way.
+fn fetch_branch(branch: str) -> Vec<str> { ["fetch", "--prune", "--no-tags", "origin", "+refs/heads/$branch:refs/remotes/origin/$branch"] }
+
+/// Brings the package in `folder` to where `target` is now, also when its history was rewritten. False if old files had
+/// to stay.
+fn Store.move_to(store: Store, folder: str, target: Target) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoPackage } {
+    store.run("git", target.fetch, folder)?
+    let commit = "${target.ref}^{commit}"
+    let marker = marker_of(folder)
+    if store.read("git", ["rev-parse", "HEAD"], folder)? == store.read("git", ["rev-parse", commit.clone()], folder)? {
+        if is_there(marker) {
+            return store.clean_up(folder)?
+        }
+        if lacks_needed(folder) {
+            store.install_needed(folder)?
+        }
+        return true
+    }
+    write_file(marker, "")?
+    store.run("git", ["reset", "--hard", commit], folder)?
+    store.clean_up(folder)?
+}
+
+/// Takes away what isn't the package's own, and installs what it needs. False if files had to stay: then the
+/// next update tries again.
+fn Store.clean_up(store: Store, folder: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoPackage } {
+    let trouble: Option<str> = .None
+    store.run("git", ["clean", "-fdx"], folder) catch { NoPackage { why } => { trouble = .Some(why) } }
+    if trouble is .Some(why) {
+        store.say("Could not remove all untracked files in $folder ($why). Files may be in use by another Serum session; close it and run the update again.")
+    }
+    store.install_needed(folder)?
+    if trouble.is_none() {
+        remove_all(marker_of(folder))?
+    }
+    trouble.is_none()
+}
+
+/// Whether a package that `folder` depends on isn't there.
+fn lacks_needed(folder: str) -> bool needs { std.sys.Fs } {
+    let about = read_json(std.path.join(folder, "package.json")) ?? return false
+    let .Some(.Object { keys, .. }) = about.get_view("dependencies") else { return false }
+    let root = std.path.join(folder, "node_modules")
+    for at in 0..keys.len() {
+        let path = path_in(root, keys[at])
+        if path.starts_with("$root/") && !is_there(path) {
+            return true
+        }
+    }
+    false
+}
+
+/// Removes the folders above a git package that nothing else is in.
+fn Store.remove_empty_above(store: Store, folder: str, scope: Scope) needs { std.sys.Fs } {
+    if scope == .OneRun {
+        return
+    }
+    let root = std.path.join(store.search.folder(scope), "git")
+    let at = std.path.parent(folder) ?? return
+    while at.starts_with("$root/") {
+        if is_there(at) {
+            let inside = std.sys.Fs.list(at) ?? return
+            if !inside.is_empty() {
+                return
+            }
+            std.sys.Fs.remove_tree(at) ?? return
+        }
+        at = std.path.parent(at) ?? return
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Update
+// ---------------------------------------------------------------------------
+
+/// Whether nothing may be looked up on the network.
+pub fn is_offline() -> bool needs { std.sys.Env } {
+    ["1", "true", "yes"].to_vec().contains(std.text.lower(std.sys.Env.var("SERUM_OFFLINE") ?? ""))
+}
+
+fn Store.say(store: Store, text: str) needs { std.sys.Stdio } {
+    if store.is_shown {
+        std.sys.Stdio.write_out(std.bytes.of_str("$text\n").view_of()) ?? ()
+    }
+}
+
+fn Store.run(store: Store, program: str, args: Vec<str>, cwd: str) needs { std.sys.Process } fails { NoPackage } {
+    let command = std.sys.Command { args: args.clone(), cwd: cwd.clone(), ..std.sys.command(program) }
+    if store.is_shown {
+        command.stdout = std.sys.Stream.Inherit
+        command.stderr = std.sys.Stream.Inherit
+    } else {
+        command.env = .Some(store.env.clone())
+    }
+    let ended = std.sys.Process.run_status(command) catch { error => fail NoPackage { why: "Failed to run $program: ${error.kind.message()}" } }
+    if ended.status == (std.sys.Exit.Code { code: 0 }) {
+        return
+    }
+    let said = "${ended.stdout}${ended.stderr}".trim()
+    let shown = if said.len() > SHOWN_OUTPUT { said[said.floor_char_boundary(said.len() - SHOWN_OUTPUT)..].clone() } else { said }
+    let hint = if program == "git" && asked_for_password(shown) {
+        "\ngit cannot ask for a password or passphrase while Serum runs. Set up a git credential helper or an ssh agent, or install the package once from the shell with `serum install <source>`."
+    } else {
+        ""
+    }
+    fail NoPackage { why: "$program ${std.text.join(args, " ")} failed with ${ending(ended.status)}${if shown.is_empty() { "" } else { ":\n$shown" }}$hint" }
+}
+
+/// Everything as it is, but git and ssh fail instead of asking in the terminal. Someone's own ssh command stays, since
+/// it may be needed to get anywhere.
+fn env_without_questions() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let has_ssh = false
+    for (name, value) in std.sys.Env.vars() {
+        has_ssh = has_ssh || name == "GIT_SSH_COMMAND"
+        if name != "GIT_TERMINAL_PROMPT" {
+            out.push("$name=$value")
+        }
+    }
+    out.push("GIT_TERMINAL_PROMPT=0")
+    if !has_ssh {
+        out.push("GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+    }
+    out
+}
+
+fn asked_for_password(said: str) -> bool {
+    let text = std.text.lower(said)
+    ["terminal prompts disabled", "could not read username", "could not read password", "permission denied (publickey", "host key verification failed", "passphrase"].to_vec().any { part => text.contains(part) }
+}
+
+fn ending(status: std.sys.Exit) -> str {
+    match status {
+        .Code { code } => "code $code",
+        .Signal { number } => "signal $number",
+        .Unknown => "no exit code",
+    }
+}
+
+/// What a program says, which has to be quick and can't ask anything.
+fn Store.read(store: Store, program: str, args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { NoPackage } {
+    let command = std.sys.Command { args: args.clone(), cwd: cwd.clone(), env: .Some(store.env.clone()), timeout_ns: LOOKUP_NS, ..std.sys.command(program) }
+    let line = "$program ${std.text.join(args, " ")}"
+    let ended = std.sys.Process.run_status(command) catch { error => fail NoPackage { why: "$line: ${error.kind.message()}" } }
+    if ended.status != (std.sys.Exit.Code { code: 0 }) {
+        fail NoPackage { why: "$line failed with ${ending(ended.status)}: ${if ended.stderr.is_empty() { ended.stdout } else { ended.stderr }}" }
+    }
+    ended.stdout.trim()
+}
+
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn no_file(error: std.sys.IoError, path: str) -> NoPackage { NoPackage { why: "$path: ${error.kind.message()}" } }
+
+fn make_folder(path: str) needs { std.sys.Fs } fails { NoPackage } { std.sys.Fs.make_dir_all(path) catch { error => fail no_file(error, path) } }
+
+fn write_file(path: str, text: str) needs { std.sys.Fs } fails { NoPackage } { std.sys.write_text(path, text) catch { error => fail no_file(error, path) } }
+
+fn remove_all(path: str) needs { std.sys.Fs } fails { NoPackage } {
+    std.sys.Fs.remove_tree(path) catch { error => if error.kind != .NotFound { fail no_file(error, path) } }
+}
+
+/// Packages aren't part of a project's own files.
+fn keep_out_of_git(folder: str) needs { std.sys.Fs } fails { NoPackage } {
+    make_folder(folder)?
+    let path = std.path.join(folder, ".gitignore")
+    if !is_there(path) {
+        write_file(path, "*\n!.gitignore\n")?
+    }
+}
