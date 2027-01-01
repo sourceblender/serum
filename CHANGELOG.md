@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
+  project, to change how the model gets its tools, to sign in or out, or to connect again. `/mcp login`, `/mcp logout` and
+  `/mcp reconnect` do that without the menu.
 - Serum's own parts can be turned off by name: `"extensions": ["-builtin:mcp"]` in settings, and the same for `codemode`,
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
@@ -20,6 +23,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
+- Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
 - Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - Serum tells terminals that show it whether it works, waits for you, is done or has failed. `PI_PROGRAM_STATUS` forces that or
@@ -29,6 +33,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
+- Pages from `/export` and `export_html` have the colors of the theme, and a theme file can name their backgrounds under `export`.
 - Leaving the chat prints the command that brings the session back.
 - The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
   that off.
@@ -42,6 +47,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
+- `serum config` turns extensions, skills, prompts and themes on and off, for you or with `-l` for one project.
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
@@ -160,7 +166,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   watch what happens, block or change tool calls, change their results and what the model is
   sent, run programs, add `/commands`, read the conversation, keep notes
   in it, and send messages of their own. In `serum chat` it can also ask you questions and draw its own rows.
-- MCP servers from `~/.serum/agent/mcp.json`, with `serum mcp add`, `remove`, `list`, `login` and `logout`.
+- MCP servers from `~/.serum/agent/mcp.json`, with `serum mcp add`, `remove`, `list`, `login` and `logout`. With `-l` they work
+  on the project's `.serum/mcp.json`.
 - `codemode` lets the model call tools from a script, and `tool_search` lets it find tools it wasn't offered.
 - Scripts and extensions can ask models that classify and models that draw.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
