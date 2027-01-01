@@ -130,7 +130,7 @@ See [README.md](README.md) for how to read and update a row.
 | T110 | todo | `app.model.select` (`ctrl+l`) opens the model selector. | keybindings.md:148 | - | - |
 | T111 | matched | `app.model.cycleForward` (`ctrl+p`) switches to the next model, within the scoped models when set. | keybindings.md:148 | ca/suite/agent-session-model-extension | serum/model_switch_tests and serum/terminal_chat model key test; session-only; Serum accepts the key between replies, while Pi also accepts it during a reply |
 | T112 | todo | `app.model.cycleBackward` (`shift+ctrl+p`; `alt+p` on Windows and WSL) switches to the previous model. | keybindings.md:148 | ca/suite/agent-session-model-extension, ca/keybindings | session-only |
-| T113 | todo | `app.models.save` (`ctrl+s`) saves the selected default model or the scoped-model set to settings. | keybindings.md:148 | ca/model-selector, ca/suite/regressions/6949-unavailable-scoped-model | - |
+| T113 | todo | `app.models.save` (`ctrl+s`) saves the selected default model or the scoped-model set to settings. | keybindings.md:148 | ca/model-selector, ca/suite/regressions/6949-unavailable-scoped-model | `scope_keys_tests.blood`. Scoped models save with a remapped key in paired Pi and Serum PTYs. Default model selection remains under T3. |
 | T114 | matched | `app.thinking.cycle` (`shift+tab`) cycles the thinking levels the model supports. | keybindings.md:148 | ca/suite/agent-session-model-extension | serum/model_switch_tests and serum/terminal_chat model key test; session-only; Serum accepts the key between replies, while Pi also accepts it during a reply |
 | T115 | todo | `app.thinking.save` (`ctrl+s`) saves the chosen thinking level to settings. | keybindings.md:148 | ca/thinking-selector | - |
 | T116 | todo | `app.thinking.toggle` (`ctrl+t`) collapses or expands thinking blocks without losing running tool output. | keybindings.md:148 | ca/suite/regressions/8611-thinking-toggle-pending-bash-output, ca/suite/regressions/4167-thinking-toggle-pending-tool-render | - |
@@ -152,11 +152,11 @@ See [README.md](README.md) for how to read and update a row.
 | T132 | matched | `app.tree.filter.all` (`ctrl+a`) toggles showing all entries, including context edits. | keybindings.md:169 | ca/tree-selector | test covers the view, not the key |
 | T133 | matched | `app.tree.filter.cycleForward` (`ctrl+o`) cycles the tree filters forward. | keybindings.md:169 | - | - |
 | T134 | matched | `app.tree.filter.cycleBackward` (`shift+ctrl+o`) cycles the tree filters backward. | keybindings.md:169 | - | - |
-| T135 | todo | `app.models.enableAll` (`ctrl+a`) enables all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | - |
-| T136 | todo | `app.models.clearAll` (`ctrl+x`) clears all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | - |
-| T137 | todo | `app.models.toggleProvider` (`ctrl+p`) toggles every model of the current provider. | keybindings.md:185 | - | - |
-| T138 | todo | `app.models.reorderUp` (`alt+up`) moves the selected model up in the cycle order. | keybindings.md:185 | - | - |
-| T139 | todo | `app.models.reorderDown` (`alt+down`) moves the selected model down in the cycle order. | keybindings.md:185 | ca/suite/regressions/3217-scoped-model-order, ca/suite/regressions/6949-unavailable-scoped-model | - |
+| T135 | matched | `app.models.enableAll` (`ctrl+a`) enables all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | `scope_keys_tests.blood`. Filtered enable, all-enabled markers and re-enabling the final model. |
+| T136 | matched | `app.models.clearAll` (`ctrl+x`) clears all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | `scope_keys_tests.blood`. Clear matching rows or all rows, then enable just one. Empty bindings disable the action. |
+| T137 | matched | `app.models.toggleProvider` (`ctrl+p`) toggles every model of the current provider. | keybindings.md:185 | - | `scope_keys_tests.blood`. Provider toggle includes hidden siblings and leaves the other provider untouched. |
+| T138 | matched | `app.models.reorderUp` (`alt+up`) moves the selected model up in the cycle order. | keybindings.md:185 | - | `scope_keys_tests.blood`. Remapped moves retain selection. Invalid moves leave the scope unchanged. |
+| T139 | matched | `app.models.reorderDown` (`alt+down`) moves the selected model down in the cycle order. | keybindings.md:185 | ca/suite/regressions/3217-scoped-model-order, ca/suite/regressions/6949-unavailable-scoped-model | `scope_keys_tests.blood`. Paired PTYs saved the same reordered list using remapped keys. |
 
 ## Fullscreen
 
