@@ -221,8 +221,8 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             write_out("${rpc_history(request, session)}\n")?
             continue
         }
-        if request.command == "abort" {
-            write_out("${rpc_response(request.id, "abort", true).text()}\n")?
+        if request.command == "abort" || request.command == "abort_bash" {
+            write_out("${rpc_response(request.id, request.command, true).text()}\n")?
             continue
         }
         if request.command == "export_html" {
@@ -363,6 +363,9 @@ struct RpcDesk {
     asked: Vec<RpcRequest> = [],
     /// How many of them aren't over.
     commands: u64 = 0,
+    /// Commands of the user that are about to run, and how often others were stopped before each came.
+    shells: Vec<(RpcRequest, u64)> = [],
+    shell_stops: u64 = 0,
     /// The replies for those that are over. They wait until what the command did is in the session.
     over: Vec<str> = [],
     /// Extensions may have asked for something.
@@ -498,6 +501,15 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
             if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
         })
     }
+    // Stops the commands that the user runs.
+    let shells = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
+    defer {
+        release_chat(shells)
+        std.sync.Shared.release_mutex_with(move shells, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+    }
+    let (shell, folder) = (talk.shell.clone(), talk.place.cwd.clone())
     let leaving = std.tasks.CancelSource.new()
     defer leaving.close()
     let token = leaving.token()
@@ -540,7 +552,27 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
                     }
                 }
             }
-            if request.command == "abort" {
+            let is_beside = false
+            if request.command == "bash" {
+                if rpc_bash_problem(request) is .Some(why) {
+                    rpc_tell(gate, rpc_error(request.id, "bash", why), lost)
+                    continue
+                }
+                desk.with_mutex { d => d.shells.push((request.clone(), d.shell_stops)) }
+                is_beside = true
+            }
+            if request.command == "abort_bash" {
+                // Those that begin from now on have another one. See `shell_stop`.
+                desk.with_mutex { d => d.shell_stops += 1 }
+                cancel_chat(shells)
+                let past = shells.with_mutex { slot => std.mem.replace(mut slot, .Some(std.tasks.CancelSource.new())) }
+                if move past is .Some(open) { std.tasks.CancelSource.close(move open) }
+                rpc_tell(gate, rpc_response(request.id, "abort_bash", true).text(), lost)
+                continue
+            }
+            if is_beside {
+                // Below.
+            } else if request.command == "abort" {
                 if desk.with_mutex({ d => d.take_abort(request) }) { cancel_chat(active) }
             } else if request.command == "compact" {
                 if desk.with_mutex({ d => d.take_compact(request) }) { cancel_chat(active) }
@@ -555,7 +587,7 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
                         d.commands += 1
                         d.asked.push(request.clone())
                     }
-                    commands.push(fork { rpc_run_command(extensions, desk, bell, gate, lost, token) })
+                    is_beside = true
                 } else if desk.with_mutex({ d => d.take_prompt(request, mail) }) is .Some(reply) {
                     rpc_tell(gate, reply, lost)
                 }
@@ -570,12 +602,19 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
                     if (d.is_answering || d.is_compacting) && RPC_READS.to_vec().contains(request.command) { d.take_typed(request, mail) } else { d.work.push(request.clone()) }
                 }
             }
+            // For both kinds, as a loop can only have one fork.
+            if is_beside {
+                commands.push(fork {
+                    if !rpc_bash(extensions, shell, folder, shells, desk, mail, bell, gate, lost, token) { rpc_run_command(extensions, desk, bell, gate, lost, token) }
+                })
+            }
             let _ = bell.try_send(())
         }
         extensions.expect_commands(false)
         desk.with_mutex { d => d.is_closed = true }
         let _ = bell.try_send(())
         leaving.cancel()
+        cancel_chat(shells)
         while !desk.with_mutex({ d => d.is_done }) {
             // Again and again, because an answer may be about to begin.
             cancel_chat(active)
@@ -823,6 +862,8 @@ struct RpcRequest {
     value: std.json.Value,
     /// It's for the queue, and begins no answer.
     only_waits: bool = false,
+    /// What a command of the user came to, as the client gets it. See [[rpc_bash]].
+    ran: Option<std.json.Value> = .None,
 }
 
 struct BadRpc {

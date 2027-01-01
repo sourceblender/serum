@@ -182,7 +182,7 @@ def exercise(kind, binary, output):
             "models": [{"id": "fixture-model", "contextWindow": 128000, "maxTokens": 8192}]}}}))
         env = {"PATH": os.environ["PATH"], "HOME": str(root), "TERM": "xterm-256color",
                "PI_CODING_AGENT_DIR": str(agent), "SERUM_CODING_AGENT_DIR": str(agent)}
-        cmd = ([binary] if kind == "pi" else [binary, "chat"]) + ["--model", "fixture/fixture-model"]
+        cmd = [binary] + ["--model", "fixture/fixture-model"]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}

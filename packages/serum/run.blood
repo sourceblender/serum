@@ -1,4 +1,4 @@
-/// serum — `serum run "<prompt>"`: one prompt through the LiteLLM gateway, streamed to stdout.
+/// serum — `serum -p "<prompt>"`: prompts that are answered on stdout, without the chat.
 ///
 /// Wiring (see docs/CLONE-MAP.md): the agent loop declares `needs { Stream, Tools, Hooks }`, so
 /// the CLI provides `Stream.Completions` (serum.ai's provider over the `Wire` seam), `Tools.Builtin`
@@ -6,23 +6,18 @@
 /// as they arrive, in both modes.
 namespace serum
 
-// ---------------------------------------------------------------------------
-// Arguments
-// ---------------------------------------------------------------------------
+/// For a run that has nothing to send.
+const NO_PROMPT: str = "There's no prompt. Try: serum -p \"what does this project do?\""
 
-/// `serum run [options] "<prompt>"`.
-@derive(cli.Command)
-pub struct RunArgs {
-    @cli.Command(positional: true, help: "The prompt to send to the model")
-    pub prompt: str,
-    @cli.Command(long: "mode", help: "Output mode: text streams tokens, json emits pi's JSONL events", default: "text")
-    pub mode: str,
-    pub talk: TalkArgs,
-}
-
-/// What one `serum run` invocation does.
+/// What one run does.
 pub struct RunOptions {
     pub prompt: str = "",
+    /// Sent one after the other, once `prompt` is answered.
+    pub later: Vec<str> = [],
+    /// Files whose text and pictures go before `prompt`, from where the user is.
+    pub files: Vec<str> = [],
+    /// What comes from stdin goes before the files.
+    pub reads_stdin: bool = false,
     /// `"text"` or `"json"`.
     pub mode: str = "text",
     /// Reasoning effort; empty means the model's default.
@@ -50,10 +45,6 @@ pub struct RunOptions {
     pub settings: Option<Settings> = .None,
     /// A conversation without a model is fine. Prompts are refused until someone chooses one.
     pub may_lack_model: bool = false,
-}
-
-pub fn RunArgs.options(args: RunArgs) -> RunOptions {
-    RunOptions { prompt: args.prompt.clone(), mode: args.mode.clone(), ..args.talk.options() }
 }
 
 // ---------------------------------------------------------------------------
@@ -162,8 +153,29 @@ fn key_to_send(config: LiteLLMConfig, keys: std.sync.Shared<std.sync.Mutex<SaidK
     filled
 }
 
+/// Times a reply, as pi's `AssistantMessageEventStream` does.
+struct ReplyTimer {
+    since: std.time.Timer,
+    began: i64,
+}
+
+fn ReplyTimer.start() -> ReplyTimer needs { std.sys.Clock } {
+    ReplyTimer { since: std.time.Timer.start(), began: serum.agent.now_ms() }
+}
+
+/// The reply with how long it took, unless it says so itself or is older than the request for it.
+fn ReplyTimer.timed(t: ReplyTimer, move reply: serum.ai.AssistantMessage) -> serum.ai.AssistantMessage needs { std.sys.Clock } {
+    if reply.duration_ms.is_none() && reply.timestamp >= t.began { reply.duration_ms = .Some(t.since.elapsed_ms()) }
+    reply
+}
+
 /// Sends `request` to `model` with the address and the key of `config`.
 fn ask_chat_model(config: LiteLLMConfig, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, model: serum.ai.Model, context: serum.ai.TranscriptContext, request: serum.ai.RequestOptions, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage needs { serum.ai.Wire, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let timer = ReplyTimer.start()
+    timer.timed(send_to_chat_model(config, keys, model, context, request, events))
+}
+
+fn send_to_chat_model(config: LiteLLMConfig, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, model: serum.ai.Model, context: serum.ai.TranscriptContext, request: serum.ai.RequestOptions, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage needs { serum.ai.Wire, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let resolved = serum.ai.Model {
         base_url: if model.base_url.len() > 0 {
             model.base_url.clone()
@@ -266,7 +278,23 @@ pub fn was_aborted(events: [serum.agent.AgentEvent]) -> bool {
 // The run
 // ---------------------------------------------------------------------------
 
-/// One prompt through the loop. Returns `1` on provider failure or truncated text output,
+/// All that is piped in, without the blank ends.
+fn read_piped() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let piped = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut piped)? != 0 {}
+    serum.schema.js_trimmed(std.text.from_utf8_lossy(piped.view_of()))
+}
+
+/// What the files of a command line are, or why that can't be said.
+fn read_given(files: Vec<str>) -> serum.tools.GivenFiles needs { std.sys.Env, std.sys.Fs } fails { NoTalk, std.sys.IoError } {
+    if files.is_empty() { return serum.tools.GivenFiles {} }
+    let here = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
+    serum.tools.given_files(files, here) catch {
+        serum.agent.ToolError { message } => fail NoTalk { message: "Error: $message", code: 1 },
+    }
+}
+
+/// The prompts of `options` through the loop, one after the other. One that fails is the last. Returns `1` on provider failure or truncated text output,
 /// `2` for usage or configuration errors, 128 and the signal's number when a signal ended it, and
 /// `0` otherwise.
 pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
@@ -276,7 +304,7 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
         return 2
     }
 
-    let talk = open_talk(options) catch {
+    let (given, talk) = try { (read_given(options.files)?, open_talk(options)?) } catch {
         NoTalk { message, code } => {
             std.sys.Stdio.eprintln(message)
             return code
@@ -285,6 +313,12 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
     }
     for warning in talk.warnings {
         std.sys.Stdio.eprintln("serum: ${warning}")
+    }
+    // Joined as they are, like in pi.
+    let prompt = "${if options.reads_stdin { read_piped()? } else { "" }}${given.text}${options.prompt}"
+    if (options.reads_stdin || !options.files.is_empty()) && prompt.is_empty() {
+        std.sys.Stdio.eprintln("Error: $NO_PROMPT")
+        return 1
     }
     let lost = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(.None)
     defer std.sync.Shared.release_mutex(move lost)
@@ -302,7 +336,11 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
             let judging = fork { answer_extensions(theirs, no_images, gone) }
             talk.start()
             talk.begin(.None, mut interrupt)
-            let said = talk.say(options.prompt, mut interrupt)
+            let said = talk.say(prompt, mut interrupt, false, "interactive", given.images)
+            for next in options.later {
+                if interrupt.stopped || said.refused.is_some() || said.truncated || first_error(said.finished).is_some() { break }
+                said = talk.say(next, mut interrupt)
+            }
             talk.end(.None, mut interrupt)
             leaving.cancel()
             going.join_ok()

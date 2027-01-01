@@ -147,12 +147,83 @@ const PI_AI: str = r##"(function () {
 		calculateCost, getSupportedThinkingLevels, clampThinkingLevel, getModelType, isModelType: (model, type) => getModelType(model) === type,
 		hasApi: ({ api }, wanted) => api === wanted, modelsAreEqual: (a, b) => !!a && !!b && a.id === b.id && a.provider === b.provider && getModelType(a) === getModelType(b),
 	};
+
+	// --- Complete providers
+	const failed = (model, error, more) => ({ api: model.api, provider: model.provider, model: model.id, ...more, stopReason: "error", errorMessage: error.message, timestamp: Date.now() });
+	const noUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+	const failedStream = (model, error) => {
+		const stream = new AssistantMessageEventStream();
+		stream.push({ type: "error", reason: "error", error: failed(model, error, { role: "assistant", content: [], usage: noUsage() }) });
+		return stream;
+	};
+	const createProvider = (input) => {
+		const { id, api, images, classifiers, fetchModels } = input, isOne = typeof api?.stream === "function";
+		const given = (all) => Object.keys(all ?? {}).filter((name) => all[name] !== undefined);
+		const byApi = isOne ? undefined : api, imageApis = given(images), classifierApis = given(classifiers);
+		if (!isOne && given(byApi).length + imageApis.length + classifierApis.length === 0) throw new Error(`Provider ${id}: at least one of "api", "images", or "classifiers" is required.`);
+		const isChat = (model) => getModelType(model) === "chat", keyOf = (model) => `${getModelType(model)}\0${model.id}`;
+		// One that carries no name of an API is for those of the models it was made with.
+		const chatApis = isOne ? [...new Set(input.models.filter(isChat).map((model) => model.api))] : given(byApi);
+		let all = input.models;
+		const found = (more) => {
+			const now = new Map(input.models.map((model) => [keyOf(model), model]));
+			for (const model of more) now.set(keyOf(model), model);
+			all = [...now.values()];
+		};
+		const ask = (how) => (model, ...rest) => {
+			const own = isOne ? api : byApi?.[model.api];
+			return own ? own[how](model, ...rest) : failedStream(model, new Error(`Provider ${id} has no API implementation for "${model.api}"`));
+		};
+		const media = (own, how, what, more) => async (model, ...rest) => own[model.api] ? own[model.api][how](model, ...rest) : failed(model, new Error(`Provider ${id} has no ${what} implementation for "${model.api}"`), more);
+		return {
+			id, name: input.name ?? id, baseUrl: input.baseUrl, headers: input.headers, auth: input.auth,
+			getModels: () => all.filter(isChat), getAllModels: () => all, getDefaultModelId: input.getDefaultModelId,
+			refreshModels: fetchModels && (async (context) => {
+				if (context.stored) {
+					const before = context.stored.models.filter((model) => model.provider === id);
+					if (!await context.publish({ update: () => found(before) })) return;
+				}
+				if (!context.allowNetwork || context.signal.aborted) return;
+				const now = (await fetchModels(context)).filter((model) => ["chat", "image", "classifier"].includes(getModelType(model)));
+				if (!context.signal.aborted) await context.publish({ persist: { models: now, checkedAt: Date.now() }, update: () => found(now) });
+			}),
+			filterModels: input.filterModels, filterAllModels: input.filterAllModels,
+			...(chatApis.length > 0 && { chatApis }), ...(imageApis.length > 0 && { imageApis }), ...(classifierApis.length > 0 && { classifierApis }),
+			stream: ask("stream"), streamSimple: ask("streamSimple"),
+			...(imageApis.length > 0 && { generateImages: media(images, "generateImages", "image generation", { output: [] }) }),
+			...(classifierApis.length > 0 && { classify: media(classifiers, "classify", "classifier", { answers: {} }) }),
+		};
+	};
+	const envApiKeyAuth = (name, vars) => ({
+		name,
+		async login({ prompt, signal }) {
+			signal.throwIfAborted();
+			const key = await prompt({ type: "secret", message: `Enter ${name}` });
+			signal.throwIfAborted();
+			return { type: "api_key", key };
+		},
+		async resolve({ ctx, credential, signal }) {
+			signal.throwIfAborted();
+			if (credential?.key) return { auth: { apiKey: credential.key }, env: credential.env, source: "stored credential" };
+			for (const source of vars) {
+				const apiKey = await ctx.env(source);
+				signal.throwIfAborted();
+				if (apiKey) return { auth: { apiKey }, source };
+			}
+			return undefined;
+		},
+	});
+	const lazyOAuth = ({ load, ...about }) => {
+		let loading;
+		const own = (how) => async (...args) => (await (loading ??= load()))[how](...args);
+		return { ...about, login: own("login"), refresh: own("refresh"), toAuth: own("toAuth") };
+	};
 	globalThis.__ai = {
 		models: { __esModule: true, ...models },
 		all: {
 			...models, EventStream, AssistantMessageEventStream, createAssistantMessageEventStream: () => new AssistantMessageEventStream(),
 			contentText, getSystemMessageText, renderSystemMessageUpdate, createInitialSystemMessage, normalizeContext, getCurrentTools, getCurrentSystemMessage, getCurrentSystemPrompt, collapseSystemMessages,
-			repairJson, parseJsonWithRepair, parseToolCallArguments,
+			repairJson, parseJsonWithRepair, parseToolCallArguments, createProvider, envApiKeyAuth, lazyOAuth,
 		},
 	};
 })()"##
