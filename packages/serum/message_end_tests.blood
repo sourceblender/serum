@@ -1,0 +1,101 @@
+/// Extensions that change a message when it ends. `enders.ts` ran in real pi 1.12.0, and `pi_enders.txt` has what it heard
+/// (`@`), the messages in the events (`-`) and in the saved session (`=`) with their cost in millionths of a dollar, and
+/// what the model was sent (`>`).
+namespace serum
+
+fn ender_text(content: std.json.Value) -> str {
+    if content.as_str() is .Some(text) { return text }
+    let parts = list_items(content).map { block =>
+        if block.get_view("text").is_some() { saved_text(block, "text") } else { "[${saved_text(block, "type")} ${saved_text(block, "name")}]" }
+    }
+    std.text.join(parts, "|")
+}
+
+/// A message of an event or of the session. `None` for the system prompt.
+fn ender_line(mark: str, message: std.json.Value) -> Option<str> {
+    let role = saved_text(message, "role")
+    let content = ender_text(saved_field(message, "content") ?? std.json.Value.Null).trim().clone()
+    if role == "system" && content != "other rules" { return .None }
+    let usage = saved_field(message, "usage") ?? std.json.Value.Null
+    let dollars = if (saved_field(usage, "cost") ?? std.json.Value.Null).get_view("total") is .Some(total) { total.as_f64() ?? 0.0 } else { 0.0 }
+    let parts = [role, content, saved_word(message, "stopReason") ?? "-", saved_word(message, "errorMessage") ?? "-", if saved_flag(message, "isError") { "wrong" } else { "-" }, "${(dollars * 1_000_000.0 + 0.5).to_u64()}"]
+    .Some("$mark ${std.text.join(parts.to_vec(), " / ")}")
+}
+
+/// What the model is sent, without the system prompt.
+fn ender_request(request: serum.ai.WireRequest) -> str fails { std.json.Bad } {
+    let parts: Vec<str> = []
+    for message in saved_items(std.json.Value.parse(request.body)?, "messages") {
+        let role = saved_text(message, "role")
+        let content = ender_text(saved_field(message, "content") ?? std.json.Value.Null)
+        if (role == "system" || role == "developer") && content != "other rules" { continue }
+        let calls = saved_items(message, "tool_calls").map { call => " ${saved_text(saved_field(call, "function") ?? std.json.Value.Null, "arguments")}" }
+        parts.push("$role: ${content.trim()}${std.text.join(calls, "")}")
+    }
+    "> ${std.text.join(parts, " / ")}"
+}
+
+fn ender_turn(kind: str) -> Vec<str> {
+    let delta = if kind == "text" { r#"{"content":"hello"}"# } else { r#"{"tool_calls":[{"index":0,"id":"c1","function":{"name":"bash","arguments":"{\"command\":\"echo here\"}"}}]}"# }
+    let why = if kind == "text" { "stop" } else { "tool_calls" }
+    let usage = r#"{"id":"1","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}"#
+    [sse("{\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":$delta}]}"), sse("{\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"$why\"}]}"), sse(usage), sse("[DONE]")]
+}
+
+fn ended_run(what: str, kinds: Vec<str>) -> Vec<str> needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let home = std.r#test.TempDir.with_prefix("serum-ended")?
+    defer { let _ = try home.close() }
+    std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+    std.sys.write_text("${home.path()}/.serum/agent/models.json", r#"{"providers":{"p":{"baseUrl":"https://p.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m","cost":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0}}]}}}"#)?
+    let file = "${home.path()}/s.jsonl"
+    let script = serum.ai.wire_script_turns(kinds.map { kind => ender_turn(kind) })
+    defer std.sync.Shared.release_mutex(move script)
+    let (out, told) = provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        let settings = Settings { retry: serum.ai.RetryPolicy { max_retries: 1, base_delay_ms: 1 } }
+        let _ = run(RunOptions { prompt: "$what please", mode: "json", no_mcp: true, settings: .Some(settings), overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { open: .Some(file.clone()) }, extensions: ["packages/extensions/fixtures/enders.ts"] })?
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+    let lines = told.lines().filter { line => line.starts_with("@ ") }
+    for line in told.lines() {
+        if line.contains("Extension error") {
+            let parts = line.split("): ")
+            lines.push("! ${parts[parts.len() - 1]}")
+        }
+    }
+    for line in out.lines() {
+        let event = std.json.Value.parse(line)?
+        let kind = saved_text(event, "type")
+        if kind == "auto_retry_start" { lines.push("- again") }
+        if kind == "message_end" && ender_line("-", saved_field(event, "message") ?? std.json.Value.Null) is .Some(said) { lines.push(said) }
+    }
+    for request in script.with_mutex({ state => state.requests.clone() }) { lines.push(ender_request(request)?) }
+    let saved = std.sys.Fs.read_text(file)?.lines()
+    for line in saved {
+        let entry = std.json.Value.parse(line)?
+        if saved_text(entry, "type") == "custom_message" { lines.push("= custom ${saved_text(entry, "content")}") }
+    }
+    for line in saved {
+        let entry = std.json.Value.parse(line)?
+        if saved_text(entry, "type") == "message" && ender_line("=", saved_field(entry, "message") ?? std.json.Value.Null) is .Some(said) { lines.push(said) }
+    }
+    lines
+}
+
+test "message_end: what a handler makes of a message is in the events, the session and the next request, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let want = std.sys.Fs.read_text("packages/serum/test_data/pi_enders.txt")?.lines()
+        let got: Vec<str> = []
+        for line in want {
+            if !line.starts_with("# ") { continue }
+            got.push(line.clone())
+            let words = line.split(" ")
+            got.append_cloned(ended_run(words[1], words.slice(2, words.len()))?)
+        }
+        for at in 0..std.num.min<u64>(got.len(), want.len()) {
+            // Here a reply always has a reason to stop.
+            let one = if want[at].contains("assistant / bare / - /") { want[at].replace("bare / - /", "bare / stop /") } else { want[at].clone() }
+            std.test.assert_eq_str("line ${at + 1}", got[at], one)
+        }
+        std.test.assert_eq_str("lines", "${got.len()}", "${want.len()}")
+    }
+}
