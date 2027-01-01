@@ -8,6 +8,7 @@ export default function (pi: ExtensionAPI) {
 		console.log(`before ${kind(targetId)} ${kind(oldLeafId)} ${kind(commonAncestorId)} [${entriesToSummarize.map(({ id }) => kind(id))}] ${userWantsSummary} ${customInstructions} ${replaceInstructions} ${label} ${oldLeafId === ctx.sessionManager.getLeafId()} ${signal.aborted}`);
 		if (customInstructions === "mine") return { summary: { summary: "MY BRANCH", details: { by: "me" }, usage: { input: 70, output: 7, cacheRead: 0, cacheWrite: 0, totalTokens: 77, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 2 } } }, label: "theirs" };
 		if (customInstructions === "empty") return { summary: { summary: "" } };
+		if (customInstructions === "null") return { summary: null } as any;
 		if (customInstructions === "cancel") return { cancel: true };
 		if (customInstructions === "broken") throw new Error("no move today");
 		if (customInstructions === "other" || customInstructions === "both") return { customInstructions: "Only the colors", replaceInstructions: true };
