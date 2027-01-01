@@ -98,6 +98,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
   choosing the model and how hard it thinks, summing up, retries, shell commands of your own, and changing to
   another session. It opens without a model too.
+- `/bug` makes a zip file with what helps to find a fault in Serum, without your keys. You choose whether the conversation
+  goes in, or a summary of it, and who gets the file: Serum sends it to nobody.
+  Only for a summary the conversation goes to your model. Without the conversation the words of errors stay out too.
+- When the chat crashed, was killed or lost its terminal, the next start says so.
+- `/debug` or Shift+Ctrl+D writes every row of the chat and the messages to `~/.serum/agent/serum-debug.log`.
+  `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
 
 ### Fixed
 
