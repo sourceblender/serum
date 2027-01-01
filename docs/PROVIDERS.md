@@ -168,8 +168,19 @@ the name of a provider from the table above changes that provider. only a `baseU
 
 your gateway's models aren't set up here. that's LiteLLM's job, and serum believes what it says.
 
-serum reads `inputLimits`, `promptCache`, `samplingParams`, image and classifier models and a few
-switches of `compat`, and does nothing with them yet. it tells you which when it starts.
+a model that runs best with certain settings can have them always. `samplingParams` go into the request as they are, and
+`samplingParamsByThinkingLevel` go over them at one level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`):
+
+```json
+{ "id": "qwen3.6", "samplingParams": { "top_p": 0.95, "top_k": 20 },
+  "samplingParamsByThinkingLevel": { "off": { "temperature": 0.7 }, "high": { "temperature": 1 } } }
+```
+
+that works with `openai-completions`, `openai-responses` and `azure-openai-responses`. the other APIs ignore them. a field
+serum sends itself is replaced by yours, `model` and `stream` too, so name only what you mean.
+
+serum reads `inputLimits`, `promptCache`, image and classifier models and a few switches of `compat`, and does nothing
+with them yet. it tells you which when it starts.
 
 ## naming a model
 
