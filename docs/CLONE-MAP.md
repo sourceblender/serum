@@ -1614,6 +1614,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T148. Serum routes OSC 8 clicks through its existing web launcher, which accepts
   HTTP and HTTPS only. Pi passes the target to the platform opener. Extension results may
   contain untrusted text, so a link in them cannot launch a local file or custom protocol.
+- 2027-01-01 · `packages/serum/chat_theme.blood` and `chat_rows.blood`, **Markdown and themes in the chat**, from pi's
+  `modes/interactive/theme/theme-controller.ts`, `getMarkdownTheme` in `theme.ts`, and `components/{assistant-message,user-message,
+  tool-execution}.ts` at `65caf26a5a`. It asks with OSC 10, 11 and 4, and again when the terminal says that it turned light or dark.
+  - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
+  - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
+    each time, where pi draws only its changed blocks.
+  - Not there yet: the theme in `/settings`, `/reload` and changes to a theme file, themes of packages and of the `themes` setting,
+    Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
 - 2027-01-01 · `packages/serum/command_line.blood`, `run.blood`, `terminal_chat.blood`: **one command, as in pi**, from pi's
   `cli/args.ts`, `main.ts`, `cli/initial-message.ts` and `cli/file-processor.ts` at `65caf26a5a`. Plain `serum` is the chat,
   messages and `@files` follow it, and `-p`, a pipe or `--mode json` answer without one. `chat`, `run`, `rpc` and
@@ -1631,3 +1639,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
   confirmations. Serum keeps No as the default and requires the Yes label to be visible
   before a mouse click can accept it. Hidden answer fields expose no cursor targets.
+- 2027-01-01 · T3. Keep Serum's existing `/model provider/id:level` shorthand after checking
+  for a literal model ID. Pi 1.12.0 searches when the full name has no exact match.
+  The model picker also supports the same mouse gestures as Serum's other pickers.

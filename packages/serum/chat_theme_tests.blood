@@ -1,0 +1,202 @@
+namespace serum
+
+fn told_colors() -> Vec<terminal.Event> {
+    let out: Vec<terminal.Event> = [.Foreground { rgb: 0xcdd6f4 }, .Background { light: false, rgb: .Some(0x1e1e2e) }]
+    for slot in 0..16 { out.push(.Palette { slot: slot.to_u8(), rgb: (slot * 0x0f0a05).to_u32() }) }
+    out
+}
+
+fn sample_theme(name: str, heading: str) -> str {
+    let out = "{\"name\": \"$name\", \"colors\": {"
+    for at in 0..serum.themes.TOKENS.len() {
+        let token = serum.themes.TOKENS[at].name
+        out.push("${if at == 0 { "" } else { ", " }}\"$token\": \"${if token == "mdHeading" { heading } else { "#808080" }}\"")
+    }
+    out.push("}}")
+    out
+}
+
+fn style_of(line: RenderLine, text: str) -> tui.Style {
+    for span in line.spans { if span.text.contains(text) { return span.style } }
+    assert line.text == text
+    tui.Style {}
+}
+
+fn looks_same(a: serum.themes.Theme, b: serum.themes.Theme) -> bool {
+    a.name == b.name && a.colors_by_name(serum.themes.TerminalColors {}, .Dark) == b.colors_by_name(serum.themes.TerminalColors {}, .Dark)
+}
+
+test "the system theme is made of what the terminal says, its 16 colors only once all are there" {
+    let look = ChatTheme {}
+    look.settle()
+    let (before, said) = (look.version, told_colors())
+    for at in 0..said.len() - 1 { let _ = look.hear(said[at]) }
+    assert look.terminal.palette.is_empty() && look.version > before
+    assert look.hear(said[said.len() - 1])
+    assert look.terminal.palette.len() == 16
+    assert looks_same(look.theme, serum.themes.system_theme(look.terminal))
+    // The same again changes nothing.
+    let now = look.version
+    for event in said { assert !look.hear(event) }
+    assert look.version == now
+}
+
+test "a theme with a name of its own doesn't follow the terminal, and a pair does" {
+    let fixed = ChatTheme { choice: .One("dark") }
+    fixed.settle()
+    for event in told_colors() { assert !fixed.hear(event) }
+    let pair = ChatTheme { choice: serum.themes.ThemeChoice.parse("light/dark") ?? .One("") }
+    pair.settle()
+    assert pair.theme.name == "dark"
+    pair.asks = false
+    assert pair.hear(.Background { light: true, rgb: .None })
+    // It's told that the terminal turned light, and asks for the colors anew.
+    assert pair.theme.name == "light" && pair.asks
+    assert pair.hear(.Background { light: false, rgb: .Some(0x101010) })
+    assert pair.theme.name == "dark"
+}
+
+test "a terminal that turns light is light at once, also when it doesn't tell its new colors" {
+    for setting in ["light/dark", "system"] {
+        let look = ChatTheme { choice: serum.themes.ThemeChoice.parse(setting) ?? .One("") }
+        look.settle()
+        for event in told_colors() { let _ = look.hear(event) }
+        assert look.appearance() is .Dark
+        look.asks = false
+        assert look.hear(.Background { light: true, rgb: .None })
+        assert look.appearance() is .Light && look.asks
+        assert looks_same(look.theme, look.library.find_or_system(if setting == "system" { setting } else { "light" }, serum.themes.TerminalColors {}, .Light))
+    }
+}
+
+test "the 16 colors from before a change never mix with the new ones" {
+    let look = ChatTheme {}
+    look.settle()
+    for event in told_colors() { let _ = look.hear(event) }
+    let old = look.terminal.palette.clone()
+    assert look.hear(.Background { light: true, rgb: .None })
+    for slot in 0..15 { let _ = look.hear(.Palette { slot: slot.to_u8(), rgb: 0xabcdef }) }
+    assert look.terminal.palette.is_empty()
+    assert look.hear(.Palette { slot: 15, rgb: 0xabcdef })
+    assert look.terminal.palette.len() == 16 && look.terminal.palette.all({ color => color == serum.themes.Rgb.from_hex(0xabcdef) })
+    // Light again is no change: what's known stays until all of the new ones are there.
+    look.asks = false
+    let _ = look.hear(.Background { light: true, rgb: .None })
+    assert look.asks && look.terminal.palette.len() == 16
+    let _ = look.hear(.Palette { slot: 0, rgb: 0x123456 })
+    assert look.terminal.palette[0] == serum.themes.Rgb.from_hex(0xabcdef) && look.terminal.palette != old
+}
+
+test "the terminal is asked once, for two colors and the sixteen" {
+    provide { std.sys.Stdio.Capture } {
+        let look = ChatTheme {}
+        look.ask()
+        look.ask()
+        let asked = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert asked == color_questions()
+        assert asked.split("?").len() == 19
+        assert asked.contains("\x1b]10;?") && asked.contains("\x1b]11;?") && asked.contains("\x1b]4;15;?")
+    }
+}
+
+test "theme files of a project count only when it's trusted, and win over the user's" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let folder = agent_dir() ?? ""
+        std.sys.Fs.make_dir_all("/work/.serum/themes")?
+        std.sys.Fs.make_dir_all("$folder/themes")?
+        std.sys.write_text("/work/.serum/themes/mine.json", sample_theme("mine", "#010203"))?
+        std.sys.write_text("$folder/themes/mine.json", sample_theme("mine", "#040506"))?
+        for (trusted, hex) in [(false, 0x040506u32), (true, 0x010203u32)] {
+            let look = ChatTheme {}
+            look.load("mine", theme_folders("/work", trusted))
+            assert look.theme.color(.MdHeading) == .Some(.Plain(serum.themes.Rgb.from_hex(hex)))
+        }
+    }
+}
+
+test "a theme that isn't there and a broken file are said, and the chat goes on with the system theme" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/themes")?
+        std.sys.write_text("/themes/bad.json", "{\"name\": \"bad\"}")?
+        let look = ChatTheme {}
+        look.load("gone", ["/themes"])
+        let problems = look.problems()
+        assert problems.len() == 2
+        assert problems[0].starts_with("Theme /themes/bad.json: ")
+        assert problems[1] == "Failed to load theme \"gone\": Theme not found: gone. Fell back to the system theme."
+        assert looks_same(look.theme, plain_theme())
+        let usual = ChatTheme {}
+        usual.load("", [])
+        assert usual.problems().is_empty() && usual.choice.follows_terminal()
+    }
+}
+
+test "Markdown, prompts and tools are drawn in the colors of the theme" {
+    let look = ChatTheme { choice: .One("dark") }
+    look.settle()
+    let reply = look.markdown_lines("# Title\n\nsome `code`", false, 30)
+    assert style_of(reply[0], "Title").foreground == look.cell_color(.MdHeading) && style_of(reply[0], "Title").bold
+    assert style_of(reply[2], "code").foreground == look.cell_color(.MdCode)
+    assert style_of(reply[2], "some").foreground.is_default()
+    // A prompt is a panel of full width, and keeps what was typed.
+    let prompt = look.markdown_lines("1) hi \\* you", true, 30)
+    assert prompt.len() == 3 && prompt[1].text.trim() == "1) hi \\* you"
+    for line in prompt {
+        assert cells(line.text) == 30
+        for span in line.spans { assert span.style.background == look.cell_color(.UserMessageBg) }
+    }
+    for (running, is_error, token) in [(true, false, serum.themes.Token.ToolPendingBg), (false, false, .ToolSuccessBg), (false, true, .ToolErrorBg)] {
+        let painted: Vec<(u64, RenderLine)> = []
+        look.paint_tool(["read a", "out"], mut painted, 0, 1, TranscriptTool { id: "1", name: "read", running, is_error }, 10)
+        assert painted.len() == 2 && style_of(painted[0].1, "read a").bold
+        assert style_of(painted[1].1, "out").background == look.cell_color(token)
+    }
+}
+
+test "Markdown is drawn again only when its text, the width or the theme is another" {
+    let s = ChatScreen {}
+    let draw = ["one", "two"]
+    for text in draw { let lines: Vec<str> = []; s.append_markdown(mut lines, text, false, 20) }
+    s.drawn = DrawnRows {}
+    let lines: Vec<str> = []
+    for text in draw { s.append_markdown(mut lines, text, false, 20) }
+    // What is kept is marked, to see whether it's taken.
+    for at in 0..2 { s.drawn.kept[at].lines[0].text = "kept" }
+    s.drawn.starts.clear()
+    lines.clear()
+    s.append_markdown(mut lines, "one", false, 20)
+    s.append_markdown(mut lines, "two more", false, 20)
+    assert[line.trim() for line in lines] == ["kept", "two more"]
+    s.drawn.starts.clear()
+    lines.clear()
+    s.append_markdown(mut lines, "one", false, 21)
+    assert[line.trim() for line in lines] == ["one"]
+    s.drawn.kept[0].lines[0].text = "kept"
+    s.look.settle()
+    s.drawn.starts.clear()
+    lines.clear()
+    s.append_markdown(mut lines, "one", false, 21)
+    assert[line.trim() for line in lines] == ["one"]
+}
+
+test "the screen keeps the terminal's background and takes its accents from the theme" {
+    let look = ChatTheme { choice: .One("light") }
+    look.settle()
+    let colors = look.screen_colors(.Truecolor)
+    assert colors.base.is_default() && colors.raised.is_default()
+    assert colors.accent.foreground == look.cell_color(.Accent)
+    assert colors.selected == look.cell_color(.SelectedBg)
+    assert colors.danger.foreground == look.cell_color(.Error)
+}
+
+test "the theme is the one of --use-theme, or else of the settings" {
+    assert settings_in(r#"{"theme": "light/dark"}"#, "s.json").theme == .Some("light/dark")
+    assert settings_in("{}", "s.json").theme.is_none()
+    // Alone as well as after the old name.
+    for words in [["--use-theme", "light", "--use-theme", "dark"].to_vec(), ["chat", "--use-theme", "dark"].to_vec()] {
+        let start = read_command_line(words, true, true)?
+        assert start is .Chat(args) && args.use_theme == .Some("dark")
+        // It stays when the user goes on with another session.
+        if start is .Chat(args) { assert args.for_session("/s.jsonl").use_theme == .Some("dark") }
+    }
+}

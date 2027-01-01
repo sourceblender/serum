@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
+  come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
@@ -26,6 +28,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Open the model picker with `/model` or Ctrl+L. An exact name switches immediately and a partial name starts a search.
+  Browse cached models while catalogs refresh. Tab switches between Scoped and All. Enter selects for this session,
+  and Ctrl+S saves the default and adds it to an existing scope. If the provider loses its key while the picker
+  is open, the current model and default stay unchanged.
 - Remap or disable `/scoped-models` shortcuts in `keybindings.json`. The picker shows active shortcuts,
   supports page navigation and keeps the cursor on the same row after a keyboard toggle.
 - Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.
