@@ -269,7 +269,7 @@ theme is named when the chat opens, and a theme that isn't there makes it `syste
 
 ## trust a project
 
-a project can bring its own `.serum` folder, with `settings.json`, `mcp.json`, `skills`, `prompts`, `SYSTEM.md` and
+a project can bring its own `.serum` folder, with `settings.json`, `mcp.json`, `extensions`, `skills`, `prompts`, `SYSTEM.md` and
 `APPEND_SYSTEM.md`, and skills in `.agents/skills`. these can start programs and tell the model what to do. so the chat asks before it
 uses them, and keeps your answer in `~/.serum/agent/trust.json`. an answer counts for the folders below it too.
 
@@ -281,6 +281,20 @@ serum -p --no-approve "what does this repo do?"
 ```
 
 `defaultProjectTrust` in your own `settings.json` is for projects without an answer: `"ask"`, `"always"` or `"never"`.
+
+or let an extension of yours decide, so nobody has to ask you. this one trusts what's in your work folder:
+
+```ts
+export default function (pi) {
+  pi.on("project_trust", (event) => ({
+    trusted: event.cwd.startsWith("/home/me/work/") ? "yes" : "undecided",
+  }));
+}
+```
+
+the first `"yes"` or `"no"` counts, also over an answer you gave before. `"undecided"` leaves it to the next one, and in the
+end to you. with `remember: true` it's saved like your own. only extensions of yours and those you name with `-e` are asked,
+never the project's. later, `ctx.isProjectTrusted()` says how it went.
 
 two things don't wait for your answer, as in pi, and `--no-approve` doesn't stop them either:
 

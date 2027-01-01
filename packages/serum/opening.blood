@@ -1,0 +1,132 @@
+/// serum — what a conversation starts with: whether its project is trusted, and what that lets in (pi
+/// `DefaultResourceLoader.reload` and `core/project-trust.ts`). The user's extensions can decide about a project, so they
+/// are loaded before its own.
+namespace serum
+
+/// What is there before a conversation opens.
+struct Opening {
+    settings: Settings,
+    trust: TrustDecision = TrustDecision { trusted: false },
+    loaded: serum.extensions.Loaded = serum.extensions.Loaded {},
+    warnings: Vec<str> = [],
+}
+
+/// What starts with a conversation in `place`. `typed` is where the user is. Each time, the extensions' code runs again.
+/// None of them may fail.
+fn opening_for(options: RunOptions, mode: str, typed: serum.tools.Place, place: serum.tools.Place) -> Opening needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
+    let opening = loadable_opening(options, mode, typed, place)?
+    let problems = opening.loaded.problems.clone()
+    if !problems.is_empty() {
+        fail NoTalk { message: "serum: ${std.text.join(problems, "\nserum: ")}\n$WITHOUT_EXTENSIONS", code: 1 }
+    }
+    opening
+}
+
+/// The same, with the extensions that work when others don't.
+fn loadable_opening(options: RunOptions, mode: str, typed: serum.tools.Place, place: serum.tools.Place) -> Opening needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
+    let opening = Opening { settings: options.settings.clone() ?? read_settings() }
+    let loading = serum.extensions.start_loading()
+    let has_question = is_open_question(options.trust, place.cwd)
+    if has_question {
+        loading.add(extension_files(options, opening.settings.npm_command, typed, place, false, mut opening.warnings)?)
+    }
+    opening.trust = trust_with(loading, options.trust, opening.settings.usual_trust, mode, place.cwd, mut opening.warnings)
+    let trusted = opening.trust.trusted
+    if trusted && options.settings.is_none() { opening.settings = opening.settings.with_project(place.cwd) }
+    if trusted || !has_question {
+        let files = extension_files(options, opening.settings.npm_command, typed, place, trusted, mut opening.warnings)?
+        if has_question { loading.settle(files) } else { loading.add(files) }
+    }
+    let loaded = loading.finish(if loading.loaded.extensions.are_there() { provider_rules() } else { "" })
+    if can_look(loaded.extensions) {
+        let (keys, never) = (std.sync.Shared.new_mutex(SaidKeys {}), std.tasks.CancelSource.new())
+        defer forget_keys(move keys)
+        defer never.close()
+        // What goes wrong is said when they're asked with the network, or by `ctx.modelRegistry.refresh`.
+        let _ = find_models(LiteLLMConfig {}, loaded.extensions, ModelSearch { online: .Some(false) }, keys, never.token())
+    }
+    loaded.problems.append_cloned(clashing_virtuals(with_providers(LiteLLMConfig {}, loaded.extensions)))
+    opening.loaded = loaded
+    opening
+}
+
+/// The extensions of `--extension`, then those of packages, settings and folders. Packages that aren't there yet are
+/// installed first.
+fn extension_files(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, place: serum.tools.Place, trusted: bool, mut warnings: Vec<str>) -> Vec<str> needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { NoTalk } {
+    let search = serum.resources.search_here(place, agent_dir(), trusted)
+    for warning in serum.resources.open_store(search, npm, false).install_missing() {
+        if !warnings.contains(warning) { warnings.push(warning.clone()) }
+    }
+    let files = serum.resources.files_for_run(named_extensions(options.extensions, typed)?, typed, serum.resources.Kind.Extensions)
+    if !options.no_extensions {
+        for file in search.find().paths(serum.resources.Kind.Extensions) {
+            if !files.contains(file) { files.push(file.clone()) }
+        }
+    }
+    files
+}
+
+/// Whether extensions have a say about the project in `folder`: nobody decided for this run, and it has something to guard.
+fn is_open_question(ask: TrustAsk, folder: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    ask.given.is_none() && !ask.known.any({ one => one.0 == folder }) && needs_trust(folder, std.sys.Env.var("HOME") ?? "/")
+}
+
+/// Whether the project in `folder` is trusted. An extension that decides goes before the saved answers.
+fn trust_with(loading: serum.extensions.Loading, ask: TrustAsk, usual: UsualTrust, mode: str, folder: str, mut warnings: Vec<str>) -> TrustDecision needs { serum.extensions.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let waiting: str = ""
+    if !loading.loaded.extensions.hears("project_trust") { return decide_trust(ask, usual, folder, mut waiting) }
+    let said = if ask.may_ask { ask_extensions(loading, folder, mode, mut waiting) } else { loading.trusts(folder, mode, false) }
+    for trouble in said.troubles { warnings.push("Extension \"${trouble.path}\" project_trust error: ${trouble.error}") }
+    // They're asked once for a folder, so whatever comes of it stays as long as Serum runs.
+    let .Some(trusted) = said.trusted else { return TrustDecision { only_here: true, ..decide_trust(ask, usual, folder, mut waiting) } }
+    let problem: Option<str> = .None
+    if said.remember && agent_dir() is .Some(home) {
+        save_trust(home, [TrustChange { folder: folder.clone(), trusted: .Some(trusted) }]) catch {
+            serum.mcp.LoginTrouble { why } => problem = .Some(unsaved_trust(why)),
+        }
+    }
+    TrustDecision { trusted, only_here: true, problem }
+}
+
+/// Asks the extensions while somebody at the terminal answers their questions. There's no chat to show them yet.
+fn ask_extensions(loading: serum.extensions.Loading, folder: str, mode: str, mut waiting: str) -> serum.extensions.TrustSaid needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let extensions = loading.loaded.extensions.clone()
+    scope {
+        let asking: std.tasks.Task<serum.extensions.TrustSaid, std.tasks.NoError> = fork { loading.trusts(folder, mode, true) }
+        while !asking.is_finished() {
+            for one in extensions.shown() {
+                if one is .Asked(question) { extensions.reply(question.id, reply_at_terminal(question, mut waiting)) }
+            }
+            std.tasks.sleep(std.time.millis(5)) catch { std.tasks.Cancelled => break }
+        }
+        asking.join_ok()
+    }
+}
+
+fn say_at_terminal(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(terminal.sanitize_visible(text)) }
+
+/// What somebody at the terminal answers. No answer cancels it.
+fn reply_at_terminal(question: serum.extensions.Question, mut waiting: str) -> serum.extensions.Reply needs { std.sys.Stdio } {
+    match question.ask {
+        .Choose { title, options } => {
+            say_at_terminal(title)
+            for at in 0..options.len() { say_at_terminal("  ${at + 1}. ${options[at]}") }
+            if options.is_empty() { return .Cancelled }
+            let .Some(at) = choose_at_terminal(options.len(), mut waiting) else { return .Cancelled }
+            .Chosen(options[at].clone())
+        }
+        .Confirm { title, message } => {
+            say_at_terminal(title)
+            if !message.is_empty() { say_at_terminal(message) }
+            say_at_terminal("  1. Yes")
+            say_at_terminal("  2. No")
+            let .Some(at) = choose_at_terminal(2, mut waiting) else { return .Cancelled }
+            if at == 0 { .Yes } else { .No }
+        }
+        .Line { title, placeholder } | .Lines { title, text: placeholder } => {
+            say_at_terminal(if placeholder.is_empty() { title } else { "$title ($placeholder)" })
+            let .Some(line) = typed_line(mut waiting) else { return .Cancelled }
+            .Line(line)
+        }
+    }
+}
