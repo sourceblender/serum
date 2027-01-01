@@ -26,6 +26,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Leaving the chat prints the command that brings the session back.
 - The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
   that off.
+- `--agent-dir <folder>` keeps settings, keys and sessions somewhere else for one run, and `--offline` starts without looking
+  for new versions, packages and model lists.
+- `-p` with several prompts prints only the answer to the last.
 - The list of saved sessions (`serum -r` and `/resume`) threads forks under their parents and shows how old each session is.
   Tab adds the other folders. It can sort, show paths, keep to named sessions, rename and delete, and search by
   words, `"phrases"` and `re:patterns`.
@@ -67,6 +70,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   another session. It opens without a model too.
 
 ### Fixed
+
+- `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
+  A missing entry no longer makes a partial selection count as all models. Enabling every available model
+  lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
 
 - Starting in a folder that was deleted says so, where it ended without a word.
 - The chat shows each warning about your settings, models and themes on a line of the conversation, and says it once. They used to

@@ -5,7 +5,7 @@ struct ScopeScreen {
     keys: EditorBindings,
     names: Vec<str>,
     enabled: Option<Vec<str>>,
-    visible: Vec<u64> = [],
+    visible: Vec<str> = [],
     query: tui.TextInputState = tui.TextInputState.multiline(),
     cursor: u64 = 0,
     mouse: PickerMouse = PickerMouse {},
@@ -22,6 +22,9 @@ enum ScopeAction {
 /// Keep the model and its thinking level from the scope that opened the picker.
 /// `available` is that opening snapshot, not a second catalog request at Apply.
 fn scope_after_picker(before: Vec<ScopedModel>, selected: Vec<str>, available: Vec<serum.ai.Model>) -> Vec<ScopedModel> {
+    // An unrestricted cycle follows future catalog additions. Missing IDs stay
+    // in the picker and saved settings, independent of this live session list.
+    if available.all({ model => selected.contains("${model.provider}/${model.id}") }) { return [] }
     let chosen: Vec<ScopedModel> = []
     for name in selected {
         for model in available {
@@ -37,6 +40,23 @@ fn scope_after_picker(before: Vec<ScopedModel>, selected: Vec<str>, available: V
     chosen
 }
 
+// A session scope takes precedence. Otherwise resolve settings in one pass and
+// keep missing patterns as removable rows, even with an empty catalog.
+fn scope_ids(active: Vec<ScopedModel>, patterns: Vec<str>, available: Vec<serum.ai.Model>) -> Option<Vec<str>> {
+    if !active.is_empty() { return .Some(active.map { one => "${one.model.provider}/${one.model.id}" }) }
+    if patterns.is_empty() { return .None }
+    let resolved = model_scope(patterns, available)
+    let ids = resolved.models.map { one => "${one.model.provider}/${one.model.id}" }
+    for pattern in resolved.unmatched {
+        if !ids.contains(pattern) { ids.push(pattern.clone()) }
+    }
+    .Some(ids)
+}
+
+fn ScopeScreen.normalized(screen: ScopeScreen, names: Vec<str>) -> Option<Vec<str>> {
+    if names.len() == screen.names.len() && names.all({ name => screen.names.contains(name) }) { .None } else { .Some(names.clone()) }
+}
+
 fn scope_screen(names: Vec<str>, enabled: Option<Vec<str>>, bindings: EditorBindings = EditorBindings {}) -> ScopeScreen {
     let keys = if bindings.actions.is_empty() { EditorBindings.parse("", "{}") } else { bindings.clone() }
     let screen = ScopeScreen { keys, names: names.clone(), enabled: enabled.clone() }
@@ -46,24 +66,17 @@ fn scope_screen(names: Vec<str>, enabled: Option<Vec<str>>, bindings: EditorBind
 
 fn ScopeScreen.search(mut screen: ScopeScreen) {
     let search = std.text.lower(screen.query.text().trim())
-    screen.visible = []
     let ordered = screen.enabled.clone() ?? screen.names.clone()
     for name in screen.names {
         if !ordered.contains(name) { ordered.push(name.clone()) }
     }
-    for name in ordered {
-        for at in 0..screen.names.len() {
-            if screen.names[at] == name && (search.is_empty() || std.text.lower(name).contains(search)) {
-                screen.visible.push(at)
-            }
-        }
-    }
+    screen.visible = ordered.filter { name => search.is_empty() || std.text.lower(name).contains(search) }
     screen.cursor = 0
 }
 
 fn ScopeScreen.current(screen: ScopeScreen) -> Option<str> {
     if screen.cursor >= screen.visible.len() { return .None }
-    .Some(screen.names[screen.visible[screen.cursor]].clone())
+    .Some(screen.visible[screen.cursor].clone())
 }
 
 fn ScopeScreen.is_enabled(screen: ScopeScreen, name: str) -> bool {
@@ -75,7 +88,7 @@ fn ScopeScreen.toggle(mut screen: ScopeScreen, name: str) {
     if names.contains(name) { screen.enabled = .Some(names.filter { one => one != name }) }
     else {
         names.push(name.clone())
-        screen.enabled = if names.len() == screen.names.len() { .None } else { .Some(names) }
+        screen.enabled = screen.normalized(names)
     }
 }
 
@@ -87,7 +100,7 @@ fn ScopeScreen.toggle_provider(mut screen: ScopeScreen, name: str) {
     if all { screen.enabled = .Some(enabled.filter { one => !group.contains(one) }) }
     else {
         for one in group { if !enabled.contains(one) { enabled.push(one.clone()) } }
-        screen.enabled = if enabled.len() == screen.names.len() { .None } else { .Some(enabled) }
+        screen.enabled = screen.normalized(enabled)
     }
 }
 
@@ -108,15 +121,14 @@ fn ScopeScreen.reorder(mut screen: ScopeScreen, name: str, up: bool) -> bool {
 
 fn ScopeScreen.enable_visible(mut screen: ScopeScreen) {
     let names = screen.enabled.clone() ?? screen.names.clone()
-    for at in screen.visible {
-        let name = screen.names[at]
+    for name in screen.visible {
         if !names.contains(name) { names.push(name.clone()) }
     }
-    screen.enabled = if names.len() == screen.names.len() { .None } else { .Some(names) }
+    screen.enabled = screen.normalized(names)
 }
 
 fn ScopeScreen.clear_visible(mut screen: ScopeScreen) {
-    let targets = screen.visible.map { at => screen.names[at].clone() }
+    let targets = screen.visible.clone()
     let names = screen.enabled.clone() ?? screen.names.clone()
     screen.enabled = .Some(names.filter { one => !targets.contains(one) })
 }
@@ -128,14 +140,22 @@ fn draw_scope(mut screen: ScopeScreen, notice: str, mut view: tui.View<ChatEvent
     let end = std.num.min<u64>(screen.visible.len(), first + screen.rows_per_page)
     view.col(tui.Box { padding: .all(1) }) { mut body =>
         body.text("Models for Ctrl+P", .{ bold: true })
-        let status = if screen.enabled is .Some(ids) { "${ids.len()} enabled" } else { "all enabled" }
+        let status = if screen.enabled is .Some(ids) {
+            let missing = ids.filter { id => !screen.names.contains(id) }.len()
+            if missing == 0 { "${ids.len()} enabled" } else { "${ids.len() - missing} enabled · $missing unavailable" }
+        } else { "all enabled" }
         body.text("Session only · $status${if screen.dirty { " (unsaved)" } else { "" }}", .{ dim: true })
         screen.mouse.search(mut body, screen.query, "Search: ")
         if screen.visible.is_empty() { body.text("No matching models", .{ dim: true }) }
         for position in first..end {
-            let name = screen.names[screen.visible[position]]
-            let mark = if screen.is_enabled(name) { "✓" } else { " " }
-            body.text_untrusted("${if position == screen.cursor { "›" } else { " " }} $mark ${terminal.sanitize_visible(name)}")
+            let name = screen.visible[position]
+            let missing = !screen.names.contains(name)
+            let mark = if !missing && screen.is_enabled(name) { "✓" } else { " " }
+            body.rich(.{}) { mut row =>
+                row.span("${if position == screen.cursor { "›" } else { " " }} $mark ")
+                row.span(terminal.sanitize_visible(name), .{ strike: missing })
+                if missing { row.span(" [unavailable]", .{ dim: true }) }
+            }
         }
         let keys = screen.keys
         body.text("${keys.hint("tui.select.up")}/${keys.hint("tui.select.down")} move · ${keys.hint("tui.select.confirm")} toggle · ${keys.hint("app.models.enableAll")} all · ${keys.hint("app.models.clearAll")} clear · ${keys.hint("app.models.toggleProvider")} provider", .{ dim: true })
@@ -181,6 +201,7 @@ fn edit_scope(mut screen: ScopeScreen, event: terminal.Event, input: [u8]) -> Sc
     else if keys.matches("app.models.clearAll", event) { screen.clear_visible() }
     else if keys.matches("app.models.toggleProvider", event) {
         let .Some(name) = selected else { return .Stay }
+        if !screen.names.contains(name) { return .Stay }
         screen.toggle_provider(name)
     } else if keys.matches("app.models.save", event) {
         return ScopeAction.Apply { ids: screen.enabled.clone(), save: true }
@@ -206,7 +227,7 @@ fn edit_scope(mut screen: ScopeScreen, event: terminal.Event, input: [u8]) -> Sc
     if !screen.visible.is_empty() { screen.cursor = std.num.min(row, screen.visible.len() - 1) }
     if clicked && selected is .Some(name) {
         for at in 0..screen.visible.len() {
-            if screen.names[screen.visible[at]] == name { screen.cursor = at; break }
+            if screen.visible[at] == name { screen.cursor = at; break }
         }
     }
     .Stay
