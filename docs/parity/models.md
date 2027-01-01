@@ -39,7 +39,7 @@ See [README.md](README.md) for how to read and update a row.
 | M24 | todo | --api-key is used for the run without being written to auth.json | models.md:17 | ca/runtime-credentials | - |
 | M25 | different | auth.json is created readable by its owner only, and an existing file's mode is kept | providers.md:12 | ca/auth-storage | `auth_login_tests`. Serum always makes the file readable by its owner only, also one that was open to others |
 | M26 | matched | auth.json writes are locked across processes, keep unrelated external edits and never overwrite a malformed file | - | ca/auth-storage | `auth_login_tests` |
-| M27 | todo | An API key can come from the provider's environment variable, which must be set in the process that starts Pi | providers.md:22, models.md:17, models.md:274 | ai/env-api-keys, ai/providers | - |
+| M27 | matched | An API key can come from the provider's environment variable, which must be set in the process that starts Pi | providers.md:22, models.md:17, models.md:274 | ai/env-api-keys, ai/providers | serum/run_model_tests "each provider gets the prompt at its own address, with its own key" |
 | M28 | todo | Generic GitHub tokens (GH_TOKEN, GITHUB_TOKEN) are not treated as Copilot credentials | - | ai/env-api-keys | - |
 | M29 | todo | A key in auth.json starting with ! runs a command and uses its trimmed output, cached for the process lifetime | providers.md:75 | ca/resolve-config-value, ca/auth-storage | runs through a shell |
 | M30 | todo | A key command that fails, times out or prints nothing leaves the key unresolved and /login shows "stored key did not resolve" | providers.md:75 | ca/suite/regressions/12164-stored-command-key-auth-status, ca/oauth-selector, ca/resolve-config-value | - |
@@ -47,7 +47,7 @@ See [README.md](README.md) for how to read and update a row.
 | M32 | matched | A stored API-key credential can carry an env object whose values win over the process environment for that provider | providers.md:90 | ca/auth-storage, ca/resolve-config-value, ca/model-registry | `auth_login_tests` |
 | M33 | matched | $NAME and ${NAME} interpolate environment variables in keys and headers; $$ and $! give a literal $ and ! | models.md:45, custom-provider.md:126 | ca/resolve-config-value, ca/model-registry | `auth_login_tests`, `models_file_tests` |
 | M34 | matched | Uppercase literal key and header values in auth.json and models.json stay literals | - | ca/config-value-migration, ca/suite/regressions/5661-uppercase-header-values | `models_file_tests` |
-| M35 | todo | Commands in models.json run at request time and are not cached | models.md:45 | ca/model-registry | - |
+| M35 | matched | Commands in models.json run at request time and are not cached | models.md:45 | ca/model-registry | serum/models_file_tests "the key and headers are filled in for each request" |
 | M36 | matched | Listing available models never runs a key command | - | ca/model-registry | `models_file_tests` |
 | M37 | todo | Login and logout of one provider run in order, while different providers can run at the same time | - | ca/model-runtime-credential-sync | - |
 | M38 | todo | A login that is saved but whose local refresh fails is reported as saved, not as a failed login | - | ca/model-runtime-credential-sync, ca/auth-login | - |
@@ -57,50 +57,50 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M39 | different | Provider anthropic: API key (ANTHROPIC_API_KEY), or browser sign-in with a Claude Pro/Max plan | providers.md:22 | ai/env-api-keys, ai/anthropic-oauth, ai/oauth-auth, ai/stream | needs an account; plan sign-in is absent from subscriptions.md (packages/ai/README.md, OAuth Providers); API keys work. Serum refuses a Claude plan's tokens and says to set an API key: they only work for an app posing as Claude Code |
-| M40 | todo | Provider ant-ling: API key (ANT_LING_API_KEY) | providers.md:22 | ai/stream, ai/openai-completions-tool-choice | needs an account |
-| M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | needs an account |
+| M40 | matched | Provider ant-ling: API key (ANT_LING_API_KEY) | providers.md:22 | ai/stream, ai/openai-completions-tool-choice | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | the key works; the sign-in is missing |
 | M42 | todo | Provider openai-codex: ChatGPT sign-in only, by browser or device code, no API key | subscriptions.md:45, subscriptions.md:28 | ai/openai-codex-oauth, ai/openai-codex-stream, ai/stream | needs a ChatGPT plan |
 | M43 | matched | Provider azure: API key (AZURE_OPENAI_API_KEY) plus AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME | providers.md:142 | ai/azure-openai-base-url, ai/azure-openai-completions | needs an account; formerly azure-openai-responses; Serum: `ai/azure_tests.blood` |
 | M44 | matched | Provider amazon-bedrock: bearer token, AWS profile, IAM keys or the ambient AWS credential chain | providers.md:182 | ai/bedrock-credentials, ai/bedrock-models, ai/providers | needs an AWS account |
-| M45 | todo | Provider baseten: API key (BASETEN_API_KEY) | providers.md:22 | ai/baseten-models, ai/stream | needs an account |
-| M46 | todo | Provider cerebras: API key (CEREBRAS_API_KEY) | providers.md:22 | ai/stream | needs an account |
+| M45 | matched | Provider baseten: API key (BASETEN_API_KEY) | providers.md:22 | ai/baseten-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M46 | matched | Provider cerebras: API key (CEREBRAS_API_KEY) | providers.md:22 | ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
 | M47 | matched | Provider cloudflare-ai-gateway: token (CLOUDFLARE_API_KEY) plus account ID and gateway ID | providers.md:206 | ai/providers, ai/openai-completions-empty-tools | needs an account; Serum: `ai/cloudflare_tests.blood` |
 | M48 | matched | Provider cloudflare-workers-ai: token (CLOUDFLARE_API_KEY) plus account ID | providers.md:220 | ai/providers, ai/cloudflare-stream | needs an account; Serum: `ai/cloudflare_tests.blood` |
-| M49 | todo | Provider deepseek: API key (DEEPSEEK_API_KEY) | providers.md:22 | ai/stream | needs an account |
-| M50 | todo | Provider fireworks: API key (FIREWORKS_API_KEY), models split over Anthropic- and OpenAI-compatible APIs | providers.md:22 | ai/fireworks-models | needs an account |
+| M49 | matched | Provider deepseek: API key (DEEPSEEK_API_KEY) | providers.md:22 | ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M50 | matched | Provider fireworks: API key (FIREWORKS_API_KEY), models split over Anthropic- and OpenAI-compatible APIs | providers.md:22 | ai/fireworks-models | ai/hosts_tests "every model", "each model"; ai/providers_tests "every key" |
 | M51 | todo | Provider github-copilot: token (COPILOT_GITHUB_TOKEN) or GitHub device-code sign-in | providers.md:22, subscriptions.md:54, subscriptions.md:28 | ai/env-api-keys, ai/github-copilot-oauth, ai/stream | needs a Copilot plan |
-| M52 | todo | Provider google: API key (GEMINI_API_KEY) | providers.md:22, subscriptions.md:60 | ai/stream | needs an account |
+| M52 | matched | Provider google: API key (GEMINI_API_KEY) | providers.md:22, subscriptions.md:60 | ai/stream | ai/google_tests; ai/providers_tests "every key" |
 | M53 | todo | Provider google-ai-ultra: Google account sign-in only | subscriptions.md:60, subscriptions.md:28 | ai/google-ai-ultra-oauth | needs the plan and an OAuth client Google approved for the app; not in builtinProviders() (packages/ai/README.md, OAuth Providers) |
 | M54 | matched | Provider google-vertex: API key (GOOGLE_CLOUD_API_KEY), or Application Default Credentials or a service-account file | providers.md:231 | ai/google-vertex-api-key-resolution, ai/providers, ai/stream | Serum: `ai/vertex_tests.blood`; no real account tried |
-| M55 | todo | Provider groq: API key (GROQ_API_KEY) | providers.md:22 | ai/stream | needs an account |
-| M56 | todo | Provider huggingface: token (HF_TOKEN) | providers.md:22 | ai/stream | needs an account |
-| M57 | todo | Provider kimi-coding: API key (KIMI_API_KEY) or Kimi Code device-code sign-in | providers.md:22, subscriptions.md:79, subscriptions.md:28 | ai/kimi-coding-oauth, ai/stream | needs a membership |
-| M58 | todo | Provider meta: API key (META_API_KEY) or Meta device-code sign-in | providers.md:22, subscriptions.md:83, subscriptions.md:28 | ai/meta-oauth, ai/stream | needs an account |
-| M59 | todo | Provider minimax: API key (MINIMAX_API_KEY) | providers.md:22 | ai/stream | needs an account |
-| M60 | todo | Provider minimax-cn: API key (MINIMAX_CN_API_KEY) | providers.md:22 | ai/cross-provider-handoff | needs a China account; live test only |
+| M55 | matched | Provider groq: API key (GROQ_API_KEY) | providers.md:22 | ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M56 | matched | Provider huggingface: token (HF_TOKEN) | providers.md:22 | ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M57 | todo | Provider kimi-coding: API key (KIMI_API_KEY) or Kimi Code device-code sign-in | providers.md:22, subscriptions.md:79, subscriptions.md:28 | ai/kimi-coding-oauth, ai/stream | the key works; the sign-in is missing |
+| M58 | todo | Provider meta: API key (META_API_KEY) or Meta device-code sign-in | providers.md:22, subscriptions.md:83, subscriptions.md:28 | ai/meta-oauth, ai/stream | the key works; the sign-in is missing |
+| M59 | matched | Provider minimax: API key (MINIMAX_API_KEY) | providers.md:22 | ai/stream | ai/hosts_tests "every model", "each model"; ai/providers_tests "every key" |
+| M60 | matched | Provider minimax-cn: API key (MINIMAX_CN_API_KEY) | providers.md:22 | ai/cross-provider-handoff | ai/hosts_tests "every model", "each model"; ai/providers_tests "every key" |
 | M61 | matched | Provider mistral: API key (MISTRAL_API_KEY) | providers.md:22 | ai/mistral-http-transport, ai/stream | needs an account; Serum: `ai/mistral_tests.blood` |
-| M62 | todo | Provider moonshotai: API key (MOONSHOT_API_KEY) | providers.md:22 | ai/providers, ai/openai-completions-tool-choice | needs an account |
-| M63 | todo | Provider moonshotai-cn: the same MOONSHOT_API_KEY against the China endpoint | providers.md:22 | ai/providers, ai/openai-completions-tool-choice | needs a China account |
-| M64 | todo | Provider nvidia: API key (NVIDIA_API_KEY) | providers.md:22 | ai/stream, ai/identity | needs an account |
-| M65 | todo | Provider opencode (Zen, pay per use): API key (OPENCODE_API_KEY) | providers.md:22, subscriptions.md:91 | ai/zen, ai/opencode-provider-headers | needs an account |
-| M66 | todo | Provider opencode-go (plan): the same OPENCODE_API_KEY | providers.md:22, subscriptions.md:91, subscriptions.md:28 | ai/zen, ai/openai-completions-tool-choice | needs a plan |
+| M62 | matched | Provider moonshotai: API key (MOONSHOT_API_KEY) | providers.md:22 | ai/providers, ai/openai-completions-tool-choice | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M63 | matched | Provider moonshotai-cn: the same MOONSHOT_API_KEY against the China endpoint | providers.md:22 | ai/providers, ai/openai-completions-tool-choice | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M64 | matched | Provider nvidia: API key (NVIDIA_API_KEY) | providers.md:22 | ai/stream, ai/identity | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M65 | matched | Provider opencode (Zen, pay per use): API key (OPENCODE_API_KEY) | providers.md:22, subscriptions.md:91 | ai/zen, ai/opencode-provider-headers | ai/hosts_tests "every model", "each model"; ai/providers_tests "every key" |
+| M66 | matched | Provider opencode-go (plan): the same OPENCODE_API_KEY | providers.md:22, subscriptions.md:91, subscriptions.md:28 | ai/zen, ai/openai-completions-tool-choice | ai/hosts_tests "every model", "each model"; ai/providers_tests "every key" |
 | M67 | matched | Provider openrouter: API key (OPENROUTER_API_KEY), or browser sign-in that mints a permanent API key | providers.md:122, providers.md:22 | ai/openrouter-oauth, ai/stream | `openrouter_sign_in_tests`, `auth_login_tests`; not tried with a real account; needs an account |
-| M68 | todo | Provider qwen-token-plan (Team): plan API key (QWEN_TOKEN_PLAN_TEAM_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | needs a plan |
-| M69 | todo | Provider qwen-token-plan-cn (Team, China): plan API key (QWEN_TOKEN_PLAN_TEAM_CN_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | needs a plan |
-| M70 | todo | Provider qwen-token-plan-individual: plan API key (QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | needs a plan |
-| M71 | todo | Provider qwen-token-plan-individual-cn: plan API key (QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | needs a plan |
-| M72 | todo | The Qwen plan providers fall back to the shared QWEN_TOKEN_PLAN_API_KEY or QWEN_TOKEN_PLAN_CN_API_KEY, but never use the other plan's key | - | ai/qwen-token-plan-models | fallback variables are undocumented |
+| M68 | matched | Provider qwen-token-plan (Team): plan API key (QWEN_TOKEN_PLAN_TEAM_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M69 | matched | Provider qwen-token-plan-cn (Team, China): plan API key (QWEN_TOKEN_PLAN_TEAM_CN_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M70 | matched | Provider qwen-token-plan-individual: plan API key (QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M71 | matched | Provider qwen-token-plan-individual-cn: plan API key (QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M72 | matched | The Qwen plan providers fall back to the shared QWEN_TOKEN_PLAN_API_KEY or QWEN_TOKEN_PLAN_CN_API_KEY, but never use the other plan's key | - | ai/qwen-token-plan-models | ai/providers_tests "every key"; fallback variables are undocumented |
 | M73 | todo | Provider radius: API key (RADIUS_API_KEY) or sign-in by browser or device code | providers.md:108, providers.md:22 | ai/radius-oauth, ai/radius-provider, ca/radius | needs an account |
-| M74 | todo | Provider together: API key (TOGETHER_API_KEY) | providers.md:22 | ai/together-models, ai/stream | needs an account |
+| M74 | matched | Provider together: API key (TOGETHER_API_KEY) | providers.md:22 | ai/together-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
 | M75 | todo | Provider typesafe (decision models only): API key (TYPESAFE_API_KEY) | providers.md:22, models.md:158 | ai/classifier-models, ai/typesafe-system-one | needs an account |
 | M76 | matched | Provider vercel-ai-gateway: API key (AI_GATEWAY_API_KEY) | providers.md:22 | ai/stream | needs an account; side by side with pi, 3,376 requests to 744 models; a varied 52 in routers_tests.blood |
-| M77 | todo | Provider xai: API key (XAI_API_KEY) or SuperGrok/X Premium device-code sign-in | providers.md:22, subscriptions.md:87, subscriptions.md:28 | ai/xai-oauth, ai/xai-responses, ai/stream | needs an account |
-| M78 | todo | Provider xiaomi: pay-per-use API key (XIAOMI_API_KEY) | providers.md:22 | ai/xiaomi-models, ai/stream | needs an account |
-| M79 | todo | Provider xiaomi-token-plan-ams: plan API key (XIAOMI_TOKEN_PLAN_AMS_API_KEY) | providers.md:22, subscriptions.md:110, subscriptions.md:28 | ai/xiaomi-models, ai/stream | needs a plan |
-| M80 | todo | Provider xiaomi-token-plan-cn: plan API key (XIAOMI_TOKEN_PLAN_CN_API_KEY) | providers.md:22, subscriptions.md:110, subscriptions.md:28 | ai/xiaomi-models, ai/stream | needs a plan |
-| M81 | todo | Provider xiaomi-token-plan-sgp: plan API key (XIAOMI_TOKEN_PLAN_SGP_API_KEY) | providers.md:22, subscriptions.md:110, subscriptions.md:28 | ai/xiaomi-models, ai/stream | needs a plan |
-| M82 | todo | Provider zai (GLM Coding Plan, global): API key (ZAI_API_KEY) | providers.md:22, subscriptions.md:95, subscriptions.md:28 | ai/zai-coding-plan-models, ai/stream | needs a plan |
-| M83 | todo | Provider zai-coding-cn (GLM Coding Plan, China): API key (ZAI_CODING_CN_API_KEY) | providers.md:22, subscriptions.md:95, subscriptions.md:28 | ai/env-api-keys, ai/zai-coding-plan-models | needs a plan |
+| M77 | todo | Provider xai: API key (XAI_API_KEY) or SuperGrok/X Premium device-code sign-in | providers.md:22, subscriptions.md:87, subscriptions.md:28 | ai/xai-oauth, ai/xai-responses, ai/stream | the key works; the sign-in is missing |
+| M78 | matched | Provider xiaomi: pay-per-use API key (XIAOMI_API_KEY) | providers.md:22 | ai/xiaomi-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M79 | matched | Provider xiaomi-token-plan-ams: plan API key (XIAOMI_TOKEN_PLAN_AMS_API_KEY) | providers.md:22, subscriptions.md:110, subscriptions.md:28 | ai/xiaomi-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M80 | matched | Provider xiaomi-token-plan-cn: plan API key (XIAOMI_TOKEN_PLAN_CN_API_KEY) | providers.md:22, subscriptions.md:110, subscriptions.md:28 | ai/xiaomi-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M81 | matched | Provider xiaomi-token-plan-sgp: plan API key (XIAOMI_TOKEN_PLAN_SGP_API_KEY) | providers.md:22, subscriptions.md:110, subscriptions.md:28 | ai/xiaomi-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M82 | matched | Provider zai (GLM Coding Plan, global): API key (ZAI_API_KEY) | providers.md:22, subscriptions.md:95, subscriptions.md:28 | ai/zai-coding-plan-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
+| M83 | matched | Provider zai-coding-cn (GLM Coding Plan, China): API key (ZAI_CODING_CN_API_KEY) | providers.md:22, subscriptions.md:95, subscriptions.md:28 | ai/env-api-keys, ai/zai-coding-plan-models | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
 | M84 | todo | Provider faux: in-memory provider with scripted replies, paced streaming, simulated cache and usage; no auth | - | ai/faux-provider, ai/providers | test helper; packages/ai/README.md, Faux Provider for Tests |
 
 ## Provider specifics
@@ -123,7 +123,7 @@ See [README.md](README.md) for how to read and update a row.
 | M98 | todo | OpenRouter: with a key, only the chat models that key may use are listed, with the key's limits and prices | providers.md:122 | ai/openrouter-user-models, ca/remote-catalog-provider | - |
 | M99 | todo | OpenRouter: all models are listed when /models/user rejects the key or does not exist | providers.md:122 | ai/openrouter-user-models | - |
 | M100 | todo | OpenRouter: the personal list refreshes at interactive startup, on /model, after /login and on pi update --models, and is reused offline, in -p and in RPC | providers.md:122 | ca/remote-catalog-provider | test covers save and restore, not each trigger |
-| M101 | todo | OpenRouter: a regional endpoint is chosen by setting its baseUrl in models.json | providers.md:122 | ca/model-registry | test covers the generic baseUrl override |
+| M101 | matched | OpenRouter: a regional endpoint is chosen by setting its baseUrl in models.json | providers.md:122 | ca/model-registry | serum/models_file_tests "a file changes a known provider's models"; as in pi, the test is of any provider's baseUrl |
 | M102 | matched | Azure: root URLs under ai.azure.com, cognitiveservices.azure.com and openai.azure.com are normalized to /openai/v1 | providers.md:142 | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
 | M103 | matched | Azure: serves OpenAI models over Responses and Foundry models over Chat Completions | providers.md:142 | ai/azure-openai-completions | Serum: `ai/azure_tests.blood` |
 | M104 | matched | Azure: AZURE_OPENAI_DEPLOYMENT_NAME_MAP maps model IDs to deployment names; otherwise the ID is the deployment name | providers.md:142 | ai/azure-openai-completions | Serum: `ai/azure_tests.blood` |
@@ -152,9 +152,9 @@ See [README.md](README.md) for how to read and update a row.
 | M127 | todo | Google AI Ultra: sign-in ends after 7 days and Pi asks for /login again | subscriptions.md:60 | ai/google-ai-ultra-oauth, ai/google-interactions-errors | - |
 | M128 | todo | Google AI Ultra: sign-in shows that Unpaid Services terms apply | subscriptions.md:60 | ai/google-ai-ultra-oauth | - |
 | M129 | todo | Meta: the sign-in mints a Model API key and Pi asks to sign in again when it ends | subscriptions.md:83 | ai/meta-oauth | test shows the key can be re-minted from the stored identity token; docs say sign-in cannot be renewed |
-| M130 | todo | OpenCode: requests carry a session header from the session ID | - | ai/opencode-provider-headers, ai/identity, ca/sdk-client-identity | - |
+| M130 | matched | OpenCode: requests carry a session header from the session ID | - | ai/opencode-provider-headers, ai/identity, ca/sdk-client-identity | ai/hosts_tests "each model", "a one-off request names no session" |
 | M131 | matched | xAI: every built-in model uses the Responses API with encrypted reasoning | - | ai/xai-responses | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
-| M132 | todo | Moonshot, Kimi K3 and Kimi Coding models carry official or API-equivalent prices | - | ai/providers | - |
+| M132 | matched | Moonshot, Kimi K3 and Kimi Coding models carry official or API-equivalent prices | - | ai/providers | ai/providers_tests "lists, prices, levels and host settings" |
 | M133 | todo | Requests identify pi in User-Agent and attribution headers; configured headers win | - | ai/identity, ai/bedrock-user-agent, ca/pi-user-agent, ca/sdk-client-identity | packages/ai/README.md, Client Identity |
 | M134 | todo | Provider requests honour HTTP_PROXY, HTTPS_PROXY and NO_PROXY and reject SOCKS and PAC proxies | - | ai/node-http-proxy, ca/http-dispatcher | - |
 | M135 | todo | Radius: an easter-egg animation morphs the pi logo into the Radius logo and offers sign-up only when asked | - | ca/easter-egg-radius | cosmetic |
@@ -190,17 +190,17 @@ See [README.md](README.md) for how to read and update a row.
 | M155 | todo | A catalog refresh runs in the background, is shared by concurrent callers and can be cancelled | - | ca/model-catalog-refresh, ca/suite/regressions/7301-stalled-availability-refresh, ca/suite/regressions/7443-model-command-cached-match | - |
 | M156 | todo | /model names each catalog that failed to refresh | - | ca/model-selector | - |
 | M157 | matched | Catalog model types Pi does not know are dropped instead of failing the refresh | - | ai/model-types, ca/remote-catalog-provider | ai/litellm_models_tests "only chat models" |
-| M158 | todo | The build generates the catalog from provider data with prices, limits and thinking levels, and rejects invalid data | - | ai/model-data-validation, ai/model-catalog-types, ai/image-model-data, ai/claude-model-generation, ai/fireworks-model-generation, ai/google-model-generation, ai/opencode-model-generation, ai/openrouter-reasoning-options, ai/reasoning-options | build-time tooling |
+| M158 | different | The build generates the catalog from provider data with prices, limits and thinking levels, and rejects invalid data | - | ai/model-data-validation, ai/model-catalog-types, ai/image-model-data, ai/claude-model-generation, ai/fireworks-model-generation, ai/google-model-generation, ai/opencode-model-generation, ai/openrouter-reasoning-options, ai/reasoning-options | Serum has no catalog built in. It reads models.dev's list and corrects it as pi's build does; ai/providers_tests "lists, prices" |
 
 ## Local endpoints
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M159 | todo | A models.json entry connects Ollama, LM Studio, vLLM, SGLang or any OpenAI-, Anthropic- or Google-compatible server | models.md:45, models.md:37, models.md:5 | ca/model-registry, ai/stream | Ollama stream test needs a local server |
-| M160 | todo | Setting only baseUrl on a built-in provider routes it through a proxy and keeps its models and auth | models.md:45 | ca/model-registry | - |
+| M159 | matched | A models.json entry connects Ollama, LM Studio, vLLM, SGLang or any OpenAI-, Anthropic- or Google-compatible server | models.md:45, models.md:37, models.md:5 | ca/model-registry, ai/stream | serum/models_file_tests "a new provider has the models it names", "only an address of the user's own" |
+| M160 | matched | Setting only baseUrl on a built-in provider routes it through a proxy and keeps its models and auth | models.md:45 | ca/model-registry | serum/models_file_tests "a file changes a known provider's models" |
 | M161 | todo | Opening /model reloads models.json without a restart | models.md:45 | ca/suite/regressions/6999-models-json-hot-reload, ca/model-registry | - |
 | M162 | todo | A broken models.json is reported once as a warning in every mode and does not stop Pi | - | ca/models-json-error-diagnostic | - |
-| M163 | todo | Custom models stay hidden from /model until their credentials resolve | models.md:270 | ca/model-registry | - |
+| M163 | matched | Custom models stay hidden from /model until their credentials resolve | models.md:270 | ca/model-registry | serum/models_file_tests "a provider is there when its key can be" |
 | M164 | todo | If a compatible server rejects a request, the api type and compat fields in models.json adjust the request | models.md:282, models-configuration.md:216 | ca/model-registry, ai/compat-schema | - |
 
 ## Models.json
@@ -244,31 +244,31 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M197 | todo | supportsStore controls whether the store field is sent (auto-detected from the URL) | models-configuration.md:220 | - | requests are right (ai/compat_tests); can't be set until models.json is read |
-| M198 | todo | supportsDeveloperRole sends system messages of reasoning models as developer (default only for api.openai.com) | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
-| M199 | todo | supportsReasoningEffort controls whether reasoning_effort is sent | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
-| M200 | todo | supportsUsageInStreaming (default true) asks for token usage in the stream | models-configuration.md:220 | - | - |
-| M201 | todo | supportsFinishReason false lets Pi infer stop or toolUse when the stream ends without a finish reason | models-configuration.md:220 | ai/openai-completions-tool-choice, ca/model-registry | - |
-| M202 | todo | maxTokensField chooses max_tokens or max_completion_tokens | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
-| M203 | todo | requiresToolResultName adds the name field to tool results | models-configuration.md:220 | - | - |
-| M204 | todo | requiresAssistantAfterToolResult inserts an assistant message between tool results and a user message | models-configuration.md:220 | ai/openai-completions-non-null-assistant-content | - |
-| M205 | todo | requiresNonNullAssistantContent sends "" instead of null for tool-call-only replies | models-configuration.md:220 | ai/openai-completions-non-null-assistant-content | - |
-| M206 | todo | requiresToolsWithToolHistory sends an empty tools list when history has tool calls | models-configuration.md:220 | ai/openai-completions-empty-tools | - |
-| M207 | todo | requiresThinkingAsText replays thinking as delimited text | models-configuration.md:220 | ai/openai-completions-thinking-as-text | - |
-| M208 | todo | requiresReasoningContentOnAssistantMessages adds empty reasoning_content to replayed replies | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
-| M209 | todo | thinkingFormat selects how thinking is requested: openai, openrouter, deepseek, ant-ling, together, baseten, zai, qwen, qwen-chat-template, chat-template or string-thinking | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/together-models, ai/baseten-models, ai/qwen-token-plan-models, ai/openrouter-reasoning-options | string-thinking not seen in tests; requests are right (ai/compat_tests); can't be set until models.json is read |
-| M210 | todo | chatTemplateKwargs sends custom chat_template_kwargs with $var thinking.enabled, thinking.effort or thinking.budget | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/openai-completions-thinking-token-budget | requests are right (ai/compat_tests); can't be set until models.json is read |
-| M211 | todo | chatTemplateArgs sends chat_template_args for the baseten format | models-configuration.md:220 | ai/baseten-models | requests are right (ai/compat_tests); can't be set until models.json is read |
+| M197 | matched | supportsStore controls whether the store field is sent (auto-detected from the URL) | models-configuration.md:220 | - | ai/compat_tests "compat: hosts, levels"; ai/routers_tests "completions: requests, events and replies" |
+| M198 | matched | supportsDeveloperRole sends system messages of reasoning models as developer (default only for api.openai.com) | models-configuration.md:220 | ai/openai-completions-tool-choice | ai/compat_tests "compat: hosts, levels"; ai/routers_tests "completions: requests, events and replies" |
+| M199 | matched | supportsReasoningEffort controls whether reasoning_effort is sent | models-configuration.md:220 | ai/openai-completions-tool-choice | ai/compat_tests "compat: hosts, levels"; ai/routers_tests "completions: requests, events and replies" |
+| M200 | matched | supportsUsageInStreaming (default true) asks for token usage in the stream | models-configuration.md:220 | - | ai/litellm_tests "a server that can't count while it streams" |
+| M201 | matched | supportsFinishReason false lets Pi infer stop or toolUse when the stream ends without a finish reason | models-configuration.md:220 | ai/openai-completions-tool-choice, ca/model-registry | ai/routers_tests "completions: requests, events and replies" |
+| M202 | matched | maxTokensField chooses max_tokens or max_completion_tokens | models-configuration.md:220 | ai/openai-completions-tool-choice | ai/compat_tests "compat: hosts, levels"; ai/routers_tests "completions: requests, events and replies" |
+| M203 | matched | requiresToolResultName adds the name field to tool results | models-configuration.md:220 | - | ai/routers_tests "completions: requests, events and replies" |
+| M204 | matched | requiresAssistantAfterToolResult inserts an assistant message between tool results and a user message | models-configuration.md:220 | ai/openai-completions-non-null-assistant-content | ai/routers_tests "completions: requests, events and replies" |
+| M205 | matched | requiresNonNullAssistantContent sends "" instead of null for tool-call-only replies | models-configuration.md:220 | ai/openai-completions-non-null-assistant-content | ai/routers_tests "completions: requests, events and replies" |
+| M206 | matched | requiresToolsWithToolHistory sends an empty tools list when history has tool calls | models-configuration.md:220 | ai/openai-completions-empty-tools | ai/litellm_tests "declared tools become function tools" |
+| M207 | matched | requiresThinkingAsText replays thinking as delimited text | models-configuration.md:220 | ai/openai-completions-thinking-as-text | ai/routers_tests "completions: requests, events and replies" |
+| M208 | matched | requiresReasoningContentOnAssistantMessages adds empty reasoning_content to replayed replies | models-configuration.md:220 | ai/openai-completions-tool-choice | ai/compat_tests "compat: hosts, levels"; ai/routers_tests "completions: requests, events and replies" |
+| M209 | matched | thinkingFormat selects how thinking is requested: openai, openrouter, deepseek, ant-ling, together, baseten, zai, qwen, qwen-chat-template, chat-template or string-thinking | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/together-models, ai/baseten-models, ai/qwen-token-plan-models, ai/openrouter-reasoning-options | ai/compat_tests "compat: hosts, levels"; serum/models_file_tests "a switch of compat" for ant-ling, which pi treats as deepseek |
+| M210 | matched | chatTemplateKwargs sends custom chat_template_kwargs with $var thinking.enabled, thinking.effort or thinking.budget | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/openai-completions-thinking-token-budget | ai/compat_tests "compat: hosts, levels" |
+| M211 | matched | chatTemplateArgs sends chat_template_args for the baseten format | models-configuration.md:220 | ai/baseten-models | ai/compat_tests "compat: hosts, levels" |
 | M212 | todo | openRouterRouting sends OpenRouter provider routing preferences | models-configuration.md:220 | ca/model-registry | test covers the merged config, not the wire request |
 | M213 | todo | vercelGatewayRouting sends Vercel gateway routing preferences | models-configuration.md:220 | - | - |
-| M214 | todo | zaiToolStream streams tool-call deltas on z.ai | models-configuration.md:220 | ai/openai-completions-tool-choice | requests are right (ai/compat_tests); can't be set until models.json is read |
-| M215 | todo | thinkingTokenBudgetField caps reasoning tokens with the vLLM, Qwen/SGLang or llama.cpp field name | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | requests are right (ai/compat_tests); can't be set until models.json is read |
-| M216 | todo | supportsThinkingTokenBudget is an alias for the vLLM budget field | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | requests are right (ai/compat_tests); can't be set until models.json is read |
+| M214 | matched | zaiToolStream streams tool-call deltas on z.ai | models-configuration.md:220 | ai/openai-completions-tool-choice | ai/compat_tests "tool_stream goes out only with tools" |
+| M215 | matched | thinkingTokenBudgetField caps reasoning tokens with the vLLM, Qwen/SGLang or llama.cpp field name | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | ai/compat_tests "compat: hosts, levels" |
+| M216 | matched | supportsThinkingTokenBudget is an alias for the vLLM budget field | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | serum/models_file_tests "a switch of compat" |
 | M217 | todo | supportsOpenAIGrammarTools sends Lark or regex grammar tools; otherwise they become function tools | models-configuration.md:220 | ai/constrained-sampling | - |
-| M218 | todo | supportsMidConvoSystemMessages sends later system messages in place; otherwise they fold into the first one | models-configuration.md:220 | ai/transcript-tool-changes, ai/providers | requests are right (ai/transcript_tests "request:"); the setting can't be set from a models file yet |
-| M219 | todo | supportsMidConvoToolAdditions lets later system messages introduce tools | models-configuration.md:220 | ai/transcript-tool-changes | as M218 |
-| M220 | todo | supportsStrictMode (default false) sends the strict field on tools | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/cache-retention | - |
-| M221 | todo | cacheControlFormat "anthropic" puts cache markers on the system prompt, last tool and last message text | models-configuration.md:220 | ai/openai-completions-cache-control-format | - |
+| M218 | matched | supportsMidConvoSystemMessages sends later system messages in place; otherwise they fold into the first one | models-configuration.md:220 | ai/transcript-tool-changes, ai/providers | ai/routers_tests "completions: requests, events and replies"; ai/transcript_tests "a host that takes later system messages" |
+| M219 | matched | supportsMidConvoToolAdditions lets later system messages introduce tools | models-configuration.md:220 | ai/transcript-tool-changes | ai/transcript_tests "a host that takes tools in messages" |
+| M220 | matched | supportsStrictMode (default false) sends the strict field on tools | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/cache-retention | ai/compat_tests "compat: hosts, levels"; ai/routers_tests "completions: requests, events and replies" |
+| M221 | matched | cacheControlFormat "anthropic" puts cache markers on the system prompt, last tool and last message text | models-configuration.md:220 | ai/openai-completions-cache-control-format | ai/routers_tests "completions: requests, events and replies" |
 | M222 | matched | sendSessionAffinityHeaders sends session-affinity headers (default only for OpenRouter) | models-configuration.md:220 | ai/openai-completions-prompt-cache | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M223 | matched | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:220 | ai/openai-completions-prompt-cache | side by side with pi, 13,500 random cases; a varied 65 in routers_tests.blood |
 | M224 | todo | promptCacheKeyMode auto, enabled or disabled controls prompt_cache_key | models-configuration.md:220 | ai/openai-completions-prompt-cache, ca/model-registry | - |
@@ -317,7 +317,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M253 | todo | Bedrock supportsStrictMode enables strict tool schemas | models-configuration.md:293 | ai/bedrock-convert-messages | - |
 | M254 | matched | Bedrock supportsReasoningReplay false drops earlier reasoning | models-configuration.md:293 | ai/bedrock-convert-messages | - |
-| M255 | todo | Mistral supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:300 | - | request side done and tested; needs `models.json` to be set |
+| M255 | matched | Mistral supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:300 | - | ai/mistral_tests "requests, events and replies" |
 | M256 | todo | Mistral supportsStrictMode (default false) enables strict tools | models-configuration.md:300 | ai/mistral-tool-schema | - |
 | M257 | todo | Google supportsStrictMode enables validated function calling (detected for Gemini 3 and later) | models-configuration.md:307 | ai/google-shared-convert-tools | - |
 | M258 | matched | Google thinkingConfig sends a thinking level or a token budget | models-configuration.md:307 | ai/google-thinking-level-map | side by side with pi, 10,542 random cases; a varied 174 in google_tests.blood |
@@ -445,8 +445,8 @@ See [README.md](README.md) for how to read and update a row.
 | M350 | todo | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | - |
 | M351 | todo | A project entry replaces the user entry of the same name | mcp.md:30 | ca/mcp-extension | - |
 | M352 | todo | A project entry without command, url or type overrides only enabled, exposure and toolExposure | mcp.md:30 | ca/mcp-extension, mcp/config, ca/config-schemas | - |
-| M353 | todo | A Claude Desktop, Claude Code or Cursor mcpServers entry works unchanged | mcp.md:117, mcp.md:30 | mcp/config | - |
-| M354 | todo | mcp.json accepts "$schema"; unknown fields are kept and only the schema flags them | mcp.md:30 | ca/config-schemas, mcp/config-schema, mcp/config | - |
+| M353 | matched | A Claude Desktop, Claude Code or Cursor mcpServers entry works unchanged | mcp.md:117, mcp.md:30 | mcp/config | mcp/config_tests "files give the servers, settings and complaints" |
+| M354 | matched | mcp.json accepts "$schema"; unknown fields are kept and only the schema flags them | mcp.md:30 | ca/config-schemas, mcp/config-schema, mcp/config | mcp/config_tests "files give the servers, settings and complaints" |
 | M355 | matched | Field command names one executable and args its arguments; neither is parsed by a shell | mcp.md:78, mcp.md:30 | mcp/config, mcp/stdio | Serum: `mcp/settings_tests.blood` |
 | M356 | matched | Field cwd resolves against the session directory, and a leading ~/ expands in command, args and cwd | mcp.md:30 | ca/mcp-extension | test covers home expansion only; Serum: `mcp/settings_tests.blood` |
 | M357 | matched | Field timeout sets the request timeout in seconds (default 60), reset by progress | mcp.md:30 | mcp/client | Serum: `mcp/connection_tests.blood` |
@@ -454,7 +454,7 @@ See [README.md](README.md) for how to read and update a row.
 | M359 | matched | Field enabled false keeps the entry without connecting | mcp.md:30 | ca/mcp-extension | Serum: `serum/mcp_list_tests.blood` |
 | M360 | todo | Field description supplies the server's summary for the prompt, tool search and describeNamespace() | mcp.md:30, mcp.md:218 | ca/suite/agent-session-mcp, mcp/naming | - |
 | M361 | matched | Field type is optional and must be stdio, http or streamable-http; sse is rejected | mcp.md:78 | mcp/config | Serum: `mcp/config_tests.blood` |
-| M362 | todo | env and header values take ${NAME} interpolation or a whole-value !command | mcp.md:78 | ca/resolve-config-value | - |
+| M362 | matched | env and header values take ${NAME} interpolation or a whole-value !command | mcp.md:78 | ca/resolve-config-value | mcp/settings_tests "variables in a setting", "a command as a setting" |
 | M363 | matched | Server names allow letters, digits, _ and -, and names differing only in - and _ conflict | mcp.md:78 | ca/mcp-extension, mcp/config | Serum: `mcp/config_tests.blood` |
 | M364 | matched | Invalid entries are reported and skipped while other servers connect | mcp.md:78 | ca/mcp-extension | Serum: `serum/mcp_list_tests.blood` |
 
@@ -531,7 +531,7 @@ See [README.md](README.md) for how to read and update a row.
 | M416 | matched | Exposure deferred leaves tools undeclared until tool_search loads them | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `tool search: what it finds can be called next, also after leaving, and not where it wasn't found yet` |
 | M417 | matched | Exposure direct declares tools to the model like built-ins | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `serum/mcp_talk_tests.blood` |
 | M418 | matched | Exposure hidden registers tools but makes them unreachable | mcp.md:218 | ca/mcp-extension | Serum: `serum/mcp_talk_tests.blood` |
-| M419 | todo | codemode-deferred is accepted as an alias for codemode | mcp.md:218 | ca/mcp-extension, ca/config-schemas | - |
+| M419 | matched | codemode-deferred is accepted as an alias for codemode | mcp.md:218 | ca/mcp-extension, ca/config-schemas | mcp/config_tests "files give the servers, settings and complaints" |
 | M420 | matched | toolExposure overrides exposure per tool by exact name, then by the first matching * pattern | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: `serum/mcp_talk_tests.blood`, `mcp/config_tests.blood` |
 | M421 | matched | A direct tool with parameter names providers reject is reached from codemode instead, with a notice | mcp.md:218 | mcp/input-schema, ca/suite/agent-session-mcp | Serum: `a direct tool whose arguments providers refuse is left to scripts, and the user is told` |
 | M422 | matched | The system prompt lists servers in an mcp_servers section, appended rather than rewritten when it changes | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: `the prompt names servers whose tools nobody can call now`. Until there is a tool_search, `deferred` servers stand there as `codemode` |
@@ -556,12 +556,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M439 | todo | A run repeats model request, tool calls and results until no tool result or queued message needs another turn | how-pi-works.md:7 | agent/agent-loop, ca/suite/agent-session-prompt | - |
-| M440 | todo | Steering messages enter after the current turn and follow-ups after pending work ends | how-pi-works.md:7 | ca/suite/agent-session-queue, agent/agent | - |
+| M439 | matched | A run repeats model request, tool calls and results until no tool result or queued message needs another turn | how-pi-works.md:7 | agent/agent-loop, ca/suite/agent-session-prompt | agent/agent_loop_tests "should handle tool calls and results" and the ones after it |
+| M440 | matched | Steering messages enter after the current turn and follow-ups after pending work ends | how-pi-works.md:7 | ca/suite/agent-session-queue, agent/agent | agent/agent_loop_tests "should inject queued messages after all tool calls complete", "lets a natural follow-up request satisfy continuation" |
 | M441 | todo | Aborting stops the run and returns queued messages to the editor | how-pi-works.md:7 | - | - |
-| M442 | todo | Requests carry the active branch, the system prompt, tool definitions and skill descriptions | how-pi-works.md:15 | ca/session-manager/build-context, ca/system-prompt | - |
-| M443 | todo | Full skill instructions load only on demand | how-pi-works.md:15 | ca/system-prompt | - |
-| M444 | todo | Prompt templates expand editor input before it becomes a message | how-pi-works.md:15 | ca/suite/agent-session-prompt | - |
+| M442 | matched | Requests carry the active branch, the system prompt, tool definitions and skill descriptions | how-pi-works.md:15 | ca/session-manager/build-context, ca/system-prompt | serum/run_session_tests "a run is saved, and --continue", "a run tells the model of the user's skills"; serum/system_prompt_tests |
+| M443 | matched | Full skill instructions load only on demand | how-pi-works.md:15 | ca/system-prompt | serum/run_session_tests "a run tells the model of the user's skills"; serum/system_prompt_tests |
+| M444 | matched | Prompt templates expand editor input before it becomes a message | how-pi-works.md:15 | ca/suite/agent-session-prompt | serum/run_session_tests "a run tells the model of the user's skills, and a prompt file replaces its name" |
 | M445 | todo | Sessions are JSONL files whose entries have IDs and parents, forming a tree | how-pi-works.md:25 | ca/session-manager/tree-traversal, ca/session-manager/file-operations | - |
 | M446 | todo | Continuing from an earlier entry makes a branch in the same file; forking copies history to a new file | how-pi-works.md:25 | ca/session-manager/tree-traversal, ca/agent-session-branching | - |
 | M447 | todo | Compaction adds a summary that replaces older messages in requests while the originals stay | how-pi-works.md:25 | ca/session-manager/build-context | - |
@@ -585,7 +585,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M457 | matched | Streams text, thinking and tool calls over anthropic-messages | custom-provider.md:168 | ai/anthropic-sse-parsing, ai/stream, ai/anthropic-opus-4-8-smoke | smoke and stream tests are live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
-| M458 | todo | Streams over openai-completions, tolerating null chunks, missing finish reasons and changing tool-call IDs | custom-provider.md:168 | ai/openai-completions-tool-choice, ai/stream | - |
+| M458 | matched | Streams over openai-completions, tolerating null chunks, missing finish reasons and changing tool-call IDs | custom-provider.md:168 | ai/openai-completions-tool-choice, ai/stream | ai/routers_tests "completions: requests, events and replies"; ai/litellm_tests "a chunk that is null", "a provider that changes a call's id" |
 | M459 | matched | Streams over openai-responses and rejects a stream that ends before its terminal event | custom-provider.md:168 | ai/openai-responses-terminal-event, ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M460 | todo | Streams over openai-codex-responses by WebSocket or SSE, reusing sockets and falling back to SSE | - | ai/openai-codex-stream | packages/ai/README.md, Programmatic OAuth provider notes |
 | M461 | matched | Streams over azure-openai-responses | custom-provider.md:168 | ai/azure-openai-base-url, ai/azure-openai-responses-reasoning-replay | Serum: `ai/azure_tests.blood` |
@@ -594,8 +594,8 @@ See [README.md](README.md) for how to read and update a row.
 | M464 | matched | Streams over mistral-conversations | custom-provider.md:168 | ai/mistral-http-transport | Serum: `ai/mistral_tests.blood` |
 | M465 | matched | Streams over bedrock-converse-stream | custom-provider.md:168 | ai/bedrock-raw-stop-reason, ai/bedrock-stream-state | Node only, not in browsers |
 | M466 | todo | Streams over pi-messages, the protocol of Radius and other Pi gateways | - | ai/pi-messages | - |
-| M467 | todo | Parses SSE correctly for any chunking and line ending | - | ai/sse | - |
-| M468 | todo | Tool-call arguments are shown while still partial and parsed fully at the end; malformed final JSON is rejected | custom-provider.md:178 | ai/streaming-json, ai/streaming-tool-arguments, ai/json-parse, ai/openai-responses-partial-json-cleanup | - |
+| M467 | matched | Parses SSE correctly for any chunking and line ending | - | ai/sse | ai/wire_tests |
+| M468 | matched | Tool-call arguments are shown while still partial and parsed fully at the end; malformed final JSON is rejected | custom-provider.md:178 | ai/streaming-json, ai/streaming-tool-arguments, ai/json-parse, ai/openai-responses-partial-json-cleanup | ai/streaming_json_tests; "a tool call that was never finished" in ai/anthropic_tests and ai/responses_tests |
 | M469 | matched | Tool arguments are validated and loosely typed values coerced, with errors listed by path | - | ai/validation, ai/validation-probes | packages/ai/README.md, Validating Tool Arguments; Serum: `agent/validate_args_tests.blood` |
 | M470 | todo | Provider SDKs load only on the first request to their API | - | ai/lazy-module-load, ai/models-entry | packages/ai/README.md, Bundling and Tree Shaking |
 | M471 | todo | A custom fetch can be passed for HTTP requests | - | ai/fetch-option | - |
@@ -610,10 +610,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M478 | todo | Thinking turned off is sent explicitly to models that need it and left out for models that cannot disable it | models.md:114 | ai/anthropic-thinking-disable, ai/google-thinking-disable, ai/mistral-reasoning-mode | e2e parts are live |
+| M478 | matched | Thinking turned off is sent explicitly to models that need it and left out for models that cannot disable it | models.md:114 | ai/anthropic-thinking-disable, ai/google-thinking-disable, ai/mistral-reasoning-mode | "each model is asked as pi asks it, at every level" in ai/hosts_tests, routers_tests and cloudflare_tests; ai/compat_tests "a model that can't stop thinking" |
 | M479 | todo | Claude models that need it use adaptive thinking with an effort value, also on Bedrock and Copilot | - | ai/bedrock-thinking-payload, ai/github-copilot-anthropic, ai/anthropic-force-adaptive-thinking | - |
 | M480 | todo | xhigh works on supporting models and fails on others when called directly | models.md:114 | ai/xhigh | live test |
-| M481 | todo | Claude can think between tool calls | - | ai/interleaved-thinking | live test |
+| M481 | matched | Claude can think between tool calls | - | ai/interleaved-thinking | ai/anthropic_tests "requests, events and replies"; not tried live |
 | M482 | matched | Mistral uses prompt_mode or reasoning_effort depending on the model | - | ai/mistral-reasoning-mode | Serum: `ai/mistral_tests.blood` |
 | M483 | todo | Thinking and its signature are replayed to the same model across turns | - | ai/openai-completions-reasoning, ai/openai-completions-reasoning-details, ai/openai-completions-reasoning-opaque, ai/bedrock-redacted-reasoning, ai/google-thinking-signature, ai/google-shared-signed-empty-blocks, ai/openai-reasoning-replay-e2e, ai/radius-thinking-replay-e2e | two are live |
 | M484 | todo | Pi can show when a provider dropped reasoning from the context, with the reason | - | ca/interactive-mode-assistant-diagnostics, ai/openai-responses-input-transformations | - |
@@ -622,19 +622,19 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M485 | todo | A session can switch provider and model mid-conversation and keep text, tool calls and results | custom-provider.md:214 | ai/cross-provider-handoff, ai/openai-responses-reasoning-replay-e2e | live tests; packages/ai/README.md, Cross-Provider Handoffs |
-| M486 | todo | Another model's thinking is dropped rather than sent as text | - | ai/transform-messages-cross-model-thinking | - |
-| M487 | todo | Tool-call IDs and signatures are normalized for the target provider | - | ai/tool-call-id-normalization, ai/openai-responses-foreign-toolcall-id, ai/transform-messages-copilot-openai-to-anthropic | - |
-| M488 | todo | Tool calls without a result get a synthetic result so the request stays valid | - | ai/tool-call-without-result, ai/transform-messages-copilot-openai-to-anthropic | - |
+| M485 | matched | A session can switch provider and model mid-conversation and keep text, tool calls and results | custom-provider.md:214 | ai/cross-provider-handoff, ai/openai-responses-reasoning-replay-e2e | serum/talk_tests "a conversation goes on at another provider and back"; "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
+| M486 | matched | Another model's thinking is dropped rather than sent as text | - | ai/transform-messages-cross-model-thinking | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
+| M487 | matched | Tool-call IDs and signatures are normalized for the target provider | - | ai/tool-call-id-normalization, ai/openai-responses-foreign-toolcall-id, ai/transform-messages-copilot-openai-to-anthropic | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
+| M488 | matched | Tool calls without a result get a synthetic result so the request stays valid | - | ai/tool-call-without-result, ai/transform-messages-copilot-openai-to-anthropic | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M489 | todo | Responses replay gives text blocks unique IDs and keeps tool-call status and namespaces | - | ai/openai-responses-message-id, ai/openai-responses-tool-call-replay, ai/openai-responses-namespace | - |
-| M490 | todo | Empty or whitespace-only messages are accepted | custom-provider.md:214 | ai/empty | live test |
+| M490 | matched | Empty or whitespace-only messages are accepted | custom-provider.md:214 | ai/empty | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M491 | matched | Empty tool results are sent as "(no tool output)" | - | ai/openai-responses-empty-tool-result, ai/openai-completions-tool-result-images | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M492 | todo | Missing or null message content is treated as empty | - | ai/lax-message-content, ca/suite/lax-message-content | - |
 | M493 | todo | Unknown content blocks are skipped instead of failing the request | - | ai/bedrock-convert-messages | - |
-| M494 | todo | Emoji and unpaired surrogates do not break requests | custom-provider.md:214 | ai/unicode-surrogate | live test |
-| M495 | todo | Tool results can carry images on vision models | custom-provider.md:214 | ai/image-tool-result, ai/openai-responses-tool-result-images, ai/google-shared-image-tool-result-routing | first two are live |
+| M494 | different | Emoji and unpaired surrogates do not break requests | custom-provider.md:214 | ai/unicode-surrogate | Half a character becomes U+FFFD, pi takes it out: serum/talk_tests "half a character". Emoji: "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
+| M495 | matched | Tool results can carry images on vision models | custom-provider.md:214 | ai/image-tool-result, ai/openai-responses-tool-result-images, ai/google-shared-image-tool-result-routing | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M496 | matched | Images in failed Claude tool results are moved after the results | - | ai/anthropic-error-tool-result-images, ai/bedrock-convert-messages | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
-| M497 | todo | Messages must be JSON-serializable, so a conversation can be saved and restored | - | ai/message-types | packages/ai/README.md, Context Serialization |
+| M497 | matched | Messages must be JSON-serializable, so a conversation can be saved and restored | - | ai/message-types | serum/run_session_tests "messages come back from their saved form as they were" |
 | M498 | todo | Text can be read out of string or block content | - | ai/text | library helper |
 
 ## Tool sampling
@@ -652,10 +652,10 @@ See [README.md](README.md) for how to read and update a row.
 | M502 | matched | Transient provider errors are retried with a capped, growing delay; quota and billing errors are not | custom-provider.md:206 | ai/retry, ca/agent-session-retry, ca/suite/agent-session-retry-events | Serum: `serum/retries_tests.blood`, `ai/retry_tests.blood`; `serum run` only so far |
 | M503 | matched | Network drops, DNS failures, WebSocket limits and explicit retry messages count as transient | - | ai/retry, ca/suite/regressions/3317-network-connection-lost-retry, ca/suite/regressions/6904-dns-transport-retry, ca/suite/regressions/12124-websocket-connection-limit-retry, ca/suite/regressions/6019-explicit-provider-retry-message | Serum: `ai/retry_tests.blood` |
 | M504 | todo | Request-level retries honour Retry-After and fail at once when the delay exceeds the limit | - | ai/provider-retry, ai/openai-completions-retry, ai/google-shared-retry, ca/suite/regressions/7572-provider-retry-settings-merge | - |
-| M505 | todo | A context overflow is recognised across providers and leads to compaction and a retry | custom-provider.md:206 | ai/overflow, ai/context-overflow, ca/suite/regressions/request-size-overflow | context-overflow is a live test |
+| M505 | matched | A context overflow is recognised across providers and leads to compaction and a retry | custom-provider.md:206 | ai/overflow, ai/context-overflow, ca/suite/regressions/request-size-overflow | ai/overflow_tests; W206 for the compaction and the retry |
 | M506 | todo | An oversized request (HTTP 413 or provider codes) counts as context overflow | - | ai/github-copilot-request-size-overflow, ai/overflow | - |
 | M507 | todo | Provider error bodies are shown, shortened, instead of a bare status | - | ai/error-body, ai/provider-error-body-passthrough, ai/provider-error-body-regression | - |
-| M508 | todo | The provider's original stop reason is kept, and refusals and content filters become errors | - | ai/openai-completions-raw-stop-reason, ai/mistral-raw-stop-reason, ai/google-raw-stop-reason, ai/bedrock-raw-stop-reason, ai/google-stop-reason-continuation | - |
+| M508 | matched | The provider's original stop reason is kept, and refusals and content filters become errors | - | ai/openai-completions-raw-stop-reason, ai/mistral-raw-stop-reason, ai/google-raw-stop-reason, ai/bedrock-raw-stop-reason, ai/google-stop-reason-continuation | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M509 | todo | Aborting ends the reply as aborted, and the conversation can continue | custom-provider.md:178 | ai/abort | live test; packages/ai/README.md, Continuing After Abort |
 | M510 | todo | A cancelled reply keeps the token counts received so far | - | ai/tokens | live test |
 | M511 | todo | Replies record the response ID and the model that actually served them | - | ai/responseid, ai/openai-completions-response-model | responseid is a live test |

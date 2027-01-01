@@ -892,3 +892,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `--min-expiry 30M` is 30 minutes. pi takes a capital for hours.
   - A mistake in the command line has our usual message and exit code.
   Not here yet: renewing a login, which no provider with accounts here needs.
+
+- **2027-01-01: half a character in text.** JSON can name one half of an emoji (`\ud83d` alone). Serum's text can't hold
+  that, so it becomes U+FFFD (�) when it's read, and every later request has that mark. pi keeps the half and takes it
+  out before it sends a request.
