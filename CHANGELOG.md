@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
+  lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - Pages from `/export` and `export_html` have the colors of the theme, and a theme file can name their backgrounds under `export`.
