@@ -998,3 +998,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   exist is an error, where pi takes any text and turns thinking off. A command without `modelId` says so, where pi looks for
   a model called `undefined`. With a gateway and no model, pi opens a conversation without one. Here `get_available_models`
   and `set_model` work before there is a conversation, and `cycle_model` says that no model was given.
+- 2027-01-01 · `packages/serum/run_key.blood`, `--api-key`: **a key for one run**, from pi's `RuntimeCredentials`. As in pi
+  it goes before every other key, is never saved and doesn't choose between providers. Different on purpose: `LITELLM_MODEL`
+  counts as a model that was named, and with `--api-base` the key is the gateway's. When the gateway has an address and no
+  key, and the model's name starts with another provider's, Serum asks which one is meant. When `--model deepseek/x` names
+  a model that only OpenRouter has, under that whole name, pi gives OpenRouter the key. Serum stops and says so.
+  Until now the gateway got the key whatever model was named.
