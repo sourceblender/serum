@@ -155,13 +155,23 @@ has used: tokens in (↑) and out (↓), from the cache (R) and into it (W), how
 the cache (CH), the cost, and how full the context is. That turns yellow above 70% and red above 90%. Send
 `/session` between responses for the whole list, with the session's file.
 
+### copy and paste
+
+Ctrl+V pastes what is on the clipboard: the paths of files you copied, else a picture, else text. A picture is saved
+as a file in the temporary folder, and its path goes into your prompt. In a command that starts with `!` paths with
+spaces get quotes. Another key goes into `keybindings.json` as `app.clipboard.pasteImage`.
+
+`/copy` copies the last answer. Over SSH it also goes to your own computer, when your terminal can do that (OSC 52) and
+the answer is under 75,000 bytes. `PI_CLIPBOARD_OSC52=1` does the same where serum can't tell that you are far away.
+
+While serum waits for you to sign in somewhere, Ctrl+X copies the address.
+
 ### branch a conversation
 
 Send `/tree` between responses to browse the saved conversation. Type to search,
 use the arrow keys to move, and press Enter to select a point. Alt+Left and
 Alt+Right fold and unfold branches, and Ctrl+O cycles the filters. Shift+L edits
-the selected entry’s label. Ctrl+X copies the entry in terminals with clipboard
-support.
+the selected entry’s label. Ctrl+X copies the whole entry.
 
 Choose whether to summarize the branch you are leaving. Selecting an earlier
 user message brings its prompt back into the editor, where you can edit it
