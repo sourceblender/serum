@@ -322,8 +322,8 @@ See [README.md](README.md) for how to read and update a row.
 | M257 | matched | Google supportsStrictMode enables validated function calling (detected for Gemini 3 and later) | models-configuration.md:307 | ai/google-shared-convert-tools | 1392 requests of pi's, `packages/ai/strict_tests.blood` |
 | M258 | matched | Google thinkingConfig sends a thinking level or a token budget | models-configuration.md:307 | ai/google-thinking-level-map | side by side with pi, 10,542 random cases; a varied 174 in google_tests.blood |
 | M259 | matched | Google requiresToolCallId sends tool call IDs on calls and responses | models-configuration.md:307 | ai/google-shared-gemini3-unsigned-tool-call | side by side with pi, 10,542 random cases; a varied 174 in google_tests.blood |
-| M260 | todo | System One imageInput chooses assets, images or state-image-urls as the image form | models-configuration.md:317, models.md:158 | ai/typesafe-system-one, ai/cloudflare-workers-ai-system-one, ca/model-runtime-classifiers | - |
-| M261 | todo | System One sendImageOptInHeader sends TypeSafe's experimental-image header | models-configuration.md:317 | ai/typesafe-system-one | - |
+| M260 | matched | System One imageInput chooses assets, images or state-image-urls as the image form | models-configuration.md:317, models.md:158 | ai/typesafe-system-one, ai/cloudflare-workers-ai-system-one, ca/model-runtime-classifiers | random requests of pi's, `packages/ai/media_tests.blood`; `serum/media_models_tests.blood` |
+| M261 | matched | System One sendImageOptInHeader sends TypeSafe's experimental-image header | models-configuration.md:317 | ai/typesafe-system-one | the same |
 
 ## Custom providers
 
@@ -660,9 +660,9 @@ See [README.md](README.md) for how to read and update a row.
 | M510 | matched | A cancelled reply keeps the token counts received so far | - | ai/tokens | `stopped_reply_tests.blood`: tokens and cost of the same 43 stops |
 | M511 | matched | Replies record the response ID and the model that actually served them | - | ai/responseid, ai/openai-completions-response-model | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`, replies: the response ID from all three APIs; the served model from Chat Completions and Messages, which the script asserts. From Responses neither program records it |
 | M512 | matched | Output limits are clamped so input plus output fits the context window | - | ai/clamp-max-tokens | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
-| M513 | todo | Branch and compaction summaries use the same auth and base URL as the session | - | ca/suite/regressions/11520-sdk-summary-oauth-auth, ca/suite/regressions/6324-branch-summary-ambient-auth, ca/suite/regressions/6768-copilot-compaction-base-url | - |
+| M513 | matched | Branch and compaction summaries use the same auth and base URL as the session | - | ca/suite/regressions/11520-sdk-summary-oauth-auth, ca/suite/regressions/6324-branch-summary-ambient-auth, ca/suite/regressions/6768-copilot-compaction-base-url | `serum/summary_way_tests.blood`; an address from a Copilot login comes with M122 |
 | M514 | todo | Catalog and management HTTP requests retry a transient failure once within one timeout budget | - | ca/management-http | - |
-| M515 | todo | Compaction uses the settings of the model selected at that moment, including per-model token settings | - | ca/suite/agent-session-compaction-model-overrides | - |
+| M515 | matched | Compaction uses the settings of the model selected at that moment, including per-model token settings | - | ca/suite/agent-session-compaction-model-overrides | serum/summary_way_tests "a summary goes to the model in use, with its key, address, headers and limit"; `settings_tests` |
 
 ## Cache and cost
 
