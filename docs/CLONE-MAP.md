@@ -1547,3 +1547,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T148. Serum routes OSC 8 clicks through its existing web launcher, which accepts
   HTTP and HTTPS only. Pi passes the target to the platform opener. Extension results may
   contain untrusted text, so a link in them cannot launch a local file or custom protocol.
+- 2027-01-01 · `packages/serum/command_line.blood`, `run.blood`, `terminal_chat.blood`: **one command, as in pi**, from pi's
+  `cli/args.ts`, `main.ts`, `cli/initial-message.ts` and `cli/file-processor.ts` at `65caf26a5a`. Plain `serum` is the chat,
+  messages and `@files` follow it, and `-p`, a pipe or `--mode json` answer without one. `chat`, `run`, `rpc` and
+  `list-models` were commands in 0.1.0. They still work as the first word, where pi would take them for a message.
+  - Different: a wrong option, a missing file or no prompt at all exits 2 with a reason. pi exits 1, and without a prompt it
+    ends without a word.
+  - Different: in print mode the messages after one that failed aren't sent. pi sends them.
+  - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
+  - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions, `serum config`, and Tab for
+    other folders in the list of `-r`.

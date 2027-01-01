@@ -12,6 +12,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
+- `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
+- `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
+  `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
+- Leaving the chat prints the command that brings the session back.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
