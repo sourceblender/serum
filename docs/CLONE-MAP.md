@@ -953,6 +953,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `set_follow_up_mode`: **one setting is saved**, from pi's `core/settings-manager.ts` (`persistScopedSettings`). Under a lock,
   on top of what the file says by then. `packages/mcp/json_file.blood` writes it, like the keys and logins. Different on purpose:
   - A mode that doesn't exist is an error. pi reports success and writes it to the file.
-  - When the file can't be written, or isn't valid JSON, that is said on stderr. pi reports success and says nothing. In both
+  - When the file can't be written, or isn't valid JSON, that is said on stderr. pi reports success and doesn't say so. In both
     the mode holds until the program ends, and the file stays as it is.
   - Nothing else in the file changes. pi also turns old names into new ones then (`queueMode`). Serum reads both.
