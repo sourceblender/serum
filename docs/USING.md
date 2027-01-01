@@ -81,6 +81,15 @@ to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
 
+`/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
+system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
+paths with spaces.
+`/export notes.jsonl` saves just the branch you're on, as a session that `--session` opens again. the folder's own
+session file is off limits.
+
+read it before you share it: the page has your prompts, the files serum read and what commands printed. pictures that
+a message links to on the web load when somebody opens it.
+
 The chat takes the same options as `serum run`, such as `--model`, `--thinking`, `--tools`, `--skill` or
 `--system-prompt`. They hold until you close it, also when you open another session. `serum rpc` takes them too.
 
@@ -716,6 +725,16 @@ the prompt has to be an argument. serum doesn't read one from stdin.
 | `130` | you pressed Ctrl-C. other signals give 128 plus their number |
 
 `0` means the model stopped talking. it doesn't mean the model was right. check the work.
+
+### a page of it
+
+`serum rpc` takes `export_html`, and `outputPath` if you care where it goes:
+
+```json
+{"id":1,"type":"export_html","outputPath":"talk.html"}
+```
+
+the reply has the path. during a run it waits for the run to end.
 
 ### every event, as JSON
 

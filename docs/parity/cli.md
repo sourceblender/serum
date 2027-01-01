@@ -58,20 +58,20 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C36 | todo | `/export` saves the session as HTML or JSONL. | usage.md:78 | - | - |
+| C36 | different | `/export` saves the session as HTML or JSONL. | usage.md:78 | - | serum/export_page_tests "export: where it goes", "/export in a chat says where the page is, and isn't sent to the model"; both kinds from the built chat next to pi. It won't write over the open session's own file, which pi does |
 | C37 | todo | `/share` uploads the session and returns a viewer link, to Radius for the organisation when authenticated and otherwise to a private GitHub gist. | usage.md:78 | ca/session-share, ca/export-jsonl-share | Needs the GitHub CLI or a Radius account |
 | C38 | todo | `/import <path>` loads a JSONL session, accepts quoted paths and shows a non-fatal error when the file is missing. | - | ca/interactive-mode-import-command, ca/suite/agent-session-runtime | Imports never overwrite an existing session with the same file name |
-| C39 | todo | HTML export renders skill invocations as separate blocks showing the skill name and user message. | - | ca/export-html-skill-block | - |
-| C40 | todo | HTML export converts OSC 8 terminal links to anchors and drops links with unsafe schemes. | - | ca/export-html-ansi-links | - |
-| C41 | todo | HTML export sanitises Markdown links and images by scheme and escapes session, model and image metadata against script injection. | - | ca/export-html-xss | - |
-| C42 | todo | HTML export renders CJK emphasis correctly next to CJK punctuation. | - | ca/export-html-cjk | - |
-| C43 | todo | HTML export shows total cost including tool and summary usage, matching /session. | - | ca/export-html-cost | - |
-| C44 | todo | HTML export handles session trees deeper than the call stack. | - | ca/export-html-deep-tree | - |
-| C45 | todo | HTML export is a self-contained page with its scripts embedded unchanged. | - | ca/export-html-embedded-scripts | - |
-| C46 | todo | HTML export shows the system prompt and later system updates the way the model received them. | - | ca/export-html-system-messages | - |
-| C47 | todo | HTML export preserves whitespace in plain-text tool output. | - | ca/export-html-whitespace | - |
-| C48 | todo | HTML export uses the active fallback theme when the configured theme is missing, and resolves theme export colours to CSS. | - | ca/suite/regressions/5596-missing-theme-export, ca/theme-export | - |
-| C49 | todo | HTML export renders calls to MCP tools that are not registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
+| C39 | matched | HTML export renders skill invocations as separate blocks showing the skill name and user message. | - | ca/export-html-skill-block | serum/export_page_tests "export page: what pi's tests look for in its script and styles"; the same page elements as pi in a browser |
+| C40 | matched | HTML export converts OSC 8 terminal links to anchors and drops links with unsafe schemes. | - | ca/export-html-ansi-links | serum/export_ansi_tests "export: links of the terminal become links of the page", "export: unsafe links and other codes of the terminal are left out" |
+| C41 | matched | HTML export sanitises Markdown links and images by scheme and escapes session, model and image metadata against script injection. | - | ca/export-html-xss | serum/export_page_tests "export page: nothing that was said becomes part of the page", "export page: only links with schemes that are fine stay links"; also in a browser. Three more places are escaped than in pi, see CLONE-MAP |
+| C42 | matched | HTML export renders CJK emphasis correctly next to CJK punctuation. | - | ca/export-html-cjk | serum/export_page_tests "export page: emphasis next to Chinese and Japanese punctuation" |
+| C43 | matched | HTML export shows total cost including tool and summary usage, matching /session. | - | ca/export-html-cost | serum/export_page_tests "export page: the cost is what the provider said, and everything that cost counts" |
+| C44 | matched | HTML export handles session trees deeper than the call stack. | - | ca/export-html-deep-tree | serum/export_page_tests "export page: a conversation deeper than the call stack" |
+| C45 | different | HTML export is a self-contained page with its scripts embedded unchanged. | - | ca/export-html-embedded-scripts | serum/export_page_tests "export page: everything is in it once, unchanged"; the libraries are, but pi's own script has three values escaped that pi puts in as they are |
+| C46 | matched | HTML export shows the system prompt and later system updates the way the model received them. | - | ca/export-html-system-messages | serum/export_page_tests "export page: what the system said is shown the way the model got it" |
+| C47 | matched | HTML export preserves whitespace in plain-text tool output. | - | ca/export-html-whitespace | serum/export_ansi_tests; serum/export_page_tests "export page: what pi's tests look for in its script and styles" |
+| C48 | todo | HTML export uses the active fallback theme when the configured theme is missing, and resolves theme export colours to CSS. | - | ca/suite/regressions/5596-missing-theme-export, ca/theme-export | Serum has no themes yet. Until then the page has pi's dark and light colors and follows the system |
+| C49 | matched | HTML export renders calls to MCP tools that are not registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | serum/export_page_tests "export page: calls of MCP tools have the names of their servers" |
 
 ## Command line
 
@@ -372,7 +372,7 @@ See [README.md](README.md) for how to read and update a row.
 | C277 | todo | `abort_bash` stops running bash commands. | rpc-commands.md:511 | ca/suite/agent-session-bash-persistence | Tested at session level only |
 | C278 | todo | `get_session_stats` returns message counts, tokens and cost for the whole session, including tools and summaries. | rpc-commands.md:526 | ca/rpc, ca/agent-session-stats | - |
 | C279 | todo | `get_session_stats` gives contextUsage, with null tokens and percent right after compaction. | rpc-commands.md:526 | ca/agent-session-stats | - |
-| C280 | todo | `export_html` writes the session to HTML at an optional outputPath and returns the path. | rpc-commands.md:569 | ca/rpc | rpc.test.ts needs an Anthropic key |
+| C280 | matched | `export_html` writes the session to HTML at an optional outputPath and returns the path. | rpc-commands.md:569 | ca/rpc | serum/export_page_tests "RPC export_html writes the page and says where"; rpc.test.ts needs an Anthropic key |
 | C281 | todo | `switch_session` loads another session file and reports cancelled when an extension blocks it. | rpc-commands.md:592 | ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/model-fallback-diagnostic, ca/suite/agent-session-runtime | - |
 | C282 | todo | `fork` branches from a user message, returns its text and reports cancelled when blocked. | rpc-commands.md:610 | ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
 | C283 | todo | `clone` copies the active branch into a new session. | rpc-commands.md:638 | ca/rpc-client-clone, ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
