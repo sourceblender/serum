@@ -1,0 +1,155 @@
+/// serum — the commands that the user runs in a chat with `!` and `!!` (pi `modes/interactive/interactive-mode.ts`
+/// `handleBashCommand`, `components/bash-execution.ts`).
+namespace serum
+
+/// How many lines of the output are there until the user asks for all.
+const SHELL_PREVIEW: u64 = 20
+
+/// What `text` asks to run, and whether the model is to hear nothing of it. A `!` alone is a prompt like any other.
+fn typed_command(text: str) -> Option<(str, bool)> {
+    if !text.starts_with("!") { return .None }
+    let hidden = text.starts_with("!!")
+    let command = text[if hidden { 2u64 } else { 1u64 }..text.len()].trim()
+    if command.is_empty() { .None } else { .Some((command.clone(), hidden)) }
+}
+
+/// For a task of its own: what it shows goes to the one that waits for it.
+layer Show.Sent(out: std.sync.Sink<TalkEvent>): Show {
+    fn show(event: TalkEvent) {
+        let _ = out.try_send(event.clone())
+    }
+}
+
+/// Runs it until it's over or stopped, and keeps what it came to.
+fn Talk.run_typed(mut t: Talk, command: str, hidden: bool, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let asked = Obj {}
+    asked.set("command", json_string(command))
+    asked.set("excludeFromContext", "$hidden")
+    let value = std.json.Value.parse(asked.text()) catch { std.json.Bad { .. } => std.json.Value.Null }
+    let request = RpcRequest { id: .None, command: "bash", value }
+    let (extensions, shell, folder) = (t.extensions.clone(), t.shell.clone(), t.place.cwd.clone())
+    Show.show(TalkEvent.ShellStart { command: command.clone(), hidden })
+    let run = interrupt.run.share()
+    defer run.close()
+    let stop = run.token()
+    let said = std.sync.Channel.unbounded<TalkEvent>()
+    let sink = said.sink()
+    let went = scope {
+        let working = fork {
+            let went = provide { Show.Sent(sink) } {
+                try user_command(request, extensions, shell, folder, stop) { text =>
+                    let _ = sink.try_send(TalkEvent.ShellText { text: text.clone() })
+                }
+            }
+            std.sync.Channel.close(said)
+            went
+        }
+        loop {
+            if said.is_closed() && said.len() == 0 { break }
+            t.record.save_notes(extensions)
+            interrupt.look()
+            if said.recv_timeout(LOOK_NS) is .Ok(event) { Show.show(event) }
+            while said.try_recv() is .Ok(event) { Show.show(event) }
+        }
+        std.tasks.Task.join_ok(move working)
+    }
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move said)
+    match went {
+        .Ok(result) => {
+            Show.show(TalkEvent.ShellEnd { result: result.clone() })
+            t.keep_shell(request, result, mut interrupt)
+        },
+        .Err(serum.agent.ToolError { message }) => {
+            Show.show(TalkEvent.ShellEnd { result: std.json.Value.Null })
+            Show.show(TalkEvent.Trouble { message: "The command failed: $message" })
+        },
+    }
+    Show.show(TalkEvent.Settled { aborted: interrupt.stopped })
+}
+
+pub struct TranscriptShell {
+    pub command: str,
+    /// The model hears nothing of it.
+    pub hidden: bool = false,
+    pub output: str = "",
+    pub running: bool = true,
+    /// What it came to, like a saved one. Null when it couldn't run.
+    pub result: std.json.Value = std.json.Value.Null,
+}
+
+/// A command from a saved session.
+fn saved_shell(value: std.json.Value) -> TranscriptShell {
+    TranscriptShell { command: saved_text(value, "command"), hidden: saved_flag(value, "excludeFromContext"), output: saved_text(value, "output"), running: false, result: value.clone() }
+}
+
+fn ChatTranscript.add_shell(mut chat: ChatTranscript, command: str, hidden: bool) {
+    chat.shell_row = chat.rows.len()
+    chat.rows.push(TranscriptRow.Shell(TranscriptShell { command: command.clone(), hidden }))
+}
+
+/// More of the output. What is far above the end is never shown, so it goes.
+fn ChatTranscript.shell_text(mut chat: ChatTranscript, text: str) {
+    chat.change_shell { shell =>
+        shell.output.push(text)
+        if shell.output.len() > serum.tools.DEFAULT_MAX_BYTES * 4 {
+            let from = shell.output.floor_char_boundary(shell.output.len() - serum.tools.DEFAULT_MAX_BYTES * 2)
+            shell.output = shell.output[from..shell.output.len()].clone()
+        }
+    }
+}
+
+fn ChatTranscript.end_shell(mut chat: ChatTranscript, result: std.json.Value) {
+    chat.change_shell { shell =>
+        shell.running = false
+        if saved_field(result, "output").is_some() { shell.output = saved_text(result, "output") }
+        shell.result = result.clone()
+    }
+}
+
+priv fn ChatTranscript.change_shell(mut chat: ChatTranscript, change: |mut TranscriptShell| -> ()) {
+    let row = chat.rows.replace(chat.shell_row, TranscriptRow.Note("")) catch { std.NotFound => return }
+    if row is .Shell(shell) {
+        let next = shell.clone()
+        change(mut next)
+        row = TranscriptRow.Shell(next)
+    }
+    let _ = chat.rows.replace(chat.shell_row, row) ?? return
+}
+
+/// The command, the end of its output, and how it went. With `expanded` there's as much output as the model gets.
+fn append_shell(mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, shell: TranscriptShell, width: u64, expanded: bool) {
+    paint_lines(mut lines, mut painted, "$$ ${shell.command}", width, tui.Style { bold: true, dim: shell.hidden })
+    let kept = serum.tools.truncate_tail(shell.output, serum.tools.TruncationOptions {})
+    let all = if kept.content.is_empty() { [] } else { kept.content.lines() }
+    let over = if !expanded && all.len() > SHELL_PREVIEW { all.len() - SHELL_PREVIEW } else { 0u64 }
+    let rows: Vec<str> = []
+    append_chat_lines(mut rows, std.text.join(all.slice(over, all.len()), "\n"), width)
+    let first = if !expanded && rows.len() > SHELL_PREVIEW { rows.len() - SHELL_PREVIEW } else { 0u64 }
+    for row in rows.slice(first, rows.len()) { paint_line(mut lines, mut painted, row, tui.Style { dim: true }) }
+    if shell.running {
+        lines.push("Running… Ctrl+C to cancel")
+        return
+    }
+    if over > 0 { lines.push("… ($over more lines · Ctrl+O to expand)") }
+    else if first > 0 { lines.push("… (more above · Ctrl+O to expand)") }
+    let code = (saved_field(shell.result, "exitCode") ?? std.json.Value.Null).as_i64() ?? 0
+    if saved_flag(shell.result, "cancelled") { lines.push("(cancelled)") }
+    else if code != 0 { lines.push("(exit $code)") }
+    if saved_flag(shell.result, "truncated") || kept.truncated {
+        let (path, why) = (saved_text(shell.result, "fullOutputPath"), saved_text(shell.result, "fullOutputError"))
+        let note = if !path.is_empty() { "Output truncated. Full output: $path" } else if !why.is_empty() { "Output truncated. Could not save the full output: $why" } else { "Output truncated" }
+        append_chat_lines(mut lines, note, width)
+    }
+}
+
+priv fn paint_lines(mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, text: str, width: u64, style: tui.Style) {
+    let rows: Vec<str> = []
+    append_chat_lines(mut rows, text, width)
+    for row in rows { paint_line(mut lines, mut painted, row, style) }
+}
+
+priv fn paint_line(mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, text: str, style: tui.Style) {
+    painted.push((lines.len(), RenderLine { text: text.clone(), spans: [RenderSpan { text: text.clone(), style }] }))
+    lines.push(text.clone())
+}

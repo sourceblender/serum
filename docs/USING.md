@@ -72,6 +72,10 @@ the draft. Press Ctrl+C twice within half a second to close.
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 
+Start a prompt with `!` to run a shell command yourself, like `!git status`. The model sees the command
+and its output with your next prompt. With `!!` it doesn't. Esc or Ctrl+C stops the command, and Ctrl+O shows
+all of a long output.
+
 Sessions are saved by default. Use `serum chat -c` to resume the latest session in
 this folder, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
@@ -342,6 +346,19 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
+
+`user_bash` gets the shell commands that you run yourself, with `!` in the chat or over RPC. Say what came of it, run it somewhere else, or return nothing
+and it runs here:
+
+```ts
+pi.on("user_bash", ({ command }) => {
+  if (command === "deploy") return { result: { output: "not on a friday", exitCode: 1, cancelled: false, truncated: false } };
+  return { operations: { exec: (line, cwd, { onData, signal }) => onTheServer(line, { onData, signal }) } };
+});
+```
+
+`exec` passes output on with `onData` and returns `{ exitCode }`. if the handler breaks, or returns something else, the command
+doesn't run.
 
 you can also switch tools at any other time, even from inside a tool:
 
@@ -861,6 +878,16 @@ look at the conversation whenever you like. these are answered at once, also whi
 | `get_fork_messages` | what you said, with the entries to go back to |
 | `get_last_assistant_text` | the last reply |
 | `get_commands` | what can be typed after a slash: commands of extensions, prompt files and skills, and where each is from |
+
+`bash` runs a shell command for you, at once, whatever else goes on:
+
+```json
+{"id":4,"type":"bash","command":"git status --short"}
+```
+
+what it prints arrives as `bash_execution_update` events, with the `id` of your request. the reply has all of it, or the end when
+it's long and a file with the rest, and the exit code. the model sees the command with your next prompt, unless you say
+`"excludeFromContext": true`. `abort_bash` stops every command that is running. `abort` leaves them alone.
 
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
