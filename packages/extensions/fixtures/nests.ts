@@ -36,10 +36,13 @@ export default function (pi: any) {
 	add("lonely", "codemode", busy, { executionMode: "sequential" });
 	// A call of its own doesn't wait for it to end.
 	add("nested_lonely", "codemode", async (_id: string, _args: any, _signal: any, _update: any, ctx: any) => text((await ctx.executeTool("lonely")).result.content[0].text), { executionMode: "sequential" });
-	add("slow", "codemode", async (_id: string, _args: any, signal: any) => {
+	const slow = async (_id: string, _args: any, signal: any) => {
 		for (let i = 0; i < 400 && !signal.aborted; i++) await wait(10);
+		heard.push(signal.aborted ? "slow stopped" : "slow ended");
 		return text(signal.aborted ? "stopped" : "ended");
-	});
+	};
+	add("slow", "codemode", slow);
+	add("slow_alone", "codemode", slow, { executionMode: "sequential" });
 	let late: any;
 	const ways: any = {
 		async plain({ tools, executeTool }: any) {
@@ -60,12 +63,21 @@ export default function (pi: any) {
 			const all = async (name: string) => { most = 0; await Promise.all([1, 2, 3].map(() => executeTool(name))); return `${name} ${most}`; };
 			return [await all("busy"), await all("lonely"), (await executeTool("nested_lonely")).result.content[0].text];
 		},
-		async left({ executeTool }: any) { executeTool("slow"); await executeTool("half", { n: 3 }); executeTool("half", { n: 4 }); return ["left them"]; },
+		async left({ executeTool }: any) { executeTool("slow"); await executeTool("half", { n: 3 }); return ["left them"]; },
 		async signal({ executeTool }: any) {
 			const stop = new AbortController();
 			setTimeout(() => stop.abort(), 50);
 			const first = await executeTool("slow", {}, { signal: stop.signal }), second = await executeTool("half", { n: 4 }, { signal: stop.signal });
 			return [first.result.content[0].text, second.result.content[0].text, second.durationMs === undefined];
+		},
+		async waits({ executeTool }: any) {
+			const first = new AbortController(), second = new AbortController();
+			const running = executeTool("slow_alone", {}, { signal: first.signal });
+			setTimeout(() => second.abort(), 50);
+			// It waits for the first to end, and stops doing so.
+			const waiting = await executeTool("lonely", {}, { signal: second.signal });
+			first.abort();
+			return [waiting.result.content[0].text, (await running).result.content[0].text];
 		},
 		async fails({ executeTool }: any) { await executeTool("half", { n: 6 }); throw new Error("outer broke"); },
 		async direct({ tools }: any) {

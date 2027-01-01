@@ -807,8 +807,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `getAllTools` says `hidden` for an exposure that doesn't exist. pi repeats the word, and nobody can call it either.
   - A tool that an extension gives a server's name, or the name `codemode` or `tool_search`, is the extension's, as in pi.
     pi also warns that its own `codemode` or `tool_search` wasn't loaded then.
-  Not here yet: `prepareLoadout`, `directCallError`, `reachesTools`, `ctx.executeTool` and `ctx.tools`, so an extension
-  can't write a tool like `codemode` of its own.
+  Not here yet: `prepareLoadout`, `directCallError` and `reachesTools`, so an extension can't write a tool like
+  `codemode` of its own.
+- 2027-01-01 — **tools that call tools** (`packages/serum/nested_calls.blood`; pi `core/nested-tool-calls.ts` and
+  `_executeNestedToolCall` in `core/agent-session.ts`): `ctx.executeTool` and `ctx.tools`. A script's calls go the same
+  way, so their events and their record are the same. One loop around the model's call serves all those below it,
+  however deep. Ten conversations were compared with pi 1.12.0. Different:
+  - A call that a tool left behind is stopped when the tool is done, and the reply goes on once it has stopped. In pi it
+    runs on beside the reply. The record says `unfinished` in both.
+  - Calls that start side by side may reach `tool_call` in another order than they were made.
+  - A tool that is over can't call others with the `ctx` it kept. It gets an error as the result.
+  - A server that comes while a tool runs can be called at once, but is in `ctx.tools` only from the next request on.
 - 2027-01-01 — `tool_search` (`packages/serum/tool_search.blood`; pi `extensions/tool-search/tool.ts` and
   `ensureDiscoveryActive` in `extensions/mcp/index.ts`): the model finds tools it wasn't offered, and has them from its
   next request on. Tools can now change in the middle of a reply, which pi does in `prepareNextTurnWithContext`
