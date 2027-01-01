@@ -1139,7 +1139,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi also starts without a model, and picks one after the first login. Serum's chat needs one to start, so the
     first login is `serum auth login`.
   - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
-  - Not here yet: the providers' state in the list, and completing a provider's name.
+  - Not here yet: completing a provider's name.
+- 2027-01-01 · How each provider stands in those lists: `packages/serum/login_states.blood`, from pi's
+  `modes/interactive/components/oauth-selector.ts` and `getProviderAuthStatus` in `core/model-runtime.ts`. With the same
+  files and variables, 17 rows for keys and 2 for accounts said the same in a terminal as in pi 1.12.0, but for what's below.
+  - Different: pi calls a key or command of `models.json` `models_json_key` and `models_json_command`, and one of an extension
+    `fallback`. Here they're `models.json key`, `models.json command`, and `extension key` or `extension command`.
+  - Different: a saved `$NAME` that isn't set counts as a key that did not resolve. Pi uses the provider's own variable then, if
+    that's set, and says `✓ stored`. Here a saved key never gives way to another one.
+  - Different: saved commands run side by side and get ten seconds each, and only those of the providers that are listed run.
 - 2027-01-01, `serum mcp add` and `remove`: `packages/serum/mcp_add.blood` and `JsonFile.set_within`, from `cli.ts` and
   `config.ts` in pi's `extensions/mcp`. Forty command lines and files wrote the same bytes with pi 1.12.0 and here,
   tabs included, apart from these differences:
@@ -1353,7 +1361,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   same as Node's `Intl.Segmenter` in 2.6 million texts), words and an `EventEmitter`. It starts when an extension first asks for it.
   `test_data/pi_tui.txt` is what pi 1.12.0 draws for 399 random cases, and Serum's is the same.
   - Different: Chinese, Japanese, Thai, Lao, Khmer and Burmese words need a dictionary, so each character counts as one.
-  - Different: the terminal shows no pictures.
   - Not there yet: pi's `CustomEditor` and its other components.
 - 2027-01-01 · `packages/extensions/drawing.blood`, **rows of the chat that extensions draw**, from pi's `ToolExecutionComponent`,
   `CustomMessageComponent`, `CustomEntryComponent` in `modes/interactive/components/` and `resolveToolRenderers` in
@@ -1745,6 +1752,24 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
   confirmations. Serum keeps No as the default and requires the Yes label to be visible
   before a mouse click can accept it. Hidden answer fields expose no cursor targets.
+- 2027-01-01 · `packages/serum/bug_report.blood`, `redaction.blood` and `crash_log.blood`: **`/bug` and the crash log**, adapted
+  from `bug.blood` and `crash.blood` of pi-blood at `29ad5c4`, and from pi's `core/bug-report.ts`, `core/crash-log.ts` and
+  `modes/interactive/bug-report.ts` at `65caf26a5a`.
+  - Different: pi can upload a report to its developers. Serum saves a zip file, which only its owner can read, and sends nothing.
+  - Different: a Blood program can't catch its own crash. Each chat holds the lock of a file in `open/` of the agent folder, and
+    the next start takes a file that nobody holds for a chat that crashed or was killed. So a power cut counts too, and there's
+    no stack and no extension to name.
+  - Different: the crash log is emptied once a report with it is saved.
+  - Different: without the transcript a report leaves out the words of errors, and the folder and session of a crash, since a
+    provider can quote the conversation in them. Pi includes them.
+  - Different: when a model wrote the summary, Serum says at the end too that the conversation was sent to it.
+- 2027-01-01 · `packages/serum/debug_log.blood`: **the debug log of `/debug`, and why everything is drawn again**, from pi's
+  `handleDebugCommand` and `tui-main-screen.ts` at `65caf26a5a`.
+  - Different: `/debug` writes `serum-debug.log`, which only its owner can read. Its rows are plain text, where pi's have their color
+    codes. The messages come from the session's file, so an unsaved session has none there.
+  - Different: pi also notes redraws for lines that changed above the screen. Serum has the whole screen to itself, so only the first
+    drawing and a new size count. Rows can't be too wide either (pi's crash dump), since the grid of cells cuts them.
+  - Not there yet: `PI_TUI_WRITE_LOG`. Blood's `tui` writes to the terminal itself and gives nobody a copy.
 - 2027-01-01 · `packages/serum/clipboard.blood` and `clipboard_paste.blood`: **copying to and pasting from the clipboard**,
   from pi's `utils/clipboard.ts`, `clipboard-command.ts`, `clipboard-image.ts`, `wsl.ts`, `components/auth-url.ts` and
   `handleClipboardPaste` at `65caf26a5a`, by way of pi-blood's `clipboard.blood`, `images.blood` and `tui.blood` at
@@ -1772,8 +1797,20 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a terminal that answers that it has all colors gets them, also if its variables don't say so, such as over SSH.
     pi only goes by the variables. `terminal.trueColor` and `PI_TRUE_COLOR` still turn them off.
   - Different: `NO_COLOR` and `TERM=dumb` stay without colors.
-  - Not there yet: pictures. `terminal.images`, `terminal.showImages`, `terminal.imageWidthCells` and `PI_IMAGE_PROTOCOL` are
-    read for them.
+- 2027-01-01 · `packages/serum/terminal_pictures.blood` and `chat_pictures.blood`: **pictures in the results of tools**, from
+  pi's `tui/src/terminal-image.ts`, `components/image.ts`, `tui-alt-screen.ts` and the images of `tool-execution.ts` at
+  `65caf26a5a`, adapted from pi-blood's `term_image.blood` and `screen_image.blood` at `29ad5c4`. Kitty's protocol in the
+  chat, as in pi's fullscreen, and the line `[Image: [image/png] 200x100]` elsewhere. Kitty and iTerm2 both get the
+  pictures when the chat is left and the conversation is printed.
+  - Different: Blood's renderer knows only text, so pictures follow in a write of their own right after the frame, and are
+    placed once more after the next one. pi writes both at once.
+  - Different: pi cuts a picture where a menu or panel begins. Serum's panels take the whole screen, so it hides it.
+  - Different: where pictures aren't shown the line is always there. pi has it for `read` once the row is expanded.
+  - Different: data that isn't base64 of a picture that can be read never reaches the terminal. Of what an extension's `Image`
+    writes only size and data are taken, and other Kitty commands are dropped. What the file holds counts, not its type.
+  - Different: the size of a cell is asked again after the window changed.
+  - Not there yet: pictures between the text in iTerm2, which pi has only in its regular mode (T141), and pictures that aren't
+    PNG in an extension's own `Image`. Those are a line of text.
 - 2027-01-01 · `packages/environ`: `--agent-dir` and `--offline`, from pi's `cli/agent-dir-arg.ts` and `main.ts` in 1.12.0. Like
   in pi they set environment variables, so the programs that Serum starts follow them. Blood can't set one, so a few lines
   of C call `setenv` before anything else runs.
@@ -1803,6 +1840,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: in a package whose list is empty (`"extensions": []`, so none is on), turning one file on leaves the others off.
     pi writes only that file, which turns the others on too. Serum writes `"!**"` before it.
   - Different: clicks and the wheel work, without a terminal it's refused, and there are no lines above and below.
+  - Not there yet: built-in extensions in the list. What pi has as those (MCP, code mode, tool search and llama.cpp) is part of Serum.
+- 2027-01-01 · `packages/serum/program_resume.blood`: **how a terminal brings a session back**, from pi's
+  `program-resume-reporter.ts`, the `resumeFlags` of `cli/args.ts` and `program-resume.ts` of its `tui`, at `65caf26a5a`. Adapted
+  from [pi-blood's `program.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/program.blood) at `29ad5c4`.
+  - Different: flags are also repeated when they're typed as `--tools=read`, `-tread` or `-ct read`, which pi doesn't take.
+  - Not there yet: telling it again after Ctrl+Z.
 - 2027-01-01 · `packages/serum/extension_options.blood` and `registerFlag` in `packages/extensions/runtime.blood`: **options that
   extensions add to the command line**, from pi's `cli/args.ts`, `core/agent-session-services.ts` and `core/extensions/loader.ts`
   in the npm package of 1.12.0. The tests want what pi answers to the same extension and words.
