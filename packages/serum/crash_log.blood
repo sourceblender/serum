@@ -1,0 +1,166 @@
+/// What ended Serum unexpectedly, for the next start and for `/bug`: `crashes.json` in the agent folder (pi
+/// `core/crash-log.ts`, adapted from pi-blood's `crash.blood`).
+///
+/// A program in Blood can't catch its own crash. So each chat leaves a file in `open/` for as long as it runs, and holds its
+/// lock. The system lets go of a lock when its program ends, however that ends. A file that nobody holds is of a chat that
+/// ended without a word.
+namespace serum
+
+const MOST_CRASHES: u64 = 5
+const CRASH_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000
+
+/// pi's names for how it ended.
+const CRASHED: str = "uncaught_exception"
+const FAILED: str = "fatal_error"
+const TERMINAL_LOST: str = "terminal_lost"
+
+/// As when the terminal says that it closes, which is a signal.
+const LOST_TERMINAL_CODE: u8 = 129
+
+const WITHOUT_A_WORD: str = "it crashed, or something killed it"
+
+fn crash_file(folder: str) -> str { std.path.join(folder, "crashes.json") }
+
+/// The records, the oldest first. Without any that make no sense.
+fn read_crashes(folder: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    let all = std.json.Value.parse(std.sys.Fs.read_text(crash_file(folder)) ?? "[]") ?? return []
+    let out: Vec<std.json.Value> = []
+    for i in 0..all.len() {
+        let .Some(one) = all.at_view(i) else { continue }
+        if serum.sessions.time_ms(saved_text(one, "timestamp")).is_some() && serum.ai.field_text(one, "message").is_some() { out.push(one.to_owned()) }
+    }
+    out
+}
+
+/// Nothing is said when that doesn't work: whoever calls it has worse trouble already.
+fn write_crashes(folder: str, crashes: Vec<std.json.Value>) needs { std.sys.Fs } {
+    let text = std.json.format_pretty(json_array(crashes.map { one => one.encode() })) ?? return
+    let _ = try std.sys.Fs.write_atomic(crash_file(folder), std.bytes.of_str("$text\n"))
+}
+
+/// The newest ones are kept.
+fn record_crash(folder: str, kind: str, message: str, session: str, cwd: str, at_ms: i64) needs { std.sys.Fs } {
+    let one = Obj {}
+    one.set("timestamp", json_string(serum.sessions.iso_time(at_ms)))
+    one.set("version", json_string(VERSION))
+    one.set("kind", json_string(kind))
+    one.set("message", json_string(message))
+    one.set("stack", "null")
+    one.set("sessionFile", if session.is_empty() { "null" } else { json_string(session) })
+    one.set("cwd", json_string(cwd))
+    let all = read_crashes(folder)
+    all.push(std.json.Value.parse(one.text()) ?? return)
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    write_crashes(folder, all.slice(all.len() - std.num.min<u64>(all.len(), MOST_CRASHES), all.len()))
+}
+
+/// The newest record of this week that the user hasn't heard of. After this all count as heard of.
+fn take_new_crash(folder: str, now_ms: i64) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let all = read_crashes(folder)
+    let new = all.filter { one => !saved_flag(one, "notified") && now_ms - (serum.sessions.time_ms(saved_text(one, "timestamp")) ?? 0) <= CRASH_AGE_MS }
+    if new.is_empty() { return .None }
+    write_crashes(folder, all.map { one => serum.mcp.with_member(one, "notified", .Some(std.json.Value.Bool { value: true })) })
+    .Some(new[new.len() - 1].clone())
+}
+
+fn clear_crashes(folder: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(crash_file(folder))
+}
+
+/// What the next start says of it.
+fn crash_notice(crash: std.json.Value) -> str needs { std.sys.Clock } {
+    let (at, why) = (when_it_was(serum.sessions.time_ms(saved_text(crash, "timestamp")) ?? 0), saved_text(crash, "message"))
+    match saved_text(crash, "kind") {
+        "terminal_lost" => "Serum exited on $at because its terminal went away ($why). Use /resume to continue that session.",
+        "uncaught_exception" => "Serum ended unexpectedly on $at: $why. If it was a crash, /bug makes a report of it.",
+        _ => "Serum crashed on $at ($why). Run /bug to report it. The crash details are in the report if you include the transcript.",
+    }
+}
+
+/// Keeps what made the chat fail, and says it. Gives the exit code.
+fn say_failure(error: std.sys.IoError, cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let why = "${if error.path.is_empty() { "" } else { "${error.path}: " }}${error.kind.message()}"
+    record_crash(agent_dir() ?? "", FAILED, why, "", cwd, serum.agent.now_ms())
+    std.sys.Stdio.eprintln("serum: $why\nTo report this crash, start serum again in the same folder and run /bug.")
+    1
+}
+
+/// On the user's own clock.
+fn when_it_was(at_ms: i64) -> str needs { std.sys.Clock } {
+    let at = std.time.Timestamp { ns: at_ms * 1_000_000 }
+    let here = std.time.local(at) ?? std.time.utc(at)
+    std.time.format_civil(here, "%Y-%m-%d %H:%M")
+}
+
+// ---------------------------------------------------------------------------
+// Chats that are open
+// ---------------------------------------------------------------------------
+
+/// The file that stands for this chat while it runs.
+linear struct OpenChat {
+    path: str,
+    held: std.sys.Fs.Lock,
+}
+
+/// `None` when such a file can't be written. Then a crash goes unnoticed.
+fn OpenChat.enter(folder: str, session: str, cwd: str) -> Option<OpenChat> needs { std.sys.Fs, std.sys.Random } {
+    let open = std.path.join(folder, "open")
+    let id = std.enc.hex_str(std.sys.Random.bytes(8) ?? return .None)
+    let path = std.path.join(open, id)
+    let _ = try std.sys.Fs.make_dir_all(open)
+    // Held before it's there, so that nobody takes it for one that was left behind.
+    let lock = std.sys.Fs.try_lock_path(path) ?? return .None
+    let .Some(held) = move lock else { return .None }
+    let about = Obj {}
+    about.set("sessionFile", json_string(session))
+    about.set("cwd", json_string(cwd))
+    let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(about.text()))
+    .Some(OpenChat { path, held: move held })
+}
+
+fn OpenChat.leave(move chat: Option<OpenChat>) needs { std.sys.Fs } {
+    let .Some(OpenChat { path, held }) = move chat else { return }
+    forget_open_chat(path)
+    std.sys.Fs.Lock.release(move held)
+    let _ = try std.sys.Fs.remove(lock_beside(path))
+}
+
+/// Where its file is. Empty when there is none.
+fn OpenChat.path_of(chat: Option<OpenChat>) -> str { if chat is .Some(open) { open.path.clone() } else { "" } }
+
+/// From here on its end is no surprise.
+fn forget_open_chat(path: str) needs { std.sys.Fs } {
+    if !path.is_empty() { let _ = try std.sys.Fs.remove(path) }
+}
+
+fn lock_beside(path: str) -> str { std.path.join(std.path.parent(path) ?? "", ".${std.path.file_name(path) ?? ""}.lock") }
+
+/// Records the chats that ended without a word since somebody last looked.
+fn find_ended_chats(folder: str) needs { std.sys.Fs } {
+    let open = std.path.join(folder, "open")
+    let files = std.sys.Fs.list(open) catch { std.sys.IoError { .. } => return }
+    for file in files {
+        if file.name.starts_with(".") { continue }
+        let path = std.path.join(open, file.name)
+        let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => continue }
+        let .Some(held) = move lock else { continue }
+        // Another Serum may have been here in the meantime.
+        if changed_ms(path) is .Some(opened) {
+            let about = std.json.Value.parse(std.sys.Fs.read_text(path) ?? "") ?? std.json.Value.Null
+            let session = saved_text(about, "sessionFile")
+            // Nobody knows when it ended. It was after the last thing it saved.
+            let saved = changed_ms(session)
+            if saved.is_none() { session = "" }
+            record_crash(folder, CRASHED, WITHOUT_A_WORD, session, saved_text(about, "cwd"), std.num.max<i64>(opened, saved ?? 0))
+            forget_open_chat(path)
+        }
+        std.sys.Fs.Lock.release(move held)
+        let _ = try std.sys.Fs.remove(lock_beside(path))
+    }
+}
+
+/// When the file was last written. `None` when it isn't there.
+fn changed_ms(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let found = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(found.modified.ns.div_floor(1_000_000))
+}

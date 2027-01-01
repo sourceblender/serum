@@ -1,0 +1,66 @@
+/// Mirrors pi's `test/crash-log.test.ts` and `test/interactive-mode-bug-report-hint.test.ts`.
+namespace serum
+
+const WEEK_MS: i64 = 604_800_000
+
+fn crash_lines(crashes: Vec<std.json.Value>) -> str { std.text.join(crashes.map { one => "${saved_text(one, "kind")} ${saved_text(one, "message")}" }, "|") }
+
+test "crash log: a lost terminal is told from a crash, and each is said once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        assert take_new_crash("/agent", 0).is_none()
+        record_crash("/agent", TERMINAL_LOST, "write EPIPE", "/s.jsonl", "/work", 1000)
+        let .Some(lost) = take_new_crash("/agent", 2000) else { assert false; return }
+        std.test.assert_eq_str("lost", crash_lines([lost.clone()]), "terminal_lost write EPIPE")
+        std.test.assert_eq_str("notice", crash_notice(lost), "Serum exited on 1970-01-01 00:00 because its terminal went away (write EPIPE). Use /resume to continue that session.")
+        assert take_new_crash("/agent", 2000).is_none()
+        // The newest one is said, and then the other isn't any more.
+        record_crash("/agent", FAILED, "one", "", "/work", 3000)
+        record_crash("/agent", CRASHED, "two", "", "/work", 4000)
+        let .Some(crash) = take_new_crash("/agent", 5000) else { assert false; return }
+        std.test.assert_eq_str("notice", crash_notice(crash), "Serum ended unexpectedly on 1970-01-01 00:00: two. If it was a crash, /bug makes a report of it.")
+        assert take_new_crash("/agent", 5000).is_none() && read_crashes("/agent").len() == 3
+    }
+}
+
+test "crash log: the last five are kept, old ones aren't said, and a broken file is none" {
+    provide { std.sys.MemFs } {
+        for n in 1..=7 { record_crash("/agent", FAILED, "$n", "", "/", n.to_i64()) }
+        std.test.assert_eq_str("kept", crash_lines(read_crashes("/agent")), "fatal_error 3|fatal_error 4|fatal_error 5|fatal_error 6|fatal_error 7")
+        assert take_new_crash("/agent", WEEK_MS + 8).is_none() && take_new_crash("/agent", WEEK_MS + 7).is_some()
+        clear_crashes("/agent")
+        assert read_crashes("/agent").is_empty()
+        for text in ["{", "{}", "[1,{\"message\":\"m\"},{\"timestamp\":\"then\",\"message\":\"m\"}]"] {
+            std.sys.write_text("/agent/crashes.json", text)?
+            assert read_crashes("/agent").is_empty()
+        }
+    }
+}
+
+test "crash log: a chat that ended without a word is found, and one that is open or was left isn't" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-crash")?
+        defer { let _ = try home.close() }
+        let (folder, session) = (std.path.join(home.path(), "agent"), std.path.join(home.path(), "s.jsonl"))
+        let open = std.path.join(folder, "open")
+        std.sys.write_text(session, "{}\n")?
+        let chat = OpenChat.enter(folder, session, "/work")
+        let was_there = chat.is_some()
+        // Someone else's, still there.
+        find_ended_chats(folder)
+        let (nobody, files) = (read_crashes(folder).is_empty(), (std.sys.Fs.list(open) ?? []).len())
+        OpenChat.leave(move chat)
+        assert was_there && nobody && files == 2
+        find_ended_chats(folder)
+        assert read_crashes(folder).is_empty() && std.sys.Fs.list(open)?.is_empty()
+        // What one that was killed leaves behind, and one that a signal ended.
+        std.sys.write_text(std.path.join(open, "dead"), "{\"sessionFile\":${json_string(session)},\"cwd\":\"/work\"}")?
+        std.sys.write_text(std.path.join(open, ".dead.lock"), "")?
+        std.sys.write_text(std.path.join(open, ".ended.lock"), "")?
+        find_ended_chats(folder)
+        let found = read_crashes(folder)
+        std.test.assert_eq_str("found", crash_lines(found), "uncaught_exception $WITHOUT_A_WORD")
+        assert saved_text(found[0], "sessionFile") == session && saved_text(found[0], "cwd") == "/work" && saved_text(found[0], "version") == VERSION
+        find_ended_chats(folder)
+        assert read_crashes(folder).len() == 1
+    }
+}

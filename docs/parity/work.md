@@ -129,7 +129,7 @@ See [README.md](README.md) for how to read and update a row.
 | W79 | matched | `--tools` limits both built-in and extension tools to the named ones | extensions.md:2387 | ca/suite/regressions/2835-tools-allowlist-filters-extension-tools | Serum: `extension_events_tests`, `the command line chooses among the tools of extensions as among Serum's own`, and the same runs side by side with pi 1.12.0 |
 | W80 | matched | `--no-builtin-tools` turns off built-in tools but keeps extension tools | extensions.md:2387 | ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | Serum: `extension_events_tests`, `the command line chooses among the tools of extensions as among Serum's own`, and the same runs side by side with pi 1.12.0 |
 | W81 | matched | `--exclude-tools` removes named tools, including extension tools | - | ca/suite/regressions/5109-exclude-tools | Serum: `extension_events_tests`, `the command line chooses among the tools of extensions as among Serum's own`, and the same runs side by side with pi 1.12.0 |
-| W82 | todo | Tool results may carry images; they are shown in terminals that support it and sent to the model | - | ca/tool-result-images, ca/suite/agent-session-tool-result-images, ca/tool-execution-component | - |
+| W82 | matched | Tool results may carry images; they are shown in terminals that support it and sent to the model | - | ca/tool-result-images, ca/suite/agent-session-tool-result-images, ca/tool-execution-component | Shown: side by side with Pi 1.12.0 in `parity/reconcile_pictures.py`. The request after it has the same picture as Pi's. |
 | W83 | todo | Toggling thinking display while a tool is running keeps the pending tool and its output on screen | - | ca/suite/regressions/4167-thinking-toggle-pending-tool-render, ca/suite/regressions/8611-thinking-toggle-pending-bash-output | terminal rendering |
 
 ## Agent loop
@@ -223,8 +223,8 @@ See [README.md](README.md) for how to read and update a row.
 | W148 | matched | HTML export handles very long sessions without running out of stack | - | ca/export-html-deep-tree | `serum/export_page_tests.blood` "a conversation deeper than the call stack" |
 | W149 | todo | `/import` copies a JSONL session in and opens it | sessions.md:5 | ca/interactive-mode-import-command, ca/suite/agent-session-runtime | - |
 | W150 | todo | `/share` uploads the session as a Radius artifact when logged in, otherwise as a private GitHub gist | sessions.md:72 | ca/session-share, ca/export-jsonl-share | needs an account; `sessionShareDestination` forces one |
-| W151 | todo | `/bug` builds a report with the transcript included, omitted or summarized, and uploads it or saves a zip | sessions.md:78 | ca/bug-report | upload uses pi.dev and needs no login |
-| W152 | todo | Bug reports redact credentials, URL passwords and secret query parameters | sessions.md:78 | ca/bug-report | - |
+| W151 | different | `/bug` builds a report with the transcript included, omitted or summarized, and uploads it or saves a zip | sessions.md:78 | ca/bug-report | serum/bug_report_tests. Only the zip file |
+| W152 | matched | Bug reports redact credentials, URL passwords and secret query parameters | sessions.md:78 | ca/bug-report | As C136: serum/redaction_tests |
 | W153 | matched | `/copy` works after an aborted or failed response by using the last one with text | - | ca/suite/regressions/12119-copy-after-abort-or-error | `reply_copy_tests` "copy skips empty interrupted replies and joins only assistant text", as in T18 |
 
 ## Session storage

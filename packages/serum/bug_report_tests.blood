@@ -1,0 +1,124 @@
+/// Mirrors pi's `test/bug-report.test.ts` and `test/interactive-mode-bug-report-hint.test.ts`, except for sending.
+namespace serum
+
+/// What the chat asks and says for `/bug` in the folder `work` of `home`, when someone answers with `user`.
+fn bug_talk(home: str, hint: str, user: Vec<serum.extensions.Reply>, has_messages: bool = true) -> Vec<str> needs { std.sys.Net, serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } fails { std.Malformed, serum.sessions.SessionError } {
+    let work = std.path.join(home, "work")
+    let session = serum.sessions.memory_session(work, serum.sessions.NewSession {}, [])?
+    if has_messages {
+        let _ = session.add_message(std.json.Value.parse(r#"{"role":"user","content":"read the secret plan","timestamp":1}"#) ?? std.json.Value.Null)?
+        let _ = session.add_message(std.json.Value.parse(r#"{"role":"assistant","content":[{"type":"text","text":"no"}],"provider":"p","model":"m","stopReason":"error","rawStopReason":"raw DUMMY_SECRET","errorMessage":"it broke: DUMMY_SECRET","diagnostics":[{"type":"x","error":{"message":"DUMMY_SECRET"}}],"timestamp":2}"#) ?? std.json.Value.Null)?
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("SERUM_TEST_KEY", "sk-hidden"), ("TERM", "xterm"), ("SHELL", "/bin/zsh")])?) } {
+        let (shown, _) = served([ChatCommand.ReportBug(hint.clone())], .None, "chat.ts", .Some(user.map { one => Option.Some(one.clone()) }), LOOK_NS, "", .Some(session))
+        shown.map { line => line.replace(home, "~") }
+    }
+}
+
+/// The files in the one report in that folder, each with its text. Empty without one.
+fn bug_zip(work: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, zip.Error } {
+    let files = std.sys.Fs.list(work)?.filter { file => file.name.ends_with(".zip") }
+    if files.len() != 1 { return [] }
+    let path = std.path.join(work, files[0].name)
+    assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+    let archive = zip.Archive.from_bytes(std.sys.Fs.read(path)?)?
+    std.sys.Fs.remove(path)?
+    let out: Vec<(str, str)> = []
+    for entry in archive.entries() { out.push((entry.path.clone(), std.text.from_utf8_lossy(archive.bytes(entry.path, zip.Options.default())?))) }
+    out
+}
+
+fn names(files: Vec<(str, str)>) -> str { std.text.join(files.map { one => one.0.clone() }, " ") }
+
+test "bug report: it asks, looks it over once more, and writes a zip file without keys" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-bug")?
+        defer { let _ = try home.close() }
+        let (work, agent) = (std.path.join(home.path(), "work"), std.path.join(home.path(), ".serum/agent"))
+        std.sys.Fs.make_dir_all(work)?
+        std.sys.Fs.make_dir_all(agent)?
+        std.sys.write_text(std.path.join(agent, "settings.json"), r#"{"apiKey":"sk-hidden","compaction":{"reserveTokens":5}}"#)?
+        record_crash(agent, FAILED, "the disk is full", "", "/w", serum.agent.now_ms())
+        let yes = serum.extensions.Reply.Chosen(EXPORT_ZIP)
+        let said = bug_talk(home.path(), "it broke", [.Line("It broke.\r\nTwice. "), .Chosen(YES_TRANSCRIPT), yes.clone()])?
+        let rest = std.text.join(said, "|")
+        for part in ["asks: Report a bug", "(optional) it broke|", "asks: Include the session transcript?", "Description: It broke.\nTwice.\nTranscript: included\nSummary: none $EXPORT_ZIP/Cancel|", "Bug report exported to: ~/work/serum-bug-report-", "Nothing was sent. Look"] { assert rest.contains(part) }
+        assert !rest.contains("Attach a summary")
+        let files = bug_zip(work)?
+        std.test.assert_eq_str("files", names(files), "report.json diagnostics.json session.jsonl")
+        for file in files { assert !file.1.contains("sk-hidden") && !file.1.contains("sk-test") }
+        let report = std.json.Value.parse(files[0].1)?
+        let about = saved_field(report, "environment") ?? std.json.Value.Null
+        assert saved_text(report, "hint") == "It broke.\nTwice." && saved_text(about, "version") == VERSION && saved_text(about, "shell") == "zsh" && ["macos", "linux"].to_vec().contains(saved_text(about, "platform"))
+        assert files[0].1.contains("SERUM_TEST_KEY") && files[0].1.contains("\"reserveTokens\": 5") && files[0].1.contains("~") == false
+        assert files[1].1.contains("the disk is full") && files[1].1.contains("it broke: DUMMY_SECRET") && files[1].1.contains("\"errorMessagesIncluded\": true") && !files[1].1.contains("notified") && !files[1].1.contains("secret plan")
+        assert files[2].1.contains("secret plan")
+        assert read_crashes(agent).is_empty()
+
+        // Without the transcript nothing else tells of it either: not what a provider wrote, nor a crash.
+        record_crash(agent, FAILED, "can't read DUMMY_SECRET", "/s/DUMMY_SECRET.jsonl", "/w/DUMMY_SECRET", serum.agent.now_ms())
+        let without = std.text.join(bug_talk(home.path(), "", [.Line(""), .Chosen("No"), .Chosen("No"), yes.clone()])?, "|")
+        assert without.contains("Nothing was sent. Look")
+        let files = bug_zip(work)?
+        std.test.assert_eq_str("files", names(files), "report.json diagnostics.json")
+        for file in files { assert !file.1.contains("DUMMY_SECRET") && !file.1.contains("secret plan") }
+        assert files[1].1.contains("\"stopReason\": \"error\"") && files[1].1.contains(FAILED) && files[1].1.contains("\"errorMessagesIncluded\": false")
+
+        // The model may sum it up. Then it's said where the conversation goes, before and after.
+        let summed = std.text.join(bug_talk(home.path(), "", [.Line(" "), .Chosen("No"), .Chosen(YES_SUMMARY), yes.clone()])?, "|")
+        assert summed.contains("the conversation is sent to ") && summed.contains("Description: none\nTranscript: not included\nSummary: written by ")
+        assert summed.contains("The conversation was sent to ") && summed.contains("The zip file was sent to nobody.") && !summed.contains("Nothing was sent") && !summed.contains("stays on your machine")
+        let files = bug_zip(work)?
+        std.test.assert_eq_str("files", names(files), "report.json diagnostics.json summary.md")
+        std.test.assert_eq_str("summary", files[2].1, "Hi there!\n")
+        for file in files { assert !file.1.contains("DUMMY_SECRET") }
+        assert !files[0].1.contains("secret plan") && !files[0].1.contains("\"cwd\"") && files[0].1.contains("\"hint\": null")
+
+        // An empty conversation has nothing to sum up.
+        let empty = std.text.join(bug_talk(home.path(), "", [.Line(""), .Chosen("No"), yes], false)?, "|")
+        assert !empty.contains("Attach a summary")
+        std.test.assert_eq_str("files", names(bug_zip(work)?), "report.json diagnostics.json")
+    }
+}
+
+test "bug report: whoever stops at any question gets no file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-bug-stop")?
+        defer { let _ = try home.close() }
+        let work = std.path.join(home.path(), "work")
+        std.sys.Fs.make_dir_all(work)?
+        let answers: Vec<serum.extensions.Reply> = [.Line("x"), .Chosen("No"), .Chosen("No"), .Chosen("Cancel")]
+        for given in 0..=3 {
+            let user = answers.slice(0, given)
+            user.push(if given == 3 { answers[3].clone() } else { serum.extensions.Reply.Cancelled })
+            assert std.text.join(bug_talk(home.path(), "", user)?, "|").contains(BUG_STOPPED) && std.sys.Fs.list(work)?.is_empty()
+        }
+    }
+}
+
+test "bug report: the model gets the end of a conversation that is too long, and at least the last message" {
+    let messages: Vec<std.json.Value> = []
+    for n in 1..=5 { messages.push(std.json.Value.parse("{\"role\":\"user\",\"content\":\"m$n ${std.text.join(Vec.filled<str>(100, "word"), " ")}\"}")?) }
+    let whole = bug_prompt(messages, "", 1_000_000)
+    assert whole.contains("m1 ") && whole.contains("m5 ") && !whole.contains("Note: only") && !whole.contains("<user-report>") && whole.ends_with(BUG_TASK)
+    let part = bug_prompt(messages, "it broke", serum.sessions.message_tokens(messages[0]) * 2)
+    assert part.starts_with("Note: only the last 2 of 5 messages are shown.") && !part.contains("m3 ") && part.contains("m4 ") && part.contains("<user-report>\nit broke\n</user-report>")
+    assert bug_prompt(messages, "", 1).starts_with("Note: only the last 1 of 5 messages are shown.")
+}
+
+fn failed_reply(why: str) -> serum.ai.AssistantMessage { serum.ai.AssistantMessage { stop_reason: serum.ai.StopReason.Error, error_message: .Some(why.clone()) } }
+
+test "bug report: it's suggested once, after a failure that won't pass by itself" {
+    for (why, want) in [("400 invalid request: unknown field", true), ("503 service unavailable", false), ("Request was aborted.", false), ("The user canceled it", false), ("the abortive scancellation", true)] {
+        if may_be_bug(failed_reply(why)) != want { std.test.assert_eq_str("suggested", why, "") }
+    }
+    assert !may_be_bug(serum.ai.AssistantMessage {})
+    let screen = ChatScreen {}
+    screen.suggest_bug()
+    assert screen.transcript.rows.is_empty()
+    for _ in 0..2 {
+        screen.transcript.rows.push(TranscriptRow.Message(.Assistant(failed_reply("400 bad"))))
+        screen.suggest_bug()
+    }
+    assert screen.transcript.rows.len() == 3 && screen.transcript.rows[1] is .Note(text) && text == BUG_HINT
+}
