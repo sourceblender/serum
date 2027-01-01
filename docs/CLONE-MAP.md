@@ -1347,3 +1347,5 @@ What is left, row by row: [docs/parity/](parity/README.md).
   The kill ring restores that text inline.
 - 2027-01-01 · T230. Share the pi-blood visual row calculation between arrows and page keys.
   Keep the preferred UTF-16 column when the target cannot accommodate it.
+- 2027-01-01 · T231. Use pi-blood words.blood script classes and Blood graphemes. Pi uses Intl.Segmenter.
+  Serum keeps runs within a script together where a locale dictionary might split them.
