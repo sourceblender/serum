@@ -150,6 +150,8 @@ to have another set in every conversation, put it in your settings, below. the f
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
 | `defaultTools` | the tools that are on. names replace the list, `+name` and `-name` change it | `read`, `bash`, `edit`, `write` |
+| `codemode.mode` | `only` gives the model `codemode` and nothing else. it reaches the other tools from scripts | `on` |
+| `codemode.inlineBudget` | how many tokens the prompt may spend on tools that only scripts can call | `0`, just their names |
 | `compaction.enabled` | shortens a long conversation by itself. `/compact` works either way | `true` |
 | `compaction.reserveTokens` | shortens when less than this is free | `16384` |
 | `compaction.keepRecentTokens` | how much of the latest conversation stays word for word | `20000` |
@@ -431,6 +433,9 @@ return (await tools.mcp__docs__search({ words: "deploy" })).content[0].text
 
 `"exposure": "direct"` gives the model all of a server's tools itself, and `toolExposure` picks single ones. those take
 up room in each request, so pick. `"autoEnableCodemode": false` at the top of the file leaves `codemode` off.
+
+like scripts a lot? with `"codemode": { "mode": "only" }` in your settings the model does everything in them, `read` and
+`bash` included. turn `codemode` on with `"defaultTools": ["+codemode"]` if you have no servers.
 
 no scripts? `"exposure": "deferred"` is the way in between. the model asks `tool_search` for what it needs, and calls
 what that finds itself. what it found stays in the conversation, also when you come back to it with `--continue`.
