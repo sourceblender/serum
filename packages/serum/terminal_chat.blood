@@ -88,6 +88,7 @@ const STARTING: str = "Starting the extensions…"
 
 struct ChatScreen {
     transcript: ChatTranscript = ChatTranscript {},
+    questions: QuestionPanel = QuestionPanel {},
     model_name: str = "",
     tree: Option<TreeScreen> = .None,
     resume: Option<ResumeScreen> = .None,
@@ -122,7 +123,8 @@ fn append_chat_lines(mut lines: Vec<str>, text: str, width: u64) {
 }
 
 fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
-    if screen.editing && screen.resume.is_some() {
+    let question = screen.questions.current()
+    if question.is_none() && screen.editing && screen.resume.is_some() {
         let panel = std.mem.replace(mut screen.resume, .None)
         if move panel is .Some(resume) {
             draw_resume(mut resume, screen.notice, mut view)
@@ -130,7 +132,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         }
         return
     }
-    if screen.editing && screen.tree.is_some() {
+    if question.is_none() && screen.editing && screen.tree.is_some() {
         let panel = std.mem.replace(mut screen.tree, .None)
         if move panel is .Some(tree) {
             draw_tree(mut tree, screen.notice, mut view)
@@ -141,9 +143,10 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let cols = view.width().to_u64()
     let width = if cols > 2 { cols - 2 } else { 1u64 }
     let rows = view.height().to_u64()
-    let reserved = if screen.editing { 7u64 } else { 4u64 }
+    let reserved = if question.is_some() { 11u64 } else if screen.editing { 7u64 } else { 4u64 }
     let height = if rows > reserved { rows - reserved } else { 0u64 }
     screen.page_rows = std.num.max<u64>(1, height)
+    screen.questions.per_page = std.num.max<u64>(1, std.num.min<u64>(5, if rows > 9 { rows - 9 } else { 1 }))
     let lines: Vec<str> = []
     for row in screen.transcript.rows {
         match row {
@@ -187,7 +190,42 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         for at in first..end {
             body.text_untrusted(lines[at])
         }
-        if screen.editing {
+        if question is .Some(asked) {
+            body.rich(.{}) { mut line =>
+                line.span("Question from ", .{ bold: true })
+                line.span(terminal.sanitize(asked.extension), .{ bold: true })
+            }
+            match asked.ask {
+                .Choose { title, options } => {
+                    body.text_untrusted(terminal.sanitize_visible(title))
+                    let first = (screen.questions.cursor / screen.questions.per_page) * screen.questions.per_page
+                    let end = std.num.min<u64>(options.len(), first + screen.questions.per_page)
+                    for at in first..end {
+                        body.rich(.{}) { mut line =>
+                            line.span(if at == screen.questions.cursor { "› " } else { "  " }, .{ bold: at == screen.questions.cursor })
+                            line.span(terminal.sanitize(options[at]), .{ reverse: at == screen.questions.cursor })
+                        }
+                    }
+                    if options.is_empty() { body.text("No options", .{ dim: true }) }
+                    body.text("↑↓ choose · Enter answer · Esc/Ctrl+C cancel", .{ dim: true })
+                },
+                .Confirm { title, message } => {
+                    body.text_untrusted(terminal.sanitize_visible(title))
+                    body.text_untrusted(terminal.sanitize_visible(message))
+                    body.rich(.{}) { mut line =>
+                        line.span("No", .{ reverse: screen.questions.cursor == 0 })
+                        line.span("   ", .{})
+                        line.span("Yes", .{ reverse: screen.questions.cursor == 1 })
+                    }
+                    body.text("←→ choose · Enter answer · Y/N · Esc/Ctrl+C cancel", .{ dim: true })
+                },
+                .Line { title, placeholder } => {
+                    body.text_untrusted(terminal.sanitize_visible(title))
+                    tui.text_input_themed(mut body, "extension-answer", mut screen.questions.line, terminal.sanitize_visible(placeholder), tui.TextInputOptions { height: .Fixed(1) })
+                    body.text("Enter answer · Esc/Ctrl+C cancel", .{ dim: true })
+                },
+            }
+        } else if screen.editing {
             screen.prompt.sync_scroll(width.to_u16(), 3)
             tui.text_input_themed(mut body, "prompt", mut screen.prompt, "Type a prompt", tui.TextInputOptions { height: .Fixed(3) })
         }
@@ -329,8 +367,8 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             finish_tree_command(mut screen, active)
             screen.notice = why
         },
-        // `dialogs` is off until there is a panel for them.
-        ChatEvent.Asked(_) | ChatEvent.Withdrawn(_) => (),
+        ChatEvent.Asked(question) => screen.questions.ask(question),
+        ChatEvent.Withdrawn(id) => screen.questions.withdraw(id),
         ChatEvent.Printed(text) => screen.transcript.rows.push(TranscriptRow.Note(text)),
         ChatEvent.ModelChosen { provider, id } => {
             finish_tree_command(mut screen, active)
@@ -760,6 +798,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         no_mcp: args.no_mcp,
         extensions: args.extension.clone(),
         mode: "tui",
+        dialogs: true,
     }, opened) catch {
         NoTalk { message, code } => {
             std.sys.Stdio.eprintln(message)
@@ -777,6 +816,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let prompts = std.sync.Channel.unbounded<ChatCommand>()
     let prompt_sink = prompts.sink()
     let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
+    let reply_sink = replies.sink()
     let environment = std.sync.Shared.new_mutex<std.sys.EnvMap>(std.sys.Env.snapshot())
     let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
     let ready = std.sync.Channel.unbounded<bool>()
@@ -840,6 +880,12 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 action
             },
             { mut screen, event, input =>
+                if screen.questions.current().is_some() {
+                    if question_key(mut screen.questions, event, input) is .Some(answer) {
+                        let _ = reply_sink.try_send(answer)
+                    }
+                    return tui.Action.Redraw
+                }
                 if screen.editing && screen.resume.is_some() {
                     let action = resume_chat_key(mut screen, event, input)
                     return if extended { ask_to_switch(mut screen, action, prompt_sink, active) } else { action }
@@ -886,6 +932,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     std.sync.Channel.release(move inbox)
     std.sync.Sink.release(move prompt_sink)
     std.sync.Channel.release(move prompts)
+    std.sync.Sink.release(move reply_sink)
     std.sync.Channel.release(move replies)
     std.sync.Sink.release(move ready_sink)
     std.sync.Channel.release(move ready)

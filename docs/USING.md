@@ -294,6 +294,10 @@ pi.on("tool_call", async (event, ctx) => {
 `ctx.ui.select` gives you a list to pick from, `ctx.ui.input` a line to fill in, and `ctx.ui.notify` just says
 something. without the chat nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
 
+the question shows which extension asked. use the arrow keys and Enter to choose; Esc or Ctrl+C cancels just that
+question. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
+disappears without taking an answer from you.
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
