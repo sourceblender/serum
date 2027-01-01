@@ -37,6 +37,7 @@ typedef struct {
     uint64_t deadline_ms; /* 0: none */
     atomic_int aborted;    /* set from another thread */
     Msg *error;            /* the last exception, "text\x01stack" */
+    JSValue recv;          /* what answers go to, once a script took __recv's place */
 } Vm;
 
 static uint64_t now_ms(void) {
@@ -122,7 +123,10 @@ static int32_t settle(Vm *vm, JSValue v) {
 void serum_js_free(uint64_t h) {
     Vm *vm = (Vm *)(uintptr_t)h;
     if (!vm) return;
-    if (vm->ctx) JS_FreeContext(vm->ctx);
+    if (vm->ctx) {
+        JS_FreeValue(vm->ctx, vm->recv);
+        JS_FreeContext(vm->ctx);
+    }
     if (vm->rt) JS_FreeRuntime(vm->rt);
     while (vm->head) {
         Msg *m = vm->head;
@@ -133,11 +137,13 @@ void serum_js_free(uint64_t h) {
     free(vm);
 }
 
-uint64_t serum_js_new(uint64_t memory, uint64_t max_queued) {
+/* `reaches_out`: JS also gets __sys(). Scripts of the model must not. */
+uint64_t serum_js_new(uint64_t memory, uint64_t max_queued, int32_t reaches_out) {
     Vm *vm = calloc(1, sizeof *vm);
     if (!vm) return 0;
     lock_init(&vm->lock);
     vm->max_queued = max_queued;
+    vm->recv = JS_UNDEFINED;
     vm->rt = JS_NewRuntime();
     vm->ctx = vm->rt ? JS_NewContext(vm->rt) : NULL;
     if (!vm->ctx) {
@@ -151,7 +157,7 @@ uint64_t serum_js_new(uint64_t memory, uint64_t max_queued) {
     JS_SetContextOpaque(vm->ctx, vm);
     JSValue g = JS_GetGlobalObject(vm->ctx);
     JS_SetPropertyStr(vm->ctx, g, "__send", JS_NewCFunction(vm->ctx, js_send, "__send", 1));
-    JS_SetPropertyStr(vm->ctx, g, "__sys", JS_NewCFunction(vm->ctx, serum_js_sys, "__sys", 5));
+    if (reaches_out) JS_SetPropertyStr(vm->ctx, g, "__sys", JS_NewCFunction(vm->ctx, serum_js_sys, "__sys", 5));
     JS_FreeValue(vm->ctx, g);
     return (uint64_t)(uintptr_t)vm;
 }
@@ -162,36 +168,72 @@ void serum_js_deadline(uint64_t h, uint64_t ms) {
     vm->deadline_ms = ms ? now_ms() + ms : 0;
 }
 
-int32_t serum_js_eval(uint64_t h, const char *code, size_t len, const char *name, size_t name_len) {
-    Vm *vm = (Vm *)(uintptr_t)h;
-    JS_UpdateStackTop(vm->rt);
-    /* JS_Eval needs both strings NUL-terminated. */
+/* JS_Eval needs both strings NUL-terminated. */
+static JSValue eval(Vm *vm, const char *code, size_t len, const char *name, size_t name_len) {
     char *src = malloc(len + 1), *file = malloc(name_len + 1);
-    int32_t r = -1;
+    JSValue v;
     if (src && file) {
         memcpy(src, code, len);
         src[len] = 0;
         memcpy(file, name, name_len);
         file[name_len] = 0;
-        r = settle(vm, JS_Eval(vm->ctx, src, len, file, JS_EVAL_TYPE_GLOBAL));
+        v = JS_Eval(vm->ctx, src, len, file, JS_EVAL_TYPE_GLOBAL);
+    } else {
+        v = JS_ThrowOutOfMemory(vm->ctx);
     }
     free(src);
     free(file);
-    return r;
+    return v;
 }
 
-/* Calls globalThis.__recv(text) and runs every job it unblocks. */
+int32_t serum_js_eval(uint64_t h, const char *code, size_t len, const char *name, size_t name_len) {
+    Vm *vm = (Vm *)(uintptr_t)h;
+    JS_UpdateStackTop(vm->rt);
+    return settle(vm, eval(vm, code, len, name, name_len));
+}
+
+/* Takes a function off the global object, so that no script finds it. */
+static JSValue take(JSContext *ctx, JSValueConst g, const char *name) {
+    JSValue f = JS_GetPropertyStr(ctx, g, name);
+    JSAtom atom = JS_NewAtom(ctx, name);
+    JS_DeleteProperty(ctx, g, atom, 0);
+    JS_FreeAtom(ctx, atom);
+    return f;
+}
+
+/* Evaluates `code` to a function and gives it to globalThis.__run. Neither that nor __recv can be seen by it. */
+int32_t serum_js_start(uint64_t h, const char *code, size_t len, const char *name, size_t name_len) {
+    Vm *vm = (Vm *)(uintptr_t)h;
+    JS_UpdateStackTop(vm->rt);
+    JSValue g = JS_GetGlobalObject(vm->ctx);
+    JSValue run = take(vm->ctx, g, "__run");
+    JS_FreeValue(vm->ctx, vm->recv);
+    vm->recv = take(vm->ctx, g, "__recv");
+    JSValue script = eval(vm, code, len, name, name_len);
+    JSValue v = JS_IsException(script) ? JS_EXCEPTION : JS_Call(vm->ctx, run, g, 1, &script);
+    JS_FreeValue(vm->ctx, script);
+    JS_FreeValue(vm->ctx, run);
+    JS_FreeValue(vm->ctx, g);
+    return settle(vm, v);
+}
+
+/* Calls __recv(text) and runs every job it unblocks. */
 int32_t serum_js_recv(uint64_t h, const char *text, size_t len) {
     Vm *vm = (Vm *)(uintptr_t)h;
     JS_UpdateStackTop(vm->rt);
     JSValue g = JS_GetGlobalObject(vm->ctx);
-    JSValue f = JS_GetPropertyStr(vm->ctx, g, "__recv");
+    JSValue f = JS_IsUndefined(vm->recv) ? JS_GetPropertyStr(vm->ctx, g, "__recv") : JS_DupValue(vm->ctx, vm->recv);
     JSValue a = JS_NewStringLen(vm->ctx, text, len);
     JSValue v = JS_IsException(a) ? JS_EXCEPTION : JS_Call(vm->ctx, f, g, 1, &a);
     JS_FreeValue(vm->ctx, a);
     JS_FreeValue(vm->ctx, f);
     JS_FreeValue(vm->ctx, g);
     return settle(vm, v);
+}
+
+/* Ends what runs, for good. Any thread may call it. */
+void serum_js_abort(uint64_t h) {
+    atomic_store(&((Vm *)(uintptr_t)h)->aborted, 1);
 }
 
 /* Whoever sends something holds the lock until they've read what came back. */

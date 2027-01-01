@@ -1,0 +1,124 @@
+namespace serum.extensions
+
+/// The tools and functions of the recorded cases.
+fn answer_for(call: ScriptCall) -> ScriptAnswer {
+    let args = call.args
+    if call.name.starts_with("fail") {
+        return ScriptAnswer { id: call.id, value: .Err("tool exploded") }
+    }
+    if call.name.starts_with("echo") || call.name.ends_with("first") {
+        return ScriptAnswer { id: call.id, value: .Ok(args.clone()) }
+    }
+    if call.name == "nothing" {
+        return ScriptAnswer { id: call.id, value: .Ok(.None) }
+    }
+    let rest = if args is .Some(json) { ",\"args\":$json" } else { "" }
+    ScriptAnswer { id: call.id, value: .Ok(.Some("{\"name\":${text_json(call.name)}$rest}")) }
+}
+
+/// Runs it to its end. `said` and `end` are what counts afterwards.
+fn played(source: Source, reach: Reach) -> (Vec<ScriptItem>, ScriptEnd) needs { JsSys, std.sys.Clock } {
+    let script = Script.open(source, reach)
+    script.run(source)
+    while script.end.is_none() {
+        let calls = script.waits_for()
+        script.answer(calls.filter({ call => call.name != "hang" }).map { call => answer_for(call) })
+    }
+    let (said, end) = (script.said.clone(), script.end.clone() ?? ScriptEnd {})
+    script.close()
+    (said, end)
+}
+
+fn texts(list: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while word(list, at) is .Some(text) {
+        out.push(text.clone())
+        at += 1
+    }
+    out
+}
+
+fn list_at(value: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(list) = value.get_view(name) else { return out }
+    let at: u64 = 0
+    while list.at_view(at) is .Some(one) {
+        out.push(one.to_owned())
+        at += 1
+    }
+    out
+}
+
+fn item_json(item: ScriptItem) -> str {
+    match item {
+        .Text { text, console } => "[${text_json(if console { "console" } else { "text" })},${text_json(text)}]",
+        .Image { data, mime_type } => "[\"image\",${text_json(data)},${text_json(mime_type)}]",
+    }
+}
+
+/// The values to begin with, each as JSON text.
+fn kept_texts(case: std.json.Value) -> str {
+    let .Some(store) = case.get_view("store") else { return "{}" }
+    let .Object { keys, values } = store else { return "{}" }
+    let out: Vec<str> = []
+    for i in 0..keys.len() { out.push("${text_json(keys[i])}:${text_json(values[i].encode())}") }
+    "{${std.text.join(out, ",")}}"
+}
+
+/// What it stored, in the words of the recording.
+fn stored_json(end: ScriptEnd) -> str {
+    if end.failure.is_some() { return "null" }
+    let set: Vec<str> = []
+    let gone: Vec<str> = []
+    for (key, value) in end.stored {
+        if value is .Some(json) { set.push("${text_json(key)}:$json") } else { gone.push(text_json(key)) }
+    }
+    "{\"set\":{${std.text.join(set, ",")}},\"delete\":[${std.text.join(gone, ",")}]}"
+}
+
+/// How it ended, in the words of the recording.
+fn end_json(end: ScriptEnd) -> str {
+    let .Some(failure) = end.failure else { return "ok ${end.value ?? "-"}" }
+    let parts: Vec<str> = match failure {
+        .Script { name, message, stack } => ["script", name.clone(), message.clone(), stack.clone()].to_vec(),
+        .Timeout { ms } => ["timeout", "", "Execution timed out after $ms ms", ""].to_vec(),
+        .Aborted => ["aborted", "", "Execution aborted", ""].to_vec(),
+        .Sandbox { message } => ["sandbox", "", message.clone(), ""].to_vec(),
+    }
+    "failed ${std.text.join(parts.map { part => text_json(part) }, " ")}"
+}
+
+/// Recorded from pi's own `CodemodeSandbox`, most of them its own tests.
+test "a script does what it does in pi" {
+    provide { std.sys.Host, JsSys } {
+        let wrong: Vec<str> = []
+        let cases = std.sys.Fs.read_text("packages/extensions/test_data/pi_sandbox.jsonl")?.trim().lines()
+        for line in cases {
+            let case = std.json.Value.parse(line)?
+            let reach = Reach {
+                tools: list_at(case, "tools").map { tool => ScriptTool { name: word(tool, 0) ?? "", description: word(tool, 1) ?? "" } },
+                globals: list_at(case, "globals").map { global => ScriptGlobal { name: word(global, 0) ?? "", spread: (global.at(1) ?? std.json.Value.Null).as_bool() ?? false } },
+                store: kept_texts(case),
+                pending: list_at(case, "pending").map { name => name.as_str() ?? "" },
+            }
+            let timeout = (case.get_view("timeout") ?? std.json.Value.Null).as_u64() ?? 0
+            let code = field_text(case, "code")
+            let (said, end) = played(Source { code: code.clone(), timeout_ms: if timeout > 0 { .Some(timeout) } else { .None } }, reach)
+            let error = list_at(case, "error").map { part => text_json(part.as_str() ?? "") }
+            let want = if error.is_empty() {
+                let value = field_text(case, "value")
+                "ok ${if value.is_empty() { "-" } else { value }}"
+            } else {
+                "failed ${std.text.join(error, " ")}"
+            }
+            let heard = "${end_json(end)} [${std.text.join(said.map { item => item_json(item) }, ",")}] ${stored_json(end)}"
+            let expected = "$want ${(case.get_view("output") ?? std.json.Value.Null).encode()} ${(case.get_view("writes") ?? std.json.Value.Null).encode()}"
+            if heard != expected {
+                wrong.push("$code\n  pi:    $expected\n  serum: $heard")
+            }
+        }
+        assert cases.len() == 77
+        std.test.assert_eq_str("different", std.text.join(wrong, "\n"), "")
+    }
+}

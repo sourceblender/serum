@@ -25,7 +25,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 | `durable` | ~38k | — | Deferred. If wanted later, maps to Blood `sql`/`bsqlite` + a commit log; big divergence candidate. |
 | `env` | ~3.9k | — | Deferred; remote-exec is a harness decision we haven't made. |
 | `chord` | ~87k | — | **Not implementing.** Distributed-object framework; our harness needs are served by `std.tasks` + channels. Revisit only if multi-process UI appears. |
-| `codemode` | ~4.3k | — | **In scope since 2026-12-31** (rows in `docs/parity/work.md`); not started. Blood compiles to wasm itself; model-written-code-in-sandbox may be a native Blood design, not a port. |
+| `codemode` | ~4.3k | — | **In scope since 2026-12-31** (rows in `docs/parity/work.md`). The tool runs; looking tools up (`api()`), the prompt section, `models` and the chat's view of it are still to come. |
 | `evals` | ~1.4k | — | Port as `packages/serum` tests + property tests (`blood test --fuzz`) rather than a framework. |
 | `apps/roam*` | — | — | Out of scope. |
 
@@ -564,6 +564,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
     gave the same answer or error. The rest are odd cases of `path` and the wording of three errors.
   - Different: a file never holds Serum up. A named pipe nobody writes to reads as empty, where Node waits. A file over
     128 MiB is refused. `process.env` is a copy: what an extension sets there, the programs it starts don't see.
+  - `codemode` (`packages/extensions/sandbox.blood`, `prelude.blood`, `packages/serum/codemode.blood`,
+    `codemode_output.blood`; pi `packages/codemode/src/sandbox.ts` and `extensions/codemode/{tool,execute}.ts`). The
+    sandbox's JavaScript and the reading of a script's options are adapted from
+    [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `prelude.blood` and `codemode.blood`. Each script has a
+    VM and a thread of its own instead of a worker with wasm. Two run at once; `PI_CODEMODE_MAX_WORKERS` isn't read.
   - `input` and `before_agent_start` (`packages/serum/prompt_events.blood`, `packages/extensions/prompt.blood`, ours; pi
     `agent-session.ts` `_runInputHandlers` and `_prepareRun`): 22 cases in pi 1.12.0 and Serum sent and saved the same.
     Four of pi's examples for them run unchanged and send the same. Handlers see a prompt that is made in JavaScript,
