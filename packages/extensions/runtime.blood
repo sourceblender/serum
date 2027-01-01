@@ -560,7 +560,7 @@ const RUNTIME: str = r##"(function (send) {
 	const providers = new Map(), NOT_YET = ["getDefaultModelId"];
 	// How the code for media models is called, by the type of the model, and the field of a provider that brings it.
 	const MAKERS = { image: ["images", "generateImages"], classifier: ["classifiers", "classify"] };
-	let waitingProviders = [], rules;
+	let waitingProviders = [], rules, registrations = 0;
 	const checkProvider = (name, config) => {
 		const bad = (why) => { throw new Error(`Provider ${name}: ${why}`); };
 		if (name.toLowerCase() === "litellm") bad("this is the gateway. What it offers is set up in LiteLLM, and its address with LITELLM_API_BASE.");
@@ -676,13 +676,15 @@ const RUNTIME: str = r##"(function (send) {
 		return { model: target, thinkingLevel: route.thinkingLevel, state: route.state };
 	};
 	// `ownStream` is the API whose models the extension talks to by itself, and `ownMedia` those whose media models it asks.
-	const tellProviders = () => say("providers", JSON.stringify([...providers.values()].map(({ name, path, stream, media, refresh, found, config }) => ({ name, path, config: { ...config, images: undefined, classifiers: undefined, ownMedia: { image: Object.keys(media.image), classifier: Object.keys(media.classifier) }, ...(found && { models: found }), ...(stream && { ownStream: config.api }), ...(refresh && { refreshModels: true }) } }))));
+	const tellProviders = () => say("providers", JSON.stringify([...providers.values()].map(({ name, path, registration, stream, media, refresh, found, config }) => ({ name, path, config: { ...config, registration, images: undefined, classifiers: undefined, ownMedia: { image: Object.keys(media.image), classifier: Object.keys(media.classifier) }, ...(found && { models: found }), ...(stream && { ownStream: config.api }), ...(refresh && { refreshModels: true }) } }))));
 	// What it says goes over what the same provider was registered with before.
 	const addProvider = (name, config, path, isStart) => {
 		checkProvider(name, config);
 		const before = providers.get(name), stream = config.streamSimple ? (...args) => config.streamSimple(...args) : before?.stream;
 		const media = Object.fromEntries(Object.entries(MAKERS).map(([type, [field]]) => [type, config[field] ?? before?.media[type] ?? {}]));
-		providers.set(name, { name, path, stream, media, oauth: config.oauth ?? before?.oauth, refresh: config.refreshModels ? (...args) => config.refreshModels(...args) : before?.refresh, config: { ...before?.config, ...JSON.parse(JSON.stringify(config)) } });
+		// A search that goes on was for the one before, as in pi.
+		before?.finding?.abort();
+		providers.set(name, { name, path, registration: ++registrations, stream, media, oauth: config.oauth ?? before?.oauth, refresh: config.refreshModels ? (...args) => config.refreshModels(...args) : before?.refresh, config: { ...before?.config, ...JSON.parse(JSON.stringify(config)) } });
 		tellProviders();
 		showProvider(name, providers.get(name).config);
 		// Serum has the models found by now as well, and asks by itself at the start.
@@ -808,6 +810,7 @@ const RUNTIME: str = r##"(function (send) {
 			alive(path, life);
 			change(life, () => {
 				waitingProviders = waitingProviders?.filter((one) => one.name !== name);
+				providers.get(name)?.finding?.abort();
 				if (!providers.delete(name)) return;
 				tellProviders();
 				showProvider(name);
@@ -1480,9 +1483,10 @@ const RUNTIME: str = r##"(function (send) {
 	};
 	// The models that a provider finds by itself (pi `refreshModels`). They take the place of those it was registered with,
 	// until somebody registers it again or asks anew. What it wants to keep for the next start is told as `{ persist }`.
-	const findModels = async (post, name, { baseUrl, turn, ...known }) => {
+	// `registration` says which one the address and the credential belong to. Another one never gets them.
+	const findModels = async (post, name, { baseUrl, turn, registration, ...known }) => {
 		const one = providers.get(name);
-		if (!one?.refresh || turn < one.turn) return post("done", {});
+		if (!one?.refresh || one.registration !== registration || turn < one.turn) return post("done", {});
 		one.turn = turn;
 		one.finding?.abort();
 		const mine = one.finding = new AbortController(), signal = AbortSignal.any([post.signal, mine.signal]);
@@ -1499,12 +1503,21 @@ const RUNTIME: str = r##"(function (send) {
 			if (found) {
 				if (!Array.isArray(found)) throw new Error("refreshModels must return a list of models.");
 				checkProvider(name, { ...one.config, oauth: one.oauth, models: found });
-				one.found = JSON.parse(JSON.stringify(found));
-				tellProviders();
-				showProvider(name, { ...one.config, models: one.found });
+				one.waiting = { turn, found: JSON.parse(JSON.stringify(found)) };
 			}
-			post("done", {});
+			post("done", { found: !!found });
 		} catch (error) { post("done", isOver() ? {} : { why: error?.message ?? String(error) }); }
+	};
+	// Serum has seen that the login is still the one they were looked up with.
+	const keepFound = async (post, name, { registration, turn }) => {
+		const one = providers.get(name);
+		if (one?.registration === registration && one.turn === turn && one.waiting?.turn === turn) {
+			one.found = one.waiting.found;
+			one.waiting = undefined;
+			tellProviders();
+			showProvider(name, { ...one.config, models: one.found });
+		}
+		post("done", {});
 	};
 	// What somebody who sent a request by hand makes of a part of it.
 	const relay = async (post, id, hook, value) => {
@@ -1618,7 +1631,7 @@ const RUNTIME: str = r##"(function (send) {
 		post.signal = controller.signal;
 		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, make, relay, signIn, tokenOf, findModels })[what](post, ...rest).catch((error) => post("failed", about(error)))
+		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, make, relay, signIn, tokenOf, findModels, keepFound })[what](post, ...rest).catch((error) => post("failed", about(error)))
 			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {
@@ -1759,6 +1772,7 @@ const RUNTIME: str = r##"(function (send) {
 		// Says whether extensions have the tool `name`.
 		has(name) { say("has", tools.has(name)); },
 		knows(text) { say("knows", !!command_of(text).found); },
+		commands() { say("commands", named_commands().map(({ typed, description, path }) => ({ name: typed, description, source: "extension", sourceInfo: { ...sourceOf(path, "cli"), baseDir: undefined } }))); },
 		// The tools an extension chose since the last time, and all of theirs when there are new ones.
 		chosen() {
 			if (loadout.changed) say("chosen", loadout.active, news());
@@ -1792,8 +1806,11 @@ const RUNTIME: str = r##"(function (send) {
 			}
 			say("ready", problems);
 		},
-		// Has providers look up their models, in the background.
-		look() { if ([...providers.values()].some(({ refresh }) => refresh)) modelRegistry.refresh({ signal: AbortSignal.timeout(15_000) }); },
+		// Has providers look up their models, in the background. Only `name`, and without the network, after a login or logout.
+		look(name) {
+			if (name === undefined ? [...providers.values()].some(({ refresh }) => refresh) : providers.get(name)?.refresh)
+				modelRegistry.refresh({ signal: AbortSignal.timeout(15_000), ...(name !== undefined && { providers: [name], allowNetwork: false }) });
+		},
 		// What `ctx.modelRegistry` finds.
 		models(text) { models = { text }; },
 		stop(id) { calls.get(id)?.controller.abort(); },

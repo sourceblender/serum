@@ -55,6 +55,20 @@ export default function (pi: ExtensionAPI) {
 			say("searched", there(ctx));
 		},
 	});
+	// Registers `shelf` once more, or removes it, while a search goes on.
+	for (const [name, change] of [["swap", () => pi.registerProvider("shelf", shelf)], ["remove", () => pi.unregisterProvider("shelf")]] as const)
+		pi.registerCommand(name, {
+			handler: async (_args, ctx) => {
+				mode = "wait";
+				searches = 0;
+				const search = ctx.modelRegistry.refresh({ providers: ["shelf"] } as any);
+				while (!searches) await new Promise((resolve) => setTimeout(resolve, 5));
+				change();
+				letGo();
+				await search;
+				say(name, there(ctx));
+			},
+		});
 	// Registers `shelf` once more, and says what is there at once and a little later.
 	pi.registerCommand("shelf-again", {
 		handler: async (_args, ctx) => {
