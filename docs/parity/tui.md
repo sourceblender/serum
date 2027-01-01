@@ -376,7 +376,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T297 | todo | Startup lists loaded context files, skills, prompts, extensions and themes compactly, expandable, with short unique names. | - | ca/interactive-mode-status | - |
 | T298 | todo | `quietStartup` hides the header and listing, or with "header" only the listing; diagnostics still show. | - | ca/interactive-mode-status, ca/interactive-mode-model-scope | - |
 | T299 | todo | The header shows the active model scope and the cycle key. | - | ca/interactive-mode-model-scope | - |
-| T300 | todo | Startup warnings such as invalid settings appear inside the transcript. | - | ca/suite/regressions/7829-invalid-settings-warning, ca/settings-diagnostics | - |
+| T300 | matched | Startup warnings such as invalid settings appear inside the transcript. | - | ca/suite/regressions/7829-invalid-settings-warning, ca/settings-diagnostics | serum/startup_notes_tests "a warning is a row of the conversation once, and not again with the next session" |
 | T301 | todo | After an update, new changelog entries for Pi and extension packages are shown once; first launch and resumed sessions skip them. | - | ca/interactive-mode-extension-changelog, ca/changelog | - |
 | T302 | matched | Starting in a deleted folder prints an actionable error and exits 1. | - | ca/deleted-cwd | As W135: `main "a deleted working folder is noticed, and another error isn't taken for one"`, and every command tried in one |
 

@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
+  model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
   project, to change how the model gets its tools, to sign in or out, or to connect again. `/mcp login`, `/mcp logout` and
   `/mcp reconnect` do that without the menu.
@@ -106,6 +108,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `/scoped-models` searches model names and labels and uses provider ranks to break close matches. Moving the
   search cursor keeps the highlighted row. Editor settings now show the strongest matches first.
 - Starting in a folder that was deleted says so, where it ended without a word.
+- The chat shows each warning about your settings, models and themes on a line of the conversation, and says it once. They used to
+  share the one line above the prompt, and came back with every session you opened.
+- Saving `/scoped-models` while `settings.json` is broken no longer makes extensions forget your settings.
+- When `settings.json` breaks while the chat is open, the next session you open keeps the settings from before.
 
 ## [0.1.0] - 2027-01-01
 

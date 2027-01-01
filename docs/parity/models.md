@@ -696,13 +696,13 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M534 | todo | A model request records a span with provider, model, stop reason, usage and cost, and never prompts or replies | - | ai/telemetry, ai/telemetry-options | packages/ai/README.md, Telemetry |
-| M535 | todo | Request duration, time to first chunk, tokens and cost are recorded as metrics | - | ai/telemetry | packages/ai/README.md, Telemetry |
-| M536 | todo | Telemetry goes through an adapter; without one a no-op context is used | - | telemetry/telemetry, telemetry/conformance | no exporter included; packages/telemetry/README.md |
-| M537 | todo | Counters, up-down counters and histograms can be declared with typed schemas | - | telemetry/metrics, telemetry/telemetry | packages/telemetry/README.md, Metrics |
-| M538 | todo | Trace context can be carried to another process, and spans can link to each other | - | telemetry/propagation | packages/telemetry/README.md, Propagation and Span Links |
-| M539 | todo | The in-memory adapter stores finished traces and metrics for queries | - | telemetry/store | packages/telemetry/README.md, Stored Telemetry |
-| M540 | todo | A stored trace can be rendered as a text tree | - | telemetry/render | packages/telemetry/README.md, Stored Telemetry |
+| M534 | matched | A model request records a span with provider, model, stop reason, usage and cost, and never prompts or replies | - | ai/telemetry, ai/telemetry-options | packages/ai/README.md, Telemetry; Serum: `stream_reply_within`; "a model request is a span…" in `ai/telemetry_tests.blood`, the same record as pi for the same stream; polls of deferred replies aren't there, as Serum has none |
+| M535 | matched | Request duration, time to first chunk, tokens and cost are recorded as metrics | - | ai/telemetry | packages/ai/README.md, Telemetry; Serum: "a request is measured…" and "durations run from the request…" in `ai/telemetry_tests.blood` |
+| M536 | matched | Telemetry goes through an adapter; without one a no-op context is used | - | telemetry/telemetry, telemetry/conformance | no exporter included; packages/telemetry/README.md; Serum: the service `Telemetry` with the layers `Telemetry.None` and `Telemetry.InMemory`; `telemetry/telemetry_tests.blood` |
+| M537 | matched | Counters, up-down counters and histograms can be declared with typed schemas | - | telemetry/metrics, telemetry/telemetry | packages/telemetry/README.md, Metrics; Serum: the attributes are a struct, checked as you compile; "instruments carry their kind…" in `telemetry/memory_tests.blood` |
+| M538 | matched | Trace context can be carried to another process, and spans can link to each other | - | telemetry/propagation | packages/telemetry/README.md, Propagation and Span Links; Serum: "a trace goes on in another process…" and "links come in order…" in `telemetry/telemetry_tests.blood` |
+| M539 | matched | The in-memory adapter stores finished traces and metrics for queries | - | telemetry/store | packages/telemetry/README.md, Stored Telemetry; Serum: `telemetry/memory_tests.blood` |
+| M540 | matched | A stored trace can be rendered as a text tree | - | telemetry/render | packages/telemetry/README.md, Stored Telemetry; Serum: "traces are printed as pi prints them" in `telemetry/render_tests.blood`, 60 traces recorded from pi |
 
 ## Library helpers
 
