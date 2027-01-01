@@ -1360,8 +1360,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and the two queue modes don't wait for an answer that goes on.
   - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
   - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
-  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
-    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
+  - Not there yet: a reply has no `durationMs`.
+- 2027-01-01 · `packages/serum/rpc.blood` (`rpc_compact`, `change_setting`) and `Talk.lend` in `packages/serum/queued.blood`,
+  **`compact`, `set_auto_compaction`, `set_auto_retry` and `abort_retry` over RPC**, from pi's `modes/rpc/rpc-mode.ts` and
+  `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 19 cases: with and without words of the client's own, twice,
+  with nothing to sum up, beside an answer and its queue, stopped, two at once, refused by the provider, with other requests
+  meanwhile, and with the switches set during a wait. Events and replies are the same but for what follows. While the conversation
+  is summed up or a wait goes on, also without having been asked to, its `Talk` is lent without the record, and answers what a
+  client asks.
+  - Different: `enabled` has to be true or false. Pi saves whatever it gets.
+  - Different: when a second `compact` stops the first, the first one's reply comes before the second begins. In pi it comes after.
+  - Different: the reply to `abort_retry` comes before `auto_retry_end`, not after. The wait is over within 50 ms.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the
@@ -1510,17 +1519,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`. How a source is read follows npm's
   `hosted-git-info`, and version ranges follow npm's `semver` 7.8.6, which pi uses for them.
   `test_data/` has what pi's own code did: 503 sources, 400 version ranges, 150 projects with random folders and settings, and
-  119 random installs and removals with a pretend npm and git. Compared locally as well: 30,000 sources, 15,000
-  ranges, 7,500 projects and 6,000 jobs, updates among them. All came out the same: the files found, the commands run, messages, files and
-  settings. Ignore files were left out of that comparison, and so were packages that settings name twice.
-  - Different: npm and git can write to the terminal, but they
+  220 random installs, updates and removals with a pretend npm and git. Compared locally as well: 30,000 sources, 15,000
+  ranges, 7,500 projects and 6,000 jobs. All came out the same: the files found, the commands run, messages, files and
+  settings. Ignore files were left out of that comparison. For updates, pi was given each package once, as the next line says.
+  - Different: a package that one settings file names twice is updated once, as the entry that loads: the user's first, or the
+    project's last. pi updates it twice, for git in the same folder at the same time. npm and git can write to the terminal, but they
     don't read what's typed to Serum; git and ssh ask for passwords at the terminal itself. Serum doesn't tell Dropbox and iCloud to
     leave the npm folder alone. Names say `serum` where pi's say `pi`, such as `serum-extensions` in the npm folder's
     `package.json`.
   - Different: pi installs from an address with a password or token in it, keeps it in settings and prints it. Serum refuses
     it, for https also a name alone, which can be a token. What's in settings already is shown without it.
   - A package that can't be installed when a run starts is a warning, and the run goes on.
-  - Not there yet: themes of packages aren't loaded, `serum update` doesn't update packages, and there's no
+  - Not there yet: themes of packages aren't loaded, and there's no
     `serum config`.
 - 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
   Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
@@ -1540,6 +1550,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: extensions aren't asked whether a project is trusted (pi's `project_trust` event).
   - Not there yet: `-e npm:` and `-e git:`, `-e builtin:` and `builtin:` names in settings. `-ne` turns MCP off as in pi,
     but not `codemode` and `tool_search`, which are off unless asked for.
+- 2027-01-01 · `packages/serum/update.blood` and `resources/store.blood`, **`serum update` for packages**, from pi's
+  `package-manager-cli.ts` and `core/package-manager.ts` at `65caf26a5a`, the store's part adapted from pi-blood at `29ad5c4`.
+  A project's packages are updated only after a saved yes or with `--approve`, and nobody is asked.
+  - Different: `serum update --force` is refused before anything changes, whatever it's for. pi updates packages first, or
+    only them without a word about the flag.
+  - Different: unknown options and missing values are reported by Blood's `cli`, in its words.
+  - Not there yet: `--models`.
 - 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
   Use the header for the field and arrows to avoid covering transcript rows. The initial
   selection depends on the first visible row, which can differ from Pi with a different footer.

@@ -77,12 +77,12 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 - **saved keys.** `serum auth login groq` keeps a key, so your shell doesn't have to. with `openai` it signs in
   to your ChatGPT plan instead. nobody has tried that one with a real plan yet.
   [how](docs/PROVIDERS.md#with-a-providers-own-key).
-- **RPC.** `--mode rpc` streams prompts as JSONL. `get_state`, `get_messages`, `get_entries`, `get_tree` and others show the conversation at any time, and `set_session_name` names it. `set_steering_mode` and `set_follow_up_mode` say how messages wait, and save that in your settings. `steer`, `follow_up` and `clear_queue` fill and empty the queue while it works. `get_available_models`, `set_model`, `cycle_model` and the same for thinking levels change who answers and how much they think. `export_html` saves the page. Wait for `agent_settled` before the next command.
+- **RPC.** `--mode rpc` streams prompts as JSONL. `get_state`, `get_messages`, `get_entries`, `get_tree` and others show the conversation at any time, and `set_session_name` names it. `set_steering_mode` and `set_follow_up_mode` say how messages wait, and save that in your settings. `steer`, `follow_up` and `clear_queue` fill and empty the queue while it works. `get_available_models`, `set_model`, `cycle_model` and the same for thinking levels change who answers and how much they think. `compact` sums up, `set_auto_compaction`, `set_auto_retry` and `abort_retry` say what Serum does on its own. `export_html` saves the page. Wait for `agent_settled` before the next command.
 
 ## what doesn't, yet
 
-- **all of a package.** `serum install`, `remove` and `list` work with npm, git and folders, and runs use the
-  extensions, skills and prompt files ([how](docs/USING.md#install-a-package)). themes and updates come next.
+- **all of a package.** `serum install`, `remove`, `update` and `list` work with npm, git and folders, and runs use the
+  extensions, skills and prompt files ([how](docs/USING.md#install-a-package)). themes come next.
 - **most of Pi's other flags.** see tube.
 - **interrupting, politely.** you can't type to it while it answers in `serum chat`. Ctrl+C works. it isn't polite.
 - **sharing a conversation for you.** no `/share`. `/export` makes the page; who gets to see it is between you and your conscience.

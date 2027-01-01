@@ -53,6 +53,8 @@ layer Show.Settling(desk: std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: std.sy
             if desk.with_mutex({ d => d.ticket(ticket) }) is .Some(request) { rpc_tell(gate, rpc_taken(request, how), lost) }
             return
         }
+        // As in pi, who hears that it's over can go on.
+        if event is .ShorteningEnd { .. } { desk.with_mutex { d => d.is_compacting = false } }
         let aborts: Vec<RpcRequest> = []
         if event is .Settled { goes_on: false, .. } {
             aborts = desk.with_mutex { d => d.settle(mail) }
@@ -211,8 +213,8 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
                 continue
             }
         }
-        if request.command == "set_steering_mode" || request.command == "set_follow_up_mode" {
-            write_out("${set_queue_mode(request, mut settings)}\n")?
+        if RPC_SETTINGS.to_vec().contains(request.command) {
+            write_out("${change_setting(request, mut settings)}\n")?
             continue
         }
         if RPC_HISTORY.to_vec().contains(request.command) {
@@ -229,7 +231,7 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             write_out("${rpc_export(request, session, input.drawers, input.place)}\n")?
             continue
         }
-        if MODEL_COMMANDS.to_vec().contains(request.command) || RPC_QUEUE.to_vec().contains(request.command) || RPC_READS.to_vec().contains(request.command) {
+        if MODEL_COMMANDS.to_vec().contains(request.command) || RPC_QUEUE.to_vec().contains(request.command) || RPC_READS.to_vec().contains(request.command) || request.command == "compact" {
             return .Some(request)
         }
         if request.command != "prompt" {
@@ -268,21 +270,32 @@ fn rpc_prompt_problem(request: RpcRequest) -> Option<str> {
     .None
 }
 
-/// Holds from the next prompt on, and for conversations after this one if the file can be written.
-fn set_queue_mode(request: RpcRequest, mut settings: Settings) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
-    let mode = serum.ai.field_text(request.value, "mode") ?? ""
-    if mode != "all" && mode != "one-at-a-time" {
-        return rpc_error(request.id, request.command, "mode has to be one of one-at-a-time, all")
-    }
-    let name = if request.command == "set_steering_mode" {
-        settings.queues.all_steering = mode == "all"
-        "steeringMode"
+/// The settings a client can change.
+const RPC_SETTINGS: [str; 4] = ["set_steering_mode", "set_follow_up_mode", "set_auto_compaction", "set_auto_retry"]
+
+/// Holds from now on, and for conversations after this one if the file can be written.
+fn change_setting(request: RpcRequest, mut settings: Settings) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let (name, why): (str, Option<str>) = if request.command == "set_auto_compaction" || request.command == "set_auto_retry" {
+        let .Some(std.json.Value.Bool { value: enabled }) = saved_field(request.value, "enabled") else { return rpc_error(request.id, request.command, "enabled has to be true or false") }
+        let section = if request.command == "set_auto_retry" { "retry" } else { "compaction" }
+        if section == "retry" { settings.retry.enabled = enabled } else { settings.compaction.automatic = enabled }
+        ("$section.enabled", settings.save_within(section, "enabled", std.json.Value.Bool { value: enabled }))
     } else {
-        settings.queues.all_follow_ups = mode == "all"
-        "followUpMode"
+        let mode = serum.ai.field_text(request.value, "mode") ?? ""
+        if mode != "all" && mode != "one-at-a-time" {
+            return rpc_error(request.id, request.command, "mode has to be one of one-at-a-time, all")
+        }
+        let name = if request.command == "set_steering_mode" {
+            settings.queues.all_steering = mode == "all"
+            "steeringMode"
+        } else {
+            settings.queues.all_follow_ups = mode == "all"
+            "followUpMode"
+        }
+        (name.clone(), settings.save(name, std.json.Value.Str { value: mode }))
     }
-    if settings.save(name, std.json.Value.Str { value: mode }) is .Some(why) {
-        std.sys.Stdio.eprintln("serum: $name only holds until Serum ends, because $why")
+    if why is .Some(reason) {
+        std.sys.Stdio.eprintln("serum: $name only holds until Serum ends, because $reason")
     } else if settings.file.clone() is .Some(path) {
         settings.written = settings_at(path).written
     }
@@ -360,6 +373,8 @@ struct RpcDesk {
     tickets: u64 = 0,
     /// Those who asked to stop the answer, and hear when it has stopped.
     aborts: Vec<RpcRequest> = [],
+    /// The client has the conversation summed up.
+    is_compacting: bool = false,
     is_closed: bool = false,
     is_done: bool = false,
 }
@@ -372,6 +387,11 @@ fn RpcDesk.has_prompt(d: RpcDesk) -> bool {
     d.work.any { one => one.command == "prompt" && !one.only_waits }
 }
 
+/// Whether the client has it summed up next.
+fn RpcDesk.wants_compact(d: RpcDesk) -> bool {
+    d.work.any { one => one.command == "compact" }
+}
+
 /// Takes in a prompt. Returns what to say to that at once, if anything.
 fn RpcDesk.take_prompt(mut d: RpcDesk, request: RpcRequest, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> Option<str> {
     if d.is_answering {
@@ -381,6 +401,9 @@ fn RpcDesk.take_prompt(mut d: RpcDesk, request: RpcRequest, mail: view std.sync.
         d.take_typed(request, mail)
         return .None
     }
+    if d.is_compacting || d.wants_compact() {
+        return .Some(rpc_error(request.id, "prompt", "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry."))
+    }
     d.is_answering = true
     d.work.push(request.clone())
     .None
@@ -388,7 +411,7 @@ fn RpcDesk.take_prompt(mut d: RpcDesk, request: RpcRequest, mail: view std.sync.
 
 /// Takes in something for the queue. The answer that goes on looks at it, and without one it's work like any other.
 fn RpcDesk.take_typed(mut d: RpcDesk, request: RpcRequest, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) {
-    if !d.is_answering {
+    if !d.is_answering && !d.is_compacting {
         d.work.push(RpcRequest { only_waits: true, ..request.clone() })
         return
     }
@@ -405,10 +428,10 @@ fn RpcDesk.ticket(mut d: RpcDesk, ticket: u64) -> Option<RpcRequest> {
 }
 
 /// What nobody looked at before the answer was over. A prompt begins the next one, and that looks at the others. Without
-/// a prompt, or when the client stopped the answer, all of it just waits.
+/// a prompt, or when the client stopped the answer or has it all summed up, all of it just waits.
 fn RpcDesk.take_back(mut d: RpcDesk, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) {
     let prompts = d.typed.filter { one => one.1.command == "prompt" }
-    if d.aborts.is_empty() && !prompts.is_empty() {
+    if d.aborts.is_empty() && !d.wants_compact() && !prompts.is_empty() {
         let ticket = prompts[0].0
         mail.with_mutex { all => all.retain { one => one.ticket != ticket } }
         if d.ticket(ticket) is .Some(request) { d.work.push(request) }
@@ -418,11 +441,25 @@ fn RpcDesk.take_back(mut d: RpcDesk, mail: view std.sync.Shared<std.sync.Mutex<V
     for one in std.mem.take(mut d.typed) { d.work.push(RpcRequest { only_waits: !RPC_READS.to_vec().contains(one.1.command), ..one.1.clone() }) }
 }
 
-/// Returns whether there's an answer to stop.
+/// Takes in that the conversation is to be summed up. Returns whether there's something to stop first.
+fn RpcDesk.take_compact(mut d: RpcDesk, request: RpcRequest) -> bool {
+    d.work.push(request.clone())
+    d.is_answering || d.is_compacting
+}
+
+/// What to do next. A `compact` counts as going on from here, so that no prompt comes between.
+fn RpcDesk.next(mut d: RpcDesk) -> Option<RpcRequest> {
+    let next: Option<RpcRequest> = if d.is_closed { .None } else { (try d.work.remove(0)).ok() }
+    d.is_busy = next.is_some()
+    d.is_compacting = if next is .Some(one) { one.command == "compact" } else { false }
+    next
+}
+
+/// Returns whether there's something to stop.
 fn RpcDesk.take_abort(mut d: RpcDesk, request: RpcRequest) -> bool {
     if !d.is_answering {
         d.work.push(request.clone())
-        return false
+        return d.is_compacting
     }
     d.aborts.push(request.clone())
     true
@@ -505,6 +542,8 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
             }
             if request.command == "abort" {
                 if desk.with_mutex({ d => d.take_abort(request) }) { cancel_chat(active) }
+            } else if request.command == "compact" {
+                if desk.with_mutex({ d => d.take_compact(request) }) { cancel_chat(active) }
             } else if request.command == "prompt" {
                 if rpc_prompt_problem(request) is .Some(why) {
                     rpc_tell(gate, rpc_error(request.id, "prompt", why), lost)
@@ -528,7 +567,7 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
                 desk.with_mutex { d => d.take_typed(request, mail) }
             } else {
                 desk.with_mutex { d =>
-                    if d.is_answering && RPC_READS.to_vec().contains(request.command) { d.take_typed(request, mail) } else { d.work.push(request.clone()) }
+                    if (d.is_answering || d.is_compacting) && RPC_READS.to_vec().contains(request.command) { d.take_typed(request, mail) } else { d.work.push(request.clone()) }
                 }
             }
             let _ = bell.try_send(())
@@ -567,8 +606,9 @@ fn rpc_run_command(extensions: serum.extensions.Extensions, desk: view std.sync.
         d.commands -= 1
         d.has_news = true
         // Nobody has time for it during an answer.
-        if !d.is_answering { d.over.push(handled.clone()) }
-        d.is_answering
+        let is_busy = d.is_answering || d.is_compacting
+        if !is_busy { d.over.push(handled.clone()) }
+        is_busy
     }
     if now { rpc_tell(gate, handled, lost) }
     let _ = bell.try_send(())
@@ -606,8 +646,7 @@ fn rpc_work(talk: Talk, place: serum.tools.Place, desk: view std.sync.Shared<std
         let (next, aborts, is_closed, wait) = desk.with_mutex { d =>
             // When the client stopped the one that was next.
             let aborts: Vec<RpcRequest> = if d.is_answering && !d.has_prompt() { d.settle(mail) } else { [] }
-            let next: Option<RpcRequest> = if d.is_closed { .None } else { (try d.work.remove(0)).ok() }
-            d.is_busy = next.is_some()
+            let next = d.next()
             (next, aborts, d.is_closed, if d.commands > 0 { LOOK_NS / 5 } else { 1_000_000_000 })
         }
         rpc_stopped(aborts, gate, lost)
@@ -622,6 +661,10 @@ fn rpc_work(talk: Talk, place: serum.tools.Place, desk: view std.sync.Shared<std
         t.extensions.show_settings(t.shortening.settings.written)
         if request.command == "prompt" && !request.only_waits {
             rpc_answer(mut t, .Some(request), desk, mail, active, gate, lost)
+            continue
+        }
+        if request.command == "compact" {
+            rpc_compact(mut t, request, desk, mail, active, gate, lost)
             continue
         }
         let quiet = Interrupt.for_token(leaving)
@@ -653,7 +696,7 @@ fn rpc_answer(mut t: Talk, request: Option<RpcRequest>, desk: view std.sync.Shar
     // Stopped before it began.
     let is_stopped = desk.with_mutex { d =>
         d.begin()
-        !d.aborts.is_empty() || d.is_closed
+        !d.aborts.is_empty() || d.wants_compact() || d.is_closed
     }
     if is_stopped { stop.cancel() }
     let turn = Interrupt.for_token(stop.token())
@@ -684,6 +727,44 @@ fn rpc_answer(mut t: Talk, request: Option<RpcRequest>, desk: view std.sync.Shar
     t.record.share(extensions, mut turn)
     let _ = turn.close() catch { std.sys.IoError { .. } => .None }
     rpc_stopped(desk.with_mutex { d => if d.is_settled { [] } else { d.settle(mail) } }, gate, lost)
+}
+
+/// Has the conversation summed up. What goes on was stopped before, and who stops this asks for something after it.
+fn rpc_compact(mut t: Talk, request: RpcRequest, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>) needs { serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Fs, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let previous = active.with_mutex { slot => std.mem.replace(mut slot, .Some(stop.share())) }
+    if move previous is .Some(open) { std.tasks.CancelSource.close(move open) }
+    defer release_chat(active)
+    let is_stopped = desk.with_mutex { d =>
+        d.is_closed || d.work.any({ one => one.command == "abort" || one.command == "compact" })
+    }
+    if is_stopped { stop.cancel() }
+    let turn = Interrupt.for_token(stop.token())
+    turn.hear(mail.share())
+    let (seen, letters, outlet, missed) = (desk.share(), mail.share(), gate.share(), lost.share())
+    defer {
+        std.sync.Shared.release_mutex(move seen)
+        std.sync.Shared.release_mutex(move letters)
+        std.sync.Shared.release_mutex(move outlet)
+        std.sync.Shared.release_mutex(move missed)
+    }
+    t.take_model()
+    let went = provide { Show.Settling(seen, letters, outlet, missed) } { t.shorten(filled(serum.ai.field_text(request.value, "customInstructions")), mut turn) }
+    let _ = turn.close() catch { std.sys.IoError { .. } => .None }
+    if went.result is .Some(result) {
+        let reply = rpc_response(request.id, request.command, true)
+        reply.set("data", result.encode())
+        rpc_tell(gate, reply.text(), lost)
+    } else {
+        rpc_tell(gate, rpc_error(request.id, request.command, went.error), lost)
+    }
+    desk.with_mutex { d =>
+        d.is_compacting = false
+        d.take_back(mail)
+        // Extensions may want something now.
+        d.has_news = true
+    }
 }
 
 fn rpc_stopped(aborts: Vec<RpcRequest>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>) needs { std.sys.Stdio } {
