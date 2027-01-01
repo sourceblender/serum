@@ -25,7 +25,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 | `durable` | ~38k | — | Deferred. If wanted later, maps to Blood `sql`/`bsqlite` + a commit log; big divergence candidate. |
 | `env` | ~3.9k | — | Deferred; remote-exec is a harness decision we haven't made. |
 | `chord` | ~87k | — | **Not implementing.** Distributed-object framework; our harness needs are served by `std.tasks` + channels. Revisit only if multi-process UI appears. |
-| `codemode` | ~4.3k | — | **In scope since 2026-12-31** (rows in `docs/parity/work.md`). The tool runs; looking tools up (`api()`), the prompt section, `models` and the chat's view of it are still to come. |
+| `codemode` | ~4.3k | — | **In scope since 2026-12-31** (rows in `docs/parity/work.md`). The tool runs and looks tools up; `models`, waiting for a server that still connects, and the chat's view of it are still to come. |
 | `evals` | ~1.4k | — | Port as `packages/serum` tests + property tests (`blood test --fuzz`) rather than a framework. |
 | `apps/roam*` | — | — | Out of scope. |
 
@@ -569,6 +569,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
     sandbox's JavaScript and the reading of a script's options are adapted from
     [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `prelude.blood` and `codemode.blood`. Each script has a
     VM and a thread of its own instead of a worker with wasm. Two run at once; `PI_CODEMODE_MAX_WORKERS` isn't read.
+  - Looking tools up (`packages/discovery`, `packages/serum/codemode_lookup.blood`; pi `packages/codemode/src/{discovery,
+    declarations,ranking,names}.ts` and `extensions/codemode/{tool,index}.ts`): `api()`, `searchTools()`,
+    `describeTool()`, `describeNamespace()`, `ALL_TOOLS` and the `codemode` section of the system prompt. Adapted from
+    [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `declarations.blood`, `discovery.blood` and
+    `ranking.blood`. 191 lookups recorded from pi 1.12.0 are in the tests, and 14,700 more on made-up schemas came out
+    the same. So did 15 scripts in whole conversations with two MCP servers, but for Serum's own names.
+  - Different: a search takes each Chinese, Japanese, Thai, Lao or Khmer character as a word. pi splits them with the
+    dictionaries of ICU. A query still finds the tools that have its characters, in another order at times.
+  - Different: two tools whose types have the same name and the same text share one `type`. pi writes out the second.
+  - `codemode.mode` and `codemode.inlineBudget` aren't read yet, so they are at pi's defaults, `on` and 0.
   - `input` and `before_agent_start` (`packages/serum/prompt_events.blood`, `packages/extensions/prompt.blood`, ours; pi
     `agent-session.ts` `_runInputHandlers` and `_prepareRun`): 22 cases in pi 1.12.0 and Serum sent and saved the same.
     Four of pi's examples for them run unchanged and send the same. Handlers see a prompt that is made in JavaScript,
@@ -768,8 +778,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and the first prompt waits up to ten seconds for those with tools set to `direct`. A tool is turned on when it first
   comes, and then stays as an extension may have left it. Calls show their progress, and `--no-mcp` leaves all of it out.
   Different on purpose:
-  - A server without any `direct` tool isn't started, and the user is told. There are no scripts and no tool search yet
-    that could reach its tools. pi starts every server.
+  - There is no `tool_search` yet, so `codemode` is turned on for `deferred` tools too.
+  - The first prompt also waits for servers whose tools only scripts reach. pi lets the script wait instead.
   - Servers aren't started when `--tools` or `--no-tools` leaves out all their tools.
   - The tools of a server that took longer than that come with the next prompt. pi adds them in the middle of a reply.
   Not here yet: `--mode rpc`, the list of servers in the system prompt, the tools for resources, following changed

@@ -584,14 +584,14 @@ See [README.md](README.md) for how to read and update a row.
 | W429 | matched | Tool calls still running when the script ends are cancelled | codemode.md:5 | codemode/sandbox | - |
 | W430 | matched | `text()`, `image()`, `console` and `return` produce output; `exit()` ends the script early | codemode.md:20 | codemode/sandbox, ca/suite/agent-session-codemode | - |
 | W431 | matched | Scripts have no file system, network, process or module access of their own | codemode.md:20 | codemode/sandbox | runs in the QuickJS engine; 77 scripts recorded from pi's sandbox |
-| W432 | todo | Scripts call tools as `tools.name(args)`, in parallel if wanted, with names that tolerate case and punctuation | codemode.md:38 | ca/suite/agent-session-codemode, codemode/declarations, ca/suite/agent-session-mcp | - |
+| W432 | matched | Scripts call tools as `tools.name(args)`, in parallel if wanted, with names that tolerate case and punctuation | codemode.md:38 | ca/suite/agent-session-codemode, codemode/declarations, ca/suite/agent-session-mcp | 77 scripts recorded from pi's sandbox |
 | W433 | matched | Bash calls from scripts resolve to output, exit code, truncation and run time, and do not fail on a non-zero exit | codemode.md:38 | ca/suite/agent-session-codemode, ca/tools | output up to 1 MiB |
 | W434 | matched | Read calls from scripts resolve to text or an image block | codemode.md:38 | ca/suite/agent-session-codemode | - |
 | W435 | matched | Failed tool calls reject inside the script and can be caught | codemode.md:38 | codemode/sandbox, ca/suite/agent-session-codemode | - |
 | W436 | matched | Script tool calls pass through extension hooks like normal calls | codemode.md:38 | ca/suite/agent-session-codemode | - |
-| W437 | todo | Scripts can look up tools with `api()`, `ALL_TOOLS`, `searchTools()`, `describeTool()` and `describeNamespace()` | codemode.md:51 | codemode/discovery, ca/suite/agent-session-mcp | - |
-| W438 | todo | Tool search ranks by keyword relevance, splits compound names and handles non-English text | codemode.md:51 | codemode/ranking | BM25; returns 8 results by default |
-| W439 | todo | The system prompt lists script tools within `codemode.inlineBudget`, by default names only | codemode.md:51 | codemode/discovery, ca/suite/agent-session-codemode | - |
+| W437 | matched | Scripts can look up tools with `api()`, `ALL_TOOLS`, `searchTools()`, `describeTool()` and `describeNamespace()` | codemode.md:51 | codemode/discovery, ca/suite/agent-session-mcp | 191 lookups recorded from pi, and 15 scripts side by side with pi 1.12.0 |
+| W438 | different | Tool search ranks by keyword relevance, splits compound names and handles non-English text | codemode.md:51 | codemode/ranking | BM25; returns 8 results by default. Serum: each Chinese, Japanese, Thai, Lao or Khmer character is a word |
+| W439 | todo | The system prompt lists script tools within `codemode.inlineBudget`, by default names only | codemode.md:51 | codemode/discovery, ca/suite/agent-session-codemode | Serum: names only; the setting isn't read yet |
 | W440 | todo | Calls to tools of a server that is still connecting wait for it, up to a minute | codemode.md:51 | ca/suite/agent-session-codemode, ca/suite/agent-session-mcp | - |
 | W441 | todo | `codemode.mode` `only` lets the model reach other tools through scripts alone | codemode.md:38 | ca/suite/agent-session-codemode | default is `on` |
 | W442 | matched | `store()` and `load()` keep JSON values between scripts of a session, per branch, saved only when the script succeeds | codemode.md:67 | ca/suite/agent-session-codemode, codemode/sandbox | 256 KiB per value, 1 MiB in total |
@@ -615,5 +615,5 @@ See [README.md](README.md) for how to read and update a row.
 | W455 | todo | `InlineCodemodeSandbox` runs scripts without a worker, bounded by an interrupt budget | - | codemode/portable | packages/codemode/README.md |
 | W456 | todo | `RemoteCodemodeSandbox` runs the script on a remote host and the tools at the caller | - | codemode/portable | packages/codemode/README.md; built for Cloudflare |
 | W457 | todo | `sandbox.start()` runs a script deterministically from a fixed clock and seed, so it can be replayed | - | codemode/deterministic | packages/codemode/README.md |
-| W458 | todo | JSON Schemas are turned into readable TypeScript signatures for the model | - | codemode/declarations | packages/codemode/README.md |
+| W458 | matched | JSON Schemas are turned into readable TypeScript signatures for the model | - | codemode/declarations | packages/codemode/README.md. Serum: `a lookup answers what pi answers` |
 | W459 | todo | `parseCodemodeSource` and a grammar for script input are exported | - | codemode/source | packages/codemode/README.md |
