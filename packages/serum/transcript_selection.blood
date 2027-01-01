@@ -1,0 +1,138 @@
+// Adapted from pi-blood screen_select.blood at 29ad5c4 (MIT).
+namespace serum
+
+@derive(Copy)
+struct Pick {
+    row: u64 = 0,
+    col: u64 = 0,
+    start: u64 = 0,
+    end: u64 = 0,
+}
+
+struct TranscriptSelection {
+    lines: Vec<str> = [],
+    first: u64 = 0,
+    height: u64 = 0,
+    width: u64 = 0,
+    anchor: Pick = Pick {},
+    focus: Pick = Pick {},
+    word: Pick = Pick {},
+    clicks: u64 = 0,
+    last: u64 = 0,
+    pressed: bool = false,
+    edge: i64 = 0,
+    unit: u64 = 1,
+}
+
+// Map either cell of a wide grapheme to its complete byte range.
+fn picked_cell(line: str, col: u64) -> (u64, u64) {
+    let x = 0u64
+    let i = 0u64
+    while i < line.len() {
+        let next = std.text.next_grapheme(line, i)
+        x += std.text.grapheme_width(line[i..next])
+        if col < x { return (i, next) }
+        i = next
+    }
+    (i, i)
+}
+
+fn selection_class(line: str, at: u64) -> u8 {
+    let c = std.text.decode_char(line, at).c
+    if c == '/' || c == '-' || c == '+' || c == '\\' || c == '~' || c == '_' || c == '.' { return 1 }
+    prompt_word_class(c)
+}
+
+fn selected_word(line: str, col: u64) -> (u64, u64) {
+    let (low, high) = picked_cell(line, col)
+    if low == high { return (low, high) }
+    let kind = selection_class(line, low)
+    if kind == 2 || kind == 4 { return (low, high) }
+    while low > 0 {
+        let prev = std.text.prev_grapheme(line, low)
+        if selection_class(line, prev) != kind { break }
+        low = prev
+    }
+    while high < line.len() && selection_class(line, high) == kind { high = std.text.next_grapheme(line, high) }
+    (low, high)
+}
+
+fn TranscriptSelection.pick(t: TranscriptSelection, row: u64, col: u64, unit: u64) -> Pick {
+    let line = t.lines[row]
+    let (start, end) = if unit == 3 { (0u64, line.len()) } else if unit == 2 { selected_word(line, col) } else { picked_cell(line, col) }
+    Pick { row, col, start, end }
+}
+
+fn TranscriptSelection.range(t: TranscriptSelection, row: u64, line: str) -> Option<(u64, u64)> {
+    let a = t.anchor
+    let b = t.focus
+    if t.unit == 1 && a.row == b.row && a.col == b.col { return .None }
+    let backward = a.row > b.row || (a.row == b.row && a.col > b.col)
+    let from = if backward { b } else { a }
+    let to = if backward { a } else { b }
+    if row < from.row || row > to.row { return .None }
+    // A streaming row may have changed under the pointer.
+    let start = if row == from.row { t.pick(row, from.col, t.unit).start } else { 0u64 }
+    let end = if row == to.row { t.pick(row, to.col, t.unit).end } else { line.len() }
+    .Some((start, end))
+}
+
+fn TranscriptSelection.text(t: TranscriptSelection) -> str {
+    let out = ""
+    let first = std.num.min(t.anchor.row, t.focus.row)
+    let last = std.num.max(t.anchor.row, t.focus.row)
+    if last >= t.lines.len() { return "" }
+    for i in first..last + 1 {
+        let line = t.lines[i]
+        let .Some((start, end)) = t.range(i, line) else { continue }
+        if i > first { out.push("\n") }
+        out.push(line[start..end].trim_end())
+    }
+    out
+}
+
+fn ChatScreen.select_mouse(mut s: ChatScreen, event: terminal.Event, now: u64) -> bool {
+    let terminal.Event.Mouse { kind, button, col, row, .. } = event else { return false }
+    let release = kind == terminal.MOUSE_RELEASE
+    if button != 0 && !(release && button == 3) { return false }
+    let y = row.to_u64()
+    let x = col.to_u64() - std.num.min<u64>(1, col.to_u64())
+    let first = s.selection.first
+    let height = s.selection.height
+    if height == 0 || first >= s.selection.lines.len() { return false }
+    let at = std.num.min(s.selection.lines.len() - 1, first + std.num.min(height - 1, y - std.num.min<u64>(2, y)))
+    if kind == terminal.MOUSE_PRESS {
+        if y < 2 || y >= height + 2 { return false }
+        let word = s.selection.pick(at, x, 2)
+        let prev = s.selection.word
+        let repeat = word.start < word.end && word.row == prev.row && word.start == prev.start && word.end == prev.end
+            && now - s.selection.last <= 500_000_000
+        s.selection.clicks = if repeat { s.selection.clicks % 3 + 1 } else { 1 }
+        s.selection.unit = s.selection.clicks
+        s.selection.word = word
+        s.selection.last = now
+        s.selection.anchor = s.selection.pick(at, x, s.selection.unit)
+        s.selection.pressed = true
+        s.selection.edge = 0
+    } else if s.selection.pressed && (release || kind == terminal.MOUSE_DRAG) {
+        s.selection.pressed = !release
+        s.selection.edge = if release { 0 } else if y <= 2 { -1 } else if y >= height + 1 { 1 } else { 0 }
+        if !release { s.selection.clicks = 0 }
+    } else { return false }
+    s.selection.focus = s.selection.pick(at, x, s.selection.unit)
+    true
+}
+
+fn ChatScreen.scroll_selection(mut s: ChatScreen) -> bool {
+    let up = s.selection.edge < 0
+    if s.selection.edge == 0 { return false }
+    if (up && s.lines_back >= s.available_back) || (!up && s.lines_back == 0) {
+        s.selection.edge = 0
+        return true
+    }
+    s.anchor = .None
+    s.lines_back = if up { s.lines_back + 1 } else { s.lines_back - 1 }
+    let row = s.available_back - s.lines_back + if up { 0u64 } else { s.selection.height - 1 }
+    s.selection.focus = s.selection.pick(row, s.selection.focus.col, s.selection.unit)
+    true
+}
