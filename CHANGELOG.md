@@ -18,6 +18,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `-e` takes folders too, and `-ne` leaves the others out.
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
   to cycle through matches. Escape returns to the draft.
+- Drag across the transcript to select text. Double-click a word or triple-click a line.
+  Hold the pointer at an edge to scroll. Selection copies automatically unless you set
+  `fullscreenCopyOnSelect` to false, in which case Ctrl+X copies the selection.
 - Copy the last assistant reply with `/copy` or Ctrl+X. Empty failed or interrupted replies leave the previous answer available.
 - Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
   `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
