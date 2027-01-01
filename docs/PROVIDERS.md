@@ -279,7 +279,7 @@ your own go in `models.json` too, next to the others:
 ```
 
 - each needs its own `api`. the provider's is for chat models. a `classifier` speaks `typesafe-system-one`,
-  `cloudflare-workers-ai-system-one`, `openai-decisions` or `pi-decision`, an `image` model `openrouter-images`,
+  `llama-cpp-classify`, `cloudflare-workers-ai-system-one`, `openai-decisions` or `pi-decision`, an `image` model `openrouter-images`,
   `openrouter-chat-images` or `pi-image`.
 - an entry with the type and id of a built-in model takes its place, and may leave `api` and `baseUrl` out.
 - `classifierModelOverrides` and `imageModelOverrides` change single facts, like `modelOverrides` does for chat models.
@@ -303,7 +303,14 @@ serum asks it each time, since what runs there changes all day. models that are 
 and unloaded ones too when the router loads them by itself. the context, the thinking levels and whether it
 takes images come from the server. when it's off you get the last list and the reason.
 
-loading, unloading and downloading models (Pi's `/llama`) isn't here yet, and neither is classifying with them.
+its models can also judge, for [scripts that ask them](USING.md#classify):
+
+- a model made for it (llama.cpp 0.6.0 or later) is asked through the server's own `/v1/systemone`. it's not in `/model`,
+  unless it can talk as well.
+- any chat model can do it too. serum has it answer with one letter or digit, and reads how likely each one was. that
+  takes up to 62 options for a `choice` and 10 levels for a `score`, and text only.
+
+loading, unloading and downloading models (Pi's `/llama`) isn't here yet.
 to change a fact of one of its models, use `llama.cpp` as the provider in `models.json`. a `baseUrl` there goes
 before `LLAMA_BASE_URL`, and `LLAMA_API_KEY` is never sent to it unless it's the same server.
 
