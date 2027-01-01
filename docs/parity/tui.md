@@ -120,7 +120,7 @@ See [README.md](README.md) for how to read and update a row.
 | T100 | todo | `app.session.new` (unbound) starts a new session. | keybindings.md:133 | - | - |
 | T101 | matched | `app.session.tree` (unbound) opens the session tree. | keybindings.md:133 | - | `picker_shortcuts_tests.blood` covers legacy and current keys. F2 opened the tree in paired terminals and Esc kept the draft. |
 | T102 | todo | `app.session.fork` (unbound) opens the fork picker. | keybindings.md:133 | - | - |
-| T103 | matched | `app.session.resume` (unbound) opens the resume picker. | keybindings.md:133 | - | `picker_shortcuts_tests.blood` covers multiple bindings. In paired terminals F3 opened resume and Esc kept the draft. |
+| T103 | matched | `app.session.resume` (unbound) opens the resume picker. | keybindings.md:133 | - | `picker_shortcuts_tests.blood` covers multiple bindings and precedence for clipboard paste, Escape and exit. In paired terminals F3 opened resume and Esc kept the draft. |
 | T104 | matched | `app.session.togglePath` (`ctrl+p`) toggles path display in the session picker. | keybindings.md:133 | - | serum/session_picker_tests "the session list shows ages, folders, paths and only named sessions" |
 | T105 | matched | `app.session.toggleSort` (`ctrl+s`) switches the sort mode in the session picker. | keybindings.md:133 | ca/session-selector-search | serum/session_picker_tests "the session list threads forks and sorts threads by their latest activity" |
 | T106 | matched | `app.session.toggleNamedFilter` (`ctrl+n`) shows only named sessions in the picker. | keybindings.md:133 | ca/session-selector-search | serum/session_picker_tests "the session list shows ages, folders, paths and only named sessions" |
