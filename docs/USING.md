@@ -109,6 +109,7 @@ tree without moving the conversation.
 | `find` | finds files by name, needs `fd` | no |
 | `ls` | lists a folder | no |
 | `codemode` | runs a script that looks up and calls the other tools | with an MCP server |
+| `tool_search` | finds tools the model wasn't offered, and offers them from then on | with a `deferred` MCP server |
 
 | Flag | What's left |
 |---|---|
@@ -372,6 +373,9 @@ return (await tools.mcp__docs__search({ words: "deploy" })).content[0].text
 `"exposure": "direct"` gives the model all of a server's tools itself, and `toolExposure` picks single ones. those take
 up room in each request, so pick. `"autoEnableCodemode": false` at the top of the file leaves `codemode` off.
 
+no scripts? `"exposure": "deferred"` is the way in between. the model asks `tool_search` for what it needs, and calls
+what that finds itself. what it found stays in the conversation, also when you come back to it with `--continue`.
+
 ```sh
 serum mcp list                                  # what each server offers, and what's wrong with it
 serum run "find the ticket about the red build"
@@ -390,8 +394,9 @@ no browser on that machine? open the address on another one, and paste the addre
 `~/.serum/agent/mcp-auth.json`, readable by you only, and renewed by itself. if a provider gave you a client of your
 own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICKETS_SECRET", "scope": "read" }`.
 
-the first prompt waits up to ten seconds for a server with `direct` tools. after that serum goes ahead without it and says
-so. other servers hold nothing up: a script that calls a tool of theirs waits for them, a minute at most.
+the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
+after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
+nothing up: a script that calls a tool of theirs waits for them, a minute at most, and so does `tool_search`.
 a server runs as you, with your files. only add ones you trust.
 
 ## choose how hard it thinks

@@ -780,11 +780,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `mcp_servers` section names those nobody can reach now (`packages/mcp/prompt.blood`). A tool is turned on when it first
   comes, and then stays as an extension may have left it. Calls show their progress, and `--no-mcp` leaves all of it out.
   Different on purpose:
-  - There is no `tool_search` yet, so `codemode` is turned on for `deferred` tools too.
   - Servers aren't started when `--tools` or `--no-tools` leaves out all their tools.
-  - The tools of a server that took longer than that come with the next prompt. pi adds them in the middle of a reply.
+  - After leaving a conversation and coming back, the first prompt also waits for a server whose tools `tool_search` had
+    found there. pi's documentation says they stay. In pi 1.12.0 they were gone in each of five tries with `-c -p`,
+    because the prompt is sent before the server is back.
   Not here yet: `--mode rpc`, the tools for resources, following changed tools, `/mcp`, signing in, and the servers of a
   project.
+- 2027-01-01 — `tool_search` (`packages/serum/tool_search.blood`; pi `extensions/tool-search/tool.ts` and
+  `ensureDiscoveryActive` in `extensions/mcp/index.ts`): the model finds tools it wasn't offered, and has them from its
+  next request on. Tools can now change in the middle of a reply, which pi does in `prepareNextTurnWithContext`
+  (`agent-session.ts`); a `direct` server that comes late uses it too. What was found is read back from the saved
+  conversation, so it holds for a branch, and after coming back. Six conversations of two prompts, with servers that were
+  quick, slow, missing or two at once, gave the same requests and answers as pi 1.12.0 up to the end of the first
+  prompt. Only tools that match equally well come in the order of `mcp.json`, and in pi in that of connecting.
 - 2026-12-31 — `serum.mcp.logins` and `serum.mcp.sign_in_service` (`packages/mcp/`): **saved logins of MCP servers**, from
   pi's `mcp/src/oauth/` (`discovery.ts`, `flow.ts`, `auth-provider.ts`) and `extensions/mcp/oauth.ts`, started from
   pi-blood's `oauth.blood` at `29ad5c4`. A login in `~/.serum/agent/mcp-auth.json` goes along with every message, and
