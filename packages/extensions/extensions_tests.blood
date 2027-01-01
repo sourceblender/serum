@@ -379,6 +379,21 @@ test "exec: a cancelled program ends even when the tool didn't wait for it" {
     }
 }
 
+/// What they want to be asked, and after that what goes into the same run.
+fn wanted_of(extensions: Extensions) -> Vec<str> needs { Engine } {
+    let all: Vec<str> = []
+    for added in extensions.additions() {
+        if added is Addition.Prompt { prompt } { all.push(if prompt.expand { "${prompt.text} (more)" } else { prompt.text.clone() }) }
+    }
+    extensions.at_work(true)
+    for added in extensions.additions() {
+        if added is Addition.Message { message, .. } { all.push(field(elements(field(message, "content"))[0], "text").as_str() ?? "") }
+    }
+    extensions.at_work(false)
+    extensions.forget()
+    all
+}
+
 test "commands: the last of one extension counts, and those of two are numbered" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
         let all = loaded([
@@ -411,7 +426,7 @@ test "commands: the last of one extension counts, and those of two are numbered"
             let said: Vec<str> = []
             if all.extensions.command(typed, .None) is .Some(ran) {
                 for trouble in ran.troubles { said.push(trouble.clone()) }
-                for one in ran.prompts { said.push(if one.expand { "${one.text} (more)" } else { one.text.clone() }) }
+                for one in wanted_of(all.extensions) { said.push(one.clone()) }
             } else {
                 said.push("no command")
             }
@@ -429,23 +444,23 @@ test "commands: none runs while one that Serum gave up on could wake up" {
                 export default (pi: any) => {
                     let release: any;
                     const speak = () => pi.sendUserMessage("wanted");
-                    pi.registerCommand("park", { handler: async () => { pi.sendUserMessage("lost"); await new Promise((r) => { release = r; }); pi.sendUserMessage("stale"$how); } });
+                    pi.registerCommand("park", { handler: async () => { await new Promise((r) => { release = r; }); pi.sendUserMessage("stale"$how); } });
                     pi.registerCommand("next", { handler: async () => { if ("$order" === "after") speak(); release(); await Promise.resolve(); await Promise.resolve(); if ("$order" === "before") speak(); } });
                     pi.registerCommand("fine", { handler: () => speak() });
                     pi.on("agent_end", () => release());
                 };
                 """)])?
             let .Some(parked) = all.extensions.command("/park", .None) else { fail std.NotFound {} }
-            assert parked.prompts.is_empty() && parked.troubles.len() == 1 && parked.troubles[0].contains("It waits for something")
+            assert parked.troubles.len() == 1 && parked.troubles[0].contains("It waits for something")
             for typed in ["/next", "/fine"] {
                 let .Some(refused) = all.extensions.command(typed, .None) else { fail std.NotFound {} }
                 std.test.assert_eq_str(typed, std.text.join(refused.troubles, "|"), "Extension error (command:${typed[1..5]}): Serum can't run it, because /park never finished")
-                assert refused.prompts.is_empty()
+                assert wanted_of(all.extensions).is_empty()
             }
             // Once it is through, commands run again, and its message went nowhere.
             let _ = made(all.extensions, "agent_end", r#"{"type":"agent_end"}"#)
             let .Some(ran) = all.extensions.command("/fine", .None) else { fail std.NotFound {} }
-            assert ran.troubles.is_empty() && ran.prompts.len() == 1 && ran.prompts[0].text == "wanted"
+            assert ran.troubles.is_empty() && wanted_of(all.extensions) == ["wanted"]
         }
     }
 }
@@ -460,7 +475,7 @@ test "commands: a handler that Serum gave up on keeps them from running too" {
             """)])?
         let _ = all.extensions.emit("agent_start", r#"{"type":"agent_start"}"#, .None)
         let .Some(refused) = all.extensions.command("/ask", .None) else { fail std.NotFound {} }
-        assert refused.prompts.is_empty() && refused.troubles.len() == 1 && refused.troubles[0].contains("because another handler never finished")
+        assert wanted_of(all.extensions).is_empty() && refused.troubles.len() == 1 && refused.troubles[0].contains("because another handler never finished")
     }
 }
 
@@ -470,14 +485,15 @@ test "commands: a second message has to say when it is meant, as in pi" {
         for (body, wanted) in [
             ("pi.sendUserMessage('a'); pi.sendUserMessage('b')", "a|$refused"),
             ("pi.sendUserMessage('a'); pi.sendUserMessage('b', { deliverAs: 'followUp' }); pi.sendUserMessage('c', { deliverAs: 'steer' })", "a|b|c"),
-            ("pi.sendUserMessage('/t', { expandPromptTemplates: true }); pi.sendUserMessage('b')", "/t|b"),
+            // A command runs at once.
+            ("if (args) return pi.sendUserMessage(args, { deliverAs: 'steer' }); pi.sendUserMessage('/t c', { expandPromptTemplates: true }); pi.sendUserMessage('b', { deliverAs: 'steer' })", "c|b"),
             // As plain text it is for the model.
             ("pi.sendUserMessage('/t'); pi.sendUserMessage('b')", "/t|$refused"),
             ("const before = ctx.isIdle(); pi.sendUserMessage('' + before); pi.sendUserMessage('' + ctx.isIdle(), { deliverAs: 'steer' })", "true|false"),
         ] {
-            let all = loaded([("t.ts", "export default (pi: any) => pi.registerCommand('t', { handler: async (_args: any, ctx: any) => { $body } });")])?
+            let all = loaded([("t.ts", "export default (pi: any) => pi.registerCommand('t', { handler: async (args: any, ctx: any) => { $body } });")])?
             let .Some(ran) = all.extensions.command("/t", .None) else { fail std.NotFound {} }
-            let said = ran.prompts.map({ prompt => prompt.text.clone() })
+            let said = wanted_of(all.extensions)
             for trouble in ran.troubles { said.push(trouble.clone()) }
             std.test.assert_eq_str(body, std.text.join(said, "|"), wanted)
         }
@@ -503,11 +519,14 @@ test "history: extensions see what Serum shows them, and what they added themsel
         // `b` and `c` both follow `a`, and `c` is where the conversation goes on.
         all.extensions.remember("{}", 0, [entry("a", "null", r#""type":"message""#), entry("b", r#""a""#, r#""type":"label","targetId":"a","label":"L""#)], .Some("b"), [])?
         all.extensions.remember("{}", 2, [entry("c", r#""a""#, r#""type":"session_info","name":"N""#)], .Some("c"), [])?
+        let unsaved: Vec<std.json.Value> = []
         for (typed, wanted) in [("/t", "a,b,c a,c a,b a L N 1"), ("/t new", "a,b,c,new a,c,new a,b c L N 1")] {
-            let .Some(ran) = all.extensions.command(typed, .None) else { fail std.NotFound {} }
-            std.test.assert_eq_str(typed, ran.prompts[0].text, wanted)
+            assert all.extensions.command(typed, .None).is_some()
+            for added in all.extensions.additions() {
+                if added is Addition.Prompt { prompt } { std.test.assert_eq_str(typed, prompt.text, wanted) }
+                if added is Addition.Entry { entry } { unsaved.push(entry.clone()) }
+            }
         }
-        let unsaved = all.extensions.unsaved()
         assert unsaved.len() == 1 && field(unsaved[0], "parentId").as_str() == .Some("c") && field(field(unsaved[0], "data"), "n").as_u64() == .Some(1)
         assert all.extensions.unsaved().is_empty()
     }
@@ -638,7 +657,7 @@ test "extensions: Node's files and paths, and a pipe or an endless file never ho
 /// What the command `typed` sends to the model.
 fn asked(extensions: Extensions, typed: str) -> str needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let .Some(ran) = extensions.command(typed, .None) else { return "no command" }
-    if ran.prompts.is_empty() { std.text.join(ran.troubles, "|") } else { ran.prompts[0].text.clone() }
+    std.text.join(if ran.troubles.is_empty() { wanted_of(extensions) } else { ran.troubles.clone() }, "|")
 }
 
 test "extensions: one sees which tools are on and switches them, and Serum hears of it once" {

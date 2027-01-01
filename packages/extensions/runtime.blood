@@ -9,12 +9,19 @@ const RUNTIME: str = r##"(function (send) {
 	const handlers = new Map();
 	// Path to the commands of that extension, by name.
 	const commands = new Map();
-	// The running command: the number of its call, and what it wants to be asked next. `null` while none runs.
+	// The running command, or what hears of a summary: the number of its call, and the commands it sent, which run beside
+	// it. `null` while none runs.
 	let running = null;
 	// Whether Serum answers a prompt or sums up, and the prompts of extensions that wait until it takes them. Those in
 	// `heard` were told to handlers, and aren't in the conversation yet.
 	let active = false;
 	const pending = [], heard = [];
+	// What extensions want of Serum while nothing is being answered. `wants` counts it, and `rested` is how much of it was
+	// over when nothing went on any more. Once a prompt is `asked`, those after it go into `later` and then into its run.
+	let wants = 0, rested = 0, asked = false, settling = false;
+	const later = [], sleepers = [];
+	const isIdle = () => !active && !settling && !asked;
+	const wake = () => { asked = false; rested = wants; for (const one of sleepers.splice(0)) one(); };
 	const take = (list, text) => { const at = list.indexOf(text); if (at >= 0) list.splice(at, 1); return at >= 0; };
 	const words = (content) => typeof content === "string" ? content : (content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
 	// The calls that Serum gave up on and that may still wake up, by number, with a name for each.
@@ -454,6 +461,7 @@ const RUNTIME: str = r##"(function (send) {
 		compact(options) {
 			stopRun();
 			shortenings.set(++lastShortening, { options, path });
+			wants++;
 			say("shorten", lastShortening, options?.customInstructions ?? null);
 		},
 		// The chat and `serum rpc` end when nothing is being answered. `serum run` ends by itself, and doesn't look.
@@ -618,8 +626,6 @@ const RUNTIME: str = r##"(function (send) {
 		const space = text.indexOf(" "), name = space < 0 ? text.slice(1) : text.slice(1, space);
 		return { name, args: space < 0 ? "" : text.slice(space + 1), found: text.startsWith("/") ? named_commands().find(({ typed }) => typed === name) : undefined };
 	};
-	// Whether the model has something to answer. Another command isn't for the model.
-	const busy = ({ prompts }) => prompts.some(({ text, expand }) => !(expand && command_of(text).found));
 
 	// `life` undoes what an extension began, should it fail while it loads. After that it can't begin anything more.
 	const alive = (path, life) => { if (life.failed) throw new Error(`Extension "${path}" failed to load and its API is no longer active.`); };
@@ -694,6 +700,7 @@ const RUNTIME: str = r##"(function (send) {
 		appendUsage({ kind, provider, model, usage, note }) { ready(path); write("usage", {}, { kind, provider, model, usage, ...(note ? { note } : {}) }); },
 		sendMessage({ customType, content, display, details }, options) {
 			ready(path);
+			if (options?.triggerTurn && options.deliverAs !== "nextTurn" && !active) { wants++; asked = true; }
 			say("message", { role: "custom", customType, content: content ?? [], display, details, timestamp: Date.now() }, { deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn });
 		},
 		setLabel(targetId, label) {
@@ -740,17 +747,22 @@ const RUNTIME: str = r##"(function (send) {
 			];
 		},
 		sendUserMessage(content, options) {
-			if (!running && !active) throw new Error("Serum can only use `pi.sendUserMessage` in a command or during a run so far");
+			if (!running && !active && !settling) throw new Error("Serum can only use `pi.sendUserMessage` in a command or during a run so far");
 			const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
 			if (parts.some((part) => part.type !== "text")) throw new Error("Serum can't send images from an extension yet");
-			const text = parts.map((part) => part.text).join("\n"), expand = !!options?.expandPromptTemplates;
-			// In pi the first message is already being answered now, and a second one needs to say when it is meant.
-			if (!running) {
-				if (expand) throw new Error("Serum can only expand a prompt that a command sends so far");
-				return void queue(text, options?.deliverAs);
+			const text = parts.map((part) => part.text).join("\n"), expand = !!options?.expandPromptTemplates, how = options?.deliverAs;
+			// As in pi it runs at once, whatever else goes on.
+			if (expand && running && command_of(text).found) return void running.beside.push(perform(running, command_of(text)));
+			if (active) {
+				if (expand) throw new Error("Serum can't expand a prompt during a run yet");
+				return void queue(text, how);
 			}
-			if (busy(running) && options?.deliverAs !== "steer" && options?.deliverAs !== "followUp") return complain(UNTIMED, "<runtime>");
-			running.prompts.push({ text, expand, how: busy(running) ? options.deliverAs : undefined });
+			// In pi the first message is already being answered now, and a second one needs to say when it is meant.
+			if (asked && how !== "steer" && how !== "followUp") return complain(UNTIMED, "<runtime>");
+			if (asked && !expand) return void later.push({ text, how });
+			asked = true;
+			wants++;
+			say("wanted", text, expand);
 		},
 		registerToolRenderer(resolver) { paint(path, life, { kind: "tool", draw: resolver }); },
 		registerMessageRenderer(type, draw) { paint(path, life, { kind: "message", type, draw }); },
@@ -1150,7 +1162,7 @@ const RUNTIME: str = r##"(function (send) {
 	const emit = async (post, event) => {
 		if (event.type === "agent_start") turnIndex = 0;
 		if (event.type === "agent_end") delete event.willRetry;
-		if (event.type === "agent_settled") run = null;
+		if (event.type === "agent_settled") { run = null; settling = true; }
 		if (event.type === "message_start" && event.message.role === "user" && take(pending, words(event.message.content))) heard.push(words(event.message.content));
 		if (event.type === "turn_start") Object.assign(event, { turnIndex, timestamp: Date.now() });
 		if (event.type === "turn_end") event.turnIndex = turnIndex++;
@@ -1159,6 +1171,7 @@ const RUNTIME: str = r##"(function (send) {
 			const answer = await ask(event);
 			if (answer && (event.type === "message_end" || event.type === "turn_end")) throw new Error(`Serum can't use what a "${event.type}" handler returns yet`);
 		});
+		if (event.type === "agent_settled") settling = false;
 		post("done", null);
 	};
 	// Answers `null` when no command is called that.
@@ -1168,37 +1181,44 @@ const RUNTIME: str = r##"(function (send) {
 		// It could wake up now, and nothing would tell its messages from this command's.
 		for (const one of stuck.values()) {
 			post("trouble", `Extension error (command:${name}): Serum can't run it, because ${one} never finished`);
-			return post("done", []);
+			return post("done", true);
 		}
-		const own = running = { id: post.id, post, prompts: [] };
-		const ctx = Object.assign(contextOf(found.path, post.signal, undefined, {}), { isIdle: () => !busy(own), hasPendingMessages: () => own.prompts.some(({ how }) => how !== undefined), waitForIdle: async () => {
-			if (busy(own)) throw new Error("Serum can't wait for a prompt in a command yet");
+		const own = running = { id: post.id, post, beside: [] };
+		await perform(own, { name, args, found });
+		for (const one of own.beside) await one;
+		// Serum may have given up on this one, and another may be running.
+		if (running === own) running = null;
+		post("done", true);
+	};
+	// Runs a command in the call `own`.
+	const perform = async (own, { name, args, found }) => {
+		const { post } = own;
+		const ctx = Object.assign(contextOf(found.path, post.signal, undefined, {}), { isIdle, hasPendingMessages: () => later.length + pending.length > 0, waitForIdle: async () => {
+			// pi also says that it's idle when a summary has only been asked for, but waits for it here.
+			while (!isIdle() || shortenings.size + moves.size > 0) await new Promise((resolve) => sleepers.push(resolve));
 		}, getSystemPromptOptions() {
 			basis.isGiven = true;
 			if (basis.options) basis.options.model = modelNow(basis.options.model);
 			return basis.options;
 		}, async navigateTree(id, options) {
 			if (running !== own) throw new Error("Serum can only use `ctx.navigateTree` until the command is over");
-			if (busy(own) || active) throw new Error("Wait for the current response to finish before navigating the session tree.");
+			if (active || asked) throw new Error("Wait for the current response to finish before navigating the session tree.");
 			if (moves.size > 0 || shortenings.size > 0) throw new Error("Wait for the current compaction or tree navigation to finish before navigating the session tree.");
 			const { summarize, customInstructions, replaceInstructions, label } = options ?? {};
 			return new Promise((resolve, reject) => {
 				moves.set(++lastMove, { resolve, reject });
+				wants++;
 				say("move", lastMove, String(id), { summarize, customInstructions, replaceInstructions, label });
 			});
 		} });
 		try { await found.handler(args, ctx); }
 		catch (error) { post("trouble", `Extension error (command:${name}): ${about(error)}`); }
-		// Serum may have given up on this one, and another may be running.
-		if (running === own) running = null;
-		post("done", own.prompts);
 	};
-	// Serum has summed up the conversation for the one who asked with the number `id`, or `error` says why not. What they want
-	// to be asked now is the answer, as with a command.
+	// Serum has summed up the conversation for the one who asked with the number `id`, or `error` says why not.
 	const shortened = async (post, id, result, error) => {
 		const { options, path } = shortenings.get(id);
 		shortenings.delete(id);
-		const own = running ? undefined : running = { id: post.id, post, prompts: [] };
+		const own = running ? undefined : running = { id: post.id, post, beside: [] };
 		const tell = (heard) => { heard?.catch?.((wrong) => complain(wrong, path)); };
 		try {
 			if (!result) throw new Error(error);
@@ -1207,8 +1227,9 @@ const RUNTIME: str = r##"(function (send) {
 			try { tell(options?.onError?.(wrong instanceof Error ? wrong : new Error(String(wrong)))); }
 			catch (worse) { complain(worse, path); }
 		}
+		for (const one of own?.beside ?? []) await one;
 		if (own && running === own) running = null;
-		post("done", own?.prompts ?? []);
+		post("done", null);
 	};
 	// The conversation is where the one with the number `id` wanted it, or an extension or the user didn't let it, or `error`
 	// says why it isn't.
@@ -1269,7 +1290,7 @@ const RUNTIME: str = r##"(function (send) {
 				if (message[0] === "done" || message[0] === "failed") { calls.delete(id); return; }
 			}
 			// Serum does these beside a command. Anything else that waited for them would wait for ever.
-			const alive = waiting.size > 0 || running && shortenings.size + moves.size > 0 || [...timers.values()].some((entry) => !entry.idle);
+			const alive = waiting.size > 0 || running && (active || wants !== rested) || [...timers.values()].some((entry) => !entry.idle);
 			say("wait", quiet ?? 1000, quiet === 0 || alive);
 		},
 		// Goes on with what belongs to no call. While there is one, whoever waits for that does it.
@@ -1366,7 +1387,22 @@ const RUNTIME: str = r##"(function (send) {
 		// A run begins. What the conversation had and nobody registered by now isn't waited for any more.
 		begins() { loadout.pending.clear(); },
 		// Whether Serum is at work from now on (pi `isIdle`).
-		active(now) { active = now; },
+		active(now) {
+			active = now;
+			if (now) for (const { text, how } of later.splice(0)) void queue(text, how);
+		},
+		// Serum has done all that extensions wanted when it was `seen` of them. Answers how much that is now, and whether
+		// nothing goes on any more.
+		rest(seen) {
+			if (!active && wants === seen) {
+				// The prompt that it should have followed was never answered.
+				const next = later.shift();
+				if (next) { wants++; say("wanted", next.text, false); } else wake();
+			}
+			say("rest", wants, !active && wants === rested);
+		},
+		// The user stopped it, and the rest is left out.
+		forget() { later.length = 0; wake(); },
 		// The namespaces whose tools are still coming, and how those with these numbers ended.
 		spaces(ids) { say("spaces", [...spaces.values()].map(({ id, namespace }) => ({ id, namespace })), ids.map((id) => spaceEnds.get(id) ?? null)); },
 		// What extensions draw for these rows of the chat.
