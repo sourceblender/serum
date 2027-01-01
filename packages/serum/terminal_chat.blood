@@ -88,6 +88,8 @@ enum ChatEvent {
     Extras(serum.extensions.Shown),
     /// A finished renderer snapshot. Older snapshots are ignored after a resize or tool update.
     Rendered { version: u64, ids: Vec<str>, rows: Vec<serum.extensions.Drawn> },
+    /// A frame is out, and the pictures in it are to follow.
+    Pictures,
     /// What Ctrl+V found.
     Clipboard { draft: u64, found: ClipboardFind },
     /// Something was printed that isn't part of the conversation.
@@ -211,6 +213,7 @@ struct ChatScreen {
     finder: TranscriptSearch = TranscriptSearch {},
     look: ChatTheme = ChatTheme {},
     drawn: DrawnRows = DrawnRows {},
+    pictures: Pictures = Pictures {},
     prompt_scroll: u64 = 0,
     editor_page: u64 = 5,
     editor_width: u64 = 80,
@@ -270,7 +273,7 @@ fn ask_to_render(mut screen: ChatScreen, width: u64) {
     screen.render_version += 1
     screen.render_dirty = false
     screen.render_job = .Some(RenderJob { version: screen.render_version, ids, rows,
-        look: serum.extensions.Look { width, expanded: screen.expand_scripts }, themes })
+        look: screen.pictures.extension_look(width, screen.expand_scripts), themes })
 }
 
 fn rendered_tool(screen: ChatScreen, id: str) -> serum.extensions.Drawn {
@@ -424,6 +427,7 @@ priv fn append_codemode_lines(mut lines: Vec<str>, tool: TranscriptTool, width: 
 }
 
 fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
+    screen.pictures.begin(view.width().to_u64(), view.height().to_u64())
     let _ = view.swap_theme(screen.look.screen_colors(view.color_depth()))
     if screen.preferences.open || screen.tree.is_some() || screen.resume.is_some() || screen.model_panel.is_some() || screen.checked.is_some() || screen.scope_panel.is_some() {
         screen.selection = TranscriptSelection {}
@@ -539,33 +543,36 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                         if tool.name == "codemode" && call.is_none() && result.is_none() {
                             append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns)
                         } else {
-                            if call is .Some(rows) { append_rendered(mut lines, mut painted, rows, "") }
+                            if call is .Some(rows) { screen.pictures.append_drawn(mut lines, mut painted, "${tool.id} call", rows, "", width) }
                             else if tool.name == "codemode" { append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns, false) }
                             else { append_chat_lines(mut lines, if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }, width) }
-                            if result is .Some(rows) { append_rendered(mut lines, mut painted, rows, if own_shell { "" } else { "  " }) }
+                            if result is .Some(rows) { screen.pictures.append_drawn(mut lines, mut painted, tool.id, rows, if own_shell { "" } else { "  " }, width) }
                             else if tool.name == "codemode" { append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns, true, false) }
-                            else if tool.result is .Some(got) { append_chat_lines(mut lines, serum.ai.user_block_text(got.content), width) }
+                            else if tool.result.is_some() { append_chat_lines(mut lines, screen.pictures.result_text(tool), width) }
                         }
+                        if tool.name == "codemode" && result.is_none() { append_chat_lines(mut lines, screen.pictures.labels(tool), width) }
                     },
                     .Lines(rows) => append_rendered(mut lines, mut painted, rows, ""),
                     .Nothing => {
                         if tool.name == "codemode" {
                             append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns)
+                            append_chat_lines(mut lines, screen.pictures.labels(tool), width)
                             screen.look.paint_tool(lines, mut painted, first, first + 1, tool, width)
                         } else if screen.mcp_calls.lookup(tool.id) is .Some(call) {
                             for line in call.1 { lines.push(line.clone()) }
                             let call_end = lines.len()
-                            if tool.result is .Some(result) { append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width) }
+                            append_chat_lines(mut lines, screen.pictures.result_text(tool), width)
                             screen.look.paint_call(lines, mut painted, first, call_end, call.0.len(), tool, width)
                         } else {
                             let title = if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }
                             append_chat_lines(mut lines, title, width)
                             let title_end = lines.len()
-                            if tool.result is .Some(result) { append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width) }
+                            append_chat_lines(mut lines, screen.pictures.result_text(tool), width)
                             screen.look.paint_tool(lines, mut painted, first, title_end, tool, width)
                         }
                     },
                 }
+                screen.pictures.append(mut lines, mut painted, tool, first, width, screen.look.style(.ToolOutput))
             },
             TranscriptRow.Shell(shell) => append_shell(mut lines, mut painted, shell, width, screen.expand_scripts),
             TranscriptRow.Note(text) => append_chat_lines(mut lines, text, width),
@@ -640,6 +647,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     screen.selection.first = first
     screen.selection.height = end - first
     screen.selection.links.clear()
+    screen.pictures.plan(if question.is_none() { first } else { end }, end, 2, 1)
     screen.selection.lines = move lines
     view.col(tui.Box { padding: tui.Insets { top: 1, bottom: 1 } }) { mut body =>
         let margins = tui.Box { padding: tui.Insets { left: 1, right: 1 } }
@@ -1090,6 +1098,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             screen.notice = message.clone()
         },
         ChatEvent.Close => return .Quit,
+        ChatEvent.Pictures => return .None,
     }
     if screen.quits && screen.editing { .Quit } else { .Redraw }
 }
@@ -1758,6 +1767,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     signs.resuming = resuming.clone()
     state.signs = signs.clone()
     state.look = ChatTheme.from_talk(talk, args.use_theme, abilities, wishes)
+    state.pictures.look = PictureLook.from_settings(talk.shortening.settings.terminal, abilities)
     // Empty cells and plain text are the terminal's, whichever theme is on.
     runtime.set_theme(tui.Theme { depth: runtime.caps.color })
     let saved = talk.record.session.context().messages
@@ -1840,10 +1850,13 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 scrolling.with_mutex { fast => fast = screen.selection.edge != 0 }
                 let pending = std.mem.replace(mut screen.render_job, .None)
                 if pending is .Some(job) { let _ = draw_sink.try_send(job) }
+                screen.pictures.ask()
+                if screen.pictures.wants_update() { let _ = inbox_sink.try_send(ChatEvent.Pictures); let _ = waker.wake() }
             },
             { mut screen, move event =>
                 let begun = event is .Begun
                 let settled: Option<bool> = if event is .Talk { event: TalkEvent.Settled { aborted, goes_on: false }, .. } { .Some(aborted) } else { .None }
+                if event is .Pictures { return if screen.pictures.show() { tui.Action.Redraw } else { tui.Action.None } }
                 if event is .Extras(.Title(text)) { send_to_terminal(title_line(text)) }
                 send_to_terminal(screen.signs.hear(event))
                 // The session has a file from its first message on.
@@ -1854,10 +1867,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 let action = show_tree_event(mut screen, move event, active)
                 if begun { send_first(mut screen, folders, prompt_sink, active) }
                 if settled is .Some(cancelled) { send_next(mut screen, prompt_sink, active, cancelled) }
-                action
+                screen.pictures.leave(action)
             },
             { mut screen, event, input =>
                 if screen.look.hear(event) || screen.signs.answered(event, input) { return tui.Action.Redraw }
+                if screen.pictures.hear(event, input) { screen.render_dirty = true; return tui.Action.Redraw }
                 let legacy_del = screen.legacy_del(event, input)
                 if screen.search_event(event, input) { return tui.Action.Redraw }
                 if screen.copies_address(event) { return tui.Action.Redraw }
@@ -1876,7 +1890,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 }
                 if screen.editing && screen.resume.is_some() {
                     let action = resume_chat_key(mut screen, event, input, folders, prompt_sink, active)
-                    return if extended { ask_to_switch(mut screen, action, prompt_sink, active) } else { action }
+                    return screen.pictures.leave(if extended { ask_to_switch(mut screen, action, prompt_sink, active) } else { action })
                 }
                 if screen.editing && screen.tree.is_some() {
                     return tree_chat_key(mut screen, event, input, prompt_sink, active)
@@ -1969,12 +1983,12 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                             screen.suggest(false)
                         } else { screen.menu = serum.completion.Menu {} }
                     }
-                    return action
+                    return screen.pictures.leave(action)
                 }
                 if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event)
                     || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
                     || tui.matches_chord(tui.chord('q', 0), event) {
-                    return stop_or_leave(mut screen, tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event), active)
+                    return screen.pictures.leave(stop_or_leave(mut screen, tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event), active))
                 }
                 tui.Action.None
             },
