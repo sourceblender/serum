@@ -3,6 +3,8 @@ import { Text } from "@earendil-works/pi-tui";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 
 export default function (pi: any) {
+	// From `half_loaded.ts`, when that was there first.
+	try { (globalThis as any).tryAgain?.(); } catch (error) { console.log(String(error)); }
 	const tool = (name: string, more: any) => pi.registerTool({
 		name, label: name, description: `Does ${name}`, parameters: { type: "object", properties: {} },
 		async execute() { return { content: [{ type: "text", text: "done" }], details: {} }; }, ...more,
