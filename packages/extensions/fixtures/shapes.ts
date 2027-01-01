@@ -20,7 +20,7 @@ export default function (pi: any) {
 				JSON.stringify([all.getPromptGuidelines("helper"), all.getPromptGuidelines("nope")]), all.declared.find((tool: any) => tool.name === name).description].join("\n");
 			return { descriptions: { [name]: `${name} ${++calls > 0}: ${names(all.callable)}`, plain: `plain, says ${name}`, nope: "x", seen: 5 }, hiddenDeclarations: ["quiet", "nope"] };
 		},
-		directCallError: (missed: string, { declared }: any) => missed === "helper" ? `ask ${name} for helper, with ${names(declared)}` : undefined,
+		directCallError: (missed: string, { declared }: any) => missed === "helper" || missed.startsWith("mcp__") ? `ask ${name} for ${missed}, with ${names(declared)}` : undefined,
 		...more,
 	});
 	boss("boss");

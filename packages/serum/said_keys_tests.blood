@@ -1,0 +1,85 @@
+/// serum — saved keys that a command prints: once for a conversation, and again when it failed.
+namespace serum
+
+/// Groq's and DeepSeek's keys are saved, both as the command `saved`, and the one of `own` is in `models.json`.
+fn with_commands(home: str, saved: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = std.path.join(home, ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    let entry = "{\"type\":\"api_key\",\"key\":${std.json.encode(saved)}}"
+    std.sys.write_text(std.path.join(folder, "auth.json"), "{\"groq\":$entry,\"deepseek\":$entry}")?
+    std.sys.write_text(std.path.join(folder, "models.json"), "{\"providers\":{\"own\":{\"baseUrl\":\"https://own.example.com/v1\",\"api\":\"openai-completions\",\"apiKey\":${std.json.encode("!echo x >>$home/own; echo sk-own")},\"models\":[{\"id\":\"m\"}]}}}")?
+}
+
+/// Each run of a command leaves a line in its file.
+fn runs_of(path: str) -> u64 needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    (text ?? return 0).lines().len()
+}
+
+test "saved keys: a command runs once for a conversation, and one in models.json for every request" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("serum-said")?
+        defer { let _ = try temp.close() }
+        let home = temp.path().clone()
+        // It fails until there is a file, as a password manager does until it's unlocked. The key has a dollar in it,
+        // and says which run it's from.
+        with_commands(home, "!echo x >>$home/saved; cat $home/open && printf 'sk-$$HOME-' && wc -l <$home/saved | tr -d ' '")?
+        let script = serum.ai.wire_script_turns(Vec.filled(6, canned_text_turn()))
+        defer std.sync.Shared.release_mutex(move script)
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/bin:/usr/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), Fetch.BothLists, serum.extensions.Engine.None, serum.mcp.Fleet.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, no_mcp: true, overrides: LiteLLMConfig { model: "groq/b" } })?
+            talk.start()
+            let models = all_run_models(talk.base_config)
+            let (groq, deepseek, own) = (model_from_choices(models, "groq/b")?, model_from_choices(models, "deepseek/deepseek-v4-pro")?, model_from_choices(models, "own/m")?)
+            let interrupt = Interrupt.watch()?
+            let _ = talk.say("locked", mut interrupt)
+            let _ = talk.say("still locked", mut interrupt)
+            assert runs_of("$home/saved") == 2 && script.with_mutex({ state => state.requests.len() }) == 0
+            assert (try std.sys.write_text("$home/open", "")).is_ok()
+            let _ = talk.say("one", mut interrupt)
+            let _ = talk.say("two", mut interrupt)
+            assert runs_of("$home/saved") == 3
+            assert (try talk.select_model(own)).is_ok()
+            let _ = talk.say("three", mut interrupt)
+            let _ = talk.say("four", mut interrupt)
+            assert runs_of("$home/own") == 2
+            assert (try talk.select_model(groq)).is_ok()
+            let _ = talk.say("five", mut interrupt)
+            assert runs_of("$home/saved") == 3
+            // DeepSeek's key is its own, though the command is the same.
+            assert (try talk.select_model(deepseek)).is_ok()
+            let _ = talk.say("six", mut interrupt)
+            let _ = interrupt.close()?
+        }
+        let keys = script.with_mutex({ state => state.requests.map({ request => request.api_key.clone() }) })
+        std.test.assert_eq_str("keys", std.text.join(keys, " "), "sk-$$HOME-3 sk-$$HOME-3 sk-own sk-own sk-$$HOME-3 sk-$$HOME-4")
+    }
+}
+
+test "saved keys: a command that ran for a summary doesn't run again, also when the summary failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("serum-said")?
+        defer { let _ = try temp.close() }
+        let home = temp.path().clone()
+        with_commands(home, "!echo x >>$home/saved; echo sk-groq")?
+        for (at, first) in [(1u64, ["fail: no"].to_vec()), (2, canned_text_turn())] {
+            let script = serum.ai.wire_script_turns([first.clone(), canned_text_turn()])
+            defer std.sync.Shared.release_mutex(move script)
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/bin:/usr/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, Wire.Breaking(script.share()), Fetch.BothLists, serum.extensions.Engine.None, serum.mcp.Fleet.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+                let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, no_mcp: true, overrides: LiteLLMConfig { model: "groq/b" } })?
+                talk.start()
+                for text in ["one", "two"] {
+                    let _ = talk.record.session.add_message(json("{\"role\":\"user\",\"content\":\"$text\",\"timestamp\":1}"))?
+                }
+                let start = talk.record.session.all()[0].id.clone()
+                let interrupt = Interrupt.watch()?
+                let moved: Option<Moved> = try talk.go_to(start, Leaving { summarize: true }, mut interrupt)
+                let _ = talk.say("go on", mut interrupt)
+                let _ = interrupt.close()?
+                assert moved.is_some() == (at == 2)
+            }
+            assert script.with_mutex({ state => state.requests.len() }) == 2
+            assert runs_of("$home/saved") == at
+        }
+    }
+}
