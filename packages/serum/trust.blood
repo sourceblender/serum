@@ -1,0 +1,195 @@
+/// serum — whether a project's own files may be used (pi `core/trust-manager.ts` and `core/project-trust.ts`).
+///
+/// A project can bring settings, MCP servers, skills, prompts and more. They can run programs and tell the model what
+/// to do, so they stay out until someone says yes. The answers are kept in `trust.json`, by folder. A folder without
+/// one goes by the nearest folder above it.
+///
+/// Adapted from pi-blood's `trust.blood` at `29ad5c4`.
+namespace serum
+
+/// What a project may only bring along once it's trusted, in its `.serum` folder.
+const GUARDED: [str; 8] = ["settings.json", "mcp.json", "extensions", "skills", "prompts", "themes", "SYSTEM.md", "APPEND_SYSTEM.md"]
+
+/// What the user wants for projects nobody decided about.
+@derive(Copy, std.Eq, std.Show)
+pub enum UsualTrust { Ask, Always, Never }
+
+/// An answer for a folder. `None` takes the folder's own away.
+@derive(std.Eq, std.Show)
+struct TrustChange {
+    folder: str,
+    trusted: Option<bool>,
+}
+
+/// One of the answers to choose from.
+@derive(std.Eq, std.Show)
+struct TrustOption {
+    label: str,
+    trusted: bool,
+    /// Nothing is saved when it's only for now.
+    changes: Vec<TrustChange> = [],
+}
+
+/// An answer that was saved, and for which folder.
+@derive(std.Eq, std.Show)
+struct SavedTrust {
+    folder: str,
+    trusted: bool,
+}
+
+fn trust_file(home: str) -> serum.mcp.JsonFile {
+    serum.mcp.JsonFile { path: std.path.join(home, "trust.json"), what: "trust.json", is_secret: false }
+}
+
+/// A folder under the name that all ways to it share.
+fn real_folder(folder: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(folder) catch { std.sys.IoError { .. } => std.path.normalize(folder) }
+}
+
+/// The folder above. None for the top one.
+fn folder_above(folder: str) -> Option<str> {
+    let above = std.path.parent(folder) ?? return .None
+    if above == folder || above.is_empty() { .None } else { .Some(above) }
+}
+
+/// The answer that counts for `folder`: its own, or that of the nearest folder above it.
+fn saved_trust(home: str, folder: str) -> Option<SavedTrust> needs { std.sys.Fs } fails { serum.mcp.LoginTrouble } {
+    let file = trust_file(home)
+    let all = file.read()?
+    if all is .Object { keys, values } {
+        for at in 0..keys.len() {
+            if !values[at].is_bool() && !values[at].is_null() {
+                fail serum.mcp.LoginTrouble { why: "${file.path}: the value of \"${keys[at]}\" must be true, false or null" }
+            }
+        }
+    }
+    let next: Option<str> = .Some(real_folder(folder))
+    while next is .Some(now) {
+        if all.get_view(now) is .Some(value) {
+            if value.as_bool() is .Some(trusted) { return .Some(SavedTrust { folder: now.clone(), trusted }) }
+        }
+        next = folder_above(now)
+    }
+    .None
+}
+
+fn save_trust(home: str, changes: Vec<TrustChange>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { serum.mcp.LoginTrouble } {
+    for change in changes {
+        let value: Option<std.json.Value> = if change.trusted is .Some(trusted) { .Some(std.json.Value.Bool { value: trusted }) } else { .None }
+        let _ = trust_file(home).set(real_folder(change.folder), value)?
+    }
+}
+
+/// Whether `folder` brings anything that needs trust. The user's own `~/.agents/skills` doesn't, not even at home.
+fn needs_trust(folder: str, user_home: str) -> bool needs { std.sys.Fs } {
+    let here = real_folder(folder)
+    for name in GUARDED {
+        if is_there(std.path.join(here, ".serum/$name")) { return true }
+    }
+    let users = std.path.join(real_folder(user_home), ".agents/skills")
+    let next: Option<str> = .Some(here)
+    while next is .Some(now) {
+        let skills = std.path.join(now, ".agents/skills")
+        if skills != users && is_there(skills) { return true }
+        next = folder_above(now)
+    }
+    false
+}
+
+/// What can't be looked at counts as there.
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? true }
+
+/// The answers for `folder`. `for_now` adds those that aren't saved.
+fn trust_options(folder: str, for_now: bool) -> Vec<TrustOption> needs { std.sys.Fs } {
+    let here = real_folder(folder)
+    let options: Vec<TrustOption> = [TrustOption { label: "Trust", trusted: true, changes: [TrustChange { folder: here.clone(), trusted: .Some(true) }] }]
+    if folder_above(here) is .Some(above) {
+        options.push(TrustOption {
+            label: "Trust parent folder ($above)",
+            trusted: true,
+            changes: [TrustChange { folder: above.clone(), trusted: .Some(true) }, TrustChange { folder: here.clone(), trusted: .None }],
+        })
+    }
+    if for_now { options.push(TrustOption { label: "Trust (this session only)", trusted: true }) }
+    options.push(TrustOption { label: "Do not trust", trusted: false, changes: [TrustChange { folder: here, trusted: .Some(false) }] })
+    if for_now { options.push(TrustOption { label: "Do not trust (this session only)", trusted: false }) }
+    options
+}
+
+/// How a run decides about a project.
+pub struct TrustAsk {
+    /// `--approve` or `--no-approve`.
+    pub given: Option<bool> = .None,
+    /// What this process decided before, by folder. Nobody is asked twice.
+    pub known: Vec<(str, bool)> = [],
+    /// Someone is at a terminal and can be asked.
+    pub may_ask: bool = false,
+}
+
+struct TrustDecision {
+    trusted: bool,
+    /// Why the user's answers didn't count.
+    problem: Option<str> = .None,
+}
+
+/// Whether the files of the project in `folder` are used. What nobody can be asked about isn't trusted.
+fn decide_trust(ask: TrustAsk, usual: UsualTrust, folder: str) -> TrustDecision needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    if ask.given is .Some(trusted) { return TrustDecision { trusted } }
+    for (known, trusted) in ask.known {
+        if known == folder { return TrustDecision { trusted } }
+    }
+    let guarded = needs_trust(folder, std.sys.Env.var("HOME") ?? "/")
+    let .Some(home) = agent_dir() else { return TrustDecision { trusted: !guarded } }
+    let saved = saved_trust(home, folder) catch {
+        serum.mcp.LoginTrouble { why } => return TrustDecision { trusted: false, problem: .Some("No project is trusted: $why") },
+    }
+    if saved is .Some(answer) { return TrustDecision { trusted: answer.trusted } }
+    if !guarded { return TrustDecision { trusted: true } }
+    match usual {
+        .Always => TrustDecision { trusted: true },
+        .Never => TrustDecision { trusted: false },
+        .Ask => if ask.may_ask { ask_for_trust(home, folder) } else { TrustDecision { trusted: false } },
+    }
+}
+
+/// Asks at the terminal. No answer means no.
+fn ask_for_trust(home: str, folder: str) -> TrustDecision needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let options = trust_options(folder, true)
+    let lines: Vec<str> = [
+        "Trust project folder?",
+        terminal.sanitize_visible(folder),
+        "",
+        "This allows Serum to load .serum settings and resources, and to start the project's MCP servers.",
+        "",
+    ]
+    for at in 0..options.len() { lines.push("  ${at + 1}. ${terminal.sanitize_visible(options[at].label)}") }
+    std.sys.Stdio.eprintln(std.text.join(lines, "\n"))
+    let waiting: str = ""
+    loop {
+        std.sys.Stdio.eprintln("Type a number from 1 to ${options.len()}, then Enter:")
+        let .Some(line) = typed_line(mut waiting) else { return TrustDecision { trusted: false } }
+        let number = std.num.parse_u64(line.trim()) ?? 0
+        if number == 0 || number > options.len() { continue }
+        let chosen = options[number - 1].clone()
+        let problem: Option<str> = try {
+            save_trust(home, chosen.changes)?
+            Option.None
+        } catch { serum.mcp.LoginTrouble { why } => .Some("The answer about this project isn't saved: $why") }
+        return TrustDecision { trusted: chosen.trusted, problem }
+    }
+}
+
+/// A line from the terminal. None at the end of the input. `waiting` is what came after the line before.
+fn typed_line(mut waiting: str) -> Option<str> needs { std.sys.Stdio } {
+    loop {
+        if try waiting.find("\n") is .Ok(end) {
+            let line = waiting[..end].clone()
+            waiting = waiting[end + 1..].clone()
+            return .Some(line)
+        }
+        let bytes = std.bytes.Bytes.new()
+        let count = std.sys.Stdio.read_in(mut bytes) catch { std.sys.IoError { .. } => 0 }
+        if count == 0 { return if waiting.is_empty() { .None } else { .Some(std.mem.take(mut waiting)) } }
+        waiting.push(bytes.to_str() ?? "")
+    }
+}
