@@ -1099,6 +1099,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   916 models that pi 1.12.0 and Serum both list have the same settings.
   - The variable has Serum's name. `PI_CACHE_RETENTION` isn't read.
   - Different: a request that nothing follows, such as the one for a summary, never names its session. Pi names it to Azure.
+- 2027-01-01, `packages/ai/strict.blood`: **strict tools**, from pi's `packages/ai/src/api/constrained-sampling.ts` and
+  `strict-tool-rejections.ts`, for all six APIs that have them. 1392 tools as pi's own code sends them are in
+  `test_data/pi_strict.jsonl`. Beside real pi 1.12.0 against one server: the same requests, the same fallback when Claude refuses,
+  and the same note on the reply (`diagnostics`).
+  - Pi remembers the sessions that go without in a list for the whole program. Here an open conversation knows its own.
+  - Not here yet: grammars (`{ type: "grammar" }`). Such a tool is sent as a plain one, as pi does for a provider without them.
   - Different: `supportsLongCacheRetention: false` holds on Bedrock too. Pi only has it for the other APIs, and asks for the hour.
 - 2027-01-01 · `packages/serum/extension_models.blood` and `ctx.modelRegistry` in `packages/extensions/runtime.blood`: **models
   for extensions**, from pi's `core/model-registry.ts` and `core/model-runtime.ts`. The extension `judges.ts` ran in real pi 1.12.0

@@ -21,6 +21,8 @@ pub struct MessagesCompat {
     pub session_header: bool = false,
     /// Keeps a cache for an hour when asked to (pi `supportsLongCacheRetention`).
     pub long_cache: bool = true,
+    /// Holds a tool's arguments to its schema (pi `supportsStrictTools`).
+    pub strict_tools: bool = false,
 }
 
 /// The most tokens to ask for from a model whose limit nobody gave: the API won't do without one.
@@ -151,7 +153,7 @@ pub fn build_messages_body(model: Model, context: TranscriptContext, options: Re
             body.set("temperature", litellm_json_float(value))
         }
     }
-    let tools = messages_tools(current_tools(context.messages), quirks, mark)
+    let tools = messages_tools(model, current_tools(context.messages), options.loose_tools, mark)
     if !tools.is_empty() {
         body.set("tools", litellm_json_array(tools))
     }
@@ -188,7 +190,8 @@ fn messages_effort(model: Model, level: str) -> str {
     }
 }
 
-fn messages_tools(tools: Vec<Tool>, quirks: MessagesCompat, mark: str) -> Vec<str> {
+fn messages_tools(model: Model, tools: Vec<Tool>, loose: bool, mark: str) -> Vec<str> {
+    let quirks = model.messages_compat
     let out: Vec<str> = []
     for i in 0..tools.len() {
         let tool = ObjBuilder {}
@@ -197,11 +200,24 @@ fn messages_tools(tools: Vec<Tool>, quirks: MessagesCompat, mark: str) -> Vec<st
         if quirks.eager_tool_input {
             tool.set("eager_input_streaming", "true")
         }
-        tool.set("input_schema", messages_schema(tools[i].parameters))
+        let sent = sent_tool(model, tools[i], loose)
+        if sent.strict {
+            tool.set("strict", "true")
+        }
+        tool.set("input_schema", if sent.strict { with_properties(sent.schema) } else { messages_schema(sent.schema) })
         let last = i == tools.len() - 1 && quirks.cache_control_on_tools
         out.push(if last { with_cache_mark(tool.text(), mark) } else { tool.text() })
     }
     out
+}
+
+/// Anthropic wants a strict schema to name its properties, even if there are none.
+fn with_properties(schema: std.json.Value) -> str {
+    let members = members_of(schema)
+    if schema.get_view("properties").is_none() {
+        members.push(("properties", litellm_empty_object()))
+    }
+    json_object_of(members)
 }
 
 /// A tool's schema with only the root keywords Anthropic takes.
@@ -586,7 +602,7 @@ fn stopped_because(reason: str, details: std.json.Value) -> str {
     if reason == "sensitive" {
         return "Provider stopped with: sensitive"
     }
-    if reason == "schema_enforcement_failed" {
+    if reason == SCHEMA_ENFORCEMENT_FAILED {
         return "Claude's output did not match a strict schema (${reason}); the request can be sent again"
     }
     let said = litellm_string_field(details, "explanation")
@@ -646,19 +662,18 @@ pub fn stream_messages(
         timestamp: std.time.wall_ns() / 1_000_000,
     })
     let problem = messages_key_problem(model, options)
-    let outcome = if options.is_cancelled() {
-        WireOutcome {}
-    } else if problem.is_some() {
-        WireOutcome { failure: problem }
-    } else {
+    let loose_tools = options.loose_tools
+    let outcome = WireOutcome { failure: problem.clone() }
+    while problem.is_none() && !options.is_cancelled() {
+        let asked = RequestOptions { loose_tools, ..options.clone() }
         let request = WireRequest {
             url: messages_url(model),
-            body: build_messages_body(model, context, options),
+            body: build_messages_body(model, context, asked),
             headers: messages_headers(model, options, !current_tools(context.messages).is_empty()),
             allow_http: options.allow_http,
             allow_private_ips: options.allow_private_ips,
         }
-        Wire.send(request, options.signal, |head: WireHead| {
+        outcome = Wire.send(request, options.signal, |head: WireHead| {
             for one in state.with_mutex({ current => current.answered(head) }) {
                 let _ = events.try_send(one.clone())
             }
@@ -669,6 +684,19 @@ pub fn stream_messages(
             }
             produced.keep && !options.is_cancelled()
         })
+        let .Some(reason) = refused_strict(model, context, asked, outcome) else { break }
+        let (said, when) = (outcome.failure.clone(), std.time.wall_ns() / 1_000_000)
+        state.with_mutex { current => current.note_strict(reason, said, when) }
+        loose_tools = true
+    }
+    if has_preferred_strict(model, context, RequestOptions { loose_tools, ..options.clone() }) {
+        let when = std.time.wall_ns() / 1_000_000
+        state.with_mutex { current =>
+            if current.raw_stop_reason == Option.Some(SCHEMA_ENFORCEMENT_FAILED) {
+                // The reply is no good and is asked for again. Without strict tools it can't fail like this twice.
+                current.note_strict(SCHEMA_ENFORCEMENT_FAILED, Option.None, when)
+            }
+        }
     }
     let aborted = options.is_cancelled()
     let settled = state.with_mutex { current => current.finish_message(outcome, aborted) }
@@ -688,6 +716,9 @@ pub fn stream_reply(
 ) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
     let (keyed, asked) = with_gateway_key(model, options)
     let sent = with_opencode_session(keyed, asked)
+    if strict_problem(sent, current_tools(context.messages)) is .Some(why) {
+        return refuse_reply(model, why, options.is_cancelled(), events)
+    }
     if azure_problem(model).is_some() || model.api == "openai-responses" || model.api == AZURE_RESPONSES {
         stream_responses(sent, context, asked, events)
     } else if model.api == "anthropic-messages" {

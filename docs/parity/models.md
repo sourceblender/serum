@@ -284,7 +284,7 @@ See [README.md](README.md) for how to read and update a row.
 | M229 | matched | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:255 | ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M230 | matched | promptCacheKeyMode disabled leaves out prompt_cache_key | models-configuration.md:255 | ai/openai-responses-prompt-cache | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M231 | matched | supportsLongCacheRetention requests a 30m TTL on GPT-5.6 and later, 24h on earlier models | models-configuration.md:255 | ai/cache-retention | 165 requests of pi's, `packages/ai/cache_tests.blood` |
-| M232 | todo | supportsStrictMode sends strict JSON-schema tools | models-configuration.md:255 | ai/azure-openai-base-url, ai/openai-codex-stream | - |
+| M232 | matched | supportsStrictMode sends strict JSON-schema tools | models-configuration.md:255 | ai/azure-openai-base-url, ai/openai-codex-stream | 1392 requests of pi's, `packages/ai/strict_tests.blood` |
 | M233 | todo | supportsOpenAIGrammarTools sends grammar tools as custom Responses tools | models-configuration.md:255 | ai/constrained-sampling | - |
 | M234 | todo | supportsAdditionalTools declares tools in additional_tools input items at their message | models-configuration.md:255 | ai/transcript-tool-changes | - |
 | M235 | todo | supportsToolSearch adds later tools through client-executed tool search | models-configuration.md:255 | ai/transcript-tool-changes | - |
@@ -304,7 +304,7 @@ See [README.md](README.md) for how to read and update a row.
 | M244 | matched | supportsTemperature false omits temperature | models-configuration.md:274 | ai/anthropic-temperature-compat | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M245 | matched | forceAdaptiveThinking switches a model to or from adaptive thinking | models-configuration.md:274 | ai/anthropic-force-adaptive-thinking | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M246 | matched | allowEmptySignature replays unsigned thinking instead of turning it into text | models-configuration.md:274 | ai/anthropic-empty-thinking-signature-compat, ai/xiaomi-token-plan-ams-anthropic-empty-signature-smoke | smoke test is live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
-| M247 | todo | supportsStrictTools sends strict tool schemas | models-configuration.md:274 | ai/anthropic-strict-tool-schema | - |
+| M247 | matched | supportsStrictTools sends strict tool schemas | models-configuration.md:274 | ai/anthropic-strict-tool-schema | 1392 requests of pi's, `packages/ai/strict_tests.blood` |
 | M248 | todo | supportsMidConvoEffort sends effort changes as system messages with thinking binding | models-configuration.md:274 | ai/anthropic-mid-conversation-effort, ai/anthropic-thinking-binding-e2e | e2e test is live |
 | M249 | todo | supportsMidConvoSystemMessages sends later system messages in place | models-configuration.md:274 | ai/transcript-tool-changes | - |
 | M250 | todo | supportsMidConvoToolChanges sends tool additions and removals as native blocks | models-configuration.md:274 | ai/transcript-tool-changes | - |
@@ -315,11 +315,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M253 | todo | Bedrock supportsStrictMode enables strict tool schemas | models-configuration.md:293 | ai/bedrock-convert-messages | - |
+| M253 | matched | Bedrock supportsStrictMode enables strict tool schemas | models-configuration.md:293 | ai/bedrock-convert-messages | 1392 requests of pi's, `packages/ai/strict_tests.blood` |
 | M254 | matched | Bedrock supportsReasoningReplay false drops earlier reasoning | models-configuration.md:293 | ai/bedrock-convert-messages | - |
 | M255 | matched | Mistral supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:300 | - | ai/mistral_tests "requests, events and replies" |
-| M256 | todo | Mistral supportsStrictMode (default false) enables strict tools | models-configuration.md:300 | ai/mistral-tool-schema | - |
-| M257 | todo | Google supportsStrictMode enables validated function calling (detected for Gemini 3 and later) | models-configuration.md:307 | ai/google-shared-convert-tools | - |
+| M256 | matched | Mistral supportsStrictMode (default false) enables strict tools | models-configuration.md:300 | ai/mistral-tool-schema | 1392 requests of pi's, `packages/ai/strict_tests.blood` |
+| M257 | matched | Google supportsStrictMode enables validated function calling (detected for Gemini 3 and later) | models-configuration.md:307 | ai/google-shared-convert-tools | 1392 requests of pi's, `packages/ai/strict_tests.blood` |
 | M258 | matched | Google thinkingConfig sends a thinking level or a token budget | models-configuration.md:307 | ai/google-thinking-level-map | side by side with pi, 10,542 random cases; a varied 174 in google_tests.blood |
 | M259 | matched | Google requiresToolCallId sends tool call IDs on calls and responses | models-configuration.md:307 | ai/google-shared-gemini3-unsigned-tool-call | side by side with pi, 10,542 random cases; a varied 174 in google_tests.blood |
 | M260 | todo | System One imageInput chooses assets, images or state-image-urls as the image form | models-configuration.md:317, models.md:158 | ai/typesafe-system-one, ai/cloudflare-workers-ai-system-one, ca/model-runtime-classifiers | - |
@@ -641,8 +641,8 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M499 | todo | A tool can prefer or require strict schemas; prefer falls back and require fails when unsupported | - | ai/constrained-sampling, ai/anthropic-strict-tool-schema, ca/builtin-tool-strict-mode | packages/ai/README.md, Constrained Sampling for Tools |
-| M500 | todo | When a provider rejects a strict tool, Pi retries once non-strict and remembers it for the session | - | ai/anthropic-strict-tool-fallback, ai/bedrock-strict-tool-fallback, ai/strict-tool-rejections | - |
+| M499 | matched | A tool can prefer or require strict schemas; prefer falls back and require fails when unsupported | - | ai/constrained-sampling, ai/anthropic-strict-tool-schema, ca/builtin-tool-strict-mode | packages/ai/README.md, Constrained Sampling for Tools; 1392 requests of pi's, `packages/ai/strict_tests.blood` |
+| M500 | matched | When a provider rejects a strict tool, Pi retries once non-strict and remembers it for the session | - | ai/anthropic-strict-tool-fallback, ai/bedrock-strict-tool-fallback, ai/strict-tool-rejections | `packages/ai/strict_tests.blood`, `packages/serum/strict_tools_tests.blood`, and run beside pi 1.12.0 |
 | M501 | todo | A caller can force or forbid tool use with a tool choice | - | ai/azure-openai-tool-choice, ai/openai-completions-tool-choice | - |
 
 ## Errors and retries
