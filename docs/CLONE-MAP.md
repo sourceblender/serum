@@ -1763,3 +1763,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     pi writes only that file, which turns the others on too. Serum writes `"!**"` before it.
   - Different: clicks and the wheel work, without a terminal it's refused, and there are no lines above and below.
   - Not there yet: built-in extensions in the list. What pi has as those (MCP, code mode, tool search and llama.cpp) is part of Serum.
+- 2027-01-01 · `packages/serum/program_resume.blood`: **how a terminal brings a session back**, from pi's
+  `program-resume-reporter.ts`, the `resumeFlags` of `cli/args.ts` and `program-resume.ts` of its `tui`, at `65caf26a5a`. Adapted
+  from [pi-blood's `program.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/program.blood) at `29ad5c4`.
+  - Different: flags are also repeated when they're typed as `--tools=read`, `-tread` or `-ct read`, which pi doesn't take.
+  - Not there yet: telling it again after Ctrl+Z.

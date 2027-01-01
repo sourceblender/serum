@@ -28,6 +28,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - Serum tells terminals that show it whether it works, waits for you, is done or has failed. `PI_PROGRAM_STATUS` forces that or
   turns it off. `terminal.showTerminalProgress` shows progress in the tab, and the window's title has the session and the folder.
+- A terminal that can bring programs back after a restart is told how to open your session again, with the tools you allowed.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
