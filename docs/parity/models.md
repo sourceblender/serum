@@ -8,11 +8,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M1 | todo | /login lists providers and guides the user through that provider's OAuth or API-key flow, saving the credential to auth.json | providers.md:12, models.md:17, models.md:5 | ca/oauth-selector, ca/model-runtime-auth-options, ca/auth-storage | - |
-| M2 | todo | /login <provider> takes the provider ID or display name, case-insensitively and without fuzzy matching | providers.md:12 | ca/provider-matching | - |
+| M1 | matched | /login lists providers and guides the user through that provider's OAuth or API-key flow, saving the credential to auth.json | providers.md:12, models.md:17, models.md:5 | ca/oauth-selector, ca/model-runtime-auth-options, ca/auth-storage | `serum/chat_login_tests.blood` |
+| M2 | matched | /login <provider> takes the provider ID or display name, case-insensitively and without fuzzy matching | providers.md:12 | ca/provider-matching | `serum/chat_login_tests.blood` |
 | M3 | todo | The login list puts preferred partners (Radius, OpenRouter) first with a star, then the rest alphabetically | - | ai/preferred-providers, ca/oauth-selector | - |
 | M4 | todo | The login list shows each provider's status: stored, environment, models.json key or command, or not configured | - | ca/oauth-selector, ca/model-registry | - |
-| M5 | todo | /login offers "Sign in with an account" for providers with OAuth and "Sign in with an API key" for providers with a key flow | subscriptions.md:12, subscriptions.md:22 | ca/oauth-selector, ca/model-runtime-auth-options | - |
+| M5 | matched | /login offers "Sign in with an account" for providers with OAuth and "Sign in with an API key" for providers with a key flow | subscriptions.md:12, subscriptions.md:22 | ca/oauth-selector, ca/model-runtime-auth-options | `serum/chat_login_tests.blood`. Only OpenAI and OpenRouter have accounts so far |
 | M6 | matched | Browser sign-in catches the redirect on a loopback callback server, checks the state value and shows a sign-in result page | subscriptions.md:12 | ai/oauth-callback-server, ai/anthropic-oauth | `sign_in_tests`, `openrouter_sign_in_tests`; Node-only flow; needs a local HTTP listener |
 | M7 | matched | On a remote machine the final redirect URL or the code can be pasted back into Pi instead of the browser callback | providers.md:12, subscriptions.md:12, models.md:278 | ai/oauth-callback-server, ai/anthropic-oauth, ai/openrouter-oauth, ca/suite/regressions/5433-extension-oauth-prompt-input | `sign_in_tests`, `openrouter_sign_in_tests` |
 | M8 | todo | When the preferred callback port is taken, sign-in falls back to a free port (Anthropic) or to the pasted URL (Codex) | - | ai/anthropic-oauth, ai/openai-codex-oauth | - |
