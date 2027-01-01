@@ -56,7 +56,10 @@ const RUNTIME: str = r##"(function (send) {
 	const modules = {
 		"pi-coding-agent": __exports,
 		"pi-ai": { __esModule: true, Type: __typebox.Type, StringEnum },
+		get "pi-tui"() { return __tui().tui; },
 	};
+	for (const name of ["Theme", "initTheme", "highlightCode", "getLanguageFromPath", "getMarkdownTheme", "getSelectListTheme", "getSettingsListTheme", "DynamicBorder", "BorderedLoader", "keyHint", "keyText", "rawKeyHint"])
+		Object.defineProperty(__exports, name, { enumerable: true, get: () => __tui().rest[name] });
 	const require = (name) => {
 		if (name === "typebox" || name === "@sinclair/typebox") return __typebox;
 		const own = /^@(?:earendil-works|mariozechner)\/(.+)$/.exec(name)?.[1];
@@ -123,7 +126,36 @@ const RUNTIME: str = r##"(function (send) {
 		try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
 	}).join(" ");
 	const log = (...values) => { logs.push(written(values)); };
+	const structuredClone = (value) => {
+		const made = new Map();
+		const copy = (from) => {
+			if (typeof from === "function" || typeof from === "symbol") throw named("DataCloneError", `${String(from)} could not be cloned.`);
+			if (typeof from !== "object" || from === null) return from;
+			if (made.has(from)) return made.get(from);
+			const keep = (to) => { made.set(from, to); return to; };
+			if (Array.isArray(from)) { const to = keep(new Array(from.length)); for (const key of Object.keys(from)) to[key] = copy(from[key]); return to; }
+			if (from instanceof Map) { const to = keep(new Map()); for (const [key, one] of [...from]) to.set(copy(key), copy(one)); return to; }
+			if (from instanceof Set) { const to = keep(new Set()); for (const one of [...from]) to.add(copy(one)); return to; }
+			if (from instanceof Date) return keep(new Date(from.getTime()));
+			if (from instanceof RegExp) return keep(new RegExp(from.source, from.flags));
+			if (from instanceof ArrayBuffer) return keep(from.slice(0));
+			if (ArrayBuffer.isView(from)) {
+				const bytes = from.buffer.slice(from.byteOffset, from.byteOffset + from.byteLength), kind = globalThis[Object.prototype.toString.call(from).slice(8, -1)];
+				return keep(new kind(bytes));
+			}
+			if (from instanceof Error) {
+				const to = keep(Object.create((globalThis[from.name]?.prototype instanceof Error ? globalThis[from.name] : Error).prototype));
+				for (const key of ["stack", "message", "cause"]) if (Object.hasOwn(from, key)) Object.defineProperty(to, key, { value: copy(from[key]), writable: true, configurable: true });
+				return to;
+			}
+			const to = keep({});
+			for (const key of Object.keys(from)) to[key] = copy(from[key]);
+			return to;
+		};
+		return copy(value);
+	};
 	Object.assign(globalThis, {
+		structuredClone,
 		AbortSignal, AbortController,
 		setTimeout: (run, ms, ...args) => timer(run, ms, args, false), setInterval: (run, ms, ...args) => timer(run, ms, args, true),
 		setImmediate: (run, ...args) => timer(run, 0, args, false), clearTimeout: clear, clearInterval: clear, clearImmediate: clear,
@@ -581,6 +613,9 @@ const RUNTIME: str = r##"(function (send) {
 				return running.post("trouble", "Extension error (<runtime>): Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
 			running.prompts.push({ text, expand, how: busy(running) ? options.deliverAs : undefined });
 		},
+		registerToolRenderer(resolver) { paint(path, life, { kind: "tool", draw: resolver }); },
+		registerMessageRenderer(type, draw) { paint(path, life, { kind: "message", type, draw }); },
+		registerEntryRenderer(type, draw) { paint(path, life, { kind: "entry", type, draw }); },
 		registerTool(tool) {
 			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters))
 				throw new Error(`Tool "${tool.name}" registered by extension "${path}" must define an object parameter schema.`);
@@ -594,6 +629,63 @@ const RUNTIME: str = r##"(function (send) {
 	});
 
 	const sourceOf = (path, source) => ({ path, source, scope: "temporary", origin: "top-level", baseDir: path.slice(0, Math.max(0, path.lastIndexOf("/"))) });
+	// What draws for extensions, in the order they were loaded, and what it keeps for each call of a tool.
+	const painters = [], rows = new Map();
+	let isDrawing = false;
+	const paint = (path, life, painter) => {
+		alive(path, life);
+		// Another one for the same messages takes the place of the first. For tools, each has its turn.
+		const at = painter.kind === "tool" ? -1 : painters.findIndex((one) => one.life === life && one.kind === painter.kind && one.type === painter.type);
+		const entry = { path, life, ...painter };
+		painters.splice(at < 0 ? painters.length : at, at < 0 ? 0 : 1, entry);
+		life.undo?.push(() => { if (painters.includes(entry)) painters.splice(painters.indexOf(entry), 1); });
+	};
+	const linesOf = (component, width) => {
+		if (typeof component?.render !== "function") throw new TypeError("it returned no component");
+		return Array.from(component.render(Math.max(1, width)), String);
+	};
+	const hints = () => { const { keyText, keyHint } = __tui().rest; return { keyText, keyHint }; };
+	// Pi `ToolExecutionComponent`. A part that isn't drawn here, or whose renderer fails, is `null`: that's for Serum to draw.
+	const drawTool = ({ id, name, args, result, width, outputPad, ...about }) => {
+		const resolvers = painters.filter(({ kind }) => kind === "tool");
+		const resolve = (index) => index < resolvers.length ? resolvers[index].draw(name, () => resolve(index + 1)) : tools.get(name)?.tool;
+		const renderers = resolve(0);
+		if (!renderers?.renderCall && !renderers?.renderResult && !renderers?.renderShell) return null;
+		const isSelf = renderers.renderShell === "self", room = isSelf ? width : width - 2 * outputPad, { theme } = __tui().rest;
+		if (!rows.has(id)) rows.set(id, { state: {}, isStale: false });
+		const row = rows.get(id);
+		if (row.isStale) for (const part of [row.call, row.result]) try { part?.invalidate?.(); } catch {}
+		row.isStale = false;
+		const invalidate = () => { if (isDrawing || row.isStale) return; row.isStale = true; show("redraw", id); };
+		const part = (which, draw) => {
+			if (!draw) return null;
+			const context = {
+				args, toolCallId: id, invalidate, lastComponent: row[which], state: row.state, cwd: facts.cwd, ...about,
+				isError: result?.isError ?? false, durationMs: about.isPartial ? undefined : result?.durationMs, outputPad, ...hints(),
+			};
+			try { return linesOf(row[which] = draw(context), room); } catch { row[which] = undefined; return null; }
+		};
+		const { renderCall, renderResult } = renderers;
+		return {
+			isSelf, call: part("call", renderCall && ((context) => renderers.renderCall(args, theme, context))),
+			result: part("result", result && renderResult && ((context) => renderers.renderResult({ content: result.content, details: result.details }, { expanded: about.expanded, isPartial: about.isPartial }, theme, context))),
+		};
+	};
+	// Pi `CustomMessageComponent` and `CustomEntryComponent`. Without lines Serum draws a message its own way, and an entry not at all.
+	const drawCustom = ({ kind, what, width, outputPad, expanded }) => {
+		const painter = painters.find((one) => one.kind === kind && one.type === what.customType);
+		if (!painter) return null;
+		const { theme } = __tui().rest;
+		try {
+			const component = painter.draw(what, { expanded, ...(kind === "message" && { outputPad }), ...hints() }, theme);
+			return component ? { lines: linesOf(component, width) } : null;
+		} catch (error) {
+			if (kind === "message") return null;
+			const { Box, Text } = __tui().tui, box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
+			box.addChild(new Text(theme.fg("error", `[${what.customType}] renderer failed: ${about(error)}`), 0, 0));
+			return { lines: linesOf(box, width) };
+		}
+	};
 	const loaded = new Set();
 	const ready = (path) => {
 		if (!loaded.has(path)) throw new Error("Extension runtime not initialized. Action methods cannot be called during extension loading.");
@@ -1074,6 +1166,13 @@ const RUNTIME: str = r##"(function (send) {
 		begins() { loadout.pending.clear(); },
 		// The namespaces whose tools are still coming, and how those with these numbers ended.
 		spaces(ids) { say("spaces", [...spaces.values()].map(({ id, namespace }) => ({ id, namespace })), ids.map((id) => spaceEnds.get(id) ?? null)); },
+		// What extensions draw for these rows of the chat.
+		draw(all) {
+			isDrawing = true;
+			const drawn = all.map((row) => { try { return row.kind === "tool" ? drawTool(row) : drawCustom(row); } catch { return null; } });
+			isDrawing = false;
+			say("drawn", drawn);
+		},
 		// Says whether extensions have the tool `name`.
 		has(name) { say("has", tools.has(name)); },
 		// The tools an extension chose since the last time, and all of theirs when there are new ones.
