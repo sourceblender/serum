@@ -126,8 +126,8 @@ Type words to search, `"a phrase"` for exactly that, or `re:` and a regular expr
 Settings, keys and sessions are in `~/.serum/agent`. `serum --agent-dir <folder>` uses another folder for one run, and so does
 `SERUM_CODING_AGENT_DIR` for every run. It goes for commands such as `serum auth login` too.
 
-`/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
-system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
+`/export` turns the conversation into one HTML page you can open anywhere, offline too, in the colors of
+[the chat's theme](#pick-its-colors). it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
 paths with spaces.
 `/export notes.jsonl` saves just the branch you're on, as a session that `--session` opens again. the folder's own
 session file is off limits.
@@ -224,6 +224,8 @@ to have another set in every conversation, put it in your settings, below. the f
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
+| `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
+| `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
@@ -245,6 +247,9 @@ to have another set in every conversation, put it in your settings, below. the f
 | `retry.provider.timeoutMs` | how long until an answer has to begin | `httpIdleTimeoutMs` |
 | `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
 
+`PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as the two `terminal` settings for one time, with `1`, `0` or `auto`. the settings
+go first.
+
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
 
@@ -254,7 +259,8 @@ the chat draws headings, lists, tables, code and formulas, and colors them to go
 own text color, background and palette, and asks again when that turns light or dark. a terminal that doesn't answer gets
 plain colors. the background always stays yours.
 
-if you'd rather pick, put `theme` in `~/.serum/agent/settings.json`:
+if you'd rather pick, send `/settings` and open Theme. the colors change while you look around, Enter keeps one and Esc
+brings the old ones back. it's `theme` in `~/.serum/agent/settings.json`:
 
 | `"theme"` | What you get |
 |---|---|
@@ -774,6 +780,10 @@ serum -p "find the ticket about the red build"
 serum -p --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum -p --no-mcp "no servers at all"
 ```
+
+never want them? `"extensions": ["-builtin:mcp"]` in your settings turns servers off for good, and `-e builtin:mcp` brings them
+back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way. a trusted project's
+settings go over yours.
 
 a server may change its tools while you talk. the model has the new ones from its next request on.
 
