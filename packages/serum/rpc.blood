@@ -280,11 +280,6 @@ fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std
     let starting = true
     loop {
         let is_prompt = work.command == "prompt"
-        if is_prompt && !work.announced {
-            let reply = rpc_response(work.id, "prompt", true)
-            reply.set("data", r#"{"disposition":"started"}"#)
-            write_out("${reply.text()}\n")?
-        }
         if starting {
             talk.start()
             talk.begin(.None, mut interrupt)
@@ -293,7 +288,8 @@ fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std
             talk.extensions.show_settings(talk.shortening.settings.written)
         }
         if is_prompt {
-            rpc_active_prompt(mut input, mut talk, serum.ai.field_text(work.value, "message") ?? "", gate, mut interrupt)?
+            let message = serum.ai.field_text(work.value, "message") ?? ""
+            rpc_active_prompt(mut input, mut talk, message, work.id, !work.announced, gate, lost, mut interrupt)?
         } else {
             let reply = rpc_model_command(mut talk, work, mut interrupt)
             write_out("$reply\n")?
@@ -311,7 +307,7 @@ fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std
 
 /// Read stdin while a prompt is running. Abort stops that prompt; other commands keep their order
 /// and are handled after the session settles. The abort reply is sent only after settlement.
-fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, gate: view std.sync.Shared<std.sync.Mutex<()>>, mut interrupt: Interrupt) needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, reply_id: Option<str>, needs_reply: bool, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
     let stopped = std.tasks.CancelSource.new()
     defer stopped.close()
     let finished = std.tasks.CancelSource.new()
@@ -325,9 +321,21 @@ fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, gate: vi
             defer announced.close()
             let turn_interrupt = Interrupt.for_token(request_stop.token())
             let conversation = talk.clone()
-            let _ = conversation.say(message, mut turn_interrupt, false, "rpc")
+            let prepared = conversation.prepare_say(message, mut turn_interrupt, false, "rpc", "")
+            let quick = !prepared.starts_run() && !prepared.has_prompts() && !conversation.record.goes_on()
+            if needs_reply && !quick {
+                let reply = rpc_response(reply_id, "prompt", true)
+                reply.set("data", if prepared.starts_run() { r#"{"disposition":"started"}"# } else { r#"{"disposition":"handled"}"# })
+                rpc_write(gate, "${reply.text()}\n") catch { error => lost.with_mutex { first => if first.is_none() { first = .Some(error.clone()) } } }
+            }
+            let _ = conversation.finish_say(prepared, mut turn_interrupt)
             let _ = turn_interrupt.close() catch { std.sys.IoError { .. } => .None }
             announced.cancel()
+            if needs_reply && quick {
+                let reply = rpc_response(reply_id, "prompt", true)
+                reply.set("data", r#"{"disposition":"handled"}"#)
+                rpc_write(gate, "${reply.text()}\n") catch { error => lost.with_mutex { first => if first.is_none() { first = .Some(error.clone()) } } }
+            }
             conversation
         }
         let read_error: Option<std.sys.IoError> = .None
@@ -338,6 +346,10 @@ fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, gate: vi
                 error => { read_error = .Some(error); break },
             }
             let .Some(line) = next else { break }
+            if finished.token().is_cancelled() {
+                input.pending.push(line)
+                break
+            }
             let request = rpc_request(line) catch {
                 BadRpc { reply } => {
                     rpc_write(gate, "$reply\n") catch { error => { read_error = .Some(error); break } }
