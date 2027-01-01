@@ -868,7 +868,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   asks again.
 - 2026-12-31 · `packages/serum/tools/image.blood` (`image_options`, `fitted_blocks`, `Hooks.Sized`): a model's own image
   limits, and the images of every tool, from pi's `utils/tool-result-images.ts` and `core/agent-session.ts`.
-- 2026-12-31 · `packages/serum/stored_keys.blood`, `auth_login.blood` and `packages/mcp/secret_file.blood`: saved API keys,
+- 2026-12-31 · `packages/serum/stored_keys.blood`, `auth_login.blood` and `packages/mcp/json_file.blood`: saved API keys,
   from pi's `core/auth-storage.ts`, `cli/auth-login.ts`, `cli/auth-logout.ts` and `cli/auth-terminal.ts`.
   Different on purpose:
   - An empty answer saves nothing, and spaces around an answer are dropped. pi saves both.
@@ -948,3 +948,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
     policy of its own.
   - A time that makes no sense is named, and the usual one holds. pi ends with an error.
   `packages/ai/wire.blood` shortens what a provider says about a refusal as pi's `utils/error-body.ts` does.
+
+- 2027-01-01 · `Settings.save` in `packages/serum/settings.blood` and the RPC commands `set_steering_mode` and
+  `set_follow_up_mode`: **one setting is saved**, from pi's `core/settings-manager.ts` (`persistScopedSettings`). Under a lock,
+  on top of what the file says by then. `packages/mcp/json_file.blood` writes it, like the keys and logins. Different on purpose:
+  - A mode that doesn't exist is an error. pi reports success and writes it to the file.
+  - When the file can't be written, or isn't valid JSON, that is said on stderr. pi reports success and doesn't say so. In both
+    the mode holds until the program ends, and the file stays as it is.
+  - Nothing else in the file changes. pi also turns old names into new ones then (`queueMode`). Serum reads both.
