@@ -14,6 +14,8 @@ struct Talk {
     config: LiteLLMConfig,
     model: serum.ai.Model,
     tools: Vec<serum.agent.AgentTool>,
+    /// Those and the others that an extension may turn on.
+    known_tools: Vec<serum.agent.AgentTool>,
     extensions: serum.extensions.Extensions,
     /// The names of the tools that are the extensions'.
     extension_tools: Vec<str>,
@@ -96,6 +98,7 @@ fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.s
         config: chosen.config.clone(),
         model: model.clone(),
         tools,
+        known_tools: allowed_tools(options.tool_selection, loaded.tools),
         extensions: loaded.extensions,
         extension_tools: loaded.tools.map { tool => tool.name.clone() },
         place,
@@ -157,7 +160,13 @@ fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt) needs { serum.
         Show.show(TalkEvent.Settled { aborted: interrupt.stopped })
         return
     }
-    let _ = t.say(text, mut interrupt)
+    let answer = t.say(text, mut interrupt)
+    if answer.refused is .Some(why) {
+        Show.show(TalkEvent.Trouble { message: why })
+    }
+    if !answer.ran {
+        Show.show(TalkEvent.Settled { aborted: interrupt.stopped })
+    }
 }
 
 /// Goes on from the entry `id` of the session tree, chosen in a [[serum.sessions.TreeView]].
@@ -169,9 +178,8 @@ fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) 
 
 /// Answers what the user typed: a skill or prompt file it names is put in first. Returns when the reply is
 /// there, or won't come. After that the next prompt can be sent. A command of an extension runs instead, and
-/// what it asks is answered. With `as_is`, `typed` is only a prompt.
-fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = false) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
-    let prompt = typed.clone()
+/// what it asks is answered. With `as_is`, `typed` is only a prompt. `from` and `how` are for the extensions.
+fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = false, from: str = "interactive", how: str = "") -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     if !as_is {
         if typed.starts_with("/") {
             let extensions = t.extensions.clone()
@@ -182,24 +190,24 @@ fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = fal
                 for trouble in command.troubles {
                     Show.show(TalkEvent.Trouble { message: trouble.clone() })
                 }
-                let all = Answer { finished: [], truncated: false }
-                for (text, expand) in command.prompts {
+                let all = Answer {}
+                for wanted in command.prompts {
                     if !interrupt.stopped {
-                        let one = t.say(text, mut interrupt, !expand)
-                        for event in one.finished {
-                            all.finished.push(event.clone())
-                        }
-                        all.truncated = all.truncated || one.truncated
+                        let one = t.say(wanted.text, mut interrupt, !wanted.expand, "extension", wanted.how)
+                        all.add(one)
                     }
                 }
                 t.run_waiting(mut all, mut interrupt)
                 return all
             }
         }
-        prompt = serum.resources.with_skill(typed, t.resources.skills.skills) catch {
+    }
+    let .Some(prompt) = t.input(typed, from, how, mut interrupt) else { return Answer {} }
+    if !as_is {
+        prompt = serum.resources.with_skill(prompt, t.resources.skills.skills) catch {
             std.sys.IoError { .. } => {
                 Show.show(TalkEvent.Trouble { message: "the skill's file can't be read, so the prompt goes as it is" })
-                typed.clone()
+                prompt.clone()
             }
         }
         prompt = serum.resources.with_prompt_file(prompt, t.resources.prompts.prompts)
@@ -222,19 +230,29 @@ fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) need
     while !interrupt.stopped {
         let message = t.record.waiting.runs.remove(0) catch { std.NotFound => return }
         let one = t.run_one(message, mut interrupt)
-        for event in one.finished {
-            all.finished.push(event.clone())
-        }
-        all.truncated = all.truncated || one.truncated
+        all.add(one)
     }
 }
 
 fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    // From here on, what extensions send belongs to this run.
+    t.record.waiting.running = true
+    provide { Stream.Completions(t.config) } {
+        let _ = t.shortening.settle(mut t.record, true, mut interrupt)
+    }
+    let start: Result<RunStart, NoRun> = try t.start_of_run(message, mut interrupt)
     // Sent while this was about to start: pi puts them before it.
     let _ = t.record.put_waiting()
+    let start = match start {
+        .Ok(start) => start.clone(),
+        .Err(NoRun { why }) => {
+            t.record.waiting.running = false
+            return Answer { refused: why.clone() }
+        }
+    }
     let prompts: Vec<serum.ai.Message> = Vec.new()
     // The whole prompt the first time, and later what's different: another model, say, or a changed AGENTS.md.
-    let sections = prompt_changes(model_messages(t.record.session.context().messages), prompt_sections(t.resources, t.tools, t.model, t.place.cwd))
+    let sections = prompt_changes(model_messages(t.record.session.context().messages), start.sections)
     if !sections.is_empty() {
         prompts.push(serum.ai.Message.System(serum.ai.SystemMessage { sections, timestamp: serum.agent.now_ms() }))
     }
@@ -242,20 +260,38 @@ fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt
     for late in std.mem.take(mut t.record.waiting.next_turn) {
         prompts.push(late.clone())
     }
-    t.answer(prompts, mut interrupt)
+    for added in start.messages {
+        prompts.push(added.clone())
+    }
+    t.answer(prompts, start.forced, mut interrupt)
 }
 
 /// How a prompt was answered.
 struct Answer {
     /// The finished messages of the last try. Of every prompt, when a command sent several.
-    finished: Vec<serum.agent.AgentEvent>,
+    finished: Vec<serum.agent.AgentEvent> = [],
     /// A reply was cut off for its length.
-    truncated: bool,
+    truncated: bool = false,
+    /// The model was asked. It isn't when a command or an extension dealt with the prompt.
+    ran: bool = false,
+    /// Why a prompt couldn't be sent.
+    refused: Option<str> = .None,
 }
 
-/// Sends `prompts` and stays until the reply is there, or there won't be one.
-fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
-    t.record.waiting.running = true
+fn Answer.add(mut all: Answer, one: Answer) {
+    for event in one.finished {
+        all.finished.push(event.clone())
+    }
+    all.truncated = all.truncated || one.truncated
+    all.ran = all.ran || one.ran
+    if all.refused.is_none() {
+        all.refused = one.refused.clone()
+    }
+}
+
+/// Sends `prompts` and stays until the reply is there, or there won't be one. The model sees the system prompt
+/// `forced` when there is one.
+fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let prompts = first.clone()
     let cancel = interrupt.run.share()
     let token = cancel.token()
@@ -266,9 +302,6 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, mut interrupt: Interru
     let finished: Vec<serum.agent.AgentEvent> = Vec.new()
     let truncated = false
     let retries = Retries { policy: t.shortening.retry.clone(), limit: input_limit(t.model) }
-    provide { Stream.Completions(t.config) } {
-        let _ = t.shortening.settle(mut t.record, true, mut interrupt)
-    }
     t.shortening.recovered = false
     // What was said so far, without the replies that failed and were asked for again.
     let transcript = model_messages(t.record.session.context().messages)
@@ -298,7 +331,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, mut interrupt: Interru
                     serum.extensions.Tools.Extended(extensions, extension_tools),
                     serum.agent.Hooks.None,
                     Hooks.Shortened(ask_sink, answers),
-                    Hooks.Extended(extensions, cancel, ask_sink, answers),
+                    Hooks.Extended(extensions, cancel, ask_sink, answers, forced),
                 } {
                     if !started {
                         serum.agent.run_agent_loop(prompts.clone(), context, loop_config.clone(), event_out, .Some(token))
@@ -469,5 +502,5 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, mut interrupt: Interru
     t.tell("agent_settled", agent_settled_line(aborted), mut interrupt)
     t.record.waiting.settling = false
     Show.show(TalkEvent.Settled { aborted })
-    Answer { finished, truncated }
+    Answer { finished, truncated, ran: true }
 }

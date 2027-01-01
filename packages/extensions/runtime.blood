@@ -185,7 +185,7 @@ const RUNTIME: str = r##"(function (send) {
 	const contextOf = (signal) => module("ctx", { ui, hasUI: false, signal, sessionManager, get cwd() { return facts.cwd; }, get mode() { return facts.mode; } });
 
 	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
-		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context"];
+		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "input", "before_agent_start"];
 
 	// The commands under the names they are typed with: two of one name become `name:1` and `name:2`.
 	const named_commands = () => {
@@ -253,7 +253,7 @@ const RUNTIME: str = r##"(function (send) {
 			// In pi the first message is already being answered now, and a second one needs to say when it is meant.
 			if (busy(running) && options?.deliverAs !== "steer" && options?.deliverAs !== "followUp")
 				return running.post("trouble", "Extension error (<runtime>): Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
-			running.prompts.push({ text, expand });
+			running.prompts.push({ text, expand, how: busy(running) ? options.deliverAs : undefined });
 		},
 		registerTool(tool) {
 			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters))
@@ -303,9 +303,9 @@ const RUNTIME: str = r##"(function (send) {
 	const prepare = async (post, name, args) => post("done", tools.get(name).tool.prepareArguments?.(args) ?? args);
 
 	// Handlers run one after another, and each sees what the one before it changed (pi `runner.ts`).
-	const each = async (post, type, run) => {
+	const each = async (post, type, run, more) => {
 		// Between runs there is nothing to stop.
-		const ctx = contextOf(/^session_|^agent_settled$/.test(type) ? undefined : post.signal);
+		const ctx = Object.assign(contextOf(/^session_|^agent_settled$|^input$|^before_agent_start$/.test(type) ? undefined : post.signal), more);
 		for (const { path, handler } of (handlers.get(type) ?? []).slice()) {
 			try { await run((event) => handler(event, ctx)); }
 			catch (error) { post("trouble", `Extension error (${path}): ${about(error)}`); }
@@ -344,6 +344,42 @@ const RUNTIME: str = r##"(function (send) {
 			});
 			const kept = messages.map((message) => at.has(message) && JSON.stringify(message) === before[at.get(message)] ? at.get(message) : message);
 			return kept.length === before.length && kept.every((entry, index) => entry === index) ? null : kept;
+		},
+		// The first that handles the input is the last to hear of it.
+		async input(post, { source, streamingBehavior, ...event }) {
+			let text = event.text, handled = false;
+			await each(post, "input", async (ask) => {
+				if (handled) return;
+				const result = await ask({ type: "input", text, images: undefined, source, streamingBehavior });
+				if (result?.action === "handled") handled = true;
+				if (result?.action !== "transform") return;
+				if (typeof result.text !== "string") throw new Error("A changed input needs a `text`");
+				if (result.images?.length > 0) throw new Error("Serum can't add images to a prompt yet");
+				text = result.text;
+			});
+			return { handled, text };
+		},
+		// `options` is pi's `systemPromptOptions`, `known` are the tools that can be on, and `ours` is for `__prompt`.
+		async before_agent_start(post, { type, options, known, ours, ...trigger }) {
+			options = { customPrompt: undefined, forceSystemPrompt: undefined, ...options };
+			const active = options.selectedTools.slice(), model = { ...options.model }, messages = [];
+			options.skills = options.skills.map((skill) => ({ ...skill, baseDir: skill.filePath.slice(0, Math.max(0, skill.filePath.lastIndexOf("/"))), sourceInfo: sourceOf(skill.filePath, "local") }));
+			if (trigger.messageType === "user") trigger.images = undefined;
+			const getSystemPrompt = () => __prompt.text(options, ours);
+			await each(post, type, async (ask) => {
+				const result = await ask({ ...trigger, type, get systemPrompt() { return getSystemPrompt(); }, systemPromptOptions: options });
+				if (result?.message) {
+					const { customType, content, display, details } = result.message;
+					messages.push({ role: "custom", customType, content: content ?? [], display, details, timestamp: Date.now() });
+				}
+				if (result?.systemPrompt !== undefined) options.forceSystemPrompt = result.systemPrompt;
+			}, { getSystemPrompt });
+			// Those that stay on keep their place.
+			const wanted = new Set(options.selectedTools);
+			const tools = [...new Set([...active.filter((name) => wanted.has(name)), ...wanted])].filter((name) => known.includes(name));
+			Object.assign(options, { selectedTools: tools, hiddenTools: [], model });
+			try { return { messages, tools, sections: __prompt.sections(options, ours), forced: options.forceSystemPrompt }; }
+			catch (error) { return { refused: about(error) }; }
 		},
 	};
 	const emit = async (post, event) => {

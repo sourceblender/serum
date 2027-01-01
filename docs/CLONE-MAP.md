@@ -563,11 +563,20 @@ What is left, row by row: [docs/parity/](parity/README.md).
     gave the same answer or error. The rest are odd cases of `path` and the wording of three errors.
   - Different: a file never holds Serum up. A named pipe nobody writes to reads as empty, where Node waits. A file over
     128 MiB is refused. `process.env` is a copy: what an extension sets there, the programs it starts don't see.
+  - `input` and `before_agent_start` (`packages/serum/prompt_events.blood`, `packages/extensions/prompt.blood`, ours; pi
+    `agent-session.ts` `_runInputHandlers` and `_prepareRun`): 22 cases in pi 1.12.0 and Serum sent and saved the same.
+    Five of pi's examples for them run unchanged and send the same. Handlers see a prompt that is made in JavaScript,
+    because they can read it right after changing it. 60 of pi's prompts come out the same there and in Blood.
+  - As in pi, a prompt that replaces ours isn't saved, and a change of `selectedTools` stays for later prompts.
+  - Different: in the next prompt `selectedTools` then has the tools that are really on. pi shows those of the start, and
+    takes a handler that asks for exactly those again as one that changed nothing.
+  - Different: an `input` handler can't add images yet, and says so.
+  - As in pi, these handlers get no `signal`. A prompt that is stopped waits for them and then has no run.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
-    `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager` and a
-    silent `ui`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
+    `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager`, a
+    silent `ui` and, in `before_agent_start`, `getSystemPrompt`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -593,8 +602,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different on purpose: it says "inside Serum", and where pi names the docs installed beside it, Serum gives the
     addresses of ours on GitHub. Serum is one file and brings no docs.
   - `SYSTEM.md` and `APPEND_SYSTEM.md` of a project are read once it's trusted, and nothing can trust one yet.
-  - Not here yet: a prompt forced by an extension, tools hidden from the list, sections of an extension's own, and
-    the flags in `serum chat`, which has the prompt itself. `--mode rpc` doesn't run prompts yet.
+  - Not here yet: tools hidden from the list, and the flags in `serum chat`, which has the prompt itself. `--mode rpc` doesn't run prompts yet.
 - 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
   pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
   The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
