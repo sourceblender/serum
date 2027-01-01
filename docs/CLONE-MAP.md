@@ -565,7 +565,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     128 MiB is refused. `process.env` is a copy: what an extension sets there, the programs it starts don't see.
   - `input` and `before_agent_start` (`packages/serum/prompt_events.blood`, `packages/extensions/prompt.blood`, ours; pi
     `agent-session.ts` `_runInputHandlers` and `_prepareRun`): 22 cases in pi 1.12.0 and Serum sent and saved the same.
-    Five of pi's examples for them run unchanged and send the same. Handlers see a prompt that is made in JavaScript,
+    Four of pi's examples for them run unchanged and send the same. Handlers see a prompt that is made in JavaScript,
     because they can read it right after changing it. 60 of pi's prompts come out the same there and in Blood.
   - As in pi, a prompt that replaces ours isn't saved, and a change of `selectedTools` stays for later prompts.
   - Different: in the next prompt `selectedTools` then has the tools that are really on. pi shows those of the start, and
