@@ -1,0 +1,308 @@
+/// From pi's `test/export-html-*.test.ts`, `test/suite/regressions/10285-export-html-mcp-tool.test.ts` and `test/rpc.test.ts`, at
+/// `65caf26a5a`. What the page does is tried in QuickJS with the scripts as they are in the page.
+namespace serum
+
+const TALK_FILE: str = "/work/talk.jsonl"
+/// Ends an attribute, a tag and a script, as far as it can. The cases are those of pi-blood's tests and some more.
+const HOSTILE: str = "\"'><script>x</script><img src=x onerror=x()>"
+
+/// What a browser has, as far as the page needs it. An element answers to everything.
+const PAGE_BROWSER: str = r#"
+globalThis.atob = (text) => {
+    const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const out = []; let bits = 0, held = 0;
+    for (const c of text) { if (c === "=") break; held = (held << 6) | digits.indexOf(c); bits += 6; if (bits >= 8) { bits -= 8; out.push(String.fromCharCode((held >> bits) & 255)); } }
+    return out.join("");
+};
+globalThis.TextDecoder = class { decode(bytes) { const out = []; for (const b of bytes) out.push("%" + b.toString(16).padStart(2, "0")); return decodeURIComponent(out.join("")); } };
+globalThis.URLSearchParams = class { get() { return null; } };
+const element = new Proxy(function () {}, { get: (_, key) => key === Symbol.toPrimitive ? () => "" : key === "textContent" ? "" : key === "innerHTML" ? "" : element, set: () => true, apply: () => element });
+globalThis.document = { getElementById: (id) => id === "session-data" ? { textContent: globalThis.sessionData } : element, querySelector: () => null, querySelectorAll: () => [], createElement: () => element, addEventListener() {}, body: element, documentElement: element };
+globalThis.window = { location: { search: "", href: "" }, addEventListener() {}, innerWidth: 1000, matchMedia: () => ({ matches: false, addEventListener() {} }) };
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+globalThis.__recv = (code) => { const said = (0, eval)(code); __send(typeof said === "string" ? said : JSON.stringify(said)); };
+"#
+
+fn saved_session(lines: Vec<str>) -> serum.sessions.Session needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { NoSession, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/work")?
+    std.sys.write_text(TALK_FILE, "{\"type\":\"session\",\"version\":3,\"id\":\"talk\",\"timestamp\":\"2027-01-01T00:00:00.000Z\",\"cwd\":\"/work\"}\n${std.text.join(lines, "\n")}\n")?
+    pick_session(SessionAsk { open: .Some(TALK_FILE) }, work_place())?
+}
+
+fn work_place() -> serum.tools.Place { serum.tools.Place { cwd: "/work", home: "/home/me" } }
+
+fn message_line(id: str, parent: str, message: str) -> str {
+    "{\"type\":\"message\",\"id\":${json_string(id)},\"parentId\":${if parent.is_empty() { "null" } else { json_string(parent) }},\"timestamp\":\"2027-01-01T00:00:00.000Z\",\"message\":$message}"
+}
+
+/// The scripts of `page`, the last of them being its own.
+fn page_scripts(page: str) -> Vec<str> {
+    page.split("<script>").slice(1, page.split("<script>").len()).map { part => part.split("</script>")[0].clone() }
+}
+
+/// What `asks` say with the page open. Its own functions named in `gives` are there for them, as they are once it has
+/// come to `stop`.
+fn page_says(page: str, stop: str, gives: str, asks: Vec<str>) -> Vec<str> needs { serum.extensions.Engine, std.test.Asserts } fails { serum.extensions.Threw } {
+    let scripts = page_scripts(page)
+    let own = scripts[scripts.len() - 1].clone()
+    scripts.truncate(scripts.len() - 1)
+    let data = page.split("<script id=\"session-data\" type=\"application/json\">")[1].split("</script>")[0].clone()
+    let all: Vec<(str, str)> = [("browser", PAGE_BROWSER), ("data", "globalThis.sessionData = ${json_string(data)};")]
+    for script in scripts { all.push(("library", script.clone())) }
+    assert own.contains(stop)
+    all.push(("page", "globalThis.page = ${own.replace(stop, "return { $gives }; $stop").trim()}"))
+    let vm = serum.extensions.Engine.start(all) catch {
+        serum.extensions.Threw { text, stack } => {
+            std.test.assert_eq_str("the page threw", "$text $stack", "")
+            return []
+        }
+    }
+    let said: Vec<str> = []
+    for ask in asks {
+        for one in serum.extensions.Engine.exchange(vm, ask)? { said.push(one.clone()) }
+    }
+    said
+}
+
+test "export page: everything is in it once, unchanged" {
+    provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let page = export_page(saved_session([])?, "")
+        for part in [EXPORT_CSS, EXPORT_JS, EXPORT_MARKED, EXPORT_MARKED_CJK, EXPORT_HIGHLIGHT, r#"$${totalCost.toFixed(3)}"#] {
+            assert page.contains(part)
+        }
+        for mark in ["{{CSS}}", "{{JS}}", "{{SESSION_DATA}}", "{{MARKED_JS}}", "{{MARKED_CJK_FRIENDLY_JS}}", "{{HIGHLIGHT_JS}}"] { assert !page.contains(mark) }
+        // Nothing comes from elsewhere.
+        assert !page.contains("<script src") && !page.contains("<link")
+        assert EXPORT_CSS.contains("prefers-color-scheme: light")
+    } }
+}
+
+test "export page: emphasis next to Chinese and Japanese punctuation" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, serum.extensions.Engine.QuickJs } {
+        let cases = [
+            ("**这是测试。**后面", "<p><strong>这是测试。</strong>后面</p>\n"),
+            ("**一句话说清：**一台机器", "<p><strong>一句话说清：</strong>一台机器</p>\n"),
+            ("**要点到此为止。**20 小时", "<p><strong>要点到此为止。</strong>20 小时</p>\n"),
+            ("字**「引用」**字", "<p>字<strong>「引用」</strong>字</p>\n"),
+            ("*斜体。*后面", "<p><em>斜体。</em>后面</p>\n"),
+            ("**end.**Then next", "<p>**end.**Then next</p>\n"),
+        ]
+        let said = page_says(export_page(saved_session([])?, ""), "function safeMarkedParse(", "safeMarkedParse", cases.to_vec().map { one => "page.safeMarkedParse(${json_string(one.0)})" })?
+        for at in 0..cases.len() { std.test.assert_eq_str(cases[at].0, said[at], cases[at].1) }
+    } }
+}
+
+test "export page: the cost is what the provider said, and everything that cost counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, serum.extensions.Engine.QuickJs } {
+        let usage = "const usage = (input, output, total) => ({ input, output, cacheRead: 0, cacheWrite: 0, cost: { input: total / 2, output: total / 2, cacheRead: 0, cacheWrite: 0, total } }); const said = (role, usage) => ({ type: 'message', message: { role, content: [], usage } });"
+        let said = page_says(export_page(saved_session([])?, ""), "const globalStats = computeStats(entries);", "computeStats", [
+            "(() => { $usage const s = page.computeStats([said('assistant', { cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0, total: 0.9 } }), said('assistant', { cost: { input: 0.4, output: 0.1, cacheRead: 0, cacheWrite: 0 } })]); return [s.cost.input, s.cost.output, s.cost.total].map(n => n.toFixed(4)).join(' '); })()",
+            "(() => { $usage const s = page.computeStats([said('assistant', usage(1000, 100, 0.1)), said('toolResult', usage(300, 30, 0.01)), { type: 'usage', usage: usage(2000, 10, 0.02) }, { type: 'compaction', usage: usage(4000, 400, 0.05) }, { type: 'branch_summary', usage: usage(500, 50, 0.004) }, { type: 'compaction' }, said('toolResult')]); return [s.tokens.input, s.tokens.output, s.cost.total.toFixed(4)].join(' '); })()",
+        ])?
+        assert said == ["0.5000 0.3000 1.4000", "7800 590 0.1840"]
+    } }
+}
+
+test "export page: a conversation deeper than the call stack" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, serum.extensions.Engine.QuickJs } {
+        let lines: Vec<str> = []
+        for i in 0..20_000 { lines.push(message_line("e$i", if i == 0 { "" } else { "e${i - 1}" }, "{\"role\":\"user\",\"content\":\"x\",\"timestamp\":${i * 1000}}")) }
+        let said = page_says(export_page(saved_session(lines)?, ""), "let treeNodeMap = null;", "buildTree, buildActivePathIds, flattenTree, findNewestLeaf: (id) => findNewestLeaf(id), getPath", [
+            "(() => { const tree = page.buildTree(); const flat = page.flattenTree(tree, page.buildActivePathIds('e19999')); const path = page.getPath('e19999'); return [tree.length, flat.length, flat[19999].node.entry.id, path.length, path[0].id, path[19999].id].join(' '); })()",
+        ])?
+        assert said == ["1 20000 e19999 20000 e0 e19999"]
+    } }
+}
+
+test "export page: what the system said is shown the way the model got it" {
+    let initial = r#"{"role":"system","content":"You are a helpful assistant.","sections":{"rules":"<rules>\nbe concise\n</rules>","project_context":"<project_context>\nv1\n</project_context>"},"toolsAdded":[{"name":"read","description":"Read a file","parameters":{"type":"object","properties":{}}}],"timestamp":1}"#
+    let update = r#"{"role":"system","content":[{"type":"text","text":"Extra instructions"}],"sections":{"project_context":"<project_context>\nv2\n</project_context>","rules":null},"toolsAdded":[{"name":"bash","description":"Run a command","parameters":{"type":"object","properties":{}}}],"toolsRemoved":[{"name":"read"}],"timestamp":2}"#
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, serum.extensions.Engine.QuickJs } {
+        let session = saved_session([message_line("s1", "", initial), message_line("u1", "s1", "{\"role\":\"user\",\"content\":\"hi\"}"), message_line("s2", "u1", update)])?
+        let said = page_says(export_page(session, ""), "const hasSystemEntries", "byId, getSystemMessageText, renderSystemMessageUpdate, isLeadingSystemEntry, describeSystemUpdate", [
+            "page.getSystemMessageText($initial)", "String(page.isLeadingSystemEntry(page.byId.get('s1')))", "String(page.isLeadingSystemEntry(page.byId.get('s2')))", "page.describeSystemUpdate($update)",
+        ])?
+        std.test.assert_eq_str("text", said[0], "You are a helpful assistant.\n\n<rules>\nbe concise\n</rules>\n\n<project_context>\nv1\n</project_context>")
+        assert said.slice(1, 4) == ["true", "false", "instructions, project_context, -rules, tools +bash -read"]
+        let _ = saved_session([])?
+    } }
+}
+
+test "export page: nothing that was said becomes part of the page" {
+    let evil = json_string(HOSTILE)
+    let lines: Vec<str> = [
+        message_line(HOSTILE, "", "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$evil},{\"type\":\"image\",\"mimeType\":$evil,\"data\":$evil}]}"),
+        message_line("a", HOSTILE, "{\"role\":\"assistant\",\"provider\":$evil,\"model\":$evil,\"stopReason\":\"error\",\"errorMessage\":$evil,\"content\":[{\"type\":\"thinking\",\"thinking\":$evil},{\"type\":\"text\",\"text\":${json_string("$HOSTILE\n\n`$HOSTILE`\n\n```$HOSTILE\n$HOSTILE\n```\n\n![$HOSTILE](https://e.com/\"x)")}},{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{\"command\":$evil}},{\"type\":\"toolCall\",\"id\":\"c2\",\"name\":$evil,\"arguments\":{$evil:$evil}},{\"type\":\"toolCall\",\"id\":\"c3\",\"name\":\"write\",\"arguments\":{\"path\":$evil,\"content\":$evil}},{\"type\":\"toolCall\",\"id\":\"c4\",\"name\":\"edit\",\"arguments\":{\"path\":$evil}},{\"type\":\"toolCall\",\"id\":\"c5\",\"name\":\"read\",\"arguments\":{\"path\":$evil,\"offset\":$evil,\"limit\":$evil}},{\"type\":\"toolCall\",\"id\":\"c6\",\"name\":\"ls\",\"arguments\":{\"path\":$evil,\"limit\":$evil}},{\"type\":\"toolCall\",\"id\":\"c7\",\"name\":\"mcp__a__b\",\"arguments\":{$evil:$evil}}]}"),
+        message_line("r1", "a", "{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":$evil,\"content\":[{\"type\":\"text\",\"text\":$evil}]}"),
+        message_line("r4", "r1", "{\"role\":\"toolResult\",\"toolCallId\":\"c4\",\"toolName\":\"edit\",\"content\":[],\"details\":{\"diff\":$evil}}"),
+        message_line("b", "r4", "{\"role\":\"bashExecution\",\"command\":$evil,\"output\":$evil,\"exitCode\":$evil}"),
+        message_line("k", "b", "{\"role\":\"user\",\"content\":${json_string("<skill name=\"<b>\" location=\"/x\">\n$HOSTILE\n</skill>\n\n$HOSTILE")}}"),
+        "{\"type\":\"model_change\",\"id\":\"m\",\"parentId\":\"k\",\"timestamp\":$evil,\"provider\":$evil,\"modelId\":$evil}",
+        "{\"type\":\"thinking_level_change\",\"id\":\"t\",\"parentId\":\"m\",\"timestamp\":$evil,\"thinkingLevel\":$evil}",
+        "{\"type\":\"compaction\",\"id\":\"p\",\"parentId\":\"t\",\"timestamp\":$evil,\"summary\":$evil,\"tokensBefore\":$evil,\"firstKeptEntryId\":\"a\"}",
+        "{\"type\":\"branch_summary\",\"id\":\"s\",\"parentId\":\"p\",\"timestamp\":$evil,\"summary\":$evil,\"fromId\":\"a\"}",
+        "{\"type\":\"custom_message\",\"id\":\"c\",\"parentId\":\"s\",\"timestamp\":$evil,\"customType\":$evil,\"content\":$evil,\"display\":true}",
+        "{\"type\":\"label\",\"id\":\"l\",\"parentId\":\"c\",\"timestamp\":$evil,\"targetId\":\"a\",\"label\":$evil}",
+        message_line("y", "l", "{\"role\":\"system\",\"content\":$evil,\"sections\":{$evil:$evil},\"toolsAdded\":[{\"name\":$evil,\"description\":$evil,\"parameters\":{\"type\":\"object\",\"properties\":{$evil:{\"type\":$evil,\"description\":$evil}},\"required\":[]}}]}"),
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, serum.extensions.Engine.QuickJs } {
+        let session = saved_session(lines)?
+        assert session.all().len() == lines.len()
+        let page = export_page(session, drawn_calls(session.all(), serum.extensions.no_extensions()))
+        assert !page.contains(HOSTILE) && !page.contains("onerror=x()")
+        let said = page_says(page, "// Initial render", "entries, header, renderEntry, renderHeader, getTreeNodeDisplayHtml", [
+            "page.entries.map(e => page.renderEntry(e)).join('')", "page.entries.map(e => page.getTreeNodeDisplayHtml(e, ${evil})).join('')", "Object.assign(page.header, { id: $evil, timestamp: $evil, cwd: $evil }) && page.renderHeader()",
+        ])?
+        assert said.len() == 3 && said[0].len() > 9_000
+        for html in said {
+            for bad in ["<script", "<img src=x", "<b>"] {
+                if html.contains(bad) { std.test.assert_eq_str(bad, html[html.find(bad)?..].clone(), "") }
+            }
+        }
+        // It's there to read.
+        assert said[0].contains("&lt;img src=x onerror=x()&gt;")
+        assert said[0].contains("(exit &quot;&#39;&gt;")
+    } }
+}
+
+test "export page: only links with schemes that are fine stay links" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, serum.extensions.Engine.QuickJs } {
+        let bad = ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "java\u{01}script:alert(1)", "\u{01}javascript:alert(1)", "vbscript:x", "data:text/html,x", "file:///etc/passwd", "blob:x"]
+        let texts: Vec<str> = []
+        for url in bad {
+            texts.push("[x]($url)")
+            texts.push("![x]($url)")
+            texts.push("<$url>")
+            texts.push("[x][r]\n\n[r]: $url")
+        }
+        let good = ["https://e.com/?a=1&b=2", "http://e.com", "mailto:me@e.com", "tel:1", "ftp://e.com", "#there", "docs/a.md"]
+        for url in good { texts.push("[x]($url)") }
+        let said = page_says(export_page(saved_session([])?, ""), "// Initial render", "safeMarkedParse", texts.map { text => "page.safeMarkedParse(${json_string(text)})" })?
+        for at in 0..texts.len() {
+            let is_good = at >= bad.len() * 4
+            if (said[at].contains("href=") || said[at].contains("src=")) != is_good { std.test.assert_eq_str(texts[at], said[at], "") }
+        }
+        // Entities stay as they were written, so a browser doesn't see a scheme there either.
+        for url in ["java&#9;script:alert(1)", "&#106;avascript:alert(1)", "javascript&colon;alert(1)"] {
+            let out = page_says(export_page(saved_session([])?, ""), "// Initial render", "safeMarkedParse", ["page.safeMarkedParse(${json_string("[x]($url)")})"])?
+            assert !out[0].contains("href=") || out[0].contains("href=\"${url.replace("&", "&amp;")}\"")
+        }
+        // An address can't end its attribute.
+        let out = page_says(export_page(saved_session([])?, ""), "// Initial render", "safeMarkedParse", ["page.safeMarkedParse('[x](<https://e.com/\"onclick=\"a()>)')"])?
+        assert out[0].contains("&quot;onclick=&quot;") && !out[0].contains("\"onclick")
+    } }
+}
+
+test "export page: what pi's tests look for in its script and styles" {
+    for text in ["sanitizeMarkdownUrl(token.href)", "^(https?|mailto|tel|ftp)", "replace(/[\\x00-\\x1f\\x7f]/g, '')", "escapeHtml(href)", "escapeHtml(img.mimeType", r#";base64,${escapeHtml(img.data || '')}""#, r#"entry-${escapeHtml(entry.id)}"#, r#"data-entry-id="${escapeHtml(entryId)}""#,
+        r#"${escapeHtml(msg.toolName || 'tool')}"#, r#"${escapeHtml(msg.role)}"#, r#"${escapeHtml(entry.modelId)}"#, r#"${escapeHtml(entry.thinkingLevel)}"#, r#"${escapeHtml(entry.type)}"#, r#"${escapeHtml(globalStats.models.join(', ') || 'unknown')}"#,
+        "parseSkillBlock", "skillBlock.userMessage", "skill-invocation", "hasUserContent", "safeMarkedParse(skillBlock.content)", "tree-role-skill", "renderSystemPromptBlock('System Prompt', text)", "renderToolsList('Available Tools', msg.toolsAdded)"] {
+            if !EXPORT_JS.contains(text) { std.test.assert_eq_str("missing", text, "") }
+        }
+    let plain = EXPORT_CSS[EXPORT_CSS.find(".output-preview > div:not(.expand-hint),")?..].clone()
+    assert plain[..plain.find("}")?].contains("white-space: pre-wrap;")
+    let line = EXPORT_CSS[EXPORT_CSS.find(".ansi-line {")?..].clone()
+    assert line[..line.find("}")?].contains("white-space: pre;")
+}
+
+test "export page: calls of MCP tools have the names of their servers" {
+    provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, serum.extensions.Engine.None } {
+        let long = "x${std.text.join(Vec.filled<str>(60, "é\""), "")}"
+        let session = saved_session([message_line("a", "", "{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"mcp__docs__find__all\",\"arguments\":{\"q\":\"<b>\",\"n\":2}},{\"type\":\"toolCall\",\"id\":\"c2\",\"name\":\"mcp__docs__x\",\"arguments\":{}},{\"type\":\"toolCall\",\"id\":\"c3\",\"name\":\"mcp__docs__x\",\"arguments\":{\"q\":${json_string(long)}}},{\"type\":\"toolCall\",\"id\":\"c4\",\"name\":\"other\",\"arguments\":{}},{\"type\":\"toolCall\",\"id\":\"c5\",\"name\":\"bash\",\"arguments\":{}}]}")])?
+        let drawn = std.json.Value.parse(drawn_calls(session.all(), serum.extensions.no_extensions()))?
+        let call = saved_text(drawn.get("c1")?, "callHtml")
+        assert call.contains(">docs/find__all</span>") && call.contains(">q=&quot;&lt;b&gt;&quot; n=2</span>")
+        assert saved_text(drawn.get("c2")?, "callHtml").contains(">docs/x</span></div>")
+        let cut = saved_text(drawn.get("c3")?, "callHtml")
+        assert cut.ends_with("...</span></div>")
+        let shown = cut[cut.find("q=&quot;")?..cut.len() - 13].clone().replace("&quot;", "\"")
+        assert serum.sessions.js_length(shown) == 100
+        assert drawn.get_view("c4").is_none() && drawn.get_view("c5").is_none()
+    } }
+}
+
+test "export page: extensions draw the calls of their tools" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
+        let extensions = serum.extensions.load_extensions(["packages/extensions/fixtures/draws.ts"]).extensions
+        extensions.session("{\"cwd\":\"/work\",\"mode\":\"tui\"}")
+        provide { std.sys.MemFs } {
+            let calls: Vec<str> = []
+            let lines: Vec<str> = []
+            // More than are drawn at a time.
+            for i in 0..60 { calls.push("{\"type\":\"toolCall\",\"id\":\"c$i\",\"name\":\"both\",\"arguments\":{\"what\":\"<i>$i\"}}") }
+            lines.push(message_line("a", "", "{\"role\":\"assistant\",\"content\":[${std.text.join(calls, ",")},{\"type\":\"toolCall\",\"id\":\"p\",\"name\":\"plain\",\"arguments\":{}}]}"))
+            lines.push(message_line("r", "a", "{\"role\":\"toolResult\",\"toolCallId\":\"c59\",\"toolName\":\"both\",\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"<u>went\"}],\"details\":{}}"))
+            let drawn = std.json.Value.parse(drawn_calls(saved_session(lines)?.all(), extensions))?
+            let last = drawn.get("c59")?
+            assert saved_text(last, "callHtml").contains("&lt;i&gt;59") && !saved_text(last, "callHtml").contains("<i>")
+            assert saved_text(last, "resultHtmlCollapsed").contains("&lt;u&gt;went") && saved_text(last, "resultHtmlCollapsed").contains("{} false ")
+            assert saved_text(last, "resultHtmlExpanded").contains("{} true ")
+            assert saved_text(drawn.get("c0")?, "callHtml").contains("&lt;i&gt;0") && drawn.get("c0")?.get_view("resultHtmlExpanded").is_none()
+            assert drawn.get_view("p").is_none()
+        }
+    } }
+}
+
+test "export: where it goes" {
+    for (typed, want) in [("/export", ""), ("/export  a.html", "a.html"), ("/export a b", "a"), ("/export \"a b.html\" c", "a b.html"), ("/export 'it is.jsonl'", "it is.jsonl"), ("/export \"open", ""), ("/export \"\"", ""), ("/export a\tb", "a"), ("/export 会話.html", "会話.html"), ("/export 会 話", "会"), ("/export \"会 話.html\" x", "会 話.html"), ("/export 'é.html'", "é.html"), ("/export é", "é")] {
+        std.test.assert_eq_str(typed, export_path(typed) ?? "", want)
+    }
+    provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, serum.extensions.Engine.None } {
+        let session = saved_session([message_line("a", "", "{\"role\":\"user\",\"content\":\"one\"}"), message_line("b", "a", "{\"role\":\"user\",\"content\":\"two\"}"), message_line("c", "a", "{\"role\":\"user\",\"content\":\"three\"}")])?
+        std.test.assert_eq_str("usual", export_session(session, serum.extensions.no_extensions(), work_place(), .None)?, "serum-session-talk.html")
+        assert std.sys.Fs.read_text("/work/serum-session-talk.html")?.starts_with("<!DOCTYPE html>")
+        std.sys.Fs.make_dir_all("/home/me")?
+        std.test.assert_eq_str("home", export_session(session, serum.extensions.no_extensions(), work_place(), .Some("~/out.html"))?, "/home/me/out.html")
+        std.test.assert_eq_str("lines", export_session(session, serum.extensions.no_extensions(), work_place(), .Some("new/out.jsonl"))?, "/work/new/out.jsonl")
+        // Only the branch it's on.
+        let lines = std.sys.Fs.read_text("/work/new/out.jsonl")?.trim().lines()
+        assert lines.len() == 3 && lines[0].contains("\"type\":\"session\"") && lines[1].contains("one") && lines[2].contains("three")
+        let before = std.sys.Fs.read_text(TALK_FILE)?
+        let refused = export_session(session, serum.extensions.no_extensions(), work_place(), .Some("./talk.jsonl")) catch { NoExport { message } => message }
+        assert refused.contains("can't be exported there")
+        assert std.sys.Fs.read_text(TALK_FILE)? == before
+        std.sys.Fs.remove(TALK_FILE)?
+        std.test.assert_eq_str("gone", export_session(session, serum.extensions.no_extensions(), work_place(), .None) catch { NoExport { message } => message }, "Nothing to export yet - start a conversation first")
+        let unsaved = pick_session(SessionAsk { unsaved: true }, work_place())?
+        std.test.assert_eq_str("memory", export_session(unsaved, serum.extensions.no_extensions(), work_place(), .None) catch { NoExport { message } => message }, "Cannot export in-memory session to HTML")
+    } }
+}
+
+test "/export in a chat says where the page is, and isn't sent to the model" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let (shown, sent) = talked(["/export", "first", "/export out.html", "/export no/such/out.html", "/exports"], false, QUICK, [reply_turn("one", 100), reply_turn("two", 100)])
+        assert shown.len() == 9
+        std.test.assert_eq_str("early", shown[1], "Failed to export session: Nothing to export yet - start a conversation first")
+        std.test.assert_eq_str("done", shown[4], "Session exported to: out.html")
+        assert shown[8] == "settled"
+        assert sent.len() == 2 && sent[1].ends_with("user: /exports")
+        assert std.sys.Fs.read_text("out.html")?.contains("session-data")
+    } }
+}
+
+test "RPC export_html writes the page and says where" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), std.sys.MemFs } {
+        let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: "/home/me" }
+        let session = pick_session(SessionAsk {}, place)?
+        let _ = session.add_message(std.json.Value.parse(r#"{"role":"user","content":"hi"}"#)?)?
+        let _ = session.add_message(std.json.Value.parse(r#"{"role":"assistant","content":[{"type":"text","text":"hello"}]}"#)?)?
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, Wire.HeldAfterFirstWord } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"export_html\",\"outputPath\":\"talk.html\"}\n{\"id\":2,\"type\":\"export_html\"}\n{\"id\":3,\"type\":\"export_html\",\"outputPath\":\"no/such/x.html\"}\n{\"id\":4,\"type\":\"export_html\",\"outputPath\":\"会話.html\"}\n")
+            assert run_rpc(TalkArgs { continue_last: true, session: .None, session_dir: .None, no_session: false })? == 0
+            let replies = std.sys.Stdio.Capture.stdout_text()?.trim().lines()
+            std.test.assert_eq_str("named", replies[0], r#"{"id":1,"type":"response","command":"export_html","success":true,"data":{"path":"talk.html"}}"#)
+            assert std.sys.Fs.read_text("talk.html")?.contains("session-data")
+            assert replies[1].contains("\"path\":\"serum-session-")
+            assert replies[2].contains("\"success\":false")
+            assert replies[3].contains("\"path\":\"会話.html\"")
+        }
+    } }
+}
+
+test "export: the call of an MCP tool whose server has a name of any script" {
+    let args = std.json.Value.Null
+    let named = mcp_call_html(serum.extensions.ToolRow { id: "c", name: "mcp__会__話", args: args.clone() })
+    assert named is .Some(html) && html.contains("会/話")
+    assert mcp_call_html(serum.extensions.ToolRow { id: "c", name: "mcp__会", args: args.clone() }) is .None
+    assert mcp_call_html(serum.extensions.ToolRow { id: "c", name: "mcp____x", args }) is .None
+}
