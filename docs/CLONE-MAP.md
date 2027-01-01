@@ -139,7 +139,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   prompt-cache, `sanitizeSurrogates`, context clamping, OpenRouter extras, opaque reasoning replay.
 - 2026-12-31 — `serum`: env → `Config` service; `serum run` forks the loop and prints its events
   as they arrive, in both modes (thinking on stderr).
-- 2026-12-31 — `serum` JSONL: no `session`/`agent_settled` events; no `durationMs`/`thinkingLevel`;
+- 2026-12-31 — `serum` JSONL: no `session`/`agent_settled` events; no `durationMs`/`thinkingLevel` (both there since);
   `totalFromProvider` only post-usage-chunk. Diff harness masks these classes.
   *(Superseded by the 2026-12-31 live-demo entries below for `session`/`agent_settled` and the
   system message event pair.)*
@@ -1370,7 +1370,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and the two queue modes don't wait for an answer that goes on.
   - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
   - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
-  - Not there yet: a reply has no `durationMs`.
+  - 2027-01-01: a reply has its `durationMs`, in all modes and in the session's file. `ReplyTimer` in `packages/serum/run.blood` measures
+    it as `AssistantMessageEventStream` in pi's `utils/event-stream.ts` does. One that an extension took from elsewhere, and that began
+    before it was asked for, has none.
 - 2027-01-01 · `packages/serum/rpc.blood` (`rpc_compact`, `change_setting`) and `Talk.lend` in `packages/serum/queued.blood`,
   **`compact`, `set_auto_compaction`, `set_auto_retry` and `abort_retry` over RPC**, from pi's `modes/rpc/rpc-mode.ts` and
   `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 19 cases: with and without words of the client's own, twice,
@@ -1381,8 +1383,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `enabled` has to be true or false. Pi saves whatever it gets.
   - Different: when a second `compact` stops the first, the first one's reply comes before the second begins. In pi it comes after.
   - Different: the reply to `abort_retry` comes before `auto_retry_end`, not after. The wait is over within 50 ms.
-  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
-    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
+  - Not there yet: while Serum sums up the conversation, or waits before it asks again, a request is answered when that's over, so
+    `isCompacting` is always `false`. In pi it's answered at once.
 - 2027-01-01 · `packages/serum/rpc_bash.blood`, `packages/serum/tools/user_shell.blood` and `user_bash` in
   `packages/extensions/runtime.blood`, **shell commands of the user** (`bash` and `abort_bash` over RPC, and the event `user_bash`), from
   pi's `core/bash-executor.ts`, `core/agent-session.ts`, `core/extensions/runner.ts`, `utils/ansi.ts`, `utils/shell.ts` and
