@@ -103,11 +103,15 @@ struct RpcLines {
     bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
     scanned: u64 = 0,
     eof: bool = false,
+    /// Commands read while an answer is running, to be handled after it settles.
+    pending: Vec<str> = [],
 }
 
-fn RpcLines.next(mut r: RpcLines, mut interrupt: Interrupt) -> Option<str> needs { RpcInput, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+fn RpcLines.next(mut r: RpcLines, mut interrupt: Interrupt, finished: Option<std.tasks.CancelToken> = .None, queued: bool = true) -> Option<str> needs { RpcInput, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+    if queued && !r.pending.is_empty() { return .Some(r.pending.remove(0) ?? "") }
     loop {
         interrupt.look()
+        if finished is .Some(token) && token.is_cancelled() { return .None }
         if interrupt.stopped || r.eof && r.bytes.is_empty() {
             return .None
         }
@@ -147,6 +151,10 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
         }
         if request.command == "set_steering_mode" || request.command == "set_follow_up_mode" {
             write_out("${set_queue_mode(request, mut settings)}\n")?
+            continue
+        }
+        if request.command == "abort" {
+            write_out("${rpc_response(request.id, "abort", true).text()}\n")?
             continue
         }
         if MODEL_COMMANDS.to_vec().contains(request.command) {
@@ -201,7 +209,9 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
     defer std.sync.Shared.release_mutex(move lost)
     let leaving = std.tasks.CancelSource.new()
     defer leaving.close()
-    provide { Show.Printed(true, lost, false), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(talk.base_config, std.sys.Env.snapshot()) } {
+    let plan = talk.servers.plan.clone()
+    let config = talk.base_config.clone()
+    provide { Show.Printed(true, lost, false), serum.mcp.Fleet.Live(plan), Models.Live(config, std.sys.Env.snapshot()) } {
         scope {
             let (token, servers, bringers) = (leaving.token(), talk.servers.clone(), talk.extensions.clone())
             let connecting = fork { keep_servers(token, servers, bringers) }
@@ -246,7 +256,7 @@ fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std
             talk.extensions.show_settings(talk.shortening.settings.written)
         }
         if is_prompt {
-            let _ = talk.say(serum.ai.field_text(work.value, "message") ?? "", mut interrupt, false, "rpc")
+            rpc_active_prompt(mut input, mut talk, serum.ai.field_text(work.value, "message") ?? "", mut interrupt)?
         } else {
             let reply = rpc_model_command(mut talk, work, mut interrupt)
             write_out("$reply\n")?
@@ -259,6 +269,67 @@ fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std
             return 0
         }
         work = next
+    }
+}
+
+/// Read stdin while a prompt is running. Abort stops that prompt; other commands keep their order
+/// and are handled after the session settles. The abort reply is sent only after settlement.
+fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, mut interrupt: Interrupt) needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+    let stopped = std.tasks.CancelSource.new()
+    defer stopped.close()
+    let finished = std.tasks.CancelSource.new()
+    defer finished.close()
+    let aborts: Vec<RpcRequest> = []
+    scope {
+        let worker = fork {
+            let request_stop = stopped.share()
+            defer request_stop.close()
+            let announced = finished.share()
+            defer announced.close()
+            let turn_interrupt = Interrupt.for_token(request_stop.token().clone())
+            let conversation = talk.clone()
+            let _ = conversation.say(message, mut turn_interrupt, false, "rpc")
+            let _ = turn_interrupt.close() catch { _ => .None }
+            announced.cancel()
+            conversation
+        }
+        let read_error: Option<std.sys.IoError> = .None
+        let too_long = false
+        loop {
+            let next = input.next(mut interrupt, .Some(finished.token()), false) catch {
+                RpcTooLong { .. } => { too_long = true; break },
+                error => { read_error = .Some(error); break },
+            }
+            let .Some(line) = next else { break }
+            let request = rpc_request(line) catch {
+                BadRpc { reply } => {
+                    write_out("$reply\n") catch { error => { read_error = .Some(error); break } }
+                    continue
+                }
+            }
+            if request.command == "abort" {
+                stopped.cancel()
+                aborts.push(request)
+            } else if request.command == "prompt" {
+                let behavior = serum.ai.field_text(request.value, "streamingBehavior") ?? ""
+                if behavior.is_empty() {
+                    write_out("${rpc_error(request.id, "prompt", "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.")}\n") catch {
+                        error => { read_error = .Some(error); break },
+                    }
+                } else {
+                    input.pending.push(line)
+                }
+            } else {
+                input.pending.push(line)
+            }
+        }
+        if interrupt.stopped || too_long || read_error.is_some() { stopped.cancel() }
+        talk = worker.join_ok()
+        if too_long { fail RpcTooLong {} }
+        if move read_error is .Some(error) { fail error }
+    }
+    for request in aborts {
+        write_out("${rpc_response(request.id, "abort", true).text()}\n")?
     }
 }
 

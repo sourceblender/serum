@@ -6,6 +6,90 @@ layer RpcInput.Captured: RpcInput needs { std.sys.Stdio } {
     }
 }
 
+layer serum.ai.Wire.WaitForRpcAbort: serum.ai.Wire needs { std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), _on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let _ = request
+        on_head(serum.ai.WireHead { status: 200 })
+        let stopped = if stop is .Some(token) { token.wait_timeout(3_000_000_000) } else { false }
+        serum.ai.WireOutcome { status: if stopped { 0 } else { 200 }, failure: .Some(if stopped { "aborted" } else { "abort never reached the request" }) }
+    }
+}
+
+layer serum.ai.Wire.AbortThenAnswer: serum.ai.Wire needs { std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        on_head(serum.ai.WireHead { status: 200 })
+        if !request.body.contains("go on") {
+            let stopped = if stop is .Some(token) { token.wait_timeout(3_000_000_000) } else { false }
+            return serum.ai.WireOutcome { status: 0, failure: .Some(if stopped { "aborted" } else { "abort never reached the request" }) }
+        }
+        for chunk in canned_text_turn() {
+            let _ = on_event(http.SseEvent { data: chunk.replace("data: ", "").trim() })
+        }
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+test "RPC abort stops a running answer, replies after settlement, and preserves the next command" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, serum.ai.Wire.WaitForRpcAbort, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"wait\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"abort\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":3,\"type\":\"get_messages\"}\n")
+            assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let rows = std.sys.Stdio.Capture.stdout_text()?.lines()
+            let started: Option<u64> = .None
+            let settled: Option<u64> = .None
+            let aborted: Option<u64> = .None
+            let next: Option<u64> = .None
+            for at in 0..rows.len() {
+                let row = std.json.Value.parse(rows[at])?
+                let kind = row.get("type")?.as_str() ?? ""
+                if kind == "agent_settled" { settled = .Some(at) }
+                if kind == "response" {
+                    match row.get("id")?.encode() {
+                        "1" => { started = .Some(at); assert row.get("data")?.get("disposition")?.as_str() == .Some("started") },
+                        "2" => { aborted = .Some(at); assert row.get("success")?.as_bool() == .Some(true) },
+                        "3" => { next = .Some(at); assert row.get("success")?.as_bool() == .Some(true) },
+                        _ => (),
+                    }
+                }
+            }
+            assert started.is_some() && settled.is_some() && aborted.is_some() && next.is_some()
+            assert (started ?? 99) < (settled ?? 0)
+            assert (settled ?? 99) < (aborted ?? 0)
+            assert (aborted ?? 99) < (next ?? 0)
+        }
+    }
+}
+
+test "RPC abort while idle responds without opening a model" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, serum.ai.Wire.WaitForRpcAbort, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":4,\"type\":\"abort\"}\n")
+            assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let response = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+            assert response.get("id")?.encode() == "4"
+            assert response.get("command")?.as_str() == .Some("abort")
+            assert response.get("success")?.as_bool() == .Some(true)
+        }
+    }
+}
+
+test "RPC refuses an unqueued prompt while aborting" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, serum.ai.Wire.AbortThenAnswer, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"wait\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"abort\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":3,\"type\":\"prompt\",\"message\":\"go on\"}\n")
+            assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("\"command\":\"abort\"")
+            assert out.contains("Agent is already processing. Specify streamingBehavior")
+            assert !out.contains("Hi there!")
+        }
+    }
+}
+
 test "RPC keeps line boundaries and correlates responses across parse errors" {
     provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, RpcInput.Captured, std.sys.MemFs, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } {
         let unknown_type = "unknown\u{2028}\u{2029}kind"
