@@ -1295,3 +1295,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   entries per query and follows at most 31 additional symlink targets. Deep search parity is still open
   in T237. The menu uses the commands registered when extensions load. Live registration changes,
   extension argument providers and the session picker's Tab action remain separate work.
+- 2027-01-01 · Chat editor and completion keys in `packages/serum/editor_bindings.blood` (T34–35, T37, T48–49, C410).
+  Adapted defaults from pi-blood's `src/keybindings.blood` at `29ad5c4`. Compared with Pi's keybindings and
+  editor-history-keybindings tests at `65caf26a5a`. Serum maps decoded terminal events to the editor's actions.
+  This slice loads user bindings when chat opens. Live reload, legacy migration, platform defaults and other
+  application contexts remain open.

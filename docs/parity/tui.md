@@ -46,10 +46,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T34 | todo | `<agent-dir>/keybindings.json` maps each action id to one key or a list of keys; a value replaces that action's defaults. | keybindings.md:7 | tui/keybindings, ca/keybindings, ca/config-schemas | agent dir defaults to ~/.pi/agent; `$schema` is accepted |
-| T35 | todo | An empty list disables an action's keybindings. | keybindings.md:7 | - | - |
+| T34 | todo | `<agent-dir>/keybindings.json` maps each action id to one key or a list of keys; a value replaces that action's defaults. | keybindings.md:7 | tui/keybindings, ca/keybindings, ca/config-schemas | Editor and completion menu actions in `editor_bindings_tests.blood` and `parity/reconcile_terminal.py`. Other application actions pending. |
+| T35 | matched | An empty list disables an action's keybindings. | keybindings.md:7 | - | Empty cursorRight list in Pi and Serum PTYs in `parity/reconcile_terminal.py`. Scope is the editor and completion menu. |
 | T36 | todo | `/reload` applies an edited keybindings.json to the active session. | keybindings.md:7 | ca/keybindings | test covers the manager's reload |
-| T37 | todo | An invalid keybindings.json is reported with its path and the defaults are used. | - | ca/keybindings | - |
+| T37 | matched | An invalid keybindings.json is reported with its path and the defaults are used. | - | ca/keybindings | `editor_bindings_tests.blood` verifies the path and fallback for malformed JSON and non-object roots. |
 | T38 | todo | Keys are written `modifier+key` with `ctrl`, `shift`, `alt` and `super`, freely combined, over letters, digits, named keys, F1-F12 and symbols. | keybindings.md:31 | tui/keys, ca/config-schemas | - |
 | T39 | todo | `super` bindings work only in terminals that report that modifier (Kitty keyboard protocol). | keybindings.md:31 | tui/keys | - |
 | T40 | todo | One key may serve several actions in different contexts; rebinding one action never removes another action's defaults, and direct conflicts between user bindings are detectable. | - | tui/keybindings | - |
@@ -65,8 +65,8 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | T46 | matched | `tui.editor.cursorUp` (`up`) moves the cursor up, and browses older prompt history from the top. | keybindings.md:47 | tui/editor | Up recalls older prompts, including after /resume and --continue. Pi and Serum PTYs in `parity/reconcile_terminal.py`, multiline tests in `prompt_navigation_tests.blood`. Logical lines only, wrapping tracked in T230. |
 | T47 | matched | `tui.editor.cursorDown` (`down`) moves the cursor down, and browses newer prompt history from the bottom. | keybindings.md:47 | tui/editor | Down restores the draft and cursor in `parity/reconcile_terminal.py` and `prompt_navigation_tests.blood`. Wrapping tracked in T230. |
-| T48 | todo | `tui.editor.historyPrevious` (unbound) selects the previous prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | - |
-| T49 | todo | `tui.editor.historyNext` (unbound) selects the next prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | - |
+| T48 | matched | `tui.editor.historyPrevious` (unbound) selects the previous prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | Ctrl+P from inside a draft in `parity/reconcile_terminal.py`. Handled before model cycling. |
+| T49 | matched | `tui.editor.historyNext` (unbound) selects the next prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | Ctrl+N restores draft text and cursor in paired PTYs in `parity/reconcile_terminal.py`. |
 | T50 | matched | `tui.editor.cursorLeft` (`left`, `ctrl+b`) moves the cursor left. | keybindings.md:47 | tui/editor, tui/keybindings | Arrow and Ctrl+B in `parity/reconcile_terminal.py`, Unicode movement in `prompt_navigation_tests.blood`. |
 | T51 | matched | `tui.editor.cursorRight` (`right`, `ctrl+f`) moves the cursor right. | keybindings.md:47 | tui/editor | Arrow and Ctrl+F in `parity/reconcile_terminal.py`, Unicode movement in `prompt_navigation_tests.blood`. |
 | T52 | matched | `tui.editor.cursorWordLeft` (`alt+left`, `ctrl+left`, `alt+b`) moves one word left. | keybindings.md:47 | tui/editor, tui/word-navigation | Alt+B, Alt+Left and Ctrl+Left in paired PTYs in `parity/reconcile_terminal.py`. Newlines and punctuation in `prompt_undo_tests.blood`. T231 tracks Unicode segmentation. |
@@ -94,7 +94,7 @@ See [README.md](README.md) for how to read and update a row.
 | T74 | todo | `tui.select.down` (`down`) moves a list selection down. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | - |
 | T75 | todo | `tui.select.pageUp` (`pageUp`) moves a list selection up by one visible page. | keybindings.md:47 | tui/select-list, tui/settings-list, ca/model-selector, ca/settings-selector | - |
 | T76 | todo | `tui.select.pageDown` (`pageDown`) moves a list selection down by one visible page. | keybindings.md:47 | tui/select-list, tui/settings-list, ca/model-selector, ca/settings-selector, ca/custom-editor-keybindings | wins over an app action on the same key while a list is open |
-| T77 | todo | `tui.select.confirm` (`enter`) confirms the selection. | keybindings.md:47 | tui/keybindings, tui/settings-list, ca/trust-selector | - |
+| T77 | todo | `tui.select.confirm` (`enter`) confirms the selection. | keybindings.md:47 | tui/keybindings, tui/settings-list, ca/trust-selector | Paired PTYs verify F2 confirms a template without submitting and Enter submits an unchanged @ query. Other selectors pending. |
 | T78 | todo | `tui.select.cancel` (`escape`, `ctrl+c`) cancels the selection. | keybindings.md:47 | tui/settings-list, ca/settings-submenu | tests check the shown key |
 | T79 | todo | `tui.altScreen.pageUp` (`pageUp`) scrolls the transcript up one page, keeping four rows of overlap. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
 | T80 | todo | `tui.altScreen.pageDown` (`pageDown`) scrolls the transcript down one page, keeping four rows of overlap. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
