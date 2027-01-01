@@ -92,7 +92,7 @@ See [README.md](README.md) for how to read and update a row.
 | M72 | matched | The Qwen plan providers fall back to the shared QWEN_TOKEN_PLAN_API_KEY or QWEN_TOKEN_PLAN_CN_API_KEY, but never use the other plan's key | - | ai/qwen-token-plan-models | ai/providers_tests "every key"; fallback variables are undocumented |
 | M73 | todo | Provider radius: API key (RADIUS_API_KEY) or sign-in by browser or device code | providers.md:108, providers.md:22 | ai/radius-oauth, ai/radius-provider, ca/radius | needs an account |
 | M74 | matched | Provider together: API key (TOGETHER_API_KEY) | providers.md:22 | ai/together-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
-| M75 | todo | Provider typesafe (decision models only): API key (TYPESAFE_API_KEY) | providers.md:22, models.md:158 | ai/classifier-models, ai/typesafe-system-one | needs an account |
+| M75 | matched | Provider typesafe (decision models only): API key (TYPESAFE_API_KEY) | providers.md:22, models.md:158 | ai/classifier-models, ai/typesafe-system-one | `ai/media_tests`, `media_models_tests` |
 | M76 | matched | Provider vercel-ai-gateway: API key (AI_GATEWAY_API_KEY) | providers.md:22 | ai/stream | needs an account; side by side with pi, 3,376 requests to 744 models; a varied 52 in routers_tests.blood |
 | M77 | todo | Provider xai: API key (XAI_API_KEY) or SuperGrok/X Premium device-code sign-in | providers.md:22, subscriptions.md:87, subscriptions.md:28 | ai/xai-oauth, ai/xai-responses, ai/stream | the key works; the sign-in is missing |
 | M78 | matched | Provider xiaomi: pay-per-use API key (XIAOMI_API_KEY) | providers.md:22 | ai/xiaomi-models, ai/stream | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
@@ -217,9 +217,9 @@ See [README.md](README.md) for how to read and update a row.
 | M172 | matched | Provider field authHeader (default false) sends the key as Authorization: Bearer | models-configuration.md:9 | ca/model-registry, ca/model-runtime-auth-options | `models_file_tests` |
 | M173 | matched | Provider field compat applies to all models; model-level compat wins per field | models-configuration.md:9, models-configuration.md:216 | ca/model-registry | `models_file_tests` |
 | M174 | matched | A models entry replaces the model of the same type and ID and is otherwise added | models-configuration.md:28, models.md:45 | ca/model-registry, ca/model-runtime-classifiers | `models_file_tests` |
-| M175 | todo | An entry's type is "chat" by default, or "image" or "classifier"; types may share an ID | models-configuration.md:28, models.md:207 | ca/model-runtime-classifiers, ca/model-runtime-images, ai/model-types | - |
-| M176 | todo | Image and decision entries need their own api unless they replace a model whose api they keep | models-configuration.md:28, models.md:207 | ca/model-runtime-classifiers | - |
-| M177 | todo | An entry using a built-in API of another model type is rejected | models-configuration.md:28, models.md:207, custom-provider.md:19 | ca/model-runtime-classifiers, ca/model-runtime-images | - |
+| M175 | matched | An entry's type is "chat" by default, or "image" or "classifier"; types may share an ID | models-configuration.md:28, models.md:207 | ca/model-runtime-classifiers, ca/model-runtime-images, ai/model-types | `media_models_tests`: 400 files as real pi |
+| M176 | matched | Image and decision entries need their own api unless they replace a model whose api they keep | models-configuration.md:28, models.md:207 | ca/model-runtime-classifiers | `media_models_tests`: 400 files as real pi |
+| M177 | matched | An entry using a built-in API of another model type is rejected | models-configuration.md:28, models.md:207, custom-provider.md:19 | ca/model-runtime-classifiers, ca/model-runtime-images | `media_models_tests`: 400 files as real pi |
 | M178 | matched | Chat field id is required; name, api, baseUrl and headers override the provider's per model | models-configuration.md:34 | ca/model-registry | `models_file_tests` |
 | M179 | matched | Chat field input lists text and image support and defaults to text | models-configuration.md:34 | - | `models_file_tests` |
 | M180 | matched | Chat field cost sets USD prices per million input, output, cache-read and cache-write tokens | models-configuration.md:34 | ca/model-registry, ai/models-runtime | `models_file_tests`; no cost is unknown, not free |
@@ -231,11 +231,11 @@ See [README.md](README.md) for how to read and update a row.
 | M186 | matched | Chat field contextWindow defaults to 128000 and maxTokens to 16384; both must be positive | models-configuration.md:34 | ca/config-schemas | `models_file_tests` |
 | M187 | matched | Chat field samplingParams adds free-form body fields on OpenAI-compatible APIs and is ignored elsewhere | models-configuration.md:34, models.md:128 | ai/sampling-options, ca/model-registry | `model_settings_tests` |
 | M188 | matched | Chat field samplingParamsByThinkingLevel overrides samplingParams per Pi level; request-level values win over both | models-configuration.md:34, models.md:128 | ai/sampling-options | `model_settings_tests` |
-| M189 | todo | Image model entries declare output modalities, which default to image and must include it | models-configuration.md:67 | ca/model-runtime-images, ai/model-data-validation | - |
-| M190 | todo | Classifier entries require contextWindow and accept System One compat fields | models-configuration.md:93 | ca/model-runtime-classifiers, ai/model-data-validation | - |
+| M189 | matched | Image model entries declare output modalities, which default to image and must include it | models-configuration.md:67 | ca/model-runtime-images, ai/model-data-validation | `media_models_tests`: 400 files as real pi |
+| M190 | matched | Classifier entries require contextWindow and accept System One compat fields | models-configuration.md:93 | ca/model-runtime-classifiers, ai/model-data-validation | `media_models_tests`: 400 files as real pi |
 | M191 | matched | modelOverrides changes a built-in or extension chat model, merging object fields; unknown IDs are ignored | models-configuration.md:120, models.md:45, models.md:207 | ca/model-registry | `models_file_tests` |
-| M192 | todo | imageModelOverrides changes image models without touching a chat model of the same ID | models-configuration.md:151, models.md:207 | ca/model-runtime-images | - |
-| M193 | todo | classifierModelOverrides changes decision models, including headers, limits and compat | models-configuration.md:175, models.md:207 | ca/model-runtime-classifiers | - |
+| M192 | matched | imageModelOverrides changes image models without touching a chat model of the same ID | models-configuration.md:151, models.md:207 | ca/model-runtime-images | `media_models_tests`: 400 files as real pi |
+| M193 | matched | classifierModelOverrides changes decision models, including headers, limits and compat | models-configuration.md:175, models.md:207 | ca/model-runtime-classifiers | `media_models_tests`: 400 files as real pi |
 | M194 | matched | inputLimits.images.resize sets maximum width, height, encoded bytes and JPEG quality for new images (default 2000x2000, 4.5 MiB, 80) | models-configuration.md:200, models.md:81 | ca/model-registry, ca/image-resize-callers, ca/suite/agent-session-tool-result-images, ai/providers | `models_file_tests`, `tools/image_tests` |
 | M195 | matched | Images are encoded once; switching models does not rewrite images already in history | models.md:81 | - | `tools/image_tests` |
 | M196 | matched | inputLimits.maxRequestBytes, images.maxPerMessage and images.maxPerRequest are accepted but chat history is not rewritten for them | models-configuration.md:200, models.md:81 | ai/providers, ca/config-schemas | `models_file_tests` |
@@ -378,18 +378,18 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M301 | todo | Decision models answer choice, bool and score questions about JSON state with probabilities | models.md:158 | ai/typesafe-system-one, ai/classifier-models | - |
-| M302 | todo | Built-in decision models come from typesafe, openrouter, cloudflare-workers-ai, vercel-ai-gateway, opencode, opencode-go, openai, baseten and github-copilot | models.md:158 | ai/classifier-models, ai/cloudflare-workers-ai-system-one | each needs an account |
-| M303 | todo | Decision and image models never appear in /model and are rejected as chat models | models.md:158, models.md:243 | ai/images-models, ai/classifier-models, ca/model-runtime-images | - |
+| M301 | matched | Decision models answer choice, bool and score questions about JSON state with probabilities | models.md:158 | ai/typesafe-system-one, ai/classifier-models | `ai/media_tests`: 500 calls as real pi |
+| M302 | different | Built-in decision models come from typesafe, openrouter, cloudflare-workers-ai, vercel-ai-gateway, opencode, opencode-go, openai, baseten and github-copilot | models.md:158 | ai/classifier-models, ai/cloudflare-workers-ai-system-one | all but github-copilot, which Serum has no provider for |
+| M303 | matched | Decision and image models never appear in /model and are rejected as chat models | models.md:158, models.md:243 | ai/images-models, ai/classifier-models, ca/model-runtime-images | `media_models_tests` |
 | M304 | todo | Codemode scripts list decision models and call models.classify() | models.md:158 | ca/suite/agent-session-codemode | - |
 | M305 | todo | Extensions call decision models through ctx.modelRegistry.classify() | models.md:158, virtual-models.md:88 | ca/model-runtime-classifiers | - |
-| M306 | todo | Decision models with image input judge images; text-only ones return an error | models.md:158 | ai/classifier-models, ai/classifier-images-live | live test needs accounts |
-| M307 | todo | Image format and count limits are checked before sending: PNG and JPEG for Jev, up to 32 or 4 images for Clef | models.md:158 | ai/typesafe-system-one, ai/cloudflare-workers-ai-system-one | - |
-| M308 | todo | OpenAI's Decisions API takes API keys only, up to 128 images, and explains gateway timeouts instead of retrying | models.md:158 | ai/openai-decisions, ai/classifier-models | - |
+| M306 | matched | Decision models with image input judge images; text-only ones return an error | models.md:158 | ai/classifier-models, ai/classifier-images-live | `ai/media_tests`: 500 calls as real pi |
+| M307 | matched | Image format and count limits are checked before sending: PNG and JPEG for Jev, up to 32 or 4 images for Clef | models.md:158 | ai/typesafe-system-one, ai/cloudflare-workers-ai-system-one | `ai/media_tests`: 500 calls as real pi |
+| M308 | matched | OpenAI's Decisions API takes API keys only, up to 128 images, and explains gateway timeouts instead of retrying | models.md:158 | ai/openai-decisions, ai/classifier-models | `ai/media_tests`: 500 calls as real pi; Serum has no ChatGPT login to refuse |
 | M309 | todo | classify() usage and cost are added to the codemode result and count toward the session | models.md:158 | ca/suite/agent-session-codemode, ca/agent-session-stats | - |
-| M310 | todo | classify() returns an error result instead of throwing for provider or auth failures | - | ai/typesafe-system-one, ai/openai-decisions | packages/ai/README.md, Classification |
-| M311 | todo | A provider can declare a decision model on its own server in models.json, sharing an ID with a chat model | models.md:207 | ca/model-runtime-classifiers | - |
-| M312 | todo | The pi-decision API posts typed questions to a gateway's /decision endpoint | models.md:207 | ai/pi-decision | packages/ai/README.md, Pi Decision |
+| M310 | matched | classify() returns an error result instead of throwing for provider or auth failures | - | ai/typesafe-system-one, ai/openai-decisions | `ai/media_tests`: 500 calls as real pi |
+| M311 | matched | A provider can declare a decision model on its own server in models.json, sharing an ID with a chat model | models.md:207 | ca/model-runtime-classifiers | `media_models_tests`: 400 files as real pi |
+| M312 | matched | The pi-decision API posts typed questions to a gateway's /decision endpoint | models.md:207 | ai/pi-decision | `ai/media_tests`: 500 calls as real pi |
 
 ## Image models
 
@@ -397,11 +397,11 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M313 | todo | Image models from OpenRouter, and Radius when enabled, generate images from text and optional input images | models.md:243 | ai/openrouter-chat-images, ai/openrouter-images, ai/images | live test needs an account |
 | M314 | todo | Codemode scripts call models.generateImages() and attach results with image() | models.md:243 | ca/suite/agent-session-codemode | - |
-| M315 | todo | aspectRatio and size options are passed to the image service | models.md:243 | ai/openrouter-chat-images, ai/openrouter-images | - |
+| M315 | matched | aspectRatio and size options are passed to the image service | models.md:243 | ai/openrouter-chat-images, ai/openrouter-images | `ai/media_tests`: 500 calls as real pi |
 | M316 | todo | Generated images are not saved to disk | models.md:243 | - | - |
-| M317 | todo | Image failures return stopReason error with a message instead of throwing | models.md:243 | ai/images-models, ai/openrouter-images | - |
+| M317 | matched | Image failures return stopReason error with a message instead of throwing | models.md:243 | ai/images-models, ai/openrouter-images | `ai/media_tests`: 500 calls as real pi |
 | M318 | todo | Extensions generate images through ctx.modelRegistry.generateImages() | models.md:243 | ca/model-runtime-images | - |
-| M319 | todo | The pi-image API posts image requests to a gateway's /image endpoint | models.md:207 | ai/pi-image | packages/ai/README.md, Pi Image |
+| M319 | matched | The pi-image API posts image requests to a gateway's /image endpoint | models.md:207 | ai/pi-image | `ai/media_tests`: 500 calls as real pi |
 
 ## Llama.cpp
 

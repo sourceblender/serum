@@ -504,7 +504,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     when we run. When it can't be had and no copy is saved, the models are still listed, with a warning, and
     every Claude that sets its own thinking counts as one that can't stop.
   - Not here yet: the models your own key may use (`/models/user`), OpenRouter's sign-in, routing
-    preferences, its image and classifier models, and the headers that say which app is asking.
+    preferences and the headers that say which app is asking.
 - 2026-12-31 — `serum.ai` (`packages/ai/reasoning.blood`): **thinking goes back with what came beside it**,
   OpenRouter's `reasoning_details` and Copilot's `reasoning_opaque` (pi
   `api/openai-completions-reasoning.ts`). Adapted from
@@ -1043,3 +1043,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `mcp/src/protocol/http-headers.ts`. 600 random schemas gave the same as pi's function.
   - Different: pi lists the tools again and repeats a call after a header mismatch also when the server is a program.
     Programs get no headers, so Serum does that only at an address.
+- 2027-01-01 · `packages/ai/{media,decisions,pictures,media_list}.blood` and `packages/serum/media_models.blood`: **decision and
+  image models**, from pi's `api/{system-one-shared,typesafe-system-one,cloudflare-workers-ai-system-one,openai-decisions,
+  pi-decision,openrouter-images,openrouter-chat-images,pi-image}.ts`, `core/provider-composer.ts` and `core/model-runtime.ts`.
+  Written after pi-blood's `classify.blood` and `openrouter_images.blood` at `29ad5c4`. The list is pi 1.12.0's own.
+  500 calls send the same as real pi and make the same of the answer (`ai/test_data/pi_media.jsonl`), and 400 `models.json`
+  files put together at random give the same models and requests (`serum/test_data/pi_media_files.jsonl`).
+  - Different: a provider with a mistake in `models.json` is left out whole, as for chat models. pi still sends its headers.
+  - Different: the account in Cloudflare's address is filled in for any API. pi does it only for the one it expects there.
+  - Not here: Radius and GitHub Copilot, as Serum has neither provider, and newer lists from pi's server.

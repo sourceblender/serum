@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 39 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the direct providers (39 to chat with, and TypeSafe) are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -120,6 +120,7 @@ serum auth print-bearer-token --provider openrouter   # the same for a sign-in w
 | Qwen Token Plan Individual | `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan Individual CN | `qwen-token-plan-individual-cn` | `QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Together | `together` | `TOGETHER_API_KEY` |
+| TypeSafe, only for decisions | `typesafe` | `TYPESAFE_API_KEY` |
 | Vercel AI Gateway | `vercel-ai-gateway` | `AI_GATEWAY_API_KEY` |
 | xAI | `xai` | `XAI_API_KEY` |
 | Xiaomi | `xiaomi` | `XIAOMI_API_KEY` |
@@ -236,7 +237,33 @@ an MCP server or an extension. a model that takes more, or less, can say so. wha
 
 that happens once. after switching models, pictures already in the chat stay as they are.
 
-serum reads `promptCache`, image and classifier models and a few switches of `compat`, and does nothing with them yet. it tells you which when it starts.
+serum reads `promptCache` and a few switches of `compat`, and does nothing with them yet. it tells you which when it starts.
+
+### models that judge, models that draw
+
+some models don't chat. a **decision model** (`"type": "classifier"`) answers typed questions: which of these, how much, yes or
+no, each with how sure it is. an **image model** (`"type": "image"`) makes pictures. serum knows Pi's built-in ones, from
+TypeSafe, OpenRouter, Cloudflare Workers AI, Vercel, OpenCode, OpenAI and Baseten. they're never in `/model`, as you can't talk
+with them.
+
+your own go in `models.json` too, next to the others:
+
+```json
+"models": [
+  { "id": "judge", "type": "classifier", "api": "typesafe-system-one", "contextWindow": 32000, "input": ["text", "image"] },
+  { "id": "brush", "type": "image", "api": "pi-image", "output": ["image"] }
+]
+```
+
+- each needs its own `api`. the provider's is for chat models. a `classifier` speaks `typesafe-system-one`,
+  `cloudflare-workers-ai-system-one`, `openai-decisions` or `pi-decision`, an `image` model `openrouter-images`,
+  `openrouter-chat-images` or `pi-image`.
+- an entry with the type and id of a built-in model takes its place, and may leave `api` and `baseUrl` out.
+- `classifierModelOverrides` and `imageModelOverrides` change single facts, like `modelOverrides` does for chat models.
+- `compat` of a decision model says how it takes pictures: `imageInput` is `assets`, `images` or `state-image-urls`, and
+  `sendImageOptInHeader` is for TypeSafe's own header.
+
+nothing in serum calls them yet. scripts and extensions are next.
 
 ### llama.cpp
 
@@ -329,8 +356,8 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 - The providers are one list in [`packages/ai/providers.blood`](../packages/ai/providers.blood). Another
   one that speaks a protocol serum knows starts there.
 - Don't copy Pi's generated catalog. Serum reads models.dev and corrects it as Pi does.
-- Pi's `faux` provider is a test double, `radius` is a gateway catalog with OAuth, and `typesafe` is only
-  a classifier. None of them is a chat provider to port.
+- Pi's `faux` provider is a test double, `radius` is a gateway catalog with OAuth, and `typesafe` only
+  has a decision model. None of them is a chat provider to port.
 - Pi's tests to mirror, by API: `anthropic-*`, `openai-responses-*`, `google-*` and `bedrock-*`, all
   `.test.ts` in `packages/ai/test`.
 - Log what differs from Pi in the [clone map](CLONE-MAP.md).
