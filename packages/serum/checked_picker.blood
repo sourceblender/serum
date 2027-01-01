@@ -1,0 +1,153 @@
+/// Pi thinking-selector and trust-selector. The mark belongs to the original
+/// choice, even when the list is filtered or the cursor moves.
+namespace serum
+
+enum CheckedStep { Stay, Cancel, Choose(u64, bool) }
+
+struct CheckedPicker {
+    title: str,
+    details: Vec<str> = [],
+    labels: Vec<str>,
+    marked: Option<u64>,
+    visible: Vec<u64>,
+    cursor: u64,
+    query: tui.TextInputState = tui.TextInputState.single_line(),
+    mouse: PickerMouse = PickerMouse {},
+    size: u64 = 10,
+    trust: bool = false,
+    levels: Vec<str> = [],
+}
+
+fn thinking_menu(levels: Vec<str>, current: str, usual: str) -> CheckedPicker {
+    let labels = levels.map { level =>
+        let help = match level {
+            "off" => "No reasoning",
+            "minimal" => "Very brief reasoning",
+            "low" => "Light reasoning",
+            "medium" => "Moderate reasoning",
+            "high" => "Deep reasoning",
+            "xhigh" => "Extra-high reasoning",
+            "max" => "Maximum reasoning",
+            _ => "",
+        }
+        "$level  $help${if level == usual { " · default" } else { "" }}"
+    }
+    let marked = levels.find_index { level => level == current }
+    CheckedPicker { title: "Thinking Level", labels, marked, visible: serum.model_filter.filter(levels, ""), cursor: marked ?? 0, levels: levels.clone() }
+}
+
+fn trust_word(trusted: bool) -> str { if trusted { "trusted" } else { "untrusted" } }
+
+/// As in pi-blood's trust selector, a parent choice is marked only for
+/// a matching saved path. Inheritance from farther up has no matching row.
+fn trust_menu(options: Vec<TrustOption>, saved: Option<SavedTrust>, trusted: bool) -> CheckedPicker {
+    let here = options[0].changes[0].folder.clone()
+    let marked: Option<u64> = .None
+    let decision = "none"
+    if saved is .Some(entry) {
+        let from = if entry.folder == here { "" } else { "inherited from " }
+        decision = "${trust_word(entry.trusted)} ($from${entry.folder})"
+        marked = options.find_index { option => option.trusted == entry.trusted && option.changes[0].folder == entry.folder }
+    }
+    let labels = options.map { option => option.label.clone() }
+    let details = [here, "Saved decision: $decision", "Current session: ${trust_word(trusted)}"].to_vec()
+    CheckedPicker { title: "Project trust", details, labels: labels.clone(), marked, visible: serum.model_filter.filter(labels, ""), cursor: marked ?? 0, trust: true }
+}
+
+fn CheckedPicker.line(p: CheckedPicker, at: u64) -> str {
+    let index = p.visible[at]
+    "${if at == p.cursor { "→ " } else { "  " }}${if p.marked == .Some(index) { "✓ " } else { "  " }}${p.labels[index]}"
+}
+
+fn CheckedPicker.first(p: CheckedPicker) -> u64 {
+    if p.cursor < p.size { 0 } else { p.cursor + 1 - p.size }
+}
+
+fn CheckedPicker.draw(mut p: CheckedPicker, keys: EditorBindings, mut view: tui.View<ChatEvent>) {
+    let taken: u64 = if p.trust { 7 } else { 5 }
+    let height = view.height().to_u64()
+    p.size = if height > taken { std.num.min<u64>(10, height - taken) } else { 1 }
+    let first = p.first()
+    view.col(tui.Box { padding: .all(1) }) { mut body =>
+        body.text_untrusted(p.title, .{ bold: true })
+        for detail in p.details { body.text_untrusted(detail, .{ dim: true }) }
+        if !p.trust { p.mouse.search(mut body, p.query, "Search: ") }
+        if p.visible.is_empty() { body.text("No matches", .{ dim: true }) }
+        for i in first..std.num.min(first + p.size, p.visible.len()) { body.text_untrusted(p.line(i)) }
+        let save = if p.trust { "" } else { "${keys.hint("app.thinking.save")} to set as default · " }
+        body.text("${keys.hint("tui.select.confirm")} to select · $save${keys.hint("tui.select.cancel")} to cancel", .{ dim: true })
+    }
+}
+
+fn CheckedPicker.edit(mut p: CheckedPicker, keys: EditorBindings, event: terminal.Event, input: [u8]) -> CheckedStep {
+    if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .Stay }
+    if keys.matches("tui.select.cancel", event) { return .Cancel }
+    if !p.trust { p.mouse.place(event, mut p.query, 2, "Search: ") }
+    let count = p.visible.len()
+    let clicked = p.mouse.click(event, mut p.cursor, PickerRows { top: if p.trust { 5 } else { 3 }, first: p.first(), size: p.size, count })
+    let save = !p.trust && keys.matches("app.thinking.save", event)
+    if clicked || save || keys.matches("tui.select.confirm", event) {
+        if p.cursor < count { return .Choose(p.visible[p.cursor], save) }
+    } else if keys.matches("tui.select.up", event) || p.trust && event is .Key { code: 'k', mods: 0, .. } {
+        if p.cursor > 0 { p.cursor -= 1 } else if !p.trust && count > 0 { p.cursor = count - 1 }
+    } else if keys.matches("tui.select.down", event) || p.trust && event is .Key { code: 'j', mods: 0, .. } {
+        if p.cursor + 1 < count { p.cursor += 1 } else if !p.trust { p.cursor = 0 }
+    } else if !p.trust && keys.matches("tui.select.pageUp", event) {
+        p.cursor -= std.num.min(p.cursor, p.size)
+    } else if !p.trust && keys.matches("tui.select.pageDown", event) {
+        if count > 0 { p.cursor = std.num.min(count - 1, p.cursor + p.size) }
+    } else if !p.trust && edit_line(mut p.query, event, input) {
+        let old = p.visible.get(p.cursor) ?? p.labels.len()
+        p.visible = serum.model_filter.filter(p.labels, p.query.text())
+        p.cursor = p.visible.find_index({ i => i == old }) ?? 0
+    }
+    .Stay
+}
+
+fn checked_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
+    let panel = std.mem.replace(mut screen.checked, .None)
+    let .Some(menu) = move panel else { return .None }
+    match menu.edit(screen.bindings, event, input) {
+        .Stay => screen.checked = .Some(move menu),
+        .Cancel => {},
+        .Choose(at, save) => {
+            let command = if menu.trust { ChatCommand.SaveTrust(at) } else { ChatCommand.Thinking { level: menu.levels[at].clone(), save } }
+            if start_chat_command(command, prompts, active) { screen.editing = false }
+        },
+    }
+    .Redraw
+}
+
+fn Talk.thinking_command(mut talk: Talk, level: str, save: bool, mut interrupt: Interrupt) -> ChatEvent needs { Models, serum.extensions.Engine, Show, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let levels = serum.ai.supported_thinking_levels(talk.model)
+    if level.is_empty() {
+        return .ThinkingReady { levels, current: talk.level_name(), usual: talk.shortening.settings.levels.usual.clone() ?? "medium" }
+    }
+    let wanted = std.text.lower(level)
+    if !levels.contains(wanted) { return .Stays("Unknown thinking level \"$level\". Available levels: ${std.text.join(levels, ", ")}.") }
+    talk.change_level(wanted, mut interrupt) catch { serum.sessions.SessionError { message } => return .Stays(message) }
+    if !save || interrupt.stopped { return .LevelCycled(talk.level_name()) }
+    if read_settings().save("defaultThinkingLevel", .Str(wanted.clone())) is .Some(why) {
+        return .Stays("Thinking level: $wanted. Could not save default: $why")
+    }
+    let user = read_settings()
+    let now = if talk.trusted { user.with_project(talk.place.cwd) } else { user.clone() }
+    talk.shortening.settings.levels = now.levels.clone()
+    talk.extensions.show_settings(now.written)
+    .Stays("Default thinking level: $wanted")
+}
+
+/// Commit exactly the option shown, without changing the running session.
+fn trust_command(mut options: Vec<TrustOption>, cwd: str, trusted: bool, answer: Option<u64>) -> ChatEvent needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let .Some(home) = agent_dir() else { return .Stays("Could not find the agent directory") }
+    if answer is .Some(index) {
+        let shown = std.mem.replace(mut options, [])
+        if index >= shown.len() { return .Stays("No such trust choice") }
+        let choice = shown[index]
+        save_trust(home, choice.changes) catch { serum.mcp.LoginTrouble { why } => return .Stays(unsaved_trust(why)) }
+        return .Stays("Saved trust decision: ${trust_word(choice.trusted)}. Restart Serum for this to take effect.")
+    }
+    let saved = saved_trust(home, cwd) catch { serum.mcp.LoginTrouble { why } => return .Stays(why) }
+    options = trust_options(cwd, false)
+    .TrustReady { options: options.clone(), saved, trusted }
+}
