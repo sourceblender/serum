@@ -628,3 +628,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `oauth.clientRegistration: "cimd"` is refused. pi points servers at documents on pi.dev that say it's pi. Those
     don't speak for Serum, which has none yet.
   - A file that isn't JSON is reported in one sentence, without the parser's own words.
+- 2026-12-31 — `serum.mcp` (`program.blood`, `connection.blood`, `settings.blood`) and `packages/serum/mcp_list.blood`:
+  **servers that are programs**, and `serum mcp list`, from pi's `mcp/src/transports/stdio.ts`, `mcp/src/client.ts`,
+  `core/resolve-config-value.ts` and `extensions/mcp/runtime.ts` and `cli.ts`. The protocol is Blood's `mcp.client`.
+  Starting and stopping the program is ours: Blood's `mcp.process` ends a server for one message that is too long, and
+  never sends SIGTERM. Reading `$NAME` is adapted from [pi-blood](https://github.com/arhen/pi-blood)'s
+  `config_value.blood` at `29ad5c4`. pi's own `mcp list --json` and ours say the same about working, newer, broken,
+  missing, disabled and badly written servers, but for the sentences below.
+  Different on purpose:
+  - What a server started and left behind gets SIGTERM, and is killed when it is still there after two seconds. pi
+    sends it SIGTERM and moves on.
+  - A server that ended, or couldn't be started, is reported in words instead of "MCP connection closed" and
+    "spawn x EACCES".
+  - Serum calls itself `serum`.
+  - A project's `.serum/mcp.json` is never read yet: Serum can't tell which projects to trust.
+  - Not here yet: servers at an address, calling tools from a conversation, `mcp.log`, reconnecting, following changed
+    tools, and questions a server on the newer protocol asks back.

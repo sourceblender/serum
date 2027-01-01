@@ -235,7 +235,7 @@ See [README.md](README.md) for how to read and update a row.
 | C175 | todo | `pi mcp add <server> --url <url>` adds or replaces a streamable HTTP server with --header, --bearer-token-env-var and --oauth-* options. | cli.md:343 | ca/mcp-command | - |
 | C176 | todo | `pi mcp add` takes `--exposure <mode>` and `--description <text>` and rejects invalid input without writing. | cli.md:343 | ca/mcp-command | - |
 | C177 | todo | `pi mcp remove <server>` removes a server but keeps its stored OAuth credentials. | cli.md:343 | ca/mcp-command | - |
-| C178 | todo | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | - |
+| C178 | matched | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C179 | todo | `pi mcp login <server>` signs in through the browser or a pasted redirect URL, limited by --timeout (default 300 seconds). | cli.md:343 | ca/mcp-command | Tests cover refusals and --local, not a completed sign-in |
 | C180 | todo | `pi mcp logout <server>` deletes the server's stored OAuth credentials. | cli.md:343 | ca/mcp-command | Tests cover refusals and --local, not a completed deletion |
 | C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Project mcp.json is only read for trusted projects |
@@ -523,7 +523,7 @@ See [README.md](README.md) for how to read and update a row.
 | C408 | todo | User configuration lives in ~/.pi/agent, moved by PI_CODING_AGENT_DIR, --agent-dir or the SDK's agentDir. | configuration.md:7 | ca/agent-dir-arg, ca/sdk-session-manager | - |
 | C409 | todo | `<agent-dir>/settings.json` holds user settings. | configuration.md:7 | ca/settings-manager | - |
 | C410 | todo | `<agent-dir>/keybindings.json` holds custom keybindings. | configuration.md:7 | ca/config-selector-keybindings | - |
-| C411 | todo | `<agent-dir>/mcp.json` holds MCP servers for all projects. | configuration.md:7 | ca/mcp-command | - |
+| C411 | matched | `<agent-dir>/mcp.json` holds MCP servers for all projects. | configuration.md:7 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C412 | todo | `<agent-dir>/models.json` holds endpoints, models and overrides. | configuration.md:7 | ca/agent-dir-arg | - |
 | C413 | todo | `<agent-dir>/auth.json` holds saved API keys and OAuth credentials. | configuration.md:7 | ca/auth-login, ca/auth-logout | - |
 | C414 | todo | Key and header values in config files can be literals, environment references or `!command` output, with command results cached. | - | ca/resolve-config-value, ca/config-value-migration | Uppercase literals are not turned into variable names |

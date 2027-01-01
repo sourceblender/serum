@@ -1,0 +1,215 @@
+/// The connection against servers that are a few lines of shell. What each one hears goes to the file `$1`.
+namespace serum.mcp
+
+/// Reads a message, notes it and finds its id. `say` answers with a result, `deny` with an error.
+const SERVER: str = r#"
+say() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"; }
+deny() { printf '{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"%s"}}\n' "$id" "$1" "$2"; }
+hello='{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true},"resources":{}},"serverInfo":{"name":"t","version":"1"},"instructions":"  Be kind.  "}'
+next() {
+  read -r line || exit 0
+  printf '%s\n' "$line" >>"$1"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+}
+"#
+
+fn server(script: str, log: str) -> Launch {
+    Launch {
+        command: "/bin/sh",
+        args: ["-c", "$SERVER\n$script", "server", log.clone()].to_vec(),
+        env: ["PATH=/usr/bin:/bin"].to_vec(),
+        cwd: "/",
+    }
+}
+
+const ORDINARY: str = r#"
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*'"cursor":"two"'*) say '{"tools":[{"name":"b","inputSchema":{"type":"object"}}]}' ;;
+    *'"tools/list"'*) say '{"tools":[{"name":"a","description":"A","inputSchema":{"type":"object"}}],"nextCursor":"two"}' ;;
+    *'"name":"a"'*)
+      echo '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"hm"}}'
+      echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
+      echo '{"jsonrpc":"2.0","id":"r1","method":"roots/list"}'
+      next "$1"
+      id=2000; echo '{"jsonrpc":"2.0","id":77,"method":"ping"}'
+      next "$1"
+      say '{"content":[]}'
+      id=$(sed -n 's/.*"id":\([0-9]*\).*tools\/call.*/\1/p;s/.*tools\/call.*"id":\([0-9]*\).*/\1/p' "$1" | tail -1)
+      say '{"content":[{"type":"text","text":"done"}],"isError":true}' ;;
+    *'"name":"b"'*) deny -32602 'no such thing' ;;
+  esac
+done
+"#
+
+fn log_of(folder: std.r#test.TempDir) -> str {
+    std.path.join(folder.path(), "log")
+}
+
+fn heard_by(log: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(log) catch {
+        std.sys.IoError { .. } => "(nothing)",
+        std.Malformed { .. } => "(not text)",
+    }
+}
+
+/// How a call went, in words.
+fn told(mut c: Connection, tool: str, signal: Option<std.tasks.CancelToken>) -> str needs { std.sys.Host, std.tasks.Tasks } {
+    match try c.call(tool, "{\"x\":1}", signal) {
+        .Ok(result) => "${result.content.len()} blocks, error ${result.is_error}",
+        .Err(Failed { reason, why }) => "$reason: $why",
+    }
+}
+
+fn tools_told(mut c: Connection) -> str needs { std.sys.Host, std.tasks.Tasks } {
+    match try c.tools(.None) {
+        .Ok(tools) => std.text.join(tools.map { tool => tool.name.clone() }, ";"),
+        .Err(Failed { why, .. }) => why,
+    }
+}
+
+test "mcp: a server is greeted, lists its tools and is called" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        let log = log_of(folder)
+        defer { let _ = try folder.close() }
+        let c = connect(server(ORDINARY, log), 5000, false, .None)?
+        std.test.assert_eq_str("", c.instructions, "Be kind.")
+        assert c.has_tools && c.has_resources
+
+        std.test.assert_eq_str("", tools_told(mut c), "a;b")
+        assert !c.tools_changed
+
+        std.test.assert_eq_str("", told(mut c, "a", .None), "1 blocks, error true")
+        assert c.tools_changed
+        std.test.assert_eq_str("", std.text.join(c.log, "|"), "{\"level\":\"info\",\"data\":\"hm\"}")
+
+        let refused = told(mut c, "b", .None)
+        assert refused.contains("Refused") && refused.contains("no such thing")
+        c.close()
+
+        let all = heard_by(log)
+        assert all.contains("\"name\":\"serum\"")
+        assert all.contains("notifications/initialized")
+        assert all.contains("{\"jsonrpc\":\"2.0\",\"id\":\"r1\",\"result\":{\"roots\":[{\"uri\":\"file://\",\"name\":\"\"}]}}")
+        assert all.contains("\"id\":77")
+
+        // A server that is never asked for anything still hears that the greeting is over.
+        let idle = std.path.join(folder.path(), "idle")
+        connect(server(ORDINARY, idle), 5000, false, .None)?.close()
+        assert heard_by(idle).contains("notifications/initialized")
+    }
+}
+
+fn why_not(script: str, timeout_ms: u64, stateless: bool) -> Failed needs { std.sys.Host, std.tasks.Tasks } {
+    match try connect(server(script, "/dev/null"), timeout_ms, stateless, .None) {
+        .Ok(c) => {
+            c.close()
+            Failed { reason: Reason.Broken, why: "connected" }
+        }
+        .Err(failed) => failed,
+    }
+}
+
+test "mcp: why a server didn't connect" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let silent = why_not(r#"while next "$1"; do :; done"#, 300, false)
+        std.test.assert_eq_str("", silent.why, "the server didn't answer within 300 ms")
+        assert silent.reason == Reason.TimedOut
+
+        let gone = why_not("echo 'no config' >&2; exit 1", 5000, false)
+        std.test.assert_eq_str("", gone.why, "the server ended\nno config")
+        assert gone.reason == Reason.Lost
+
+        let refused = why_not(r#"while next "$1"; do deny -32000 'not today'; done"#, 5000, false)
+        assert refused.why.contains("not today")
+        assert refused.reason == Reason.Refused
+    }
+}
+
+const DISCOVERED: str = r#"{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"instructions":"new","ttlMs":0,"cacheScope":"private"}"#
+
+test "mcp: a server that only speaks the newer protocol" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let same = "while next \"$$1\"; do case \"$$line\" in *'\"server/discover\"'*) say '$DISCOVERED' ;; *) deny -32601 'Method not found' ;; esac; done"
+        // It leaves after the older greeting, so it takes a second program.
+        let leaves = "next \"$$1\"; case \"$$line\" in *'\"server/discover\"'*) say '$DISCOVERED'; next \"$$1\" ;; *) deny -32601 'Method not found' ;; esac"
+        for script in [same, leaves].to_vec() {
+            let c = connect(server(script, "/dev/null"), 5000, false, .None)?
+            std.test.assert_eq_str("", c.instructions, "new")
+            assert c.has_tools && !c.has_resources
+            c.close()
+        }
+    }
+}
+
+const SLOW: str = r#"
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"name":"busy"'*)
+      token=$(printf '%s' "$line" | sed -n 's/.*"progressToken":\([0-9]*\).*/\1/p')
+      for n in 1 2 3 4; do
+        sleep 0.25
+        printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%s,"progress":%s}}\n' "$token" "$n"
+      done
+      say '{"content":[]}' ;;
+  esac
+done
+"#
+
+test "mcp: progress keeps a call alive, silence and Ctrl+C end it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        let log = log_of(folder)
+        defer { let _ = try folder.close() }
+        let c = connect(server(SLOW, log), 600, false, .None)?
+        std.test.assert_eq_str("", told(mut c, "busy", .None), "0 blocks, error false")
+        assert told(mut c, "quiet", .None).contains("TimedOut")
+
+        let source = std.tasks.CancelSource.new()
+        source.cancel()
+        assert told(mut c, "quiet", .Some(source.token())).contains("Stopped")
+        source.close()
+        // It still works afterwards.
+        std.test.assert_eq_str("", told(mut c, "busy", .None), "0 blocks, error false")
+        c.close()
+        let all = heard_by(log)
+        assert all.contains("notifications/cancelled")
+        assert all.contains("Request timed out")
+        assert all.contains("Stopped")
+    }
+}
+
+const ANY_VERSION: str = r#"
+while next "$1"; do
+  case "$line" in
+    *'"server/discover"'*) say 'DISCOVERED' ;;
+    *'"initialize"'*) say '{"protocolVersion":"VERSION","capabilities":{},"serverInfo":{"name":"t","version":"1"},"instructions":"old"}' ;;
+  esac
+done
+"#
+
+test "mcp: the versions a server may speak" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (version, want) in [
+            ("2024-11-05", "old"),
+            ("2025-11-25", "old"),
+            // It answers the older greeting with the newer version, and is then asked the newer way.
+            ("2026-07-28", "new"),
+            ("1999-01-01", "the server speaks MCP 1999-01-01, which Serum doesn't know"),
+        ].to_vec() {
+            let answers = ANY_VERSION.replace("DISCOVERED", DISCOVERED).replace("VERSION", version)
+            let said = match try connect(server(answers, "/dev/null"), 5000, false, .None) {
+                .Ok(c) => {
+                    let instructions = c.instructions.clone()
+                    c.close()
+                    instructions
+                }
+                .Err(Failed { why, .. }) => why,
+            }
+            std.test.assert_eq_str(version, said, want)
+        }
+    }
+}

@@ -1,0 +1,329 @@
+/// Talking to a server that runs as a program (pi `mcp/src/client.ts` and `extensions/mcp/runtime.ts`).
+/// Blood's `mcp.client` knows the protocol. This opens the connection, carries the messages, keeps the time
+/// and stops when it's told to.
+namespace serum.mcp
+
+/// How long a server has to say what it is after it turned down the older greeting. It is there and it
+/// answers, so a server that stays silent now won't speak at all.
+const SECOND_TRY_MS: u64 = 10_000
+/// How often a waiting call looks whether it was stopped.
+const LOOK_NS: u64 = 50_000_000
+/// Longer messages are dropped.
+const LONGEST_MESSAGE: u64 = 16 * 1024 * 1024
+/// How much of a server's own errors is shown with ours.
+const SHOWN_ERRORS: u64 = 2_000
+
+/// A program to start, with every setting filled in.
+pub struct Launch {
+    pub command: str,
+    pub args: Vec<str> = [],
+    /// The whole environment, as `NAME=value`.
+    pub env: Vec<str> = [],
+    pub cwd: str,
+}
+
+/// Why a call came to nothing.
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    /// The server said no.
+    Refused,
+    TimedOut,
+    /// The server is gone.
+    Lost,
+    /// The person stopped it.
+    Stopped,
+    /// What came back made no sense, or what was asked couldn't be.
+    Broken,
+}
+
+pub struct Failed {
+    pub reason: Reason,
+    pub why: str,
+}
+
+/// An open connection. It does one thing at a time.
+pub linear struct Connection {
+    program: Program,
+    client: mcp.client.Client,
+    timeout_ms: u64,
+    /// The folder the server is told about.
+    folder: str,
+    next_token: i64 = 1,
+    /// What the server says about itself.
+    pub instructions: str = "",
+    pub has_tools: bool = false,
+    pub has_resources: bool = false,
+    /// Whether the server said its tools changed since they were last listed.
+    pub tools_changed: bool = false,
+    /// What the server sent for its log, as JSON.
+    pub log: Vec<str> = [],
+}
+
+/// Starts a server and greets it. Every server is greeted the older way first, so that older ones see what
+/// they always saw. One that turns it down is asked the newer way, and if that took the program down, once more in a
+/// new one.
+pub fn connect(launch: Launch, timeout_ms: u64, stateless: bool, signal: Option<std.tasks.CancelToken>) -> Connection needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Failed } {
+    let first = open(launch, timeout_ms, stateless)?
+    if stateless {
+        return finished(move first, timeout_ms, signal)?
+    }
+    let turned_down: Failed = match try first.greet(timeout_ms, signal) {
+        .Ok(_) => return first,
+        .Err(failed) => failed,
+    }
+    if turned_down.reason != Reason.Refused {
+        fail first.give_up(turned_down)
+    }
+    let wait_ms = std.num.min<u64>(timeout_ms, SECOND_TRY_MS)
+    match try first.switch_to_newer() {
+        .Ok(_) => {}
+        .Err(failed) => fail first.give_up(failed)
+    }
+    let second: Failed = match try first.greet(wait_ms, signal) {
+        .Ok(_) => return first,
+        .Err(failed) => failed,
+    }
+    if second.reason == Reason.TimedOut || second.reason == Reason.Stopped {
+        fail first.give_up(if second.reason == Reason.Stopped { second } else { turned_down })
+    }
+    let reported = first.give_up(turned_down)
+    let again = open(launch, timeout_ms, true)?
+    match try again.greet(wait_ms, signal) {
+        .Ok(_) => again,
+        .Err(failed) => {
+            again.close()
+            // What it said first tells more.
+            fail if failed.reason == Reason.Stopped { failed } else { reported }
+        }
+    }
+}
+
+fn finished(move c: Connection, wait_ms: u64, signal: Option<std.tasks.CancelToken>) -> Connection needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Failed } {
+    match try c.greet(wait_ms, signal) {
+        .Ok(_) => c,
+        .Err(failed) => fail c.give_up(failed),
+    }
+}
+
+fn open(launch: Launch, timeout_ms: u64, stateless: bool) -> Connection needs { std.sys.Process } fails { Failed } {
+    let client = new_client(stateless)?
+    let program = start_program(launch.command, launch.args, launch.env, launch.cwd, LONGEST_MESSAGE) catch {
+        NotStarted { why } => fail Failed { reason: Reason.Lost, why }
+    }
+    Connection { program: move program, client, timeout_ms, folder: launch.cwd.clone() }
+}
+
+fn new_client(stateless: bool) -> mcp.client.Client fails { Failed } {
+    let config = mcp.client.Client.Config.new("serum", "0.1.0")
+    config.mode = if stateless { .Modern } else { .Legacy }
+    config.max_message_bytes = LONGEST_MESSAGE
+    mcp.client.Client.new(config) catch { e => fail from_client(e) }
+}
+
+fn Connection.switch_to_newer(mut c: Connection) fails { Failed } {
+    c.client = new_client(true)?
+}
+
+/// Ends the connection for good and says why, with the last of what the server wrote to stderr.
+fn Connection.give_up(move c: Connection, failed: Failed) -> Failed needs { std.sys.Process } {
+    let said = c.program.last_errors()
+    c.close()
+    if said.is_empty() || failed.reason == Reason.Stopped {
+        return Failed { reason: failed.reason, why: failed.why.clone() }
+    }
+    let from = said.floor_char_boundary(said.len() - std.num.min<u64>(said.len(), SHOWN_ERRORS))
+    Failed { reason: failed.reason, why: "${failed.why}\n${said[from..]}" }
+}
+
+pub fn Connection.close(move c: Connection) needs { std.sys.Process } {
+    let Connection { program, .. } = move c
+    program.stop()
+}
+
+/// The greeting. Afterwards it is known what the server offers.
+fn Connection.greet(mut c: Connection, wait_ms: u64, signal: Option<std.tasks.CancelToken>) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Failed } {
+    let started = c.client.start() catch { e => fail from_client(e) }
+    match started {
+        .Some(call) => {
+            let _ = c.wait_for(call, wait_ms, signal)?
+        }
+        .None => {
+            // The newer protocol has no greeting, so the client is ready before anyone asked the server.
+            let call = c.client.discover() catch { e => fail from_client(e) }
+            if c.wait_for(call, wait_ms, signal)? is .Some(.Discover { result }) {
+                c.learn(result.capabilities.as_str(), result.instructions ?? "")
+                return
+            }
+            fail Failed { reason: Reason.Broken, why: "the server didn't say what it is" }
+        }
+    }
+    let offers = match c.client.capabilities() {
+        .Some(all) => all.as_str().to_owned(),
+        .None => "{}",
+    }
+    c.learn(offers, c.client.instructions() ?? "")
+}
+
+fn Connection.learn(mut c: Connection, offers: str, instructions: str) {
+    let all = std.json.Value.parse(offers) catch { std.json.Bad { .. } => std.json.Value.Null }
+    c.has_tools = has(all, "tools")
+    c.has_resources = has(all, "resources")
+    c.instructions = instructions.trim()
+}
+
+/// All tools of the server, page by page. A server without tools isn't asked.
+pub fn Connection.tools(mut c: Connection, signal: Option<std.tasks.CancelToken>) -> Vec<mcp.client.Tool> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Failed } {
+    c.tools_changed = false
+    let all: Vec<mcp.client.Tool> = []
+    if !c.has_tools {
+        return all
+    }
+    let pages = mcp.client.PageCursorTracker.new() catch { e => fail from_client(e) }
+    let cursor: Option<str> = .None
+    loop {
+        let call = c.client.list_tools_page(cursor) catch { e => fail from_client(e) }
+        let .Some(.Tools { page }) = c.wait_for(call, c.timeout_ms, signal)? else {
+            fail Failed { reason: Reason.Broken, why: "the server answered something else when asked for its tools" }
+        }
+        for tool in page.tools {
+            all.push(tool.clone())
+        }
+        cursor = pages.record(page.tools.len(), page.next_cursor) catch { e => fail from_client(e) }
+        if cursor.is_none() {
+            return all
+        }
+    }
+}
+
+/// Calls a tool. `args` is a JSON object. What the tool itself calls an error is a result, too.
+pub fn Connection.call(mut c: Connection, tool: str, args: str, signal: Option<std.tasks.CancelToken>) -> mcp.client.ToolResult needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Failed } {
+    let arguments = mcp.JsonObject.parse(args) catch {
+        e => fail Failed { reason: Reason.Broken, why: "the arguments of $tool aren't a JSON object: ${e.message}" }
+    }
+    let options = mcp.client.RequestOptions { progress_token: .Some(.Int { value: c.next_token }) }
+    c.next_token += 1
+    let call = c.client.call_tool(tool, .Some(arguments), options) catch { e => fail from_client(e) }
+    match c.wait_for(call, c.timeout_ms, signal)? {
+        .Some(.CallTool { outcome: .Complete { result } }) => result,
+        .Some(.CallTool { outcome: .InputRequired { .. } }) => fail Failed { reason: Reason.Broken, why: "$tool asks for something Serum can't give it yet" },
+        _ => fail Failed { reason: Reason.Broken, why: "the server answered something else when $tool was called" },
+    }
+}
+
+/// Carries messages until `call` is answered. News of progress starts the time anew. `None` is the answer to
+/// the greeting, which the client keeps.
+fn Connection.wait_for(mut c: Connection, call: mcp.client.CallId, wait_ms: u64, signal: Option<std.tasks.CancelToken>) -> Option<mcp.client.Response> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Failed } {
+    c.flush()?
+    let since = std.sys.Clock.now()
+    loop {
+        if is_stopped(signal) {
+            c.cancel(call, "Stopped")
+            fail Failed { reason: Reason.Stopped, why: "stopped" }
+        }
+        let gone = std.sys.Clock.now() - since
+        let limit = wait_ms * 1_000_000
+        if gone >= limit {
+            c.cancel(call, "Request timed out")
+            fail Failed { reason: Reason.TimedOut, why: "the server didn't answer within $wait_ms ms" }
+        }
+        let line = match c.program.hear(std.num.min<u64>(LOOK_NS, limit - gone)) {
+            .Line { bytes } => bytes,
+            .Nothing => continue,
+            .TooLong => {
+                c.log.push("{\"level\":\"error\",\"data\":\"a message was too long and was dropped\"}")
+                continue
+            }
+            .End => fail Failed { reason: Reason.Lost, why: "the server ended" },
+        }
+        if c.answer_folders(line) {
+            continue
+        }
+        let event = c.client.feed(line.view_of())
+        // The client may have an answer of its own for the server, to a ping for instance.
+        c.flush()?
+        match event {
+            .Some(.Ready { .. }) => return Option.None,
+            .Some(.Response { call: answered, response }) => {
+                if answered == call {
+                    return Option.Some(response)
+                }
+            }
+            .Some(.Failed { call: answered, error }) => {
+                if answered == call {
+                    fail from_client(error)
+                }
+            }
+            .Some(.Progress { call: about, .. }) => {
+                if about is .Some(which) && which == call {
+                    since = std.sys.Clock.now()
+                }
+            }
+            .Some(.ListChanged { kind: .Tools }) => c.tools_changed = true,
+            .Some(.Notification { method: "notifications/message", params: .Some(params) }) => c.log.push(params.as_str().to_owned()),
+            _ => {}
+        }
+    }
+}
+
+/// Answers a server that asks which folder this is about. Blood's client leaves that out.
+fn Connection.answer_folders(mut c: Connection, line: std.bytes.Bytes) -> bool {
+    let text = std.text.from_utf8_lossy(line.view_of())
+    if !text.contains("roots/list") {
+        return false
+    }
+    let asked = std.json.Value.parse(text) catch { std.json.Bad { .. } => return false }
+    if text_at(asked, "method") != "roots/list" {
+        return false
+    }
+    let .Some(id) = asked.get_view("id") else { return false }
+    let path = ""
+    let name = ""
+    for part in c.folder.split("/") {
+        if !part.is_empty() {
+            name = part.clone()
+            path.push("/")
+            std.url.encode_component(mut path, part)
+        }
+    }
+    let root = "{\"uri\":${std.json.encode("file://$path")},\"name\":${std.json.encode(name)}}"
+    let _ = c.program.send(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":{\"roots\":[$root]}}").view_of())
+    true
+}
+
+fn Connection.cancel(mut c: Connection, call: mcp.client.CallId, why: str) {
+    let _ = c.client.cancel(call, .Some(why.clone()))
+    // The server may be gone. Then there is nothing left to cancel.
+    for message in c.client.take_outbound() {
+        let _ = c.program.send(message.bytes.view_of())
+    }
+}
+
+fn Connection.flush(mut c: Connection) fails { Failed } {
+    for message in c.client.take_outbound() {
+        if !c.program.send(message.bytes.view_of()) {
+            fail Failed { reason: Reason.Lost, why: "the server ended" }
+        }
+    }
+}
+
+fn is_stopped(signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } {
+    match signal {
+        .Some(token) => token.is_cancelled(),
+        .None => false,
+    }
+}
+
+fn from_client(error: mcp.client.Error) -> Failed {
+    let reason = match error.kind {
+        .Protocol { .. } => Reason.Refused,
+        // A server that answers the older greeting with the newer version is to be asked the newer way.
+        .VersionMismatch { supported } => if supported.contains(STATELESS) { Reason.Refused } else { Reason.Broken },
+        .Closed { .. } | .Transport | .ReplyLost => Reason.Lost,
+        _ => Reason.Broken,
+    }
+    let why = match error.kind {
+        .VersionMismatch { supported } => "the server speaks MCP ${std.text.join(supported, ", ")}, which Serum doesn't know",
+        _ => error.message.clone(),
+    }
+    Failed { reason, why }
+}
