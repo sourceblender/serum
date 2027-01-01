@@ -1,0 +1,331 @@
+/// `serum mcp login` and `serum mcp logout` (pi `extensions/mcp/cli.ts`, `utils/open-browser.ts`).
+namespace serum
+
+const LOGIN_LOOK_NS: u64 = 20_000_000
+const MOST_TYPED: u64 = 64 * 1024
+const PASTE_HINT: str = "If the browser cannot reach this machine, paste the URL it was redirected to: "
+
+@derive(cli.Command)
+pub struct McpLoginArgs {
+    @cli.Command(positional: true, help: "The server's name in mcp.json")
+    pub server: str,
+    @cli.Command(long: "timeout", default: "300", help: "Seconds to wait for the browser")
+    pub timeout: u64,
+}
+
+@derive(cli.Command)
+pub struct McpLogoutArgs {
+    @cli.Command(positional: true, help: "The server's name in mcp.json")
+    pub server: str,
+}
+
+/// The browser and the keys of the person at this machine.
+service Hands {
+    /// Opens a web page, if that works here.
+    fn open_page(url: str);
+    /// Takes the keys one by one. False when nobody is at a terminal.
+    fn take_keys() -> bool;
+    /// What was typed since, without waiting. `None` at the end.
+    fn typed() -> Option<str>;
+    /// Gives the terminal back as it was.
+    fn leave_keys();
+}
+
+/// A terminal hands over a line of 1,024 characters at most, and these addresses can be longer. So the keys come
+/// one at a time, which also means that Ctrl+C is a key like any other.
+layer Hands.Live: Hands needs { std.os.Libc, std.sys.Process, std.sys.Tty } {
+    let before: std.sync.Mutex<Option<std.sys.TtyMode>> = std.sync.Mutex.new(Option.None)
+
+    fn open_page(url: str) {
+        // Others choose these addresses, and a file or a program would be opened as well.
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return
+        }
+        open_detached(if std.os.target() is .MacOs { "open" } else { "xdg-open" }, url)
+    }
+
+    fn take_keys() -> bool {
+        let keys = std.os.from_raw(0)
+        let mode = try std.sys.Tty.raw_mode(keys)
+        let _ = std.os.into_raw(move keys)
+        before.with { mut old => old = mode.ok() }
+        before.with { old => old.is_some() }
+    }
+
+    fn typed() -> Option<str> {
+        let bytes = std.bytes.Bytes.new()
+        let got = std.sys.read_fd_within(0, "stdin", mut bytes, 0, false) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return .Some(""),
+            e => return if e.is_interrupted() { .Some("") } else { .None },
+        }
+        if got == 0 { .None } else { .Some(std.text.from_utf8_lossy(bytes.view_of())) }
+    }
+
+    fn leave_keys() {
+        let old = before.with { mut old => std.mem.take(mut old) }
+        if old is .Some(mode) {
+            let keys = std.os.from_raw(0)
+            // There is nothing else to try.
+            std.sys.Tty.restore(keys, mode) catch { std.sys.IoError { .. } => () }
+            let _ = std.os.into_raw(move keys)
+        }
+    }
+}
+
+/// Without a shell, and without our folder or our terminal. The address is shown anyway.
+fn open_detached(program: str, url: str) needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    command.args = [url.clone()]
+    command.cwd = "/"
+    let quiet = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        detached: true,
+        ..std.sys.SpawnOptions.piped()
+    }
+    let started = try std.sys.spawn_io(command, quiet)
+    let .Ok(child) = move started else { return }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child, .. }) => std.sys.IoChild.abort(move child),
+    }
+}
+
+/// A line that is being typed, key by key.
+struct TypedLine {
+    text: str = "",
+}
+
+enum Key {
+    More,
+    Enter,
+    /// Ctrl+C, or Ctrl+D on an empty line.
+    Stop,
+}
+
+/// Takes one character, and gives what it means and what to show for it.
+fn TypedLine.take(mut line: TypedLine, character: str) -> (Key, str) {
+    match character {
+        "\r" | "\n" => (Key.Enter, ""),
+        "\u{3}" => (Key.Stop, ""),
+        "\u{4}" => (if line.text.is_empty() { Key.Stop } else { Key.More }, ""),
+        "\u{7f}" | "\u{8}" => {
+            if line.text.is_empty() {
+                return (Key.More, "")
+            }
+            line.text = line.text[..line.text.floor_char_boundary(line.text.len() - 1)].clone()
+            (Key.More, "\u{8} \u{8}")
+        }
+        other => {
+            if other.byte(0) < 32 || line.text.len() >= MOST_TYPED {
+                return (Key.More, "")
+            }
+            line.text.push(other)
+            (Key.More, other.clone())
+        }
+    }
+}
+
+/// The server `name`, or why there is none to sign in to.
+fn server_to_sign_in(name: str, found: serum.mcp.Servers, environment: Vec<(str, str)>) -> Result<(serum.mcp.Server, serum.mcp.Client), str> {
+    for server in found.all {
+        if server.name != name {
+            continue
+        }
+        if server.reach is serum.mcp.Reach.Address { provider, .. } && !provider.is_empty() {
+            return .Err("MCP server \"$name\" uses the login of \"$provider\", which Serum can't send to an MCP server yet.")
+        }
+        let .Some(client) = serum.mcp.client_of(server, environment) else {
+            return .Err("MCP server \"$name\" does not use OAuth. Only HTTP servers without an Authorization header do.")
+        }
+        return .Ok((server.clone(), client))
+    }
+    let names = found.all.map { server => server.name.clone() }
+    let near = names.filter { other => std.text.damerau_levenshtein(other, name, 2).is_some() }
+    let hint = if near.is_empty() { "" } else { " Did you mean \"${near[0]}\"?" }
+    let list = if names.is_empty() { "none" } else { std.text.join(names, ", ") }
+    .Err("No MCP server named \"$name\".$hint Configured: $list.")
+}
+
+fn sign_out_of(name: str, home: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+    let found = users_servers(home)
+    show_problems(found)
+    match server_to_sign_in(name, found, std.sys.Env.vars()) {
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            1
+        }
+        .Ok((_, client)) => {
+            let was_there = client.sign_out() catch {
+                serum.mcp.LoginTrouble { why } => {
+                    std.sys.Stdio.eprintln("serum: $why")
+                    return 1
+                }
+            }
+            std.sys.Stdio.write_out(std.bytes.of_str(if was_there { "Signed out of MCP server \"$name\".\n" } else { "No stored credentials for MCP server \"$name\".\n" }).view_of())?
+            0
+        }
+    }
+}
+
+fn show_problems(found: serum.mcp.Servers) needs { std.sys.Stdio } {
+    for problem in found.problems {
+        std.sys.Stdio.eprintln("config error: $problem")
+    }
+}
+
+/// How a sign-in went: what to say, and whether it is good news.
+struct Outcome {
+    is_good: bool,
+    text: str,
+}
+
+fn sign_in_to(args: McpLoginArgs, home: str, folder: str) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let found = users_servers(home)
+    show_problems(found)
+    let environment = std.sys.Env.vars()
+    let (server, client) = match server_to_sign_in(args.server, found, environment) {
+        .Ok(both) => both.clone(),
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        }
+    }
+    if args.timeout == 0 || args.timeout > 86_400 {
+        std.sys.Stdio.eprintln("--timeout must be a positive number of seconds, a day at most.")
+        return 1
+    }
+    let interrupt = Interrupt.watch()?
+    let (outcome, by_key) = watch_sign_in(server, client, folder, environment, args.timeout, mut interrupt)
+    let by_signal = interrupt.close()?
+    if outcome.is_good {
+        std.sys.Stdio.write_out(std.bytes.of_str("${outcome.text}\n").view_of())?
+        return 0
+    }
+    std.sys.Stdio.eprintln(outcome.text)
+    by_signal ?? (if by_key { 130 } else { 1 })
+}
+
+/// Signs in on a task of its own, and minds the terminal meanwhile. The second value is whether Ctrl+C came as a key.
+fn watch_sign_in(server: serum.mcp.Server, client: serum.mcp.Client, folder: str, environment: Vec<(str, str)>, seconds: u64, mut interrupt: Interrupt) -> (Outcome, bool) needs { Hands, serum.mcp.Desk, serum.mcp.Web, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let errands: std.sync.Channel<serum.mcp.Errand> = std.sync.Channel.unbounded()
+    let typed: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let done: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+    let token = interrupt.run.token()
+    let has_keys = false
+    let by_key = false
+    let line = TypedLine {}
+    let outcome = scope {
+        let task = fork {
+            let outcome = provide { serum.mcp.Person.Elsewhere(errands, typed) } { sign_in_steps(server, client, folder, environment, seconds, token) }
+            let _ = done.try_send(true)
+            outcome
+        }
+        while done.recv_timeout(LOGIN_LOOK_NS).is_err() {
+            interrupt.look()
+            // A second signal ends Serum at once, and the terminal must be itself again by then.
+            if interrupt.stopped {
+                hang_up(mut has_keys)
+            }
+            match errands.try_recv() {
+                .Ok(serum.mcp.Errand.Show { url }) => {
+                    std.sys.Stdio.eprintln("Sign in to MCP server \"${server.name}\" in your browser:\n$url")
+                    Hands.open_page(url)
+                    has_keys = Hands.take_keys()
+                    if has_keys {
+                        show_bit(PASTE_HINT)
+                    }
+                }
+                .Ok(serum.mcp.Errand.Done) => hang_up(mut has_keys),
+                .Err(_) => (),
+            }
+            if !has_keys {
+                continue
+            }
+            let .Some(keys) = Hands.typed() else {
+                let _ = typed.try_send("")
+                continue
+            }
+            let shown = ""
+            for character in keys.chars() {
+                let (key, echo) = line.take(one_character(character))
+                shown.push(echo)
+                match key {
+                    .More => (),
+                    .Enter => {
+                        let _ = typed.try_send(line.text.clone())
+                        line.text = ""
+                    }
+                    .Stop => {
+                        by_key = true
+                        let _ = typed.try_send("")
+                    }
+                }
+            }
+            show_bit(shown)
+        }
+        hang_up(mut has_keys)
+        task.join_ok()
+    }
+    std.sync.Channel.release(move errands)
+    std.sync.Channel.release(move typed)
+    std.sync.Channel.release(move done)
+    (outcome, by_key)
+}
+
+/// Gives the terminal back, if we have it.
+fn hang_up(mut has_keys: bool) needs { Hands, std.sys.Stdio } {
+    if has_keys {
+        has_keys = false
+        Hands.leave_keys()
+        std.sys.Stdio.eprintln("")
+    }
+}
+
+fn one_character(character: std.text.Char) -> str {
+    let text = ""
+    std.text.push_char(mut text, character)
+    text
+}
+
+/// Without ending the line. Nobody is there to hear of a terminal that has gone.
+fn show_bit(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(text).view_of()) catch { std.sys.IoError { .. } => () }
+}
+
+fn sign_in_steps(server: serum.mcp.Server, client: serum.mcp.Client, folder: str, environment: Vec<(str, str)>, seconds: u64, stop: std.tasks.CancelToken) -> Outcome needs { serum.mcp.Desk, serum.mcp.Person, serum.mcp.Web, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let name = server.name
+    let was_signed_in = !(client.saved_token() ?? "").is_empty()
+    // Connecting answers whether it needs a sign-in, and what for. An old login is renewed on the way.
+    let challenge = match count_tools(server, folder, environment, stop) {
+        .Ok(tools) => {
+            let text = if was_signed_in { "Already signed in to MCP server \"$name\" ($tools)." } else { "MCP server \"$name\" doesn't ask for a sign-in ($tools)." }
+            return Outcome { is_good: true, text }
+        }
+        .Err(serum.mcp.Failed { reason, why, challenge, .. }) => {
+            if reason != serum.mcp.Reason.SignIn {
+                return Outcome { is_good: false, text: "MCP server \"$name\" failed to connect: $why" }
+            }
+            challenge.clone()
+        }
+    }
+    client.sign_in(challenge, seconds * 1_000, stop) catch {
+        serum.mcp.GaveUp {} => return Outcome { is_good: false, text: "Sign-in to MCP server \"$name\" was cancelled or not completed within $seconds seconds." },
+        serum.mcp.Failed { why, .. } => return Outcome { is_good: false, text: "Sign-in to MCP server \"$name\" failed: $why" },
+    }
+    match count_tools(server, folder, environment, stop) {
+        .Ok(tools) => Outcome { is_good: true, text: "Signed in to MCP server \"$name\" ($tools)." },
+        .Err(serum.mcp.Failed { why, .. }) => Outcome { is_good: false, text: "Signed in, but MCP server \"$name\" failed to connect: $why" },
+    }
+}
+
+fn count_tools(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, stop: std.tasks.CancelToken) -> Result<str, serum.mcp.Failed> needs { serum.mcp.Web, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    try {
+        let c = serum.mcp.reach(server, folder, environment, .Some(stop))?
+        let tools = try c.tools(.Some(stop))
+        c.close(.Some(stop))
+        let count = tools?.len()
+        "$count tool${if count == 1 { "" } else { "s" }}"
+    }
+}

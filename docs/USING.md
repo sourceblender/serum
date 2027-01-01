@@ -314,6 +314,17 @@ serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum run --no-mcp "no servers at all"
 ```
 
+some servers want to know who you are. sign in once, in the browser:
+
+```sh
+serum mcp login tickets      # opens the page, and waits five minutes for you (--timeout 60 for one)
+serum mcp logout tickets
+```
+
+no browser on that machine? open the address on another one, and paste the address you end up at. the login is kept in
+`~/.serum/agent/mcp-auth.json`, readable by you only, and renewed by itself. if a provider gave you a client of your
+own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICKETS_SECRET", "scope": "read" }`.
+
 the first prompt waits up to ten seconds for a server to start. after that serum goes ahead without it and says so.
 a server runs as you, with your files. only add ones you trust.
 

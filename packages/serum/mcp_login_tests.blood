@@ -1,0 +1,149 @@
+/// Tests for `serum mcp login` and `logout` (pi `coding-agent/test/mcp-command.test.ts` and
+/// `suite/agent-session-mcp-oauth.test.ts`). Nothing here opens a browser or leaves this machine.
+namespace serum
+
+const LOGIN_FILE: str = r#"{"mcpServers":{
+"docs":{"url":"https://mcp.example.com/mcp"},
+"dark":{"url":"https://mcp.example.com/mcp","oauth":{"clientId":"wrong"}},
+"prog":{"command":"true"},
+"keyed":{"url":"https://mcp.example.com/mcp","headers":{"Authorization":"x"}}
+}}"#
+
+/// A server that wants to know who is there.
+layer serum.mcp.Web.Guarded: serum.mcp.Web needs { std.sys.Fs } {
+    fn ask(ask: serum.mcp.Ask, heard: std.sync.Channel<serum.mcp.Heard>, _stop: std.tasks.CancelToken) {
+        let _ = heard.send(guarded_answer(ask))
+    }
+
+    fn tell(_ask: serum.mcp.Ask, _stop: std.tasks.CancelToken) -> serum.mcp.Told {
+        serum.mcp.Told {}
+    }
+}
+
+fn guarded_answer(ask: serum.mcp.Ask) -> serum.mcp.Heard needs { std.sys.Fs } {
+    let token = if ask.client is .Some(client) { client.saved_token() ?? "" } else { "" }
+    if token != "good" {
+        return serum.mcp.Heard.Failed { failed: serum.mcp.Failed { reason: serum.mcp.Reason.SignIn, why: "the server wants you to sign in", challenge: "Bearer scope=\"read\"" } }
+    }
+    serum.mcp.Heard.Failed { failed: serum.mcp.Failed { reason: serum.mcp.Reason.Lost, why: "the line is dead" } }
+}
+
+layer serum.mcp.Desk.Simple: serum.mcp.Desk {
+    fn send(ask: serum.mcp.Ask, _stop: std.tasks.CancelToken) -> serum.mcp.Reply fails { serum.mcp.Failed } {
+        if ask.url.ends_with("/register") {
+            return serum.mcp.Reply { status: 201, body: r#"{"client_id":"c"}"# }
+        }
+        if ask.url.ends_with("/token") {
+            return if ask.body.contains("client_id=wrong") { serum.mcp.Reply { status: 400, body: r#"{"error":"invalid_grant"}"# } } else { serum.mcp.Reply { status: 200, body: r#"{"access_token":"good","token_type":"Bearer"}"# } }
+        }
+        serum.mcp.Reply { status: 404, body: "" }
+    }
+}
+
+/// Opens nothing, and types `keys` once. HOME and STATE stand for what the sign-in asked for. `done` hears what happens.
+layer Hands.Pretend(keys: str, done: std.sync.Channel<str>): Hands {
+    let left: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    fn open_page(url: str) {
+        let _ = done.send("open")
+        if (try std.url.parse(url)) is .Ok(parsed) {
+            let query = parsed.query ?? ""
+            let home = std.url.query_param(query, "redirect_uri") ?? ""
+            let state = std.url.query_param(query, "state") ?? ""
+            left.with { mut text => text = keys.replace("HOME", home).replace("STATE", state) }
+        }
+    }
+
+    fn take_keys() -> bool {
+        let _ = done.send("take")
+        !keys.is_empty()
+    }
+
+    fn typed() -> Option<str> {
+        let text = left.with { mut text => std.mem.take(mut text) }
+        if text == "END" { .None } else { .Some(text) }
+    }
+
+    fn leave_keys() {
+        let _ = done.send("leave")
+    }
+}
+
+/// How signing in to `name` goes when someone types `keys`: what is said, whether Ctrl+C came as a key, and what
+/// happened to the terminal.
+fn login_with(name: str, keys: str, home: str, seconds: u64 = 5) -> str needs { std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(home, "mcp.json"), LOGIN_FILE)?
+    let (server, client) = match server_to_sign_in(name, users_servers(home), []) {
+        .Ok(both) => both.clone(),
+        .Err(why) => return why.clone(),
+    }
+    let source = std.tasks.CancelSource.new()
+    defer source.close()
+    let interrupt = Interrupt.watch(StopOn.Token { token: source.token() })?
+    let done: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let (outcome, by_key) = provide { serum.mcp.Web.Guarded, serum.mcp.Desk.Simple, Hands.Pretend(keys, done) } {
+        watch_sign_in(server, client, "/", [], seconds, mut interrupt)
+    }
+    let steps = std.text.join(std.sync.Channel.into_vec(move done), " ")
+    let _ = interrupt.close()?
+    "${outcome.text} [${outcome.is_good} $by_key $steps]"
+}
+
+test "signing in says how it went and gives the terminal back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-login")?
+        defer { let _ = try home.close() }
+        let gave_up = "Sign-in to MCP server \"docs\" was cancelled or not completed within 5 seconds."
+        let cases: Vec<(str, str, str)> = [
+            ("docs", "\r", "$gave_up [false false open take leave]"),
+            ("docs", "\u{3}", "$gave_up [false true open take leave]"),
+            ("docs", "\u{4}", "$gave_up [false true open take leave]"),
+            ("docs", "END", "$gave_up [false false open take leave]"),
+            ("docs", "hello\r", "Sign-in to MCP server \"docs\" failed: that isn't the whole address the browser was sent to [false false open take leave]"),
+            ("dark", "HOME?code=x&state=STATE\r", "Sign-in to MCP server \"dark\" failed: invalid_grant [false false open take leave]"),
+            // It is signed in by then, whatever the server does next.
+            ("docs", "ab\u{7f}\u{7f}HOME?code=x&state=STATE\r", "Signed in, but MCP server \"docs\" failed to connect: the line is dead [false false open take leave]"),
+            ("docs", "", "MCP server \"docs\" failed to connect: the line is dead [false false ]"),
+        ]
+        for (name, keys, want) in cases {
+            std.test.assert_eq_str(keys, login_with(name, keys, home.path())?, want)
+        }
+        // Nobody at a terminal: only the browser can help.
+        std.test.assert_eq_str("", login_with("dark", "", home.path(), 1)?, "Sign-in to MCP server \"dark\" was cancelled or not completed within 1 seconds. [false false open take]")
+    }
+}
+
+test "only servers that can be signed in to are, and a slip gets a hint" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-login")?
+        defer { let _ = try home.close() }
+        let cases: Vec<(str, str)> = [
+            ("dosc", "No MCP server named \"dosc\". Did you mean \"docs\"? Configured: docs, dark, prog, keyed."),
+            ("nothing", "No MCP server named \"nothing\". Configured: docs, dark, prog, keyed."),
+            ("prog", "MCP server \"prog\" does not use OAuth. Only HTTP servers without an Authorization header do."),
+            ("keyed", "MCP server \"keyed\" does not use OAuth. Only HTTP servers without an Authorization header do."),
+        ]
+        for (name, want) in cases {
+            std.test.assert_eq_str(name, login_with(name, "", home.path())?, want)
+        }
+        assert server_to_sign_in("x", serum.mcp.Servers {}, []) is .Err(why) && why == "No MCP server named \"x\". Configured: none."
+        // Out again, with nothing there and with a login.
+        assert sign_out_of("docs", home.path())? == 0 && sign_out_of("dosc", home.path())? == 1
+        let _ = login_with("docs", "HOME?code=x&state=STATE\r", home.path())?
+        let saved = std.path.join(home.path(), "mcp-auth.json")
+        assert std.sys.Fs.read_text(saved)?.contains("good")
+        assert sign_out_of("docs", home.path())? == 0 && !std.sys.Fs.read_text(saved)?.contains("good")
+    }
+}
+
+test "a line is typed key by key" {
+    let line = TypedLine {}
+    let shown = ""
+    for character in ["a", "é", "\u{7f}", "\u{1b}", "b", "\u{4}"].to_vec() {
+        let (key, echo) = line.take(character)
+        assert key is .More
+        shown.push(echo)
+    }
+    assert line.text == "ab" && shown == "aé\u{8} \u{8}b"
+    assert line.take("\r").0 is .Enter && line.take("\n").0 is .Enter && line.take("\u{3}").0 is .Stop
+}

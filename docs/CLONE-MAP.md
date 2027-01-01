@@ -741,4 +741,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
     one. pi sends it over plain HTTP as well, and goes by the error in the answer whatever the status.
   - There are no Client ID Metadata Documents. pi's say who pi is, and pi under another name doesn't use
     them either.
-  Not here yet: signing in itself (`serum mcp login` and `logout`).
+- 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
+  login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
+  Different on purpose:
+  - Nothing is saved before the sign-in worked, except that a client the service no longer knows is forgotten. In pi the
+    client, the state and the verifier are in the login file while the browser is open, and an old login can be lost to
+    a sign-in that was given up.
+  - The page in the browser says how it went, after the code was exchanged. pi says "complete" before that.
+  - A visitor with the wrong state is turned away and the wait goes on, also for a refusal.
+  - The pasted address is read key by key. A terminal hands over 1,024 characters of a line at most, and addresses can be
+    longer.
+  - When a server answers without a sign-in, `login` says so instead of "already signed in".
+  - Only `http` and `https` addresses are opened.
+  Not here yet: `-l` for the servers of a project, signing in from `/mcp`, and sending the key of one of Serum's own
+  logins (`auth`).
