@@ -18,7 +18,7 @@ See [README.md](README.md) for how to read and update a row.
 | M8 | todo | When the preferred callback port is taken, sign-in falls back to a free port (Anthropic) or to the pasted URL (Codex) | - | ai/anthropic-oauth, ai/openai-codex-oauth | - |
 | M9 | todo | Device-code sign-in shows a code, polls until approval, honours slow_down and stops on expiry, denial or cancel | subscriptions.md:12 | ai/oauth-device-code, ai/kimi-coding-oauth, ai/xai-oauth, ai/github-copilot-oauth | - |
 | M10 | todo | Pressing Enter in the device-code dialog opens the login URL and copies the code; a provider can disable either action | custom-provider.md:126 | ca/login-dialog-device-code | - |
-| M11 | todo | A key in the login dialog copies the sign-in URL to the clipboard | - | ca/auth-url-copy | - |
+| M11 | matched | A key in the login dialog copies the sign-in URL to the clipboard | - | ca/auth-url-copy | OpenRouter's sign-in side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; an MCP server's in `clipboard_paste_tests.blood`. |
 | M12 | matched | Sign-in only opens http(s) URLs and strips control characters from displayed URLs | - | ca/login-dialog-device-code, ai/github-copilot-oauth, ai/xai-oauth | `mcp_login_tests` |
 | M13 | matched | OAuth credentials are refreshed automatically before they expire, and concurrent refreshes are serialised so a rotated token is used once | subscriptions.md:12 | ai/models-runtime, ai/oauth-auth, ca/auth-storage | `packages/serum/account_tokens_tests.blood`, three at a time |
 | M14 | matched | A failed OAuth refresh keeps the stored credential and reports an error instead of falling back to an environment key | - | ai/models-runtime, ca/auth-storage | `packages/serum/account_tokens_tests.blood`; both programs with a made-up login |
@@ -428,7 +428,7 @@ See [README.md](README.md) for how to read and update a row.
 | M338 | matched | A temperature option softens classification probabilities without changing the answer | llama-cpp.md:128 | ai/llama-cpp-classify | side by side with pi; `ai/llama_decisions_tests`; an extension sets it in `extension_models_tests` |
 | M339 | matched | All questions of a request share one prompt prefix so the server's cache is reused | llama-cpp.md:128 | ai/llama-cpp-classify | `ai/llama_decisions_tests`: the prompts are pi's |
 | M340 | matched | An unreachable router is reported with the server address and the cause | llama-cpp.md:137 | ca/llama-extension | `llama_tests` |
-| M341 | todo | The llama.cpp provider and /llama can be disabled in pi config or with "-builtin:llama.cpp" | llama-cpp.md:137 | ca/package-manager, ca/resource-loader | `-builtin:llama.cpp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; the `pi config` screen (C145) and `/llama` aren't there yet |
+| M341 | todo | The llama.cpp provider and /llama can be disabled in pi config or with "-builtin:llama.cpp" | llama-cpp.md:137 | ca/package-manager, ca/resource-loader | `-builtin:llama.cpp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; `serum config`: `config_screen_tests "serum config: each file goes on and off in settings as in pi"`; `/llama` isn't there yet |
 | M342 | matched | A router preset's section name is the model ID in /model, for example from an NVIDIA RTX recipe | nvidia-rtx-llama-cpp.md:92, nvidia-rtx-llama-cpp.md:14, nvidia-rtx-llama-cpp.md:80 | - | `llama_tests` |
 
 ## Mcp config
@@ -478,7 +478,7 @@ See [README.md](README.md) for how to read and update a row.
 | M378 | matched | --no-mcp disables MCP for one run | mcp.md:218, mcp.md:293 | ca/args | Serum: `serum/mcp_talk_tests.blood` |
 | M379 | todo | Extensions add servers for the session with pi.registerMcpServer(); a mcp.json server of the same name wins | mcp.md:287 | ca/suite/agent-session-mcp | relies on running TypeScript |
 | M380 | matched | An extension that registers /mcp replaces the built-in MCP support in sessions | mcp.md:293 | ca/resource-loader | `built_ins_tests "a conversation has those that are on, and makes room for an extension's"` |
-| M381 | todo | Built-in MCP can be disabled in pi config or with "-builtin:mcp" | mcp.md:293 | ca/resource-loader, ca/package-manager | `-builtin:mcp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; the `pi config` screen is C145 |
+| M381 | matched | Built-in MCP can be disabled in pi config or with "-builtin:mcp" | mcp.md:293 | ca/resource-loader, ca/package-manager | `-builtin:mcp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; `serum config`: `config_screen_tests "serum config: each file goes on and off in settings as in pi"` |
 | M382 | matched | An extension's own codemode or tool_search replaces the built-in and is used for MCP when it declares reachesTools | mcp.md:293 | ca/suite/agent-session-mcp | one that does not declare it is just a tool, and MCP tools are out of reach then |
 | M383 | todo | SDK sessions get MCP only when the MCP, codemode and tool-search extensions are added | mcp.md:299 | - | in-process TypeScript SDK |
 

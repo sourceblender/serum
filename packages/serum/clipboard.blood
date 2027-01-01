@@ -1,0 +1,303 @@
+/// serum — the system clipboard (pi `utils/clipboard.ts`, `clipboard-command.ts`, `clipboard-image.ts` and `wsl.ts`).
+///
+/// It goes through the programs of the system. Pi has a native module on macOS; there `osascript` reads the same pasteboard
+/// with the same calls. Adapted from pi-blood clipboard.blood at 29ad5c4 (MIT).
+namespace serum
+
+/// More than this in base64 isn't sent to the terminal: 100,000 characters.
+const MAX_OSC52_BYTES: u64 = 75000
+const MAX_CLIPBOARD_BYTES: u64 = 52428800
+const CLIPBOARD_LOOK_NS: u64 = 50_000_000
+
+/// Runs the programs that have the clipboard.
+service ClipboardPrograms {
+    /// What `name` printed. `None` when it's missing, fails, takes longer or prints more than 50 MiB.
+    fn run(name: str, args: Vec<str>, input: Option<str>, timeout_ms: u64) -> Option<Vec<u8>>;
+}
+
+/// Each runs from `/` in a process group of its own, so one that stays to own the selection holds no folder and isn't
+/// stopped with Serum. Once `over` is cancelled nobody waits any more.
+layer ClipboardPrograms.Live(over: Option<std.tasks.CancelToken>): ClipboardPrograms needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    fn run(name: str, args: Vec<str>, input: Option<str>, timeout_ms: u64) -> Option<Vec<u8>> {
+        let command = std.sys.command(name)
+        command.args = args.clone()
+        command.cwd = "/"
+        command.timeout_ns = timeout_ms * 1_000_000
+        // A writer that stays would hold the pipe open.
+        let options = std.sys.SpawnOptions { stdout: if input.is_some() { .Null } else { .Capture }, stderr: .Null, own_group: true, ..std.sys.SpawnOptions.piped() }
+        let deadline = std.sys.Clock.now() + command.timeout_ns
+        let child = std.sys.spawn_io(command, options) ?? return .None
+        // It may be done before it has read everything.
+        if input is .Some(text) { let _ = try child.write_all(std.bytes.of_str(text)) }
+        child.close_stdin()
+        let out = std.bytes.Bytes.new()
+        let open = input.is_none()
+        loop {
+            let now = std.sys.Clock.now()
+            let given_up = over is .Some(token) && token.is_cancelled()
+            if given_up || now >= deadline || out.len() > MAX_CLIPBOARD_BYTES {
+                std.sys.IoChild.abort(move child)
+                return .None
+            }
+            let slice = std.num.min<u64>(deadline - now, CLIPBOARD_LOOK_NS)
+            if open {
+                match try child.read_stdout_within(mut out, slice) {
+                    .Ok(got) => if got == 0 { open = false },
+                    .Err(error) => if !(error.kind is .TimedOut) { open = false },
+                }
+            } else {
+                let .Some(status) = child.wait_within(slice) ?? .None else { continue }
+                let _ = try std.sys.IoChild.close_exit(move child)
+                return if status is .Code { code: 0 } { .Some(std.bytes.Bytes.into_vec(move out)) } else { .None }
+            }
+        }
+    }
+}
+
+fn has_env(name: str) -> bool needs { std.sys.Env } {
+    !(std.sys.Env.var(name) ?? "").is_empty()
+}
+
+/// Whether this is Linux inside Windows. What a service started there doesn't have the variables (pi `isWSL`).
+fn is_wsl(macos: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if macos { return false }
+    if has_env("WSL_DISTRO_NAME") || has_env("WSL_INTEROP") || has_env("WSLENV") { return true }
+    let release = std.text.lower(std.sys.Fs.read_text("/proc/version") ?? "")
+    release.contains("microsoft") || release.contains("wsl")
+}
+
+/// Puts `text` on the clipboard. Gives what went wrong, if something did.
+fn copy_text(text: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    provide { ClipboardPrograms.Live(.None) } { copy_on(std.os.macos(), text) }
+}
+
+fn copy_on(macos: bool, text: str) -> Option<str> needs { ClipboardPrograms, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random } {
+    let (wayland, x11, termux) = (has_env("WAYLAND_DISPLAY"), has_env("DISPLAY"), has_env("TERMUX_VERSION"))
+    let copied = if macos {
+        // Without a locale it would take UTF-8 for something else.
+        writes_clipboard("/usr/bin/env", ["LC_ALL=en_US.UTF-8", "pbcopy"], text)
+    } else {
+        termux && writes_clipboard("termux-clipboard-set", [], text)
+            || wayland && writes_clipboard("wl-copy", ["-t", "text/plain"], text)
+            || x11 && (writes_clipboard("xclip", ["-selection", "clipboard"], text) || writes_clipboard("xsel", ["--clipboard", "--input"], text))
+    }
+    let sent = false
+    if !copied && is_wsl(macos) {
+        // Windows Terminal knows OSC 52, and PowerShell is slow.
+        sent = has_env("WT_SESSION") && send_osc52(text)
+        copied = sent || copy_to_windows(text)
+    }
+    let remote = has_env("SSH_CONNECTION") || has_env("SSH_CLIENT") || has_env("MOSH_CONNECTION") || std.sys.Env.var("PI_CLIPBOARD_OSC52") == .Some("1")
+    // Nobody says whether the terminal took it. With a display a failure is told; without one this is the only way.
+    let headless = !macos && !wayland && !x11 && !termux
+    if !sent && (remote || !copied && headless) {
+        if send_osc52(text) { copied = true }
+        else if !copied && text.len() > MAX_OSC52_BYTES { return .Some("Clipboard unavailable: text exceeds the OSC 52 size limit") }
+    }
+    if copied { return .None }
+    if termux { return .Some("Clipboard unavailable: install the Termux:API app and `termux-api` package") }
+    if !macos && wayland { return .Some("Clipboard unavailable: install `wl-clipboard` (`wl-copy`) or check Wayland access") }
+    if !macos && x11 { return .Some("Clipboard unavailable: install `xclip` or `xsel`, or check X11 access") }
+    .Some("Clipboard unavailable")
+}
+
+fn writes_clipboard(name: str, args: Vec<str>, text: str) -> bool needs { ClipboardPrograms } {
+    ClipboardPrograms.run(name, args, .Some(text.clone()), 5000).is_some()
+}
+
+/// Asks the terminal to take it. False when it's too long, or can't be written.
+fn send_osc52(text: str) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if text.len() > MAX_OSC52_BYTES { return false }
+    let encoded = std.bytes.Bytes.new()
+    terminal.write_clipboard_target(mut encoded, .Clipboard, std.bytes.of_str(text).view_of(), terminal.caps_from_env().mux)
+        && (std.sys.Stdio.write_out_or_broken_pipe(encoded.view_of()) ?? false)
+}
+
+/// A new file that only its owner can read, in the folder for such. Empty when that doesn't work.
+fn clipboard_file(bytes: [u8], ending: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let folder = std.sys.Env.var("TMPDIR") ?? ""
+    let id = std.Uuid.v4() catch { std.os.Errno { .. } => return "" }
+    let path = std.path.join(if folder.is_empty() { "/tmp" } else { folder }, "serum-clipboard-$id.$ending")
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 0o600) ?? return ""
+    let written = try std.sys.Fs.write_all(file, bytes)
+    std.sys.Fs.close_quiet(move file)
+    if written.is_err() {
+        let _ = try std.sys.Fs.remove(path)
+        return ""
+    }
+    path
+}
+
+/// What Windows calls `path`, for a string in single quotes. Empty when it has no name for it.
+fn windows_path(path: str) -> str needs { ClipboardPrograms } {
+    let named = ClipboardPrograms.run("wslpath", ["-w", path.clone()], .None, 1000) ?? return ""
+    std.text.from_utf8_lossy(named).trim().replace("'", "''")
+}
+
+fn powershell(script: str) -> Option<Vec<u8>> needs { ClipboardPrograms } {
+    ClipboardPrograms.run("powershell.exe", ["-NoProfile", "-Command", script.clone()], .None, 5000)
+}
+
+/// PowerShell reads the text from a file. What comes by a pipe it takes for the console's code page.
+fn copy_to_windows(text: str) -> bool needs { ClipboardPrograms, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let file = clipboard_file(std.bytes.of_str(text), "txt")
+    if file.is_empty() { return false }
+    let path = windows_path(file)
+    let done = !path.is_empty() && powershell("Set-Clipboard -Value ([System.IO.File]::ReadAllText('$path', [System.Text.Encoding]::UTF8))").is_some()
+    let _ = try std.sys.Fs.remove(file)
+    done
+}
+
+struct ClipboardPicture {
+    bytes: Vec<u8>,
+    mime_type: str,
+}
+
+/// What Ctrl+V finds.
+enum ClipboardFind {
+    /// Files copied in a file manager. Only macOS tells of them.
+    Files(Vec<str>),
+    Picture(ClipboardPicture),
+    /// May be empty.
+    Text(str),
+    Failed(str),
+}
+
+/// Reads files, else a picture, else text, as `NSPasteboard` has them (pi `native/darwin/src/darwin-platform.m`).
+const READ_PASTEBOARD: str = r#"ObjC.import('AppKit');
+function run() {
+  const board = $.NSPasteboard.generalPasteboard;
+  const only = $.NSDictionary.dictionaryWithObjectForKey(true, $.NSPasteboardURLReadingFileURLsOnlyKey);
+  const urls = board.readObjectsForClassesOptions($.NSArray.arrayWithObject($.NSURL), only);
+  const files = [];
+  for (let at = 0; at < (urls.isNil() ? 0 : urls.count); at++) files.push(ObjC.unwrap(urls.objectAtIndex(at).filePathURL.path));
+  if (files.length) return JSON.stringify({ files });
+  const words = board.stringForType('public.utf8-plain-text');
+  const text = words.isNil() ? '' : ObjC.unwrap(words);
+  if (!board.availableTypeFromArray($(['public.png', 'public.tiff'])).isNil()) {
+    let png = board.dataForType('public.png');
+    if (png.isNil()) {
+      const image = $.NSImage.alloc.initWithPasteboard(board);
+      const tiff = image.isNil() ? image : image.TIFFRepresentation;
+      if (!tiff.isNil()) png = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+    }
+    return JSON.stringify(png.isNil() ? { failed: 'Clipboard does not contain an image' } : { text, png: ObjC.unwrap(png.base64EncodedStringWithOptions(0)) });
+  }
+  return JSON.stringify({ text });
+}"#
+
+fn read_clipboard(macos: bool) -> ClipboardFind needs { ClipboardPrograms, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if has_env("TERMUX_VERSION") { return .Text(clipboard_text()) }
+    if macos { return read_pasteboard() }
+    if clipboard_picture() is .Some(found) && sendable(found) is .Some(picture) { return .Picture(picture) }
+    .Text(clipboard_text())
+}
+
+/// In a format that models take. Windows and some Linux programs give BMP, which becomes PNG.
+fn sendable(picture: ClipboardPicture) -> Option<ClipboardPicture> {
+    if extension_for(picture.mime_type).is_some() { return .Some(picture.clone()) }
+    let .Some(png) = serum.tools.as_png(picture.bytes) else { return .None }
+    .Some(ClipboardPicture { bytes: png, mime_type: "image/png" })
+}
+
+fn read_pasteboard() -> ClipboardFind needs { ClipboardPrograms } {
+    let printed = ClipboardPrograms.run("osascript", ["-l", "JavaScript", "-e", READ_PASTEBOARD], .None, 5000) ?? return .Failed("the clipboard can't be read")
+    let answer = std.json.Value.parse(std.text.from_utf8_lossy(printed).trim()) ?? return .Failed("the clipboard can't be read")
+    if answer.get_view("files") is .Some(files) {
+        let paths: Vec<str> = []
+        for at in 0..files.len() {
+            if files.at_view(at) is .Some(one) && one.as_str() is .Some(path) { paths.push(path.clone()) }
+        }
+        return .Files(paths)
+    }
+    if serum.ai.field_text(answer, "failed") is .Some(why) { return .Failed(why) }
+    if serum.ai.field_text(answer, "png") is .Some(data) {
+        let bytes = serum.mcp.bytes_of(data)
+        if sendable(ClipboardPicture { mime_type: serum.tools.image_type(bytes) ?? "application/octet-stream", bytes }) is .Some(picture) { return .Picture(picture) }
+    }
+    .Text(serum.ai.field_text(answer, "text") ?? "")
+}
+
+/// The text, or nothing. An empty answer is one too: what X11 still has from before is not asked then.
+fn clipboard_text() -> str needs { ClipboardPrograms, std.sys.Env } {
+    let ways: Vec<(str, Vec<str>)> = []
+    if has_env("TERMUX_VERSION") { ways.push(("termux-clipboard-get", [])) }
+    if has_env("WAYLAND_DISPLAY") { ways.push(("wl-paste", ["--no-newline", "--type", "text"])) }
+    if has_env("DISPLAY") {
+        ways.push(("xclip", ["-selection", "clipboard", "-out"]))
+        ways.push(("xsel", ["--clipboard", "--output"]))
+    }
+    for (name, args) in ways {
+        if ClipboardPrograms.run(name, args, .None, 5000) is .Some(text) { return std.text.from_utf8_lossy(text) }
+    }
+    ""
+}
+
+/// What one program knows of a picture.
+enum PictureAnswer {
+    Broken,
+    Nothing,
+    Picture(ClipboardPicture),
+}
+
+fn clipboard_picture() -> Option<ClipboardPicture> needs { ClipboardPrograms, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let wsl = is_wsl(false)
+    let answer = PictureAnswer.Broken
+    if has_env("WAYLAND_DISPLAY") || std.sys.Env.var("XDG_SESSION_TYPE") == .Some("wayland") || wsl {
+        answer = offered_picture("wl-paste", ["--list-types"], ["--type", "", "--no-newline"], 1)
+    }
+    if answer is .Broken {
+        answer = offered_picture("xclip", ["-selection", "clipboard", "-t", "TARGETS", "-o"], ["-selection", "clipboard", "-t", "", "-o"], 3)
+    }
+    if answer is .Picture(picture) { return .Some(picture.clone()) }
+    // Linux doesn't get the screenshots of Windows.
+    if wsl { windows_picture() } else { .None }
+}
+
+/// Asks `name` for the types there are, and for the best of them in place of `args[at]`.
+fn offered_picture(name: str, list: Vec<str>, args: Vec<str>, at: u64) -> PictureAnswer needs { ClipboardPrograms } {
+    let listed = ClipboardPrograms.run(name, list, .None, 1000) ?? return .Broken
+    let types = std.text.from_utf8_lossy(listed).lines().map({ line => line.trim() }).filter({ line => !line.is_empty() })
+    let .Some(chosen) = preferred_picture(types) else { return .Nothing }
+    let wanted = args.clone()
+    wanted[at] = chosen.clone()
+    let bytes = ClipboardPrograms.run(name, wanted, .None, 3000) ?? return .Broken
+    if bytes.is_empty() { .Nothing } else { .Picture(ClipboardPicture { bytes, mime_type: base_type(chosen) }) }
+}
+
+fn preferred_picture(types: Vec<str>) -> Option<str> {
+    for wanted in ["image/png", "image/jpeg", "image/webp", "image/gif", "image/"] {
+        for one in types {
+            if base_type(one) == wanted || wanted == "image/" && base_type(one).starts_with(wanted) { return .Some(one.clone()) }
+        }
+    }
+    .None
+}
+
+fn base_type(mime_type: str) -> str {
+    std.text.lower(mime_type.split(";")[0].trim())
+}
+
+fn extension_for(mime_type: str) -> Option<str> {
+    match mime_type {
+        "image/png" => .Some("png"),
+        "image/jpeg" => .Some("jpg"),
+        "image/webp" => .Some("webp"),
+        "image/gif" => .Some("gif"),
+        _ => .None,
+    }
+}
+
+fn windows_picture() -> Option<ClipboardPicture> needs { ClipboardPrograms, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    // It's there and ours before PowerShell fills it: others can write to that folder too.
+    let file = clipboard_file([], "png")
+    if file.is_empty() { return .None }
+    let path = windows_path(file)
+    let bytes: Vec<u8> = []
+    if !path.is_empty() {
+        let said = powershell("Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $$path = '$path'; $$img = [System.Windows.Forms.Clipboard]::GetImage(); if ($$img) { $$img.Save($$path, [System.Drawing.Imaging.ImageFormat]::Png); Write-Output 'ok' } else { Write-Output 'empty' }")
+        if said is .Some(word) && std.text.from_utf8_lossy(word).trim() == "ok" { bytes = std.sys.Fs.read(file) ?? [] }
+    }
+    let _ = try std.sys.Fs.remove(file)
+    if bytes.is_empty() { .None } else { .Some(ClipboardPicture { bytes, mime_type: "image/png" }) }
+}
