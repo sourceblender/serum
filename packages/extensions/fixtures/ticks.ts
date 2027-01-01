@@ -9,7 +9,8 @@ export default function (pi: any) {
 			const { stdout } = await pi.exec("echo", ["by itself"]);
 			pi.registerTool({ name: "ticked", description: stdout.trim(), parameters: { type: "object", properties: {} }, async execute() { return { content: [] }; } });
 			console.log("ticked");
-			writeFileSync("FOLDER/ticked", "");
+			// Serum passes the line on after the next timer, so the file comes with the one after that.
+			setTimeout(() => setTimeout(() => writeFileSync("FOLDER/ticked", ""), 1), 1);
 		}, 5);
 		setTimeout(() => { throw new Error("out of step"); }, 1);
 		setTimeout(async () => { throw new Error("out of reach"); }, 2);
