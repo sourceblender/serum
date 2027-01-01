@@ -553,8 +553,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     extension starts after that, to clean up, isn't hurried.
   - Timers and programs also go on between the calls (`Extensions.keep_going`): while the model answers, and while the
     chat or `--mode rpc` waits for a prompt. Different: Serum looks every 10 ms while one is pending, and every 50 ms
-    otherwise, so a timer can be that late. What goes wrong in one is reported, and again only when it changes. What
-    a timer adds to the conversation between two prompts is saved with the next one, and a message from there can't start
+    otherwise, so a timer can be that late. An error in
+    one is reported, and Serum goes on. pi ends with it. What a timer adds to the conversation between two prompts is saved with the next one, and a message from there can't start
     an answer yet.
   - The conversation (pi `session-manager.ts`): extensions have a copy in the VM, because pi's calls answer at once.
     Serum sends what is new before they run, and saves what they add while they still run. What handlers, tools and commands see, and the saved

@@ -13,5 +13,6 @@ export default function (pi: any) {
 			writeFileSync(`${homedir()}/ticked`, "");
 		}, 5);
 		setTimeout(() => { throw new Error("out of step"); }, 1);
+		setTimeout(async () => { throw new Error("out of reach"); }, 2);
 	});
 }
