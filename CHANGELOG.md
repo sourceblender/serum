@@ -68,7 +68,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Fixed
 
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
-  A missing entry no longer makes a partial selection count as all models.
+  A missing entry no longer makes a partial selection count as all models. Enabling every available model
+  lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
 
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
   order, so `codex52` can find `gpt-5.2-codex`.
