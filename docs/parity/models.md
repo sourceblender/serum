@@ -20,16 +20,16 @@ See [README.md](README.md) for how to read and update a row.
 | M10 | todo | Pressing Enter in the device-code dialog opens the login URL and copies the code; a provider can disable either action | custom-provider.md:126 | ca/login-dialog-device-code | - |
 | M11 | todo | A key in the login dialog copies the sign-in URL to the clipboard | - | ca/auth-url-copy | - |
 | M12 | matched | Sign-in only opens http(s) URLs and strips control characters from displayed URLs | - | ca/login-dialog-device-code, ai/github-copilot-oauth, ai/xai-oauth | `mcp_login_tests` |
-| M13 | todo | OAuth credentials are refreshed automatically before they expire, and concurrent refreshes are serialised so a rotated token is used once | subscriptions.md:12 | ai/models-runtime, ai/oauth-auth, ca/auth-storage | - |
-| M14 | todo | A failed OAuth refresh keeps the stored credential and reports an error instead of falling back to an environment key | - | ai/models-runtime, ca/auth-storage | packages/ai/README.md, Credential Store |
-| M15 | todo | Shutting down or replacing a session waits until an OAuth refresh in flight has been saved | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | - |
+| M13 | matched | OAuth credentials are refreshed automatically before they expire, and concurrent refreshes are serialised so a rotated token is used once | subscriptions.md:12 | ai/models-runtime, ai/oauth-auth, ca/auth-storage | `packages/serum/account_tokens_tests.blood`, three at a time |
+| M14 | matched | A failed OAuth refresh keeps the stored credential and reports an error instead of falling back to an environment key | - | ai/models-runtime, ca/auth-storage | `packages/serum/account_tokens_tests.blood`; both programs with a made-up login |
+| M15 | matched | Shutting down or replacing a session waits until an OAuth refresh in flight has been saved | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | `packages/serum/account_tokens_tests.blood`: a stop during a renewal |
 | M16 | todo | After login Pi refreshes the catalog (at most 15 seconds) and selects a suitable model, preferring a saved choice | - | ca/suite/regressions/7027-credential-refresh-hang | - |
 | M17 | todo | /logout removes the stored credential only; environment variables, models.json auth and provider-side access stay | providers.md:12, models.md:17, subscriptions.md:12 | ca/auth-logout, ai/models-runtime | - |
 | M18 | matched | pi auth login <provider> signs in from the shell and requires an interactive terminal | - | ca/auth-login, ca/auth-terminal | `auth_login_tests`; command documented in cli.md (other lane) |
 | M19 | matched | pi auth login --no-browser uses a sign-in method that opens no browser; --api-key stores an API key instead | - | ca/auth-login | `auth_login_tests` |
 | M20 | matched | pi auth logout <provider> removes one stored credential and succeeds when nothing is stored | - | ca/auth-logout | `auth_login_tests` |
-| M21 | matched | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | `auth_check_tests`; nothing to refresh yet |
-| M22 | todo | Credential print commands output the resolved API key or bearer token, refreshing expired OAuth first | - | ca/credential-print | prints secrets by design |
+| M21 | matched | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | `auth_check_tests`, `chatgpt_login_tests` |
+| M22 | matched | Credential print commands output the resolved API key or bearer token, refreshing expired OAuth first | - | ca/credential-print | `auth_check_tests`, `chatgpt_login_tests`; prints secrets by design |
 
 ## Credentials
 
@@ -58,7 +58,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M39 | different | Provider anthropic: API key (ANTHROPIC_API_KEY), or browser sign-in with a Claude Pro/Max plan | providers.md:22 | ai/env-api-keys, ai/anthropic-oauth, ai/oauth-auth, ai/stream | needs an account; plan sign-in is absent from subscriptions.md (packages/ai/README.md, OAuth Providers); API keys work. Serum refuses a Claude plan's tokens and says to set an API key: they only work for an app posing as Claude Code |
 | M40 | matched | Provider ant-ling: API key (ANT_LING_API_KEY) | providers.md:22 | ai/stream, ai/openai-completions-tool-choice | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
-| M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | the key works; the sign-in is missing |
+| M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | built; the browser request and a pretended answer are checked, but nobody with a ChatGPT plan has signed in and asked a model yet |
 | M42 | todo | Provider openai-codex: ChatGPT sign-in only, by browser or device code, no API key | subscriptions.md:45, subscriptions.md:28 | ai/openai-codex-oauth, ai/openai-codex-stream, ai/stream | needs a ChatGPT plan |
 | M43 | matched | Provider azure: API key (AZURE_OPENAI_API_KEY) plus AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME | providers.md:142 | ai/azure-openai-base-url, ai/azure-openai-completions | needs an account; formerly azure-openai-responses; Serum: `ai/azure_tests.blood` |
 | M44 | matched | Provider amazon-bedrock: bearer token, AWS profile, IAM keys or the ambient AWS credential chain | providers.md:182 | ai/bedrock-credentials, ai/bedrock-models, ai/providers | needs an AWS account |
@@ -142,7 +142,7 @@ See [README.md](README.md) for how to read and update a row.
 | M117 | todo | Cloudflare: requests can go through a Workers AI binding's fetch instead of the network | - | ai/cloudflare-ai-binding | Workers runtime only |
 | M118 | matched | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | Serum: `serum/run_model_tests.blood` |
 | M119 | matched | Vertex: GOOGLE_APPLICATION_CREDENTIALS selects a service-account key file | providers.md:231 | - | Serum: `ai/vertex_tests.blood`; no real account tried |
-| M120 | todo | OpenAI: a ChatGPT sign-in hides decision models and links to ChatGPT usage when a plan limit is hit | subscriptions.md:45, models.md:158 | ai/classifier-models, ai/openai-responses-usage-limit | - |
+| M120 | matched | OpenAI: a ChatGPT sign-in hides decision models and links to ChatGPT usage when a plan limit is hit | subscriptions.md:45, models.md:158 | ai/classifier-models, ai/openai-responses-usage-limit | `packages/serum/chatgpt_login_tests.blood`; the link: `packages/ai/retry_tests.blood` |
 | M121 | matched | OpenAI: request fields the ChatGPT sign-in rejects are left out | - | ai/openai-responses-chatgpt-sign-in | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M122 | todo | GitHub Copilot: sign-in asks for an optional GitHub Enterprise domain | subscriptions.md:54 | ai/oauth-auth | test covers the domain's use, not the prompt |
 | M123 | todo | GitHub Copilot: the model list follows the models the account's plan enables | subscriptions.md:54, models.md:158 | ai/github-copilot-oauth, ca/model-registry | - |
@@ -643,7 +643,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M499 | matched | A tool can prefer or require strict schemas; prefer falls back and require fails when unsupported | - | ai/constrained-sampling, ai/anthropic-strict-tool-schema, ca/builtin-tool-strict-mode | packages/ai/README.md, Constrained Sampling for Tools; 1392 requests of pi's, `packages/ai/strict_tests.blood` |
 | M500 | matched | When a provider rejects a strict tool, Pi retries once non-strict and remembers it for the session | - | ai/anthropic-strict-tool-fallback, ai/bedrock-strict-tool-fallback, ai/strict-tool-rejections | `packages/ai/strict_tests.blood`, `packages/serum/strict_tools_tests.blood`, and run beside pi 1.12.0 |
-| M501 | todo | A caller can force or forbid tool use with a tool choice | - | ai/azure-openai-tool-choice, ai/openai-completions-tool-choice | - |
+| M501 | matched | A caller can force or forbid tool use with a tool choice | - | ai/azure-openai-tool-choice, ai/openai-completions-tool-choice | `packages/ai/tool_choice_tests.blood` "a tool choice goes out as pi's own code sends it"; from an extension in `packages/serum/extension_models_tests.blood` "they talk with a model" |
 
 ## Errors and retries
 
@@ -658,7 +658,7 @@ See [README.md](README.md) for how to read and update a row.
 | M508 | matched | The provider's original stop reason is kept, and refusals and content filters become errors | - | ai/openai-completions-raw-stop-reason, ai/mistral-raw-stop-reason, ai/google-raw-stop-reason, ai/bedrock-raw-stop-reason, ai/google-stop-reason-continuation | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M509 | todo | Aborting ends the reply as aborted, and the conversation can continue | custom-provider.md:178 | ai/abort | live test; packages/ai/README.md, Continuing After Abort |
 | M510 | todo | A cancelled reply keeps the token counts received so far | - | ai/tokens | live test |
-| M511 | todo | Replies record the response ID and the model that actually served them | - | ai/responseid, ai/openai-completions-response-model | responseid is a live test |
+| M511 | matched | Replies record the response ID and the model that actually served them | - | ai/responseid, ai/openai-completions-response-model | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`, replies: the response ID from all three APIs; the served model from Chat Completions and Messages, which the script asserts. From Responses neither program records it |
 | M512 | matched | Output limits are clamped so input plus output fits the context window | - | ai/clamp-max-tokens | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M513 | todo | Branch and compaction summaries use the same auth and base URL as the session | - | ca/suite/regressions/11520-sdk-summary-oauth-auth, ca/suite/regressions/6324-branch-summary-ambient-auth, ca/suite/regressions/6768-copilot-compaction-base-url | - |
 | M514 | todo | Catalog and management HTTP requests retry a transient failure once within one timeout budget | - | ca/management-http | - |
@@ -670,10 +670,10 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M516 | matched | PI_CACHE_RETENTION=long asks for the long cache lifetime; the default is short | - | ai/cache-retention, ai/openai-completions-prompt-cache | `SERUM_CACHE_RETENTION`, "the long cache is asked for" in `packages/serum/auth_login_tests.blood` |
 | M517 | todo | Cache retention none turns off cache markers, keys and affinity headers | - | ai/cache-retention, ai/openai-completions-prompt-cache, ai/openai-responses-compat | - |
-| M518 | todo | The session ID keeps requests on the same cache through cache keys and headers | - | ai/openai-codex-cache-affinity-e2e, ai/openai-responses-cache-affinity-e2e, ai/openai-completions-prompt-cache | e2e tests are live |
+| M518 | matched | The session ID keeps requests on the same cache through cache keys and headers | - | ai/openai-codex-cache-affinity-e2e, ai/openai-responses-cache-affinity-e2e, ai/openai-completions-prompt-cache | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`: caching, all three APIs |
 | M519 | todo | Idle prompt caches are kept warm when the model has a known lifetime and it pays off | models.md:81, custom-provider.md:145 | ca/cache-warmer, ca/sdk-stream-options | - |
 | M520 | matched | One-hour cache writes are priced at twice the input rate | - | ai/anthropic-cache-write-1h-cost, ai/bedrock-cache-write-1h-cost | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
-| M521 | todo | Total tokens equal the sum of input, output and cache tokens | custom-provider.md:206 | ai/total-tokens | live test |
+| M521 | matched | Total tokens equal the sum of input, output and cache tokens | custom-provider.md:206 | ai/total-tokens | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`: replies, all three APIs |
 | M522 | matched | OpenRouter's billed cost replaces the catalog price, including BYOK upstream cost | - | ai/openrouter-cost, ai/openai-completions-provider-stream-event, ai/openrouter-cache-write-repro | the repro test is live; side by side with pi, 13,500 random cases; a varied 65 in routers_tests.blood |
 | M523 | todo | Session totals include tool, summary, cache-warming and extension usage | models.md:158 | ca/agent-session-stats, ca/usage-totals, ca/suite/agent-session-extension-usage | - |
 | M524 | todo | The footer shows cost and cache hit rate and marks subscription usage | - | ca/footer-width | - |

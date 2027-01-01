@@ -34,7 +34,7 @@ export default function (pi: ExtensionAPI) {
 			const tools = [{ name: "look", description: "Looks", parameters: { type: "object", properties: { at: { type: "string" } } } }] as any;
 			tell("reply", plain(await all.complete(model, { systemPrompt: "Be short.", messages: [message("hi")] }, { maxTokens: 50, temperature: 0.5, cacheRetention: "none", sessionId: "s2" })));
 			tell("effort", plain(await all.complete(model, { messages: [message("hard")] }, { reasoningEffort: "high", samplingParams: { top_k: 3 } } as any)).stopReason);
-			const events: any[] = [], stream = all.streamSimple(model, { messages: [message("call a tool")], tools }, { reasoning: "low" });
+			const events: any[] = [], stream = all.streamSimple(model, { messages: [message("call a tool")], tools }, { reasoning: "low", toolChoice: "auto" });
 			let last: any;
 			for await (const event of stream) { last = "partial" in event ? event.partial.content : last; events.push("partial" in event ? { ...event, partial: event.partial.content.length } : event.type); }
 			tell("events", events);

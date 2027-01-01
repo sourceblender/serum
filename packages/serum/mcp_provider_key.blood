@@ -5,9 +5,9 @@ namespace serum
 /// so a new one counts at once, and it's kept nowhere. Without one the request goes as it is, and the server says what
 /// it thinks of that. `vars` is the environment: a request can be on another thread, where it
 /// can't be read.
-layer Web.ProviderKeys(vars: std.sys.EnvMap): serum.mcp.Web needs { serum.mcp.Web, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+layer Web.ProviderKeys(vars: std.sys.EnvMap): serum.mcp.Web needs { serum.mcp.Web, serum.mcp.Desk, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     fn ask(ask: serum.mcp.Ask, heard: std.sync.Channel<serum.mcp.Heard>, stop: std.tasks.CancelToken) {
-        match provide { std.sys.Env.Fixed(vars.clone()) } { try with_provider_key(ask, stop) } {
+        match provide { std.sys.Env.Fixed(vars.clone()), Fetch.AtDesk } { try with_provider_key(ask, stop) } {
             .Ok(signed) => serum.mcp.Web.ask(signed, heard, stop),
             .Err(failed) => {
                 let _ = heard.send(serum.mcp.Heard.Failed { failed: failed.clone() })
@@ -16,16 +16,29 @@ layer Web.ProviderKeys(vars: std.sys.EnvMap): serum.mcp.Web needs { serum.mcp.We
     }
 
     fn tell(ask: serum.mcp.Ask, stop: std.tasks.CancelToken) -> serum.mcp.Told {
-        match provide { std.sys.Env.Fixed(vars.clone()) } { try with_provider_key(ask, stop) } {
+        match provide { std.sys.Env.Fixed(vars.clone()), Fetch.AtDesk } { try with_provider_key(ask, stop) } {
             .Ok(signed) => serum.mcp.Web.tell(signed, stop),
             .Err(failed) => serum.mcp.Told { failure: .Some(failed.clone()) },
         }
     }
 }
 
+/// Renews a login through the service for sign-ins: many threads may use that one at once.
+layer Fetch.AtDesk: serum.ai.Fetch needs { serum.mcp.Desk, std.tasks.Tasks } {
+    fn get(request: serum.ai.FetchRequest, _cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/x-www-form-urlencoded")]
+        let never = std.tasks.CancelSource.new()
+        defer never.close()
+        let reply = serum.mcp.Desk.send(serum.mcp.Ask { url: request.url.clone(), headers, body: request.form.clone(), limit_ms: request.limit_ms }, never.token()) catch {
+            serum.mcp.Failed { why, .. } => return serum.ai.Fetched { failure: .Some(why) },
+        }
+        serum.ai.Fetched { status: reply.status, body: reply.body }
+    }
+}
+
 /// A command that gives the key counts toward the time that the request has, and ends with it or with `stop`. Then
 /// nothing is sent.
-fn with_provider_key(ask: serum.mcp.Ask, stop: std.tasks.CancelToken) -> serum.mcp.Ask needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { serum.mcp.Failed } {
+fn with_provider_key(ask: serum.mcp.Ask, stop: std.tasks.CancelToken) -> serum.mcp.Ask needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { serum.mcp.Failed } {
     if ask.provider.is_empty() {
         return ask.clone()
     }
@@ -33,7 +46,7 @@ fn with_provider_key(ask: serum.mcp.Ask, stop: std.tasks.CancelToken) -> serum.m
     let .Some(named) = named_provider(login_providers(file), ask.provider) else { return ask.clone() }
     let began = std.sys.Clock.now()
     let most_ms = if ask.limit_ms == 0 { serum.mcp.COMMAND_MS } else { std.num.min<u64>(ask.limit_ms, serum.mcp.COMMAND_MS) }
-    let key = provide { Config.Env } { standing_of(move named, file, true, .Some(stop), most_ms).key }
+    let key = provide { Config.Env } { standing_of(move named, file, true, .Some(stop), most_ms).with_token(true, .Some(stop)).key }
     if stop.is_cancelled() {
         fail serum.mcp.Failed { reason: serum.mcp.Reason.Stopped, why: "stopped" }
     }
