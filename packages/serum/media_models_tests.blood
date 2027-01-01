@@ -105,3 +105,53 @@ test "media: a decision or image model is never one to talk with, and TypeSafe's
         assert (try choose_run_model(LiteLLMConfig {}, ModelAsk { model: "typesafe/jev-latest" })).is_err()
     }
 }
+
+/// Asks the model `kind` `name` with what is saved in `auth` and written in `models`: where the request went, with
+/// which key, headers and permissions, or why it didn't go.
+fn media_request(auth: str, models: str, kind: str, name: str) -> str needs { std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("CLOUDFLARE_ACCOUNT_ID", "env-account"), ("TYPESAFE_API_KEY", "ts")])?) } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        std.sys.write_text("/home/me/.serum/agent/auth.json", auth)?
+        std.sys.write_text("/home/me/.serum/agent/models.json", models)?
+        let file = read_models_file()
+        let model = file.media().filter { one => one.kind == kind && "${one.provider}/${one.id}" == name }
+        if model.is_empty() {
+            return "no such model"
+        }
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+        defer std.sync.Shared.release_mutex(move asked)
+        let context = std.json.Value.parse("{\"state\":{},\"questions\":{},\"input\":[{\"type\":\"text\",\"text\":\"x\"}]}") ?? std.json.Value.Null
+        let result = provide { serum.ai.Fetch.Canned([serum.ai.Fetched { status: 400, body: "no" }], asked.share()) } {
+            file.ask_media(model[0], context, serum.ai.MediaOptions {}, run.token())
+        }
+        let sent = asked.with_mutex { all => all.clone() }
+        if sent.is_empty() {
+            return result.error ?? ""
+        }
+        let headers = sent[0].headers.map { header => "${header.0}=${header.1}" }
+        "${sent[0].url} ${sent[0].api_key} [${std.text.join(headers, " ")}] ${sent[0].allow_http} ${sent[0].allow_private_ips}"
+    }
+}
+
+test "media: a key only goes where it was meant to go" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let saved = r#"{"typesafe":{"type":"api_key","key":"mine","origins":["https://api.typesafe.ai"]},"cloudflare-workers-ai":{"type":"api_key","key":"cf","env":{"CLOUDFLARE_ACCOUNT_ID":"saved-account"}}}"#
+        let usual = "https://api.typesafe.ai/v1/systemone mine [] false false"
+        for (auth, models, kind, name, want) in [
+            (saved.clone(), "{}", "classifier", "typesafe/jev-latest", usual),
+            // The settings that were saved with a key go before the environment's.
+            (saved.clone(), "{}", "classifier", "cloudflare-workers-ai/@cf/cloudflare/clef", "https://api.cloudflare.com/client/v4/accounts/saved-account/ai/run cf [] false false"),
+            // An entry for a decision model that leads elsewhere takes the saved key back.
+            (saved.clone(), r#"{"providers":{"typesafe":{"models":[{"id":"jev-latest","type":"classifier","contextWindow":9,"baseUrl":"https://else.example.com/v1"}]}}}"#, "classifier", "typesafe/jev-latest", "Provider is not configured: typesafe"),
+            ("{}", r#"{"providers":{"typesafe":{"models":[{"id":"jev-latest","type":"classifier","contextWindow":9,"baseUrl":"https://else.example.com/v1"}]}}}"#, "classifier", "typesafe/jev-latest", "https://else.example.com/v1/systemone ts [] false true"),
+            ("{}", "{}", "image", "openrouter/black-forest-labs/flux.2-pro", "Provider is not configured: openrouter"),
+            // An address someone wrote down may be on their own network, and without TLS.
+            ("{}", HOUSE.replace("\"models\":[", "\"headers\":{\"X-One\":\"1\"},\"models\":[{\"id\":\"brush\",\"type\":\"image\",\"api\":\"pi-image\",\"headers\":{\"x-one\":\"2\"}},"), "image", "house/brush", "http://10.0.0.5:8000/v1/image none [x-one=2] true true"),
+            ("{}", HOUSE, "image", "house/small", "no such model"),
+        ] {
+            std.test.assert_eq_str("$name ${models.len()}", media_request(auth, models, kind, name)?, want)
+        }
+    }
+}
