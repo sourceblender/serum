@@ -354,8 +354,27 @@ export default function (pi) {
 - `models` takes the place of all models that provider had. without it they stay.
 - it can wait for something first: `export default async function`. serum starts when it's done.
 - a command may do it too, and the next prompt goes there. `pi.unregisterProvider("groq")` puts back what was there.
-- a provider's own sign-in, and its own code for streaming, don't work yet.
+- a provider's own sign-in doesn't work yet.
 - `serum --list-models -e house.ts` lists them.
+
+a server that speaks its own language needs `streamSimple`: your code asks it, and tells serum what comes back.
+
+```ts
+import { calculateCost, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+
+pi.registerProvider("house", {
+  baseUrl: "https://models.example.com", api: "house-api", apiKey: "$HOUSE_KEY", models: [/* as above */],
+  streamSimple(model, context, options) {
+    const stream = createAssistantMessageEventStream();
+    // push "start", then text, thinking and tool calls, then one "done" or "error"
+    return stream;
+  },
+});
+```
+
+when only the address or the key is special, hand over to one of serum's own:
+`openAICompletionsApi().streamSimple({ ...model, baseUrl }, context, { ...options, apiKey })`, or `anthropicMessagesApi()`,
+`openAIResponsesApi()` and the rest, from `@earendil-works/pi-ai/compat`.
 
 ### llama.cpp
 

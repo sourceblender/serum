@@ -461,7 +461,7 @@ pub fn load_extensions(files: Vec<str>, rules: str = "{\"apis\":{},\"has\":{},\"
     if files.is_empty() {
         return Loaded {}
     }
-    let vm = Engine.start([("sucrase.js", SUCRASE.clone()), ("typebox.js", TYPEBOX.clone()), ("node.js", NODE.clone()), ("prompt.js", PROMPT.clone()), ("exports.js", EXPORTS.clone()), ("pi_tui.js", "globalThis.__pi_tui=${text_json(PI_TUI)}"), ("tui.js", TUI.clone()), ("extensions.js", RUNTIME.clone())]) catch {
+    let vm = Engine.start([("sucrase.js", SUCRASE.clone()), ("typebox.js", TYPEBOX.clone()), ("node.js", NODE.clone()), ("prompt.js", PROMPT.clone()), ("exports.js", EXPORTS.clone()), ("pi_tui.js", "globalThis.__pi_tui=${text_json(PI_TUI)}"), ("tui.js", TUI.clone()), ("pi_ai.js", PI_AI.clone()), ("extensions.js", RUNTIME.clone())]) catch {
         Threw { text, .. } => return Loaded { problems: ["Extensions can't start: $text"] },
     }
     let tools: Vec<serum.agent.AgentTool> = []
@@ -867,6 +867,8 @@ pub struct ModelQuestion {
     pub model: str,
     pub context: std.json.Value,
     pub options: std.json.Value,
+    /// A model that the extension says itself, and what it wants to see of the request.
+    pub own: std.json.Value,
 }
 
 /// Those since the last time, and the ids of earlier ones that nobody wants any more.
@@ -881,7 +883,7 @@ pub fn Extensions.model_questions(extensions: Extensions) -> (Vec<ModelQuestion>
             unwanted.push(id)
         } else {
             let args = parts[3]
-            asks.push(ModelQuestion { id, what: parts[2].as_str() ?? "", provider: field(args, "provider").as_str() ?? "", model: field(args, "id").as_str() ?? "", context: field(args, "context"), options: field(args, "options") })
+            asks.push(ModelQuestion { id, what: parts[2].as_str() ?? "", provider: field(args, "provider").as_str() ?? "", model: field(args, "id").as_str() ?? "", context: field(args, "context"), options: field(args, "options"), own: field(args, "own") })
         }
     }
     (asks, unwanted)
@@ -951,6 +953,40 @@ pub fn Extensions.route(extensions: Extensions, ask: RouteAsk, signal: Option<st
     let given = "{\"isDirect\":${ask.is_direct},\"failed\":${ask.failed ?? "null"},\"messages\":${ask.messages}}"
     let value = vm.ask("route", [text_json(ask.provider), text_json(ask.id), text_json(ask.level), given], signal)?.value
     Route { provider: field(value, "provider").as_str() ?? "", id: field(value, "id").as_str() ?? "", level: field(value, "level").as_str() ?? "" }
+}
+
+/// Has an extension answer for one of its models: `ask` is what `speak` in the runtime takes, as JSON. What comes of the
+/// reply on the way goes to `on_part`. The value is `{ message }`, or `{ why }` when there is none.
+pub fn Extensions.answer(extensions: Extensions, ask: str, signal: Option<std.tasks.CancelToken>, on_part: |std.json.Value| -> ()) -> Heard needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(vm) = extensions.vm else { return Heard { failed: .Some("The extension isn't there any more") } }
+    let parts: std.sync.Channel<std.json.Value> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move parts)
+    let sink = parts.sink()
+    let answer: std.Result<Answer, Threw> = scope {
+        let asking: std.tasks.Task<std.Result<Answer, Threw>, std.tasks.NoError> = fork {
+            let answer: std.Result<Answer, Threw> = try vm.ask_with("speak", [ask.clone()], signal, sink)
+            // Ends the loop below.
+            std.sync.Sink.close(sink)
+            answer
+        }
+        loop {
+            let part = parts.recv() catch { std.sync.ChannelClosed => break }
+            on_part(part)
+        }
+        std.tasks.Task.join_ok(move asking)
+    }
+    std.sync.Sink.release(move sink)
+    match answer {
+        .Ok(given) => Heard { value: given.value, troubles: given.troubles },
+        .Err(threw) => Heard { failed: .Some(threw.text.clone()) },
+    }
+}
+
+/// Shows an extension a part of the request `id` that it sent by hand. `value` is JSON.
+pub fn Extensions.relay(extensions: Extensions, id: u64, hook: str, value: str, signal: Option<std.tasks.CancelToken>) -> Heard needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(vm) = extensions.vm else { return Heard {} }
+    let answer = vm.ask("relay", ["$id", text_json(hook), value.clone()], signal) catch { Threw { text, .. } => return Heard { failed: .Some(text) } }
+    Heard { value: answer.value, troubles: answer.troubles }
 }
 
 fn Extensions.brought(extensions: Extensions, what: str, known: u64) -> Option<(u64, Vec<std.json.Value>)> needs { Engine } {
