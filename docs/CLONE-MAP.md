@@ -1605,8 +1605,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `-p` and several messages every answer is printed. pi prints the last.
   - Different: in print mode the messages after one that failed aren't sent. pi sends them.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
-  - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions, `serum config`, and Tab for
-    other folders in the list of `-r`.
+  - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions and `serum config`.
+- 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
+  as it was drawn last, or only the command that resumes it (`fullscreenExitOutput`), from pi's `tui-alt-screen.ts` and
+  `interactive-mode.ts`. It isn't printed when the chat goes on with another session.
+- 2027-01-01 · `packages/serum/session_picker.blood` and `session_search.blood`: **the list of `-r` and `/resume`**, from pi's
+  `session-selector.ts`, `session-selector-search.ts` and `tui/fuzzy.ts` in the npm packages of 1.12.0.
+  - Different: a message such as "Session deleted" stays until the next key. In pi it goes after some seconds.
+  - Different: forks that name each other as parents are still in the list. pi leaves them out.
+  - Not there yet: sessions that appear while others are still being read.
 - 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
   pickers. Pi 1.12.0 uses custom lists there. Serum maps a click to the existing Enter action
   and retains its own paging and filtering.
