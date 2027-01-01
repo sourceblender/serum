@@ -9,7 +9,7 @@ export default function (pi: any) {
 		...more,
 	});
 	add("plain", { exposure: "direct" });
-	add("talker", { exposure: "model-only" });
+	add("talker", { exposure: "model-only", outputSchema: { type: "object", properties: { said: { type: "string" } } } });
 	add("coder", { exposure: "codemode" });
 	add("later", { exposure: "deferred" });
 	add("gone", { exposure: "hidden" });
@@ -34,5 +34,10 @@ export default function (pi: any) {
 			}
 			return text(pi.getAllTools().slice(7).map((tool: any) => [tool.name, tool.exposure, tool.namespace?.name, tool.namespace?.aliases, JSON.stringify(tool.annotations)].filter(Boolean).join(" ")).join("\n"));
 		},
+	});
+	// Providers refuse the name of this argument.
+	add("awkward", { exposure: "codemode", parameters: { type: "object", properties: { "what now": { type: "number" } } } });
+	pi.on("before_agent_start", (event: any) => {
+		if (event.prompt === "ask for gone") event.systemPromptOptions.selectedTools.push("gone");
 	});
 }
