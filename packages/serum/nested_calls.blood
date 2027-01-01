@@ -167,17 +167,18 @@ fn run_nested(
     let own = std.tasks.CancelSource.new()
     let token = own.token()
     if is_unwanted(room, asker, stop) { own.cancel() }
-    let alone = tools.any { tool => tool.name == call.name && tool.execution_mode is .Some(serum.agent.ToolExecutionMode.Sequential) }
-    let queued = room.with_mutex { mut all => all.nest.queue_up(call, alone) }
-    while queued && !token.is_cancelled() && room.with_mutex({ all => all.nest.queue[0] != call.id }) {
+    while !token.is_cancelled() && room.with_mutex({ all => all.nest.has_to_wait(call.id) }) {
         let _ = try std.tasks.sleep(std.time.Duration { ns: SCRIPT_LOOK_NS.to_i64() })
         if is_unwanted(room, asker, stop) { own.cancel() }
     }
     let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
     let sink = events.sink()
+    let passed: std.sync.Channel<()> = std.sync.Channel.unbounded()
     let outcome = scope {
         let running: std.tasks.Task<serum.agent.ToolCallOutcome, std.tasks.NoError> = fork {
-            let outcome = serum.agent.run_tool_call_live(call, serum.agent.RunToolCallOptions { tools: tools.clone(), signal: .Some(token) }, sink)
+            let outcome = provide { Hooks.PassedOn(sink, passed) } {
+                serum.agent.run_tool_call_live(call, serum.agent.RunToolCallOptions { tools: tools.clone(), signal: .Some(token) }, sink)
+            }
             // Ends the loop below.
             std.sync.Sink.close(sink)
             outcome
@@ -191,6 +192,10 @@ fn run_nested(
                     continue
                 }
             }
+            if event is serum.agent.AgentEvent.AgentStart {
+                let _ = passed.try_send(())
+                continue
+            }
             if asker is .Some(one) && event is serum.agent.AgentEvent.ToolExecutionUpdate { partial_result, .. } {
                 one.extensions.answer_tool(one.ask, "{\"partial\":${tool_result_json(partial_result)}}")
             }
@@ -200,10 +205,11 @@ fn run_nested(
     }
     std.sync.Sink.release(move sink)
     std.sync.Channel.release(move events)
+    std.sync.Channel.release(move passed)
     std.tasks.CancelSource.close(move own)
     let now = std.sys.Clock.now()
     let is_heard = room.with_mutex { mut all =>
-        all.nest.queue = all.nest.queue.filter { id => id != call.id }
+        all.nest.leave_queue(call.id)
         all.nest.end(outcome, now)
         all.nest.root_of(call.id).is_some()
     }
@@ -219,14 +225,39 @@ fn run_nested(
     outcome
 }
 
-/// Puts `call` into the queue when it has to run alone, and says whether it did.
-fn Nest.queue_up(mut nest: Nest, call: serum.agent.ToolCall, alone: bool) -> bool {
+/// Extensions hear of a result after all the partial ones: `passed` says that those before an `AgentStart`, which no tool
+/// sends, were passed on.
+layer Hooks.PassedOn(events: std.sync.Sink<serum.agent.AgentEvent>, passed: std.sync.Channel<()>): serum.agent.Hooks needs { serum.agent.Hooks } {
+    fn after_tool_call(call: serum.agent.AfterToolCall) -> serum.agent.AfterToolCallResult {
+        let _ = events.try_send(serum.agent.AgentEvent.AgentStart)
+        let _ = try passed.recv()
+        serum.agent.Hooks.after_tool_call(call)
+    }
+
+    ..
+}
+
+/// Gives `call` its turn when it has to run alone. Whoever makes calls does this in their order, before they run side by
+/// side, and [[run_nested]] waits for the turn and ends it.
+fn line_up(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, call: serum.agent.ToolCall, tools: Vec<serum.agent.AgentTool>) {
+    let alone = tools.any { tool => tool.name == call.name && tool.execution_mode is .Some(serum.agent.ToolExecutionMode.Sequential) }
+    room.with_mutex { mut all => all.nest.queue_up(call, alone) }
+}
+
+fn Nest.has_to_wait(nest: Nest, id: str) -> bool {
+    nest.queue.contains(id) && nest.queue[0] != id
+}
+
+fn Nest.leave_queue(mut nest: Nest, id: str) {
+    nest.queue = nest.queue.filter { one => one != id }
+}
+
+fn Nest.queue_up(mut nest: Nest, call: serum.agent.ToolCall, alone: bool) {
     let within = nest.callers.any { one => call.parent_id is .Some(id) && one.id == id && one.is_alone }
     for one in mut nest.callers {
         if one.id == call.id { one.is_alone = alone || within }
     }
     if alone && !within { nest.queue.push(call.id.clone()) }
-    alone && !within
 }
 
 /// Serves what a tool of an extension asks for with `ctx.executeTool()`, and notes on the result of each call of the
@@ -277,7 +308,9 @@ layer Tools.Nesting(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, extension
                     if runs {
                         if ask.is_late { catch_up(asks, answers) }
                         let (tools, late) = room.with_mutex { shared => (shared.reached.clone(), shared.late.clone()) }
-                        let _ = jobs.try_send(NestedJob { call: nested, tools: in_reach(tools, late).tools, ask: ask.id })
+                        let job = NestedJob { call: nested, tools: in_reach(tools, late).tools, ask: ask.id }
+                        line_up(room, job.call, job.tools)
+                        let _ = jobs.try_send(job)
                         open += 1
                         handles.push(fork {
                             serve_nested(jobs, room, extensions, token, out)
