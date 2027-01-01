@@ -843,6 +843,10 @@ set up a git credential helper, or use ssh: `serum install git:git@github.com:me
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
 
+`serum config` lists every extension, skill, prompt and theme there is, from packages, settings and folders, and turns them on
+and off one by one. Space changes the one you're on, and typing searches. `Tab`, or `serum config -l` from the start, is for
+this project alone: there each file goes from what you have everywhere (dimmed) to its own on `[+]` or off `[-]`, and back.
+
 serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet.
 `serum update --all` updates serum as well. an update leaves a project's packages alone unless you've trusted the project.
 `-ne` starts without extensions, for when one of them breaks.
