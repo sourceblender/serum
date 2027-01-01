@@ -15,3 +15,14 @@ int32_t serum_set_variable(const uint8_t *name, uint64_t name_len, const uint8_t
     free(pair);
     return failed;
 }
+
+/* 0 when `name` is gone from now on. */
+int32_t serum_unset_variable(const uint8_t *name, uint64_t name_len) {
+    char *text = malloc(name_len + 1);
+    if (text == NULL) return -1;
+    memcpy(text, name, name_len);
+    text[name_len] = 0;
+    int failed = unsetenv(text);
+    free(text);
+    return failed;
+}
