@@ -1,0 +1,67 @@
+/// Tools with a grammar, against pi. `test_data/pi_grammar.jsonl` holds conversations with such tools, the requests pi's
+/// own code made of them, answers, and what it read in those, at the pinned commit.
+namespace serum.ai
+
+test "tools with a grammar: requests, events and replies are pi's" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        assert replies_as_pi("pi_grammar.jsonl")?
+    }
+}
+
+test "a grammar that can't be sent is refused, in pi's words" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        for (parameters, said, why) in [
+            (r#"{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}"#, r#"{"type":"grammar","variants":{}}"#, "no supported grammar variant was provided"),
+            (r#"{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}"#, r#"{"type":"grammar","variants":{"openai_lark":"  ","openai_regex":""}}"#, "no supported grammar variant was provided"),
+            (r#"{"type":"string"}"#, r#"{"type":"grammar","variants":{"openai_lark":"x"}}"#, "grammar constrained sampling requires an object parameter schema"),
+            (r#"{"type":"object"}"#, r#"{"type":"grammar","variants":{"openai_lark":"x"}}"#, "grammar constrained sampling requires exactly one required string property"),
+            (r#"{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"required":["a","b"]}"#, r#"{"type":"grammar","variants":{"openai_lark":"x"}}"#, "grammar constrained sampling requires exactly one required string property"),
+            (r#"{"type":"object","properties":{"a":{"type":"string"}},"required":[3]}"#, r#"{"type":"grammar","variants":{"openai_lark":"x"}}"#, "grammar constrained sampling requires exactly one required string property"),
+            (r#"{"type":"object","properties":{"a":{"type":"string"}},"required":["b"]}"#, r#"{"type":"grammar","variants":{"openai_lark":"x"}}"#, "grammar constrained sampling requires a properties entry for b"),
+            (r#"{"type":"object","required":["b"]}"#, r#"{"type":"grammar","variants":{"openai_lark":"x"}}"#, "grammar constrained sampling requires a properties entry for b"),
+            (r#"{"type":"object","properties":{"a":{"type":"number"}},"required":["a"]}"#, r#"{"type":"grammar","variants":{"openai_lark":"x"}}"#, "grammar constrained sampling property a must have type string"),
+            (r#"{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}"#, r#"{"type":"grammar","variants":{"openai_regex":"x"}}"#, ""),
+        ] {
+            let tool = Tool { name: "t", parameters: std.json.Value.parse(parameters)?, grammar: tool_grammar(std.json.Value.parse(said)?) }
+            let context = TranscriptContext { messages: [Message.System(SystemMessage { tools_added: [tool] })] }
+            let model = Model { id: "m", api: "openai-responses", provider: "p", base_url: "https://h.example.com", responses_compat: ResponsesCompat { grammar_tools: true } }
+            let run = run_provider([], model, context, RequestOptions { api_key: "k" })
+            if why.is_empty() {
+                assert run.requests.len() == 1
+            } else {
+                assert run.requests.is_empty()
+                std.test.assert_eq_str("refused", run.message.error_message ?? "", "Tool \"t\" cannot use grammar constrained sampling: $why.")
+            }
+            // To everyone else it's a tool like any other.
+            assert run_provider([], Model { responses_compat: ResponsesCompat {}, ..model.clone() }, context, RequestOptions { api_key: "k" }).requests.len() == 1
+        }
+    }
+}
+
+test "an earlier call without the one argument is sent as what it had, where pi gives up" {
+    let tool = Tool { name: "t", parameters: std.json.Value.parse(r#"{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}"#)?, grammar: .Some(Grammar { regex: "x" }) }
+    let call = AssistantContent.ToolCall { id: "c|fc_1", name: "t", arguments: std.json.Value.parse(r#"{"b":1}"#)?, arguments_error: Option.None, signature: Option.None }
+    let context = TranscriptContext { messages: [Message.System(SystemMessage { tools_added: [tool] }), Message.Assistant(AssistantMessage { content: [call], stop_reason: StopReason.ToolUse })] }
+    let model = Model { id: "m", api: "openai-responses", responses_compat: ResponsesCompat { grammar_tools: true } }
+    let sent = inside(std.json.Value.parse(build_responses_body(model, context, RequestOptions {}))?, "input")
+    std.test.assert_eq_str("sent", litellm_list_items(sent)[0].encode(), r#"{"type":"custom_tool_call","call_id":"c_fc_1","name":"t","status":"completed","input":"{\"b\":1}"}"#)
+}
+
+test "OpenAI's models take grammars from GPT-5 on, over its own API" {
+    for (id, api, takes) in [
+        ("gpt-5", "openai-responses", true), ("gpt-5.1-codex", "azure-openai-responses", true), ("gpt-12-sol", "openai-responses", true),
+        ("gpt-4.1", "openai-responses", false), ("gpt-latest", "openai-responses", false), ("chat-latest", "openai-responses", false), ("grok-5", "openai-responses", false),
+        ("gpt-5", "openai-completions", false),
+    ] {
+        assert is_gpt_with_grammars(Model { id: id.clone(), api: api.clone() }) == takes
+        assert !is_gpt_with_grammars(Model { id: id.clone(), api: api.clone(), provider: "opencode-go" })
+    }
+    let switched = with_compat(Model { api: "openai-completions" }, std.json.Value.parse(r#"{"supportsOpenAIGrammarTools":true}"#)?)
+    assert takes_grammars(switched) && takes_grammars(Model { api: "openai-responses", ..switched.clone() }) && !takes_grammars(Model { api: "anthropic-messages", ..switched.clone() })
+}
+
+test "a tool with another grammar is another tool to the model" {
+    let (plain, one) = (Tool { name: "a" }, Tool { name: "a", grammar: .Some(Grammar { lark: "x" }) })
+    assert same_declaration(one, one.clone()) && !same_declaration(one, plain)
+    assert !same_declaration(one, Tool { grammar: .Some(Grammar { regex: "x" }), ..plain.clone() })
+}

@@ -1,0 +1,204 @@
+/// serum.ai — tools whose input OpenAI makes follow a grammar (pi `api/constrained-sampling.ts`).
+///
+/// Such a tool has one argument, a text. OpenAI sends and takes the text itself, without JSON around it, and here it
+/// becomes that argument again. To everyone else the tool is one like all others.
+namespace serum.ai
+
+/// The grammar of a tool's input, in the languages it was written in. Lark goes first.
+@derive(std.Eq)
+pub struct Grammar {
+    pub lark: str = "",
+    pub regex: str = "",
+}
+
+/// The grammar that a tool's `constrainedSampling` has.
+pub fn tool_grammar(said: std.json.Value) -> Option<Grammar> {
+    if litellm_string_field(said, "type") != "grammar" {
+        return Option.None
+    }
+    let variants = inside(said, "variants")
+    Option.Some(Grammar { lark: litellm_string_field(variants, "openai_lark"), regex: litellm_string_field(variants, "openai_regex") })
+}
+
+/// What a tool asks of the provider, as JSON (pi `constrainedSampling`).
+pub fn Tool.constraint(tool: Tool) -> Option<str> {
+    let .Some(grammar) = tool.grammar else { return tool.strict.said() }
+    let variants = ObjBuilder {}
+    for (language, text) in [("openai_lark", grammar.lark.clone()), ("openai_regex", grammar.regex.clone())] {
+        if !text.is_empty() {
+            variants.set(language, litellm_json_string(text))
+        }
+    }
+    Option.Some("{\"type\":\"grammar\",\"variants\":${variants.text()}}")
+}
+
+/// A grammar as it is sent, and the argument that its text is.
+struct SentGrammar {
+    syntax: str,
+    definition: str,
+    property: str,
+}
+
+struct BadGrammar {
+    why: str,
+}
+
+/// The grammar that goes out with `tool`. None for a tool without, or if the model doesn't take any.
+fn sent_grammar(tool: Tool, takes_grammars: bool) -> Option<SentGrammar> fails { BadGrammar } {
+    if !takes_grammars {
+        return Option.None
+    }
+    let .Some(grammar) = tool.grammar else { return Option.None }
+    let (syntax, definition) = if !grammar.lark.trim().is_empty() { ("lark", grammar.lark.clone()) } else { ("regex", grammar.regex.clone()) }
+    if definition.trim().is_empty() {
+        fail BadGrammar { why: "no supported grammar variant was provided" }
+    }
+    Option.Some(SentGrammar { syntax: syntax.clone(), definition, property: only_argument(tool.parameters)? })
+}
+
+fn only_argument(schema: std.json.Value) -> str fails { BadGrammar } {
+    if litellm_string_field(schema, "type") != "object" {
+        fail BadGrammar { why: "grammar constrained sampling requires an object parameter schema" }
+    }
+    let needed = litellm_list_items(inside(schema, "required"))
+    let only: Option<str> = if needed.len() == 1 { needed[0].as_str() } else { Option.None }
+    let .Some(name) = only else {
+        fail BadGrammar { why: "grammar constrained sampling requires exactly one required string property" }
+    }
+    let property = inside(inside(schema, "properties"), name)
+    if property.is_null() {
+        fail BadGrammar { why: "grammar constrained sampling requires a properties entry for $name" }
+    }
+    if litellm_string_field(property, "type") != "string" {
+        fail BadGrammar { why: "grammar constrained sampling property $name must have type string" }
+    }
+    name.clone()
+}
+
+fn takes_grammars(model: Model) -> bool {
+    match model.api {
+        "openai-responses" | "azure-openai-responses" => model.responses_compat.grammar_tools,
+        "openai-completions" => resolve_compat(model).grammar_tools,
+        _ => false,
+    }
+}
+
+/// OpenAI's models from GPT-5 on take grammars, wherever its own API is served (pi `enableOpenAiGrammarTools`). Pi
+/// doesn't count on OpenCode Go for that.
+fn is_gpt_with_grammars(model: Model) -> bool {
+    if model.provider == "opencode-go" || (model.api != "openai-responses" && model.api != AZURE_RESPONSES) || !model.id.starts_with("gpt-") {
+        return false
+    }
+    let (at, number) = ("gpt-".len(), 0u64)
+    while at < model.id.len() && std.text.is_ascii_digit(model.id.byte(at)) && number < 1000 {
+        number = number * 10 + (model.id.byte(at) - 48).to_u64()
+        at += 1
+    }
+    number >= 5
+}
+
+/// The tools that go out with a grammar, each with the argument that its text is. A model that is told of every
+/// change in its place still knows those that are gone by now.
+fn grammar_arguments(model: Model, messages: Vec<Message>) -> Vec<(str, str)> {
+    let hears_changes = model.api == "openai-completions" && resolve_compat(model).supports_later_system_messages
+    let out: Vec<(str, str)> = []
+    for tool in declared_tools(if hears_changes { messages.clone() } else { collapse_system_messages(messages) }) {
+        if (sent_grammar(tool, takes_grammars(model)) ?? Option.None) is .Some(grammar) {
+            out.push((tool.name.clone(), grammar.property.clone()))
+        }
+    }
+    out
+}
+
+/// Every tool that `messages` tell of, as it was last.
+fn declared_tools(messages: Vec<Message>) -> Vec<Tool> {
+    let out: Vec<Tool> = []
+    for message in messages {
+        let .System(system) = message else { continue }
+        for tool in system.tools_added {
+            out = out.filter { other => other.name != tool.name }
+            out.push(tool.clone())
+        }
+    }
+    out
+}
+
+/// What is wrong with the grammar of a tool, if the model takes grammars.
+fn grammar_problem(model: Model, messages: Vec<Message>) -> Option<str> {
+    for tool in declared_tools(messages) {
+        if (try sent_grammar(tool, takes_grammars(model))) is .Err(BadGrammar { why }) {
+            return Option.Some("Tool \"${tool.name}\" cannot use grammar constrained sampling: $why.")
+        }
+    }
+    Option.None
+}
+
+/// The text that an earlier call is sent back as, or nothing for a tool without a grammar. A call that never had the
+/// argument, such as one of another model's, shows what it had. Pi can't go on with such a conversation.
+fn grammar_input(arguments_of: Vec<(str, str)>, name: str, arguments: std.json.Value) -> Option<str> {
+    let property = argument_of(arguments_of, name)?
+    Option.Some(inside(arguments, property).as_str() ?? arguments.encode())
+}
+
+fn argument_of(arguments_of: Vec<(str, str)>, name: str) -> Option<str> {
+    for (tool, property) in arguments_of {
+        if tool == name {
+            return Option.Some(property.clone())
+        }
+    }
+    Option.None
+}
+
+// ---------------------------------------------------------------------------
+// The text as it comes in
+// ---------------------------------------------------------------------------
+
+/// `text` inside a JSON string, without the quotes.
+fn inside_json(text: str) -> str {
+    let quoted = litellm_json_string(text)
+    quoted[1..quoted.len() - 1].clone()
+}
+
+/// The argument a call of `name` fills. A tool that we don't know gets a name for it all the same.
+fn StreamState.text_argument(state: StreamState, name: str) -> str {
+    argument_of(state.grammars, name) ?? "input"
+}
+
+/// More of the text. Gives back how the JSON of the arguments goes on (pi `appendGrammarToolInputJsonDelta`).
+fn StreamState.grow_input(mut state: StreamState, at: u64, delta: str) -> str {
+    if state.blocks[at].input_ended {
+        state.failure = Option.Some("grammar tool input for property \"${state.blocks[at].argument}\" changed after it was closed")
+        return ""
+    }
+    if delta.is_empty() {
+        return ""
+    }
+    let more = "${state.input_start(at)}${inside_json(delta)}"
+    state.blocks[at].text.push(delta)
+    state.blocks[at].args_text.push(more)
+    more
+}
+
+fn StreamState.input_start(state: StreamState, at: u64) -> str {
+    if state.blocks[at].args_text.is_empty() { "{${litellm_json_string(state.blocks[at].argument)}:\"" } else { "" }
+}
+
+/// The end of the text, and all of it if the provider says so. Gives back the rest of the JSON (pi
+/// `closeGrammarToolInputJson`).
+fn StreamState.end_input(mut state: StreamState, at: u64, whole: Option<str>) -> str {
+    let full = whole.clone() ?? state.blocks[at].text.clone()
+    let so_far = state.blocks[at].text.clone()
+    if state.blocks[at].input_ended && full == so_far {
+        return ""
+    }
+    if state.blocks[at].input_ended || !full.starts_with(so_far) {
+        let how = if state.blocks[at].input_ended { "after it was closed" } else { "non-monotonically" }
+        state.failure = Option.Some("grammar tool input for property \"${state.blocks[at].argument}\" changed $how")
+        return ""
+    }
+    let rest = "${state.input_start(at)}${inside_json(full[so_far.len()..])}\"}"
+    state.blocks[at].text = full
+    state.blocks[at].args_text.push(rest)
+    state.blocks[at].input_ended = true
+    rest
+}
