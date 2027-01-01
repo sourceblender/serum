@@ -826,3 +826,5 @@ What is left, row by row: [docs/parity/](parity/README.md).
   (`resolveSamplingParams`) and `core/provider-composer.ts`. `test_data/pi_sampling.jsonl` holds 396 requests of pi's own.
   Different on purpose: a `stream` other than true is a mistake in `models.json`. pi sends it, can't read the answer, and
   asks again.
+- 2026-12-31 · `packages/serum/tools/image.blood` (`image_options`, `fitted_blocks`, `Hooks.Sized`): a model's own image
+  limits, and the images of every tool, from pi's `utils/tool-result-images.ts` and `core/agent-session.ts`.
