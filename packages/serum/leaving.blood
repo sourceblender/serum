@@ -27,6 +27,10 @@ struct Moved {
     text: Option<str> = Option.None,
     /// The entry with the summary.
     summary: Option<str> = Option.None,
+    /// An extension wrote that.
+    theirs: bool = false,
+    /// The conversation was there already.
+    stays: bool = false,
 }
 
 /// What the model is asked about a branch.
@@ -54,16 +58,92 @@ fn Shortening.branch_summary(how: Shortening, left: Vec<serum.sessions.Entry>, l
     }
 }
 
+/// What an extension wants to be different about a move, and the summary it wrote.
+struct Wishes {
+    leaving: Leaving,
+    summary: Option<std.json.Value> = Option.None,
+}
+
+/// Asks the extensions before a move (pi `session_before_tree`).
+fn Shortening.ask_before_move(how: Shortening, id: str, plan: serum.sessions.Move, leaving: Leaving, mut record: Record, mut interrupt: Interrupt) -> Wishes needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoSummary } {
+    let name = "session_before_tree"
+    if !how.extensions.hears(name) {
+        return Wishes { leaving: leaving.clone() }
+    }
+    let about = Obj {}
+    about.set("targetId", json_string(id))
+    about.set("oldLeafId", id_json(record.session.leaf))
+    about.set("commonAncestorId", id_json(plan.shared))
+    about.set("entriesToSummarize", json_array(plan.left.map { entry => value_json(entry.value) }))
+    about.set("userWantsSummary", if leaving.summarize { "true" } else { "false" })
+    if leaving.focus is .Some(focus) { about.set("customInstructions", json_string(focus)) }
+    if leaving.replace { about.set("replaceInstructions", "true") }
+    if leaving.label is .Some(label) { about.set("label", json_string(label)) }
+    let event = "{\"type\":\"$name\",\"preparation\":${about.text()}}"
+    let extensions = how.extensions.clone()
+    record.share(extensions, mut interrupt)
+    let heard = while_looking(mut record, extensions, mut interrupt) { token => extensions.emit(name, event, .Some(token)) }
+    record.share(extensions, mut interrupt)
+    for trouble in troubles(heard, name) {
+        Show.show(TalkEvent.Trouble { message: trouble.clone() })
+    }
+    if interrupt.stopped || saved_flag(heard.value, "cancel") {
+        fail NoSummary { message: "Navigation cancelled", stopped: interrupt.stopped }
+    }
+    let replace = match saved_field(heard.value, "replaceInstructions") {
+        .Some(given) => given.as_bool() ?? false,
+        .None => leaving.replace,
+    }
+    Wishes {
+        leaving: Leaving {
+            summarize: leaving.summarize, replace,
+            focus: if saved_word(heard.value, "customInstructions") is .Some(theirs) { .Some(theirs) } else { leaving.focus.clone() },
+            label: if saved_word(heard.value, "label") is .Some(theirs) { .Some(theirs) } else { leaving.label.clone() },
+        },
+        summary: if leaving.summarize { saved_field(heard.value, "summary") } else { .None },
+    }
+}
+
+fn id_json(id: Option<str>) -> str {
+    match id {
+        .Some(id) => json_string(id),
+        .None => "null",
+    }
+}
+
+/// Tells the extensions where the conversation is now (pi `session_tree`).
+fn Shortening.tell_moved(how: Shortening, mut record: Record, before: Option<str>, moved: Moved, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let event = Obj {}
+    event.set("type", json_string("session_tree"))
+    event.set("newLeafId", id_json(record.session.leaf))
+    event.set("oldLeafId", id_json(before))
+    if moved.summary is .Some(id) {
+        for entry in record.session.branch_of(.Some(id.clone())) {
+            if entry.id == id { event.set("summaryEntry", value_json(entry.value)) }
+        }
+        event.set("fromExtension", if moved.theirs { "true" } else { "false" })
+    }
+    how.tell(mut record, "session_tree", event.text(), mut interrupt)
+}
+
 /// Goes to the entry `id`. When there should be a summary and there is none, the conversation stays where it is.
-fn Shortening.go_to(how: Shortening, mut record: Record, id: str, leaving: Leaving, mut interrupt: Interrupt) -> Moved needs { serum.agent.Stream, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, Show, std.tasks.Tasks } fails { NoSummary, serum.sessions.SessionError } {
+fn Shortening.go_to(how: Shortening, mut record: Record, id: str, asked: Leaving, mut interrupt: Interrupt) -> Moved needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, Show, std.tasks.Tasks } fails { NoSummary, serum.sessions.SessionError } {
     let plan = record.session.plan_move(id)?
     if plan.stays {
-        return Moved {}
+        return Moved { stays: true }
     }
+    let wishes = how.ask_before_move(id, plan, asked, mut record, mut interrupt)?
+    let leaving = wishes.leaving
     let named = id.clone()
     let summary: Option<str> = .None
-    if leaving.summarize && !plan.left.is_empty() {
-        let left = how.branch_summary(plan.left, leaving, mut interrupt)?
+    let written: Option<serum.sessions.BranchSummary> = if wishes.summary is .Some(given) {
+        .Some(serum.sessions.BranchSummary { summary: saved_word(given, "summary") ?? "", details: saved_field(given, "details"), usage: saved_field(given, "usage"), from_extension: .Some(true) })
+    } else if leaving.summarize && !plan.left.is_empty() {
+        .Some(how.branch_summary(plan.left, leaving, mut interrupt)?)
+    } else {
+        .None
+    }
+    if written is .Some(left) && !left.summary.is_empty() {
         named = record.session.go_to_with_summary(plan.to, left)?
         summary = .Some(named.clone())
     } else {
@@ -74,5 +154,5 @@ fn Shortening.go_to(how: Shortening, mut record: Record, id: str, leaving: Leavi
     if filled(leaving.label) is .Some(label) {
         let _ = record.session.set_label(named, .Some(label))?
     }
-    Moved { text: plan.text.clone(), summary }
+    Moved { text: plan.text.clone(), summary, theirs: wishes.summary.is_some() }
 }
