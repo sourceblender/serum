@@ -126,8 +126,8 @@ Type words to search, `"a phrase"` for exactly that, or `re:` and a regular expr
 Settings, keys and sessions are in `~/.serum/agent`. `serum --agent-dir <folder>` uses another folder for one run, and so does
 `SERUM_CODING_AGENT_DIR` for every run. It goes for commands such as `serum auth login` too.
 
-`/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
-system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
+`/export` turns the conversation into one HTML page you can open anywhere, offline too, in the colors of
+[the chat's theme](#pick-its-colors). it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
 paths with spaces.
 `/export notes.jsonl` saves just the branch you're on, as a session that `--session` opens again. the folder's own
 session file is off limits.
