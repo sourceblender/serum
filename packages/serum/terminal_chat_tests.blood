@@ -1,0 +1,105 @@
+/// Extensions in `serum chat`.
+namespace serum
+
+/// What the worker of a chat with `chat.ts` puts on the screen and, after that, writes to stderr.
+fn served(asked: Vec<ChatCommand>, came_from: Option<str>) -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+    let script = serum.ai.wire_script_turns([canned_text_turn()])
+    let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let waker = wake.waker()
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let prompt_sink = prompts.sink()
+    let inbox = std.sync.Channel.unbounded<ChatEvent>()
+    let output = inbox.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
+    let hurry = std.tasks.CancelSource.new()
+    for command in asked {
+        let _ = prompt_sink.try_send(command.clone())
+    }
+    std.sync.Channel.close(prompts)
+    let after = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Config.Fixed(config), Show.Screen(output, waker) } {
+        try {
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/chat.ts"], mode: "tui" })?
+            serve_chat(mut talk, prompts, output, waker, active, came_from, hurry)
+        } catch {
+            _ => std.sys.Stdio.eprintln("no conversation"),
+        }
+        std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+    }
+    std.sync.Channel.close(inbox)
+    let screen = ChatScreen { notice: STARTING }
+    let shown: Vec<str> = []
+    loop {
+        let next = try { Option.Some(inbox.recv()?) } catch { std.sync.ChannelClosed => .None }
+        let .Some(event) = next else { break }
+        if event is .Begun {
+            shown.push("begun")
+        }
+        let _ = show_tree_event(mut screen, event, active)
+    }
+    for row in screen.transcript.rows {
+        match row {
+            .Note(text) => shown.push(text.clone()),
+            .Message(.User(user)) => shown.push("user: ${user_text(user)}"),
+            .Message(.Assistant(reply)) => shown.push("reply: ${serum.ai.content_text(reply.content)}"),
+            _ => (),
+        }
+    }
+    std.tasks.CancelSource.close(move hurry)
+    release_chat(active)
+    std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    std.sync.Sink.release(move output)
+    std.sync.Channel.release(move inbox)
+    std.sync.Sink.release(move prompt_sink)
+    std.sync.Channel.release(move prompts)
+    std.sync.Shared.release_mutex(move script)
+    (shown, after)
+}
+
+fn user_text(user: serum.ai.UserMessage) -> str {
+    match user.content {
+        .Plain { text } => text.clone(),
+        .Blocks { blocks } => serum.ai.user_block_text(blocks),
+    }
+}
+
+test "chat: an extension starts, its command runs, what it prints is in the conversation, and it hears the end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, after) = served([ChatCommand.Begin, ChatCommand.Prompt("/hello you")], .None)
+        std.test.assert_eq_str("shown", std.text.join(shown, "|"), "begun|start startup - tui|hello you|user: from the command|reply: Hi there!")
+        std.test.assert_eq_str("after", after, "end quit -\n")
+    }
+}
+
+test "chat: extensions hear which session comes before and after" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let leave = ChatCommand.Leave { next: .Some("/s/next.jsonl") }
+        let (shown, after) = served([ChatCommand.Begin, leave, ChatCommand.Prompt("too late")], .Some("/s/before.jsonl"))
+        std.test.assert_eq_str("shown", std.text.join(shown, "|"), "begun|start resume /s/before.jsonl tui")
+        std.test.assert_eq_str("after", after, "end resume /s/next.jsonl\n")
+        let (unsaved, _) = served([ChatCommand.Begin], .Some(""))
+        std.test.assert_eq_str("unsaved", std.text.join(unsaved, "|"), "begun|start resume - tui")
+    }
+}
+
+test "chat: what went wrong while the extensions started stays in view, and a second Ctrl+C leaves" {
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    let screen = ChatScreen { notice: STARTING }
+    provide { std.tasks.PoolTasks } {
+        assert stop_or_leave(mut screen, true, active) is .Redraw
+        assert stop_or_leave(mut screen, false, active) is .Redraw && !screen.left_early
+        assert stop_or_leave(mut screen, true, active) is .Quit && screen.left_early
+    }
+    screen.notice = STARTING
+    let _ = show_tree_event(mut screen, .Begun, active)
+    assert screen.editing && screen.notice.is_empty()
+    let _ = show_tree_event(mut screen, .Talk(TalkEvent.Trouble { message: "it broke" }), active)
+    let _ = show_tree_event(mut screen, .Begun, active)
+    std.test.assert_eq_str("notice", screen.notice, "it broke")
+}

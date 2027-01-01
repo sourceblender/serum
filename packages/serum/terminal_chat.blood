@@ -17,18 +17,28 @@ pub struct ChatArgs {
     pub no_session: bool,
     @cli.Command(long: "no-mcp", help: "Leave out the MCP servers of mcp.json")
     pub no_mcp: bool,
+    @cli.Command(long: "extension", short: "e", help: "Load an extension file (may repeat)")
+    pub extension: Vec<str> = [],
 }
 
 enum ChatCommand {
+    /// Starts the extensions. It comes first.
+    Begin,
     Prompt(str),
     SelectModel(str),
     OpenTree,
     Navigate { id: str, leaving: Leaving },
     Label { id: str, text: Option<str> },
+    /// Nothing comes after it. With `next` the chat goes on with the session in that file.
+    Leave { next: Option<str> },
 }
 
 enum ChatEvent {
     Talk(TalkEvent),
+    /// The extensions have started.
+    Begun,
+    /// Something was printed that isn't part of the conversation.
+    Printed(str),
     ModelChosen { provider: str, id: str },
     ModelFailed(str),
     TreeReady(serum.sessions.TreeView),
@@ -45,6 +55,27 @@ layer Show.Screen(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker): Show
     }
 }
 
+/// What is meant for stderr goes into the conversation: written to the terminal it would land on the screen.
+layer Stdio.OnScreen(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker): std.sys.Stdio needs { std.sys.Stdio, terminal.TermWakeSys } {
+    fn eprintln(s: str) {
+        let _ = output.try_send(ChatEvent.Printed(s.clone()))
+        let _ = waker.wake()
+    }
+
+    ..
+}
+
+/// For after the screen: only what went wrong is still told.
+layer Show.Afterwards: Show needs { std.sys.Stdio } {
+    fn show(event: TalkEvent) {
+        if event is TalkEvent.Trouble { message } {
+            std.sys.Stdio.eprintln("serum: $message")
+        }
+    }
+}
+
+const STARTING: str = "Starting the extensions…"
+
 struct ChatScreen {
     transcript: ChatTranscript = ChatTranscript {},
     model_name: str = "",
@@ -53,6 +84,10 @@ struct ChatScreen {
     next_session: Option<str> = .None,
     editing: bool = false,
     notice: str = "",
+    /// To be sent, or opened, when the extensions have started.
+    first: str = "",
+    /// The user left while something was still running.
+    left_early: bool = false,
     prompt: tui.TextInputState = tui.TextInputState.multiline(),
     last_editor_interrupt: Option<u64> = .None,
     lines_back: u64 = 0,
@@ -121,6 +156,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                     append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
                 }
             },
+            TranscriptRow.Note(text) => append_chat_lines(mut lines, text, width),
             _ => (),
         }
     }
@@ -181,6 +217,35 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     }
 }
 
+/// Cancels what is running. An extension may not listen, so a second Ctrl+C leaves the chat.
+fn stop_or_leave(mut screen: ChatScreen, ctrl_c: bool, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action needs { std.tasks.Tasks } {
+    let cancelled = active.with_mutex { slot => if slot is .Some(source) { source.token().is_cancelled() } else { false } }
+    if cancelled && ctrl_c {
+        screen.left_early = true
+        return .Quit
+    }
+    cancel_chat(active)
+    screen.notice = "Cancelling… Ctrl+C leaves the chat"
+    .Redraw
+}
+
+/// What the chat was started with.
+fn send_first(mut screen: ChatScreen, folders: serum.sessions.Folders, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { std.sys.Fs } {
+    let text = std.mem.take(mut screen.first)
+    if text == "/resume" || text.starts_with("/resume ") {
+        open_resume(mut screen, folders, text)
+    } else if !text.is_empty() {
+        submit_chat(mut screen, text, prompts, active)
+    }
+}
+
+/// Tells the extensions that the chat ends, or goes on with the session in the file `next`.
+fn say_goodbye(mut talk: Talk, next: Option<str>, hurry: std.tasks.CancelSource) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let interrupt = Interrupt.watch(StopOn.Token { token: hurry.token() }) catch { std.sys.IoError { .. } => return }
+    talk.end(next, mut interrupt)
+    let _ = interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) }
+}
+
 fn cancel_chat(active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
     active.with_mutex { slot =>
         if slot is .Some(source) { source.cancel() }
@@ -229,6 +294,12 @@ fn finish_tree_command(mut screen: ChatScreen, active: std.sync.Shared<std.sync.
 fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
     match move event {
         ChatEvent.Talk(said) => show_chat(mut screen, move said, active),
+        ChatEvent.Begun => {
+            let said = if screen.notice == STARTING { "" } else { screen.notice.clone() }
+            finish_tree_command(mut screen, active)
+            screen.notice = said
+        },
+        ChatEvent.Printed(text) => screen.transcript.rows.push(TranscriptRow.Note(text)),
         ChatEvent.ModelChosen { provider, id } => {
             finish_tree_command(mut screen, active)
             screen.model_name = "${provider}/${id}"
@@ -470,11 +541,26 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
     }
 }
 
-fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> serum.sessions.Session needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+/// The chat's side of the conversation, from the start of the extensions to their end.
+fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, hurry: std.tasks.CancelSource) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+    let next = provide { Stdio.OnScreen(output, waker) } {
+        chat_prompts(mut talk, prompts, output, waker, active, came_from)
+    }
+    // The terminal is the user's again.
+    provide { Show.Afterwards } {
+        say_goodbye(mut talk, next, hurry)
+    }
+}
+
+/// Does what is asked for until the chat is left. Returns the file of the session it goes on with, if any.
+fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>) -> Option<str> needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
     talk.start()
     loop {
         let next = try { Option.Some(prompts.recv()?) } catch { std.sync.ChannelClosed => .None }
         let .Some(prompt) = next else { break }
+        if prompt is .Leave { next: file } {
+            return file.clone()
+        }
         let source = active.with_mutex { slot =>
             if slot is .Some(open) { Option.Some(open.share()) } else { Option<std.tasks.CancelSource>.None }
         }
@@ -487,7 +573,10 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
                 continue
             },
         }
-        if prompt is .Prompt(text) {
+        if prompt is .Begin {
+            talk.begin(came_from, mut interrupt)
+            send_chat_event(.Begun, output, waker)
+        } else if prompt is .Prompt(text) {
             talk.submit(text, mut interrupt)
         } else if prompt is .SelectModel(name) {
             let available: Vec<RunModel> = []
@@ -514,7 +603,7 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
         }
         let _ = interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) }
     }
-    talk.record.session.clone()
+    .None
 }
 
 /// Resolve a command against the credential-scoped list loaded by the prompt worker.
@@ -560,28 +649,34 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
     let next = args.clone()
     let opened: Option<serum.sessions.Session> = .None
     let restore: Option<(ChatArgs, serum.sessions.Session)> = .None
+    // For the extensions: the file of the session before this one, when the user changed sessions.
+    let came_from: Option<str> = .None
     loop {
-        let finished = chat_once(next, opened)?
+        let finished = chat_once(next, opened, came_from)?
         if finished.code != 0 && !finished.opened && restore is .Some(earlier) {
             next = earlier.0.clone()
             opened = .Some(earlier.1.clone())
             restore = .None
+            came_from = .Some("")
             continue
         }
         let .Some(path) = finished.resume else { return finished.code }
         if finished.previous is .Some(session) {
             restore = .Some((ChatArgs { prompt: "", ..next.clone() }, session.clone()))
         }
+        came_from = .Some(if finished.previous is .Some(session) { (session.file ?? "").clone() } else { "" })
         next = ChatArgs { prompt: "", continue_last: false, session: .Some(path), no_session: false, ..next.clone() }
         opened = .None
     }
 }
 
-fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
+fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
     let talk = open_talk(RunOptions {
         overrides: LiteLLMConfig { allow_http: args.allow_http, allow_private_ips: args.allow_private },
         session: SessionAsk { continue_last: args.continue_last, open: args.session.clone(), unsaved: args.no_session },
         no_mcp: args.no_mcp,
+        extensions: args.extension.clone(),
+        mode: "tui",
     }, opened) catch {
         NoTalk { message, code } => {
             std.sys.Stdio.eprintln(message)
@@ -618,11 +713,13 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>) -> ChatFini
             code
         }
         let watched = ready.recv() catch { std.sync.ChannelClosed => false }
-        if watched && !args.prompt.is_empty() {
-            if args.prompt == "/resume" || args.prompt.starts_with("/resume ") {
-                open_resume(mut state, folders, args.prompt)
+        state.first = args.prompt.clone()
+        if watched {
+            if !args.extension.is_empty() && start_chat_command(.Begin, prompt_sink, active) {
+                state.editing = false
+                state.notice = if state.notice.is_empty() { STARTING } else { state.notice.clone() }
             } else {
-                submit_chat(mut state, args.prompt, prompt_sink, active)
+                send_first(mut state, folders, prompt_sink, active)
             }
         }
         let worker = fork {
@@ -636,11 +733,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>) -> ChatFini
                     scope {
                         let token = leaving.token()
                         let connecting = fork { serum.mcp.Fleet.connect(.Some(token)) }
-                        let saved = chat_prompts(mut conversation, prompts, output, waker, active)
+                        serve_chat(mut conversation, prompts, output, waker, active, came_from, hurry)
                         leaving.cancel()
                         connecting.join_ok()
                         serum.mcp.Fleet.close(.Some(hurry.token()))
-                        saved
+                        conversation.record.session.clone()
                     }
                 }
                 std.sync.Sink.release(move output)
@@ -651,7 +748,12 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>) -> ChatFini
         }
         let result = tui.run(mut runtime, mut state, display, wake, inbox,
             { mut screen, mut view => draw_chat(mut screen, mut view) },
-            { mut screen, move event => show_tree_event(mut screen, move event, active) },
+            { mut screen, move event =>
+                let begun = event is .Begun
+                let action = show_tree_event(mut screen, move event, active)
+                if begun { send_first(mut screen, folders, prompt_sink, active) }
+                action
+            },
             { mut screen, event, input =>
                 if screen.editing && screen.resume.is_some() {
                     return resume_chat_key(mut screen, event, input)
@@ -672,14 +774,16 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>) -> ChatFini
                 if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event)
                     || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
                     || tui.matches_chord(tui.chord('q', 0), event) {
-                    cancel_chat(active)
-                    screen.notice = "Cancelling…"
-                    return tui.Action.Redraw
+                    return stop_or_leave(mut screen, tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event), active)
                 }
                 tui.Action.None
             },
         )
         cancel_chat(active)
+        if state.left_early {
+            std.sys.Stdio.eprintln("serum: waiting for something that is still running. Ctrl+C ends it.")
+        }
+        let _ = prompt_sink.try_send(ChatCommand.Leave { next: state.next_session.clone() })
         std.sync.Channel.close(prompts)
         let previous = std.tasks.Task.join_ok(move worker)
         release_chat(active)

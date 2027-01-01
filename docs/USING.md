@@ -205,6 +205,9 @@ export default function (pi) {
 serum run -e dice.ts "roll a d20 for me"
 ```
 
+`serum chat -e dice.ts` has it too. there, what an extension prints with `console.log` shows up in the conversation,
+and the model doesn't see it. if one gets stuck, Ctrl+C cancels it, and a second Ctrl+C leaves the chat.
+
 there's nothing to install or build, not even node. use something we don't have yet and serum names it.
 
 an extension can also watch what happens and step in. this one keeps your agent off production:
@@ -295,9 +298,9 @@ the model doesn't see. it's still there when you go on with the conversation lat
 `pi.sendMessage({ customType: "my-tool", content: "the build is red", display: true })` is for what the model should
 see. add `{ triggerTurn: true }` to have it answered.
 
-`setTimeout`, `AbortController` and `console.log` work too. what you log goes to stderr, so it never ends up in
-the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
-its other modules, and `serum chat` doesn't load them.
+`setTimeout`, `AbortController` and `console.log` work too. with `serum run`, what you log goes to stderr, so it never
+ends up in the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
+its other modules.
 
 ## give it an MCP server
 
