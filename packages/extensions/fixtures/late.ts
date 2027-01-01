@@ -1,4 +1,4 @@
-// Two messages in the queue that the prompt names, once the model is done.
+// Two messages in the queue that the prompt names, once the model is done. And one while a tool runs.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export default function (pi: ExtensionAPI) {
@@ -7,6 +7,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("input", ({ text }) => {
 		queue = text === "follow" ? "followUp" : "steer";
 	});
+	pi.on("tool_call", () => pi.sendMessage({ customType: "queue", content: "meanwhile", display: true }, { deliverAs: "steer" }));
 	pi.on("agent_end", () => {
 		if (called) return;
 		called = true;
