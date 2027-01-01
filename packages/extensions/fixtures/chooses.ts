@@ -30,6 +30,13 @@ export default function (pi: ExtensionAPI) {
 		at = "";
 		console.log(`toe ${await pi.setModel(ctx.modelRegistry.find("other", "toe")!)} ${now(ctx)}`);
 	});
+	// Once a request has its model, a change is for the next one.
+	for (const name of ["context", "before_provider_headers", "before_provider_request"] as const)
+		pi.on(name as any, async (event: any, ctx: any) => {
+			if (at !== `${name} other`) return;
+			at = "";
+			console.log(`${name} toe ${await pi.setModel(ctx.modelRegistry.find("other", "toe")!)} ${now(ctx)}`);
+		});
 	pi.on("model_select", ({ model }) => { if (model.id === "toe") pi.setThinkingLevel("low"); });
 	pi.registerCommand("strange", { handler: async (_args, ctx) => {
 		const nose = ctx.modelRegistry.find("fake", "nose")!;
