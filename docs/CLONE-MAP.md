@@ -1123,3 +1123,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
   - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
   - Different: an error from a listener that comes late, from something said while loading, is shown. pi drops it.
+- 2027-01-01 · `packages/extensions/exports.blood`, what extensions import from pi's package without a screen or a session, from pi's
+  `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
+  `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
+  - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
+  - Not there yet: `withFileMutationQueue`, `parseFrontmatter`, everything that makes tools, and everything for the screen.

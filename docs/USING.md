@@ -494,6 +494,10 @@ pi.registerCommand("review", {
 extensions can talk to each other with `pi.events.on("my:event", (data) => …)` and `pi.events.emit("my:event", data)`.
 `pi.getSettings()` is a copy of your `settings.json`.
 
+a tool shouldn't flood the model. `truncateHead(text)` and `truncateTail(text)` from `@earendil-works/pi-coding-agent` keep
+what fits into 2000 lines and 50 KB, and say what they cut. pi's other helpers for text, messages and tokens are there
+too, like `serializeConversation` and `getAgentDir`. whatever isn't there yet says so when it's used.
+
 `ctx.sessionManager` reads the conversation, and `pi.appendEntry("my-notes", { any: "data" })` keeps something in it that
 the model doesn't see. it's still there when you go on with the conversation later.
 
