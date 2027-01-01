@@ -747,6 +747,9 @@ serum mcp add tickets --url https://tickets.example.com/mcp --bearer-token-env-v
 serum mcp remove docs
 ```
 
+`-l` after `add`, `remove`, `login` or `logout` means the project's own `.serum/mcp.json`. serum reads that file once you've
+trusted the project.
+
 the model reaches a server's tools from scripts. each request only names the server, so a hundred tools cost no more
 room than one. `codemode` comes on by itself for that, and a script looks up what it needs:
 
