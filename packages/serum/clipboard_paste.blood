@@ -1,0 +1,99 @@
+/// serum — Ctrl+V in the chat, and the key that copies the address of a sign-in (pi `handleClipboardPaste` in
+/// `modes/interactive/interactive-mode.ts` and `components/auth-url.ts`). Adapted from pi-blood tui.blood at 29ad5c4 (MIT).
+namespace serum
+
+/// Reads the clipboard each time someone asks, beside the keys: the programs can take seconds.
+fn serve_clipboard(asked: std.sync.Channel<bool>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, over: std.tasks.CancelSource) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.tasks.Tasks, terminal.TermWakeSys } {
+    provide { ClipboardPrograms.Live(.Some(over.token())) } {
+        loop {
+            let _ = asked.recv() catch { std.sync.ChannelClosed => break }
+            if over.is_cancelled() { break }
+            send_chat_event(.Clipboard(saved_picture(read_clipboard(std.os.macos()))), output, waker)
+        }
+    }
+}
+
+/// A picture as the path of a file with it. Everything else stays.
+fn saved_picture(found: ClipboardFind) -> ClipboardFind needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let .Picture(picture) = found else { return found.clone() }
+    let path = clipboard_file(picture.bytes.view_of(), extension_for(picture.mime_type) ?? "png")
+    if path.is_empty() { .Failed("the picture can't be saved") } else { .Text(path) }
+}
+
+fn ChatScreen.paste_clipboard(mut screen: ChatScreen, found: ClipboardFind) {
+    match found {
+        .Files(paths) => {
+            if paths.any({ path => has_control(path) }) {
+                screen.notice = "Failed to paste from clipboard: Clipboard file path contains control characters"
+                return
+            }
+            let in_shell = screen.prompt.text().trim_start().starts_with("!")
+            let named = if in_shell { std.text.join(paths.map { path => shell_word(path) }, " ") } else { std.text.join(paths, "\n") }
+            let (text, caret) = (screen.prompt.text(), screen.prompt.caret())
+            let lead = if ends_in_space(text[..caret]) { "" } else { " " }
+            let trail = if starts_with_space(text[caret..]) { "" } else { " " }
+            screen.insert_prompt("$lead$named$trail")
+        },
+        .Text(text) => screen.insert_prompt(text),
+        .Failed(why) => screen.notice = "Failed to paste from clipboard: $why",
+        .Picture(_) => (),
+    }
+}
+
+/// Inserts `text` as it is, however long. One undo takes it back.
+fn ChatScreen.insert_prompt(mut screen: ChatScreen, text: str) {
+    let plain = prompt_paste_text(text)
+    if plain.is_empty() { return }
+    screen.menu = serum.completion.Menu {}
+    screen.snapshot()
+    screen.stop_edit()
+    if screen.prompt.insert(plain) { screen.track_markers() }
+}
+
+fn has_control(path: str) -> bool {
+    for one in path.chars() {
+        let code: u32 = one
+        if code < 32 || code >= 127 && code < 160 { return true }
+    }
+    false
+}
+
+/// True at the beginning too.
+fn ends_in_space(text: str) -> bool {
+    text.is_empty() || text.trim_end().len() < text.len()
+}
+
+fn starts_with_space(text: str) -> bool {
+    text.is_empty() || text.trim_start().len() < text.len()
+}
+
+/// The address that the question is about, when Serum waits for someone to sign in there.
+fn QuestionPanel.sign_in_address(panel: QuestionPanel) -> Option<str> {
+    let .Some(asked) = panel.current() else { return .None }
+    if !asked.id.starts_with("${OWN_QUESTION}page-") { return .None }
+    let .Line { title, .. } = asked.ask else { return .None }
+    for line in title.lines() {
+        if line.starts_with("https://") || line.starts_with("http://") { return .Some(line.clone()) }
+    }
+    .None
+}
+
+/// The address, when `event` is the key that copies it. It isn't typed into the line then.
+fn ChatScreen.address_to_copy(screen: ChatScreen, event: terminal.Event) -> Option<str> {
+    if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE || !screen.bindings.matches("app.message.copy", event) { return .None }
+    screen.questions.sign_in_address()
+}
+
+fn ChatScreen.copies_address(mut screen: ChatScreen, event: terminal.Event) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let .Some(address) = screen.address_to_copy(event) else { return false }
+    screen.questions.copied = copy_text(address) ?? "Copied URL to clipboard"
+    true
+}
+
+/// What the keys do while a line is asked for.
+fn ChatScreen.line_hint(screen: ChatScreen) -> str {
+    let keys = "Enter answer · Esc/Ctrl+C cancel"
+    if screen.questions.sign_in_address().is_none() { return keys }
+    if !screen.questions.copied.is_empty() { return "${screen.questions.copied} · $keys" }
+    "${screen.bindings.hint("app.message.copy")} to copy the address · $keys"
+}

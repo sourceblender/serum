@@ -1,0 +1,104 @@
+/// Tests for Ctrl+V and the address of a sign-in (pi `test/clipboard-paste-file-paths.test.ts`,
+/// `clipboard-image-native-errors.test.ts` and `auth-url-copy.test.ts`).
+namespace serum
+
+fn pasted_into(draft: str, caret: u64, found: ClipboardFind) -> ChatScreen {
+    let screen = ChatScreen { editing: true }
+    screen.prompt.set_text(draft.clone())
+    while screen.prompt.caret() > caret { let _ = screen.prompt_key(tui.KeyEvent { code: terminal.KEY_LEFT, mods: 0, kind: terminal.KEY_PRESS }) }
+    screen.paste_clipboard(found)
+    screen
+}
+
+test "copied files are pasted as their paths, apart from the words around them" {
+    for (draft, caret, paths, want) in [
+        ("", 0u64, ["/tmp/screenshot.png", "/tmp/My Photos/photo.png"].to_vec(), "/tmp/screenshot.png\n/tmp/My Photos/photo.png"),
+        ("Review:", 7, ["/tmp/photo.png"].to_vec(), "Review: /tmp/photo.png"),
+        ("確認", 6, ["/tmp/photo.png"].to_vec(), "確認 /tmp/photo.png"),
+        ("see ", 4, ["/tmp/photo.png"].to_vec(), "see /tmp/photo.png"),
+        ("one\ntwo", 4, ["/tmp/photo.png"].to_vec(), "one\n/tmp/photo.png two"),
+        // In a command each is one word.
+        ("!catDEST", 4, ["/tmp/My Photos/photo.png", "/tmp/$$(touch hacked).png", "/tmp/plain.png", "/tmp/it's"].to_vec(), "!cat '/tmp/My Photos/photo.png' '/tmp/$$(touch hacked).png' /tmp/plain.png '/tmp/it'\\''s' DEST"),
+        (" !!cat ", 7, ["/tmp/a b"].to_vec(), " !!cat '/tmp/a b'"),
+    ] {
+        let screen = pasted_into(draft, caret, .Files(paths.clone()))
+        std.test.assert_eq_str(draft, screen.prompt.text(), want)
+        assert screen.notice.is_empty()
+        // One undo takes all of it back.
+        let _ = screen.prompt_key(tui.KeyEvent { code: '-', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS })
+        std.test.assert_eq_str("undone", screen.prompt.text(), draft)
+    }
+}
+
+test "a clipboard that can't be pasted is told, and the draft stays" {
+    for path in ["/tmp/photo\u{1b}]0;unsafe\u{7}.png", "/tmp/a\nb", "/tmp/\u{7f}", "/tmp/\u{85}x"] {
+        let screen = pasted_into("draft", 2, .Files(["/tmp/fine", path.clone()]))
+        std.test.assert_eq_str("path", "${screen.prompt.text()}|${screen.notice}", "draft|Failed to paste from clipboard: Clipboard file path contains control characters")
+    }
+    let screen = pasted_into("draft", 2, .Failed("Native clipboard operation failed"))
+    std.test.assert_eq_str("error", "${screen.prompt.text()}|${screen.notice}|${screen.prompt.caret()}", "draft|Failed to paste from clipboard: Native clipboard operation failed|2")
+    // Nothing on it is no error.
+    let empty = pasted_into("draft", 2, .Text(""))
+    assert empty.prompt.text() == "draft" && empty.notice.is_empty()
+}
+
+test "text from the clipboard goes in as it is, however long" {
+    let long = "line\n".repeat(20)
+    let screen = pasted_into("ab", 1, .Text("${long}x\ty\r\nz"))
+    std.test.assert_eq_str("long", screen.prompt.text(), "a${long}x    y\nzb")
+    assert screen.markers.is_empty()
+}
+
+test "a picture from the clipboard becomes a file only its owner can read" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("serum-clipboard")?
+        defer { let _ = try folder.close() }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("TMPDIR", folder.path().clone())])?) } {
+            for (mime_type, ending) in [("image/png", ".png"), ("image/jpeg", ".jpg"), ("image/webp", ".webp"), ("image/gif", ".gif")] {
+                let .Text(path) = saved_picture(.Picture(ClipboardPicture { bytes: png_start(), mime_type: mime_type.clone() })) else { fail std.Malformed { at: 0 } }
+                std.test.assert_msg(path.starts_with("${folder.path()}/serum-clipboard-") && path.ends_with(ending), path)
+                assert std.sys.Fs.read(path)? == png_start() && std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+            }
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("TMPDIR", "${folder.path()}/missing")])?) } {
+            assert saved_picture(.Picture(ClipboardPicture { bytes: png_start(), mime_type: "image/png" })) is .Failed(_)
+        }
+    }
+}
+
+test "the key that pastes can be moved or turned off" {
+    let ctrl_v = pressed('v', terminal.MOD_CTRL)
+    assert EditorBindings.parse("", "{}").route(ctrl_v, false, true) is .PasteClipboard
+    let moved = EditorBindings.parse("", r#"{"app.clipboard.pasteImage":"alt+v"}"#)
+    assert !(moved.route(ctrl_v, false, true) is .PasteClipboard) && moved.route(pressed('v', terminal.MOD_ALT), false, true) is .PasteClipboard
+    assert !(EditorBindings.parse("", r#"{"app.clipboard.pasteImage":[]}"#).route(ctrl_v, false, true) is .PasteClipboard)
+}
+
+test "the address of a sign-in is copied with a key instead of typing it" {
+    let address = "https://auth.example.invalid/authorize?${"x".repeat(300)}"
+    let ctrl_x = pressed('x', terminal.MOD_CTRL)
+    for who in ["OpenRouter", "the MCP server \"issues\""] {
+        let screen = ChatScreen { editing: true }
+        let page = PageQuestion { about: sign_in_text(who, address).trim() }
+        screen.questions.ask(page.next())
+        let app = tui.TestApp.new<ChatEvent>(100, 24)
+        app.draw { mut view => draw_chat(mut screen, mut view) }
+        std.test.assert_msg(app.contains("Ctrl+X to copy the address · Enter answer"), app.text())
+        assert screen.address_to_copy(ctrl_x) == .Some(address.clone())
+        assert screen.address_to_copy(pressed('x')).is_none()
+        screen.questions.copied = "Copied URL to clipboard"
+        app.draw { mut view => draw_chat(mut screen, mut view) }
+        std.test.assert_msg(app.contains("Copied URL to clipboard · Enter answer"), app.text())
+        assert screen.questions.line.text().is_empty()
+    }
+}
+
+test "without an address of Serum's own the key isn't taken" {
+    let ctrl_x = pressed('x', terminal.MOD_CTRL)
+    for (id, title) in [("${OWN_QUESTION}ask-1", "Enter Groq API key:"), ("${OWN_QUESTION}page-1", "Enter the code ABCD"), ("one", "Open this?\nhttps://example.invalid/")] {
+        let screen = ChatScreen { editing: true }
+        assert screen.address_to_copy(ctrl_x).is_none()
+        screen.questions.ask(serum.extensions.Question { id: id.clone(), extension: "", ask: .Line { title: title.clone(), placeholder: "" } })
+        assert screen.address_to_copy(ctrl_x).is_none() && screen.line_hint() == "Enter answer · Esc/Ctrl+C cancel"
+    }
+}
