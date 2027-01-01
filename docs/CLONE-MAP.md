@@ -433,9 +433,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     runs the call with the arguments it has.
   - No `anthropic-dangerous-direct-browser-access` header: Serum doesn't run in a browser.
   - An HTTP error is worded as it is for the other providers.
-  - Not here yet: message threads, workload identity federation, one-hour caching, strict tools, changes of
-    effort, prompt or tools in the middle of a conversation, and the
-    other hosts that speak this API.
+  - Not here yet: workload identity federation.
   - A tool call that a failure cut off now keeps the arguments that could be read, as pi's does, for
     every provider.
 - 2026-12-31 — `serum.ai` (`packages/ai/{responses,gpt,estimate}.blood`): **OpenAI, xAI and Meta, over
@@ -1194,6 +1192,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   the model that answered. Anthropic's own list has it for the two models that pi has it for.
   - Anthropic's documentation allows more pairs by now, such as Opus 5.5 to Opus 5. Serum has pi's.
   - As in pi, a reply in which another model takes over after the first words is an error.
+- 2027-01-01 · `packages/ai/threads.blood`, **a conversation with Claude goes on in its thread** (`supportsMessageThreads`), from
+  `prepareThreadRequest`, `sendThreadRequest` and `recordThreadReply` in pi's `api/anthropic-messages.ts` at `65caf26a5a`.
+  `packages/ai/test_data/pi_claude_threads.jsonl` has 48 sessions, picked from 400 at random that all matched: what pi's code sends,
+  sends again when Anthropic refuses, and notes on the reply. The conversation keeps its place, not the library, so a program that
+  uses `serum.ai` hands `AssistantMessage.thread` to its next request. It isn't saved.
+  - An argument such as `1.50` stays as the model wrote it. pi's turns into `1.5`.
 - 2027-01-01 · `packages/serum/leaving.blood`, **extensions hear of moves in the tree**: `session_before_tree` and `session_tree`, from pi's
   `navigateTree` in `core/agent-session.ts` and `collectEntriesForBranchSummary` in `core/compaction/branch-summarization.ts` at
   `65caf26a5a`. Twelve moves (without a summary, with the model's, with an extension's, to the first question, cancelled, with a
