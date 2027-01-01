@@ -123,6 +123,9 @@ In that list, and in the one of `serum -r`:
 
 Type words to search, `"a phrase"` for exactly that, or `re:` and a regular expression.
 
+Settings, keys and sessions are in `~/.serum/agent`. `serum --agent-dir <folder>` uses another folder for one run, and so does
+`SERUM_CODING_AGENT_DIR` for every run. It goes for commands such as `serum auth login` too.
+
 `/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
 system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
 paths with spaces.
@@ -777,6 +780,10 @@ serum -p --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum -p --no-mcp "no servers at all"
 ```
 
+never want them? `"extensions": ["-builtin:mcp"]` in your settings turns servers off for good, and `-e builtin:mcp` brings them
+back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way. a trusted project's
+settings go over yours.
+
 a server may change its tools while you talk. the model has the new ones from its next request on.
 
 some servers also share things to read: pages, files, pictures. three tools find and read them, `list_mcp_resources`,
@@ -1036,6 +1043,9 @@ that fails you keep the one you have. a chat that's open carries on with the old
 
 the chat asks GitHub for the newest version when it opens, and says so when you're behind. `SERUM_SKIP_VERSION_CHECK=1`
 stops that, and `SERUM_OFFLINE=1` stops `serum update` too. a serum you built from source never looks: pull and build again.
+
+`serum --offline` does the same for one run: no looking for new versions, missing packages or model lists. the model itself is
+still asked.
 
 releases live in `~/.serum/agent/install`, with a link to `serum` in a folder on your `PATH`. to get a certain version, or to
 remove it:
