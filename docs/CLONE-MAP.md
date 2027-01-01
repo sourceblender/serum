@@ -1463,6 +1463,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when the client hangs up, Serum still finishes the answer and the commands that can go on. One that nothing can wake
     is ended, with a message. pi leaves all of them.
   - In `serum run` and the chat, commands still run one at a time.
+- 2027-01-01 · **events and the queue, compared again**: 22 conversations over RPC with pi 1.12.0 about partial results, entries,
+  summaries that are retried, stopped or fail, request ids, messages that extensions queue, and a client that hangs up. They agree but
+  for what's listed elsewhere here, and these:
+  - Different: a provider's error reads `HTTP 503 from the provider: no`, and in pi `503 no`.
+  - Different: the cost of a summary has no `totalFromProvider` when it's false.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **an extension has the conversation summed up**
   (`ctx.compact`), from pi's `compact` in `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 over RPC in 14 cases: what the
   extension hears and in which order, the entries of the session and the number of requests. In a command that waits for it, one that
