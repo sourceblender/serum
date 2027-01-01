@@ -1142,7 +1142,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Not here yet: completing a provider's name.
 - 2027-01-01 · How each provider stands in those lists: `packages/serum/login_states.blood`, from pi's
   `modes/interactive/components/oauth-selector.ts` and `getProviderAuthStatus` in `core/model-runtime.ts`. With the same
-  files and variables, 16 of 17 rows for keys and both for accounts said the same in a terminal as in pi 1.12.0, but for the words below.
+  files and variables, 17 rows for keys and 2 for accounts said the same in a terminal as in pi 1.12.0, but for what's below.
   - Different: pi calls a key or command of `models.json` `models_json_key` and `models_json_command`, and one of an extension
     `fallback`. Here they're `models.json key`, `models.json command`, and `extension key` or `extension command`.
   - Different: a saved `$NAME` that isn't set counts as a key that did not resolve. Pi uses the provider's own variable then, if
