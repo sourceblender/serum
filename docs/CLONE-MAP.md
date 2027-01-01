@@ -1144,6 +1144,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `--model` with a provider whose key isn't set says "not found", where pi says "No API key found".
   - Different: `litellm` can't be registered, as in `models.json`. An unknown `api` is an error at once, where pi fails later.
   - Serum ties a saved key to an address. One that an extension gives counts as agreed to: its code can read the key anyway.
+- 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
+  `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
+  `core/agent-session.ts`. `routers.ts` ran in real pi 1.12.0 and here, 20 runs with the same words, requests and saved state
+  (`test_data/pi_routers.txt`). pi's example `jev-router.ts` ran unchanged in both and went to the same models.
+  - Different: a prompt for a virtual model that's gone gets a reply that says it isn't registered. pi refuses the prompt, says that
+    its provider has no key, and suggests `/login`.
+  - Different: when the user stops a route, the reply says "Request was aborted", where pi has the route's own error.
+  - Different: `apiKey`, `headers` and `env` for `streamSimple()` on a virtual model never reach another provider, as in pi. For a
+    route within the same provider they're an error, as they are for every other model here.
+  - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
+  - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
 - 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
   - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
@@ -1264,3 +1275,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
   - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
     the first event.
+- 2027-01-01 · Chat prompt deletion, kill ring and yank in `packages/serum/prompt_kills.blood` (T60–63, T66–67, T95, T229).
+  Compared with Pi's `packages/tui/src/components/editor.ts` and `kill-ring.ts` at `65caf26a5a`.
+  Checked the key mappings and empty-draft exit against pi-blood's `src/editor.blood`, `src/keybindings.blood`
+  and `src/tui.blood` at `29ad5c4`. Serum uses Blood's text input for movement and range edits.
+  The PTY comparison covers default shortcuts. Unicode word segmentation remains open under T231.

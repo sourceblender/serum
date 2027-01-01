@@ -336,6 +336,9 @@ const RUNTIME: str = r##"(function (send) {
 		else if (type.startsWith("text_")) block.text = content ?? block.text + delta;
 		else if (type.startsWith("thinking_")) block.thinking = content ?? block.thinking + delta;
 	};
+	// As the model gets them (pi `normalizeContext`): the system prompt and the tools are a message too.
+	const transcriptOf = ({ systemPrompt, tools, messages }) => !systemPrompt && !tools?.length ? messages
+		: [{ role: "system", content: systemPrompt ?? "", ...(tools?.length ? { toolsAdded: tools } : {}), timestamp: 0 }, ...messages];
 	const CHAT_OPTIONS = ["sessionId", "cacheRetention", "maxTokens", "temperature", "toolChoice", "samplingParams", "timeoutMs", "maxRetries", "maxRetryDelayMs"];
 	// Never throws, as in pi: what goes wrong is the last event, and the result. `level` is what the option for the thinking level is called.
 	const chat = (level) => (model, context, { signal, ...options } = {}) => {
@@ -353,17 +356,27 @@ const RUNTIME: str = r##"(function (send) {
 			role: "assistant", content: [], api: model?.api, provider: model?.provider, model: model?.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 			stopReason: signal?.aborted ? "aborted" : "error", errorMessage: why, timestamp: started,
 		});
-		const odd = Object.keys(options).find((name) => options[name] !== undefined && name !== level && !CHAT_OPTIONS.includes(name));
+		// What was meant for a virtual model's provider. Another one never gets to see it, and uses its own.
+		const meant = model?.api === VIRTUAL ? ["apiKey", "headers", "env"].filter((name) => options[name] !== undefined) : [];
+		const odd = Object.keys(options).find((name) => options[name] !== undefined && name !== level && !CHAT_OPTIONS.includes(name) && !meant.includes(name));
 		if ((model?.type ?? "chat") !== "chat") refuse(`Model ${model.provider}/${model.id} is not a chat model`);
 		else if (odd) refuse(`Serum doesn't have the option "${odd}" here yet`);
 		else {
 			const { [level]: reasoning, ...others } = options;
+			for (const name of meant) delete others[name];
 			const heard = (event) => {
 				if (event.type === "start") partial = event.partial; else follow(partial, event);
 				const { id, toolName, ...told } = event;
 				push({ ...told, partial });
 			};
-			askSerum("chat", { provider: model?.provider, id: model?.id, context, options: { ...others, reasoning } }, [signal], heard)
+			const ask = (to, more) => askSerum("chat", { provider: to?.provider, id: to?.id, context, options: { ...others, reasoning, ...more } }, [signal], heard);
+			const routed = async () => {
+				if (level !== "reasoning") throw new Error(`Virtual model ${model.provider}/${model.id} must be routed before streaming`);
+				const to = await routeOf(model, transcriptOf(context), { reason: "direct", thinkingLevel: reasoning ?? "off", signal }), most = to.model.maxTokens;
+				if (meant.length > 0 && to.model.provider === model.provider) throw new Error(`Serum doesn't have the option "${meant[0]}" here yet`);
+				return ask(to.model, { reasoning: to.thinkingLevel === "off" ? undefined : to.thinkingLevel, maxTokens: others.maxTokens && most > 0 ? Math.min(others.maxTokens, most) : others.maxTokens });
+			};
+			(model?.api === VIRTUAL ? routed() : ask(model))
 				.then((got) => got?.role ? end(got) : refuse(got?.why ?? "Its result doesn't fit"), (error) => refuse(about(error)));
 		}
 		return {
@@ -459,7 +472,8 @@ const RUNTIME: str = r##"(function (send) {
 		// The chat and `serum rpc` end when nothing is being answered. `serum run` ends by itself, and doesn't look.
 		shutdown() { say("show", "quit", null); },
 		getContextUsage() {
-			const contextWindow = facts.model?.contextWindow ?? 0;
+			const answered = facts.model?.api === VIRTUAL ? latestReply(sessionManager.buildSessionProjection().messages) : undefined;
+			const contextWindow = ((answered && realModel(answered.provider, answered.model)) ?? facts.model)?.contextWindow ?? 0;
 			if (contextWindow <= 0) return undefined;
 			const tokens = __contextTokens([...byId().values()], leafId(), byId());
 			return { tokens, contextWindow, percent: tokens === null ? null : tokens / contextWindow * 100 };
@@ -509,7 +523,8 @@ const RUNTIME: str = r##"(function (send) {
 	const showProvider = (name, config) => {
 		if (!rules) return;
 		const list = catalog(), kinds = ["chat", "media"];
-		if (!own.has(name)) own.set(name, Object.fromEntries([...kinds.map((kind) => [kind, list[kind].filter((model) => model.provider === name)]), ["ready", list.ready.includes(name)]]));
+		if (!own.has(name)) own.set(name, Object.fromEntries([...kinds.map((kind) => [kind, list[kind].filter((model) => model.provider === name && model.api !== VIRTUAL)]),
+			["ready", list.ready.includes(name) && !(list.chat.some((model) => model.provider === name) && !list.chat.some((model) => model.provider === name && model.api !== VIRTUAL))]]));
 		const before = own.get(name), is = (kind, type) => (kind === "chat") === (type === "chat");
 		for (const kind of kinds) {
 			let now = before[kind];
@@ -527,8 +542,66 @@ const RUNTIME: str = r##"(function (send) {
 		}
 		list.ready = list.ready.filter((one) => one !== name);
 		if (rules.saved.includes(name) || (config?.apiKey === undefined ? before.ready : canFill(config.apiKey))) list.ready.push(name);
+		putVirtuals(list);
 		lists.seen = lists.asked;
 		modelRegistry.refresh();
+	};
+	// Models that pick a real one for every request (pi `core/virtual-models.ts`), by provider and ID. They are listed after
+	// those of the provider itself and stay when it goes. What is registered while extensions load waits, as above.
+	const VIRTUAL = "pi-virtual", VIRTUAL_STATE = "pi.virtual-model-state", virtuals = new Map();
+	let waitingVirtuals = [];
+	const virtualKey = (provider, id) => JSON.stringify([provider, id]);
+	const realModel = (provider, id) => {
+		const model = findModel("chat", provider, id);
+		return model?.api === VIRTUAL ? undefined : model;
+	};
+	const isProvider = (name) => name === "litellm" || providers.has(name) || rules.file[name] !== undefined || catalog().names[name] !== undefined;
+	const putVirtuals = (list) => {
+		const now = [...virtuals.values()].map(({ model }) => model);
+		list.chat = list.chat.filter((one) => one.api !== VIRTUAL && !now.some(({ provider, id }) => one.provider === provider && one.id === id));
+		for (const model of now) {
+			const at = list.chat.findLastIndex(({ provider }) => provider === model.provider);
+			list.chat.splice(at < 0 ? list.chat.length : at + 1, 0, model);
+			list.levels[`${model.provider}/${model.id}`] = LEVELS.filter((level) => model.thinkingLevelMap[level] !== null);
+			// Nobody has to let you in to a provider that only has such models.
+			if (!isProvider(model.provider) && !list.ready.includes(model.provider)) list.ready.push(model.provider);
+		}
+	};
+	const tellVirtuals = () => {
+		say("virtuals", JSON.stringify([...virtuals.values()].map(({ model, path }) => ({ model, path }))));
+		if (!rules) return;
+		putVirtuals(catalog());
+		lists.seen = lists.asked;
+		modelRegistry.refresh();
+	};
+	const addVirtual = (definition, path) => {
+		const { provider, id, name, thinkingLevels = ["off"], contextWindow = 0, maxTokens = 0, input = ["text", "image"] } = definition;
+		if (!provider.trim() || !id.trim()) throw new Error("Virtual model provider and id must not be empty.");
+		if (realModel(provider, id)) throw new Error(`Virtual model ${provider}/${id} conflicts with a physical model.`);
+		const model = {
+			id, name, api: VIRTUAL, provider, baseUrl: "", reasoning: thinkingLevels.some((level) => level !== "off"),
+			thinkingLevelMap: Object.fromEntries(LEVELS.map((level) => [level, thinkingLevels.includes(level) ? level : null])),
+			input, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow, maxTokens,
+		};
+		virtuals.set(virtualKey(provider, id), { definition, model, path });
+		tellVirtuals();
+	};
+	const latestReply = (messages) => messages.findLast(({ role, stopReason }) => role === "assistant" && stopReason !== "error" && stopReason !== "aborted");
+	// The real model and the level for one request to the virtual one (pi `ModelRuntime.resolveModel`). Serum clamps the level.
+	const routeOf = async ({ provider, id }, messages, { failed, signal, ...asked }) => {
+		const name = `Virtual model ${provider}/${id}`, virtual = virtuals.get(virtualKey(provider, id));
+		if (!virtual) throw new Error(`${name} is not registered.`);
+		const latest = latestReply(messages), before = latest && realModel(latest.provider, latest.model);
+		// When the routing itself failed, the reply names the virtual model, and no real one was asked.
+		const broken = failed && realModel(failed.provider, failed.model);
+		const route = await virtual.definition.route({
+			...asked, signal, model: virtual.model, previous: before && { model: before, thinkingLevel: latest.thinkingLevel },
+			failed: broken && { model: broken, thinkingLevel: failed.thinkingLevel, message: failed }, messages,
+		}, contextOf(virtual.path, signal, signal));
+		const target = realModel(route.model.provider, route.model.id), routed = `${name} routed to ${route.model.provider}/${route.model.id}`;
+		if (!target) throw new Error(`${routed}, which is not a physical model.`);
+		if (!catalog().ready.includes(target.provider)) throw new Error(`${routed}, which has no credentials.`);
+		return { model: target, thinkingLevel: route.thinkingLevel, state: route.state };
 	};
 	const tellProviders = () => say("providers", JSON.stringify([...providers.values()]));
 	// What it says goes over what the same provider was registered with before.
@@ -662,6 +735,20 @@ const RUNTIME: str = r##"(function (send) {
 				if (!providers.delete(name)) return;
 				tellProviders();
 				showProvider(name);
+			});
+		},
+		registerVirtualModel(definition) {
+			alive(path, life);
+			const own = { ...definition, route: (...args) => definition.route(...args) };
+			change(life, () => waitingVirtuals ? void waitingVirtuals.push({ definition: own, path }) : addVirtual(own, path));
+		},
+		unregisterVirtualModel(provider, id) {
+			alive(path, life);
+			change(life, () => {
+				waitingVirtuals = waitingVirtuals?.filter(({ definition }) => definition.provider !== provider || definition.id !== id);
+				if (!virtuals.delete(virtualKey(provider, id))) return;
+				if (rules && !isProvider(provider) && ![...virtuals.values()].some(({ model }) => model.provider === provider)) catalog().ready = catalog().ready.filter((one) => one !== provider);
+				tellVirtuals();
 			});
 		},
 		registerMcpServer(name, raw) {
@@ -1161,6 +1248,21 @@ const RUNTIME: str = r##"(function (send) {
 		});
 		post("done", null);
 	};
+	// Which model Serum sends its next request to, when a virtual one is chosen. Without a run around it the request is a `direct` one.
+	const route = async (post, provider, id, thinkingLevel, { isDirect, failed, messages }) => {
+		const signal = post.signal;
+		if (isDirect) {
+			const { model, thinkingLevel: level } = await routeOf({ provider, id }, messages, { reason: "direct", thinkingLevel, signal });
+			return post("done", { provider: model.provider, id: model.id, level });
+		}
+		// Only what the user wrote begins a turn. `messages` can't tell it from a summary or an extension's message any more.
+		const said = sessionManager.buildSessionProjection().messages, from = said.findLastIndex(({ role }) => role === "assistant") + 1;
+		const reason = failed ? "retry" : said.slice(from).some(({ role }) => role === "user") ? "user" : "continuation";
+		const state = branchOf().findLast(({ type, customType, data }) => type === "custom" && customType === VIRTUAL_STATE && data?.provider === provider && data.modelId === id)?.data.state;
+		const routed = await routeOf({ provider, id }, messages, { reason, thinkingLevel, signal, failed: failed ?? undefined, state });
+		if (routed.state !== undefined && routed.state !== state) write("custom", { customType: VIRTUAL_STATE, data: { provider, modelId: id, state: routed.state } });
+		post("done", { provider: routed.model.provider, id: routed.model.id, level: routed.thinkingLevel });
+	};
 	// Answers `null` when no command is called that.
 	const command = async (post, text) => {
 		const { name, args, found } = command_of(text);
@@ -1257,7 +1359,7 @@ const RUNTIME: str = r##"(function (send) {
 		post.signal = controller.signal;
 		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session, command, shortened, moved })[what](post, ...rest).catch((error) => post("failed", about(error)))
+		({ load, execute, prepare, emit, session, command, shortened, moved, route })[what](post, ...rest).catch((error) => post("failed", about(error)))
 			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {
@@ -1270,7 +1372,9 @@ const RUNTIME: str = r##"(function (send) {
 			}
 			// Serum does these beside a command. Anything else that waited for them would wait for ever.
 			const alive = waiting.size > 0 || running && shortenings.size + moves.size > 0 || [...timers.values()].some((entry) => !entry.idle);
-			say("wait", quiet ?? 1000, quiet === 0 || alive);
+			// Whoever listens for the end of this call still hears that.
+			const { signal } = calls.get(id).controller, listens = !signal.aborted && (signal.heard.size > 0 || !!signal.onabort);
+			say("wait", quiet ?? 1000, quiet === 0 || alive, listens);
 		},
 		// Goes on with what belongs to no call. While there is one, whoever waits for that does it.
 		look_in() {
@@ -1401,6 +1505,12 @@ const RUNTIME: str = r##"(function (send) {
 			waitingProviders = undefined;
 			for (const { name, config, path } of waited) {
 				try { addProvider(name, config, path); }
+				catch (error) { problems.push(`Extension "${path}" error: ${error.message}`); }
+			}
+			const held = waitingVirtuals;
+			waitingVirtuals = undefined;
+			for (const { definition, path } of held) {
+				try { addVirtual(definition, path); }
 				catch (error) { problems.push(`Extension "${path}" error: ${error.message}`); }
 			}
 			say("ready", problems);
