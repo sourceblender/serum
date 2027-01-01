@@ -1716,3 +1716,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T3. Keep Serum's existing `/model provider/id:level` shorthand after checking
   for a literal model ID. Pi 1.12.0 searches when the full name has no exact match.
   The model picker also supports the same mouse gestures as Serum's other pickers.
+- 2027-01-01 · `packages/serum/program_status.blood`: **what the terminal is told**, from pi's `program-status-reporter.ts`, and
+  `program-status.ts` and `terminal.ts` of its `tui`, at `65caf26a5a`. Adapted from
+  [pi-blood's `program.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/program.blood) at `29ad5c4`. Blood's `terminal`
+  package writes the reports.
+  - Different: the app is `serum`, and the title begins with `Serum`.
+  - Different: of several open questions, Serum tells the one on the screen, which is the oldest. pi shows and tells the newest.
+  - Different: an answer to the support query counts however late it comes. pi ignores it once the terminal has said what it is.
+  - Different: what is asked before the chat starts, such as whether to trust a project, is only told with
+    `PI_PROGRAM_STATUS=1`. It's typed as a line, and the terminal's answer to the query would end up in it.
