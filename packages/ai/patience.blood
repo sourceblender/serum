@@ -1,0 +1,111 @@
+/// serum.ai — how long a provider may take, and asking it again when it turned a request down (pi
+/// `utils/provider-retry.ts`). This is about one request. [`RetryPolicy`] is about a whole reply that failed.
+namespace serum.ai
+
+/// pi's `httpIdleTimeoutMs` and `retry.provider`.
+@derive(Copy, std.Eq, std.Show)
+pub struct Patience {
+    /// How long until an answer begins, and how long it may be silent after that. 0 is without end.
+    pub headers_ms: u64 = ANSWER_MS,
+    pub idle_ms: u64 = ANSWER_MS,
+    /// How often to ask again before the reply counts as failed.
+    pub max_retries: u64 = 0,
+    /// The longest wait that a provider may ask for. 0 is any.
+    pub max_retry_delay_ms: u64 = 60_000,
+}
+
+/// What pi waits for an answer, or for more of it.
+const ANSWER_MS: u64 = 300_000
+
+/// No wait is longer than this, whatever a provider asks for: what a timer of pi's can hold, 24 days.
+const LONGEST_WAIT_MS: f64 = 2_147_483_647.0
+
+/// Gives each request its time, and sends it again if the provider asks for that. It sits below the layer
+/// that tells extensions, so they hear of each answer, and above those that sign, so each try is signed anew.
+pub layer Wire.Patient(patience: Patience, move run: std.tasks.CancelSource): Wire needs { Wire, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    defer std.tasks.CancelSource.close(move run)
+
+    fn send(request: WireRequest, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        let timed = WireRequest { headers_ms: patience.headers_ms, idle_ms: patience.idle_ms, ..request.clone() }
+        let tries: u64 = 0
+        loop {
+            let head = WireHead {}
+            let outcome = Wire.send(timed, |found: WireHead| {
+                head = found.clone()
+                on_head(found)
+            }, on_event)
+            if run.is_cancelled() || tries >= patience.max_retries || !asks_again(outcome, head) {
+                return outcome
+            }
+            let wait_ms = match wait_asked_for(head.headers, std.sys.Clock.wall()) {
+                .Some(asked) => {
+                    let limit = patience.max_retry_delay_ms.to_f64()
+                    if limit > 0.0 && asked > limit {
+                        let why = "Server requested ${whole_seconds(asked)}s retry delay (max: ${whole_seconds(limit)}s). ${outcome.failure ?? ""}"
+                        return WireOutcome { failure: Option.Some(why), ..outcome.clone() }
+                    }
+                    asked
+                },
+                .None => {
+                    let chance = std.sys.Random.bytes(1) catch { std.os.Errno { .. } => [0u8].to_vec() }
+                    backoff_ms(tries, chance[0])
+                },
+            }
+            let wait_ns = std.num.clamp<f64>(wait_ms, 0.0, LONGEST_WAIT_MS).to_u64() * 1_000_000
+            if run.token().wait_timeout(wait_ns) {
+                return WireOutcome {}
+            }
+            tries += 1
+        }
+    }
+}
+
+/// Whether the same request may go through the next time, as the SDKs of OpenAI and Anthropic see it.
+fn asks_again(outcome: WireOutcome, head: WireHead) -> bool {
+    if outcome.status >= 200 && outcome.status < 300 {
+        return false
+    }
+    match header_of(head.headers, "x-should-retry") {
+        .Some("true") => return true,
+        .Some("false") => return false,
+        _ => {},
+    }
+    outcome.unreached || outcome.status == 408 || outcome.status == 409 || outcome.status == 429 || outcome.status >= 500
+}
+
+/// The wait in milliseconds that an answer asks for, if it does.
+fn wait_asked_for(headers: Vec<(str, str)>, now: std.time.Timestamp) -> Option<f64> {
+    if number_in(header_of(headers, "retry-after-ms")) is .Some(ms) {
+        return .Some(ms)
+    }
+    let after = header_of(headers, "retry-after")
+    if number_in(after.clone()) is .Some(seconds) {
+        return .Some(seconds * 1000.0)
+    }
+    let date = http.parse_date_at(after ?? return .None, now) ?? return .None
+    .Some((date.ns - now.ns).to_f64() / 1_000_000.0)
+}
+
+fn number_in(text: Option<str>) -> Option<f64> {
+    let number = std.num.parse_f64((text ?? return .None).trim()) catch { std.Malformed { .. } => return .None }
+    if number.is_finite() { .Some(number) } else { .None }
+}
+
+/// Half a second, doubled with each try, up to 8. Up to a quarter less, so that not everybody is back at once.
+fn backoff_ms(tries: u64, chance: u8) -> f64 {
+    let whole: f64 = if tries >= 4 { 8000.0 } else { 500.0 * (1u64 << tries).to_f64() }
+    whole * (1.0 - chance.to_u64().to_f64() / 1020.0)
+}
+
+fn whole_seconds(ms: f64) -> u64 {
+    (ms.to_u64() + 999) / 1000
+}
+
+fn header_of(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for header in headers {
+        if std.text.eq_ignore_ascii_case(header.0, name) {
+            return .Some(header.1.clone())
+        }
+    }
+    .None
+}
