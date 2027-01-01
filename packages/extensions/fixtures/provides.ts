@@ -20,6 +20,10 @@ export default async function (pi: ExtensionAPI) {
 	command("drop", () => off("ext"));
 	command("lend", () => on("groq", { apiKey: "lent" }));
 	command("back", () => off("groq"));
+	// The same from a tool, while the reply is being written.
+	const tool = (name: string, run: () => void) => pi.registerTool({ name, label: name, description: name, parameters: { type: "object", properties: {} } as any, execute: async () => { run(); return { content: [{ type: "text", text: "done" }], details: {} }; } });
+	tool("shift", () => on("ext", { baseUrl: "https://ext.test/b", apiKey: "new", headers: { "x-e": "2" } }));
+	tool("leave", () => off("ext"));
 
 	pi.registerCommand("go", {
 		handler: async (_args, ctx) => {

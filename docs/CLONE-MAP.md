@@ -1123,8 +1123,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `partial` of a stream has no `thinkingSignature`. The finished message does.
   - Different: `getProviderAuth` has no `source`, and gives nothing for a provider without a key, where pi throws.
     `getApiKeyAndHeaders` always names the address as well.
-  - Not there yet: `getProvider`, `isUsingOAuth`, `registerProvider` and the calls for deferred replies. `getProviderAuthStatus` says
+  - Not there yet: `getProvider`, `isUsingOAuth` and the calls for deferred replies. `getProviderAuthStatus` says
     only whether there's a key.
+- 2027-01-01 · `packages/serum/extension_providers.blood`, and `registerProvider` and `unregisterProvider` in
+  `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
+  `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
+  before and after a change went to the same places with the same keys and headers.
+  - Not there yet: a complete `Provider`, `oauth`, `streamSimple`, `refreshModels`, `images` and `classifiers`. Serum says so and
+    changes nothing.
+  - Different: `litellm` can't be registered, as in `models.json`. An unknown `api` is an error at once, where pi fails later.
+  - Serum ties a saved key to an address. One that an extension gives counts as agreed to: its code can read the key anyway.
 - 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
   - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
