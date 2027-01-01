@@ -19,9 +19,16 @@ def chunks(case):
     if case == "text":
         return [[({"reasoning_content": "think"}, None), ({"content": "hello "}, None),
                  ({"content": "world"}, None), ({}, "stop")]]
+    if case.startswith("linear-"):
+        count = int(case.split("-")[1])
+        return [[({"content": "x" * 64}, None) for _ in range(count)] + [({}, "stop")]]
+    if case in {"length", "write"}:
+        return [[(tool("write", {"path": "side-effect.txt", "content": "executed"}), None),
+                 ({}, "length" if case == "length" else "tool_calls")],
+                [({"content": "fin"}, None), ({}, "stop")]]
     args = {} if case == "invalid" else {"path": 42 if case == "coerce" else "fixture.txt"}
     wanted = tool("unknown" if case == "unknown" else "read", args)
-    return [[(wanted, None), ({}, "length" if case == "length" else "tool_calls")],
+    return [[(wanted, None), ({}, "tool_calls")],
             [({"content": "fin"}, None), ({}, "stop")]]
 
 def exercise(kind, binary, case, output):
@@ -51,7 +58,7 @@ def exercise(kind, binary, case, output):
             for number, (delta, reason) in enumerate(scripted[index]):
                 item = {"id": "fixture", "object": "chat.completion.chunk", "created": 1,
                         "model": body["model"], "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
-                if case == "text":
+                if case == "text" or case.startswith("linear-"):
                     item["usage"] = {"prompt_tokens": 17, "completion_tokens": number + 1, "total_tokens": number + 18}
                 self.wfile.write(("data: " + json.dumps(item) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n")
@@ -106,6 +113,11 @@ def exercise(kind, binary, case, output):
                 assert all(path.read_bytes() == value for path, value in previous.items())
             else:
                 proc = run("--no-session", "first prompt")
+                side_effect = root / "side-effect.txt"
+                if case == "write":
+                    assert side_effect.read_text() == "executed"
+                if case == "length":
+                    assert not side_effect.exists()
         finally:
             server.shutdown()
         events = [json.loads(line) for line in proc.stdout.splitlines()]
@@ -146,11 +158,15 @@ def check_events(events, case):
         m for m in ended if m["role"] == "toolResult"
     ]
     assert ended[-1]["stopReason"] == ("error" if case == "error" else "stop")
-    if case == "text":
+    if case == "text" or case.startswith("linear-"):
         usage = of_type(events, "message_update")
         assert all("message" not in event and "partial" not in event["assistantMessageEvent"] for event in usage)
         outputs = [event["usage"]["output"] for event in usage]
         assert outputs == sorted(outputs) and outputs[0] < outputs[-1]
+    if case.startswith("linear-"):
+        count = int(case.split("-")[1])
+        assert [e["delta"] for e in updates if e["type"] == "text_delta"] == ["x" * 64] * count
+        assert ended[-1]["content"] == [{"type": "text", "text": "x" * (count * 64)}]
     return ended, tool_turns, updates
 
 
@@ -179,8 +195,8 @@ def compare(case, pi, serum):
     for events in (pi_events, serum_events):
         results = of_type(events, "tool_execution_end")
         for result in results:
-            assert result["isError"] == (case not in {"read", "coerce"})
-            assert ("durationMs" in result) == (case in {"read", "coerce"})
+            assert result["isError"] == (case not in {"read", "coerce", "write"})
+            assert ("durationMs" in result) == (case in {"read", "coerce", "write"})
             assert result["result"]["content"]
             if case == "length":
                 assert "was not executed" in result["result"]["content"][0]["text"]
@@ -204,10 +220,21 @@ def main():
     args = parser.parse_args()
     if args.output is not None:
         args.output.mkdir(parents=True, exist_ok=True)
-    for case in ("text", "read", "unknown", "invalid", "coerce", "length", "error", "session"):
+    sizes = {}
+    for case in ("text", "read", "unknown", "invalid", "coerce", "write", "length", "error", "session",
+                 "linear-64", "linear-256"):
         pi = exercise("pi", args.pi, case, args.output)
         serum = exercise("serum", args.serum, case, args.output)
         compare(case, pi, serum)
+        if case.startswith("linear-"):
+            for kind, result in (("pi", pi), ("serum", serum)):
+                size = sum(len(json.dumps(event, separators=(",", ":")).encode()) + 1
+                           for event in of_type(result[0], "message_update"))
+                sizes[kind, case] = size
+    for kind in ("pi", "serum"):
+        small, large = sizes[kind, "linear-64"], sizes[kind, "linear-256"]
+        assert 3.5 * small < large < 4.5 * small, (kind, small, large)
+        print(kind, "message_update bytes at 64/256 deltas:", small, large)
     print("Core fixture comparisons passed")
 
 
