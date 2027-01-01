@@ -1,0 +1,129 @@
+/// A narrow boundary between an extension renderer's ANSI text and the terminal view.
+/// Only SGR styling is interpreted. All other terminal controls are stripped as untrusted text.
+namespace serum
+
+pub struct RenderSpan {
+    pub text: str,
+    pub style: tui.Style,
+    pub link: str = "",
+}
+
+pub struct RenderLine {
+    pub spans: Vec<RenderSpan> = [],
+    pub text: str = "",
+}
+
+fn sgr_number(part: str) -> Option<u64> {
+    if part.is_empty() { return .Some(0) }
+    let value: u64 = 0
+    for i in 0..part.len() {
+        let byte = part.byte(i)
+        if byte < 48 || byte > 57 { return .None }
+        value = value * 10 + (byte - 48).to_u64()
+        if value > 255 { return .None }
+    }
+    .Some(value)
+}
+
+fn sgr_values(seq: str) -> Option<Vec<u64>> {
+    let values: Vec<u64> = []
+    for part in seq.split(";") {
+        let .Some(value) = sgr_number(part) else { return .None }
+        values.push(value)
+    }
+    .Some(values)
+}
+
+fn apply_sgr(mut style: tui.Style, values: Vec<u64>) {
+    let at: u64 = 0
+    while at < values.len() {
+        let code = values[at]
+        match code {
+            0 => style = tui.Style {},
+            1 => style.bold = true,
+            2 => style.dim = true,
+            3 => style.italic = true,
+            4 => style.underline = true,
+            7 => style.reverse = true,
+            9 => style.strike = true,
+            22 => { style.bold = false; style.dim = false },
+            23 => style.italic = false,
+            24 => style.underline = false,
+            27 => style.reverse = false,
+            29 => style.strike = false,
+            39 => style.foreground = ui.tokens.PackedColor.default(),
+            49 => style.background = ui.tokens.PackedColor.default(),
+            value if (value >= 30 && value <= 37) || (value >= 90 && value <= 97) => style.foreground = ui.tokens.PackedColor.ansi((if code >= 90 { code - 90 + 8 } else { code - 30 }).to_u8()),
+            value if (value >= 40 && value <= 47) || (value >= 100 && value <= 107) => style.background = ui.tokens.PackedColor.ansi((if code >= 100 { code - 100 + 8 } else { code - 40 }).to_u8()),
+            38 | 48 => {
+                if at + 2 < values.len() && values[at + 1] == 5 {
+                    let color = ui.tokens.PackedColor.ansi(values[at + 2].to_u8())
+                    if code == 38 { style.foreground = color } else { style.background = color }
+                    at += 2
+                } else if at + 4 < values.len() && values[at + 1] == 2 {
+                    let color = ui.tokens.PackedColor.rgb(values[at + 2].to_u8(), values[at + 3].to_u8(), values[at + 4].to_u8())
+                    if code == 38 { style.foreground = color } else { style.background = color }
+                    at += 4
+                }
+            },
+            _ => (),
+        }
+        at += 1
+    }
+}
+
+fn add_render_span(mut line: RenderLine, text: str, style: tui.Style, link: str) {
+    let clean = terminal.sanitize(text)
+    if clean.is_empty() { return }
+    line.text = "${line.text}$clean"
+    line.spans.push(RenderSpan { text: clean, style, link: link.clone() })
+}
+
+/// An OSC 8 link ends with BEL or ST. Ignore oversized and malformed controls.
+fn osc_link(input: str, at: u64) -> Option<(u64, str)> {
+    if at + 4 >= input.len() || input.byte(at) != 27 || input.byte(at + 1) != 93
+        || input.byte(at + 2) != 56 || input.byte(at + 3) != 59 { return .None }
+    let split = at + 4
+    while split < input.len() && split - at <= 128 && input.byte(split) != 59 { split += 1 }
+    if split >= input.len() || input.byte(split) != 59 || split - at > 128 { return .None }
+    let end = split + 1
+    while end < input.len() && end - split <= 2048 {
+        if input.byte(end) == 7 { return .Some((end + 1, input[split + 1..end].clone())) }
+        if input.byte(end) == 27 && end + 1 < input.len() && input.byte(end + 1) == 92 {
+            return .Some((end + 2, input[split + 1..end].clone()))
+        }
+        end += 1
+    }
+    .None
+}
+
+/// Interpret a single renderer line. A malformed or oversized sequence is left for the
+/// terminal sanitizer, which removes it rather than letting it reach the terminal.
+pub fn parse_render_line(input: str) -> RenderLine {
+    let line = RenderLine {}
+    let style = tui.Style {}
+    let link = ""
+    let at: u64 = 0
+    let start: u64 = 0
+    while at < input.len() {
+        if osc_link(input, at) is .Some((end, url)) {
+            add_render_span(mut line, input[start..at].clone(), style, link)
+            link = if terminal.sanitize(url) == url { url } else { "" }
+            at = end
+            start = at
+            continue
+        }
+        if at + 2 >= input.len() { break }
+        if input.byte(at) != 27 || input.byte(at + 1) != 91 { at += 1; continue }
+        let end = at + 2
+        while end < input.len() && end - at <= 64 && input.byte(end) >= 48 && input.byte(end) <= 59 { end += 1 }
+        if end >= input.len() || input.byte(end) != 109 || end - at > 64 { at += 1; continue }
+        let .Some(values) = sgr_values(input[at + 2..end]) else { at += 1; continue }
+        add_render_span(mut line, input[start..at].clone(), style, link)
+        apply_sgr(mut style, values)
+        at = end + 1
+        start = at
+    }
+    add_render_span(mut line, input[start..input.len()].clone(), style, link)
+    line
+}
