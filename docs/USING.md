@@ -316,6 +316,8 @@ the last three take no room among the model's tools. it reaches the middle two f
 `tool_search`. check the spelling: a word that isn't in the table hides the tool. `defaultActive: false` leaves a tool
 off until `--tools +name` or an extension turns it on.
 
+a tool with the name of a server's tool, or of `codemode` or `tool_search`, takes its place.
+
 many tools? give those that belong together the same `namespace: { name, description, instructions, aliases }`. the
 prompt then has one line for all of them, and a script reads the rest with `api("name")`.
 

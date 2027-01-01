@@ -805,6 +805,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `namespace` and `annotations` of an extension's tools. Tools of servers now go the same way. Seventeen conversations
   of three prompts were compared with pi 1.12.0. Different:
   - `getAllTools` says `hidden` for an exposure that doesn't exist. pi repeats the word, and nobody can call it either.
+  - A tool that an extension gives a server's name, or the name `codemode` or `tool_search`, is the extension's, as in pi.
+    pi also warns that its own `codemode` or `tool_search` wasn't loaded then.
   Not here yet: `prepareLoadout`, `directCallError`, `reachesTools`, `ctx.executeTool` and `ctx.tools`, so an extension
   can't write a tool like `codemode` of its own.
 - 2027-01-01 — `tool_search` (`packages/serum/tool_search.blood`; pi `extensions/tool-search/tool.ts` and
