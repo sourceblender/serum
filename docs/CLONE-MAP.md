@@ -434,7 +434,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - No `anthropic-dangerous-direct-browser-access` header: Serum doesn't run in a browser.
   - An HTTP error is worded as it is for the other providers.
   - Not here yet: message threads, workload identity federation, one-hour caching, strict tools, changes of
-    effort, prompt or tools in the middle of a conversation, fallback models, `tool_choice`, and the
+    effort, prompt or tools in the middle of a conversation, and the
     other hosts that speak this API.
   - A tool call that a failure cut off now keeps the arguments that could be read, as pi's does, for
     every provider.
@@ -671,7 +671,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error reads as it does for our other providers, `HTTP 429 from the provider: …`. pi has a wording of
     its own here.
   - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
-  - Not here yet: strict tools and a tool choice.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
@@ -1190,6 +1189,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
   Which models take it is the same for all 459 that pi lists for this API, GitHub Copilot aside. Different from pi: a model of
   your own with `supportsMidConvoEffort` but without `forceAdaptiveThinking` thinks as hard as you chose. pi asks for `high`.
+- 2027-01-01 · `packages/ai/claude.blood` and `anthropic.blood`, **another Claude model answers when one refuses** (`fallbacks`), from pi's
+  `api/anthropic-messages.ts` and `catalog/providers/anthropic.ts` at `65caf26a5a`. 180 requests and replies are pi's, with the price of
+  the model that answered. Anthropic's own list has it for the two models that pi has it for.
+  - Anthropic's documentation allows more pairs by now, such as Opus 5.5 to Opus 5. Serum has pi's.
+  - As in pi, a reply in which another model takes over after the first words is an error.
 - 2027-01-01 · `packages/serum/leaving.blood`, **extensions hear of moves in the tree**: `session_before_tree` and `session_tree`, from pi's
   `navigateTree` in `core/agent-session.ts` and `collectEntriesForBranchSummary` in `core/compaction/branch-summarization.ts` at
   `65caf26a5a`. Twelve moves (without a summary, with the model's, with an extension's, to the first question, cancelled, with a
@@ -1205,7 +1209,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `abort`, `hasPendingMessages`, `shutdown` and `scopedModels` of `ctx`, `pi.sendUserMessage` during a run), from pi's
   `core/agent-session.ts`, `modes/interactive/interactive-mode.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0
   at every event of a run with a tool, stopped at seven of them; while it waits to try again; for a compaction and a move in the tree;
-  and for ending `rpc` at once, later and after the answer.
+  for a request before it's sent; and for ending `rpc` at once, later and after the answer.
   - As in pi, when a message of an extension starts another run after this one, that one's reply decides how `serum run` ends.
   - Different: a stopped run ends with "Request was aborted", pi's with "This operation was aborted". It was that way before.
   - Not there yet: `abort()` in a chat leaves waiting messages where they are, and pi puts them back into the prompt. A timer's
