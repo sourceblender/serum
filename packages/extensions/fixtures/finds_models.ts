@@ -22,6 +22,11 @@ export default function (pi: ExtensionAPI) {
 		if (mode === "odd") return [model("odd", { api: "nope" })];
 		if (mode === "none") return [];
 		if (mode === "nothing") return undefined;
+		if (mode === "kept" && search === 1) {
+			say("kept first", await publish({ persist: { models: [model("late")], note: "late" } }));
+			await new Promise<void>((resolve) => { letGo = resolve; });
+			return [model("late")];
+		}
 		if (mode === "wait" && search === 1) {
 			await new Promise<void>((resolve) => { letGo = resolve; });
 			say("late", signal.aborted, await publish({ persist: { models: [model("late")], note: "late" }, update: () => say("updated late") }));
@@ -75,11 +80,12 @@ export default function (pi: ExtensionAPI) {
 	// Registers `shelf` once more, or removes it, while a search goes on.
 	for (const [name, change] of [["swap", () => pi.registerProvider("shelf", shelf)], ["remove", () => pi.unregisterProvider("shelf")]] as const)
 		pi.registerCommand(name, {
-			handler: async (_args, ctx) => {
-				mode = "wait";
+			handler: async (args, ctx) => {
+				mode = args || "wait";
 				searches = 0;
 				const search = ctx.modelRegistry.refresh({ providers: ["shelf"] } as any);
 				while (!searches) await new Promise((resolve) => setTimeout(resolve, 5));
+				await new Promise((resolve) => setTimeout(resolve, 20));
 				change();
 				letGo();
 				await search;
