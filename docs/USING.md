@@ -336,6 +336,26 @@ that call is checked like one the model makes, your `tool_call` and `tool_result
 `ctx.tools` lists what you can call. the model only sees what your tool returns. wait for the calls you make: one that
 still runs when your tool is done is stopped.
 
+a tool can stand for others, the way `codemode` does, so you can write your own `codemode` or `tool_search`. it takes the
+place of serum's:
+
+```ts
+pi.registerTool({
+  name: "codemode",
+  exposure: "model-only",
+  // what the model reads about the tools, and which ones it doesn't get to see. asked before each request
+  prepareLoadout: ({ callable }) => ({
+    descriptions: { codemode: `runs a script that can call ${callable.map((tool) => tool.name).join(", ")}` },
+    hiddenDeclarations: ["write"],
+  }),
+  // what the model hears when it calls a tool it doesn't have
+  directCallError: (name) => (name.startsWith("mcp__") ? `call ${name} from a script` : undefined),
+  // what a call may need, or "all". servers named in it are waited for
+  reachesTools: ({ code }) => code.match(/mcp__\w+/g) ?? [],
+  // label, description, parameters and execute as always
+});
+```
+
 when a conversation gets too long, its older part becomes a summary. `session_before_compact` lets you write it
 yourself, without asking the model:
 

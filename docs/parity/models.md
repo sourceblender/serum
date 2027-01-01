@@ -479,7 +479,7 @@ See [README.md](README.md) for how to read and update a row.
 | M379 | todo | Extensions add servers for the session with pi.registerMcpServer(); a mcp.json server of the same name wins | mcp.md:287 | ca/suite/agent-session-mcp | relies on running TypeScript |
 | M380 | todo | An extension that registers /mcp replaces the built-in MCP support in sessions | mcp.md:293 | ca/resource-loader | - |
 | M381 | todo | Built-in MCP can be disabled in pi config or with "-builtin:mcp" | mcp.md:293 | ca/resource-loader, ca/package-manager | - |
-| M382 | todo | An extension's own codemode or tool_search replaces the built-in and is used for MCP when it declares reachesTools | mcp.md:293 | ca/suite/agent-session-mcp | - |
+| M382 | matched | An extension's own codemode or tool_search replaces the built-in and is used for MCP when it declares reachesTools | mcp.md:293 | ca/suite/agent-session-mcp | one that does not declare it is just a tool, and MCP tools are out of reach then |
 | M383 | todo | SDK sessions get MCP only when the MCP, codemode and tool-search extensions are added | mcp.md:299 | - | in-process TypeScript SDK |
 
 ## Mcp protocol

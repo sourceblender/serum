@@ -806,16 +806,23 @@ What is left, row by row: [docs/parity/](parity/README.md).
   of three prompts were compared with pi 1.12.0. Different:
   - `getAllTools` says `hidden` for an exposure that doesn't exist. pi repeats the word, and nobody can call it either.
   - A tool that an extension gives a server's name, or the name `codemode` or `tool_search`, is the extension's, as in pi.
-    pi also warns that its own `codemode` or `tool_search` wasn't loaded then.
-  Not here yet: `prepareLoadout`, `directCallError` and `reachesTools`, so an extension can't write a tool like
-  `codemode` of its own.
+    Both say so at the start, in other words.
+- 2027-01-01 — **tools that stand for others** (`packages/serum/own_loadout.blood`; pi `_applyToolLoadout` and
+  `_directCallError` in `core/agent-session.ts`, `tool_call` in `extensions/mcp/index.ts`): `prepareLoadout`,
+  `directCallError` and `reachesTools`, so an extension can bring a `codemode` or `tool_search` of its own. Ten
+  conversations of three prompts were compared with pi 1.12.0, and their requests are the same. Different:
+  - Serum asks `prepareLoadout` once more or less here and there, always before a request. It says what went wrong in one
+    once, and again when that changes. pi repeats it each time.
+  - When Serum's `codemode` and an extension both describe a tool, the extension's words count. In pi it's the later one.
+  - A call waits for the servers that `reachesTools` names after the `tool_call` handlers have seen it. In pi that is one
+    of those handlers.
+  - The tools that these functions get have no `execute`. `ctx.executeTool` calls them.
 - 2027-01-01 — **tools that call tools** (`packages/serum/nested_calls.blood`; pi `core/nested-tool-calls.ts` and
   `_executeNestedToolCall` in `core/agent-session.ts`): `ctx.executeTool` and `ctx.tools`. A script's calls go the same
   way, so their events and their record are the same. One loop around the model's call serves all those below it,
   however deep. Ten conversations were compared with pi 1.12.0. Different:
-  - A call that a tool left behind is stopped when the tool is done, and the reply goes on once it has stopped, or after two
-    seconds without it: an extension can ignore that it should stop. In pi it
-    runs on beside the reply. The record says `unfinished` in both.
+  - A call that a tool left behind is stopped when the tool is done, and the reply goes on once it has stopped, or after
+    two seconds without it: an extension can ignore that it should stop. In pi it runs on beside the reply. The record says `unfinished` in both.
   - Calls that start side by side may reach `tool_call` in another order than they were made.
   - A tool that is over can't call others with the `ctx` it kept. It gets an error as the result.
   - A server that comes while a tool runs can be called at once, but is in `ctx.tools` only from the next request on.

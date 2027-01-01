@@ -331,7 +331,7 @@ const RUNTIME: str = r##"(function (send) {
 	const shown = (tool) => ({
 		name: tool.name, label: tool.label ?? tool.name, description: tool.description ?? "", parameters: tool.parameters,
 		outputSchema: tool.outputSchema, executionMode: tool.executionMode, promptSnippet: tool.promptSnippet, promptGuidelines: tool.promptGuidelines,
-		exposure: tool.exposure, defaultActive: tool.defaultActive, namespace: tool.namespace, annotations: tool.annotations,
+		reaches: typeof tool.reachesTools === "function", exposure: tool.exposure, defaultActive: tool.defaultActive, namespace: tool.namespace, annotations: tool.annotations,
 	});
 
 	const load = async (post, path, code) => {
@@ -364,11 +364,34 @@ const RUNTIME: str = r##"(function (send) {
 		say("tool", id, callId, String(name), args ?? {});
 		if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
 	});
-	// The tools that `ctx.executeTool` can call.
-	const callable = (post, callId, ctx) => loadout.all.filter(({ name, exposure }) => exposure === "codemode" || exposure === "deferred" || ((exposure ?? "direct") === "direct" && loadout.active.includes(name))).map(({ name, description, parameters }) => {
+	const isCallable = ({ name, exposure }) => exposure === "codemode" || exposure === "deferred" || ((exposure ?? "direct") === "direct" && loadout.active.includes(name));
+	// A tool as pi's `AgentTool` has it, without `execute`.
+	const agentTool = ({ name, description, parameters, outputSchema }) => {
 		const own = tools.get(name)?.tool;
 		return {
-			name, label: own?.label ?? name, description, parameters, outputSchema: own?.outputSchema, constrainedSampling: own?.constrainedSampling, executionMode: own?.executionMode, prepareArguments: own?.prepareArguments,
+			name, label: own?.label ?? name, description, parameters, outputSchema, constrainedSampling: own?.constrainedSampling, executionMode: own?.executionMode, prepareArguments: own?.prepareArguments,
+		};
+	};
+	// What `prepareLoadout` and `directCallError` get (pi `ToolLoadout`).
+	const toolLoadout = () => {
+		const find = (name) => loadout.all.find((tool) => tool.name === name);
+		return {
+			declared: loadout.active.map(find).filter(Boolean).map(agentTool),
+			callable: loadout.all.filter(isCallable).map(agentTool),
+			registered: loadout.all.map(agentTool),
+			getExposure: (name) => find(name)?.exposure ?? "direct",
+			getNamespace: (name) => find(name)?.namespace,
+			getPromptGuidelines: (name) => find(name)?.promptGuidelines ?? [],
+		};
+	};
+	// The tools of extensions that are on, in the order of all that are.
+	const ownActive = () => loadout.active.flatMap((name) => tools.get(name) ?? []);
+	const threw = ({ path }, error) => say("trouble", `Extension error (${path}): ${about(error)}`);
+	// The tools that `ctx.executeTool` can call.
+	const callable = (post, callId, ctx) => loadout.all.filter(isCallable).map((tool) => {
+		const { name } = tool, own = tools.get(name)?.tool;
+		return {
+			...agentTool(tool),
 			async execute(id, args, signal, onUpdate) {
 				if (own) return own.execute(id, args, signal, onUpdate, ctx);
 				const { result, isError } = await callTool(post, callId, name, args, { signal, onUpdate });
@@ -620,9 +643,43 @@ const RUNTIME: str = r##"(function (send) {
 			loadout.all = all.map(({ reaches, ...tool }) => ({
 				...tool,
 				...(reaches ? { reachesTools: () => reaches === "all" ? "all" : [] } : {}),
+				...(tools.get(tool.name)?.tool.reachesTools ? { reachesTools: tools.get(tool.name).tool.reachesTools } : {}),
 				sourceInfo: tool.sourceInfo ?? { ...sourceOf(tools.get(tool.name)?.path ?? "", "cli"), baseDir: undefined },
 			}));
 			if (!loadout.changed) loadout.active = active;
+		},
+		// How the tools that are on change what the model sees of all tools.
+		prepare_loadout() {
+			const descriptions = {}, hidden = [];
+			let seen;
+			for (const entry of ownActive()) {
+				if (!entry.tool.prepareLoadout) continue;
+				try {
+					const changes = entry.tool.prepareLoadout(seen ??= toolLoadout());
+					Object.assign(descriptions, changes?.descriptions);
+					hidden.push(...(changes?.hiddenDeclarations ?? []));
+				} catch (error) { threw(entry, error); }
+			}
+			say("loadout", descriptions, hidden);
+		},
+		// What the model hears that called `name`, which it doesn't have. `ours` is what Serum's `codemode` would say.
+		missing(name, ours) {
+			let seen;
+			for (const active of loadout.active) {
+				const entry = tools.get(active);
+				if (!entry && active === "codemode" && ours !== null) break;
+				if (!entry?.tool.directCallError) continue;
+				try {
+					const said = entry.tool.directCallError(name, seen ??= toolLoadout());
+					if (said !== undefined) return say("missing", String(said));
+				} catch (error) { threw(entry, error); }
+			}
+			say("missing", ours);
+		},
+		// Which tools a call of the tool `name` may reach: "all", or those that one of these words names.
+		reach(name, input) {
+			try { say("reach", tools.get(name).tool.reachesTools(input) ?? []); }
+			catch (error) { say("refused", about(error)); }
 		},
 		// The tools an extension chose since the last time.
 		chosen() {
