@@ -16,7 +16,7 @@ const swap = (text, from, to, times) => {
 	return parts.join(to);
 };
 
-// pi puts these two into the page as they are. A session file can say anything there.
+// The page has these escaped, like the rest.
 let script = read("template.js");
 script = swap(script, "${entry.tokensBefore.toLocaleString()}", "${escapeHtml(entry.tokensBefore.toLocaleString())}", 2);
 script = swap(script, "(exit ${msg.exitCode})", "(exit ${escapeHtml(msg.exitCode)})", 1);

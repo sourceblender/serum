@@ -1280,8 +1280,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `createMcpToolRenderers` at `65caf26a5a`. The page is pi's own, put together by `packages/serum/vendor/export/bundle_export.mjs`. The paths after
   `/export`, and some hostile cases of the tests, are adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `export.blood`. Its
   page isn't: it has no script, so no tree to walk. Made from the same sessions, the page has the data and elements of pi's.
-  - Different: three values that pi's script puts into the page as they are get escaped, the exit code of a command and twice the tokens before
-    a compaction. Text there in a session file somebody else made runs as script in pi's page.
+  - Different: Serum escapes a few more values than pi's script does, so the script isn't embedded unchanged.
   - Different: the page has pi's dark and light colors and follows the system. pi writes the colors of the active theme, and Serum has no themes.
     What extensions draw stays dark, as its colors were made for that.
   - Different: `/export` refuses the open session's own file as its target. pi writes the branch over it, and the other branches are gone.
