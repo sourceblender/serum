@@ -242,6 +242,19 @@ pi.on("session_before_compact", ({ preparation }) => {
 return `{ cancel: true }` to keep the conversation as it is, or nothing to have the model write it as usual.
 `session_compact` and `session_compact_failed` tell you how it went.
 
+the requests to the model are yours too. `before_provider_headers` changes the headers (`null` removes one), and
+`before_provider_request` the body, which looks the way that provider wants it:
+
+```ts
+pi.on("before_provider_headers", ({ headers }) => {
+  headers["X-Team"] = "night shift";
+});
+pi.on("before_provider_request", ({ payload }) => ({ ...payload, temperature: 0 }));
+```
+
+your key isn't in `headers`, but setting `Authorization` replaces it. `after_provider_response` has the status and
+headers of every answer, and `provider_stream_event` each raw piece of it.
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
