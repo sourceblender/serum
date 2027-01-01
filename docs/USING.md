@@ -158,13 +158,23 @@ has used: tokens in (↑) and out (↓), from the cache (R) and into it (W), how
 the cache (CH), the cost, and how full the context is. That turns yellow above 70% and red above 90%. Send
 `/session` between responses for the whole list, with the session's file.
 
+### copy and paste
+
+Ctrl+V pastes what is on the clipboard: the paths of files you copied, else a picture, else text. A picture is saved
+as a file in the temporary folder, and its path goes into your prompt. In a command that starts with `!` paths with
+spaces get quotes. Another key goes into `keybindings.json` as `app.clipboard.pasteImage`.
+
+`/copy` copies the last answer. Over SSH it also goes to your own computer, when your terminal can do that (OSC 52) and
+the answer is under 75,000 bytes. `PI_CLIPBOARD_OSC52=1` does the same where serum can't tell that you are far away.
+
+While serum waits for you to sign in somewhere, Ctrl+X copies the address.
+
 ### branch a conversation
 
 Send `/tree` between responses to browse the saved conversation. Type to search,
 use the arrow keys to move, and press Enter to select a point. Alt+Left and
 Alt+Right fold and unfold branches, and Ctrl+O cycles the filters. Shift+L edits
-the selected entry’s label. Ctrl+X copies the entry in terminals with clipboard
-support.
+the selected entry’s label. Ctrl+X copies the whole entry.
 
 Choose whether to summarize the branch you are leaving. Selecting an earlier
 user message brings its prompt back into the editor, where you can edit it
@@ -226,6 +236,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
 | `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
+| `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
@@ -249,6 +260,10 @@ to have another set in every conversation, put it in your settings, below. the f
 
 `PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as the two `terminal` settings for one time, with `1`, `0` or `auto`. the settings
 go first.
+
+some terminals show how the programs in them are doing. serum tells those when it works, waits for you, is done or has failed, with
+the session's name, the title of a question or the first line of an error. it never tells them your messages or the answers.
+`PI_PROGRAM_STATUS=0` turns that off, and `1` is for a terminal that wants it but doesn't say so, such as one behind tmux.
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
@@ -433,6 +448,23 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
+
+`turn_end` comes after each answer and its tools, and `agent_before_settle` when there's nothing left to do. both can add
+to the conversation and ask for one more answer:
+
+```ts
+let asked = false;
+pi.on("agent_before_settle", ({ entries, outcome }) => {
+  if (asked || outcome !== "completed") return;
+  asked = true;
+  const content = "read your own diff once more before you call it done";
+  return { entries: [...entries, { type: "custom_message", customType: "nag", content, display: true }], continue: true };
+});
+```
+
+`entries` takes messages (`custom_message`), data the model never sees (`custom`), a `context_edit` that replaces or removes what an
+earlier message told the model, and a `compaction` with a summary of your own. if one of them can't be used, none is.
+`event.context` shows what the model would see now. keep count, like `asked` does, or the two of them never stop talking.
 
 `user_bash` gets the shell commands that you run yourself, with `!` in the chat or over RPC. Say what came of it, run it somewhere else, or return nothing
 and it runs here:
@@ -701,6 +733,18 @@ pi.registerCommand("fix", {
 });
 ```
 
+`pi.registerFlag` adds an option to the command line, and `pi.getFlag` says what somebody typed:
+
+```ts
+pi.registerFlag("plan", { description: "Look, don't touch", type: "boolean", default: false });
+pi.registerFlag("color", { description: "Paint it", type: "string" });
+pi.on("session_start", () => { if (pi.getFlag("plan")) pi.setActiveTools(["read", "grep", "find", "ls"]); });
+```
+
+that's `serum --plan --color red`, and `serum --help` lists both. while the extension loads, `getFlag` only has the default. put
+your prompt before the options, or after `--`: in `serum --plan "fix it"` the prompt would be the option's value, so Serum
+stops and says so.
+
 `ctx.isIdle()` says whether anything is being answered or summed up. `ctx.abort()` stops that, and `ctx.shutdown()` ends the
 chat or `serum --mode rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message
 before the next request, and `"followUp"` after the last answer. `ctx.hasPendingMessages()` says whether one still waits.
@@ -753,6 +797,9 @@ serum mcp add tickets --url https://tickets.example.com/mcp --bearer-token-env-v
 serum mcp remove docs
 ```
 
+`-l` after `add`, `remove`, `login` or `logout` means the project's own `.serum/mcp.json`. serum reads that file once you've
+trusted the project.
+
 the model reaches a server's tools from scripts. each request only names the server, so a hundred tools cost no more
 room than one. `codemode` comes on by itself for that, and a script looks up what it needs:
 
@@ -782,8 +829,8 @@ serum -p --no-mcp "no servers at all"
 ```
 
 never want them? `"extensions": ["-builtin:mcp"]` in your settings turns servers off for good, and `-e builtin:mcp` brings them
-back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way. a trusted project's
-settings go over yours.
+back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way, and
+`serum config` has all four to switch. a trusted project's settings go over yours.
 
 a server may change its tools while you talk. the model has the new ones from its next request on.
 
@@ -805,6 +852,10 @@ own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICK
 a server of your own may take the key you have for a model provider. name that provider instead:
 `"auth": { "provider": "litellm" }`. the key goes along with every message to the server's `url`, as it is at that moment.
 if the server doesn't take it, `serum auth login litellm` saves another one.
+
+in the chat, `/mcp` lists your servers and how they're doing. pick one to sign in or out, connect again, see its tools, turn
+it off or change its exposure. that's saved in the file the server is in. "Disable in this project" goes into the
+project's `.serum/mcp.json` instead. a server that an extension brought changes until you leave the conversation.
 
 the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
@@ -838,6 +889,10 @@ set up a git credential helper, or use ssh: `serum install git:git@github.com:me
 **a package runs with everything you can do**, and npm runs its install scripts. read it first.
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
+
+`serum config` lists every extension, skill, prompt and theme there is, from packages, settings and folders, and turns them on
+and off one by one. Space changes the one you're on, and typing searches. `Tab`, or `serum config -l` from the start, is for
+this project alone: there each file goes from what you have everywhere (dimmed) to its own on `[+]` or off `[-]`, and back.
 
 serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet.
 `serum update --all` updates serum as well. an update leaves a project's packages alone unless you've trusted the project.

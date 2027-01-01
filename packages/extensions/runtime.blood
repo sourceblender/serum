@@ -199,7 +199,7 @@ const RUNTIME: str = r##"(function (send) {
 
 	const called = (path) => path.slice(path.lastIndexOf("/") + 1).replace(/\.(ts|js)$/, "");
 	// Asks the user. The answer is `null` when they, the extension, the time limit or the end of the run (`over`) cancel it.
-	const question = (path, over, ask, { signal, timeout } = {}) => {
+	const question = (path, over, ask, { signal, timeout, blockedKind } = {}) => {
 		if (!facts.dialogs || signal?.aborted || over?.aborted) return Promise.resolve(null);
 		return new Promise((resolve) => {
 			const id = ++lastAsk, enough = [signal, over];
@@ -213,7 +213,7 @@ const RUNTIME: str = r##"(function (send) {
 			const limit = timeout > 0 ? setTimeout(withdraw, timeout) : undefined;
 			waiting.set(id, finish);
 			for (const one of enough) one?.addEventListener("abort", withdraw, { once: true });
-			say("question", id, called(path), ask);
+			say("question", id, called(path), { ...ask, blockedKind: blockedKind ?? (ask.kind === "confirm" ? "permission" : "question") });
 		});
 	};
 	// Without a screen pi's dialogs answer at once and the rest does nothing.
@@ -246,11 +246,12 @@ const RUNTIME: str = r##"(function (send) {
 	let index = null;
 	const byId = () => index ??= new Map([...book.entries, ...book.own].map((entry) => [entry.id, entry]));
 	const leafId = () => book.own.at(-1)?.id ?? book.leaf;
-	const branchOf = (from) => {
-		const entries = byId(), path = [], seen = new Set();
-		for (let entry = entries.get(from ?? leafId()); entry && !seen.has(entry.id); entry = entries.get(entry.parentId)) { seen.add(entry.id); path.push(entry); }
+	const pathIn = (entries, from) => {
+		const path = [], seen = new Set();
+		for (let entry = entries.get(from); entry && !seen.has(entry.id); entry = entries.get(entry.parentId)) { seen.add(entry.id); path.push(entry); }
 		return path.reverse();
 	};
+	const branchOf = (from) => pathIn(byId(), from ?? leafId());
 	const labels = () => {
 		const all = new Map();
 		for (const entry of [...book.entries, ...book.own])
@@ -275,12 +276,15 @@ const RUNTIME: str = r##"(function (send) {
 		buildContextEntries: () => __exports.buildContextEntries([...byId().values()], leafId(), byId()),
 		buildSessionProjection: () => __exports.buildSessionProjection([...byId().values()], leafId(), byId()),
 	});
-	// Adds an entry in the order of pi's fields. Serum saves it as soon as it looks.
-	const write = (type, before, after) => {
-		const taken = byId();
+	// An entry after `parentId`, in the order of pi's fields. `after` can depend on its ID.
+	const entryIn = (taken, parentId, type, before, after) => {
 		let id;
 		do id = Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, "0"); while (taken.has(id));
-		const entry = JSON.parse(JSON.stringify({ type, ...before, id, parentId: leafId(), timestamp: new Date().toISOString(), ...after }));
+		return JSON.parse(JSON.stringify({ type, ...before, id, parentId, timestamp: new Date().toISOString(), ...(typeof after === "function" ? after(id) : after) }));
+	};
+	// Adds an entry. Serum saves it as soon as it looks.
+	const write = (type, before, after) => {
+		const entry = entryIn(byId(), leafId(), type, before, after);
 		say("entry", entry);
 		book.own.push(entry);
 		index = null;
@@ -540,7 +544,7 @@ const RUNTIME: str = r##"(function (send) {
 			return { tokens, contextWindow, percent: tokens === null ? null : tokens / contextWindow * 100 };
 		} });
 
-	const EVENTS = ["project_trust", "session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
+	const EVENTS = ["project_trust", "session_start", "session_shutdown", "agent_start", "agent_end", "agent_before_settle", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "input", "before_agent_start",
 		"session_before_compact", "session_compact", "session_compact_failed", "session_before_tree", "session_tree", "before_provider_headers", "before_provider_request", "after_provider_response", "provider_stream_event", "resources_discover",
 		"session_before_switch", "session_before_fork", "session_info_changed", "model_select", "thinking_level_select", "mcp_servers_change", "user_bash"];
@@ -944,7 +948,7 @@ const RUNTIME: str = r##"(function (send) {
 		sendMessage({ customType, content, display, details }, options) {
 			ready(path);
 			if (options?.triggerTurn && options.deliverAs !== "nextTurn" && !active) { wants++; asked = true; }
-			say("message", { role: "custom", customType, content: content ?? [], display, details, timestamp: Date.now() }, { deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn });
+			deliver({ role: "custom", customType, content: content ?? [], display, details, timestamp: Date.now() }, { deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn });
 		},
 		setLabel(targetId, label) {
 			ready(path);
@@ -1007,6 +1011,18 @@ const RUNTIME: str = r##"(function (send) {
 			wants++;
 			say("wanted", text, expand, images);
 		},
+		registerFlag(name, options) {
+			alive(path, life);
+			const { type, description, default: usual } = options;
+			if (usual !== undefined && typeof usual !== type) throw new Error(`Invalid default for flag "${name}": expected ${type}, got ${typeof usual}`);
+			life.flags.set(name, { name, type, description });
+			const values = loaded.has(path) ? flagValues : life.usual;
+			if (usual !== undefined && !flagValues.has(name) && !values.has(name)) values.set(name, usual);
+		},
+		getFlag(name) {
+			alive(path, life);
+			if (life.flags.has(name)) return flagValues.has(name) ? flagValues.get(name) : life.usual.get(name);
+		},
 		registerToolRenderer(resolver) { paint(path, life, { kind: "tool", draw: resolver }); },
 		registerMessageRenderer(type, draw) { paint(path, life, { kind: "message", type, draw }); },
 		registerEntryRenderer(type, draw) { paint(path, life, { kind: "entry", type, draw }); },
@@ -1023,6 +1039,8 @@ const RUNTIME: str = r##"(function (send) {
 	});
 
 	const sourceOf = (path, source) => ({ path, source, scope: "temporary", origin: "top-level", baseDir: path.slice(0, Math.max(0, path.lastIndexOf("/"))) });
+	// What each extension began, with its options for the command line, and the values of all these (pi `flagValues`).
+	const lives = new Map(), flagValues = new Map();
 	// What draws for extensions, in the order they were loaded, and what it keeps for each call of a tool.
 	const painters = [], rows = new Map();
 	let isDrawing = false;
@@ -1166,7 +1184,7 @@ const RUNTIME: str = r##"(function (send) {
 	// While an extension loads, what it does to providers waits until it has loaded.
 	const change = (life, what) => life.changes ? void life.changes.push(what) : what();
 	const load = async (post, path, code) => {
-		const life = { failed: false, undo: [], changes: [] };
+		const life = { failed: false, undo: [], changes: [], flags: new Map(), usual: new Map() };
 		try { await loadWith(life, post, path, code); }
 		catch (error) {
 			life.failed = true;
@@ -1186,6 +1204,9 @@ const RUNTIME: str = r##"(function (send) {
 		await factory(api(path, found, heard, own, life));
 		// Only now, so nothing is left of one that failed halfway.
 		for (const name of found.keys()) if (tools.has(name)) throw new Error(`Tool "${name}" conflicts with ${tools.get(name).path}`);
+		for (const name of life.flags.keys()) for (const [other, { flags }] of lives) if (flags.has(name)) throw new Error(`Flag "--${name}" conflicts with ${other}`);
+		lives.set(path, life);
+		for (const [name, usual] of life.usual) if (!flagValues.has(name)) flagValues.set(name, usual);
 		const added = [...found.values()].map(shown);
 		owned.set(path, found);
 		for (const [name, tool] of found) tools.set(name, { tool, path });
@@ -1258,7 +1279,7 @@ const RUNTIME: str = r##"(function (send) {
 	// Handlers run one after another, and each sees what the one before it changed (pi `runner.ts`).
 	const each = async (post, type, run, more) => {
 		// Between runs there is nothing to stop.
-		const signal = /^session_|^agent_settled$|^input$|^before_agent_start$|^resources_discover$|_select$/.test(type) ? undefined : post.signal;
+		const signal = /^session_|^agent_(before_settle|settled)$|^input$|^before_agent_start$|^resources_discover$|_select$/.test(type) ? undefined : post.signal;
 		for (const { path, handler } of (handlers.get(type) ?? []).slice()) {
 			const ctx = Object.assign(contextOf(path, post.signal, signal), more);
 			try { await run((event) => handler(event, ctx), path); }
@@ -1269,6 +1290,89 @@ const RUNTIME: str = r##"(function (send) {
 	const tell = (event) => void each((...message) => { for (const { said } of calls.values()) return said.push(message); }, event.type, (ask) => ask(event));
 	// The same, and what goes wrong is always reported. Resolves when all have heard it.
 	const hear = (event) => each((_what, trouble) => report(trouble), event.type, (ask) => ask(event));
+	// What waits for the model while a turn or a run ends: in the queues, and notes that go in without being asked for.
+	let waits = { queued: [], notes: [] };
+	const deliver = (message, options) => {
+		if (options.deliverAs !== "nextTurn") (options.triggerTurn === false ? waits.notes : waits.queued).push(message);
+		say("message", message, options);
+	};
+	// What a draft becomes after the entries `all`, of which `leaf` is the last (pi `SessionBoundaryDraft`): the fields before the
+	// entry's ID, and those after it. pi passes over kinds it doesn't know.
+	const drafted = (draft, all, leaf) => {
+		const { type, customType, content, display, details, targetId, replacement, summary, usage } = draft;
+		if (type === "custom") return [{ customType, data: draft.data }];
+		if (type === "custom_message") return [{ customType, content, display, details }];
+		if (type === "context_edit") {
+			const isText = typeof replacement?.content === "string";
+			if (replacement !== null && !isText && !Array.isArray(replacement?.content)) throw new Error("Context edit replacement must be null or contain string/array content");
+			const target = all.get(targetId), role = target?.type === "custom_message" ? "custom" : target?.type === "message" ? target.message.role : undefined;
+			if (!target) throw new Error(`Entry ${targetId} not found`);
+			if (!pathIn(all, leaf).includes(target)) throw new Error(`Entry ${targetId} is not on the active branch`);
+			if (!["custom", "user", "assistant", "toolResult"].includes(role)) throw new Error(`Entry ${targetId} does not contribute editable model content`);
+			return [{}, { targetId, replacement: isText && (role === "assistant" || role === "toolResult") ? { content: [{ type: "text", text: replacement.content }] } : replacement }];
+		}
+		if (type === "compaction") {
+			const entries = [...all.values()], system = __systemOf(__exports.buildSessionProjection(entries, leaf, all).messages);
+			if (system) system.sections = Object.fromEntries(Object.entries(system.sections).filter(([, text]) => text !== null));
+			return [{}, (id) => ({
+				summary, firstKeptEntryId: draft.firstKeptEntryId ?? id, tokensBefore: __contextTokens(entries, leaf, all, true), details, usage, fromHook: true,
+				systemMessage: system && { ...system, timestamp: Date.now() },
+			})];
+		}
+	};
+	// What handlers see of the conversation with `drafts` in it. Wrong ones throw here. The rest is only made when somebody looks.
+	const preview = (drafts, type) => {
+		if (typeof drafts?.[Symbol.iterator] !== "function") throw new TypeError("drafts is not iterable");
+		let all = byId(), leaf = leafId(), made;
+		for (const draft of drafts) {
+			const fields = drafted(draft, all, leaf);
+			if (!fields) continue;
+			const entry = entryIn(all, leaf, draft.type, ...fields);
+			if (all === byId()) all = new Map(all);
+			all.set(leaf = entry.id, entry);
+		}
+		return () => {
+			if (made) return made;
+			const { entries, messages } = __exports.buildSessionProjection([...all.values()], leaf, all), llmMessages = __exports.convertToLlm(messages);
+			const last = llmMessages.at(-1)?.role, isOpen = last !== "assistant" && llmMessages.some(({ role }) => role !== "system");
+			return made = {
+				contextEntries: entries, contextMessages: messages, llmMessages, pendingMessages: [...waits.queued, ...waits.notes],
+				canContinue: isOpen || waits.notes.length > 0 || waits.queued.length > 0 && (type === "turn_end" || last === "assistant"),
+			};
+		};
+	};
+	// A turn has ended, or the run is about to: handlers may add entries and ask for one more reply (pi `emitBoundary`).
+	const boundary = async (post, { queued, notes, reply, why, ...event }) => {
+		const { type } = event;
+		waits = { queued, notes };
+		if (type === "turn_end") {
+			const branch = branchOf(), at = branch.findIndex(({ id }) => id === reply);
+			if (at < 0) return void post("trouble", failure("<boundary>", type, new Error("turn_end could not resolve the persisted assistant entry ID")));
+			const idOf = ({ toolCallId }) => branch.slice(at).find((entry) => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === toolCallId)?.id;
+			Object.assign(event, { messageEntryId: reply, toolResultEntryIds: event.toolResults.map(idOf).filter(Boolean) });
+		}
+		event.outcome = why === "aborted" || why === "error" ? why : "completed";
+		let entries = [], goes = false, context = preview(entries, type), isValid = true;
+		await each(post, type, async (ask, path) => {
+			const seen = context;
+			try {
+				const said = await ask({ ...event, entries, continue: goes, get context() { return seen(); } });
+				if (said?.entries !== undefined) entries = said.entries;
+				if (said?.continue !== undefined) goes = said.continue;
+			} catch (error) { post("trouble", failure(path, type, error)); }
+			isValid = false;
+			try { context = preview(entries, type); } catch (error) { throw new Error(`Invalid boundary entries: ${error.message}`); }
+			isValid = true;
+		});
+		if (!isValid) { entries = []; goes = false; }
+		for (const draft of entries) {
+			const fields = drafted(draft, byId(), leafId());
+			if (fields) write(draft.type, ...fields);
+		}
+		const can = preview([], type)().canContinue, isStopped = type !== "turn_end" && post.signal?.aborted;
+		if (goes && !can && !isStopped) post("trouble", failure("<boundary>", type, new Error(`${type} requested continuation without runnable model context`)));
+		return { goes: !!goes && can && !isStopped, can, isChanged: [...entries].some((draft) => draft.type !== "custom") };
+	};
 	// A prompt during a run. The handlers of `input` see it first.
 	const UNTIMED = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
 	const queue = async (text, images, deliverAs) => {
@@ -1276,7 +1380,7 @@ const RUNTIME: str = r##"(function (send) {
 		if (input.handled) return;
 		if (deliverAs !== "steer" && deliverAs !== "followUp") return complain(UNTIMED, "<runtime>", "send_user_message");
 		pending.push(input.text);
-		say("message", { role: "user", content: [{ type: "text", text: input.text }, ...(input.images ?? [])], timestamp: Date.now() }, { deliverAs, triggerTurn: true });
+		deliver({ role: "user", content: [{ type: "text", text: input.text }, ...(input.images ?? [])], timestamp: Date.now() }, { deliverAs, triggerTurn: true });
 	};
 	const events = {
 		// In pi the message is the run's own one, so a handler may also change it where it is.
@@ -1434,10 +1538,8 @@ const RUNTIME: str = r##"(function (send) {
 		if (event.type === "turn_start") Object.assign(event, { turnIndex, timestamp: Date.now() });
 		if (event.type === "turn_end") event.turnIndex = turnIndex++;
 		if (events[event.type]) return post("done", await events[event.type](post, event));
-		await each(post, event.type, async (ask) => {
-			const answer = await ask(event);
-			if (answer && event.type === "turn_end") throw new Error(`Serum can't use what a "${event.type}" handler returns yet`);
-		});
+		if (event.type === "turn_end" || event.type === "agent_before_settle") return post("done", await boundary(post, event));
+		await each(post, event.type, (ask) => ask(event));
 		if (event.type === "agent_settled") settling = false;
 		post("done", null);
 	};
@@ -1973,15 +2075,26 @@ const RUNTIME: str = r##"(function (send) {
 		// Only the extensions in `paths` stay, and count in that order, whenever they were loaded.
 		arrange(paths) {
 			const sorted = (all, pathOf) => all.filter((one) => paths.includes(pathOf(one))).sort((a, b) => paths.indexOf(pathOf(a)) - paths.indexOf(pathOf(b)));
-			for (const map of [owned, commands]) {
+			for (const map of [owned, commands, lives]) {
 				const all = sorted([...map], ([path]) => path);
 				map.clear();
 				for (const [path, own] of all) map.set(path, own);
 			}
 			for (const [event, all] of handlers) handlers.set(event, sorted(all, ({ path }) => path));
 			painters.splice(0, painters.length, ...sorted(painters, ({ path }) => path));
+			for (const name of flagValues.keys()) if (![...lives.values()].some(({ flags }) => flags.has(name))) flagValues.delete(name);
 			recount();
 			say("arranged", [...tools.values()].map(({ tool }) => shown(tool)), named_commands().map(({ typed }) => typed));
+		},
+		// The command line's options for extensions: `given` has the name of each, and its value or null. Says which there are
+		// (pi `applyExtensionFlagValues`).
+		flags(given) {
+			const all = [...lives].flatMap(([path, { flags }]) => [...flags.values()].map((flag) => ({ ...flag, path })));
+			for (const [name, value] of given) {
+				const flag = all.find((one) => one.name === name);
+				if (flag && (flag.type === "boolean") === (value === null)) flagValues.set(name, value ?? true);
+			}
+			say("flags", all);
 		},
 		// All extensions have loaded. Says which providers they brought can't be used.
 		ready(given) {

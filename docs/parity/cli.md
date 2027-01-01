@@ -29,7 +29,7 @@ See [README.md](README.md) for how to read and update a row.
 | C9 | todo | Enter sends the prompt, Shift+Enter adds a line, and Ctrl+G opens the prompt in the external editor. | usage.md:11 | ca/external-editor | - |
 | C10 | todo | Typing `@` searches files and inserts the chosen file or folder as a plain path, and continues the search inside a selected folder. | usage.md:11, quickstart.md:70 | - | - |
 | C11 | todo | Tab completes a path in the editor. | usage.md:11 | - | - |
-| C12 | todo | Pasting or dragging an image into a compatible terminal attaches it to the prompt. | usage.md:11 | - | Terminal-dependent |
+| C12 | matched | Pasting or dragging an image into a compatible terminal attaches it to the prompt. | usage.md:11 | - | A pasted picture, and the path that a terminal pastes for a dragged one, side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`. Both put the path in the prompt. |
 | C13 | todo | Shows every tool call and result as it runs, without asking for approval first. | quickstart.md:70, usage.md:21 | - | - |
 | C14 | todo | Ctrl+O expands or collapses tool output. | usage.md:21 | ca/interactive-mode-status | - |
 | C15 | todo | Ctrl+T shows or hides thinking blocks. | usage.md:21 | - | - |
@@ -51,7 +51,7 @@ See [README.md](README.md) for how to read and update a row.
 | C31 | matched | `!!command` runs a shell command without sending its output to the model. | usage.md:68 | - | Typed into Pi 1.12.0 and Serum in a real terminal; the model got the same. serum/chat_shell_tests. While an answer runs the chat has no prompt yet |
 | C32 | matched | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | `reply_copy_tests`, as in T18 and T118 |
 | C33 | todo | `/hotkeys` lists the shortcuts active in the session. | usage.md:84 | - | - |
-| C34 | todo | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | The file can contain secrets |
+| C34 | different | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | serum/debug_log_tests "the debug log has every row of the chat with its width, also those scrolled away, and the messages". Named serum-debug.log, only its owner can read it, and its rows are without colors (CLONE-MAP) |
 | C35 | todo | Prompts typed before startup finishes are kept and either queued or restored to the editor. | - | ca/interactive-mode-startup-input | - |
 
 ## Export and share
@@ -138,9 +138,9 @@ See [README.md](README.md) for how to read and update a row.
 | C108 | matched | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "a conversation has the project's files only with it", "the command line says yes or no for one run" |
 | C109 | matched | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
 | C110 | matched | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | serum/command_line_tests "command line: the folder for settings and being offline count for every command, wherever they stand" and serum/catalog_tests "offline, no list is asked for" |
-| C111 | todo | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | Flags of extensions are missing, see C113 |
+| C111 | matched | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | serum/opening_tests "options of extensions: the help has them, and says what's wrong first", serum/command_line_tests |
 | C112 | matched | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | serum/command_line_tests |
-| C113 | todo | Extensions can add long options taking `--flag`, `--flag value` or `--flag=value`. | cli.md:225 | ca/args, ca/extensions-discovery | - |
+| C113 | matched | Extensions can add long options taking `--flag`, `--flag value` or `--flag=value`. | cli.md:225 | ca/args, ca/extensions-discovery | serum/opening_tests "options of extensions: they get what the command line says, and Serum knows which there are" |
 | C114 | matched | Rejects unknown short options with an error. | cli.md:225 | - | As C59 |
 
 ## Startup and shutdown
@@ -192,8 +192,8 @@ See [README.md](README.md) for how to read and update a row.
 | C142 | todo | `-l`, `--local` makes install, remove, uninstall and config use the project's .pi/settings.json. | cli.md:262, packages.md:7 | ca/package-command-paths | Done for install, remove and uninstall; config is missing. Blocked when the project is untrusted, except for initialising fresh project settings |
 | C143 | matched | `pi remove <source>`, alias `pi uninstall`, removes a package and its settings entry, matching equivalent path forms. | cli.md:262, cli.md:299, packages.md:7 | ca/package-command-paths, ca/package-manager | `packages_command_tests`, `resources/store_tests "packages are installed, updated and removed as in pi"` |
 | C144 | matched | `pi list` shows configured packages, including project ones only when the project is trusted. | cli.md:262, packages.md:7 | ca/package-command-paths | `packages_command_tests` |
-| C145 | todo | `pi config` opens a screen to enable or disable package resources and built-in extensions, with Tab switching between user and project scope. | cli.md:262, packages.md:118 | ca/package-command-paths, ca/config-selector, ca/config-selector-keybindings | - |
-| C146 | todo | `pi config --local` starts with project overrides and cycles each resource between inherit, on and off. | packages.md:118 | ca/package-command-paths | - |
+| C145 | matched | `pi config` opens a screen to enable or disable package resources and built-in extensions, with Tab switching between user and project scope. | cli.md:262, packages.md:118 | ca/package-command-paths, ca/config-selector, ca/config-selector-keybindings | serum/config_screen_tests "serum config: each file goes on and off in settings as in pi" and "Tab, the search and the ends of the list" |
+| C146 | matched | `pi config --local` starts with project overrides and cycles each resource between inherit, on and off. | packages.md:118 | ca/package-command-paths | serum/config_screen_tests "serum config: each file goes on and off in settings as in pi" |
 | C147 | different | `pi update`, also `--self`, `self` or `pi`, updates Pi itself through the installer, npm, pnpm, yarn or bun install that owns it. | cli.md:273, cli.md:299 | ca/package-command-paths, ca/config | `update_tests`, `scripts/try_install.py`. Only the installer's own installs update themselves, because there are no others |
 | C148 | different | `pi update --extensions` updates every unpinned installed package, batching npm and running git updates in parallel. | cli.md:273, packages.md:7 | ca/package-manager, ca/git-update | `update_tests "update: packages, Serum or both, as the arguments say"`, `resources/store_tests "packages are installed, updated and removed as in pi"`, `packages_command_tests "update: a package that settings name twice is updated once, as the entry that loads"`. Pi updates such a package twice |
 | C149 | matched | `pi update <source>`, alias `--extension <source>`, updates one package and suggests the configured name when the npm or git prefix is missing. | cli.md:273, cli.md:299 | ca/package-command-paths, ca/package-manager | `update_tests "update: packages, Serum or both, as the arguments say"`, `resources/store_tests "packages are installed, updated and removed as in pi"` |
@@ -238,7 +238,7 @@ See [README.md](README.md) for how to read and update a row.
 | C178 | matched | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C179 | matched | `pi mcp login <server>` signs in through the browser or a pasted redirect URL, limited by --timeout (default 300 seconds). | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
 | C180 | matched | `pi mcp logout <server>` deletes the server's stored OAuth credentials. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
-| C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Serum reads a trusted project's file now (M350), but `serum mcp add` and `remove` have no `--local` yet |
+| C181 | matched | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | `serum/mcp_add_tests.blood`, "--local means the project's file", and side by side with Pi 1.12.0 |
 
 ## Print mode
 
@@ -480,7 +480,7 @@ See [README.md](README.md) for how to read and update a row.
 | C370 | todo | `terminal.showImages` displays inline images when supported, default true. | settings.md:94 | - | - |
 | C371 | todo | `terminal.imageWidthCells` sets the preferred image width, default 60. | settings.md:94 | - | - |
 | C372 | todo | `terminal.clearOnShrink` clears empty rows when content shrinks, default false. | settings.md:94 | - | - |
-| C373 | todo | `terminal.showTerminalProgress` shows OSC 9;4 progress in the tab, default false. | settings.md:94 | - | - |
+| C373 | matched | `terminal.showTerminalProgress` shows OSC 9;4 progress in the tab, default false. | settings.md:94 | - | serum/terminal_abilities_tests "settings: what they say about the terminal", serum/program_status_tests "progress: …", and run in a real terminal |
 | C374 | matched | `terminal.hyperlinks` forces OSC 8 links on or off, default auto. | settings.md:94 | ca/settings-manager | serum/terminal_abilities_tests "settings: what they say about the terminal", and run in a real terminal |
 | C375 | todo | `terminal.images` forces kitty, iterm2 or no images, default auto. | settings.md:94 | ca/settings-manager | - |
 | C376 | matched | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | serum/terminal_abilities_tests "settings: what they say about the terminal", serum/chat_theme_tests, and run in a real terminal |
@@ -531,7 +531,7 @@ See [README.md](README.md) for how to read and update a row.
 | C416 | matched | APPEND_SYSTEM.md in the agent directory or a trusted project's .pi adds to the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | `.serum` and `~/.serum/agent`. serum.resources/resources_tests |
 | C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | Extensions, skills and prompts are. Themes are not yet |
 | C418 | todo | `.pi/settings.json` holds project settings and is created only when something is written. | configuration.md:26 | ca/settings-manager | - |
-| C419 | todo | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | - |
+| C419 | matched | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | `mcp/config_tests.blood` for reading it, next to what Pi made of 229 pairs of files; `serum/mcp_add_tests.blood` for changing it |
 | C420 | matched | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
 | C421 | matched | AGENTS.override.md replaces AGENTS.md or CLAUDE.md in its own directory only. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
 | C422 | matched | In a git worktree nested in its main repository, a context file duplicated in the main repository is loaded once. | - | ca/resource-loader | Serum: `a worktree inside its repository has the repository's file once`, and 600 random folder trees against pi's loader |
@@ -555,9 +555,9 @@ See [README.md](README.md) for how to read and update a row.
 | C435 | todo | PI_RADIUS_GATEWAY overrides the gateway used by /bug uploads. | environment-variables.md:75 | - | - |
 | C436 | todo | PI_CLEAR_ON_SHRINK=1 clears empty rows on shrink, below the setting. | environment-variables.md:75 | - | - |
 | C437 | todo | PI_HARDWARE_CURSOR=1 shows the hardware cursor. | environment-variables.md:75 | - | - |
-| C438 | todo | PI_CLIPBOARD_OSC52=1 also sends copied text to the terminal with OSC 52. | environment-variables.md:75 | ca/clipboard | - |
+| C438 | matched | PI_CLIPBOARD_OSC52=1 also sends copied text to the terminal with OSC 52. | environment-variables.md:75 | ca/clipboard | The same OSC 52 text as Pi 1.12.0 in `parity/reconcile_clipboard.py`. |
 | C439 | matched | PI_HYPERLINKS forces OSC 8 links with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image | serum/terminal_abilities_tests, and run in a real terminal |
-| C440 | todo | PI_PROGRAM_STATUS forces OSC 7501 status reports with 1 or 0, otherwise Pi reports once the terminal confirms support. | environment-variables.md:75 | tui/terminal, ca/program-status-reporter, ca/startup-ui-program-status | - |
+| C440 | matched | PI_PROGRAM_STATUS forces OSC 7501 status reports with 1 or 0, otherwise Pi reports once the terminal confirms support. | environment-variables.md:75 | tui/terminal, ca/program-status-reporter, ca/startup-ui-program-status | serum/program_status_tests "status: a variable forces it or turns it off", and run in a real terminal |
 | C441 | todo | OSC7577_TOKEN from the terminal makes Pi report its resume command, and is removed from child environments. | environment-variables.md:75 | tui/program-resume, ca/program-resume-reporter | - |
 | C442 | todo | PI_IMAGE_PROTOCOL forces kitty, iterm2, none or auto. | environment-variables.md:75 | tui/terminal-image | - |
 | C443 | matched | PI_TRUE_COLOR forces true colour with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image, ca/resource-loader-theme | serum/terminal_abilities_tests, serum/chat_theme_tests, and run in a real terminal |

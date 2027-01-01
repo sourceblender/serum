@@ -1,0 +1,281 @@
+/// serum.resources — turning single files on and off in settings (pi `components/config-selector.ts`).
+namespace serum.resources
+
+/// What a project's settings say of a file.
+@derive(Copy, std.Eq, std.Show)
+pub enum Override {
+    /// Nothing, so it's as the user has it.
+    Inherit,
+    On,
+    Off,
+}
+
+/// Every file there is, as the user's settings have them, and as this project does.
+pub struct Switchboard {
+    search: FileSearch,
+    /// The parts that Serum brings itself, such as `builtin:mcp`.
+    built_in: Vec<str>,
+    pub user: Vec<Found> = [],
+    pub project: Vec<Found> = [],
+    /// Where links lead, by kind and path.
+    real: Map<str, str> = Map.new<str, str>(),
+    /// Whether the user's settings have them on, by kind and real path.
+    inherited: Map<str, bool> = Map.new<str, bool>(),
+}
+
+/// What an untrusted project has isn't there. Its side is then the same as the user's.
+pub fn open_switchboard(search: FileSearch, built_in: Vec<str>) -> Switchboard needs { std.sys.Fs } {
+    let board = Switchboard { search: search.clone(), built_in: built_in.clone() }
+    board.user = board.user_files()
+    board.project = board.files_in(search)
+    for one in board.user { board.real.insert(path_key(one), real_key(one)) }
+    for one in board.project { board.real.insert(path_key(one), real_key(one)) }
+    board.learn(board.user.clone())
+    board
+}
+
+fn Switchboard.user_files(board: Switchboard) -> Vec<Found> needs { std.sys.Fs } { board.files_in(FileSearch { project: .None, ..board.search.clone() }) }
+
+/// What `search` finds, and Serum's own parts. One that the project's settings name belongs to it.
+fn Switchboard.files_in(board: Switchboard, search: FileSearch) -> Vec<Found> needs { std.sys.Fs } {
+    let out = search.find().all
+    for path in board.built_in {
+        let scope: Scope = if search.project_says(path).is_some() { .Project } else { .User }
+        out.push(Found { kind: .Extensions, path: path.clone(), is_on: search.has_built_in(path), scope, origin: .BuiltIn, base: "" })
+    }
+    out
+}
+
+/// What the lists of its own settings call `one`.
+fn name_of(one: Found) -> str { if one.origin is .BuiltIn { one.path.clone() } else { path_from(one.base, one.path) } }
+
+fn Switchboard.learn(mut board: Switchboard, user: Vec<Found>) {
+    for one in user { board.inherited.insert(board.key(one), one.is_on) }
+}
+
+fn Switchboard.key(board: Switchboard, one: Found) -> str { board.real.lookup(path_key(one)) ?? path_key(one) }
+
+fn path_key(one: Found) -> str { "${one.kind.name()}:${one.path}" }
+
+fn real_key(one: Found) -> str needs { std.sys.Fs } { "${one.kind.name()}:${std.sys.Fs.resolve(one.path) ?? one.path.clone()}" }
+
+pub fn Switchboard.has_project(board: Switchboard) -> bool { board.search.project.is_some() }
+
+fn Switchboard.inherited_as(board: Switchboard, one: Found) -> Option<bool> {
+    board.inherited.lookup(board.key(one))
+}
+
+/// The user has it, whatever the project says about it.
+pub fn Switchboard.is_inherited(board: Switchboard, one: Found) -> bool { one.scope != .Project || board.inherited_as(one).is_some() }
+
+/// What the project's own settings say about `one`. The last entry wins.
+pub fn Switchboard.override_of(board: Switchboard, one: Found) -> Override {
+    let project = board.search.project.clone() ?? return .Inherit
+    if one.origin is .Package(source) {
+        for entry in project.packages {
+            if !board.is_same_package(source, one.scope, entry.source) { continue }
+            let list = entry.lists.lookup(one.kind) ?? return .Inherit
+            return said_of(list, [path_from(one.base, one.path)], entry.autoload)
+        }
+        return .Inherit
+    }
+    said_of(project.lists.lookup(one.kind) ?? [], board.names_in_project(one), false)
+}
+
+/// Stands first in a package's list that was empty, and so had nothing on, once one of its files is on. pi only writes that
+/// file, and then the others are on too.
+const ALL_OUT: str = "!**"
+
+/// Whether the project's entry for the package of `one` has nothing on but what it names.
+fn Switchboard.is_closed(board: Switchboard, one: Found) -> bool {
+    let .Package(source) = one.origin else { return false }
+    for entry in (board.search.project ?? return false).packages {
+        if !board.is_same_package(source, one.scope, entry.source) { continue }
+        let list = entry.lists.lookup(one.kind) ?? return false
+        return entry.autoload && (list.is_empty() || list.contains(ALL_OUT))
+    }
+    false
+}
+
+fn said_of(entries: Vec<str>, names: Vec<str>, empty_is_off: bool) -> Override {
+    if entries.is_empty() && empty_is_off { return .Off }
+    let out = Override.Inherit
+    for entry in entries {
+        if entry == ALL_OUT && empty_is_off { out = .Off }
+        else if names.contains(target_of(entry)) { out = if entry.starts_with("!") || entry.starts_with("-") { .Off } else { .On } }
+    }
+    out
+}
+
+fn target_of(entry: str) -> str { if is_override(entry) { entry[1..].clone() } else { entry.clone() } }
+
+/// Every way the project's list can name `one`.
+fn Switchboard.names_in_project(board: Switchboard, one: Found) -> Vec<str> {
+    [one.path.clone(), path_from(board.search.folder(.Project), one.path), name_of(one)]
+}
+
+fn Switchboard.is_same_package(board: Switchboard, source: str, scope: Scope, in_project: str) -> bool {
+    if source == in_project { return true }
+    let (theirs, ours) = (serum.packages.read_source(source), serum.packages.read_source(in_project))
+    theirs is .Local(_) && ours is .Local(_) && board.search.package_folder(theirs, scope) == board.search.package_folder(ours, .Project)
+}
+
+/// Turns `one` of the user's files on or off in the user's settings.
+pub fn Switchboard.turn(mut board: Switchboard, one: Found) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { NoPackage } {
+    let is_on = !one.is_on
+    let name = name_of(one)
+    let entry = "${if is_on { "+" } else { "-" }}$name"
+    if one.origin is .Package(source) {
+        let kind = one.kind
+        board.change(.User, "packages") { all =>
+            let out: Vec<std.json.Value> = []
+            let is_done = false
+            for package in all {
+                if is_done || source_in(package) != source { out.push(package.clone()); continue }
+                is_done = true
+                let list = without(open_list(package, kind), [name.clone()], false)
+                list.push(.Str { value: entry.clone() })
+                out.push(with_list(package, kind, list))
+            }
+            out
+        }?
+    } else {
+        board.change(.User, one.kind.name()) { all =>
+            let out = without(all, [name.clone()], true)
+            out.push(.Str { value: entry.clone() })
+            out
+        }?
+    }
+    board.look_again()
+}
+
+/// Goes on to the next of inherited, on and off in the project's settings, in the order that changes something first.
+pub fn Switchboard.turn_in_project(mut board: Switchboard, one: Found) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { NoPackage } {
+    let as_user = board.inherited_as(one) ?? (one.scope == .Project || one.is_on)
+    let next: Override = if board.is_closed(one) {
+        // Without an entry of its own it's off, so there are only two ways.
+        if board.override_of(one) == .On { .Inherit } else { .On }
+    } else { match board.override_of(one) {
+        .Inherit => if as_user { .Off } else { .On },
+        .Off => if as_user { .On } else { .Inherit },
+        .On => if as_user { .Inherit } else { .Off },
+    } }
+    if one.origin is .Package(source) {
+        board.override_in_package(one, source, next)?
+    } else {
+        let is_inherited = board.is_inherited(one)
+        // A file of the user's is named in full, and has to be in the list itself to count.
+        let name = if is_inherited { one.path.clone() } else { name_of(one) }
+        let names = board.names_in_project(one)
+        board.change(.Project, one.kind.name()) { all =>
+            let out = without(all, names, false)
+            if is_inherited && next == .Inherit { out = out.filter { entry => text_of_entry(entry) != name } }
+            if next != .Inherit {
+                if is_inherited && !(one.origin is .BuiltIn) && !out.any({ entry => text_of_entry(entry) == name }) { out.push(.Str { value: name.clone() }) }
+                out.push(.Str { value: "${if next == .On { "+" } else { "-" }}$name" })
+            }
+            out
+        }?
+    }
+    board.look_again()
+}
+
+fn Switchboard.override_in_package(mut board: Switchboard, one: Found, source: str, next: Override) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { NoPackage } {
+    let known = board.clone()
+    let (kind, name) = (one.kind, path_from(one.base, one.path))
+    board.change(.Project, "packages") { all =>
+        let out: Vec<std.json.Value> = []
+        let is_done = false
+        for package in all {
+            if is_done || !known.is_same_package(source, one.scope, source_in(package)) { out.push(package.clone()); continue }
+            is_done = true
+            let changed = with_list(package, kind, with_override(open_list(package, kind), name, next))
+            // An entry that only changes the user's has nothing more to say.
+            if changed is .Str { .. } && !loads_itself(package) { continue }
+            out.push(changed)
+        }
+        if !is_done && next != .Inherit {
+            let own = serum.mcp.with_member(.Null, "source", .Some(.Str { value: known.name_in_project(source, one.scope) }))
+            own = serum.mcp.with_member(own, "autoload", .Some(.Bool { value: false }))
+            out.push(with_list(own, kind, with_override([], name, next)))
+        }
+        out
+    }?
+}
+
+/// A folder is named from the project's settings, so that the project can move with it.
+fn Switchboard.name_in_project(board: Switchboard, source: str, scope: Scope) -> str {
+    let read = serum.packages.read_source(source)
+    if !(read is .Local(_)) { return source.clone() }
+    let name = path_from(board.search.folder(.Project), board.search.package_folder(read, scope))
+    if name.is_empty() { "." } else { name }
+}
+
+fn with_override(list: Vec<std.json.Value>, name: str, next: Override) -> Vec<std.json.Value> {
+    let out = list.filter { entry => target_of(text_of_entry(entry)) != name }
+    if next != .Inherit { out.push(.Str { value: "${if next == .On { "+" } else { "-" }}$name" }) }
+    out
+}
+
+fn text_of_entry(entry: std.json.Value) -> str { entry.as_str() ?? "" }
+
+/// The entries that don't turn one of `names` on or off. With `plain` those that only name it go too.
+fn without(list: Vec<std.json.Value>, names: Vec<str>, plain: bool) -> Vec<std.json.Value> {
+    list.filter { entry =>
+        let text = text_of_entry(entry)
+        !names.contains(target_of(text)) || !(plain || is_override(text))
+    }
+}
+
+fn list_in(package: std.json.Value, kind: Kind) -> Vec<std.json.Value> {
+    if package.get_view(kind.name()) is .Some(.List { items }) { items.view_of().to_vec() } else { [] }
+}
+
+/// The same, ready for an entry more.
+fn open_list(package: std.json.Value, kind: Kind) -> Vec<std.json.Value> {
+    let list = list_in(package, kind)
+    if list.is_empty() && loads_itself(package) && package.get_view(kind.name()).is_some() { list.push(.Str { value: ALL_OUT.clone() }) }
+    list
+}
+
+fn loads_itself(package: std.json.Value) -> bool { !(package.get_view("autoload") is .Some(.Bool { value: false })) }
+
+/// An entry of `packages` with this list, or only the package's name when it has none left.
+fn with_list(package: std.json.Value, kind: Kind, list: Vec<std.json.Value>) -> std.json.Value {
+    let name: std.json.Value = .Str { value: source_in(package) }
+    let whole: std.json.Value = if package is .Str { .. } { serum.mcp.with_member(.Null, "source", .Some(name.clone())) } else { package.clone() }
+    let out = serum.mcp.with_member(whole, kind.name(), if list.is_empty() { .None } else { .Some(.List { items: list.clone().items }) })
+    for one in KINDS { if out.get_view(one.name()).is_some() { return out } }
+    name
+}
+
+/// Changes a list in the settings of `scope`, and reads them again: someone else may have changed them, too.
+fn Switchboard.change(mut board: Switchboard, scope: Scope, key: str, change: (Vec<std.json.Value>) -> Vec<std.json.Value>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { NoPackage } {
+    let folder = board.search.folder(scope)
+    let path = std.path.join(folder, "settings.json")
+    let _ = serum.mcp.JsonFile { path: path.clone(), what: "the settings", is_secret: false }.change(key) { now =>
+        let all: Vec<std.json.Value> = if now is .Some(.List { items }) { items.view_of().to_vec() } else { [] }
+        .Some(.List { items: change(all).items })
+    } catch {
+        serum.mcp.LoginTrouble { why } => fail NoPackage { why: "Not saved: ${why.replace(path, "settings.json")}" },
+    }
+    if scope == .Project { board.search.project = .Some(settings_in_folder(folder)) } else { board.search.user = settings_in_folder(folder) }
+}
+
+/// Looks again at what's on. Every file stays where it was in the lists.
+fn Switchboard.look_again(mut board: Switchboard) needs { std.sys.Fs } {
+    let (user, project) = (board.user_files(), board.files_in(board.search))
+    board.learn(user)
+    for at in 0..board.user.len() { board.user[at].is_on = state_in(user, board.user[at]) }
+    for at in 0..board.project.len() { board.project[at].is_on = state_in(project, board.project[at]) }
+}
+
+/// `one` as it is now.
+pub fn Switchboard.now(board: Switchboard, one: Found, in_project: bool) -> Found {
+    Found { is_on: state_in(if in_project { board.project } else { board.user }, one), ..one.clone() }
+}
+
+fn state_in(all: Vec<Found>, one: Found) -> bool {
+    for other in all { if other.kind == one.kind && other.path == one.path { return other.is_on } }
+    one.is_on
+}

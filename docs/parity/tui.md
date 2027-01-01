@@ -30,7 +30,7 @@ See [README.md](README.md) for how to read and update a row.
 | T20 | todo | `/share` uploads the session and returns a viewer link. | slash-commands.md:33 | ca/session-share | destination is Radius or a GitHub gist; needs an account |
 | T21 | different | `/bug [description]` prepares a private bug report for the Pi developers, with secrets redacted. | slash-commands.md:33 | ca/bug-report | serum/bug_report_tests. Saves a zip file, and sends nothing |
 | T22 | todo | `/trust` opens a selector to save a project trust decision for future Pi processes. | slash-commands.md:44 | ca/trust-selector | marks the saved decision, labels inherited ones, offers trusting the parent folder |
-| T23 | todo | `/mcp` manages MCP servers: sign in, reconnect, enable or disable, change exposure. | slash-commands.md:44 | ca/mcp-manager-view, ca/suite/agent-session-mcp-oauth, ca/config-schemas | Signing in and out and reconnecting: `serum/mcp_chat_tests.blood`. The rest as in M366 |
+| T23 | matched | `/mcp` manages MCP servers: sign in, reconnect, enable or disable, change exposure. | slash-commands.md:44 | ca/mcp-manager-view, ca/suite/agent-session-mcp-oauth, ca/config-schemas | `serum/mcp_menu_tests.blood`, `serum/mcp_chat_tests.blood`, as in M365 to M368 |
 | T24 | todo | `/reload` reloads keybindings, extensions, skills, templates, themes and context files; it is refused while a tool or other session operation is active. | slash-commands.md:44, slash-commands.md:55, keybindings.md:7, themes.md:59 | ca/suite/regressions/9221-reload-during-tool, ca/suite/regressions/5943-session-start-notify, ca/suite/regressions/2753-reload-stale-resource-settings | editor input is blocked until the reload ends |
 | T25 | todo | `/hotkeys` prints the active shortcuts, including shortcuts registered by extensions. | slash-commands.md:44, terminal-setup.md:7 | - | - |
 | T26 | todo | `/changelog` shows changelog entries. | slash-commands.md:44 | ca/changelog | test covers parsing and link rewriting, not the command |
@@ -38,7 +38,7 @@ See [README.md](README.md) for how to read and update a row.
 | T28 | todo | Extensions register commands with their own arguments and argument completion. | slash-commands.md:55 | tui/editor, ca/interactive-mode-status | invalid completion results are ignored |
 | T29 | matched | Each prompt template is a command under its template name. | slash-commands.md:55 | - | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: a named prompt template expands to the same provider input. |
 | T30 | matched | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | Bare skill names and full names in `completion_tests.blood`. `prompt_completion_tests.blood` checks acceptance and indentation. |
-| T31 | todo | Undocumented `/debug` (also Shift+Ctrl+D anywhere) writes every rendered line with its width plus the agent messages to a debug log file. | - | - | source only: interactive-mode.ts handleDebugCommand |
+| T31 | different | Undocumented `/debug` (also Shift+Ctrl+D anywhere) writes every rendered line with its width plus the agent messages to a debug log file. | - | - | As C34, also while a reply is running, with Shift+Ctrl+D |
 | T32 | todo | Undocumented easter-egg commands `/arminsayshi` and `/dementedelves` play an animation or print an announcement. | - | ca/easter-egg-radius | source only; the test covers the related Radius animation, whose `/radius` command is switched off |
 | T33 | todo | `/model` and `/login` complete their arguments: models match in either provider/model order, providers match by id or name. | - | ca/interactive-mode-status, tui/editor | - |
 
@@ -55,7 +55,7 @@ See [README.md](README.md) for how to read and update a row.
 | T40 | todo | One key may serve several actions in different contexts; rebinding one action never removes another action's defaults, and direct conflicts between user bindings are detectable. | - | tui/keybindings | - |
 | T41 | matched | Old un-namespaced action names in keybindings.json (e.g. `expandTools`) are accepted and rewritten to the new ids; the new id wins when both exist. | - | ca/keybindings-migration | All 59 names checked against Pi 1.12.0. `keybindings_migration_tests.blood` covers both orders, in-memory use and unchanged files. `parity/reconcile_terminal.py` checks the rewrite and effective shortcuts. Action coverage tracked separately under T34. |
 | T42 | todo | Native Windows and WSL get their own default shortcuts; WT_SESSION alone does not trigger them. | keybindings.md:45, keybindings.md:120, terminal-setup.md:168, windows.md:96 | ca/keybindings, ca/wsl | - |
-| T43 | todo | The `pi config` selector also honours the user's keybindings.json. | - | ca/config-selector-keybindings | - |
+| T43 | matched | The `pi config` selector also honours the user's keybindings.json. | - | ca/config-selector-keybindings | `config_screen` loads the same `EditorBindings` as the chat, and serum/config_screen_tests "serum config: the keys of keybindings.json count" |
 | T44 | todo | On-screen hints (dialogs, tool output, settings, bash) name the user's configured keys, and extension renderers receive the same key text. | - | ca/extension-keybinding-hints, ca/extension-editor, ca/settings-submenu, tui/settings-list, ca/bash-execution-width, ca/session-selector-rename | - |
 | T45 | todo | Extension shortcuts that collide with a reserved built-in action are blocked with a warning; collisions with other built-ins are allowed with a warning. | - | ca/extensions-runner | reserved keys follow the user's rebinding |
 
@@ -116,7 +116,7 @@ See [README.md](README.md) for how to read and update a row.
 | T96 | todo | `app.suspend` (`ctrl+z`) suspends Pi to the background and restores the screen on `fg`. | keybindings.md:120 | ca/interactive-mode-suspend, tui/suspend-signal | Unix job control; also reacts to an external SIGTSTP |
 | T97 | todo | On native Windows `app.suspend` has no default key and only shows a status message when bound. | keybindings.md:120 | ca/interactive-mode-suspend | Windows only |
 | T98 | todo | `app.editor.external` (`ctrl+g`) opens the prompt in `externalEditor`, `$VISUAL`, `$EDITOR`, then Notepad on Windows or `nano` elsewhere, and loads the result back. | keybindings.md:120 | ca/external-editor, ca/settings-manager, ca/interactive-tui | a failing editor keeps the original text |
-| T99 | todo | `app.clipboard.pasteImage` (`ctrl+v`; `alt+v` or `ctrl+v` on Windows and WSL) pastes copied files on macOS, else an image, else text. | keybindings.md:120 | ca/clipboard-paste-file-paths, ca/clipboard-image-native-errors, ca/keybindings | an image is saved to a temp file and its path is inserted |
+| T99 | todo | `app.clipboard.pasteImage` (`ctrl+v`; `alt+v` or `ctrl+v` on Windows and WSL) pastes copied files on macOS, else an image, else text. | keybindings.md:120 | ca/clipboard-paste-file-paths, ca/clipboard-image-native-errors, ca/keybindings | Files, a picture or text on macOS, side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; moving the key in `clipboard_paste_tests.blood`. `alt+v` on Windows and WSL is missing. |
 | T100 | todo | `app.session.new` (unbound) starts a new session. | keybindings.md:133 | - | - |
 | T101 | todo | `app.session.tree` (unbound) opens the session tree. | keybindings.md:133 | - | - |
 | T102 | todo | `app.session.fork` (unbound) opens the fork picker. | keybindings.md:133 | - | - |
@@ -136,9 +136,9 @@ See [README.md](README.md) for how to read and update a row.
 | T116 | todo | `app.thinking.toggle` (`ctrl+t`) collapses or expands thinking blocks without losing running tool output. | keybindings.md:148 | ca/suite/regressions/8611-thinking-toggle-pending-bash-output, ca/suite/regressions/4167-thinking-toggle-pending-tool-render | - |
 | T117 | todo | `app.tools.expand` (`ctrl+o`) collapses or expands tool output, bash output, header and resource listing together. | keybindings.md:160 | ca/interactive-mode-status | Migrated and disabled tool expansion keys verified during active replies in `parity/reconcile_terminal.py` and `keybindings_migration_tests.blood`. Header and resource expansion still pending. |
 | T118 | matched | `app.message.copy` (`ctrl+x`) copies the last assistant message. | keybindings.md:160 | ca/interactive-tui | `reply_copy_tests.blood` covers #12119 and key overrides. Paired Pi and Serum PTYs copied the same text using a stub clipboard and kept the draft on Ctrl+X. |
-| T119 | different | `ctrl+x` in `/tree` copies the full selected message. | keybindings.md:160 | ca/tree-selector | Uses OSC 52 when the terminal supports clipboard writes. |
+| T119 | matched | `ctrl+x` in `/tree` copies the full selected message. | keybindings.md:160 | ca/tree-selector | Side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`. |
 | T120 | matched | `ctrl+x` in fullscreen copies the active selection when `fullscreenCopyOnSelect` is false. | keybindings.md:160 | ca/interactive-tui, tui/tui-alt-screen | `transcript_selection_tests.blood`. Manual mode copies the selection on Ctrl+X and keeps /copy for the reply. |
-| T121 | todo | `ctrl+x` on an OAuth sign-in screen copies the sign-in URL. | keybindings.md:160 | ca/auth-url-copy | also on the MCP sign-in screen |
+| T121 | matched | `ctrl+x` on an OAuth sign-in screen copies the sign-in URL. | keybindings.md:160 | ca/auth-url-copy | OpenRouter's sign-in side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; an MCP server's in `clipboard_paste_tests.blood`. |
 | T122 | todo | `app.message.followUp` (`alt+enter`; `ctrl+q` on Windows and WSL) queues the message as a follow-up. | keybindings.md:160, tmux.md:35, terminal-setup.md:187 | ca/custom-editor-keybindings, ca/keybindings | accepts an open slash-command suggestion first |
 | T123 | todo | `app.message.dequeue` (`alt+up`; `alt+q` on Windows and WSL) moves queued messages back to the editor, above the draft. | keybindings.md:160 | ca/interactive-mode-paste, ca/keybindings | - |
 | T124 | matched | `app.tree.foldOrUp` (`ctrl+left`, `alt+left`) folds the branch segment or jumps to the previous segment start. | keybindings.md:169 | ca/tree-selector | - |
@@ -226,7 +226,7 @@ See [README.md](README.md) for how to read and update a row.
 | T191 | todo | Extensions can render their own tool calls, tool results, messages and session entries. | tui.md:7, tui.md:180 | ca/tool-execution-component, ca/extension-keybinding-hints, ca/custom-message, ca/tool-renderer-examples | - |
 | T192 | todo | Several open extension dialogs stack: answering the newest shows the earlier one again, and an aborted dialog is removed. | - | ca/interactive-mode-extension-dialogs | - |
 | T193 | matched | A component renders an array of lines for a width, and unchanged arrays are reused without re-rendering. | tui.md:20, tui.md:180 | tui/container, tui/text, tui/tui-render, ca/themed-text | `components_tests "components: containers keep their lines until something in them changes"`, and the cases for text and drawing next to it, which are pi's own |
-| T194 | todo | A rendered line wider than the terminal is an error; Pi writes a crash dump and names the width problem. | tui.md:20 | tui/tui-render | - |
+| T194 | different | A rendered line wider than the terminal is an error; Pi writes a crash dump and names the width problem. | tui.md:20 | tui/tui-render | No row can be wider: Blood's `tui` draws on a grid of cells and cuts what is past its edge, so there is nothing to report (CLONE-MAP) |
 | T195 | todo | Styles and hyperlinks are reset after every rendered line. | tui.md:20 | tui/tui-render | - |
 | T196 | todo | Render requests are coalesced, keyboard input renders at once, and expensive frames are spaced out. | tui.md:20 | tui/tui-render | - |
 | T197 | matched | `Text` shows wrapped multi-line text with padding and an optional background. | tui.md:32 | tui/text, tui/wrap-ansi | `components_tests "components: text wraps, and is cut to one line"`, and padding and background in `what pi's own tests leave out` |
@@ -252,8 +252,8 @@ See [README.md](README.md) for how to read and update a row.
 | T217 | todo | `theme.fg()`, `theme.bg()` and `theme.style()` apply semantic tokens or concrete colors plus text attributes. | tui.md:152 | ca/theme-style | wrong-slot or unknown tokens are rejected |
 | T218 | todo | `theme.colors`, `theme.appearance` and `mixColors()` give concrete colors for color math. | tui.md:152 | ca/theme-style, tui/colors | mixColors itself not seen in the tests |
 | T219 | todo | Themed content rebuilds with the new colors after a theme change. | tui.md:152 | ca/themed-text, ca/assistant-message | - |
-| T220 | todo | `PI_TUI_WRITE_LOG=<file>` captures the raw ANSI output stream. | tui.md:180 | - | - |
-| T221 | todo | Redraw debug logs can be written to the configured log directory. | - | tui/tui-render | source variable PI_TUI_DEBUG_REDRAW |
+| T220 | todo | `PI_TUI_WRITE_LOG=<file>` captures the raw ANSI output stream. | tui.md:180 | - | Blood's `tui` writes to the terminal itself and lets nobody listen. Until it does, `script` records the same |
+| T221 | different | Redraw debug logs can be written to the configured log directory. | - | tui/tui-render | serum/debug_log_tests "redraws are noted with their reason when PI_TUI_DEBUG_REDRAW is 1": the first one, and a new width or height (CLONE-MAP) |
 | T222 | todo | Extensions may wrap methods of the TUI object and the wrappers survive a switch between regular and fullscreen. | - | ca/suite/regressions/7731-tui-method-wrapping | - |
 | T223 | todo | Extensions can stack autocomplete providers over the built-in one and add trigger characters. | - | ca/interactive-mode-status, tui/editor | - |
 
@@ -294,7 +294,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T243 | todo | Every searchable picker selects the best match when the query changes and keeps the selection when only the cursor moves. | - | ca/model-selector, ca/scoped-models-selector, ca/session-selector-selection, ca/oauth-selector, ca/config-selector, ca/settings-submenu, ca/suite/regressions/7209-model-selector-filter-resets-selection | `model_selector_tests.blood`, `session_picker_tests.blood` and `picker_rank_tests.blood` cover model, session, scoped model and editor settings searches. Paired terminals kept the highlighted scoped model on Left. Provider and config pickers remain. |
+| T243 | todo | Every searchable picker selects the best match when the query changes and keeps the selection when only the cursor moves. | - | ca/model-selector, ca/scoped-models-selector, ca/session-selector-selection, ca/oauth-selector, ca/config-selector, ca/settings-submenu, ca/suite/regressions/7209-model-selector-filter-resets-selection | `model_selector_tests.blood`, `session_picker_tests.blood` and `picker_rank_tests.blood` cover model, session, scoped model and editor settings searches. Paired terminals kept the highlighted scoped model on Left. `provider_picker_tests.blood` covers login and logout, including the eight-row Page Down step. In paired terminals, searching open selected OpenRouter, then Down, Left, Home and Enter removed only OpenAI. Config and the searchable settings submenu remain. |
 | T244 | todo | Selectors keep a check mark on the current value while another row is highlighted. | - | ca/model-selector, ca/thinking-selector, ca/settings-selector, ca/trust-selector | `model_selector_tests.blood` covers the current model check mark. Scoped model checks also stay on enabled rows while browsing. Thinking, settings and trust selectors remain. |
 | T245 | matched | The model selector shows labels and differing names, ranks results, and has All and Scoped tabs. | - | ca/model-selector, ca/model-search, ca/suite/regressions/7209-model-selector-filter-resets-selection, ca/suite/regressions/3217-scoped-model-order | `model_selector_tests.blood`. Paired terminals showed the configured order and switched to All with Tab. Tests cover rank, labels, names and default markers. |
 | T246 | matched | The model selector shows cached models at once, keeps the selection when the refresh lands, and lists catalogs that failed. | - | ca/model-selector, ca/model-catalog-refresh | `model_selector_tests.blood`. Paired terminals showed cached rows before a delayed provider returned and identified the failed provider. Tests cover selection across inserts and removal. |
@@ -390,8 +390,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T306 | todo | The footer marks subscription, pay-as-you-go or estimated billing, and the physical model behind a virtual model. | - | ca/footer-width | - |
 | T307 | todo | Consecutive status messages replace each other instead of piling up. | - | ca/interactive-mode-status | - |
 | T308 | todo | Working, compaction, summary and retry indicators show in the editor border or on their own row without moving the layout. | - | ca/status-indicator, ca/interactive-tui, ca/interactive-mode-compaction | - |
-| T309 | todo | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | off by default; test covers the clear sequence |
-| T310 | todo | The terminal title is set with control characters removed. | - | tui/terminal | - |
+| T309 | matched | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | serum/program_status_tests "progress: shown while a turn or a summary runs, again each second, for who wants it", and run in a real terminal |
+| T310 | matched | The terminal title is set with control characters removed. | - | tui/terminal | serum/program_status_tests "title: the session's name and the folder, without control characters", and run in a real terminal |
 | T311 | todo | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | - |
 
 ## Images
@@ -409,13 +409,13 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T318 | todo | Copy uses the native clipboard, then command-line tools (pbcopy, wl-copy, xclip, xsel), and OSC 52 over SSH or without a display. | - | ca/clipboard, ca/clipboard-command, tui/native-platform | `PI_CLIPBOARD_OSC52=1` always adds OSC 52 |
-| T319 | todo | Oversized OSC 52 copies are not sent, and an unverified copy on local Linux is reported as failed. | - | ca/clipboard | - |
-| T320 | todo | Paste reads text, images and copied files; copied macOS files insert their original paths, shell-quoted in bash mode. | - | ca/clipboard-paste-file-paths, ca/clipboard-image, ca/clipboard | paths with control characters are refused |
-| T321 | todo | Pasted BMP images are converted to PNG. | - | ca/clipboard-image-bmp-conversion, ca/image-process | - |
-| T322 | todo | A clipboard read error is shown and leaves the editor unchanged. | - | ca/clipboard-image-native-errors, ca/clipboard-paste-file-paths | - |
+| T318 | todo | Copy uses the native clipboard, then command-line tools (pbcopy, wl-copy, xclip, xsel), and OSC 52 over SSH or without a display. | - | ca/clipboard, ca/clipboard-command, tui/native-platform | macOS, SSH and no clipboard program side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; Serum asks `pbcopy` instead of a module in C. The Linux programs answer from a list in `clipboard_tests.blood`; not tried on Linux. |
+| T319 | todo | Oversized OSC 52 copies are not sent, and an unverified copy on local Linux is reported as failed. | - | ca/clipboard | The size limit side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`. The failure on local Linux only in `clipboard_tests.blood`; not tried on Linux. |
+| T320 | matched | Paste reads text, images and copied files; copied macOS files insert their original paths, shell-quoted in bash mode. | - | ca/clipboard-paste-file-paths, ca/clipboard-image, ca/clipboard | Text, pictures, files, files in a `!` command and paths with control characters side by side with Pi 1.12.0 on macOS in `parity/reconcile_clipboard.py`; also `clipboard_paste_tests.blood`. |
+| T321 | matched | Pasted BMP images are converted to PNG. | - | ca/clipboard-image-bmp-conversion, ca/image-process | Side by side with Pi 1.12.0 on macOS in `parity/reconcile_clipboard.py`; `image/bmp` as Linux gives it in `clipboard_tests.blood`. |
+| T322 | matched | A clipboard read error is shown and leaves the editor unchanged. | - | ca/clipboard-image-native-errors, ca/clipboard-paste-file-paths | A damaged picture side by side with Pi 1.12.0 in `parity/reconcile_clipboard.py`; `clipboard_paste_tests.blood`. |
 | T323 | todo | On X11, large and slow clipboard transfers are bounded and time out without freezing Pi. | - | tui/native-clipboard-linux, tui/native-platform | Linux native helper written in C |
-| T324 | todo | On WSL the clipboard goes through Windows (PowerShell or OSC 52) when no Linux display is available. | - | ca/clipboard, ca/clipboard-image | - |
+| T324 | todo | On WSL the clipboard goes through Windows (PowerShell or OSC 52) when no Linux display is available. | - | ca/clipboard, ca/clipboard-image | The code is there, with made-up answers in `clipboard_tests.blood`. Not tried on WSL. |
 | T325 | todo | Native helpers are found both in an npm install and in a standalone binary. | - | tui/native-module-path | - |
 
 ## Terminal setup
@@ -448,8 +448,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T347 | todo | Pi reports `working`, `blocked`, `done`, `error` and `idle` to the terminal with OSC 7501, with the session name, dialog title or first error line as message. | terminal-setup.md:250 | tui/program-status, ca/program-status-reporter, ca/startup-ui-program-status, ca/interactive-mode-extension-dialogs | - |
-| T348 | todo | Status is sent only after the terminal answers the support query; `PI_PROGRAM_STATUS=1` forces it and `0` turns it off. | terminal-setup.md:250 | tui/terminal, tui/program-status | not forwarded by tmux or screen |
+| T347 | matched | Pi reports `working`, `blocked`, `done`, `error` and `idle` to the terminal with OSC 7501, with the session name, dialog title or first error line as message. | terminal-setup.md:250 | tui/program-status, ca/program-status-reporter, ca/startup-ui-program-status, ca/interactive-mode-extension-dialogs | serum/program_status_tests "status: …", and run in a real terminal. Questions before the chat starts are only told with `PI_PROGRAM_STATUS=1` |
+| T348 | matched | Status is sent only after the terminal answers the support query; `PI_PROGRAM_STATUS=1` forces it and `0` turns it off. | terminal-setup.md:250 | tui/terminal, tui/program-status | serum/program_status_tests "status: it's told once the terminal answers, each one once, and taken back at the end", "status: a variable forces it or turns it off", and run in a real terminal |
 
 ## Program resume
 
@@ -476,8 +476,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T359 | todo | Pi installs on Android in Termux through npm (`nodejs`, `git`, `--ignore-scripts`) and runs with text input, file tools and shell. | termux.md:5, termux.md:11 | - | Android only; relies on Node |
-| T360 | todo | Copy uses `termux-clipboard-set` and paste uses `termux-clipboard-get`, text only. | termux.md:58, termux.md:5 | ca/clipboard, ca/clipboard-image | needs the Termux:API app and package |
-| T361 | todo | A failed Termux copy names the Termux:API requirement. | termux.md:95 | ca/clipboard | - |
+| T360 | todo | Copy uses `termux-clipboard-set` and paste uses `termux-clipboard-get`, text only. | termux.md:58, termux.md:5 | ca/clipboard, ca/clipboard-image | The code is there, with made-up answers in `clipboard_tests.blood`. Not tried in Termux; needs the Termux:API app and package. |
+| T361 | todo | A failed Termux copy names the Termux:API requirement. | termux.md:95 | ca/clipboard | The code is there, with made-up answers in `clipboard_tests.blood`. Not tried in Termux. |
 | T362 | todo | Pi detects that it runs in Termux; Android instructions go in `~/.pi/agent/AGENTS.md`. | termux.md:77 | tui/tui-render, ca/clipboard | - |
 | T363 | todo | After `termux-setup-storage`, Pi's tools can use shared storage under `/storage/emulated/0`. | termux.md:46, termux.md:104 | - | Android permission, not Pi code |
 
