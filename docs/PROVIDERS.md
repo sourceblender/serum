@@ -13,8 +13,7 @@ there are two ways in: a gateway that fronts many models, or a provider's own ke
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
-in the examples, `serum` is the binary that `blood build serum.main` writes to `./serum`.
-`blood run serum.main --` works in its place.
+if you run serum from source, `blood run serum.main --` works wherever it says `serum` here.
 
 ## through a gateway
 

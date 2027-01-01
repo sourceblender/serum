@@ -87,9 +87,7 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 
 ## try it
 
-you need Blood **0.0.28** and either macOS 15+ on Apple Silicon or a
-[Linux host Blood supports](https://github.com/anomalyco/blood#get-started). the `grep` and
-`find` tools also want `ripgrep` and `fd` on your `PATH`.
+you need macOS 15+ on Apple Silicon, or Linux on x64 or arm64. you don't need Blood.
 
 already have a coding agent? make it install its replacement:
 
@@ -97,21 +95,16 @@ already have a coding agent? make it install its replacement:
 Set up Serum from https://github.com/sourceblender/serum. Follow the "try it" section of its README.
 ```
 
-or do it by hand. Install Blood:
+or do it by hand:
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
-export PATH="$HOME/.blood/bin:$PATH"
-blood --version   # should print 0.0.28
+curl -fsSL https://sourceblender.github.io/serum/install.sh | sh
+serum --help
 ```
 
-Get Serum:
-
-```sh
-git clone https://github.com/sourceblender/serum.git
-cd serum
-blood run serum.main -- --help
-```
+[the script](install.sh) checks what it downloads and asks for no password. the `grep` and `find` tools also want
+`ripgrep` and `fd` on your `PATH`. later, `serum update` gets the newest release.
+[more on that](docs/USING.md#keep-it-fresh), and on how to remove it.
 
 Point it at a gateway and say something. [`.env.example`](.env.example) explains the three names, but
 Serum does not read a `.env` file, so export them:
@@ -120,7 +113,7 @@ Serum does not read a `.env` file, so export them:
 export LITELLM_API_BASE="https://<gateway>"
 export LITELLM_API_KEY="sk-..."
 export LITELLM_MODEL="<model-id>"
-blood run serum.main -- run "prompt"
+serum run "prompt"
 ```
 
 Add `--allow-private` when the gateway is on a private network, and `--allow-http` for a cleartext
@@ -132,10 +125,21 @@ it sets the thinking level:
 
 ```sh
 export GROQ_API_KEY="..."
-blood run serum.main -- run --model groq/gpt-oss "prompt"
+serum run --model groq/gpt-oss "prompt"
 ```
 
-There is no package registry release. This repository is the distribution: clone it and follow `main`.
+### from source
+
+`main` moves faster than the releases do. To follow it, install [Blood](https://blood-lang.org) **0.0.28** and run Serum from a
+clone:
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+git clone https://github.com/sourceblender/serum.git
+cd serum
+blood run serum.main -- --help
+```
 
 ## why Blood
 
