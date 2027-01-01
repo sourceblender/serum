@@ -1,0 +1,223 @@
+/// serum — models that pick a real one for every request (pi `core/virtual-models.ts`). Extensions register them and do the
+/// picking; the extension runtime keeps them. The conversation stays with the virtual model, and providers and replies only
+/// ever name the real ones.
+namespace serum
+
+const VIRTUAL_API: str = "pi-virtual"
+
+/// One that an extension registered.
+pub struct VirtualModel {
+    pub model: serum.ai.Model,
+    /// The file of the extension.
+    pub path: str = "",
+}
+
+fn is_virtual(model: serum.ai.Model) -> bool {
+    model.api == VIRTUAL_API
+}
+
+fn virtual_model(said: serum.extensions.BroughtModel) -> VirtualModel {
+    let about = said.model.clone()
+    let words: Vec<serum.ai.LevelWord> = []
+    for level in serum.ai.THINKING_LEVELS {
+        let word = saved_word(saved_field(about, "thinkingLevelMap") ?? std.json.Value.Null, level)
+        words.push(serum.ai.LevelWord { level: level.clone(), word })
+    }
+    let takes_images = saved_items(about, "input").any { kind => kind.as_str() == .Some("image") }
+    VirtualModel {
+        path: said.path.clone(),
+        model: serum.ai.Model {
+            id: saved_text(about, "id"),
+            name: saved_text(about, "name"),
+            api: VIRTUAL_API,
+            provider: saved_text(about, "provider"),
+            abilities: serum.ai.Abilities { images: .Some(takes_images), reasoning: .Some(saved_flag(about, "reasoning")) },
+            context_window: saved_count(about, "contextWindow"),
+            max_tokens: saved_count(about, "maxTokens"),
+            thinking_level_map: words,
+        },
+    }
+}
+
+fn LiteLLMConfig.virtual_named(config: LiteLLMConfig, provider: str, id: str) -> Option<serum.ai.Model> {
+    for one in config.virtuals {
+        if is_model(one.model, provider, id) { return .Some(one.model.clone()) }
+    }
+    .None
+}
+
+/// Whether there is such a provider without the virtual models. Then those need its key too.
+fn ModelsFile.has_provider(file: ModelsFile, id: str) -> bool {
+    id == GATEWAY || id == LLAMA || file.ids().contains(id) || serum.ai.providers().any { provider => provider.id == id }
+}
+
+/// `catalogs` with the virtual models after the real ones of their provider. One hides a real model of the same ID.
+fn with_virtuals(catalogs: Vec<Catalog>, virtuals: Vec<VirtualModel>, file: ModelsFile) -> Vec<Catalog> {
+    let out = catalogs.clone()
+    for one in virtuals {
+        let model = one.model.clone()
+        if out.find_index({ catalog => catalog.provider == model.provider }) is .Some(at) {
+            out[at].models = out[at].models.filter { other => other.id != model.id }
+            out[at].models.push(model)
+        } else if !file.has_provider(model.provider) {
+            out.push(Catalog { provider: model.provider.clone(), models: [model] })
+        }
+    }
+    out
+}
+
+/// Says which virtual models have the name of a real one, as the lists are now. Those of extensions that are running are
+/// refused as they're registered.
+fn clashing_virtuals(config: LiteLLMConfig) -> Vec<str> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if config.virtuals.is_empty() {
+        return []
+    }
+    let out: Vec<str> = []
+    for catalog in load_catalogs(LiteLLMConfig { virtuals: [], ..config.clone() }, Refresh.WhenOld) {
+        for model in catalog.models {
+            for one in config.virtuals {
+                if is_model(one.model, model.provider, model.id) {
+                    out.push("Extension \"${one.path}\" error: Virtual model ${model.provider}/${model.id} conflicts with a physical model.")
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The model that the branch of `context` is with (pi `getBranchSelection`). Replies name the models that a virtual one
+/// picked, so it holds until another is chosen. When it's gone, the last model that replied goes on.
+fn LiteLLMConfig.model_of(config: LiteLLMConfig, context: serum.sessions.Context) -> Option<serum.sessions.ModelName> {
+    if context.chosen is .Some(chosen) && config.virtual_named(chosen.provider, chosen.id).is_some() {
+        return .Some(chosen.clone())
+    }
+    context.model.clone()
+}
+
+/// Notes that the conversation goes on with `model`, when its branch says something else and a virtual model is in it (pi
+/// `_recordModelSelection`). Replies say it for real ones.
+fn Record.keep_model(mut r: Record, model: serum.ai.Model, config: LiteLLMConfig) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
+    let .Some(noted) = config.model_of(r.session.context()) else { return }
+    // One that's gone can't be gone on with.
+    let is_gone = is_virtual(model) && config.virtual_named(model.provider, model.id).is_none()
+    if is_gone || is_model(model, noted.provider, noted.id) || !is_virtual(model) && config.virtual_named(noted.provider, noted.id).is_none() {
+        return
+    }
+    let _ = r.session.add_model(model.provider, model.id) catch {
+        serum.sessions.SessionError { message } => {
+            r.trouble(message)
+            ""
+        }
+    }
+}
+
+/// Learns the real models when a virtual one is chosen: their limits count, not its own.
+fn Talk.know_real_models(mut t: Talk) needs { Models, std.tasks.Tasks } {
+    if !is_virtual(t.model) {
+        t.shortening.real = []
+        return
+    }
+    if t.shortening.real.is_empty() {
+        let offline = std.tasks.CancelSource.new()
+        defer offline.close()
+        offline.cancel()
+        t.shortening.real = Models.chat(offline.token()).filter { model => !is_virtual(model) }
+    }
+}
+
+/// The model whose limits count for a reply of `provider`'s `id`. None when that's not the chosen one, nor one it picked.
+fn Shortening.model_behind(how: Shortening, provider: str, id: str) -> Option<serum.ai.Model> {
+    if !is_virtual(how.model) {
+        return if is_model(how.model, provider, id) { .Some(how.model.clone()) } else { .None }
+    }
+    for model in how.real {
+        if is_model(model, provider, id) { return .Some(model.clone()) }
+    }
+    .None
+}
+
+/// The model whose limits count for the conversation: the one that replied last, when the chosen one is virtual.
+fn Shortening.model_with_limits(how: Shortening, session: serum.sessions.Session) -> serum.ai.Model {
+    if is_virtual(how.model) {
+        let last: Option<serum.ai.Model> = .None
+        for message in session.context().messages {
+            if saved_text(message, "role") == "assistant" && saved_text(message, "stopReason") != "error" && saved_text(message, "stopReason") != "aborted" {
+                last = how.model_behind(saved_text(message, "provider"), saved_text(message, "model"))
+            }
+        }
+        if last is .Some(model) { return model }
+    }
+    how.model.clone()
+}
+
+/// `messages` for a router: what extensions put in is the user's, as for the model.
+fn routed_messages(messages: Vec<serum.ai.Message>) -> str {
+    json_array(messages.map { message =>
+        message_json(if message is serum.ai.Message.User(user) { serum.ai.Message.User(serum.ai.UserMessage { custom: .None, ..user.clone() }) } else { message.clone() })
+    })
+}
+
+/// The same with the real model that an extension picks for a summary, which isn't part of the conversation.
+fn Shortening.routed(how: Shortening, mut record: Record, mut interrupt: Interrupt) -> Shortening needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoSummary } {
+    if !is_virtual(how.model) {
+        return how.clone()
+    }
+    let extensions = how.extensions.clone()
+    record.share(extensions, mut interrupt)
+    let ask = serum.extensions.RouteAsk {
+        provider: how.model.provider.clone(),
+        id: how.model.id.clone(),
+        level: effort_of(how.level, how.model) ?? "off",
+        is_direct: true,
+        messages: routed_messages(model_messages(record.session.context().messages)),
+    }
+    let answer: std.Result<serum.extensions.Route, serum.extensions.Threw> = while_looking(mut record, extensions, mut interrupt) { token => try extensions.route(ask, .Some(token)) }
+    let route = match answer {
+        .Ok(route) => route.clone(),
+        .Err(serum.extensions.Threw { text, .. }) => fail NoSummary { message: text, stopped: interrupt.stopped },
+    }
+    let .Some(model) = how.model_behind(route.provider, route.id) else { fail NoSummary { message: "${route.provider}/${route.id} isn't there any more" } }
+    Shortening { level: level_of(serum.ai.clamp_thinking_level(model, route.level)), model, ..how.clone() }
+}
+
+/// Where the next request of a run goes when `now` is a virtual model. `failed` is the reply that it asks for again.
+fn RunChoice.routed(now: RunChoice, extensions: serum.extensions.Extensions, messages: Vec<serum.ai.Message>, failed: Option<serum.ai.Message>, signal: std.tasks.CancelToken) -> RunChoice needs { Models, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { serum.extensions.Threw } {
+    let route = extensions.route(serum.extensions.RouteAsk {
+        provider: now.model.provider.clone(),
+        id: now.model.id.clone(),
+        level: effort_of(now.level, now.model) ?? "off",
+        failed: failed.clone().map { move message => message_json(message) },
+        messages: routed_messages(messages),
+    }, .Some(signal))?
+    let offline = std.tasks.CancelSource.new()
+    defer offline.close()
+    offline.cancel()
+    let .Some(found) = Models.reach(route.provider, route.id, offline.token()) else {
+        fail serum.extensions.Threw { text: "Virtual model ${now.model.provider}/${now.model.id} routed to ${route.provider}/${route.id}, which isn't there any more." }
+    }
+    RunChoice {
+        level: level_of(serum.ai.clamp_thinking_level(found.model, route.level)),
+        config: LiteLLMConfig { thinking_budgets: now.config.thinking_budgets, ..found.config.clone() },
+        model: found.model.clone(),
+    }
+}
+
+/// `Stream.Completions`, and when `config` is that of a virtual model, what the real one needs.
+layer Stream.Routed(config: LiteLLMConfig, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>): serum.agent.Stream needs { Models, serum.ai.Wire, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    fn stream(
+        model: serum.ai.Model,
+        context: serum.ai.TranscriptContext,
+        options: serum.agent.StreamOptions,
+        events: std.sync.Sink<serum.ai.AssistantEvent>,
+    ) -> serum.ai.AssistantMessage {
+        let own = config.clone()
+        if config.is_virtual && !is_virtual(model) {
+            let offline = std.tasks.CancelSource.new()
+            offline.cancel()
+            own = Models.renew(model, offline.token()).config
+            own.thinking_budgets = config.thinking_budgets
+            offline.close()
+        }
+        ask_chat_model(own, keys, model, context, stream_request(own, model, options), events)
+    }
+}
