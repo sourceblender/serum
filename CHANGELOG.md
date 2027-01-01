@@ -33,6 +33,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Remap or disable `/scoped-models` shortcuts in `keybindings.json`. The picker shows active shortcuts,
+  supports page navigation and keeps the cursor on the same row after a keyboard toggle.
 - Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.
 - Start a prompt in the chat with `!` to run a shell command yourself, or with `!!` when the model shouldn't hear of it.
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
