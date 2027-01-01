@@ -603,7 +603,7 @@ See [README.md](README.md) for how to read and update a row.
 | W448 | todo | At most two scripts run at once per process, and others wait up to 60 seconds | codemode.md:248 | ca/codemode-worker-admission | `PI_CODEMODE_MAX_WORKERS` changes the limit |
 | W449 | matched | A script waiting on something that can never finish fails at once | codemode.md:248 | codemode/sandbox | - |
 | W450 | todo | Codemode finds its worker file in source, bundled and binary installs | - | ca/codemode-worker-config | packaging detail of the JavaScript build |
-| W451 | todo | The chat shows a script's output, running time and model cost, shortened until expanded | - | ca/codemode-renderer | terminal rendering |
+| W451 | todo | The chat shows a script's output, running time and model cost, shortened until expanded | - | ca/codemode-renderer | Serum shows the script, nested calls, output and final duration; Ctrl+O expands. Live elapsed time and model cost still need engine data. |
 
 ## Codemode library
 

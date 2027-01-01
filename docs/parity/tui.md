@@ -355,7 +355,7 @@ See [README.md](README.md) for how to read and update a row.
 | T285 | todo | The bash tool shows live output, running time and final duration. | - | ca/tool-execution-component | - |
 | T286 | todo | The read tool shows its line range, and reads of skills, AGENTS.md and Pi docs are compact. | - | ca/tool-execution-component, ca/read-line-range-display | - |
 | T287 | todo | The edit tool previews the diff before the result, with changed words marked and no false highlight on indentation. | - | ca/edit-tool-no-full-redraw, ca/diff | - |
-| T288 | todo | Codemode calls show the script, output, elapsed time and model-call cost. | - | ca/codemode-renderer | - |
+| T288 | todo | Codemode calls show the script, output, elapsed time and model-call cost. | - | ca/codemode-renderer | Serum shows the script, nested calls, output and final duration. Live elapsed time and model cost remain. |
 | T289 | todo | MCP tool calls keep their rendering even when the tool is no longer registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
 | T290 | todo | Extensions can override a built-in tool's renderer and inherit the parts they leave out. | - | ca/tool-execution-component, ca/tool-renderer-examples | - |
 | T291 | todo | User bash output shows a preview that expands, wraps to the width and names the cancel key; when run during a response it moves into the chat afterwards. | - | ca/bash-execution-width, ca/interactive-mode-status | preview is 20 lines per source |
