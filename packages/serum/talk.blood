@@ -13,12 +13,15 @@ struct Talk {
     record: Record,
     config: LiteLLMConfig,
     model: serum.ai.Model,
+    /// Those the model has now.
     tools: Vec<serum.agent.AgentTool>,
+    selection: ToolSelection,
+    servers: TalkServers,
     /// Those and the others that an extension may turn on.
     known_tools: Vec<serum.agent.AgentTool>,
     extensions: serum.extensions.Extensions,
-    /// The names of the tools that are the extensions'.
-    extension_tools: Vec<str>,
+    /// The tools that are the extensions'.
+    extension_tools: Vec<serum.agent.AgentTool>,
     place: serum.tools.Place,
     shell: serum.tools.ShellOptions,
     loop_config: serum.agent.LoopConfig,
@@ -82,6 +85,11 @@ fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.s
         warnings.push(warning.clone())
     }
 
+    let servers = if options.no_mcp { TalkServers {} } else { talk_servers(place.cwd, options.tool_selection) }
+    for problem in servers.problems {
+        warnings.push("MCP: $problem")
+    }
+
     let model = chosen.model.clone()
     let level = run_level(chosen.thinking, model)
     let shell = serum.tools.ShellOptions {
@@ -98,9 +106,11 @@ fn open_talk(options: RunOptions) -> Talk needs { serum.extensions.Engine, std.s
         config: chosen.config.clone(),
         model: model.clone(),
         tools,
+        selection: options.tool_selection.clone(),
+        servers,
         known_tools: allowed_tools(options.tool_selection, loaded.tools),
         extensions: loaded.extensions,
-        extension_tools: loaded.tools.map { tool => tool.name.clone() },
+        extension_tools: loaded.tools,
         place,
         shell,
         loop_config: serum.agent.LoopConfig {
@@ -150,7 +160,7 @@ fn Talk.end(mut t: Talk, mut interrupt: Interrupt) needs { serum.extensions.Engi
 }
 
 /// Does what the user typed in a chat: a command, or a prompt to answer. Returns when it's done.
-fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let text = typed.trim()
     if text == "/compact" || text.starts_with("/compact ") {
         let focus = text[8..text.len()].trim()
@@ -179,7 +189,7 @@ fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) 
 /// Answers what the user typed: a skill or prompt file it names is put in first. Returns when the reply is
 /// there, or won't come. After that the next prompt can be sent. A command of an extension runs instead, and
 /// what it asks is answered. With `as_is`, `typed` is only a prompt. `from` and `how` are for the extensions.
-fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = false, from: str = "interactive", how: str = "") -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = false, from: str = "interactive", how: str = "") -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     if !as_is {
         if typed.starts_with("/") {
             let extensions = t.extensions.clone()
@@ -220,13 +230,13 @@ fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = fal
 }
 
 /// Has `message` answered, and after that the messages with which extensions ask for a reply.
-fn Talk.run(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+fn Talk.run(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let all = t.run_one(message, mut interrupt)
     t.run_waiting(mut all, mut interrupt)
     all
 }
 
-fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     while !interrupt.stopped {
         let message = t.record.waiting.runs.remove(0) catch { std.NotFound => return }
         let one = t.run_one(message, mut interrupt)
@@ -234,12 +244,13 @@ fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) need
     }
 }
 
-fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     // From here on, what extensions send belongs to this run.
     t.record.waiting.running = true
     provide { Stream.Completions(t.config) } {
         let _ = t.shortening.settle(mut t.record, true, mut interrupt)
     }
+    t.take_tools(mut interrupt)
     let start: Result<RunStart, NoRun> = try t.start_of_run(message, mut interrupt)
     // Sent while this was about to start: pi puts them before it.
     let _ = t.record.put_waiting()
@@ -291,14 +302,15 @@ fn Answer.add(mut all: Answer, one: Answer) {
 
 /// Sends `prompts` and stays until the reply is there, or there won't be one. The model sees the system prompt
 /// `forced` when there is one.
-fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let prompts = first.clone()
     let cancel = interrupt.run.share()
     let token = cancel.token()
     // The loop runs on a thread of its own, while this one saves what it says.
     let (config, tools, place) = (t.config.clone(), t.tools.clone(), t.place.clone())
-    let (shell, loop_config) = (t.shell.clone(), t.loop_config.clone())
-    let (extensions, extension_tools) = (t.extensions.clone(), t.extension_tools.clone())
+    let (shell, loop_config, files) = (t.shell.clone(), t.loop_config.clone(), t.shell.temp_folder.clone())
+    let (extensions, extension_tools) = (t.extensions.clone(), t.extension_tools.map { tool => tool.name.clone() })
+    let served = t.servers.offered.clone()
     let finished: Vec<serum.agent.AgentEvent> = Vec.new()
     let truncated = false
     let retries = Retries { policy: t.shortening.retry.clone(), limit: input_limit(t.model) }
@@ -328,6 +340,8 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
                 let messages = provide {
                     Stream.Completions(config),
                     serum.tools.Tools.Builtin(place, serum.tools.ImageOptions {}, shell),
+                    serum.tools.McpOutputFiles(files),
+                    Tools.Served(served),
                     serum.extensions.Tools.Extended(extensions, extension_tools),
                     serum.agent.Hooks.None,
                     Hooks.Shortened(ask_sink, answers),
