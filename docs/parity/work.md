@@ -534,7 +534,7 @@ See [README.md](README.md) for how to read and update a row.
 | W389 | matched | Tools can carry hints such as read-only or destructive | extensions.md:2251 | ca/suite/agent-session-mcp | Serum: `serum/tool_exposure_tests.blood`; for servers `tool_switch_tests.blood` |
 | W390 | matched | A tool can call other tools through `ctx.executeTool()`, with the same validation and hooks | extensions.md:2821 | ca/suite/agent-session-tool-orchestration, ca/nested-tool-calls | failures return as error results; a call left behind is stopped |
 | W391 | matched | Nested calls are recorded on the parent result, limited to 256 calls, 8 KiB of arguments each and 32 KiB in total | extensions.md:2821 | ca/nested-tool-calls, ca/suite/agent-session-tool-orchestration | `packages/serum/nested_calls.blood` |
-| W392 | todo | A tool can rewrite tool descriptions, hide declarations and explain how to reach a tool the model called directly | extensions.md:2821 | ca/suite/agent-session-tool-orchestration | `prepareLoadout`, `directCallError` |
+| W392 | matched | A tool can rewrite tool descriptions, hide declarations and explain how to reach a tool the model called directly | extensions.md:2821 | ca/suite/agent-session-tool-orchestration | the order of hooks is that of the tools that are on, and so is who answers first |
 
 ## Extension ui
 

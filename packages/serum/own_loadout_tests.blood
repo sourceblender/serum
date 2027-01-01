@@ -1,0 +1,102 @@
+/// Tools of extensions that stand for others, in whole conversations. What they should give was asked of pi 1.12.0.
+namespace serum
+
+const SHAPES: str = "packages/extensions/fixtures/shapes.ts"
+const REACHES: str = "packages/extensions/fixtures/reaches.ts"
+
+/// What the model reads about `tool` in `request`.
+fn about_tool(request: serum.ai.WireRequest, tool: str) -> str {
+    for one in list_items(field_value(json(request.body), "tools")) {
+        let function = field_value(one, "function")
+        if field_str(function, "name") == tool { return field_str(function, "description") }
+    }
+    "not there"
+}
+
+fn shaped(turns: Vec<Vec<str>>, tools: str = "", more: str = "\"enabled\":false") -> Searched needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    searching(["go"], turns, "0", more, ToolSelection { tools: if tools.is_empty() { .None } else { .Some(tools.clone()) } }, 5_000, [SHAPES])?
+}
+
+test "tools that shape others: descriptions, hidden ones, and what they see" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let pick = calling([("pick", "{\"names\":\"read,plain,quiet,seen,pick,boss\"}")])
+        let r = shaped([calling([("seen", "{}")]), calling([("quiet", "{}")]), pick, calling([("seen", "{}")]), canned_text_turn()])?
+        std.test.assert_eq_str("offered", tools_of_request(r.sent[0]), "read bash edit write plain seen pick boss")
+        std.test.assert_eq_str("plain", about_tool(r.sent[0], "plain"), "plain, says boss")
+        std.test.assert_eq_str("boss", about_tool(r.sent[0], "boss"), "boss true: read,bash,edit,write,helper,later,plain,quiet,seen,pick")
+        std.test.assert_eq_str("not a text", about_tool(r.sent[0], "seen"), "Does seen")
+        // The prompt says nothing of the hidden one.
+        let prompt = prompt_of(r.sent[0])
+        assert prompt.contains("- plain: snippet of plain") && prompt.contains("Use plain well.")
+        assert !prompt.contains("snippet of quiet") && !prompt.contains("Use quiet well.")
+        let seen = r.told[1].split("\n")
+        std.test.assert_eq_str("declared", seen[0], "declared read,bash,edit,write,plain,quiet,seen,pick,boss")
+        std.test.assert_eq_str("callable", seen[1], "callable read,bash,edit,write,helper,later,plain,quiet,seen,pick")
+        std.test.assert_eq_str("registered", seen[2], "registered read,bash,edit,write,grep,find,ls,helper,later,secret,plain,quiet,seen,pick,boss,chief,faulty,codemode,tool_search")
+        std.test.assert_eq_str("more", std.text.join(seen.slice(3, 7), "|"), "codemode,deferred,hidden,direct,direct|kit undefined|[[\"Use helper well.\"],[]]|Does boss")
+        // It is hidden, but still there.
+        std.test.assert_eq_str("hidden", r.told[2], "quiet ran")
+        // Others are on now, and it's asked again.
+        std.test.assert_eq_str("then", tools_of_request(r.sent[3]), "read plain seen pick boss")
+        std.test.assert_eq_str("boss then", about_tool(r.sent[3], "boss"), "boss true: read,helper,later,plain,quiet,seen,pick")
+        assert r.told[4].starts_with("declared read,plain,quiet,seen,pick,boss\n")
+        std.test.assert_eq_str("shown", r.shown, "started, settled")
+    }
+}
+
+test "tools that shape others: who answers for a tool that the model doesn't have" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let asks = [calling([("helper", "{}")]), calling([("nope", "{}")]), canned_text_turn()]
+        let ours = "Tool helper is not available as a direct tool call: call it from a codemode script, as `await tools.helper(args)`"
+        let usual = "read,bash,edit,write,plain,quiet,seen,pick,boss"
+        for (tools, answer, plain) in [
+            ("", "ask boss for helper, with $usual", "plain, says boss"),
+            // The first answer counts, and the last description. What `--tools` turns on comes before the others of extensions.
+            ("+chief", "ask chief for helper, with read,bash,edit,write,chief,plain,quiet,seen,pick,boss", "plain, says boss"),
+            ("+codemode", ours, "plain, says boss"),
+            // Nobody is left who knows.
+            ("read,plain,helper", "Tool helper not found", "Does plain"),
+        ] {
+            let r = shaped(asks.to_vec(), tools)?
+            std.test.assert_eq_str(tools, r.told[1], answer)
+            std.test.assert_eq_str(tools, r.told[2], "Tool nope not found")
+            std.test.assert_eq_str(tools, about_tool(r.sent[0], "plain"), plain)
+        }
+        // Here a server turned Serum's own on, after the others.
+        let late = shaped(asks.to_vec(), "", "\"exposure\":\"codemode\"")?
+        std.test.assert_eq_str("late", late.told[1], "ask boss for helper, with $usual,codemode")
+        // One that throws changes nothing, says so once, and the others are still asked.
+        let r = shaped(asks.to_vec(), "+faulty,+chief")?
+        assert r.told[1].starts_with("ask chief for helper")
+        std.test.assert_eq_str("", about_tool(r.sent[0], "plain"), "plain, says boss")
+        std.test.assert_eq_str("", "${r.shown.split("can't prepare").len() - 1} ${r.shown.split("can't say").len() - 1}", "1 2")
+        assert r.shown.contains("Extension error (") && r.shown.contains("shapes.ts): can't prepare")
+    }
+}
+
+test "tools that stand for others: an extension's own codemode waits for the servers it names" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for (words, answer) in [
+            ("do MCP.docs_add", "true forty-two"),
+            ("something else", "false Tool mcp__docs__add not found"),
+            ("nothing", "false Tool mcp__docs__add not found"),
+            ("broken", "no reach"),
+        ] {
+            let r = searching(["go"], [calling([("says", "{}")]), calling([(CODEMODE, "{\"words\":\"$words\"}")]), canned_text_turn()], "1", "\"exposure\":\"codemode\",\"description\":\"The handbook\"", ToolSelection {}, 5_000, [REACHES])?
+            // A server needs it, so it's on, and there is nothing of Serum's own in the prompt.
+            assert tools_of_request(r.sent[0]).contains(CODEMODE) && about_tool(r.sent[0], CODEMODE) == "Mine"
+            assert !prompt_of(r.sent[0]).contains("<codemode>") && prompt_of(r.sent[0]).contains("- mcp__docs (codemode): The handbook")
+            std.test.assert_eq_str("says", r.told[1], "codemode [\"a\",\"b\"]\ntool_search \"all\"")
+            std.test.assert_eq_str(words, r.told[2], answer)
+        }
+    }
+}
+
+test "tools that stand for others: an extension's own search waits for all servers, and turns on what it finds" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let r = searching(["go"], [calling([(TOOL_SEARCH, "{}")]), calling([("mcp__docs__add", "{\"a\":1}")]), canned_text_turn()], "1", DEFERRED, ToolSelection {}, 5_000, [REACHES])?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "tool_search|tool_search add|tool_search add")
+        std.test.assert_eq_str("told", std.text.join(r.told, "|"), "|found true|forty-two")
+        assert about_tool(r.sent[0], TOOL_SEARCH) == "Mine"
+    }
+}
