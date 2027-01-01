@@ -1,0 +1,78 @@
+/// Tests for the OpenRouter list of the user's own key (pi `test/remote-catalog-provider.test.ts`). Nothing here asks OpenRouter.
+namespace serum
+
+/// Three models, as OpenRouter lists them for everyone.
+const ALL_ROUTED: str = r#"{"data":[{"id":"maker/one","supported_parameters":["tools"],"context_length":1000},{"id":"maker/two","supported_parameters":["tools"],"context_length":1000}]}"#
+const KEY_LIST: str = r#"{"data":[{"id":"maker/two","context_length":500,"top_provider":{"max_completion_tokens":50},"pricing":{"prompt":"0.000001"}}]}"#
+const EVERYONES: str = "maker/one,maker/two,auto,openrouter/fusion"
+
+fn answer(status: u16, body: str = "") -> serum.ai.Fetched { serum.ai.Fetched { status, body: body.clone() } }
+
+/// The IDs there are now, the failure, and what was asked after the two lists for everyone.
+fn routed(refresh: Refresh, answers: Vec<serum.ai.Fetched>, file: ModelsFile = ModelsFile {}) -> (str, str, Vec<serum.ai.FetchRequest>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let found = provide { serum.ai.Fetch.Canned(answers.clone(), asked.share()) } { load_provider_catalogs(refresh, file) }
+    let requests = asked.with_mutex { seen => seen.filter { request => request.url.ends_with("/models/user") } }
+    std.sync.Shared.release_mutex(move asked)
+    (std.text.join(ids(found[0]), ","), found[0].failure.clone() ?? "", requests)
+}
+
+fn everyones(own: serum.ai.Fetched) -> Vec<serum.ai.Fetched> {
+    [answer(200, ALL_ROUTED), answer(200, r#"{"models":{}}"#), own.clone()]
+}
+
+test "openrouter: the key's own list is asked for with the key, saved without it, and used offline" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["OPENROUTER_API_KEY"])?) } {
+        let (first, why, asked) = routed(Refresh.WhenOld, everyones(answer(200, KEY_LIST)))
+        std.test.assert_eq_str("first", "$first $why", "maker/two ")
+        assert asked.len() == 1 && asked[0].url == "https://openrouter.ai/api/v1/models/user" && asked[0].api_key == "sk-secret" && !asked[0].allow_http
+        for refresh in [Refresh.Never, Refresh.WhenOld] {
+            let (kept, _, none) = routed(refresh, [])
+            assert kept == "maker/two" && none.is_empty()
+        }
+        for entry in std.sys.Fs.list("/home/me/.serum/agent/lists")? {
+            let text = std.sys.Fs.read_text("/home/me/.serum/agent/lists/${entry.name}")?
+            assert !text.contains("sk-secret") && !entry.name.contains("#")
+        }
+        // Another key may use other models, so it never gets this one's.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("OPENROUTER_API_KEY", "other")])?) } {
+            assert routed(Refresh.Never, []).0 == EVERYONES
+            let (theirs, _, asked) = routed(Refresh.WhenOld, [answer(200, KEY_LIST.replace("maker/two", "maker/one"))])
+            assert theirs == "maker/one" && asked.len() == 1 && asked[0].api_key == "other"
+        }
+    }
+}
+
+test "openrouter: everything is listed when nobody has a list for the key, and trouble keeps the last one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["OPENROUTER_API_KEY"])?) } {
+        for status in [401u16, 403, 404] {
+            let (all, why, asked) = routed(Refresh.Now, everyones(answer(status)))
+            std.test.assert_eq_str("$status", "$all $why", "$EVERYONES ")
+            assert asked.len() == 1 && routed(Refresh.WhenOld, []).0 == EVERYONES
+        }
+        assert routed(Refresh.Now, everyones(answer(200, KEY_LIST))).0 == "maker/two"
+        for (trouble, said) in [(answer(500), "OpenRouter model list request failed: 500"), (answer(200, "<html>"), "Invalid OpenRouter model list response"), (down(), "connection refused")] {
+            let (kept, why, _) = routed(Refresh.Now, everyones(trouble))
+            std.test.assert_eq_str("trouble", "$kept $why", "maker/two $said")
+            // It isn't asked again at once.
+            let (still, quiet, none) = routed(Refresh.WhenOld, [])
+            assert still == "maker/two" && quiet.is_empty() && none.is_empty()
+        }
+        // A host that doesn't answer for everyone isn't tried a second time.
+        let (kept, _, none) = routed(Refresh.Now, [down(), down(), down(), answer(200, r#"{"models":{}}"#)])
+        assert kept == "maker/two" && none.is_empty()
+    }
+}
+
+test "openrouter: a key and an address in models.json count, and a command is never run for a list" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("OPENROUTER_API_KEY", "a$$b"), ("MINE", "m")])?) } {
+        // One from the environment is sent as it is.
+        assert routed(Refresh.Now, everyones(answer(200, KEY_LIST))).2[0].api_key == "a$$b"
+        let own = models_in(r#"{"providers":{"openrouter":{"baseUrl":"http://proxy.test/v1//","apiKey":"x$MINE"}}}"#, "m")
+        let (_, _, asked) = routed(Refresh.Now, everyones(answer(200, KEY_LIST)), own)
+        assert asked.len() == 1 && asked[0].url == "http://proxy.test/v1/models/user" && asked[0].api_key == "xm" && asked[0].allow_http
+        let command = models_in(r#"{"providers":{"openrouter":{"apiKey":"!cat key"}}}"#, "m")
+        let (all, _, none) = routed(Refresh.Now, everyones(answer(200, KEY_LIST)), command)
+        assert all == EVERYONES && none.is_empty()
+    }
+}
