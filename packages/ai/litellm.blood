@@ -1146,11 +1146,7 @@ fn StreamState.consume(mut state: StreamState, data: str) -> bool {
             return false
         }
     }
-    if !state.started {
-        state.started = true
-        let partial = state.partial()
-        state.events.push(AssistantEvent.Start { partial })
-    }
+    state.begin()
 
     // Every chunk repeats the completion id; `model` may differ from the requested id.
     let id = litellm_string_field(chunk.clone(), "id")
@@ -1314,14 +1310,25 @@ fn StreamState.abort_event(mut state: StreamState) {
     state.events.push(AssistantEvent.Error { reason: StopReason.Aborted, error: message })
 }
 
-/// pi's post-stream settlement: close blocks, apply the finish-reason rules, push the terminal event.
-fn StreamState.settle(mut state: StreamState, outcome: WireOutcome, compat: Compat, aborted: bool) {
-    if !state.started && outcome.status >= 200u16 && outcome.status < 300u16 {
-        // It answered, though with nothing to read.
+/// The reply has started. Once.
+fn StreamState.begin(mut state: StreamState) {
+    if !state.started {
         state.started = true
         let partial = state.partial()
         state.events.push(AssistantEvent.Start { partial })
     }
+}
+
+/// As in pi, a reply starts with the head of a good answer, before any of its body is there.
+fn StreamState.answered(mut state: StreamState, head: WireHead) -> Vec<AssistantEvent> {
+    if head.status >= 200 && head.status < 300 {
+        state.begin()
+    }
+    state.take_events()
+}
+
+/// pi's post-stream settlement: close blocks, apply the finish-reason rules, push the terminal event.
+fn StreamState.settle(mut state: StreamState, outcome: WireOutcome, compat: Compat, aborted: bool) {
     // Whatever went wrong after a cancel is a result of it.
     if aborted {
         state.abort_event()
@@ -1465,7 +1472,11 @@ pub fn stream_completions(
         timestamp: std.time.wall_ns() / 1_000_000,
     })
 
-    let outcome = if options.is_cancelled() { WireOutcome {} } else { Wire.send(request, |event: http.SseEvent| -> bool {
+    let outcome = if options.is_cancelled() { WireOutcome {} } else { Wire.send(request, |head: WireHead| {
+            for one in state.with_mutex({ current => current.answered(head) }) {
+                let _ = events.try_send(one.clone())
+            }
+        }, |event: http.SseEvent| -> bool {
         let produced = state.with_mutex { current => current.push_chunk(event.data.clone()) }
         for produced_event in produced.events {
             let _ = events.try_send(produced_event.clone())

@@ -578,6 +578,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
     throws and the model's, seven cases in all, gave the same events, saved entries and requests in pi 1.12.0 and Serum.
   - Different: a `compaction` without a `summary` fails in both, but pi has saved an entry without text by then.
     Serum saves nothing.
+  - `before_provider_headers`, `before_provider_request`, `after_provider_response` and `provider_stream_event` (pi
+    `sdk.ts`, `runner.ts` and the providers in `packages/ai/src/api`): seven cases (only looking, with a 503 that is
+    tried again and a summary; changes; another key; no key; headers replaced outright; a body of `null`; handlers that
+    throw) gave the same events in the same order and the same requests in pi 1.12.0 and Serum, over Chat Completions.
+    As there, a summary's request has only the first of the four, and a handler that throws keeps what it had changed.
+  - So that the order is pi's, a reply now starts with the head of a good answer, not with the first piece of its body.
+  - Different: `headers` also has those pi doesn't show because its SDKs add them, but never a key. A body that isn't an
+    object is refused with a message of ours; pi's is a `TypeError`.
+  - Different: for Bedrock, `payload` is the body that is sent and `data` the event itself. pi has its SDK's command
+    and `{ [name]: data }`.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and

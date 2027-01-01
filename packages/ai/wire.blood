@@ -41,10 +41,17 @@ pub struct WireOutcome {
     pub failure: Option<str> = Option.None,
 }
 
-/// The provider's transport. `send` streams every dispatched SSE event to `on_event`; returning
+/// The start of an answer, before any of its body.
+pub struct WireHead {
+    pub status: u16 = 0,
+    pub headers: Vec<(str, str)> = [],
+}
+
+/// The provider's transport. `on_head` hears the status and headers of an answer, also of a refusal.
+/// `send` then streams every dispatched SSE event to `on_event`; returning
 /// `false` stops the stream early (pi's `signal` / the provider's own parse failure).
 pub service Wire {
-    fn send(request: WireRequest, on_event: |http.SseEvent| -> bool) -> WireOutcome;
+    fn send(request: WireRequest, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome;
 }
 
 // ---------------------------------------------------------------------------
@@ -131,7 +138,7 @@ fn read_frames(mut stream: http.HttpStream, on_event: |http.SseEvent| -> bool) -
 /// A non-2xx response is reported as `status` plus a `failure` carrying the body; transport and
 /// protocol errors (DNS, TLS, timeouts, malformed SSE) come back as `failure` with status 0.
 pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
-    fn send(request: WireRequest, on_event: |http.SseEvent| -> bool) -> WireOutcome {
+    fn send(request: WireRequest, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
         let config = http.StreamConfig {
             allow_http: request.allow_http,
             allow_private_ips: request.allow_private_ips,
@@ -155,6 +162,11 @@ pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.C
         }
         defer http.HttpStream.close(move opened)
         let head = opened.reply_head()
+        let headers: Vec<(str, str)> = []
+        for header in opened.headers().entries() {
+            headers.push((header.name.clone(), Vec.into_str_lossy(header.value.clone())))
+        }
+        on_head(WireHead { status: head.status, headers })
         if head.status < 200u16 || head.status >= 300u16 {
             let body = try {
                 read_error_body(mut opened)?
@@ -267,7 +279,7 @@ pub fn wire_script_turns(move turns: Vec<Vec<str>>) -> std.sync.Shared<std.sync.
 
 /// Replays `script` through the real SSE parser, so tests cover framing as well as the provider.
 pub layer Wire.Canned(move script: std.sync.Shared<std.sync.Mutex<WireScript>>): Wire {
-    fn send(request: WireRequest, on_event: |http.SseEvent| -> bool) -> WireOutcome {
+    fn send(request: WireRequest, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
         script.with_mutex { state => state.record(request.clone()) }
         let failure = script.with_mutex { state => state.failure.clone() }
         match failure {
@@ -275,6 +287,7 @@ pub layer Wire.Canned(move script: std.sync.Shared<std.sync.Mutex<WireScript>>):
             .None => (),
         }
         let status = script.with_mutex { state => state.status }
+        on_head(WireHead { status, headers: [("x-request-id", "canned")] })
         let chunks = script.with_mutex { state => state.next_chunks() }
         let parser: http.SseParser = http.SseParser.new()
         for chunk in chunks {
