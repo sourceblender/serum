@@ -30,6 +30,7 @@ KEYS = {
     "atom yank": (b"A "+bracketed(BIG)+b"\x17\x19\r", "A "+BIG.decode()),
     "marker lines": ([bracketed(BIG), b"\r"], BIG.decode()),
     "marker chars": ([bracketed(b"z"*1001), b"\r"], "z"*1001),
+    "marker undo newline": ([b"Q\\"+bracketed(b"x"*1001), b"\x1b[H\x1b[C\x1b[C\r\x1b[45;5u\r"], "Q"+"x"*1001),
     "marker inline": ([b"A"+bracketed(BIG)+b"B", b"\r"], "A"+BIG.decode()+"B"),
     "paste empty": ([b"keep ", b"word", b"\x1b[200~\x1b[201~", b"\x1b[45;5u\r"], "keep"),
     "paste split": ([b"read \x1b[200~@", b"two\x1b[2", b"01~", b"\r"], "read @two"),
@@ -169,7 +170,7 @@ def exercise(kind, binary, output):
         thread.start()
         traces = {}
         matched = {"atom left", "atom right", "atom delete", "atom backspace", "atom undo", "atom word", "atom yank",
-                   "marker lines", "marker chars", "marker inline",
+                   "marker lines", "marker chars", "marker undo newline", "marker inline",
                    "paste empty", "paste split", "paste undo", "paste path", "paste CSI",
                    "page wrapped", "page up", "page down", "page ctrl up", "page ctrl down",
                    "jump DEL", "jump Kitty Backspace", "jump mixed Backspace",
@@ -230,7 +231,7 @@ def exercise(kind, binary, output):
                         send(fd, chunk, trace, 0.15)
                         assert len(requests) == count, (kind, name, "submitted early")
                     if name.startswith("marker "):
-                        marker = b"[paste #1 1001 chars]" if name == "marker chars" else b"[paste #1 +11 lines]"
+                        marker = b"[paste #1 1001 chars]" if name in ("marker chars", "marker undo newline") else b"[paste #1 +11 lines]"
                         assert marker in trace[start_trace:], (kind, name, "missing marker")
                     data = data[-1]
                 if isinstance(data, tuple):
