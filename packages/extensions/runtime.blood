@@ -525,7 +525,7 @@ const RUNTIME: str = r##"(function (send) {
 	// Only commands have these in pi, and an extension may look whether they're there.
 	const FOR_COMMANDS = Object.fromEntries(["getSystemPromptOptions", "waitForIdle", "newSession", "fork", "navigateTree", "switchSession", "reload"].map((name) => [name, undefined]));
 	// `over` ends with the run. `signal` is the same, where pi has one.
-	const contextOf = (path, over, signal, others = FOR_COMMANDS) => module("ctx", { ...others, ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
+	const contextOf = (path, over, signal, others = FOR_COMMANDS) => module("ctx", { ...others, ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; }, isProjectTrusted: () => !!facts.trusted,
 		get model() { return chosenModel(); }, get thinkingLevel() { return facts.level; }, get scopedModels() { return facts.scoped ?? []; }, getSystemPrompt: promptNow,
 		isIdle: () => !active, hasPendingMessages: () => pending.length > 0,
 		abort: stopRun,
@@ -546,7 +546,7 @@ const RUNTIME: str = r##"(function (send) {
 			return { tokens, contextWindow, percent: tokens === null ? null : tokens / contextWindow * 100 };
 		} });
 
-	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
+	const EVENTS = ["project_trust", "session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "input", "before_agent_start",
 		"session_before_compact", "session_compact", "session_compact_failed", "session_before_tree", "session_tree", "before_provider_headers", "before_provider_request", "after_provider_response", "provider_stream_event", "resources_discover",
 		"session_before_switch", "session_before_fork", "session_info_changed", "model_select", "thinking_level_select", "mcp_servers_change", "user_bash"];
@@ -1132,12 +1132,15 @@ const RUNTIME: str = r##"(function (send) {
 		};
 		return [...all.filter(ours), ...[...tools.values()].map(({ tool }) => tool).filter((tool) => !ours(tool) && isAllowed(tool.name)), ...all.filter((tool) => !ours(tool) && !tools.has(tool.name))].map(now);
 	};
+	const recount = () => {
+		tools.clear();
+		for (const [from, all] of owned) for (const [name, one] of all) if (!tools.has(name)) tools.set(name, { tool: one, path: from });
+	};
 	// An extension registers a tool after it was loaded (pi `_refreshToolRegistry`).
 	const grow = (path, tool) => {
 		const before = new Set(loadout.all.filter(startsOn).map(({ name }) => name));
 		owned.get(path).set(tool.name, tool);
-		tools.clear();
-		for (const [from, all] of owned) for (const [name, one] of all) if (!tools.has(name)) tools.set(name, { tool: one, path: from });
+		recount();
 		loadout.all = withOwn(loadout.all);
 		const came = loadout.all.filter((one) => loadout.only !== null ? isDeclarable(one) && isAllowed(one.name) : startsOn(one) && !before.has(one.name));
 		turnOn([...loadout.active, ...came.map(({ name }) => name), ...loadout.pending]);
@@ -1725,6 +1728,22 @@ const RUNTIME: str = r##"(function (send) {
 		if (error) reject(new Error(error)); else resolve({ cancelled });
 		post("done", null);
 	};
+	// Asks whether a project may bring its own files (pi `emitProjectTrustEvent`), before it has. The first one that
+	// decides counts, and any answer but these two words means no.
+	const trusts = async (post, where) => {
+		facts = where;
+		const { cwd, mode } = where, errors = [];
+		for (const { path, handler } of (handlers.get("project_trust") ?? []).slice()) {
+			const { select, confirm, input } = uiOf(path);
+			const ui = module("ctx.ui", { select, confirm, input, notify(message) { if (mode !== "tui") logs.push(String(message)); } });
+			try {
+				const said = await handler({ type: "project_trust", cwd }, module("ctx", { cwd, mode, hasUI: !!where.dialogs, ui }));
+				if (said === undefined || said === null) throw new TypeError(`Cannot read properties of ${said} (reading 'trusted')`);
+				if (said.trusted !== "undecided") return post("done", { trusted: said.trusted === "yes", remember: said.remember === true, errors });
+			} catch (error) { errors.push(failure(path, "project_trust", error)); }
+		}
+		post("done", { errors });
+	};
 	const session = async (post, about) => { facts = about; post("done", null); };
 
 	const say = (...message) => send(JSON.stringify(message));
@@ -1799,7 +1818,7 @@ const RUNTIME: str = r##"(function (send) {
 		post.signal = controller.signal;
 		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, make, relay, signIn, tokenOf, settle, findModels, keepFound, userBash })[what](post, ...rest).catch((error) => post("failed", about(error)))
+		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, make, relay, signIn, tokenOf, settle, findModels, keepFound, userBash, trusts })[what](post, ...rest).catch((error) => post("failed", about(error)))
 			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {
@@ -1959,6 +1978,19 @@ const RUNTIME: str = r##"(function (send) {
 			try { say("prompt", { sections: __prompt.sections(options, run.ours) }); }
 			catch (error) { say("refused", about(error)); }
 		},
+		// Only the extensions in `paths` stay, and count in that order, whenever they were loaded.
+		arrange(paths) {
+			const sorted = (all, pathOf) => all.filter((one) => paths.includes(pathOf(one))).sort((a, b) => paths.indexOf(pathOf(a)) - paths.indexOf(pathOf(b)));
+			for (const map of [owned, commands]) {
+				const all = sorted([...map], ([path]) => path);
+				map.clear();
+				for (const [path, own] of all) map.set(path, own);
+			}
+			for (const [event, all] of handlers) handlers.set(event, sorted(all, ({ path }) => path));
+			painters.splice(0, painters.length, ...sorted(painters, ({ path }) => path));
+			recount();
+			say("arranged", [...tools.values()].map(({ tool }) => shown(tool)), named_commands().map(({ typed }) => typed));
+		},
 		// All extensions have loaded. Says which providers they brought can't be used.
 		ready(given) {
 			rules = given;
@@ -1976,6 +2008,8 @@ const RUNTIME: str = r##"(function (send) {
 			}
 			say("ready", problems);
 		},
+		// Native pickers and modelRegistry.refresh share the same ordering of searches.
+		modelTurn() { say("turn", ++lastAsk); },
 		// Has providers look up their models, in the background. Only `name`, and without the network, after a login or logout.
 		look(name) {
 			if (name === undefined ? [...providers.values()].some(({ refresh }) => refresh) : providers.get(name)?.refresh)

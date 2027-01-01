@@ -1,0 +1,175 @@
+// Adapted from pi-blood fuzzy.blood at 29ad5c4. Pi model ranks use this score scale.
+namespace serum.model_filter
+
+/// A match when all characters of the query are in the text in order. A lower score is better.
+@derive(Copy)
+struct Match { matches: bool, score: f64 = 0.0 }
+
+fn lower_chars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in std.text.chars(s) { let code: u32 = std.text.lower_char(c); out.push(code) }
+    out
+}
+
+// Pi uses JavaScript whitespace for both token splitting and word starts.
+fn space(c: u32) -> bool {
+    if c < 128 { return c == 32 || (c >= 9 && c <= 13) }
+    serum.schema.is_js_space(std.text.from_scalar(c))
+}
+
+fn boundary(c: u32) -> bool { space(c) || c == 45 || c == 95 || c == 46 || c == 47 || c == 58 }
+
+fn score(text: Vec<u32>, at: Vec<u64>) -> f64 {
+    let total = 0.0
+    let next: u64 = 0
+    let run: u64 = 0
+    for k in 0..at.len() {
+        let i = at[k]
+        // A first match at the very start counts as consecutive too.
+        if next == i {
+            run += 1
+            total -= (run * 5).to_f64()
+        } else {
+            run = 0
+            if k > 0 { total += ((i - next) * 2).to_f64() }
+        }
+        if i == 0 || boundary(text[i - 1]) { total -= 10.0 }
+        total += i.to_f64() * 0.1
+        next = i + 1
+    }
+    total
+}
+
+/// Each query character at its first place after the one before, from `start`.
+fn align(query: Vec<u32>, text: Vec<u32>, start: u64, mut at: Vec<u64>) -> bool {
+    at.clear()
+    let next = start
+    for c in query {
+        while next < text.len() && text[next] != c { next += 1 }
+        if next >= text.len() { return false }
+        at.push(next)
+        next += 1
+    }
+    true
+}
+
+fn class(c: u32) -> u8 { if c >= 97 && c <= 122 { 1 } else if c >= 48 && c <= 57 { 2 } else { 0 } }
+
+fn starts(text: Vec<u32>, i: u64, word: Vec<u32>) -> bool {
+    if i + word.len() > text.len() { return false }
+    for k in 0..word.len() { if text[i + k] != word[k] { return false } }
+    true
+}
+
+fn query_match(query: Vec<u32>, text: Vec<u32>) -> Match {
+    if query.len() == 0 { return Match { matches: true } }
+    let at: Vec<u64> = []
+    if query.len() > text.len() || !align(query, text, 0, mut at) { return Match { matches: false } }
+    let best = score(text, at)
+    // The first alignment may scatter the query over earlier text, so also start at every occurrence of its
+    // leading run of letters or digits ("opus" for "opus55").
+    let n: u64 = 0
+    let first = class(query[0])
+    while n < query.len() && first != 0 && class(query[n]) == first { n += 1 }
+    let anchor: Vec<u32> = []
+    for i in 0..(if n >= 2 { n } else { query.len() }) { anchor.push(query[i]) }
+    let start = at[0] + 1
+    while start < text.len() {
+        if starts(text, start, anchor) {
+            if !align(query, text, start, mut at) { break }
+            let s = score(text, at)
+            if s < best { best = s }
+        }
+        start += 1
+    }
+    let same = query.len() == text.len() && starts(text, 0, query)
+    Match { matches: true, score: if same { best - 100.0 } else { best } }
+}
+
+/// "codex52" as "52codex" and back, for a query that is one word and one number.
+fn swapped(query: Vec<u32>) -> Option<Vec<u32>> {
+    if query.len() < 2 { return .None }
+    let first = class(query[0])
+    if first == 0 { return .None }
+    let n: u64 = 0
+    while n < query.len() && class(query[n]) == first { n += 1 }
+    if n == query.len() { return .None }
+    for i in n..query.len() { if class(query[i]) != 3 - first { return .None } }
+    let out: Vec<u32> = []
+    for i in n..query.len() { out.push(query[i]) }
+    for i in 0..n { out.push(query[i]) }
+    .Some(out)
+}
+
+fn match_chars(query: Vec<u32>, text: Vec<u32>) -> Match {
+    let primary = query_match(query, text)
+    let other = swapped(query) ?? return primary
+    let m = query_match(other, text)
+    if !m.matches { return primary }
+    let s = m.score + 5.0
+    if primary.matches && primary.score <= s { primary } else { Match { matches: true, score: s } }
+}
+
+/// Score a single token, including the reordered letter and number form.
+pub fn token_score(query: str, text: str) -> Option<f64> {
+    let result = match_chars(lower_chars(query), lower_chars(text))
+    if result.matches { .Some(result.score) } else { .None }
+}
+
+/// The indices of the texts that hold every token of the query (split at spaces and slashes), best first.
+/// A penalty is added to the score, so it reorders close matches.
+pub fn filter(texts: Vec<str>, query: str, penalties: Vec<f64> = []) -> Vec<u64> {
+    let tokens: Vec<Vec<u32>> = []
+    let token: Vec<u32> = []
+    for c in lower_chars(query) {
+        if c == '/' || space(c) {
+            if !token.is_empty() { tokens.push(std.mem.take(mut token)) }
+        } else { token.push(c) }
+    }
+    if !token.is_empty() { tokens.push(token) }
+    let found: Vec<(f64, u64)> = []
+    for i in 0..texts.len() {
+        if tokens.len() == 0 { found.push((0.0, i)); continue }
+        let text = lower_chars(texts[i])
+        let total = if i < penalties.len() { penalties[i] } else { 0.0 }
+        let all = for t in tokens {
+            let m = match_chars(t, text)
+            if !m.matches { break false }
+            total += m.score
+        } else { true }
+        if all { found.push((total, i)) }
+    }
+    found.sort_by({ (a: (f64, u64), b: (f64, u64)) -> std.Ordering => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { a.1.cmp(b.1) } })
+    let out: Vec<u64> = []
+    for (_, i) in found { out.push(i) }
+    out
+}
+
+// pi-blood model_search.blood at 29ad5c4.
+/// The bare id does not lead, so `provider/id` ranks before the same words inside a proxy's id.
+pub fn selector_text(provider: str, id: str, name: str) -> str {
+    "$provider $provider/$id $provider $id${if name.is_empty() { "" } else { " $name" }}"
+}
+
+fn words(text: str) -> Vec<str> {
+    let lower = std.text.lower(text)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..lower.len() + 1 {
+        let b = if i < lower.len() { lower.byte(i) } else { 32u8 }
+        if b >= 128 || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { continue }
+        if i > from { out.push(lower[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}
+
+/// The name when it has words the id lacks, "" when it only restates the id.
+pub fn distinct_name(id: str, name: str) -> str {
+    let shown = name.trim()
+    let own = words(id)
+    let compact = std.text.join(own, "")
+    // A single character must be a whole word of the id: "4" is not in "mistral-small-2603".
+    for w in words(shown) { if !own.contains(w) && !(w.len() > 1 && compact.contains(w)) { return shown } }
+    ""
+}
