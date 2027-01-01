@@ -1,0 +1,240 @@
+/// What the model gets to see of a tool's result: text and images (pi `mcp/src/model-content.ts`, `output-limit.ts`,
+/// `protocol/content.ts` and `convertMcpResult` in `extensions/mcp/tools.ts`). Adapted from pi-blood's
+/// `mcp_content.blood`.
+namespace serum.mcp
+
+/// The model sees this much text of a result. What is longer loses its middle.
+pub const MOST_TEXT: u64 = 20480
+
+/// The tool that reads a server's resources. Links to resources name it.
+pub const READ_RESOURCE: str = "read_mcp_resource"
+
+pub struct NotSaved {
+    pub why: str,
+}
+
+/// Where the model can read what it isn't shown.
+pub service OutputFiles {
+    /// Puts `data` in a new file and gives back its path. `extension` starts with a dot.
+    fn save(data: [u8], extension: str) -> str fails { NotSaved };
+}
+
+@derive(Eq, Show)
+pub enum Block {
+    Text { text: str },
+    /// `data` is base64, as the server sent it.
+    Image { data: str, mime_type: str },
+}
+
+/// A result, for the model and for scripts.
+pub struct Converted {
+    pub blocks: Vec<Block>,
+    /// The file with all of the text, when the model only sees part of it.
+    pub full_output_path: str = "",
+    /// For scripts: all of it, as the server sent it, without `_meta`.
+    pub whole: std.json.Value,
+    pub is_error: bool = false,
+}
+
+/// `has_resources` says that the model can read the server's resources.
+pub fn convert(server: str, tool: str, result: mcp.client.ToolResult, has_resources: bool) -> Converted needs { OutputFiles } {
+    let whole = without_meta(json_of(result.raw))
+    let blocks = blocks_of(server, whole, if has_resources { READ_RESOURCE } else { "" })
+    if result.is_error && text_of(blocks).is_empty() {
+        blocks.push(Block.Text { text: "MCP tool $server/$tool returned an error" })
+    }
+    let (shown, full_output_path) = limited(blocks)
+    Converted { blocks: shown, full_output_path, whole, is_error: result.is_error }
+}
+
+/// The blocks of a result, before the limit. One without any shows its structured content.
+fn blocks_of(server: str, result: std.json.Value, read_tool: str) -> Vec<Block> needs { OutputFiles } {
+    let blocks: Vec<Block> = []
+    if result.get_view("content") is .Some(.List { items }) {
+        for at in 0..items.len() {
+            blocks.push(block_of(server, items[at], read_tool))
+        }
+    }
+    if blocks.is_empty() && result.get_view("structuredContent") is .Some(structured) {
+        let raw = structured.encode()
+        blocks.push(Block.Text { text: std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw } })
+    }
+    blocks
+}
+
+fn block_of(server: str, block: std.json.Value, read_tool: str) -> Block needs { OutputFiles } {
+    let text = match text_at(block, "type") {
+        "text" => text_at(block, "text"),
+        "image" => return Block.Image { data: text_at(block, "data"), mime_type: text_at(block, "mimeType") },
+        "audio" => "[audio ${text_at(block, "mimeType")} omitted]",
+        "resource_link" => link_text(server, block, read_tool),
+        "resource" => {
+            let .Some(resource) = block.get_view("resource") else { return Block.Text { text: "" } }
+            return resource_block(resource)
+        }
+        other => "[unsupported MCP content $other]",
+    }
+    Block.Text { text }
+}
+
+fn link_text(server: str, link: std.json.Value, read_tool: str) -> str {
+    let details: Vec<str> = []
+    let mime_type = text_at(link, "mimeType")
+    if !mime_type.is_empty() {
+        details.push(mime_type)
+    }
+    if link.get_view("size") is .Some(size) {
+        details.push(size_text(size.as_u64() ?? 0))
+    }
+    let title = if link.get_view("title").is_some() { text_at(link, "title") } else { text_at(link, "name") }
+    let about = text_at(link, "description")
+    let kind = if details.is_empty() { "" } else { " (${std.text.join(details, ", ")})" }
+    let described = if about.is_empty() { "" } else { ": $about" }
+    let read = if read_tool.is_empty() { "" } else { ". Read it with $read_tool (server \"$server\")" }
+    "[Resource ${text_at(link, "uri")} \"$title\"$kind$described$read]"
+}
+
+/// Text and images are shown. Anything else is saved, and the model is told where.
+fn resource_block(resource: std.json.Value) -> Block needs { OutputFiles } {
+    let mime_type = text_at(resource, "mimeType")
+    let blob = text_at(resource, "blob")
+    let has_blob = resource.get_view("blob").is_some()
+    if mime_type.starts_with("image/") && resource.get_view("text").is_none() {
+        return Block.Image { data: blob, mime_type }
+    }
+    if !has_blob || mime_type.starts_with("image/") {
+        return Block.Text { text: text_at(resource, "text") }
+    }
+    let data = bytes_of(blob)
+    if shows_as_text(mime_type) {
+        return Block.Text { text: std.text.from_utf8_lossy(data) }
+    }
+    let uri = text_at(resource, "uri")
+    let named = if resource.get_view("mimeType").is_some() { mime_type } else { "unknown type" }
+    let kind = "$named, ${size_text(data.len())}"
+    let saved: Result<str, NotSaved> = try OutputFiles.save(data, extension_of(uri))
+    Block.Text {
+        text: match saved {
+            .Ok(path) => "[Binary resource $uri ($kind) saved to $path]",
+            .Err(failed) => "[Binary resource $uri ($kind) could not be saved: ${failed.why}]",
+        },
+    }
+}
+
+/// Base64 the way servers write it: either alphabet, with or without line breaks and padding.
+fn bytes_of(blob: str) -> Vec<u8> {
+    let plain = std.bytes.Bytes.with_capacity(blob.len())
+    for at in 0..blob.len() {
+        let c = blob.byte(at)
+        if c == '=' {
+            break
+        }
+        let is_letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if is_letter || c == '+' || c == '/' {
+            plain.push_byte(c)
+        } else if c == '-' {
+            plain.push_byte('+')
+        } else if c == '_' {
+            plain.push_byte('/')
+        }
+    }
+    // One letter alone is less than a byte.
+    let length = if plain.len() % 4 == 1 { plain.len() - 1 } else { plain.len() }
+    std.enc.base64_decode_vec_with(plain.view_of()[0..length], std.enc.Base64.StandardNoPad, std.enc.Base64Mode.Lenient) catch {
+        std.Malformed { .. } => []
+    }
+}
+
+fn shows_as_text(mime_type: str) -> bool {
+    let end = mime_type.find(";") catch { NotFound => mime_type.len() }
+    let kind = std.text.ascii_lower_str(mime_type[0..end].trim())
+    kind.starts_with("text/") || kind == "application/json" || kind.ends_with("+json") || kind.ends_with("+xml")
+}
+
+/// What the path of `uri` ends in, such as `.pdf`, and `.bin` when that says nothing.
+fn extension_of(uri: str) -> str {
+    let path = match try std.url.parse(uri) {
+        .Ok(url) => url.path.clone(),
+        .Err(_) => uri.clone(),
+    }
+    let start = path.len()
+    while start > 0 {
+        let c = path.byte(start - 1)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            break
+        }
+        start -= 1
+    }
+    let length = path.len() - start
+    if length == 0 || length > 8 || start == 0 || path.byte(start - 1) != '.' {
+        return ".bin"
+    }
+    path[start - 1..].clone()
+}
+
+/// `512B`, `2.0KB`, `1.5MB`.
+fn size_text(bytes: u64) -> str {
+    if bytes < 1024 {
+        return "${bytes}B"
+    }
+    let (unit, name) = if bytes < 1048576 { (1024u64, "KB") } else { (1048576u64, "MB") }
+    let tenths = bytes / unit * 10 + (bytes % unit * 10 + unit / 2) / unit
+    "${tenths / 10}.${tenths % 10}$name"
+}
+
+fn text_of(blocks: Vec<Block>) -> str {
+    let texts: Vec<str> = []
+    for block in blocks {
+        if block is .Text { text } {
+            texts.push(text.clone())
+        }
+    }
+    std.text.join(texts, "\n")
+}
+
+/// Blocks whose text is within the limit stay as they are. Otherwise the start and the end of the text are left, with
+/// the path of a file that has all of it, and the images.
+fn limited(blocks: Vec<Block>) -> (Vec<Block>, str) needs { OutputFiles } {
+    let text = text_of(blocks)
+    if text.len() <= MOST_TEXT {
+        return (blocks.clone(), "")
+    }
+    let saved: Result<str, NotSaved> = try OutputFiles.save(std.bytes.of_str(text), ".txt")
+    let (path, where_to) = match saved {
+        .Ok(path) => (path.clone(), "[Full output: $path (read it with offset/limit)]"),
+        .Err(failed) => ("", "[Could not save the full output: ${failed.why}]"),
+    }
+    let head = text.floor_char_boundary(MOST_TEXT / 2)
+    let tail = text.len() - MOST_TEXT / 2
+    while !text.is_char_boundary(tail) {
+        tail += 1
+    }
+    let missing: u64 = 0
+    for _ in text[head..tail].chars() {
+        missing += 1
+    }
+    let lines = text.split("\n").len() - (if text.ends_with("\n") { 1 } else { 0 })
+    let counted = "Warning: truncated output (original token count: ${(text.len() + 3) / 4})\nTotal output lines: $lines"
+    let shown = [
+        Block.Text { text: "$counted\n\n${text[0..head]}…$missing chars truncated…${text[tail..]}\n\n$where_to" },
+    ].to_vec()
+    for block in blocks {
+        if block is .Image { .. } {
+            shown.push(block.clone())
+        }
+    }
+    (shown, path)
+}
+
+fn without_meta(result: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = result else { return result.clone() }
+    let names: Vec<str> = []
+    let parts: Vec<std.json.Value> = []
+    for at in 0..keys.len() {
+        if keys[at] != "_meta" {
+            names.push(keys[at].clone())
+            parts.push(values[at].clone())
+        }
+    }
+    object_of(names, parts)
+}
