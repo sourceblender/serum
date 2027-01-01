@@ -1344,8 +1344,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and the two queue modes don't wait for an answer that goes on.
   - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
   - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
-  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
-    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
+  - Not there yet: a reply has no `durationMs`.
+- 2027-01-01 · `packages/serum/rpc.blood` (`rpc_compact`, `change_setting`) and `Talk.lend` in `packages/serum/queued.blood`,
+  **`compact`, `set_auto_compaction`, `set_auto_retry` and `abort_retry` over RPC**, from pi's `modes/rpc/rpc-mode.ts` and
+  `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 19 cases: with and without words of the client's own, twice,
+  with nothing to sum up, beside an answer and its queue, stopped, two at once, refused by the provider, with other requests
+  meanwhile, and with the switches set during a wait. Events and replies are the same but for what follows. While the conversation
+  is summed up or a wait goes on, also without having been asked to, its `Talk` is lent without the record, and answers what a
+  client asks.
+  - Different: `enabled` has to be true or false. Pi saves whatever it gets.
+  - Different: when a second `compact` stops the first, the first one's reply comes before the second begins. In pi it comes after.
+  - Different: the reply to `abort_retry` comes before `auto_retry_end`, not after. The wait is over within 50 ms.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the
