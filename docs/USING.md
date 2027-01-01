@@ -240,7 +240,8 @@ the model doesn't see. it's still there when you go on with the conversation lat
 see. add `{ triggerTurn: true }` to have it answered.
 
 `setTimeout`, `AbortController` and `console.log` work too. what you log goes to stderr, so it never ends up in
-the answer. so far extensions can't import node's modules, and `serum chat` doesn't load them.
+the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
+its other modules, and `serum chat` doesn't load them.
 
 ## choose how hard it thinks
 

@@ -558,11 +558,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `pi.sendMessage` (pi `core/agent-session.ts` `sendCustomMessage`): a message of an extension is a user message
     that remembers who wrote it, so providers need to know nothing of it. Every way to deliver one gives the
     events, the saved file and the requests of pi 1.12.0. `getEntries` right after sending doesn't have it yet.
+  - Node's modules (`packages/extensions/node.blood`, `vendor/quickjs/serum_sys.c`, ours): `path`, `fs`, `fs/promises`,
+    `os`, `url`, `process` and `Buffer`, as far as pi's examples use them. Of 1,084 calls in Node 24 and Serum, 1,077
+    gave the same answer or error. The rest are odd cases of `path` and the wording of three errors.
+  - Different: a file never holds Serum up. A named pipe nobody writes to reads as empty, where Node waits. A file over
+    128 MiB is refused. `process.env` is a copy: what an extension sets there, the programs it starts don't see.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
     `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager` and a
-    silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
+    silent `ui`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
