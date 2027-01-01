@@ -54,6 +54,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - The list of saved sessions (`serum -r` and `/resume`) threads forks under their parents and shows how old each session is.
   Tab adds the other folders. It can sort, show paths, keep to named sessions, rename and delete, and search by
   words, `"phrases"` and `re:patterns`.
+- What extensions draw has the colors of your theme, and extensions can list and switch themes (`ctx.ui.theme`, `setTheme`).
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
 - Extensions can show screens of their own in the chat with `ctx.ui.custom()`: in place of the prompt, or as overlays on top of
   it. `setHeader`, `setFooter` and `setWidget` take components too, and `getEditorText` and the switch for full tool output work.
