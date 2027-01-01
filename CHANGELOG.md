@@ -38,6 +38,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - Serum tells terminals that show it whether it works, waits for you, is done or has failed. `PI_PROGRAM_STATUS` forces that or
   turns it off. `terminal.showTerminalProgress` shows progress in the tab, and the window's title has the session and the folder.
+- A terminal that can bring programs back after a restart is told how to open your session again, with the tools you allowed.
 - Extensions can add to the conversation when a turn ends or before Serum goes idle, and ask for one more answer.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
@@ -56,6 +57,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - The list of saved sessions (`serum -r` and `/resume`) threads forks under their parents and shows how old each session is.
   Tab adds the other folders. It can sort, show paths, keep to named sessions, rename and delete, and search by
   words, `"phrases"` and `re:patterns`.
+- What extensions draw has the colors of your theme, and extensions can list and switch themes (`ctx.ui.theme`, `setTheme`).
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their

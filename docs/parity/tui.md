@@ -214,7 +214,7 @@ See [README.md](README.md) for how to read and update a row.
 | T184 | todo | Themes also load from the `themes` setting and from Pi packages. | themes.md:132 | ca/resource-loader, ca/package-manager | - |
 | T185 | matched | Duplicate theme names are reported as collisions; the project theme wins over the user theme. | themes.md:132 | ca/resource-loader | `themes/library_tests "the first theme of a name counts, and the others are reported"`, `chat_theme_tests "theme files of a project count only when it's trusted, and win over the user's"` |
 | T186 | matched | A missing configured theme falls back to the active default when exporting HTML. | - | ca/suite/regressions/5596-missing-theme-export | `export_colors_tests "export colors: without a theme and a word of the terminal, the page follows its reader"` |
-| T187 | todo | Extensions can switch the theme; a valid change is saved and an unknown name fails without saving. | - | ca/interactive-mode-status | - |
+| T187 | matched | Extensions can switch the theme; a valid change is saved and an unknown name fails without saving. | - | ca/interactive-mode-status | `serum/extension_themes_tests "an extension lists the themes, and chooses one"`, `serum/extension_themes_tests "the chat keeps a theme that an extension chose, but not one that it made"` |
 
 ## Tui components
 
@@ -249,9 +249,9 @@ See [README.md](README.md) for how to read and update a row.
 | T214 | todo | An overlay handle can hide, show, focus and unfocus; a focused overlay keeps input across renders. | tui.md:70 | tui/overlay-non-capturing, ca/interactive-mode-status | - |
 | T215 | todo | Overlays can be shown without taking focus (`nonCapturing`), and focusing one brings it to the front. | - | tui/overlay-non-capturing | README: packages/tui/README.md Overlays |
 | T216 | todo | Overlays cut wide characters and styles cleanly at their edges. | - | tui/regression-overlay-cjk-boundary, tui/tui-overlay-style-leak, tui/overlay-options, tui/tab-width | - |
-| T217 | todo | `theme.fg()`, `theme.bg()` and `theme.style()` apply semantic tokens or concrete colors plus text attributes. | tui.md:152 | ca/theme-style | wrong-slot or unknown tokens are rejected |
-| T218 | todo | `theme.colors`, `theme.appearance` and `mixColors()` give concrete colors for color math. | tui.md:152 | ca/theme-style, tui/colors | mixColors itself not seen in the tests |
-| T219 | todo | Themed content rebuilds with the new colors after a theme change. | tui.md:152 | ca/themed-text, ca/assistant-message | - |
+| T217 | matched | `theme.fg()`, `theme.bg()` and `theme.style()` apply semantic tokens or concrete colors plus text attributes. | tui.md:152 | ca/theme-style | `serum/extension_themes_tests "an extension gets the colors that pi gives it"`. Pi's own `Theme` rejects wrong tokens |
+| T218 | matched | `theme.colors`, `theme.appearance` and `mixColors()` give concrete colors for color math. | tui.md:152 | ca/theme-style, tui/colors | `serum/extension_themes_tests "an extension gets the colors that pi gives it"` |
+| T219 | matched | Themed content rebuilds with the new colors after a theme change. | tui.md:152 | ca/themed-text, ca/assistant-message | `serum/extension_themes_tests "what was drawn before is drawn again in the new colors"` |
 | T220 | todo | `PI_TUI_WRITE_LOG=<file>` captures the raw ANSI output stream. | tui.md:180 | - | - |
 | T221 | todo | Redraw debug logs can be written to the configured log directory. | - | tui/tui-render | source variable PI_TUI_DEBUG_REDRAW |
 | T222 | todo | Extensions may wrap methods of the TUI object and the wrappers survive a switch between regular and fullscreen. | - | ca/suite/regressions/7731-tui-method-wrapping | - |
@@ -455,12 +455,12 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T349 | todo | When `OSC7577_TOKEN` is set, Pi tells the terminal the command that brings the session back. | terminal-setup.md:264 | tui/program-resume, ca/program-resume-reporter | terminal must support OSC 7577 |
-| T350 | todo | The reported command holds the session ID or path, non-default folders, and the restriction and resource flags as typed. | terminal-setup.md:264 | ca/format-resume-command, ca/args | - |
-| T351 | todo | The command is updated on start, resume, fork and first message, and cleared for an empty session or on quit. | terminal-setup.md:264 | ca/program-resume-reporter | - |
-| T352 | todo | With flags typed, no command is reported for a session from another folder. | terminal-setup.md:264 | ca/format-resume-command | - |
-| T353 | todo | `OSC7577_TOKEN` is removed from Pi's environment so child processes cannot use it. | terminal-setup.md:264 | tui/program-resume | - |
-| T354 | matched | Quitting prints a resume command for saved sessions, without the repeated flags; not when stopped by a signal. | terminal-setup.md:264 | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | As C117: serum/terminal_resume "resume command: names the session by its ID, or by its file when that is elsewhere" |
+| T349 | matched | When `OSC7577_TOKEN` is set, Pi tells the terminal the command that brings the session back. | terminal-setup.md:264 | tui/program-resume, ca/program-resume-reporter | serum/program_resume_tests "resume: the line is the one in the spec", and run in a real terminal |
+| T350 | matched | The reported command holds the session ID or path, non-default folders, and the restriction and resource flags as typed. | terminal-setup.md:264 | ca/format-resume-command, ca/args | serum/program_resume_tests "resume: the command has the session and the flags, in the session's folder", "resume: flags for tools, resources and instructions are repeated as typed, and no others", and run in a real terminal. `--theme` and `--no-themes` are in the list for when Serum takes them (C100, C102) |
+| T351 | matched | The command is updated on start, resume, fork and first message, and cleared for an empty session or on quit. | terminal-setup.md:264 | ca/program-resume-reporter | serum/program_resume_tests "resume: each command is told once, and taken back once", and run in a real terminal: a first message, `/resume`, an empty session, leaving, and a signal. The chat has no `/fork` yet, and `--fork` starts like any other session |
+| T352 | matched | With flags typed, no command is reported for a session from another folder. | terminal-setup.md:264 | ca/format-resume-command | serum/program_resume_tests "resume: the command has the session and the flags, in the session's folder" |
+| T353 | matched | `OSC7577_TOKEN` is removed from Pi's environment so child processes cannot use it. | terminal-setup.md:264 | tui/program-resume | serum/program_resume_tests "resume: the token is taken out of the environment", and run in a real terminal: neither an extension nor a command sees it |
+| T354 | matched | Quitting prints a resume command for saved sessions, without the repeated flags; not when stopped by a signal. | terminal-setup.md:264 | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | As C117: serum/terminal_resume "resume command: names the session by its ID, or by its file when that is elsewhere", and run in a real terminal: printed after `/quit` without the flags, not after SIGTERM |
 
 ## Tmux
 
