@@ -32,6 +32,13 @@ fn until_named(want: str) needs { Fleet, std.sys.Clock } {
     }
 }
 
+fn until_listed(log: str, times: u64) needs { std.sys.Clock, std.sys.Fs } {
+    let patience = std.sys.Clock.now() + 4_000_000_000
+    while heard_by(log).split("tools/list").len() <= times && std.sys.Clock.now() < patience {
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
 /// Follows a server until its tools are `want`, and then for `more_ms`.
 fn follow_site(rules: Vec<Rule>, want: str, stateless: bool = false, more_ms: i64 = 0) -> Followed needs { std.sys.Host, std.tasks.Tasks, Web } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
@@ -126,6 +133,75 @@ test "mcp follow: a server that is slow to start doesn't keep the others from be
                 following.join_ok()
             }
         }
+    }
+}
+
+/// Its first page is empty. While it answers that the second time, its tools change once more.
+const EMPTY_PAGE: str = r#"
+n=0
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"cursor"'*) say '{"tools":[{"name":"t'$n'","inputSchema":{}}]}' ;;
+    *'"tools/list"'*)
+      n=$((n+1))
+      if [ $n -lt 3 ]; then echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'; fi
+      say '{"tools":[],"nextCursor":"2"}' ;;
+  esac
+done
+"#
+
+test "mcp follow: a change that is told with an empty page isn't forgotten" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        provide { Fleet.Live(Plan { servers: [program("s", EMPTY_PAGE, "/dev/null")], environment: [("PATH", "/usr/bin:/bin")] }) } {
+            Fleet.connect(.None)
+            scope {
+                let token = stop.token()
+                let following = fork { Fleet.follow(token) }
+                let tools = "t3 list_mcp_resources list_mcp_resource_templates read_mcp_resource"
+                until_named(tools)
+                std.test.assert_eq_str("", names_now(), tools)
+                stop.cancel()
+                following.join_ok()
+            }
+        }
+    }
+}
+
+/// Answers the second listing a while after the third.
+const SLOW_LISTING: str = r#"
+n=0
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*)
+      n=$((n+1))
+      if [ $n = 2 ]; then late=$id; continue; fi
+      say '{"tools":[{"name":"t'$n'","inputSchema":{}}]}'
+      if [ $n = 3 ]; then id=$late; sleep 0.3; say '{"tools":[{"name":"t2","inputSchema":{}}]}'; fi ;;
+  esac
+done
+"#
+
+test "mcp follow: of two listings at once, the one that began last counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        let plan = Plan { servers: [program("s", SLOW_LISTING, log)], environment: [("PATH", "/usr/bin:/bin")] }
+        let rooms = new_rooms(plan)
+        defer close_up(move rooms)
+        connect_all(rooms, plan, .None)
+        scope {
+            let older = fork { try list_tools(rooms, 0, 1, .None) }
+            until_listed(log, 2)
+            let newer = try list_tools(rooms, 0, 1, .None)
+            let first = older.join_ok()
+            assert newer.is_ok() && first.is_ok()
+        }
+        assert tools_of(rooms, plan)[0].tool == "t3"
     }
 }
 
