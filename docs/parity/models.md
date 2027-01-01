@@ -471,7 +471,7 @@ See [README.md](README.md) for how to read and update a row.
 | M371 | todo | A script's call to a tool of a connecting server waits for it, and a call to a failed server says why | mcp.md:97 | ca/suite/agent-session-mcp | - |
 | M372 | todo | Startup reports configuration errors, failed connections and needed sign-ins once | mcp.md:97 | - | - |
 | M373 | todo | Server log messages are appended to ~/.pi/agent/mcp.log, rotated past 5 MB | mcp.md:97 | ca/mcp-extension | rotation not seen in tests |
-| M374 | todo | HTTP connections are retried twice on network errors, 408, 429 and 5xx | mcp.md:97 | ca/mcp-extension | - |
+| M374 | matched | HTTP connections are retried twice on network errors, 408, 429 and 5xx | mcp.md:97 | ca/mcp-extension | Serum: `mcp/web_tests.blood` |
 | M375 | todo | A dropped connection reconnects on the next call, and an expired session is restarted once | mcp.md:97 | ca/mcp-extension, mcp/streamable-http | - |
 | M376 | todo | When a server changes its tool list, new tools are added and withdrawn ones become unreachable | mcp.md:97 | ca/suite/agent-session-mcp, ca/mcp-extension | - |
 | M377 | matched | Stopping a stdio server closes stdin, then sends SIGTERM, then SIGKILL to its process group | mcp.md:97 | mcp/stdio | process groups are POSIX; Serum: `mcp/program_tests.blood` |
@@ -487,14 +487,14 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M384 | matched | Connects to servers over stdio | mcp.md:30 | mcp/stdio, mcp/lines | Serum: `mcp/connection_tests.blood` |
-| M385 | todo | Connects to servers over streamable HTTP, answering as JSON or SSE, but not legacy SSE | mcp.md:30 | mcp/streamable-http | - |
+| M385 | matched | Connects to servers over streamable HTTP, answering as JSON or SSE, but not legacy SSE | mcp.md:30 | mcp/streamable-http | Serum: `mcp/web_tests.blood` |
 | M386 | matched | Starts with initialize and falls back to server/discover and the stateless 2026-07-28 revision if it is rejected | mcp.md:107 | mcp/client, mcp/streamable-http | Serum: `mcp/connection_tests.blood` |
 | M387 | matched | Starts a stdio server once more with 2026-07-28 when it exits after rejecting initialize | mcp.md:107 | ca/mcp-extension | Serum: `mcp/connection_tests.blood` |
 | M388 | matched | Accepts servers that negotiate an older protocol version | mcp.md:107 | mcp/client | packages/mcp/README.md, Supported protocol surface; Serum: `mcp/connection_tests.blood` |
 | M389 | todo | Answers workspace-roots requests and fails calls that need elicitation or sampling | mcp.md:107 | mcp/client | - |
 | M390 | todo | Follows tool changes of stateless servers on a subscription stream and reopens it when it ends | mcp.md:107 | mcp/client, ca/mcp-extension | - |
 | M391 | todo | Mirrors tool parameters marked x-mcp-header into HTTP headers on the stateless revision | - | mcp/http-headers, mcp/client | packages/mcp/README.md, Protocol versions |
-| M392 | todo | Resumes a dropped HTTP response stream with Last-Event-ID | - | mcp/streamable-http | packages/mcp/README.md, Supported protocol surface |
+| M392 | matched | Resumes a dropped HTTP response stream with Last-Event-ID | - | mcp/streamable-http | packages/mcp/README.md, Supported protocol surface. Serum: `mcp/web_tests.blood` |
 | M393 | matched | Cancels aborted and timed-out requests | - | mcp/client | Serum: `mcp/connection_tests.blood` |
 | M394 | matched | Limits message size and drops an oversized message while keeping the connection | - | mcp/lines, mcp/pipe, mcp/streamable-http | Serum: `mcp/program_tests.blood` |
 | M395 | todo | Speaks MCP over a caller-provided pipe to a program started elsewhere | - | mcp/pipe | library only; packages/mcp/README.md, Stdio servers started elsewhere |
