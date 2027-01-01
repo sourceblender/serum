@@ -12,6 +12,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a

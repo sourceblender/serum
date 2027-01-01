@@ -1442,6 +1442,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   saved, before the first prompt, after an answer, while the model answers, during a tool, with messages that wait, with branches
   and labels, back at the start, after a refusal, and with names. The answers are the same but for what follows. Like in pi, these
   and the two queue modes don't wait for an answer that goes on.
+  - 2027-01-01: `get_session_stats` too, from `getSessionStats` and `getContextUsage`. It's the same text for the 73 sessions in
+    `sessions/test_data/pi_totals.jsonl`. That was the last of pi's requests that Serum didn't know.
   - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
   - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
   - 2027-01-01: a reply has its `durationMs`, in all modes and in the session's file. `ReplyTimer` in `packages/serum/run.blood` measures

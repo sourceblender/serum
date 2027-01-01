@@ -1034,6 +1034,7 @@ look at the conversation whenever you like. these are answered at once, also whi
 | `get_tree` | the same as a tree, with its branches and labels |
 | `get_fork_messages` | what you said, with the entries to go back to |
 | `get_last_assistant_text` | the last reply |
+| `get_session_stats` | how many messages, tokens and dollars the whole session took, with its tools and summaries, and how full the context is |
 | `get_commands` | what can be typed after a slash: commands of extensions, prompt files and skills, and where each is from |
 
 `bash` runs a shell command for you, at once, whatever else goes on:
