@@ -1213,12 +1213,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `abort`, `hasPendingMessages`, `shutdown` and `scopedModels` of `ctx`, `pi.sendUserMessage` during a run), from pi's
   `core/agent-session.ts`, `modes/interactive/interactive-mode.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0
   at every event of a run with a tool, stopped at seven of them; while it waits to try again; for a compaction and a move in the tree;
-  for a request before it's sent; and for ending `rpc` at once, later and after the answer.
+  for a request before it's sent, a summary's too; and for ending `rpc` at once, later, after the answer and with a prompt that waits.
   - As in pi, when a message of an extension starts another run after this one, that one's reply decides how `serum run` ends.
   - Different: a stopped run ends with "Request was aborted", pi's with "This operation was aborted". It was that way before.
-  - Not there yet: `abort()` in a chat leaves waiting messages where they are, and pi puts them back into the prompt. A timer's
-    `abort()` doesn't stop a summary that the model is writing. `pi.sendUserMessage` outside of a command and a run, with pictures, or
-    with `expandPromptTemplates` during a run.
+  - Not there yet: `abort()` in a chat leaves waiting messages where they are, and pi puts them back into the prompt.
+    `pi.sendUserMessage` outside of a command and a run, with pictures, or with `expandPromptTemplates` during a run.
 - 2027-01-01 · `packages/ai/responses.blood`, **the namespace of a tool call** (`AssistantContent.ToolCall.family`, `namespace` in a saved
   session), from pi's `packages/ai/src/api/openai-responses-shared.ts` at `65caf26a5a`. It goes back to the model that made the call and to
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
