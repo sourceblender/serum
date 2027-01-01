@@ -1127,7 +1127,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi also starts without a model, and picks one after the first login. Serum's chat needs one to start, so the
     first login is `serum auth login`.
   - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
-  - Not here yet: the providers' state in the list, and completing a provider's name.
+  - Not here yet: completing a provider's name.
+- 2027-01-01 · How each provider stands in those lists: `packages/serum/login_states.blood`, from pi's
+  `modes/interactive/components/oauth-selector.ts` and `getProviderAuthStatus` in `core/model-runtime.ts`. With the same
+  files and variables, 16 of 17 rows for keys and both for accounts said the same in a terminal as in pi 1.12.0, but for the words below.
+  - Different: pi calls a key or command of `models.json` `models_json_key` and `models_json_command`, and one of an extension
+    `fallback`. Here they're `models.json key`, `models.json command`, and `extension key` or `extension command`.
+  - Different: a saved `$NAME` that isn't set counts as a key that did not resolve. Pi uses the provider's own variable then, if
+    that's set, and says `✓ stored`. Here a saved key never gives way to another one.
+  - Different: saved commands run side by side and get ten seconds each, and only those of the providers that are listed run.
 - 2027-01-01, `serum mcp add` and `remove`: `packages/serum/mcp_add.blood` and `JsonFile.set_within`, from `cli.ts` and
   `config.ts` in pi's `extensions/mcp`. Forty command lines and files wrote the same bytes with pi 1.12.0 and here,
   tabs included, apart from these differences:

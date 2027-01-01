@@ -15,28 +15,28 @@ service Inquiry {
     fn ask(what: serum.extensions.Ask, hidden: bool, mut interrupt: Interrupt) -> serum.extensions.Reply;
 }
 
-// Search metadata belongs to this one question. Ordinary prompts, including
+// The rows belong to this one question. Ordinary prompts, including
 // secret fields and MCP choices, keep the plain Inquiry interface.
-layer Inquiry.WithSearch(search: Vec<str>): Inquiry needs { ChatInquiry } {
+layer Inquiry.WithRows(rows: Vec<PickerRow>): Inquiry needs { ChatInquiry } {
     fn ask(what: serum.extensions.Ask, hidden: bool, mut interrupt: Interrupt) -> serum.extensions.Reply {
-        ChatInquiry.ask(what, hidden, search, mut interrupt)
+        ChatInquiry.ask(what, hidden, rows, mut interrupt)
     }
 }
 
 service ChatInquiry {
     /// Waits for the answer. What is `hidden` isn't shown while it's typed.
-    fn ask(what: serum.extensions.Ask, hidden: bool, search: Vec<str>, mut interrupt: Interrupt) -> serum.extensions.Reply;
+    fn ask(what: serum.extensions.Ask, hidden: bool, rows: Vec<PickerRow>, mut interrupt: Interrupt) -> serum.extensions.Reply;
 }
 
 layer ChatInquiry.InChat(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, answers: std.sync.Channel<(str, serum.extensions.Reply)>): ChatInquiry needs { std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys } {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
 
-    fn ask(what: serum.extensions.Ask, hidden: bool, search: Vec<str>, mut interrupt: Interrupt) -> serum.extensions.Reply {
+    fn ask(what: serum.extensions.Ask, hidden: bool, rows: Vec<PickerRow>, mut interrupt: Interrupt) -> serum.extensions.Reply {
         let id = count.with { mut n =>
             n += 1
             "${OWN_QUESTION}ask-$n"
         }
-        send_chat_event(.Asked { question: serum.extensions.Question { id: id.clone(), extension: "", ask: what.clone(), hidden }, search: search.clone() }, output, waker)
+        send_chat_event(.Asked { question: serum.extensions.Question { id: id.clone(), extension: "", ask: what.clone(), hidden }, rows: rows.clone() }, output, waker)
         loop {
             while answers.try_recv() is .Ok((known, reply)) {
                 if known == id { return reply }
@@ -65,7 +65,7 @@ layer Hands.InChat(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, answ
             page.about = about.trim().clone()
             page.next()
         }
-        send_chat_event(.Asked { question, search: [] }, output, waker)
+        send_chat_event(.Asked { question, rows: [] }, output, waker)
         true
     }
 
@@ -78,7 +78,7 @@ layer Hands.InChat(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, answ
                     out.push("$text\n")
                     // It may not be the right address.
                     let question = asked.with { mut page => page.next() }
-                    send_chat_event(.Asked { question, search: [] }, output, waker)
+                    send_chat_event(.Asked { question, rows: [] }, output, waker)
                 },
                 _ => out.push("\u{3}"),
             }
@@ -125,6 +125,14 @@ struct LoginWays {
     key: bool,
     /// The extension that brought the provider signs in.
     is_brought: bool = false,
+    /// A plan pays for it, and not a balance.
+    is_plan: bool = false,
+}
+
+/// A row of the list: a provider and one way in.
+struct LoginRow {
+    one: LoginWays,
+    by_account: bool,
 }
 
 // Pi compareProviders prioritizes partners before the alphabetical list.
@@ -140,18 +148,28 @@ fn login_ways(file: ModelsFile) -> Vec<LoginWays> {
         if brought.get_view("oauth").is_some() {
             // One that only knows its own sign-in has no key to ask for (pi `composeApiKeyAuth`).
             let key = saved_flag(brought, "takesKey") || !is_whole(brought) && serum.ai.providers().any({ one => one.id == provider.id }) || with_brought(file.settings_of(provider.id), brought).get_view("apiKey").is_some()
-            return LoginWays { provider: provider.clone(), account: BY_ACCOUNT, key, is_brought: true }
+            return LoginWays { provider: provider.clone(), account: BY_ACCOUNT, key, is_brought: true, is_plan: saved_flag(brought.get("oauth") ?? std.json.Value.Null, "isSubscription") }
         }
         let account = if provider.id == ACCOUNT_PROVIDER { "Sign in with OpenRouter" } else if provider.id == CHATGPT { "Sign in with ChatGPT" } else { "" }
-        LoginWays { provider: provider.clone(), account, key: true }
+        LoginWays { provider: provider.clone(), account, key: true, is_plan: provider.id == CHATGPT }
     }
     std.sort.sort_by_key(mut out, { one => provider_order(one.provider) })
     out
 }
 
-/// What the list calls them. Two can have the same name.
-fn names_of(all: Vec<LoginProvider>) -> Vec<str> {
-    all.map { one => if all.filter({ other => other.name == one.name }).len() > 1 { "${one.name} (${one.id})" } else { one.name.clone() } }
+/// What the list calls `one` of `all`. Two can have the same name.
+fn name_among(one: LoginProvider, all: Vec<LoginProvider>) -> str {
+    let name = if all.filter({ other => other.name == one.name }).len() > 1 { "${one.name} (${one.id})" } else { one.name.clone() }
+    // Where pi puts its partners first, it marks them.
+    if one.id == "radius" || one.id == "openrouter" { "$name ✦" } else { name }
+}
+
+fn names_of(all: Vec<LoginWays>, rows: Vec<LoginRow>, with_ways: bool) -> Vec<str> {
+    let known = all.map { one => one.provider.clone() }
+    rows.map { row =>
+        let name = name_among(row.one.provider, known)
+        if with_ways { "$name [${way_name(row.by_account, row.one.is_plan)}]" } else { name }
+    }
 }
 
 /// Lets the user pick one of `options`. `None` when they don't.
@@ -164,8 +182,9 @@ fn choose_one(title: str, options: Vec<str>, mut interrupt: Interrupt) -> Option
 }
 
 /// Does what `/login` says, with `asked` after it. Gives whether someone is signed in now and with whom, and what to say.
-fn chat_login(asked: str, file: ModelsFile, extensions: serum.extensions.Extensions, folder: str, mut interrupt: Interrupt) -> (Option<str>, str) needs { serum.extensions.Engine, Inquiry, ChatInquiry, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+fn chat_login(asked: str, move look: LoginLook, extensions: serum.extensions.Extensions, folder: str, mut said: SaidKeys, mut interrupt: Interrupt) -> (Option<str>, str) needs { serum.extensions.Engine, Inquiry, ChatInquiry, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let asked = asked.trim().clone()
+    let file = look.file.clone()
     let all = login_ways(file)
     let account: Option<bool> = .None
     let found = all.filter { one => !asked.is_empty() && (std.text.lower(one.provider.id) == std.text.lower(asked) || std.text.lower(one.provider.name) == std.text.lower(asked)) }
@@ -178,13 +197,23 @@ fn chat_login(asked: str, file: ModelsFile, extensions: serum.extensions.Extensi
             found = all.filter { one => std.text.lower("${one.provider.id} ${one.provider.name}").contains(std.text.lower(asked)) }
             if found.is_empty() { return (.None, "Unknown provider \"${one_line(asked)}\". /login lists all of them.") }
         }
-        let listed = (if asked.is_empty() { all } else { found }).filter { one => if account is .Some(by_account) { if by_account { !one.account.is_empty() } else { one.key } } else { true } }
-        let search = listed.map { one =>
-            let method = if account == .Some(true) { "oauth ${one.account}" } else if account == .Some(false) || one.account.is_empty() { "api_key" } else if one.key { "api_key oauth ${one.account}" } else { "oauth ${one.account}" }
-            "${one.provider.name} ${one.provider.id} $method"
+        let listed: Vec<LoginRow> = []
+        for one in (if asked.is_empty() { all } else { found }) {
+            // A provider's account comes before its key.
+            if !one.account.is_empty() && account != .Some(false) { listed.push(LoginRow { one: one.clone(), by_account: true }) }
+            if one.key && account != .Some(true) { listed.push(LoginRow { one: one.clone(), by_account: false }) }
         }
-        let .Some(at) = provide { Inquiry.WithSearch(search) } { choose_one("Select provider to configure:", names_of(listed.map { one => one.provider.clone() }), mut interrupt) } else { return (.None, LOGIN_STOPPED) }
-        found = [listed[at].clone()]
+        look.ask_commands(listed.map { row => row.one.provider.id.clone() }, mut said, mut interrupt)
+        if interrupt.stopped { return (.None, LOGIN_STOPPED) }
+        let has_both = listed.any({ row => row.by_account }) && listed.any({ row => !row.by_account })
+        let names = names_of(if asked.is_empty() { all } else { found }, listed, has_both)
+        let rows = listed.map { row =>
+            let provider = row.one.provider
+            state_row("${provider.name} ${provider.id} ${if row.by_account { "oauth ${row.one.account}" } else { "api_key" }}", look.state_of(provider.id), row.by_account, row.one.is_plan)
+        }
+        let .Some(at) = provide { Inquiry.WithRows(rows) } { choose_one("Select provider to configure:", names, mut interrupt) } else { return (.None, LOGIN_STOPPED) }
+        found = [listed[at].one.clone()]
+        account = .Some(listed[at].by_account)
     }
     let one = found[0].clone()
     for (id, way) in SET_UP_ELSEWHERE {
@@ -230,11 +259,12 @@ fn chat_logout(file: ModelsFile, folder: str, mut interrupt: Interrupt) -> (Opti
     let all = serum.ai.members_of(stored).map { entry => named_provider(known.filter { one => one.id == entry.0 }, entry.0) ?? LoginProvider { id: entry.0.clone(), name: entry.0.clone() } }
     if all.is_empty() { return (.None, NO_LOGINS) }
     std.sort.sort_by_key(mut all, { one => provider_order(one) })
-    let search = all.map { one =>
+    let rows = all.map { one =>
         let method = serum.ai.field_text(stored.get(one.id) ?? std.json.Value.Null, "type") ?? ""
-        "${one.name} ${one.id} $method"
+        let is_account = method == "oauth"
+        state_row("${one.name} ${one.id} $method", .Ready { is_account, from: "" }, is_account, false)
     }
-    let .Some(at) = provide { Inquiry.WithSearch(search) } { choose_one("Select provider to logout:", names_of(all), mut interrupt) } else { return (.None, LOGOUT_STOPPED) }
+    let .Some(at) = provide { Inquiry.WithRows(rows) } { choose_one("Select provider to logout:", all.map { one => name_among(one, all) }, mut interrupt) } else { return (.None, LOGOUT_STOPPED) }
     let was_account = serum.ai.field_text(stored.get(all[at].id) ?? std.json.Value.Null, "type") == .Some("oauth")
     let _ = saved.set(all[at].id, .None) catch {
         serum.mcp.LoginTrouble { why } => return (.None, "Logout failed: $why")
@@ -244,6 +274,8 @@ fn chat_logout(file: ModelsFile, folder: str, mut interrupt: Interrupt) -> (Opti
 
 /// Goes on with the keys there are now. The file is read for each request anyway, but the model in use has its own.
 fn Talk.accounts_changed(mut t: Talk, provider: str) needs { Models, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    // The same command, entered again, runs again.
+    t.said_keys.all = t.said_keys.all.filter { one => one.provider != provider }
     show_models(t.extensions)
     t.extensions.look_again(provider)
     // The gateway's address and key are settled when Serum starts.
