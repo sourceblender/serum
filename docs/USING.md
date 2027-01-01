@@ -390,7 +390,8 @@ no browser on that machine? open the address on another one, and paste the addre
 `~/.serum/agent/mcp-auth.json`, readable by you only, and renewed by itself. if a provider gave you a client of your
 own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICKETS_SECRET", "scope": "read" }`.
 
-the first prompt waits up to ten seconds for a server to start. after that serum goes ahead without it and says so.
+the first prompt waits up to ten seconds for a server with `direct` tools. after that serum goes ahead without it and says
+so. other servers hold nothing up: a script that calls a tool of theirs waits for them, a minute at most.
 a server runs as you, with your files. only add ones you trust.
 
 ## choose how hard it thinks

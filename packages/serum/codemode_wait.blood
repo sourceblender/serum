@@ -1,0 +1,171 @@
+/// Servers that are still starting when a script runs: what calls their tools waits for them (pi
+/// `createPendingCalls` in `extensions/codemode/execute.ts`).
+namespace serum
+
+/// How long a call, or a lookup, waits for a server.
+const SERVER_WAIT_MS: u64 = 60_000
+/// How many tools of a server an error names.
+const LISTED_TOOLS: u64 = 10
+
+/// What servers may still bring after the prompt was sent.
+struct LateServers {
+    /// The servers with tools for scripts.
+    servers: Vec<serum.mcp.Server> = [],
+    /// The tools that were there when the prompt was sent.
+    known: Vec<str> = [],
+    selection: ToolSelection = ToolSelection {},
+    wait_ms: u64 = SERVER_WAIT_MS,
+}
+
+/// A server that was still starting when the script began.
+struct StartingServer {
+    server: str,
+    space: serum.discovery.Space,
+    is_settled: bool = false,
+    /// Why its tools won't come.
+    failure: str = "",
+}
+
+/// What a script can reach by now.
+struct InReach {
+    tools: Vec<serum.agent.AgentTool>,
+    served: Vec<serum.mcp.ServedTool>,
+    starting: Vec<StartingServer> = [],
+    catalog: serum.discovery.Catalog,
+}
+
+/// Those of `servers` that nobody has heard from yet.
+fn starting_spaces(servers: Vec<serum.mcp.Server>) -> Vec<(str, serum.discovery.Space)> needs { serum.mcp.Fleet } {
+    let tried = serum.mcp.Fleet.states().filter({ state => state.was_tried }).map { state => state.server.clone() }
+    servers.filter({ server => !tried.contains(server.name) }).map { server =>
+        (server.name.clone(), serum.discovery.Space {
+            name: serum.mcp.namespace_of(server.name),
+            about: serum.mcp.about_server(server.description),
+            aliases: [server.name.clone()],
+            pending: true,
+        })
+    }
+}
+
+/// The tools that came after the prompt was sent, as far as the user lets the model have them.
+fn LateServers.arrived(late: LateServers) -> Vec<serum.mcp.ServedTool> needs { serum.mcp.Fleet } {
+    if late.servers.is_empty() {
+        return []
+    }
+    let new = serum.mcp.Fleet.tools().filter { tool => !late.known.contains(tool.name) }
+    let allowed = allowed_tools(late.selection, new.map({ tool => served_tool(tool) }))
+    new.filter { tool =>
+        if tool.exposure == serum.mcp.Exposure.Direct { allowed.any({ one => one.name == tool.name }) } else { scripts_may_call(late.selection, tool.name) }
+    }
+}
+
+/// What a script that starts now can reach.
+fn in_reach(tools: Vec<serum.agent.AgentTool>, served: Vec<serum.mcp.ServedTool>, late: LateServers) -> InReach needs { serum.mcp.Fleet } {
+    // First who is still starting, then what is there: a server that comes in between is in both, and not in neither.
+    let starting = starting_spaces(late.servers).map { one => StartingServer { server: one.0.clone(), space: one.1.clone() } }
+    let reach = InReach { tools: tools.clone(), served: served.clone(), starting, catalog: serum.discovery.Catalog { tools: [], spaces: [] } }
+    reach.take(late.arrived())
+    reach
+}
+
+fn InReach.take(mut reach: InReach, arrived: Vec<serum.mcp.ServedTool>) {
+    for tool in arrived {
+        if !reach.tools.any({ one => one.name == tool.name }) {
+            reach.tools.push(served_tool(tool))
+            reach.served.push(tool.clone())
+        }
+    }
+    let catalog = script_catalog(reach.tools, reach.served)
+    for one in reach.starting {
+        if one.is_settled {
+            continue
+        }
+        let known = false
+        for space in mut catalog.spaces {
+            if space.name == one.space.name {
+                space.pending = true
+                known = true
+            }
+        }
+        if !known { catalog.spaces.push(one.space.clone()) }
+    }
+    reach.catalog = catalog
+}
+
+/// Notices servers that have started by now, or failed to.
+fn InReach.look(mut reach: InReach, late: LateServers) needs { serum.mcp.Fleet } {
+    if reach.starting.all({ one => one.is_settled }) {
+        return
+    }
+    let changed = false
+    for state in serum.mcp.Fleet.states() {
+        for one in mut reach.starting {
+            if one.server == state.server && !one.is_settled && state.was_tried {
+                one.is_settled = true
+                changed = true
+                if state.needs_sign_in {
+                    one.failure = "it needs a sign-in (serum mcp login ${state.server})"
+                } else if !state.is_connected {
+                    one.failure = if state.error.is_empty() { "unknown error" } else { state.error.split("\n")[0].clone() }
+                }
+            }
+        }
+    }
+    if changed {
+        reach.take(late.arrived())
+    }
+}
+
+/// Whether one of the namespaces `names` is still starting.
+fn InReach.waits_for(reach: InReach, names: Vec<str>) -> bool {
+    reach.starting.any { one => !one.is_settled && names.contains(one.space.name) }
+}
+
+/// The server that was starting whose tool `name` is: the one with the longest fitting name.
+fn InReach.starting_server(reach: InReach, name: str) -> Option<StartingServer> {
+    let found: Option<StartingServer> = .None
+    for one in reach.starting {
+        let longest = if found is .Some(other) { other.space.name.len() } else { 0u64 }
+        if name.starts_with("${one.space.name}__") && one.space.name.len() > longest {
+            found = .Some(one.clone())
+        }
+    }
+    found
+}
+
+/// The real name of the tool of `server` that a script calls `name`, or why there is none.
+fn InReach.find_tool(reach: InReach, name: str, server: StartingServer) -> std.Result<str, str> {
+    let space = server.space.name
+    let under = reach.tools.filter({ tool => tool.name.starts_with("${space}__") }).map { tool => tool.name.clone() }
+    if under.contains(name) {
+        return .Ok(name.clone())
+    }
+    let close = under.filter { one => comparable(one) == comparable(name) }
+    if close.len() == 1 {
+        return .Ok(close[0].clone())
+    }
+    let why = if !server.is_settled {
+        "$space is still connecting after a minute"
+    } else if !server.failure.is_empty() {
+        "$space failed to connect: ${server.failure}"
+    } else if under.is_empty() {
+        "$space has no tools"
+    } else {
+        let more = if under.len() > LISTED_TOOLS { ", ..." } else { "" }
+        let shown = if under.len() > LISTED_TOOLS { under.slice(0, LISTED_TOOLS) } else { under.clone() }
+        "$space has no such tool. Its tools: ${std.text.join(shown, ", ")}$more"
+    }
+    .Err("Tool \"$name\" is not available: $why")
+}
+
+/// A name without case and punctuation.
+fn comparable(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        let code: u32 = c
+        if code < 128 && std.text.is_ascii_alnum(code.to_u8()) {
+            std.text.push_char(mut out, c)
+        }
+    }
+    std.text.ascii_lower_str(out)
+}

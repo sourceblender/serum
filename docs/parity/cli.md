@@ -218,14 +218,14 @@ See [README.md](README.md) for how to read and update a row.
 | C163 | todo | `pi auth login --no-browser` uses another sign-in method such as a device code, asks when there are several, and cannot combine with --api-key. | cli.md:307 | ca/auth-login | - |
 | C164 | todo | Logging in to Radius adds its MCP server to the global mcp.json once, without touching an occupied name. | cli.md:307 | ca/auth-login | Needs a Radius account |
 | C165 | matched | `pi auth logout <provider>` removes stored credentials, leaves environment and models.json untouched, and exits 0 when nothing is stored. | cli.md:307 | ca/auth-logout | `auth_login_tests` |
-| C166 | todo | `pi auth check` prints ready, not_ready or invalid and exits 0, 1 or 2. | cli.md:307 | ca/auth-check | Does not create an auth file |
-| C167 | todo | `pi auth print-api-key` prints the resolved API key to stdout. | cli.md:307 | ca/credential-print | Prints a secret |
+| C166 | matched | `pi auth check` prints ready, not_ready or invalid and exits 0, 1 or 2. | cli.md:307 | ca/auth-check | `auth_check_tests`; Does not create an auth file |
+| C167 | matched | `pi auth print-api-key` prints the resolved API key to stdout. | cli.md:307 | ca/credential-print | `auth_check_tests`; Prints a secret |
 | C168 | todo | `pi auth print-bearer-token` prints an OAuth bearer token, refreshing an expired one first. | cli.md:307 | ca/credential-print | Prints a secret |
-| C169 | todo | `--provider <provider>` and `--model <model>` choose whose credentials check and print commands resolve, at least one being required. | cli.md:307 | ca/auth-check, ca/credential-print | - |
-| C170 | todo | `pi auth check --json` writes the result as JSON. | cli.md:307 | ca/auth-check | - |
-| C171 | todo | `pi auth check --credentials` includes the resolved credential when ready. | cli.md:307 | ca/auth-check | Prints a secret |
+| C169 | matched | `--provider <provider>` and `--model <model>` choose whose credentials check and print commands resolve, at least one being required. | cli.md:307 | ca/auth-check, ca/credential-print | `auth_check_tests` |
+| C170 | matched | `pi auth check --json` writes the result as JSON. | cli.md:307 | ca/auth-check | `auth_check_tests` |
+| C171 | matched | `pi auth check --credentials` includes the resolved credential when ready. | cli.md:307 | ca/auth-check | `auth_check_tests`; Prints a secret |
 | C172 | todo | `pi auth check --no-refresh` does not refresh expired OAuth credentials. | cli.md:307 | ca/auth-check | - |
-| C173 | todo | `pi auth print-bearer-token --min-expiry <duration>` requires remaining lifetime in ms, s, m or h. | cli.md:307 | ca/credential-print | - |
+| C173 | matched | `pi auth print-bearer-token --min-expiry <duration>` requires remaining lifetime in ms, s, m or h. | cli.md:307 | ca/credential-print | `auth_check_tests` |
 
 ## Mcp commands
 
