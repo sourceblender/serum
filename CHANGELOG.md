@@ -112,6 +112,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - When the chat crashed, was killed or lost its terminal, the next start says so.
 - `/debug` or Shift+Ctrl+D writes every row of the chat and the messages to `~/.serum/agent/serum-debug.log`.
   `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
+- `/changelog` shows what changed in each release. After an update of Serum or an extension package, the next new conversation
+  shows what's new, once. With `"collapseChangelog": true` in the settings that's one line.
 
 ### Fixed
 
