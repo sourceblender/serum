@@ -281,6 +281,19 @@ pi.on("model_select", (event) => console.log(`now talking to ${event.model.id}`)
 pi.on("session_before_switch", () => ({ cancel: true }));
 ```
 
+there, it can also ask you something. the tool waits for your answer:
+
+```ts
+pi.on("tool_call", async (event, ctx) => {
+  if (!ctx.hasUI || event.toolName !== "bash" || !event.input.command.includes("rm ")) return;
+  const sure = await ctx.ui.confirm("Really?", event.input.command, { timeout: 30_000 });
+  if (!sure) return { block: true, reason: "the user said no" };
+});
+```
+
+`ctx.ui.select` gives you a list to pick from, `ctx.ui.input` a line to fill in, and `ctx.ui.notify` just says
+something. without the chat nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
