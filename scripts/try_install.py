@@ -58,7 +58,7 @@ def publish(version, archive, sha256=None):
 
 def stand_in(version, says=None):
     """An archive whose program only knows its version."""
-    script = f'#!/bin/sh\necho "serum {says or version}"\n'.encode()
+    script = f'#!/bin/sh\necho "{says or version}"\n'.encode()
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:gz") as tar:
         for name, data in (("serum", script), ("install.sh", (REPO / "install.sh").read_bytes())):
@@ -112,12 +112,12 @@ def main():
 
         publish(first, real.read_bytes() if real else stand_in(first))
         ran = install()
-        check(f"installs {first}", ran.returncode == 0 and version() == f"serum {first}", ran)
+        check(f"installs {first}", ran.returncode == 0 and version() == first, ran)
         check("and says how to run and update it", "serum chat" in ran.stdout and "serum update" in ran.stdout, ran)
         settings = home / ".serum/agent/settings.json"
         settings.write_text("{}")
         ran = install()
-        check("installing again changes nothing", ran.returncode == 0 and "Downloading" not in ran.stdout and version() == f"serum {first}", ran)
+        check("installing again changes nothing", ran.returncode == 0 and "Downloading" not in ran.stdout and version() == first, ran)
 
         def update(**more):
             if real:
@@ -125,16 +125,16 @@ def main():
             return install("--root", str(root), "--no-link", **more)
 
         ran = update()
-        check("updating to the same version does nothing", ran.returncode == 0 and version() == f"serum {first}", ran)
+        check("updating to the same version does nothing", ran.returncode == 0 and version() == first, ran)
         if real:
             check("and says that it's up to date", "already up to date" in ran.stdout, ran)
 
         publish("99.0.0", stand_in("99.0.0"), sha256="0" * 64)
         ran = update()
-        check("refuses a download with another checksum", ran.returncode != 0 and "SHA-256" in ran.stderr and version() == f"serum {first}", ran)
+        check("refuses a download with another checksum", ran.returncode != 0 and "SHA-256" in ran.stderr and version() == first, ran)
         publish("99.0.0", stand_in("99.0.0", says="1.0.0"))
         ran = update()
-        check("refuses a program that doesn't work", ran.returncode != 0 and "doesn't run" in ran.stderr and version() == f"serum {first}", ran)
+        check("refuses a program that doesn't work", ran.returncode != 0 and "doesn't run" in ran.stderr and version() == first, ran)
         check("and leaves nothing behind", sorted(p.name for p in root.iterdir()) == ["bin", "managed-install.json", "releases"])
 
         (root / "update.lock").mkdir()
@@ -148,9 +148,9 @@ def main():
 
         if real:
             ran = update(SERUM_OFFLINE="1")
-            check("SERUM_OFFLINE keeps it from looking", ran.returncode == 1 and version() == f"serum {first}", ran)
+            check("SERUM_OFFLINE keeps it from looking", ran.returncode == 1 and version() == first, ran)
         ran = update()
-        check("updates to 99.0.0, past the lock of an update that died", ran.returncode == 0 and version() == "serum 99.0.0", ran)
+        check("updates to 99.0.0, past the lock of an update that died", ran.returncode == 0 and version() == "99.0.0", ran)
         if real:
             check("and says so", f"Updated serum from {first} to 99.0.0" in ran.stdout, ran)
         check("the one from before is kept while it may run", (root / "releases" / first / "serum").exists())
@@ -158,7 +158,7 @@ def main():
         ran = install()
         check("the one before that goes", ran.returncode == 0 and sorted(p.name for p in (root / "releases").iterdir()) == ["99.0.0", "99.1.0"], ran)
         ran = install("--version", f"v{first}")
-        check("an older version can be asked for", ran.returncode == 0 and version() == f"serum {first}", ran)
+        check("an older version can be asked for", ran.returncode == 0 and version() == first, ran)
 
         ran = install("--uninstall")
         check("uninstalls, and leaves the settings", ran.returncode == 0 and not root.exists() and not (bin_folder / "serum").is_symlink() and settings.exists(), ran)

@@ -20,21 +20,30 @@ trap 'rm -rf "$work"' EXIT
 # For any processor of its kind, not only the one that builds it.
 BLOOD_CPU=generic blood build serum.main --release -o "$work/serum"
 version=$("$work/serum" --version)
-version=${version#serum }
 name="serum-$version-$platform"
 mkdir -p "$work/$name/licenses"
 mv "$work/serum" "$work/$name/serum"
 cp install.sh README.md CHANGELOG.md LICENSE LICENSE-Pi NOTICE "$work/$name/"
 
 # The licenses of what is built into the program: in this repository, Blood's own, and those of the archives it links.
-find packages -name 'LICENSE*' ! -path '*/fixtures/*' -exec cp {} "$work/$name/licenses/" \;
+find packages -name 'LICENSE*' ! -path '*/fixtures/*' | while IFS= read -r file; do
+  # Named after where they are: some differ only in case, which macOS takes for the same name.
+  cp "$file" "$work/$name/licenses/$(echo "${file#packages/}" | tr / -)"
+done
 toolchain=$(dirname "$(readlink -f "$(command -v blood)")")
 cp "$toolchain/LICENSE" "$work/$name/licenses/LICENSE-Blood"
 cp "$toolchain/UNICODE-LICENSE.txt" "$work/$name/licenses/LICENSE-Unicode"
 native=${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs/native
-awslc=$(find "$native" -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) | head -n 1)
-[ -n "$awslc" ] || { echo "AWS-LC's license isn't in $native" >&2; find "$native" -maxdepth 3 >&2; exit 1; }
-cp "$awslc" "$work/$name/licenses/LICENSE-AWS-LC"
+find "$native" -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) | sort | while IFS= read -r file; do
+  echo "== ${file#"$native"/*/}"
+  cat "$file"
+done > "$work/$name/licenses/LICENSE-AWS-LC"
+grep -q 'Permission to use' "$work/$name/licenses/LICENSE-AWS-LC" || {
+  echo "AWS-LC's license isn't in $native" >&2
+  find "$native" -maxdepth 4 ! -name '*.h' >&2
+  cat "$work/$name/licenses/LICENSE-AWS-LC" >&2
+  exit 1
+}
 
 tar -czf "$out/$name.tar.gz" -C "$work" "$name"
 echo "$out/$name.tar.gz"

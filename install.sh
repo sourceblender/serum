@@ -138,7 +138,7 @@ add_release() {
   mv "$stage/$name" "$root/releases/$version"
 }
 
-works() { [ -x "$1/serum" ] && [ -f "$1/install.sh" ] && [ "$("$1/serum" --version 2>/dev/null)" = "serum $version" ]; }
+works() { [ -x "$1/serum" ] && [ -f "$1/install.sh" ] && [ "$("$1/serum" --version)" = "$version" ]; }
 
 link_serum() {
   # Folders can have spaces in their names.
@@ -231,7 +231,7 @@ main() {
   before=$(readlink "$root/bin/serum" 2>/dev/null || :)
   before=${before#../releases/}
   before=${before%/serum}
-  works "$root/releases/$version" || add_release
+  works "$root/releases/$version" 2>/dev/null || add_release
   mkdir -p "$root/bin"
   point "../releases/$version/serum" "$root/bin/serum"
 
