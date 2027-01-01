@@ -105,7 +105,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   runs (a per-call channel plus a drain loop). Order and drop-after-settle semantics match pi;
   liveness does not. Upgrade path: a pump fork per call once a tool needs live progress.
 - 2026-12-31 — `agent`: **provider plumbing deferred to `ai`.** `getApiKey`, `identity` /
-  `PI_ATTRIBUTION`, `onPayload`/`onResponse`/`onProviderStreamEvent`, `thinkingBudgets`,
+  `PI_ATTRIBUTION`, `onPayload`/`onResponse`/`onProviderStreamEvent`,
   `transport`, `maxRetryDelayMs` are not in `StreamOptions` (which carries `thinking_level`,
   `session_id`, `api_key`, `signal`); `agent_settled` is an Agent-wrapper event the low-level loop
   does not emit.
@@ -965,3 +965,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When the file can't be written, or isn't valid JSON, that is said on stderr. pi reports success and doesn't say so. In both
     the mode holds until the program ends, and the file stays as it is.
   - Nothing else in the file changes. pi also turns old names into new ones then (`queueMode`). Serum reads both.
+
+- 2027-01-01 · `ThinkingBudgets` in `packages/ai/compat.blood` and the setting `thinkingBudgets`: **how many tokens a model may
+  think with**, from pi's `api/simple-options.ts` and `getGoogleBudget`. `ai/test_data/pi_budgets.jsonl` has 370 requests of
+  pi's. As in pi, a summary doesn't use them. Different on purpose: a number that isn't whole, or is below 0, is named and
+  doesn't count. pi sends it, and only Gemini knows what -1 means.
