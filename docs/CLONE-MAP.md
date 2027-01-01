@@ -727,6 +727,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - The locks are those of the operating system, which end with the program that holds them. The lock files of pi and
     pi-blood can outlive theirs, and count as abandoned after 20 seconds.
   - When the key in an `Authorization` header of `mcp.json` is refused, the message says so.
+  - A login is only sent over HTTPS or to this machine, and a sign-in service that answers with a server error never ends
+    one. pi sends it over plain HTTP as well, and goes by the error in the answer whatever the status.
   - There are no Client ID Metadata Documents. pi's say who pi is, and pi under another name doesn't use
     them either.
   Not here yet: signing in itself (`serum mcp login` and `logout`).
