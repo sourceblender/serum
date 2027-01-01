@@ -274,6 +274,11 @@ the rest of the conversation.
 a tool of your own [extension](USING.md#give-it-a-tool-of-your-own) asks with `constrainedSampling: { type: "json_schema", strict: "prefer" }`. with
 `"require"` it's never sent without, and the request fails where that can't be done.
 
+GPT-5 and later can go further and follow a grammar. that's how they write their `codemode` scripts: as plain JavaScript, not
+packed into JSON. your own tool gets the same if it has a single text argument:
+`constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /[a-z]+/" } }`, or `openai_regex`. all other models see
+an ordinary tool. for a server of yours that takes OpenAI's custom tools, set `"supportsOpenAIGrammarTools": true` under `compat`.
+
 ### models that judge, models that draw
 
 some models don't chat. a **decision model** (`"type": "classifier"`) answers typed questions: which of these, how much, yes or
