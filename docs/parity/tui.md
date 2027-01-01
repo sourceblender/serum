@@ -390,8 +390,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T306 | todo | The footer marks subscription, pay-as-you-go or estimated billing, and the physical model behind a virtual model. | - | ca/footer-width | - |
 | T307 | todo | Consecutive status messages replace each other instead of piling up. | - | ca/interactive-mode-status | - |
 | T308 | todo | Working, compaction, summary and retry indicators show in the editor border or on their own row without moving the layout. | - | ca/status-indicator, ca/interactive-tui, ca/interactive-mode-compaction | - |
-| T309 | todo | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | off by default; test covers the clear sequence |
-| T310 | todo | The terminal title is set with control characters removed. | - | tui/terminal | - |
+| T309 | matched | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | serum/program_status_tests "progress: shown while a turn or a summary runs, again each second, for who wants it", and run in a real terminal |
+| T310 | matched | The terminal title is set with control characters removed. | - | tui/terminal | serum/program_status_tests "title: the session's name and the folder, without control characters", and run in a real terminal |
 | T311 | todo | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | - |
 
 ## Images
@@ -448,8 +448,8 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T347 | todo | Pi reports `working`, `blocked`, `done`, `error` and `idle` to the terminal with OSC 7501, with the session name, dialog title or first error line as message. | terminal-setup.md:250 | tui/program-status, ca/program-status-reporter, ca/startup-ui-program-status, ca/interactive-mode-extension-dialogs | - |
-| T348 | todo | Status is sent only after the terminal answers the support query; `PI_PROGRAM_STATUS=1` forces it and `0` turns it off. | terminal-setup.md:250 | tui/terminal, tui/program-status | not forwarded by tmux or screen |
+| T347 | matched | Pi reports `working`, `blocked`, `done`, `error` and `idle` to the terminal with OSC 7501, with the session name, dialog title or first error line as message. | terminal-setup.md:250 | tui/program-status, ca/program-status-reporter, ca/startup-ui-program-status, ca/interactive-mode-extension-dialogs | serum/program_status_tests "status: …", and run in a real terminal. Questions before the chat starts are only told with `PI_PROGRAM_STATUS=1` |
+| T348 | matched | Status is sent only after the terminal answers the support query; `PI_PROGRAM_STATUS=1` forces it and `0` turns it off. | terminal-setup.md:250 | tui/terminal, tui/program-status | serum/program_status_tests "status: it's told once the terminal answers, each one once, and taken back at the end", "status: a variable forces it or turns it off", and run in a real terminal |
 
 ## Program resume
 

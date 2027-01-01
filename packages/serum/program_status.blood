@@ -1,0 +1,258 @@
+/// What the chat tells the terminal about itself: whether Serum works, waits for the user, is done or has failed
+/// (OSC 7501), that something goes on (OSC 9;4), and the title of the window.
+///
+/// pi's `modes/interactive/program-status-reporter.ts`, and `program-status.ts` and `terminal.ts` of its `tui`.
+/// Prompts and answers are never told, only the session's name, the title of a question and the first line of an error.
+///
+/// Adapted from pi-blood's `program.blood` at `29ad5c4`.
+namespace serum
+
+const STATUS_APP: str = "serum"
+const STATUS_MESSAGE_BYTES: u64 = 2048
+/// A terminal forgets about progress that isn't repeated.
+const PROGRESS_AGAIN_NS: u64 = 1_000_000_000
+
+/// What the program does. `message` may be empty.
+@derive(std.Eq, std.Show)
+struct StatusReport {
+    state: terminal.ProgramStatus.State = .Idle,
+    kind: Option<terminal.ProgramStatus.BlockedKind> = .None,
+    message: str = "",
+}
+
+/// Follows the conversation, and knows at any time what there is to tell.
+struct StatusReporter {
+    running: bool = false,
+    shortening: bool = false,
+    /// How the run ends, told once all is done.
+    outcome: StatusReport = StatusReport { state: .Done },
+    /// What is told while nothing runs.
+    resting: StatusReport = StatusReport {},
+    session_name: str = "",
+}
+
+fn StatusReporter.hear(mut reporter: StatusReporter, event: TalkEvent) {
+    match event {
+        .Agent { event: .AgentStart } => {
+            reporter.running = true
+            reporter.outcome = StatusReport { state: .Done }
+        },
+        // The latest answer counts, so an error that went away on another try isn't told.
+        .Agent { event: .MessageEnd { message: .Assistant(answer) } } => {
+            reporter.outcome = if answer.stop_reason is .Error { failed_report(answer.error_message ?? "") } else { StatusReport { state: .Done } }
+        },
+        .ShorteningStart { .. } => reporter.shortening = true,
+        .ShorteningEnd { reason, aborted, error, .. } => {
+            reporter.shortening = false
+            let ended = if aborted { StatusReport {} } else if error is .Some(why) { failed_report(why) } else { StatusReport { state: .Done } }
+            if reporter.running {
+                // It only counts for the run when it went wrong.
+                if ended.state != .Done { reporter.outcome = ended }
+            } else if aborted || reason == "manual" {
+                reporter.resting = ended
+            }
+        },
+        // A command of the user's own settles too, without a run.
+        .Settled { aborted, goes_on: false } => if reporter.running {
+            reporter.running = false
+            reporter.resting = if aborted { StatusReport {} } else { reporter.outcome.clone() }
+        },
+        .Renamed { name } => reporter.session_name = (name ?? "").clone(),
+        _ => (),
+    }
+}
+
+/// `question` is the one on the screen.
+fn StatusReporter.report(reporter: StatusReporter, question: Option<serum.extensions.Question>) -> StatusReport {
+    if question is .Some(asked) { return blocked_report(asked) }
+    if reporter.shortening { return StatusReport { state: .Working, message: "Compacting context" } }
+    let now = if reporter.running { StatusReport { state: .Working } } else { reporter.resting.clone() }
+    if now.state is .Working | .Done { now.message = reporter.session_name.clone() }
+    now
+}
+
+fn failed_report(why: str) -> StatusReport {
+    let line = first_line(why)
+    StatusReport { state: .Error, message: if line.is_empty() { "Error" } else { line } }
+}
+
+fn blocked_report(asked: serum.extensions.Question) -> StatusReport {
+    let title = match asked.ask {
+        .Choose { title, .. } | .Confirm { title, .. } | .Line { title, .. } | .Lines { title, .. } => title,
+    }
+    // Serum's own questions are those of `/login`.
+    let kind = if asked.id.starts_with(OWN_QUESTION) { "auth" } else { asked.kind }
+    StatusReport {
+        state: .Blocked,
+        kind: .Some(match kind {
+            "auth" => .Auth,
+            "permission" => .Permission,
+            _ => .Question,
+        }),
+        message: first_line(title),
+    }
+}
+
+fn first_line(text: str) -> str {
+    let lines = text.lines()
+    if lines.is_empty() { "" } else { lines[0].trim() }
+}
+
+/// Every run of control characters becomes one space, so that the text can't end what it's in.
+fn without_controls(text: str) -> str {
+    let out = ""
+    let after_control = false
+    for char in text.chars() {
+        let code: u32 = char
+        let is_control = code < 32 || code >= 127 && code < 160
+        if !is_control { std.text.push_char(mut out, char) } else if !after_control { out.push(" ") }
+        after_control = is_control
+    }
+    out
+}
+
+fn status_line(report: StatusReport) -> str {
+    let message = without_controls(report.message).trim()
+    if message.len() > STATUS_MESSAGE_BYTES { message = message[0..message.floor_char_boundary(STATUS_MESSAGE_BYTES)].clone() }
+    let out = std.bytes.Bytes.new()
+    let _ = terminal.write_program_status(mut out, terminal.ProgramStatus {
+        state: report.state,
+        kind: if report.state is .Blocked { report.kind } else { .None },
+        app: if report.state is .Clear { .None } else { .Some(STATUS_APP) },
+        message: if message.is_empty() { .None } else { .Some(message) },
+    })
+    out.to_str() ?? ""
+}
+
+/// Whether the terminal wants to hear how the program is doing.
+@derive(Copy, std.Eq, std.Show)
+enum StatusHearing {
+    /// It has to be asked.
+    Unknown,
+    /// It hasn't answered, and may never.
+    Asked,
+    Yes,
+    No,
+}
+
+/// What goes to the terminal beside the picture of the chat. Each thing is told once.
+struct TerminalSigns {
+    reporter: StatusReporter = StatusReporter {},
+    hearing: StatusHearing = .Unknown,
+    told: str = "",
+    /// Progress in the tab is only for who wants it.
+    shows_progress: bool = false,
+    busy: bool = false,
+    progress_at: u64 = 0,
+    folder: str = "",
+    titled: str = "",
+}
+
+fn TerminalSigns.from_talk(talk: Talk) -> TerminalSigns needs { std.sys.Env } {
+    TerminalSigns {
+        reporter: StatusReporter { session_name: (talk.record.session.name ?? "").clone() },
+        hearing: match std.sys.Env.var("PI_PROGRAM_STATUS") ?? "" {
+            "1" => .Yes,
+            "0" => .No,
+            _ => .Unknown,
+        },
+        shows_progress: talk.shortening.settings.terminal.show_progress,
+        folder: std.path.file_name(talk.place.cwd) ?? talk.place.cwd.clone(),
+    }
+}
+
+/// Takes in what happens. Gives back what to send right away.
+fn TerminalSigns.hear(mut signs: TerminalSigns, event: ChatEvent) -> str {
+    match event {
+        .Talk { event: said, at_ns } => {
+            signs.reporter.hear(said)
+            if !signs.shows_progress { return "" }
+            match said {
+                .Agent { event: .TurnStart } | .ShorteningStart { .. } => {
+                    signs.busy = true
+                    signs.progress_at = at_ns
+                    return progress_line(true)
+                },
+                .AgentEnd { .. } | .ShorteningEnd { .. } => {
+                    signs.busy = false
+                    return progress_line(false)
+                },
+                _ => (),
+            }
+        },
+        .Tick(at_ns) => if signs.busy && at_ns >= signs.progress_at + PROGRESS_AGAIN_NS {
+            signs.progress_at = at_ns
+            return progress_line(true)
+        },
+        _ => (),
+    }
+    ""
+}
+
+/// What changed since the last time: the window's title, and how the program is doing.
+fn TerminalSigns.news(mut signs: TerminalSigns, question: Option<serum.extensions.Question>) -> str {
+    let out = ""
+    let title = signs.title()
+    if title != signs.titled {
+        signs.titled = title.clone()
+        out.push(title_line(title))
+    }
+    if signs.hearing is .Unknown {
+        signs.hearing = .Asked
+        out.push("\x1b]7501;?\x1b\\")
+    }
+    if signs.hearing is .Yes {
+        let line = status_line(signs.reporter.report(question))
+        if line != signs.told {
+            signs.told = line.clone()
+            out.push(line)
+        }
+    }
+    out
+}
+
+/// The terminal's answer to the question of `news`. Any other event isn't one.
+fn TerminalSigns.answered(mut signs: TerminalSigns, event: terminal.Event, input: [u8]) -> bool {
+    let .Unknown { span } = event else { return false }
+    if !is_status_reply(input[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()]) { return false }
+    if signs.hearing is .Asked { signs.hearing = .Yes }
+    true
+}
+
+fn is_status_reply(bytes: [u8]) -> bool {
+    let text = std.text.from_utf8_lossy(bytes)
+    if !text.starts_with("\x1b]7501;?") { return false }
+    let rest = text["\x1b]7501;?".len()..].clone()
+    let body = if rest.ends_with("\x1b\\") { rest[0..rest.len() - 2] } else if rest.ends_with("\x07") { rest[0..rest.len() - 1] } else { return false }
+    !body.contains("\x1b") && !body.contains("\x07")
+}
+
+/// Takes back what would be wrong once the chat is gone.
+fn TerminalSigns.farewell(mut signs: TerminalSigns) -> str {
+    let out = if signs.shows_progress { progress_line(false) } else { "" }
+    signs.busy = false
+    if signs.hearing is .Yes && !signs.told.is_empty() { out.push(status_line(StatusReport { state: .Clear })) }
+    signs.told = ""
+    out
+}
+
+fn TerminalSigns.title(signs: TerminalSigns) -> str {
+    let name = signs.reporter.session_name
+    if name.is_empty() { "Serum - ${signs.folder}" } else { "Serum - $name - ${signs.folder}" }
+}
+
+fn title_line(title: str) -> str { "\x1b]0;${without_controls(title)}\x07" }
+
+fn progress_line(active: bool) -> str { if active { "\x1b]9;4;3\x07" } else { "\x1b]9;4;0\x07" } }
+
+/// For what is asked before the chat is there. The terminal can't be asked yet whether it wants to know, because its answer
+/// would end up in what the user types. So only who forces it gets it.
+fn tell_before_chat(report: StatusReport) needs { std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var("PI_PROGRAM_STATUS") is .Some("1") { send_to_terminal(status_line(report)) }
+}
+
+fn send_to_terminal(text: str) needs { std.sys.Stdio } {
+    if text.is_empty() { return }
+    // A terminal that is gone is noticed by what draws.
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(text)) catch { std.sys.IoError { .. } => false }
+}

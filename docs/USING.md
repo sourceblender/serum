@@ -226,6 +226,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `terminal.hyperlinks` | `true` or `false`: links you can click, or the address behind the text. `"auto"` finds out what your terminal can do. inside tmux it asks tmux | `"auto"` |
 | `terminal.trueColor` | `true` or `false`: all colors, or the terminal's 256 | `"auto"` |
+| `terminal.showTerminalProgress` | shows in the terminal's tab that serum is busy, if your terminal can | `false` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
@@ -249,6 +250,10 @@ to have another set in every conversation, put it in your settings, below. the f
 
 `PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as the two `terminal` settings for one time, with `1`, `0` or `auto`. the settings
 go first.
+
+some terminals show how the programs in them are doing. serum tells those when it works, waits for you, is done or has failed, with
+the session's name, the title of a question or the first line of an error. it never tells them your messages or the answers.
+`PI_PROGRAM_STATUS=0` turns that off, and `1` is for a terminal that wants it but doesn't say so, such as one behind tmux.
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
@@ -752,6 +757,9 @@ serum mcp add docs --description "the handbook" -- my-docs-server --quiet
 serum mcp add tickets --url https://tickets.example.com/mcp --bearer-token-env-var TICKETS_KEY
 serum mcp remove docs
 ```
+
+`-l` after `add`, `remove`, `login` or `logout` means the project's own `.serum/mcp.json`. serum reads that file once you've
+trusted the project.
 
 the model reaches a server's tools from scripts. each request only names the server, so a hundred tools cost no more
 room than one. `codemode` comes on by itself for that, and a script looks up what it needs:

@@ -1130,7 +1130,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A name that clashes with another one (`a-b` and `a_b`) is refused. Pi writes it and complains when it reads the file.
   - An empty file counts as one without servers. Pi stops at it.
   - `--env` and `--header` without a name aren't shown again when they're wrong, as they may hold a key.
-  - `-l` for the project's file isn't there yet: serum doesn't read that file.
+  `-l` is there too, also for `login` and `logout`: it means the project's `.serum/mcp.json`. 16 more command lines said and
+  wrote the same as pi. Two hints are ours: after `add --local` the sign-in command has `--local` too, and for a project
+  that isn't trusted nobody is told to omit it. In pi both lead to a server of your own with the same name.
 - 2027-01-01, judging with a llama.cpp server: `packages/ai/llama_decisions.blood`, from pi's `api/llama-cpp-classify.ts`
   with much of it taken from pi-blood's `src/classify_llama.blood` (29ad5c4, MIT), and `LlamaModel.as_judge` in
   `packages/serum/llama.blood`, from `toPiClassifierModel` in pi's `extensions/llama/provider.ts`. 170 calls recorded from
@@ -1743,6 +1745,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T3. Keep Serum's existing `/model provider/id:level` shorthand after checking
   for a literal model ID. Pi 1.12.0 searches when the full name has no exact match.
   The model picker also supports the same mouse gestures as Serum's other pickers.
+- 2027-01-01 · `packages/serum/program_status.blood`: **what the terminal is told**, from pi's `program-status-reporter.ts`, and
+  `program-status.ts` and `terminal.ts` of its `tui`, at `65caf26a5a`. Adapted from
+  [pi-blood's `program.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/program.blood) at `29ad5c4`. Blood's `terminal`
+  package writes the reports.
+  - Different: the app is `serum`, and the title begins with `Serum`.
+  - Different: of several open questions, Serum tells the one on the screen, which is the oldest. pi shows and tells the newest.
+  - Different: an answer to the support query counts however late it comes. pi ignores it once the terminal has said what it is.
+  - Different: what is asked before the chat starts, such as whether to trust a project, is only told with
+    `PI_PROGRAM_STATUS=1`. It's typed as a line, and the terminal's answer to the query would end up in it.
 - 2027-01-01 · `packages/serum/config_screen.blood` and `packages/serum/resources/switches.blood`: **`serum config`**, from pi's
   `cli/config-selector.ts` and `components/config-selector.ts` in the npm package of 1.12.0. `pi_config.json` is what pi shows and
   writes when each file of eight lists is changed three times.

@@ -1,17 +1,19 @@
 namespace serum
 
 /// Runs `serum mcp` with these arguments: what it said, and `!` before it when it failed.
-fn mcp_says(args: [str], home: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { cli.Usage, std.sys.IoError } {
+/// `folder` is the project.
+fn mcp_says(args: [str], home: str, folder: str = "/nowhere") -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { cli.Usage, std.sys.IoError, std.Malformed } {
     let all = ["mcp"].to_vec()
     all.append_cloned(args.to_vec())
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
         let code = match parse_command(all)? {
-            Command.Mcp(.Add(given)) => add_server(given, home)?,
-            Command.Mcp(.Remove(given)) => remove_server(given.server, home)?,
+            Command.Mcp(.Add(given)) => add_server(given, home, folder)?,
+            Command.Mcp(.Remove(given)) => remove_server(given.server, given.local, home, folder)?,
+            Command.Mcp(.Logout(given)) => sign_out_of(given, home, folder)?,
             _ => 9,
         }
         let said = "${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())}${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())}"
-        "${if code == 0 { "" } else { "!" }}${said.trim().replace(home, "HOME")}"
+        "${if code == 0 { "" } else { "!" }}${said.trim().replace(home, "HOME").replace(folder, "WORK")}"
     }
 }
 
@@ -142,5 +144,44 @@ test "mcp add: two at once can't both have names that clash" {
             assert said.contains("conflicts with \"o-ld\"")
         }
         assert !std.sys.Fs.read_text(file)?.contains("o_ld")
+    }
+}
+
+test "mcp add, remove and logout: --local means the project's file" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-home")?
+        defer { let _ = try home.close() }
+        let work = std.r#test.TempDir.with_prefix("serum-mcp-work")?
+        defer { let _ = try work.close() }
+        let (own, project) = (std.path.join(home.path(), "mcp.json"), std.path.join(work.path(), ".serum/mcp.json"))
+        let _ = mcp_says(["add", "mine", "--", "x"], home.path())?
+        let before = std.sys.Fs.read_text(own)?
+        let untrusted = "The project is not trusted, so WORK/.serum/mcp.json is ignored until you start serum in the project and trust it.\n"
+        let steps = [
+            (["remove", "-l", "ours"].to_vec(), "!No project MCP server named \"ours\" in WORK/.serum/mcp.json."),
+            (["add", "-l", "ours", "--", "node", "-l"].to_vec(), "Added project MCP server \"ours\" in WORK/.serum/mcp.json.\n${untrusted}Check it with: serum mcp list"),
+            (["add", "ours", "--local", "--url", "https://a.test"].to_vec(), "Replaced project MCP server \"ours\" in WORK/.serum/mcp.json.\n${untrusted}Check it with: serum mcp list. If it requires sign-in: serum mcp login --local ours"),
+            (["remove", "ours"].to_vec(), "!No global MCP server named \"ours\" in HOME/mcp.json. It is defined in WORK/.serum/mcp.json; use --local."),
+            (["remove", "mine", "-l"].to_vec(), "!No project MCP server named \"mine\" in WORK/.serum/mcp.json. It is defined in HOME/mcp.json; omit --local."),
+            // A server of your own with that name isn't the one that was added.
+            (["add", "both", "--url", "https://own.test"].to_vec(), "Added global MCP server \"both\" in HOME/mcp.json.\nCheck it with: serum mcp list. If it requires sign-in: serum mcp login both"),
+            (["add", "-l", "both", "--url", "https://project.test"].to_vec(), "Added project MCP server \"both\" in WORK/.serum/mcp.json.\n${untrusted}Check it with: serum mcp list. If it requires sign-in: serum mcp login --local both"),
+            (["logout", "--local", "both"].to_vec(), "!MCP server \"both\" is defined in HOME/mcp.json, and --local means the project's. WORK/.serum/mcp.json is ignored because the project is not trusted. Start serum in the project to trust it."),
+            (["remove", "--local", "both"].to_vec(), "Removed project MCP server \"both\" from WORK/.serum/mcp.json."),
+            (["remove", "both"].to_vec(), "Removed global MCP server \"both\" from HOME/mcp.json."),
+            (["logout", "ours"].to_vec(), "!No MCP server named \"ours\". WORK/.serum/mcp.json is ignored because the project is not trusted. Start serum in the project to trust it. Configured: mine."),
+        ]
+        for (args, want) in steps { std.test.assert_eq_str(std.text.join(args, " "), mcp_says(args, home.path(), work.path())?, want) }
+        std.test.assert_eq_str("project", json(std.sys.Fs.read_text(project)?).encode(), "{\"mcpServers\":{\"ours\":{\"url\":\"https://a.test\"}}}")
+
+        save_trust(home.path(), [TrustChange { folder: work.path().clone(), trusted: .Some(true) }])?
+        let trusted = [
+            (["logout", "-l", "mine"].to_vec(), "!MCP server \"mine\" is defined in HOME/mcp.json, not in the project; omit --local."),
+            (["logout", "-l", "ours"].to_vec(), "No stored credentials for MCP server \"ours\"."),
+            (["add", "-l", "more", "--", "x"].to_vec(), "Added project MCP server \"more\" in WORK/.serum/mcp.json.\nCheck it with: serum mcp list"),
+            (["remove", "-l", "more"].to_vec(), "Removed project MCP server \"more\" from WORK/.serum/mcp.json."),
+        ]
+        for (args, want) in trusted { std.test.assert_eq_str(std.text.join(args, " "), mcp_says(args, home.path(), work.path())?, want) }
+        std.test.assert_eq_str("own file", std.sys.Fs.read_text(own)?, before)
     }
 }
