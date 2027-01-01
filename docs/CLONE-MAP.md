@@ -674,7 +674,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a message changed during `message_start` or `message_update` stays as it was. In pi it is the run's own.
   - Different: a reply that a handler builds without a `stopReason` ends with `stop`. Pi leaves it out. Keys that pi
     doesn't know are dropped.
-  - Not here yet: the other events, turns added at `turn_end`, adding a
+  - 2027-01-01 · `turn_end` and `agent_before_settle` (pi `_dispatchTurnEndBoundary` and `_runBeforeSettleBoundary` in
+    `agent-session.ts`, `emitBoundary` in `extensions/runner.ts`, the checks of `SessionManager`): drafts of entries, previews of
+    the context, and one more reply. `boundaries_tests.blood` replays 39 runs of `fixtures/boundaries.ts` recorded from pi
+    1.12.0, and 78 more were compared side by side.
+  - Different: `sendUserMessage` in such a handler is in `pendingMessages` for the next handler already. In pi it may come later.
+  - Not here yet: the other events, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
     `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
@@ -924,9 +929,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/mcp_chat.blood`, `Fleet.reconnect` in `packages/mcp/fleet.blood`: **`/mcp` in the chat**, with
   `login`, `logout` and `reconnect`, from the command in pi's `extensions/mcp/index.ts`. A server's name can be left out when
   it is clear; otherwise the chat asks. Different on purpose:
-  - `/mcp` alone prints the list, in pi's order and words: those that need a sign-in first, then failed ones. Pi opens a menu.
+  - `/mcp logout` connects again at once, so the server is seen to need a sign-in. Pi only leaves the connection.
   - With `--no-mcp` it says that MCP is off. Pi has no such command then, and the model gets the text.
-  Not here yet: that menu, with turning servers on and off and choosing what offers their tools; `/mcp` over RPC.
+  Not here yet: `/mcp` over RPC.
+- 2027-01-01 · `packages/serum/mcp_menu.blood`, `Fleet.put` in `packages/mcp/fleet.blood`: **the menu of `/mcp`**, from
+  `manage` in pi's `extensions/mcp/index.ts` and `updateMcpServerConfig` in its `config.ts`. It turns servers on and off, also
+  for one trusted project, and changes how their tools are offered. `test_data/pi_server_changes.jsonl` has 188 files that
+  pi's own function changed or refused; Serum writes the same bytes. Different on purpose:
+  - A list shows how things were when it opened. Pi's redraws itself while it's open.
+  - Numbers in the file stay as they were typed. Pi makes `2.5` of `2.50`.
+  - A server that an extension registers with `enabled: false` isn't in the list. Pi lists it as disabled.
 - 2026-12-31 · `packages/ai/model_settings.blood`: sampling fields of a model, from pi's `api/simple-options.ts`
   (`resolveSamplingParams`) and `core/provider-composer.ts`. `test_data/pi_sampling.jsonl` holds 396 requests of pi's own.
   Different on purpose: a `stream` other than true is a mistake in `models.json`. pi sends it, can't read the answer, and
@@ -1123,7 +1135,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A name that clashes with another one (`a-b` and `a_b`) is refused. Pi writes it and complains when it reads the file.
   - An empty file counts as one without servers. Pi stops at it.
   - `--env` and `--header` without a name aren't shown again when they're wrong, as they may hold a key.
-  - `-l` for the project's file isn't there yet: serum doesn't read that file.
+  `-l` is there too, also for `login` and `logout`: it means the project's `.serum/mcp.json`. 16 more command lines said and
+  wrote the same as pi. Two hints are ours: after `add --local` the sign-in command has `--local` too, and for a project
+  that isn't trusted nobody is told to omit it. In pi both lead to a server of your own with the same name.
 - 2027-01-01, judging with a llama.cpp server: `packages/ai/llama_decisions.blood`, from pi's `api/llama-cpp-classify.ts`
   with much of it taken from pi-blood's `src/classify_llama.blood` (29ad5c4, MIT), and `LlamaModel.as_judge` in
   `packages/serum/llama.blood`, from `toPiClassifierModel` in pi's `extensions/llama/provider.ts`. 170 calls recorded from
@@ -1645,8 +1659,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi installs from an address with a password or token in it, keeps it in settings and prints it. Serum refuses
     it, for https also a name alone, which can be a token. What's in settings already is shown without it.
   - A package that can't be installed when a run starts is a warning, and the run goes on.
-  - Not there yet: themes of packages aren't loaded, and there's no
-    `serum config`.
+  - Not there yet: themes of packages aren't loaded.
 - 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
   Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
   Drafts and undo records share immutable payloads until the prompt is submitted.
@@ -1706,7 +1719,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `-p` and one message the answer is printed as it comes. pi waits for its end, as Serum does with several.
   - Different: in print mode the messages after one that failed aren't sent. pi sends them.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
-  - Not there yet: `--verbose`, `--tui-mode`, options of extensions and `serum config`.
+  - Not there yet: `--verbose`, `--tui-mode` and options of extensions.
 - 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
   as it was drawn last, or only the command that resumes it (`fullscreenExitOutput`), from pi's `tui-alt-screen.ts` and
   `interactive-mode.ts`. It isn't printed when the chat goes on with another session.
@@ -1743,3 +1756,21 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T3. Keep Serum's existing `/model provider/id:level` shorthand after checking
   for a literal model ID. Pi 1.12.0 searches when the full name has no exact match.
   The model picker also supports the same mouse gestures as Serum's other pickers.
+- 2027-01-01 · `packages/serum/program_status.blood`: **what the terminal is told**, from pi's `program-status-reporter.ts`, and
+  `program-status.ts` and `terminal.ts` of its `tui`, at `65caf26a5a`. Adapted from
+  [pi-blood's `program.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/program.blood) at `29ad5c4`. Blood's `terminal`
+  package writes the reports.
+  - Different: the app is `serum`, and the title begins with `Serum`.
+  - Different: of several open questions, Serum tells the one on the screen, which is the oldest. pi shows and tells the newest.
+  - Different: an answer to the support query counts however late it comes. pi ignores it once the terminal has said what it is.
+  - Different: what is asked before the chat starts, such as whether to trust a project, is only told with
+    `PI_PROGRAM_STATUS=1`. It's typed as a line, and the terminal's answer to the query would end up in it.
+- 2027-01-01 · `packages/serum/config_screen.blood` and `packages/serum/resources/switches.blood`: **`serum config`**, from pi's
+  `cli/config-selector.ts` and `components/config-selector.ts` in the npm package of 1.12.0. `pi_config.json` is what pi shows and
+  writes when each file of eight lists is changed three times.
+  - Different: a change for the user shows at once in the project's list. pi shows it there when it's opened again.
+  - Different: another program's changes to the same settings in the meantime stay. A file of settings that isn't JSON is left alone.
+  - Different: in a package whose list is empty (`"extensions": []`, so none is on), turning one file on leaves the others off.
+    pi writes only that file, which turns the others on too. Serum writes `"!**"` before it.
+  - Different: clicks and the wheel work, without a terminal it's refused, and there are no lines above and below.
+  - Not there yet: built-in extensions in the list. What pi has as those (MCP, code mode, tool search and llama.cpp) is part of Serum.

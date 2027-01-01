@@ -163,7 +163,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M136 | todo | /model searches the models whose providers have usable authentication | models.md:27, models.md:270 | ca/model-selector, ca/model-search, ca/model-registry | - |
+| M136 | matched | /model searches the models whose providers have usable authentication | models.md:27, models.md:270 | ca/model-selector, ca/model-search, ca/model-registry | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: a model whose key isn't set is left out, and is there once it is. serum/model_switch_tests "models: one whose key is gone is left out" |
 | M137 | todo | Ctrl+S in /model saves the highlighted model as the default for new sessions; a plain selection does not | models.md:27 | ca/model-selector, ca/suite/agent-session-model-extension | - |
 | M138 | todo | /thinking selects the thinking level, limited to levels the model supports; Ctrl+S saves the startup level | models.md:27 | ca/thinking-selector, ca/suite/agent-session-model-extension | - |
 | M139 | matched | Unsupported thinking levels are clamped to a supported one | models.md:128 | ca/suite/agent-session-model-extension, ai/sampling-options | serum/catalog_tests "effort" |
@@ -198,10 +198,10 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M159 | matched | A models.json entry connects Ollama, LM Studio, vLLM, SGLang or any OpenAI-, Anthropic- or Google-compatible server | models.md:45, models.md:37, models.md:5 | ca/model-registry, ai/stream | serum/models_file_tests "a new provider has the models it names", "only an address of the user's own" |
 | M160 | matched | Setting only baseUrl on a built-in provider routes it through a proxy and keeps its models and auth | models.md:45 | ca/model-registry | serum/models_file_tests "a file changes a known provider's models" |
-| M161 | todo | Opening /model reloads models.json without a restart | models.md:45 | ca/suite/regressions/6999-models-json-hot-reload, ca/model-registry | - |
-| M162 | matched | A broken models.json is reported once as a warning in every mode and does not stop Pi | - | ca/models-json-error-diagnostic | As C138: serum/startup_notes_tests |
+| M161 | matched | Opening /model reloads models.json without a restart | models.md:45 | ca/suite/regressions/6999-models-json-hot-reload, ca/model-registry | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: models that came and went while the chat was open |
+| M162 | matched | A broken models.json is reported once as a warning in every mode and does not stop Pi | - | ca/models-json-error-diagnostic | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: print, JSON, RPC and the list. In the chat of both, looked at by hand, once too. serum/models_file_tests "a broken models.json is told of once, whether there's a model or not" |
 | M163 | matched | Custom models stay hidden from /model until their credentials resolve | models.md:270 | ca/model-registry | serum/models_file_tests "a provider is there when its key can be" |
-| M164 | todo | If a compatible server rejects a request, the api type and compat fields in models.json adjust the request | models.md:282, models-configuration.md:216 | ca/model-registry, ai/compat-schema | - |
+| M164 | matched | If a compatible server rejects a request, the api type and compat fields in models.json adjust the request | models.md:282, models-configuration.md:216 | ca/model-registry, ai/compat-schema | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: 18 settings of `api` and `compat`, the same requests. ai/compat_tests |
 
 ## Models.json
 
@@ -436,10 +436,10 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M343 | matched | pi mcp add <name> -- <command> adds a stdio server and --url adds an HTTP server, to the user file by default | mcp.md:5, mcp.md:89 | ca/mcp-command | As C174 and C175: `serum/mcp_add_tests.blood` |
-| M344 | todo | pi mcp add --local or -l writes the project's .pi/mcp.json | mcp.md:5 | ca/mcp-command | - |
+| M344 | matched | pi mcp add --local or -l writes the project's .pi/mcp.json | mcp.md:5 | ca/mcp-command | `serum/mcp_add_tests.blood`, "--local means the project's file", and side by side with Pi 1.12.0 |
 | M345 | matched | pi mcp add --bearer-token-env-var sends a bearer token from an environment variable | mcp.md:5 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
 | M346 | matched | pi mcp add --env sets the server's environment | mcp.md:5 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
-| M347 | todo | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | The user's servers: `serum/mcp_add_tests.blood`. `--local` for a project's is missing (C181) |
+| M347 | matched | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | `serum/mcp_add_tests.blood`, "--local means the project's file", and side by side with Pi 1.12.0 |
 | M348 | matched | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M349 | matched | pi mcp list can print JSON | - | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M350 | matched | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | `.serum` and `~/.serum/agent`. serum/trust_tests "a project's MCP servers are only there with it" |
@@ -462,10 +462,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M365 | matched | /mcp lists servers with state, tool count, exposure and source, those needing attention first | mcp.md:89, mcp.md:5 | ca/mcp-manager-view | Serum: `serum/mcp_chat_tests.blood`. A printed list, where pi opens a menu |
-| M366 | todo | /mcp can reconnect, sign in or out, change exposure, and enable or disable a server | mcp.md:89 | - | Signing in and out and reconnecting: `serum/mcp_chat_tests.blood`. Changing exposure and turning servers on and off are missing |
-| M367 | todo | /mcp saves changes to the defining file without replacing other content | mcp.md:89 | ca/config-schemas | - |
-| M368 | todo | /mcp can enable or disable a user server for one trusted project | mcp.md:89 | - | - |
+| M365 | matched | /mcp lists servers with state, tool count, exposure and source, those needing attention first | mcp.md:89, mcp.md:5 | ca/mcp-manager-view | Serum: `serum/mcp_chat_tests.blood`. `serum/mcp_menu_tests.blood` for the menu |
+| M366 | matched | /mcp can reconnect, sign in or out, change exposure, and enable or disable a server | mcp.md:89 | - | `serum/mcp_menu_tests.blood`, `serum/mcp_chat_tests.blood`; side by side with Pi 1.12.0 in a terminal: turning off |
+| M367 | matched | /mcp saves changes to the defining file without replacing other content | mcp.md:89 | ca/config-schemas | `serum/mcp_menu_tests.blood`, "what /mcp saves is what pi saves, and the rest of the file stays": 188 changes by Pi's own function |
+| M368 | matched | /mcp can enable or disable a user server for one trusted project | mcp.md:89 | - | `serum/mcp_menu_tests.blood`, "the menu of /mcp turns a server off for one project, if that's trusted" |
 | M369 | todo | Outside the TUI /mcp prints status, and /mcp login, logout and reconnect act directly | mcp.md:89 | ca/suite/agent-session-mcp-oauth | The commands are there in the chat (M366), not over RPC yet |
 | M370 | matched | Servers connect in the background at session start; only direct-tool servers hold the first prompt, up to 10 seconds | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `only the first prompt waits for a server`, `a script waits for a server that is still starting` |
 | M371 | matched | A script's call to a tool of a connecting server waits for it, and a call to a failed server says why | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `mcp talk: a script waits for a server that is still starting` and `a script hears why a server doesn't come` |
@@ -562,23 +562,23 @@ See [README.md](README.md) for how to read and update a row.
 | M442 | matched | Requests carry the active branch, the system prompt, tool definitions and skill descriptions | how-pi-works.md:15 | ca/session-manager/build-context, ca/system-prompt | serum/run_session_tests "a run is saved, and --continue", "a run tells the model of the user's skills"; serum/system_prompt_tests |
 | M443 | matched | Full skill instructions load only on demand | how-pi-works.md:15 | ca/system-prompt | serum/run_session_tests "a run tells the model of the user's skills"; serum/system_prompt_tests |
 | M444 | matched | Prompt templates expand editor input before it becomes a message | how-pi-works.md:15 | ca/suite/agent-session-prompt | serum/run_session_tests "a run tells the model of the user's skills, and a prompt file replaces its name" |
-| M445 | todo | Sessions are JSONL files whose entries have IDs and parents, forming a tree | how-pi-works.md:25 | ca/session-manager/tree-traversal, ca/session-manager/file-operations | - |
-| M446 | todo | Continuing from an earlier entry makes a branch in the same file; forking copies history to a new file | how-pi-works.md:25 | ca/session-manager/tree-traversal, ca/agent-session-branching | - |
-| M447 | todo | Compaction adds a summary that replaces older messages in requests while the originals stay | how-pi-works.md:25 | ca/session-manager/build-context | - |
+| M445 | matched | Sessions are JSONL files whose entries have IDs and parents, forming a tree | how-pi-works.md:25 | ca/session-manager/tree-traversal, ca/session-manager/file-operations | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: the same entries with the same parents. sessions/session_tests "each entry follows the one before it", "going back starts a branch" |
+| M446 | matched | Continuing from an earlier entry makes a branch in the same file; forking copies history to a new file | how-pi-works.md:25 | ca/session-manager/tree-traversal, ca/agent-session-branching | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: a branch in the same file, and a fork that leaves the first file alone. sessions/session_tests "going back starts a branch"; sessions/file_tests "a fork copies the whole history into the new folder" |
+| M447 | matched | Compaction adds a summary that replaces older messages in requests while the originals stay | how-pi-works.md:25 | ca/session-manager/build-context | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: the next request starts with the summary, and the file only grew. sessions/context_tests "a summary replaces what came before the entries that were kept" |
 | M448 | todo | Pi runs in interactive, print, JSON and RPC modes, and in process through the SDK, over the same sessions | how-pi-works.md:33 | ca/print-mode, ca/rpc | - |
 | M449 | todo | Extensions register tools, commands, shortcuts, providers, event handlers, renderers and UI | how-pi-works.md:41 | ca/extensions-discovery | relies on running TypeScript |
 | M450 | todo | Skills, prompt templates and themes are loaded as resources and can be shipped in packages through npm or git | how-pi-works.md:41 | ca/resource-loader | - |
 | M451 | matched | Project trust is resolved before project settings and resources load | how-pi-works.md:47 | ca/settings-manager | Except `sessionDir`, as in C451. serum/trust_tests "a conversation has the project's files only with it" |
-| M452 | todo | Enabled tools run with the operating-system permissions of the Pi process | how-pi-works.md:47 | - | - |
+| M452 | matched | Enabled tools run with the operating-system permissions of the Pi process | how-pi-works.md:47 | - | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: bash has the user's ID and umask, and can't read a file the user can't |
 
 ## System prompt
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M453 | todo | The prompt lists active tools with their snippets and guidelines, without duplicates, and leaves hidden tools out | how-pi-works.md:15 | ca/system-prompt, ca/tool-system-prompt-contributions | - |
+| M453 | matched | The prompt lists active tools with their snippets and guidelines, without duplicates, and leaves hidden tools out | how-pi-works.md:15 | ca/system-prompt, ca/tool-system-prompt-contributions | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: a guideline given twice is there once, and a tool that is off has no line. serum/system_prompt_tests |
 | M454 | matched | The prompt names the current model and is patched, not resent, after a model switch | - | ca/system-prompt, ca/system-prompt-updates | Serum: `the prompt goes out once, and later only what changed`, and 3,000 random changes against pi |
 | M455 | matched | Prompt and tools are recorded once per session and reused on resume; changes are appended as patches | - | ca/system-prompt-updates, ai/system-message-replay | Serum: `the prompt goes out once, and later only what changed`, `a conversation that is nearly full is shortened after the reply` |
-| M456 | todo | A forced system prompt is sent exactly and never recorded | - | ca/system-prompt, ca/system-prompt-updates | - |
+| M456 | matched | A forced system prompt is sent exactly and never recorded | - | ca/system-prompt, ca/system-prompt-updates | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: sent to the byte, not in the file, and gone from the next request. serum/extension_events_tests "extensions: what the model is told changes for one run, and the tools stay as they were set" |
 
 ## Streaming apis
 
@@ -615,7 +615,7 @@ See [README.md](README.md) for how to read and update a row.
 | M480 | todo | xhigh works on supporting models and fails on others when called directly | models.md:114 | ai/xhigh | live test |
 | M481 | matched | Claude can think between tool calls | - | ai/interleaved-thinking | ai/anthropic_tests "requests, events and replies"; not tried live |
 | M482 | matched | Mistral uses prompt_mode or reasoning_effort depending on the model | - | ai/mistral-reasoning-mode | Serum: `ai/mistral_tests.blood` |
-| M483 | todo | Thinking and its signature are replayed to the same model across turns | - | ai/openai-completions-reasoning, ai/openai-completions-reasoning-details, ai/openai-completions-reasoning-opaque, ai/bedrock-redacted-reasoning, ai/google-thinking-signature, ai/google-shared-signed-empty-blocks, ai/openai-reasoning-replay-e2e, ai/radius-thinking-replay-e2e | two are live |
+| M483 | matched | Thinking and its signature are replayed to the same model across turns | - | ai/openai-completions-reasoning, ai/openai-completions-reasoning-details, ai/openai-completions-reasoning-opaque, ai/bedrock-redacted-reasoning, ai/google-thinking-signature, ai/google-shared-signed-empty-blocks, ai/openai-reasoning-replay-e2e, ai/radius-thinking-replay-e2e | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: after a tool and in a resumed session. For the other APIs "requests, events and replies are pi's" in ai/anthropic_tests, responses_tests, google_tests and bedrock_tests. two are live |
 | M484 | todo | Pi can show when a provider dropped reasoning from the context, with the reason | - | ca/interactive-mode-assistant-diagnostics, ai/openai-responses-input-transformations | - |
 
 ## Conversation replay
