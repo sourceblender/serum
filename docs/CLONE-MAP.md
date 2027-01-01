@@ -1072,8 +1072,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01, the login of a model provider for an MCP server (`auth.provider`): `packages/serum/mcp_provider_key.blood`,
   from `runtime.ts` and `cli.ts` in pi's `extensions/mcp`. Nine ways to have a key, or not to have one, sent the same
   headers with pi 1.12.0 and here, also when the key changed between two calls.
-  - Different: when the server turns the key down, serum names `serum auth login <provider>`. Pi names `/login`, which
-    the chat here doesn't have yet.
+  - Different: when the server turns the key down, serum names `serum auth login <provider>`, which works everywhere. Pi names
+    `/login`.
+- 2027-01-01 · `/login` and `/logout` in the chat: `packages/serum/chat_login.blood`, from pi's
+  `modes/interactive/interactive-mode.ts` and `core/provider-matching.ts`. They ask with the panel that extensions ask with, and
+  save with the code of `serum auth`. In a real terminal the same answers left the same key in `auth.json` as in pi 1.12.0, next
+  to our own `origins`.
+  - Different: a key isn't shown while it's typed, only how many characters there are. Pi shows it.
+  - Different: pi opens its list with what was typed as the search, and one can go on typing. Here it narrows the list.
+  - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
+  - Different: pi also starts without a model, and picks one after the first login. Serum's chat needs one to start, so the
+    first login is `serum auth login`.
+  - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
+  - Not here yet: the providers' state in the list, logins that extensions bring, and completing a provider's name.
 - 2027-01-01, `serum mcp add` and `remove`: `packages/serum/mcp_add.blood` and `JsonFile.set_within`, from `cli.ts` and
   `config.ts` in pi's `extensions/mcp`. Forty command lines and files wrote the same bytes with pi 1.12.0 and here,
   tabs included, apart from these differences:

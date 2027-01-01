@@ -42,7 +42,7 @@ See [README.md](README.md) for how to read and update a row.
 | C22 | todo | Typing `/` searches available commands, including those added by prompt templates, skills and extensions. | usage.md:44 | - | - |
 | C23 | todo | `/model` or Ctrl+L opens the model selector. | usage.md:44, quickstart.md:56 | - | - |
 | C24 | todo | `/thinking` picks a reasoning level and Shift+Tab cycles the supported ones. | usage.md:44 | - | - |
-| C25 | todo | `/login` connects a subscription or stores an API key, and `/logout` removes provider access. | usage.md:44, quickstart.md:56 | - | Needs a provider account |
+| C25 | matched | `/login` connects a subscription or stores an API key, and `/logout` removes provider access. | usage.md:44, quickstart.md:56 | - | `serum/chat_login_tests.blood`, and both programs in a real terminal with the same answers. A real account is still to be tried (M41) |
 | C26 | todo | `/settings` changes common preferences. | usage.md:44, configuration.md:7 | ca/settings-selector, ca/settings-submenu | Three editor preferences in the paired /settings PTY run. Other settings and submenus remain open. |
 | C27 | todo | `/reload` applies manual changes to settings, keybindings, instructions and resources. | configuration.md:7 | ca/settings-manager, ca/suite/regressions/2753-reload-stale-resource-settings | Stated in the configuration.md introduction, above its first heading |
 | C28 | todo | `/new`, `/resume`, `/name` and `/session` start, open, name and describe a session. | usage.md:55, quickstart.md:90 | - | - |
