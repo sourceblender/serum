@@ -69,7 +69,10 @@ static JSValue read_all(JSContext *ctx, const char *path) {
     }
     close(fd);
     if (why) { free(data); return refuse(ctx, why); }
-    return JS_NewArrayBuffer(ctx, (uint8_t *)data, len, 0, resize, NULL, false);
+    JSValue out = JS_NewArrayBuffer(ctx, (uint8_t *)data, len, 0, resize, NULL, false);
+    /* Without memory for the object around them, the bytes are still ours. */
+    if (JS_IsException(out)) free(data);
+    return out;
 }
 
 static JSValue write_all(JSContext *ctx, const char *path, JSValueConst bytes, const char *flag, int mode) {
@@ -87,6 +90,14 @@ static JSValue write_all(JSContext *ctx, const char *path, JSValueConst bytes, c
     return why ? refuse(ctx, why) : JS_UNDEFINED;
 }
 
+/* Puts `value` at `i` of the array `out`. Without memory for it `out` becomes the exception, and stays that. */
+static void put(JSContext *ctx, JSValue *out, uint32_t i, JSValue value) {
+    if (!JS_IsException(*out) && !JS_IsException(value) && JS_SetPropertyUint32(ctx, *out, i, value) >= 0) return;
+    if (JS_IsException(*out)) JS_FreeValue(ctx, value);
+    JS_FreeValue(ctx, *out);
+    *out = JS_EXCEPTION;
+}
+
 static JSValue stat_of(JSContext *ctx, const struct stat *st) {
 #ifdef __APPLE__
 #define AT(x) ((double)st->st_##x##timespec.tv_sec * 1000 + (double)st->st_##x##timespec.tv_nsec / 1e6)
@@ -99,7 +110,7 @@ static JSValue stat_of(JSContext *ctx, const struct stat *st) {
         (double)st->st_blksize, (double)st->st_ino, (double)st->st_size, (double)st->st_blocks, AT(a), AT(m), AT(c), born };
 #undef AT
     JSValue out = JS_NewArray(ctx);
-    for (uint32_t i = 0; i < sizeof all / sizeof *all; i++) JS_SetPropertyUint32(ctx, out, i, JS_NewFloat64(ctx, all[i]));
+    for (uint32_t i = 0; i < sizeof all / sizeof *all; i++) put(ctx, &out, i, JS_NewFloat64(ctx, all[i]));
     return out;
 }
 
@@ -117,9 +128,10 @@ static JSValue list(JSContext *ctx, const char *path) {
         char kind = S_ISREG(m) ? 'f' : S_ISDIR(m) ? 'd' : S_ISLNK(m) ? 'l' : S_ISFIFO(m) ? 'p' : S_ISSOCK(m) ? 's' : S_ISCHR(m) ? 'c' : S_ISBLK(m) ? 'b' : '?';
         char text[sizeof e->d_name + 2];
         int len = snprintf(text, sizeof text, "%c%s", kind, e->d_name);
-        JS_SetPropertyUint32(ctx, out, n++, JS_NewStringLen(ctx, text, (size_t)len));
+        put(ctx, &out, n++, JS_NewStringLen(ctx, text, (size_t)len));
+        if (JS_IsException(out)) break;
     }
-    int why = errno;
+    int why = e ? 0 : errno;
     closedir(dir);
     if (why) { JS_FreeValue(ctx, out); return refuse(ctx, why); }
     return out;
@@ -128,7 +140,7 @@ static JSValue list(JSContext *ctx, const char *path) {
 static JSValue environment(JSContext *ctx) {
     JSValue out = JS_NewArray(ctx);
     uint32_t n = 0;
-    for (char **at = environ; at && *at; at++) JS_SetPropertyUint32(ctx, out, n++, JS_NewString(ctx, *at));
+    for (char **at = environ; at && *at && !JS_IsException(out); at++) put(ctx, &out, n++, JS_NewString(ctx, *at));
     return out;
 }
 
@@ -137,7 +149,7 @@ static JSValue machine(JSContext *ctx) {
     if (uname(&u) < 0) return refuse(ctx, errno);
     const char *all[] = { u.sysname, u.release, u.machine, u.nodename };
     JSValue out = JS_NewArray(ctx);
-    for (uint32_t i = 0; i < 4; i++) JS_SetPropertyUint32(ctx, out, i, JS_NewString(ctx, all[i]));
+    for (uint32_t i = 0; i < 4; i++) put(ctx, &out, i, JS_NewString(ctx, all[i]));
     return out;
 }
 

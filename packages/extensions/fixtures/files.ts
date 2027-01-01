@@ -24,6 +24,7 @@ export default function (pi: ExtensionAPI) {
 			lines.push(fs.readdirSync(folder, { withFileTypes: true }).map((entry) => `${entry.name}:${entry.isDirectory()}`).join());
 			for (const run of [() => fs.readFileSync(folder), () => fs.rmdirSync(join(folder, "a")), () => fs.readFileSync(join(folder, "pipe")), () => fs.readFileSync("/dev/zero"), () => (fs as any).watch(folder)])
 				try { lines.push(`read ${run()?.length} bytes`); } catch (error: any) { lines.push(error.message.replaceAll(folder, "")); }
+			for (const to of ["a/note.txt", "copy"]) { fs.copyFileSync(join(folder, "a/note.txt"), join(folder, to)); lines.push(fs.statSync(join(folder, to)).size); }
 			fs.rmSync(join(folder, "a"), { recursive: true });
 			lines.push(fs.existsSync(join(folder, "a")));
 			return { content: [{ type: "text", text: lines.join("\n") }], details: {} };
