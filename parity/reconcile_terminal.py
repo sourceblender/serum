@@ -146,7 +146,9 @@ def exercise(kind, binary, output):
             self.end_headers()
             deltas = [({"content": "fixture answer"}, None), ({}, "stop")]
             if "wheel fixture" in str(body["messages"][-1]):
-                answer = "\n".join(f"wheel-row-{i:02}" for i in range(1, 46))
+                # Every row changes across its first eight cells so differential
+                # redraws still emit a detectable marker when the scrollbar appears.
+                answer = "\n".join(chr(65 + i % 26) * 8 + f" wheel-row-{i:02}" for i in range(1, 46))
                 deltas = [({"content": answer}, None), ({}, "stop")]
             if not release.is_set():
                 if body["messages"][-1]["role"] == "user":
@@ -420,7 +422,7 @@ export default function (pi: any) {
             for row in (2, 27):
                 start_at = len(trace)
                 send(fd, f"\x1b[<64;4;{row}M".encode(), trace)
-                assert b"wheel-row-" in trace[start_at:], (kind, "wheel fallback", row)
+                assert any(bytes([c]) * 8 in trace[start_at:] for c in range(65, 91)), (kind, "wheel fallback", row)
             print(kind, "title and footer wheel fallback pass")
             finish(pid, fd)
             traces["wheel"] = trace
