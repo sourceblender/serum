@@ -1,0 +1,168 @@
+/// Pictures in the terminal: the Kitty and iTerm2 protocols, how many cells a picture takes, and what stands for one that
+/// can't be shown (pi `packages/tui/src/terminal-image.ts`, adapted from pi-blood's `term_image.blood`).
+namespace serum
+
+/// How a terminal takes pictures.
+@derive(Copy, Eq)
+enum PictureProtocol { None, Kitty, ITerm2 }
+
+/// How many pixels a cell of the terminal has.
+@derive(Copy, Eq)
+struct CellPixels { width: u64 = 9, height: u64 = 18 }
+
+/// The longest piece of data in one Kitty command.
+const KITTY_CHUNK: u64 = 4096
+
+/// Some terminals read larger ones as 0.
+const MAX_PICTURE_ID: u64 = 2147483647
+
+/// The picture goes, with its data.
+fn forget_picture(id: u64) -> str { "\x1b_Ga=d,d=I,i=$id,q=2\x1b\\" }
+
+/// All pictures go, with their data.
+const FORGET_PICTURES: str = "\x1b_Ga=d,d=A,q=2\x1b\\"
+
+/// No picture is shown any more. What was sent stays in the terminal.
+const HIDE_PICTURES: str = "\x1b_Ga=d,d=a,q=2\x1b\\"
+
+/// A picture, or the part of it that's in view, at its place on the screen.
+@derive(Copy, Eq)
+struct PlacedPicture {
+    id: u64,
+    /// The cells of the whole picture.
+    columns: u64,
+    rows: u64,
+    /// Its pixels from top to bottom.
+    height: u64,
+    /// Rows above the view.
+    hidden: u64 = 0,
+    visible: u64,
+    /// Where it starts on the screen, from 0.
+    row: u64 = 0,
+    column: u64 = 0,
+}
+
+/// What Kitty is told about size and part. The cursor stays where it is.
+fn PlacedPicture.controls(p: PlacedPicture) -> str {
+    if p.hidden == 0 && p.visible >= p.rows { return "C=1,c=${p.columns},r=${p.rows},i=${p.id}" }
+    let top = p.height * p.hidden / p.rows
+    let bottom = (p.height * (p.hidden + p.visible) + p.rows - 1) / p.rows
+    let height = std.num.max<u64>(1, std.num.min<u64>(p.height, bottom) - top)
+    "C=1,c=${p.columns},i=${p.id},y=$top,h=$height,r=${p.visible}"
+}
+
+/// Sends the picture and shows it. `png` is base64.
+fn PlacedPicture.upload(p: PlacedPicture, png: str) -> str {
+    let out = "\x1b_Ga=T,f=100,q=2,${p.controls()}"
+    if png.len() <= KITTY_CHUNK {
+        out.push(";$png\x1b\\")
+        return out
+    }
+    let at: u64 = 0
+    while at < png.len() {
+        let end = std.num.min<u64>(at + KITTY_CHUNK, png.len())
+        out.push(if at == 0 { ",m=1;" } else if end == png.len() { "\x1b_Gm=0;" } else { "\x1b_Gm=1;" })
+        out.push(png[at..end])
+        out.push("\x1b\\")
+        at = end
+    }
+    out
+}
+
+/// Shows a picture the terminal has already.
+fn PlacedPicture.show_again(p: PlacedPicture) -> str { "\x1b_Ga=p,q=2,${p.controls()}\x1b\\" }
+
+/// A picture for iTerm2, `columns` wide. The cursor moves on. `size` is that of the file, `data` is base64.
+fn iterm2_picture(data: str, size: u64, columns: u64) -> str {
+    "\x1b]1337;File=inline=1;size=$size;width=$columns;height=auto:$data\x07"
+}
+
+/// The count of cells that stretches the picture less: `upper` or one fewer.
+fn less_distorted(upper: u64, ideal: f64) -> u64 {
+    if upper <= 1 { return upper }
+    let lower = upper - 1
+    let up = std.f64.max(upper.to_f64() / ideal, ideal / upper.to_f64())
+    let down = std.f64.max(lower.to_f64() / ideal, ideal / lower.to_f64())
+    if down < up { lower } else { upper }
+}
+
+fn whole_cells(count: f64) -> u64 { std.num.max<u64>(1, std.f64.ceil(count).to_u64()) }
+
+/// Columns and rows for a picture of `size` pixels. With `is_exact` they keep its proportions rather than cover all of it.
+fn picture_cells(size: (u64, u64), max_columns: u64, max_rows: u64, cell: CellPixels, is_exact: bool) -> (u64, u64) {
+    let most = std.num.max<u64>(1, max_columns)
+    let most_rows = std.num.max<u64>(1, max_rows)
+    let (w, h) = (std.num.max<u64>(1, size.0).to_f64(), std.num.max<u64>(1, size.1).to_f64())
+    let (cw, ch) = (cell.width.to_f64(), cell.height.to_f64())
+    let (by_width, by_height) = (most.to_f64() * cw / w, most_rows.to_f64() * ch / h)
+    let scale = std.f64.min(by_width, by_height)
+    let columns = std.num.min<u64>(most, whole_cells(w * scale / cw))
+    let rows = std.num.min<u64>(most_rows, whole_cells(h * scale / ch))
+    if !is_exact { return (columns, rows) }
+    if by_width <= by_height { (columns, less_distorted(rows, columns.to_f64() * cw * h / (w * ch))) }
+    else { (less_distorted(columns, rows.to_f64() * ch * w / (h * cw)), rows) }
+}
+
+/// The most rows for a picture of `columns`: as high as it is wide.
+fn square_rows(columns: u64, cell: CellPixels) -> u64 {
+    std.num.max<u64>(1, (columns * cell.width + cell.height - 1) / cell.height)
+}
+
+/// What is shown where a picture can't be.
+fn picture_label(mime_type: str, size: Option<(u64, u64)>) -> str {
+    let pixels = if size is .Some((width, height)) { " ${width}x$height" } else { "" }
+    "[Image: [$mime_type]$pixels]"
+}
+
+/// The pixels of a cell from the answer to `CSI 16 t`, which is `CSI 6 ; height ; width t`.
+fn cell_answer(input: str) -> Option<CellPixels> {
+    if !input.starts_with("\x1b[6;") || !input.ends_with("t") { return .None }
+    let parts = input[4..input.len() - 1].clone().split(";")
+    if parts.len() != 2 { return .None }
+    let height = std.num.parse_u64(parts[0]) ?? 0
+    let width = std.num.parse_u64(parts[1]) ?? 0
+    if width == 0 || height == 0 || width > 1000 || height > 1000 { .None } else { .Some(CellPixels { width, height }) }
+}
+
+/// A picture that a component of an extension drew, for Kitty.
+struct DrawnPicture {
+    /// What stands on the line before and after it.
+    before: str,
+    after: str,
+    columns: u64,
+    rows: u64,
+    /// Base64, as the extension gave it.
+    data: str,
+}
+
+/// The picture in a line of an extension. Of its commands only the size and the data are taken: the rest is never sent.
+fn drawn_picture(line: str) -> Option<DrawnPicture> {
+    let start = line.find("\x1b_G") ?? return .None
+    let data: str = ""
+    let (columns, rows) = (0u64, 0u64)
+    let at = start
+    loop {
+        if !line[at..line.len()].starts_with("\x1b_G") { return .None }
+        let split = line.find_from(";", at) ?? return .None
+        let end = line.find_from("\x1b\\", at + 3) ?? return .None
+        if split > end { return .None }
+        let goes_on = false
+        for control in line[at + 3..split].clone().split(",") {
+            let parts = control.split("=")
+            if parts.len() != 2 { return .None }
+            match parts[0] {
+                "a" if parts[1] != "T" => return .None,
+                "f" if parts[1] != "100" => return .None,
+                "c" => columns = std.num.parse_u64(parts[1]) ?? 0,
+                "r" => rows = std.num.parse_u64(parts[1]) ?? 0,
+                "m" => goes_on = parts[1] == "1",
+                _ => (),
+            }
+        }
+        data.push(line[split + 1..end])
+        at = end + 2
+        if !goes_on { break }
+    }
+    if columns == 0 || rows == 0 || columns > 1000 || rows > 1000 { return .None }
+    .Some(DrawnPicture { before: line[0..start].clone(), after: line[at..line.len()].clone(), columns, rows, data })
+}
