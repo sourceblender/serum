@@ -506,6 +506,9 @@ too, like `serializeConversation` and `getAgentDir`. whatever isn't there yet sa
 `ctx.getContextUsage()` says how full the model's window is: `{ tokens, contextWindow, percent }`. right after a compaction
 `tokens` is `null`, until the model has answered.
 
+`ctx.getSystemPrompt()` is what the model is told right now. In a command, `ctx.getSystemPromptOptions()` has the parts
+it's made of. Change them there and it stays that way until other tools are switched on or off.
+
 `ctx.sessionManager` reads the conversation, and `pi.appendEntry("my-notes", { any: "data" })` keeps something in it that
 the model doesn't see. it's still there when you go on with the conversation later.
 
