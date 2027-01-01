@@ -340,6 +340,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Entries without an ID, or that aren't objects, are left out of the tree. Parents that form a circle end
     the branch, where pi never returns.
   - A line nested deeper than 256 levels counts as damaged.
+- 2027-01-01 · `packages/extensions/components_tests.blood`, **pi's own tests of its components, run as extensions**: 320 cases of
+  `packages/tui/test` at `65caf26a5a` with other imports, in `fixtures/pi_tui/`. Each file says which cases it leaves out.
+  - Different: T202. Ctrl+W and Alt+D in `Input` take one character of a Chinese, Japanese or Thai word, for want of a dictionary.
+  - Different: pi's screens don't listen for the end of the program in the VM. Serum puts the terminal back in order.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
@@ -1701,10 +1705,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
   confirmations. Serum keeps No as the default and requires the Yes label to be visible
   before a mouse click can accept it. Hidden answer fields expose no cursor targets.
-- 2027-01-01 · `packages/extensions/components_tests.blood`, **pi's own tests of its components, run as extensions**: 320 cases of
-  `packages/tui/test` at `65caf26a5a` with other imports, in `fixtures/pi_tui/`. Each file says which cases it leaves out.
-  - Different: T202. Ctrl+W and Alt+D in `Input` take one character of a Chinese, Japanese or Thai word, for want of a dictionary.
-  - Different: pi's screens don't listen for the end of the program in the VM. Serum puts the terminal back in order.
+- 2027-01-01 · `packages/serum/terminal_abilities.blood`: **what the terminal can show**, from pi's `tui/terminal-image.ts` at
+  `65caf26a5a`. Adapted from [pi-blood's `term_image.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/term_image.blood) at
+  `29ad5c4`. It decides on links instead of Blood's `terminal` package, so `FORCE_HYPERLINK` no longer counts.
+  - Different: a terminal that answers that it has all colors gets them, also if its variables don't say so, such as over SSH.
+    pi only goes by the variables. `terminal.trueColor` and `PI_TRUE_COLOR` still turn them off.
+  - Different: `NO_COLOR` and `TERM=dumb` stay without colors.
+  - Not there yet: pictures. `terminal.images`, `terminal.showImages`, `terminal.imageWidthCells` and `PI_IMAGE_PROTOCOL` are
+    read for them.
 - 2027-01-01 · `packages/environ`: `--agent-dir` and `--offline`, from pi's `cli/agent-dir-arg.ts` and `main.ts` in 1.12.0. Like
   in pi they set environment variables, so the programs that Serum starts follow them. Blood can't set one, so a few lines
   of C call `setenv` before anything else runs.
