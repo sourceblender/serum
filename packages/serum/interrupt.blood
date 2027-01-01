@@ -20,6 +20,11 @@ linear struct Interrupt {
     stopped: bool = false,
     /// An extension did that. It ends only the run that goes on, not those after it.
     by_extension: bool = false,
+    /// What the user types meanwhile, when somebody listens to that.
+    typed: Option<std.sync.Shared<std.sync.Mutex<Vec<Typed>>>> = .None,
+    /// How long it goes on once `asked` is cancelled, and since when it is.
+    grace: u64 = 0,
+    asked_at: Option<u64> = .None,
 }
 
 /// What stops a run.
@@ -43,12 +48,32 @@ fn Interrupt.for_token(move token: std.tasks.CancelToken) -> Interrupt {
     Interrupt { watcher: .None, asked: .Some(move token), run: std.tasks.CancelSource.new(), got: .None }
 }
 
+/// From here on it also brings what somebody else puts into `typed`.
+fn Interrupt.hear(mut i: Interrupt, move typed: std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) {
+    let before = std.mem.replace(mut i.typed, .Some(move typed))
+    if move before is .Some(open) { std.sync.Shared.release_mutex(move open) }
+}
+
+fn Interrupt.next_typed(i: Interrupt) -> Option<Typed> {
+    let .Some(typed) = i.typed else { return .None }
+    typed.with_mutex { all => (try all.remove(0)).ok() }
+}
+
+/// For work that a stop of the run leaves alone, unless it takes longer than a run may take to end.
+fn Interrupt.patient(i: Interrupt) -> Interrupt {
+    Interrupt { watcher: .None, asked: .Some(i.token()), run: std.tasks.CancelSource.new(), got: .None, grace: STOP_GRACE_NS }
+}
+
 /// Cancels the run at the first signal. Exits at the second, or when the run doesn't finish in time.
 fn Interrupt.look(mut i: Interrupt) needs { std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
     let now = std.sys.Clock.now()
     if i.asked is .Some(token) && !i.stopped && token.is_cancelled() {
-        i.stopped = true
-        i.run.cancel()
+        let since = i.asked_at ?? now
+        i.asked_at = .Some(since)
+        if now - since >= i.grace {
+            i.stopped = true
+            i.run.cancel()
+        }
     }
     let .Some(watcher) = i.watcher else { return }
     let arrived = std.sys.Signals.try_recv(watcher) catch { std.sys.IoError { .. } => .None }
@@ -109,7 +134,8 @@ fn Interrupt.wait(mut i: Interrupt, ms: u64) -> bool needs { std.sys.Clock, std.
 
 /// Stops watching. The exit code to use when a signal ended the run.
 fn Interrupt.close(move i: Interrupt) -> Option<u8> needs { std.sys.Signals } fails { std.sys.IoError } {
-    let Interrupt { watcher, asked: _, run, got, stopped: _, by_extension: _ } = move i
+    let Interrupt { watcher, asked: _, run, got, stopped: _, by_extension: _, typed, grace: _, asked_at: _ } = move i
+    if move typed is .Some(open) { std.sync.Shared.release_mutex(move open) }
     std.tasks.CancelSource.close(move run)
     match move watcher {
         .Some(open) => std.sys.Signals.close(move open)?,
