@@ -723,6 +723,9 @@ they're listed in `packages` in `~/.serum/agent/settings.json`. with `-l` it's t
 which has to be a project you trust. npm and git do the work, so you need them installed. to use pnpm or Bun, set
 `"npmCommand": ["pnpm"]`.
 
+an address with a password or token in it is refused, since settings and messages would show it. for a private repository,
+set up a git credential helper, or use ssh: `serum install git:git@github.com:me/kit`.
+
 **a package runs with everything you can do**, and npm runs its install scripts. read it first.
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
