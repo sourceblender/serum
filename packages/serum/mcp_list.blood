@@ -45,7 +45,7 @@ struct ServerList {
     note: str = "",
 }
 
-pub fn run_mcp(command: McpCommand) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn run_mcp(command: McpCommand) -> u8 needs { serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let McpCommand.List(args) = command
     let .Some(home) = agent_dir() else {
         std.sys.Stdio.eprintln("serum: there is no home folder to read mcp.json from")
@@ -100,7 +100,7 @@ fn users_servers(home: str) -> serum.mcp.Servers needs { std.sys.Fs } {
 }
 
 /// Connects to all of them at the same time, so one slow server costs no more than itself. Ctrl+C stops them all.
-fn try_servers(servers: Vec<serum.mcp.Server>, folder: str, mut interrupt: Interrupt) -> Vec<ServerReport> needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+fn try_servers(servers: Vec<serum.mcp.Server>, folder: str, mut interrupt: Interrupt) -> Vec<ServerReport> needs { serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
     let environment = std.sys.Env.vars()
     let reports: Vec<ServerReport> = []
     let run = interrupt.run.share()
@@ -133,7 +133,7 @@ fn try_servers(servers: Vec<serum.mcp.Server>, folder: str, mut interrupt: Inter
     reports
 }
 
-fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> ServerReport needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> ServerReport needs { serum.mcp.Web, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let (transport, auth_provider) = match server.reach {
         .Program { command, args, .. } => ("$command ${std.text.join(args, " ")}".trim(), ""),
         .Address { url, provider, .. } => (url.clone(), provider.clone()),
@@ -152,18 +152,13 @@ fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)
         return report
     }
     report.state = "failed"
-    if server.reach is .Address { .. } {
-        report.error = "Serum can't talk to servers at an address yet."
-        return report
-    }
-    let launch = serum.mcp.launch_of(server, folder, environment, signal) catch {
-        serum.mcp.Unfilled { why } => {
-            report.error = why
-            return report
-        }
-    }
-    let c = serum.mcp.connect(launch, server.timeout_ms, server.stateless, signal) catch {
-        serum.mcp.Failed { why, .. } => {
+    let c = reach_server(server, folder, environment, signal) catch {
+        serum.mcp.Failed { reason, why, .. } => {
+            if reason == serum.mcp.Reason.SignIn {
+                report.state = "needs-auth"
+                report.error = "$why. Serum can't do that yet, but a key can go into its headers in ${server.file}"
+                return report
+            }
             report.error = why
             return report
         }
@@ -188,6 +183,20 @@ fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)
     report
 }
 
+fn reach_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> serum.mcp.Connection needs { serum.mcp.Web, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { serum.mcp.Failed } {
+    try {
+        if server.reach is .Address { .. } {
+            let site = serum.mcp.site_of(server, environment, signal)?
+            serum.mcp.connect_to(site, folder, server.timeout_ms, server.stateless, signal)?
+        } else {
+            serum.mcp.connect(serum.mcp.launch_of(server, folder, environment, signal)?, server.timeout_ms, server.stateless, signal)?
+        }
+    } catch {
+        serum.mcp.Unfilled { why } => fail serum.mcp.Failed { reason: serum.mcp.Reason.Broken, why },
+        serum.mcp.Failed { reason, why, is_passing } => fail serum.mcp.Failed { reason, why, is_passing },
+    }
+}
+
 fn server_listing(list: ServerList, file: str) -> str {
     let out = ""
     if list.servers.is_empty() && list.errors.is_empty() {
@@ -195,7 +204,11 @@ fn server_listing(list: ServerList, file: str) -> str {
     }
     for report in list.servers {
         let count = report.tools.len()
-        let state = if report.state == "connected" { "connected, $count tool${if count == 1 { "" } else { "s" }}" } else { report.state.clone() }
+        let state = match report.state {
+            "connected" => "connected, $count tool${if count == 1 { "" } else { "s" }}",
+            "needs-auth" => "needs sign-in",
+            other => other.clone(),
+        }
         out.push("${report.name}: $state (${report.exposure}, ${report.scope})\n  ${report.transport}\n")
         if !report.changed_in.is_empty() {
             out.push("  project override: ${report.changed_in}\n")

@@ -1,0 +1,112 @@
+/// Reading server-sent events (pi `consumeSseStream`). Adapted from pi-blood's `mcp_sse.blood`, see
+/// docs/CLONE-MAP.md. Blood's own reader stops at 1 MiB a line, which the result of a tool can pass.
+namespace serum.mcp
+
+struct StreamEvent {
+    /// Empty when it has none, which means a message.
+    kind: str = "",
+    data: str,
+}
+
+struct TooLongEvent {}
+
+struct StreamEvents {
+    /// More bytes than this in one event are too many.
+    longest: u64,
+    line: std.bytes.Bytes = std.bytes.Bytes.new(),
+    data: Vec<str> = [],
+    size: u64 = 0,
+    kind: str = "",
+    /// The last id of the stream, for asking for the rest of it.
+    last_id: str = "",
+    /// How long the server wants us to wait before that.
+    retry_ms: Option<u64> = Option.None,
+    after_cr: bool = false,
+    has_started: bool = false,
+}
+
+/// The events that `chunk` completes. A line ends with CR, LF or both.
+fn StreamEvents.feed(mut e: StreamEvents, chunk: [u8]) -> Vec<StreamEvent> fails { TooLongEvent } {
+    let out: Vec<StreamEvent> = []
+    let at: u64 = 0
+    while at < chunk.len() {
+        if e.after_cr {
+            e.after_cr = false
+            if chunk[at] == '\n' {
+                at += 1
+                continue
+            }
+        }
+        let end = std.bytes.find_byte2(chunk, at, chunk.len(), '\r', '\n')
+        if e.line.len() + (end - at) > e.longest {
+            fail TooLongEvent {}
+        }
+        e.line.push_bytes(chunk[at..end])
+        if end == chunk.len() {
+            break
+        }
+        e.after_cr = chunk[end] == '\r'
+        at = end + 1
+        e.end_line(mut out)?
+    }
+    out
+}
+
+/// The event the stream broke off in.
+fn StreamEvents.finish(mut e: StreamEvents) -> Vec<StreamEvent> fails { TooLongEvent } {
+    let out: Vec<StreamEvent> = []
+    if !e.line.is_empty() {
+        e.end_line(mut out)?
+    }
+    e.end_line(mut out)?
+    out
+}
+
+fn StreamEvents.end_line(mut e: StreamEvents, mut out: Vec<StreamEvent>) fails { TooLongEvent } {
+    let line = std.text.from_utf8_lossy(e.line.view_of())
+    e.line.clear()
+    if !e.has_started {
+        e.has_started = true
+        if line.starts_with("\u{feff}") {
+            line = line["\u{feff}".len()..].clone()
+        }
+    }
+    if line.is_empty() {
+        if !e.data.is_empty() {
+            out.push(StreamEvent { kind: e.kind.clone(), data: std.text.join(e.data, "\n") })
+        }
+        e.data.clear()
+        e.kind = ""
+        e.size = 0
+        return
+    }
+    let colon = line.find(":") catch { std.NotFound => line.len() }
+    let name = line[0..colon].clone()
+    let value = if colon < line.len() { line[colon + 1..].clone() } else { "" }
+    if value.starts_with(" ") {
+        value = value[1..].clone()
+    }
+    match name {
+        "data" => {
+            e.size += value.len() + 1
+            if e.size > e.longest {
+                fail TooLongEvent {}
+            }
+            e.data.push(value)
+        }
+        "event" => e.kind = value,
+        "id" => {
+            if !value.contains("\0") {
+                e.last_id = value
+            }
+        }
+        "retry" => {
+            let asked: Option<u64> = try std.num.parse_u64(value)
+            if asked.is_some() {
+                e.retry_ms = asked
+            }
+        }
+        // A comment, or a field nobody knows.
+        _ => {}
+    }
+}

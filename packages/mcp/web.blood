@@ -1,0 +1,332 @@
+/// Servers at an address: streamable HTTP (pi `mcp/src/transports/streamable-http.ts`). Every message is a POST of
+/// its own, and the server answers it with JSON or with a stream of events.
+namespace serum.mcp
+
+/// How long a server may take to pick up the phone.
+const CONNECT_MS: u64 = 10_000
+const MOST_ERROR_BYTES: u64 = 8 * 1024
+const SHOWN_ERROR_BYTES: u64 = 500
+const MOST_REDIRECTS: u64 = 5
+/// Asking for the rest of a stream that broke off.
+const MOST_RESUMES: u64 = 5
+const FIRST_RESUME_MS: u64 = 1_000
+const LAST_RESUME_MS: u64 = 30_000
+/// A server can't ask for a longer pause than this.
+const LONGEST_RETRY_MS: u64 = 3_600_000
+/// What waits for the reader, before the server has to wait as well.
+const MOST_WAITING: u64 = 64
+
+/// One message for a server.
+pub struct Ask {
+    pub method: http.Method = http.Method.Post,
+    pub url: str,
+    pub headers: Vec<(str, str)>,
+    pub body: str = "",
+    /// Whether it speaks the revision without sessions.
+    pub stateless: bool = false,
+    /// Whether it gave us a session, which it may have forgotten.
+    pub has_session: bool = false,
+    /// The longest time all of it may take, or 0 when someone else has an eye on that.
+    pub limit_ms: u64 = 0,
+    pub connect_ms: u64 = CONNECT_MS,
+}
+
+/// What came of a message that wants no answer.
+pub struct Told {
+    pub session: Option<str> = Option.None,
+    pub failure: Option<Failed> = Option.None,
+}
+
+pub shareable service Web {
+    /// Sends a request and hands on everything that comes back, until it is answered, `stop` is cancelled or nobody
+    /// listens any more. The last word is the answer or `Heard.Failed`.
+    fn ask(ask: Ask, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken);
+    /// Sends a message that wants no answer.
+    fn tell(ask: Ask, stop: std.tasks.CancelToken) -> Told;
+}
+
+/// For a server that is a program.
+pub layer Web.Offline: Web {
+    fn ask(_ask: Ask, heard: std.sync.Channel<Heard>, _stop: std.tasks.CancelToken) {
+        let _ = heard.send(Heard.Failed { failed: Failed { reason: Reason.Lost, why: "offline" } })
+    }
+
+    fn tell(_ask: Ask, _stop: std.tasks.CancelToken) -> Told {
+        Told { failure: .Some(Failed { reason: Reason.Lost, why: "offline" }) }
+    }
+}
+
+/// `http.Tls` can't be shared between tasks, so every message has one of its own.
+pub layer Web.Live: Web needs { http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls } {
+    fn ask(ask: Ask, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) {
+        let done: Result<(), Failed> = provide { http.tls.Live } { try carry(ask, heard, stop) }
+        if done is .Err(failed) {
+            let _ = heard.send(Heard.Failed { failed: failed.clone() })
+        }
+    }
+
+    fn tell(ask: Ask, stop: std.tasks.CancelToken) -> Told {
+        provide { http.tls.Live } { leave(ask, stop) }
+    }
+}
+
+fn leave(ask: Ask, stop: std.tasks.CancelToken) -> Told needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let answer = open_address(ask, stop) catch { Failed { reason, why, is_passing } => return Told { failure: .Some(Failed { reason, why, is_passing }) } }
+    defer answer.close()
+    let failure: Option<Failed> = if answer.is_ok() { .None } else { .Some(refusal(mut answer, ask, stop)) }
+    Told { session: answer.header("mcp-session-id"), failure }
+}
+
+fn carry(ask: Ask, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
+    let answer = open_address(ask, stop)?
+    defer answer.close()
+    let status = answer.status()
+    if !answer.is_ok() {
+        // Without sessions, a server may put its answer in an error.
+        if ask.stateless && status >= 400 && status < 500 && status != 401 {
+            let body = start_of_body(mut answer, stop)
+            if is_answer(body) {
+                let _ = heard.send(line_of(body))
+                return
+            }
+            fail refused(status, body, "", ask)
+        }
+        fail refusal(mut answer, ask, stop)
+    }
+    if answer.header("mcp-session-id") is .Some(id) {
+        let _ = heard.send(Heard.Session { id })
+    }
+    if status == 202 || status == 204 {
+        fail Failed { reason: Reason.Broken, why: "the server took the request and gave no answer" }
+    }
+    let kind = kind_of(answer.header("content-type") ?? "")
+    if kind == "application/json" {
+        return hand_on_json(mut answer, heard, stop)?
+    }
+    if kind != "text/event-stream" {
+        fail Failed { reason: Reason.Broken, why: "the server answered with ${if kind.is_empty() { "nothing that says what it is" } else { kind }}, not with JSON or events" }
+    }
+    let events = StreamEvents { longest: LONGEST_MESSAGE }
+    let broke: Option<Failed> = .None
+    match try hand_on_events(mut answer, mut events, heard, stop) {
+        .Ok(true) => return,
+        .Ok(false) => {}
+        .Err(failed) => {
+            if !failed.is_passing {
+                fail failed.clone()
+            }
+            broke = .Some(failed.clone())
+        }
+    }
+    resume(ask, mut events, move broke, heard, stop)?
+}
+
+/// A server may end a stream before it answered. When it numbers its events, the rest can be had.
+fn resume(ask: Ask, mut events: StreamEvents, move broke: Option<Failed>, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
+    let last = move broke
+    let tries: u64 = 0
+    while !ask.stateless && !events.last_id.is_empty() && tries < MOST_RESUMES {
+        let doubled = std.num.min<u64>(FIRST_RESUME_MS << tries, LAST_RESUME_MS)
+        tries += 1
+        if stop.wait_timeout(std.num.min<u64>(events.retry_ms ?? doubled, LONGEST_RETRY_MS) * 1_000_000) {
+            return
+        }
+        let headers = ask.headers.filter({ header => !std.text.eq_ignore_ascii_case(header.0, "content-type") })
+        headers.push(("accept", "text/event-stream"))
+        headers.push(("last-event-id", events.last_id.clone()))
+        let rest: Ask = Ask { method: http.Method.Get, headers, body: "", ..ask.clone() }
+        let before = events.last_id.clone()
+        match try hand_on_rest(rest, mut events, heard, stop) {
+            .Ok(true) => return,
+            .Ok(false) => last = .None,
+            .Err(failed) => {
+                if !failed.is_passing {
+                    fail failed.clone()
+                }
+                last = .Some(failed.clone())
+            }
+        }
+        if events.last_id != before {
+            tries = 0
+        }
+    }
+    let why = "it ended too early"
+    if last is .Some(failed) {
+        why = failed.why.clone()
+    }
+    fail Failed { reason: Reason.Lost, why: "the server's answer broke off: $why" }
+}
+
+fn hand_on_rest(rest: Ask, mut events: StreamEvents, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) -> bool needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
+    let answer = open_address(rest, stop)?
+    defer answer.close()
+    if !answer.is_ok() {
+        fail refusal(mut answer, rest, stop)
+    }
+    if kind_of(answer.header("content-type") ?? "") != "text/event-stream" {
+        fail Failed { reason: Reason.Broken, why: "the server gave no events when asked for the rest" }
+    }
+    hand_on_events(mut answer, mut events, heard, stop)?
+}
+
+/// Hands on the events of a stream. Gives back whether the answer was among them, or nobody listens any more.
+fn hand_on_events(mut answer: http.HttpStream, mut events: StreamEvents, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) -> bool needs { http.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
+    loop {
+        let chunk = answer.next_chunk_with_cancel(stop) catch { e => fail unreachable(e) }
+        let has_ended = chunk.is_none()
+        let found = match chunk {
+            .Some(bytes) => events.feed(bytes) catch { TooLongEvent {} => fail too_long() },
+            .None => events.finish() catch { TooLongEvent {} => fail too_long() },
+        }
+        for event in found {
+            // Other kinds aren't for us.
+            if !(event.kind.is_empty() || event.kind == "message") {
+                continue
+            }
+            if heard.send(line_of(event.data)).is_err() || is_answer(event.data) {
+                return true
+            }
+        }
+        if has_ended {
+            return false
+        }
+    }
+}
+
+fn hand_on_json(mut answer: http.HttpStream, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) needs { http.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
+    let body = std.bytes.Bytes.new()
+    loop {
+        let chunk = answer.next_chunk_with_cancel(stop) catch { e => fail unreachable(e) }
+        let .Some(bytes) = chunk else { break }
+        body.push_bytes(bytes)
+        if body.len() > LONGEST_MESSAGE {
+            fail too_long()
+        }
+    }
+    let text = std.text.from_utf8_lossy(body.view_of()).trim()
+    let has_answer = is_answer(text)
+    if text.starts_with("[") {
+        let all = std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }
+        if all is .List { items } {
+            for at in 0..items.len() {
+                let one = items[at].encode()
+                has_answer = has_answer || is_answer(one)
+                let _ = heard.send(line_of(one))
+            }
+        }
+    } else {
+        let _ = heard.send(line_of(text))
+    }
+    if !has_answer {
+        fail Failed { reason: Reason.Broken, why: "the server answered with something that isn't an answer" }
+    }
+}
+
+/// Opens `ask`. A server may send us on to another address of its own, usually with a slash at the end. The
+/// headers may hold a key, so nothing is sent on to somebody else.
+fn open_address(ask: Ask, stop: std.tasks.CancelToken) -> http.HttpStream needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failed } {
+    let url = ask.url.clone()
+    let limits = http.ClientTimeout { connect_ms: std.num.min<u64>(ask.connect_ms, CONNECT_MS), headers_ms: 0, total_ms: ask.limit_ms, idle_ms: 0 }
+    // The person wrote this address down for Serum, so it may be on their own network.
+    let allowed = http.StreamConfig { allow_http: true, allow_private_ips: true }
+    for _ in 0..=MOST_REDIRECTS {
+        let request = http.ClientRequest.new(ask.method, url).with_timeout(limits)
+        if !ask.body.is_empty() {
+            request = request.with_text_body(ask.body)
+        }
+        for (name, value) in ask.headers {
+            request = request.with_header(name, value) catch {
+                _ => fail Failed { reason: Reason.Broken, why: "the header \"$name\" can't be sent: it has a character that isn't allowed" }
+            }
+        }
+        let answer = http.HttpStream.open_with_cancel(request, allowed, stop) catch { e => fail unreachable(e) }
+        let status = answer.status()
+        if !(status == 307 || status == 308) {
+            return answer
+        }
+        let target = answer.header("location") ?? ""
+        answer.close()
+        let next = next_address(url, target)
+        let .Some(there) = next else {
+            fail Failed { reason: Reason.Broken, why: "the server sends Serum on to ${if target.is_empty() { "nowhere" } else { target }}. If that's right, put it into mcp.json" }
+        }
+        url = there
+    }
+    fail Failed { reason: Reason.Broken, why: "the server keeps sending Serum from one address to the next" }
+}
+
+/// Where a redirect leads, when that is the same server.
+fn next_address(from: str, target: str) -> Option<str> {
+    if target.is_empty() {
+        return .None
+    }
+    try {
+        let base = std.url.parse(from)?
+        let there = std.url.Url.resolve(base, target)?
+        if there.origin() == base.origin() && there.origin() != "null" { .Some(there.href()) } else { .None }
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn start_of_body(mut answer: http.HttpStream, stop: std.tasks.CancelToken) -> str needs { http.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let body = std.bytes.Bytes.new()
+    while body.len() < MOST_ERROR_BYTES {
+        let read: Result<Option<Vec<u8>>, http.ClientError> = try answer.next_chunk_with_cancel(stop)
+        // What came so far is still worth showing.
+        let .Ok(.Some(bytes)) = read else { break }
+        body.push_bytes(bytes)
+    }
+    std.text.from_utf8_lossy(body.view_of()[0..std.num.min<u64>(body.len(), MOST_ERROR_BYTES)])
+}
+
+fn refusal(mut answer: http.HttpStream, ask: Ask, stop: std.tasks.CancelToken) -> Failed needs { http.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let challenge = answer.header("www-authenticate") ?? ""
+    let status = answer.status()
+    refused(status, start_of_body(mut answer, stop), challenge, ask)
+}
+
+/// What an answer that isn't a 2xx means.
+fn refused(status: u16, body: str, challenge: str, ask: Ask) -> Failed {
+    if status == 401 || (status == 403 && challenge.contains("insufficient_scope")) {
+        return Failed { reason: Reason.SignIn, why: "the server wants you to sign in" }
+    }
+    if status == 404 && ask.has_session {
+        return Failed { reason: Reason.Lost, why: "the server has forgotten this session" }
+    }
+    let said = body.trim()
+    let shown = said[0..said.floor_char_boundary(std.num.min<u64>(said.len(), SHOWN_ERROR_BYTES))]
+    Failed {
+        reason: if status == 400 { Reason.Refused } else { Reason.Lost },
+        why: "the server answered with status $status${if shown.is_empty() { "" } else { ": " }}$shown${if shown.len() < said.len() { "..." } else { "" }}",
+        is_passing: status == 408 || status == 429 || (status >= 500 && status != 501),
+    }
+}
+
+fn unreachable(error: http.ClientError) -> Failed {
+    match error {
+        .Request { kind: .Cancelled, .. } => Failed { reason: Reason.Stopped, why: "stopped" },
+        .Request { kind: .InvalidUrl { .. }, .. } => Failed { reason: Reason.Broken, why: error.describe() },
+        _ => Failed { reason: Reason.Lost, why: error.describe(), is_passing: true },
+    }
+}
+
+fn too_long() -> Failed {
+    Failed { reason: Reason.Broken, why: "the server's answer is longer than ${LONGEST_MESSAGE / 1024 / 1024} MB" }
+}
+
+fn line_of(text: str) -> Heard {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    Heard.Line { bytes }
+}
+
+/// Whether a message answers a request, rather than being one or a piece of news.
+fn is_answer(text: str) -> bool {
+    let message = std.json.Value.parse(text) catch { std.json.Bad { .. } => return false }
+    !has(message, "method") && (has(message, "result") || has(message, "error"))
+}
+
+fn kind_of(content_type: str) -> str {
+    std.text.ascii_lower_str(content_type.split(";")[0].trim())
+}
