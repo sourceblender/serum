@@ -5,6 +5,7 @@ export default function (pi: any) {
 	command("choose", async (_: string, ctx: any) => says(await ctx.ui.select("Which one?", ["red", "blue"])));
 	command("confirm", async (_: string, ctx: any) => says(await ctx.ui.confirm("Delete it?", "This can't be undone.")));
 	command("line", async (_: string, ctx: any) => says(await ctx.ui.input("Your name?", "Ada")));
+	command("lines", async (_: string, ctx: any) => says(await ctx.ui.editor("Edit it", "one\ntwo")));
 	command("both", async (_: string, ctx: any) => says(await Promise.all([ctx.ui.select("First?", ["1"]), ctx.ui.input("Second?")])));
 	command("soon", async (_: string, ctx: any) => says(await ctx.ui.confirm("Quick?", "", { timeout: 30 })));
 	command("abort", async (_: string, ctx: any) => {

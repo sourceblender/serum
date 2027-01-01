@@ -291,7 +291,8 @@ pi.on("tool_call", async (event, ctx) => {
 });
 ```
 
-`ctx.ui.select` gives you a list to pick from, `ctx.ui.input` a line to fill in, and `ctx.ui.notify` just says
+`ctx.ui.select` gives you a list to pick from, `ctx.ui.input` a line to fill in, `ctx.ui.editor` several lines to
+edit, and `ctx.ui.notify` just says
 something. without the chat nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
 
 the question shows which extension asked. use the arrow keys and Enter to choose; Esc or Ctrl+C cancels just that
