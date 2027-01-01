@@ -3,7 +3,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 
+// A busy computer may tell it to stop before it sees that its input ended. Without the first line some shells then skip the second.
 const SERVER = String.raw`
+trap exit TERM
 trap ': >"$1/gone"' EXIT
 while read -r line; do : >"$1/there"; done`;
 
