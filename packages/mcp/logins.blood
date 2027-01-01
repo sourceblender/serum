@@ -3,8 +3,6 @@
 /// they end with the process that holds them, so there are no abandoned ones to take over.
 namespace serum.mcp
 
-/// How long to wait for another Serum that writes the file.
-const WRITE_WAIT_MS: i64 = 5_000
 /// How long to wait for another Serum that renews the same login. That takes a few requests.
 const RENEW_WAIT_MS: i64 = 25_000
 
@@ -27,11 +25,6 @@ pub struct Login {
     pub discovery: std.json.Value = std.json.Value.Null,
 }
 
-/// The logins can't be read or written.
-pub struct LoginTrouble {
-    pub why: str,
-}
-
 pub fn Login.access_token(login: Login) -> str {
     text_at(login.tokens, "access_token")
 }
@@ -46,93 +39,33 @@ pub fn Logins.path(logins: Logins) -> str {
 
 /// The login of the server `name` at `url`, empty when there is none.
 pub fn Logins.load(logins: Logins, name: str, url: str) -> Login needs { std.sys.Fs } fails { LoginTrouble } {
-    let all = logins.read()?
+    let all = logins.file().read()?
     login_in(all, name, url)
 }
 
 /// Replaces a login by what `change` makes of it. Nobody else writes in between.
 pub fn Logins.change(logins: Logins, name: str, url: str, change: (Login) -> Login) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
-    let held = logins.hold(logins.path(), WRITE_WAIT_MS)?
+    let held = logins.file().hold()?
     defer held.release()
-    let all = logins.read()?
+    let all = logins.file().read()?
     let next = change(login_in(all, name, url))
-    logins.write(with_member(all, key_of(name, url), .Some(login_json(next, url))))?
+    logins.file().write(with_member(all, key_of(name, url), .Some(login_json(next, url))))?
 }
 
 /// Forgets a login. Gives back whether there was one.
 pub fn Logins.remove(logins: Logins, name: str, url: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
-    let held = logins.hold(logins.path(), WRITE_WAIT_MS)?
-    defer held.release()
-    let all = logins.read()?
-    let key = key_of(name, url)
-    if !has(all, key) {
-        return false
-    }
-    logins.write(with_member(all, key, .None))?
-    true
+    logins.file().set(key_of(name, url), .None)?
 }
 
 /// Keeps every other Serum from renewing this login until the lock is released. Many services take a refresh token
 /// only once, so two that renew at the same time lose the login.
 pub fn Logins.renewing(logins: Logins, name: str, url: str) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs } fails { LoginTrouble } {
     let hash = std.enc.hex_str(std.crypto.sha256(key_of(name, url)))
-    logins.hold(std.path.join(logins.folder, "mcp-auth-refresh-${hash[0..16]}"), RENEW_WAIT_MS)?
+    lock_within(std.path.join(logins.folder, "mcp-auth-refresh-${hash[0..16]}"), RENEW_WAIT_MS, "the logins of MCP servers")?
 }
 
-fn Logins.hold(logins: Logins, path: str, wait_ms: i64) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs } fails { LoginTrouble } {
-    try {
-        std.sys.Fs.make_dir_all(logins.folder)?
-        std.sys.Fs.lock_path_within(path, std.time.millis(wait_ms))?
-    } catch {
-        std.sys.IoError { kind, .. } => fail LoginTrouble {
-            why: if kind == std.sys.IoKind.TimedOut { "another Serum is busy with the logins of MCP servers" } else { "can't lock $path" },
-        }
-    }
-}
-
-/// A file that is there but makes no sense is never taken for an empty one: writing would lose every login.
-/// `Null` stands for an empty file.
-fn Logins.read(logins: Logins) -> std.json.Value needs { std.sys.Fs } fails { LoginTrouble } {
-    let path = logins.path()
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { kind, .. } => {
-            if kind == std.sys.IoKind.NotFound {
-                return std.json.Value.Null
-            }
-            fail LoginTrouble { why: "can't read $path" }
-        }
-        std.Malformed { .. } => fail LoginTrouble { why: "$path isn't text" }
-    }
-    if text.trim().is_empty() {
-        return std.json.Value.Null
-    }
-    let all = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail LoginTrouble { why: "$path isn't valid JSON" } }
-    if all.kind() != std.json.Kind.Object {
-        fail LoginTrouble { why: "$path doesn't hold an object" }
-    }
-    all
-}
-
-/// Writes beside the file first, readable by nobody else from the start, so a crash leaves the old one whole.
-fn Logins.write(logins: Logins, all: std.json.Value) needs { std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
-    let path = logins.path()
-    let text = std.json.format_pretty(all.encode()) catch { std.json.Bad { .. } => fail LoginTrouble { why: "can't write $path" } }
-    let id = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => fail LoginTrouble { why: "can't write $path: there are no random numbers" } }
-    let beside = "$path.${std.enc.hex_str(id)}"
-    try {
-        // A link stays one: what it leads to is replaced.
-        let target = if std.sys.Fs.exists(path)? { std.sys.Fs.resolve(path)? } else { path }
-        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(beside), std.sys.OpenHow.CreateNew, 0o600)?
-        let written: std.Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, std.bytes.of_str("$text\n"))
-        std.sys.Fs.close_quiet(move fd)
-        written?
-        std.sys.Fs.rename(beside, target)?
-    } catch {
-        std.sys.IoError { .. } => {
-            let _: std.Result<(), std.sys.IoError> = try std.sys.Fs.remove(beside)
-            fail LoginTrouble { why: "can't write $path" }
-        }
-    }
+fn Logins.file(logins: Logins) -> SecretFile {
+    SecretFile { path: logins.path(), what: "the logins of MCP servers" }
 }
 
 /// A login belongs to a server's name and address together: two names for one address may be two accounts.
