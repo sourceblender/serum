@@ -461,7 +461,8 @@ the model doesn't see. it's still there when you go on with the conversation lat
 `pi.sendMessage({ customType: "my-tool", content: "the build is red", display: true })` is for what the model should
 see. add `{ triggerTurn: true }` to have it answered.
 
-`setTimeout`, `AbortController` and `console.log` work too. with `serum run`, what you log goes to stderr, so it never
+`setTimeout`, `setInterval`, `AbortController` and `console.log` work too. timers also go on while the model answers and while the
+chat waits for you. with `serum run`, what you log goes to stderr, so it never
 ends up in the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
 its other modules.
 
