@@ -275,6 +275,7 @@ const RUNTIME: str = r##"(function (send) {
 
 	// The models as Serum last said, in JSON until somebody looks: most extensions never do.
 	let models = { text: "{}" };
+	const lists = { asked: 0, seen: 0 };
 	const catalog = () => models.text === undefined ? models : (models = { chat: [], media: [], ready: [], names: {}, levels: {}, ...JSON.parse(models.text) });
 	const ofType = (type, provider) => (type === "chat" ? catalog().chat : catalog().media.filter((model) => model.type === type)).filter((model) => provider === undefined || model.provider === provider);
 	const findModel = (type, provider, id) => ofType(type, provider).find((model) => model.id === id);
@@ -379,14 +380,18 @@ const RUNTIME: str = r##"(function (send) {
 	const stream = chat("reasoningEffort"), streamSimple = chat("reasoning");
 	const modelRegistry = module("ctx.modelRegistry", {
 		stream, streamSimple, complete: (...args) => stream(...args).result(),
-		getAll: () => [...catalog().chat], getAvailable: () => [...catalog().chat],
+		getAll: () => [...catalog().chat], getAvailable: () => catalog().chat.filter((model) => catalog().ready.includes(model.provider)),
 		find: (provider, id) => findModel("chat", provider, id), findOfType: findModel, getModelOfType: findModel, getModelsOfType: ofType,
 		getAvailableOfType: async (type, provider) => ofType(type, provider).filter((model) => catalog().ready.includes(model.provider)),
 		hasConfiguredAuth: (model) => catalog().ready.includes(model.provider),
-		getProviderDisplayName: (provider) => catalog().names[provider] ?? provider,
+		getProviderDisplayName: (provider) => providers.get(provider)?.config.name ?? rules?.file[provider]?.name ?? catalog().names[provider] ?? provider,
 		refresh: async ({ signal } = {}) => {
-			const now = await askSerum("refresh", {}, [signal]);
-			if (now?.models) models = { text: JSON.stringify(now.models) };
+			const turn = ++lists.asked, now = await askSerum("refresh", {}, [signal]);
+			// Answers may overtake each other, and a list from before a change is no use after it.
+			if (now?.models && turn > lists.seen) {
+				lists.seen = turn;
+				models = { text: JSON.stringify(now.models) };
+			}
 			return { aborted: !now?.models, errors: new Map() };
 		},
 		getProviderAuthStatus: (provider) => ({ configured: catalog().ready.includes(provider) }),
@@ -470,6 +475,66 @@ const RUNTIME: str = r##"(function (send) {
 		if (facts.cwd) tell({ type: "mcp_servers_change", servers: servedNow() });
 	};
 	const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+	// The model providers that extensions brought, by name (pi `ModelRuntime.registerProvider` and `provider-composer.ts`).
+	// Serum lays them over its own and those of `models.json`. What is registered while extensions load waits until all of
+	// them are there. `rules` then say which API is for which kind of model, and the kinds that each provider has already.
+	const providers = new Map(), NOT_YET = ["streamSimple", "images", "classifiers", "refreshModels", "getDefaultModelId", "oauth"];
+	let waitingProviders = [], rules;
+	const checkProvider = (name, config) => {
+		const bad = (why) => { throw new Error(`Provider ${name}: ${why}`); };
+		if (name.toLowerCase() === "litellm") bad("this is the gateway. What it offers is set up in LiteLLM, and its address with LITELLM_API_BASE.");
+		if (config.streamSimple && !config.api) bad('"api" is required when registering streamSimple.');
+		const missing = NOT_YET.filter((field) => config[field] !== undefined);
+		if (missing.length) bad(`Serum doesn't support ${missing.join(", ")} yet.`);
+		for (const model of config.models ?? []) {
+			const type = model.type ?? "chat", has = rules.has[name]?.includes(type), wrong = (why) => { throw new Error(`Provider ${name}, model ${model.id}: ${why}`); };
+			const api = model.api ?? (type === "chat" ? config.api : undefined);
+			if (!api && !has) wrong(`no "api" specified. Set it at model level${type === "chat" ? " or provider level" : ""}.`);
+			const real = api && Object.keys(rules.apis).find((kind) => rules.apis[kind].includes(api));
+			if (real && real !== type) wrong(`"${api}" is ${real === "image" ? "an image" : `a ${real}`} API. ${real === "chat" ? 'Remove "type" or set it to "chat"' : `Set "type": "${real}"`}.`);
+			if (api && !real && type === "chat") wrong(`Serum doesn't speak the API "${api}". It knows ${rules.apis.chat.join(", ")}.`);
+			if (!(model.baseUrl ?? config.baseUrl) && !has) bad('"baseUrl" is required when defining custom models.');
+			// Serum would take any other answer for a broken one, and ask and pay for it again.
+			if ([model.samplingParams, ...Object.values(model.samplingParamsByThinkingLevel ?? {})].some((fields) => (fields?.stream ?? true) !== true)) wrong('samplingParams can\'t change "stream". Serum only reads streamed answers.');
+		}
+	};
+	// An extension sees its change in `ctx.modelRegistry` at once. Serum's own list takes the place of this one soon after.
+	const own = new Map();
+	// As in `filled_text`. Nobody runs a command to find out.
+	const canFill = (key) => key.startsWith("!") || (key !== "" && ![...key.matchAll(/\$(?:[$!]|\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g)].some(([, braced, plain]) => (braced ?? plain) && !rules.vars.includes(braced ?? plain)));
+	const showProvider = (name, config) => {
+		if (!rules) return;
+		const list = catalog(), kinds = ["chat", "media"];
+		if (!own.has(name)) own.set(name, Object.fromEntries([...kinds.map((kind) => [kind, list[kind].filter((model) => model.provider === name)]), ["ready", list.ready.includes(name)]]));
+		const before = own.get(name), is = (kind, type) => (kind === "chat") === (type === "chat");
+		for (const kind of kinds) {
+			let now = before[kind];
+			if (config?.models) now = config.models.filter((model) => is(kind, model.type ?? "chat")).map((model) => {
+				const type = model.type ?? "chat", same = before[kind].filter((one) => (one.type ?? "chat") === type);
+				const like = same.find((one) => one.id === model.id) ?? same.find((one) => one.api === (model.api ?? config.api)) ?? same[0];
+				const { headers, ...shown } = model;
+				const { headers: theirs, compat, cost, thinkingLevelMap, ...changed } = rules.file[name]?.[type === "chat" ? "modelOverrides" : `${type}ModelOverrides`]?.[model.id] ?? {};
+				if (cost) changed.cost = { ...model.cost, ...cost };
+				if (thinkingLevelMap) changed.thinkingLevelMap = { ...model.thinkingLevelMap, ...thinkingLevelMap };
+				return { name: model.id, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...shown, provider: name, api: model.api ?? (type === "chat" ? config.api : undefined) ?? like?.api, baseUrl: model.baseUrl ?? config.baseUrl ?? like?.baseUrl, ...changed };
+			});
+			else if (config?.baseUrl) now = now.map((model) => ({ ...model, baseUrl: config.baseUrl }));
+			list[kind] = [...list[kind].filter((model) => model.provider !== name), ...now];
+		}
+		list.ready = list.ready.filter((one) => one !== name);
+		if (rules.saved.includes(name) || (config?.apiKey === undefined ? before.ready : canFill(config.apiKey))) list.ready.push(name);
+		lists.seen = lists.asked;
+		modelRegistry.refresh();
+	};
+	const tellProviders = () => say("providers", JSON.stringify([...providers.values()]));
+	// What it says goes over what the same provider was registered with before.
+	const addProvider = (name, config, path) => {
+		checkProvider(name, config);
+		providers.set(name, { name, path, config: { ...providers.get(name)?.config, ...JSON.parse(JSON.stringify(config)) } });
+		tellProviders();
+		showProvider(name, providers.get(name).config);
+	};
 	const isTexts = (value) => isRecord(value) && Object.values(value).every((one) => typeof one === "string");
 	const EXPOSURES = ["codemode", "deferred", "direct", "hidden"], OWN_HOST = String.raw`(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?`;
 	const isSafe = (url) => typeof url === "string" && new RegExp(`^(?:https://[^\\s/?#]+|http://${OWN_HOST})(?:[/?#]|$)`, "i").test(url);
@@ -580,6 +645,21 @@ const RUNTIME: str = r##"(function (send) {
 				for (const { path, handler } of channels.get(channel) ?? [])
 					(async () => handler(data))().catch((error) => complain(error, path));
 			},
+		},
+		registerProvider(name, config) {
+			alive(path, life);
+			if (typeof name !== "string") throw new Error("Serum can't take a complete provider yet. Use registerProvider(name, config).");
+			if (!config) throw new Error("Provider config is required when registering by name");
+			change(life, () => waitingProviders ? void waitingProviders.push({ name, config, path }) : addProvider(name, config, path));
+		},
+		unregisterProvider(name) {
+			alive(path, life);
+			change(life, () => {
+				waitingProviders = waitingProviders?.filter((one) => one.name !== name);
+				if (!providers.delete(name)) return;
+				tellProviders();
+				showProvider(name);
+			});
 		},
 		registerMcpServer(name, raw) {
 			alive(path, life);
@@ -820,8 +900,10 @@ const RUNTIME: str = r##"(function (send) {
 		return all;
 	};
 
+	// While an extension loads, what it does to providers waits until it has loaded.
+	const change = (life, what) => life.changes ? void life.changes.push(what) : what();
 	const load = async (post, path, code) => {
-		const life = { failed: false, undo: [] };
+		const life = { failed: false, undo: [], changes: [] };
 		try { await loadWith(life, post, path, code); }
 		catch (error) {
 			life.failed = true;
@@ -847,6 +929,9 @@ const RUNTIME: str = r##"(function (send) {
 		heard.forEach(listen);
 		commands.set(path, own);
 		loaded.add(path);
+		const changes = life.changes;
+		life.changes = undefined;
+		for (const now of changes) now();
 		post("done", { tools: added, events: heard.map((entry) => entry.event) });
 	};
 	// Runs another tool for the call `callId`. It never fails: what goes wrong is in the result.
@@ -1288,6 +1373,17 @@ const RUNTIME: str = r##"(function (send) {
 			Object.assign(run, { options, isSent: true });
 			try { say("prompt", { sections: __prompt.sections(options, run.ours) }); }
 			catch (error) { say("refused", about(error)); }
+		},
+		// All extensions have loaded. Says which providers they brought can't be used.
+		ready(given) {
+			rules = given;
+			const waited = waitingProviders, problems = [];
+			waitingProviders = undefined;
+			for (const { name, config, path } of waited) {
+				try { addProvider(name, config, path); }
+				catch (error) { problems.push(`Extension "${path}" error: ${error.message}`); }
+			}
+			say("ready", problems);
 		},
 		// What `ctx.modelRegistry` finds.
 		models(text) { models = { text }; },
