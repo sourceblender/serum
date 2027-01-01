@@ -437,8 +437,8 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M343 | todo | pi mcp add <name> -- <command> adds a stdio server and --url adds an HTTP server, to the user file by default | mcp.md:5, mcp.md:89 | ca/mcp-command | - |
 | M344 | todo | pi mcp add --local or -l writes the project's .pi/mcp.json | mcp.md:5 | ca/mcp-command | - |
-| M345 | todo | pi mcp add --bearer-token-env-var sends a bearer token from an environment variable | mcp.md:5 | ca/mcp-command | - |
-| M346 | todo | pi mcp add --env sets the server's environment | mcp.md:5 | ca/mcp-command | - |
+| M345 | matched | pi mcp add --bearer-token-env-var sends a bearer token from an environment variable | mcp.md:5 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
+| M346 | matched | pi mcp add --env sets the server's environment | mcp.md:5 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
 | M347 | todo | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | - |
 | M348 | matched | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M349 | matched | pi mcp list can print JSON | - | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
@@ -468,12 +468,12 @@ See [README.md](README.md) for how to read and update a row.
 | M368 | todo | /mcp can enable or disable a user server for one trusted project | mcp.md:89 | - | - |
 | M369 | todo | Outside the TUI /mcp prints status, and /mcp login, logout and reconnect act directly | mcp.md:89 | ca/suite/agent-session-mcp-oauth | - |
 | M370 | matched | Servers connect in the background at session start; only direct-tool servers hold the first prompt, up to 10 seconds | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `only the first prompt waits for a server`, `a script waits for a server that is still starting` |
-| M371 | todo | A script's call to a tool of a connecting server waits for it, and a call to a failed server says why | mcp.md:97 | ca/suite/agent-session-mcp | - |
-| M372 | todo | Startup reports configuration errors, failed connections and needed sign-ins once | mcp.md:97 | - | - |
-| M373 | todo | Server log messages are appended to ~/.pi/agent/mcp.log, rotated past 5 MB | mcp.md:97 | ca/mcp-extension | rotation not seen in tests |
+| M371 | matched | A script's call to a tool of a connecting server waits for it, and a call to a failed server says why | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `mcp talk: a script waits for a server that is still starting` and `a script hears why a server doesn't come` |
+| M372 | matched | Startup reports configuration errors, failed connections and needed sign-ins once | mcp.md:97 | - | Serum: `mcp talk: servers that can't be used aren't started, and the user is told why` |
+| M373 | matched | Server log messages are appended to ~/.pi/agent/mcp.log, rotated past 5 MB | mcp.md:97 | ca/mcp-extension | rotation not seen in tests. Serum: `mcp/log_tests.blood`, in `~/.serum/agent/mcp.log` |
 | M374 | matched | HTTP connections are retried twice on network errors, 408, 429 and 5xx | mcp.md:97 | ca/mcp-extension | Serum: `mcp/web_tests.blood` |
 | M375 | matched | A dropped connection reconnects on the next call, and an expired session is restarted once | mcp.md:97 | ca/mcp-extension, mcp/streamable-http | Serum: `mcp/fleet_tests.blood`, `mcp/web_tests.blood` |
-| M376 | todo | When a server changes its tool list, new tools are added and withdrawn ones become unreachable | mcp.md:97 | ca/suite/agent-session-mcp, ca/mcp-extension | - |
+| M376 | matched | When a server changes its tool list, new tools are added and withdrawn ones become unreachable | mcp.md:97 | ca/suite/agent-session-mcp, ca/mcp-extension | Serum: `mcp/follow_tests.blood`, `mcp talk: a tool that comes back is offered again` |
 | M377 | matched | Stopping a stdio server closes stdin, then sends SIGTERM, then SIGKILL to its process group | mcp.md:97 | mcp/stdio | process groups are POSIX; Serum: `mcp/program_tests.blood` |
 | M378 | matched | --no-mcp disables MCP for one run | mcp.md:218, mcp.md:293 | ca/args | Serum: `serum/mcp_talk_tests.blood` |
 | M379 | todo | Extensions add servers for the session with pi.registerMcpServer(); a mcp.json server of the same name wins | mcp.md:287 | ca/suite/agent-session-mcp | relies on running TypeScript |

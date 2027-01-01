@@ -1,0 +1,106 @@
+/// What servers write for their log, and what went wrong with them (pi `extensions/mcp/log.ts`).
+namespace serum.mcp
+
+/// The file moves aside once it is longer than this, so there are never more than two of about this size.
+const LONGEST_LOG: u64 = 5 * 1024 * 1024
+/// Whoever has the file is done in no time. A server's messages don't wait longer for one that hangs.
+const LOG_WAIT_MS: i64 = 100
+
+/// Each message is written at once: a server that hangs, or ends while it starts, said the most important things last.
+pub shareable service Log {
+    /// `params` is JSON, as a server sends it with `notifications/message`.
+    fn write(server: str, params: str);
+}
+
+pub layer Log.Nowhere: Log {
+    fn write(_server: str, _params: str) {}
+}
+
+/// Adds to the end of a file, which several Serums may do at once. No file when `path` is empty. That a log can't be
+/// written is no reason for anything else to fail.
+pub layer Log.File(path: str): Log needs { std.sys.Clock, std.sys.Fs } {
+    fn write(server: str, params: str) {
+        if path.is_empty() {
+            return
+        }
+        let line = log_line(server, params, unix_ms().to_i64())
+        let _: Result<(), std.sys.IoError> = try add_line(path, line)
+    }
+}
+
+/// Something that Serum has to say about a server.
+fn log_trouble(server: str, what: str) needs { Log } {
+    Log.write(server, "{\"level\":\"error\",\"logger\":\"serum\",\"data\":${std.json.encode(what)}}")
+}
+
+fn add_line(path: str, line: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    let held: Result<std.sys.Fs.Lock, std.sys.IoError> = try std.sys.Fs.lock_path_within(path, std.time.millis(LOG_WAIT_MS))
+    match move held {
+        .Ok(lock) => {
+            let written: Result<(), std.sys.IoError> = try {
+                // Two that both found it too long would move the new file over the old one.
+                if write_private(path, "")? > LONGEST_LOG {
+                    std.sys.Fs.rename(path, "$path.1")?
+                }
+                let _ = write_private(path, line)?
+            }
+            lock.release()
+            written?
+        }
+        // Without the lock the line can still go to the end. Moving the file is for someone else then.
+        .Err(_) => { let _ = write_private(path, line)? }
+    }
+}
+
+/// Adds `text` and gives the length there was before. Servers may log what nobody else should read, so a file that others
+/// can read is closed to them first. When that can't be done, nothing is written.
+fn write_private(path: str, text: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Append, 0o600)?
+    let written: Result<u64, std.sys.IoError> = try {
+        let found = std.sys.Fs.stat_fd(fd)?
+        if found.mode & 0o077 != 0 {
+            std.sys.set_file_mode(fd, 0o600)?
+        }
+        if !text.is_empty() {
+            std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        }
+        found.len
+    }
+    std.sys.Fs.close_quiet(move fd)
+    written?
+}
+
+/// `<time> [<server>] <level> <logger>: <message>`. More lines are indented, so that each message begins at the edge.
+fn log_line(server: str, params: str, at_ms: i64) -> str {
+    let message = std.json.Value.parse(params) ?? std.json.Value.Str { value: params.clone() }
+    let level = text_at(message, "level")
+    let logger = text_at(message, "logger")
+    let data = if message.is_object() { message.get("data") ?? std.json.Value.Str { value: "" } } else { message.clone() }
+    let text = if data is .Str { value } { value.clone() } else { data.encode() }
+    let name = if logger.is_empty() { "" } else { " ${readable(logger)}:" }
+    "${time_text(at_ms)} [$server] ${if level.is_empty() { "info" } else { readable(level) }}$name ${readable(text)}\n"
+}
+
+/// What a server writes is looked at in a terminal, which would take some characters for orders.
+fn readable(text: str) -> str {
+    let out = ""
+    for c in text.replace("\r\n", "\n").chars() {
+        let code: u32 = c
+        if code == 10 {
+            out.push("\n    ")
+        } else if (code < 32 && code != 9) || (code >= 127 && code < 160) {
+            out.push("\\x${std.enc.hex_str([code.to_u8()])}")
+        } else {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+/// As JavaScript writes a time: always three digits after the second.
+fn time_text(ms: i64) -> str {
+    let shown = std.time.format_rfc3339(std.time.Timestamp { ns: ms.div_floor(1000) * 1_000_000_000 })
+    let thousandths = "${1000 + ms.rem_floor(1000)}"
+    "${shown[0..shown.len() - 1]}.${thousandths[1..]}Z"
+}
