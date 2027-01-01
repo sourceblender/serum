@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
+  model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
   project, to change how the model gets its tools, to sign in or out, or to connect again. `/mcp login`, `/mcp logout` and
   `/mcp reconnect` do that without the menu.
