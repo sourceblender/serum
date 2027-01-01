@@ -121,6 +121,37 @@ a plain list and the `+`/`-` kind don't mix. serum tells you so and stops.
 
 taking away `write` and `edit` doesn't make it harmless. `bash` can write files too.
 
+to have another set in every conversation, put it in your settings, below. the flags go on top of that.
+
+## change what's usual
+
+`~/.serum/agent/settings.json` holds what you want different every time. the names are pi's. leave out what's fine:
+
+```json
+{
+  "defaultTools": ["+codemode", "-write"],
+  "compaction": { "reserveTokens": 32000, "modelOverrides": { "groq/gpt-oss": { "keepRecentTokens": 8000 } } },
+  "retry": { "maxRetries": 5 }
+}
+```
+
+| Setting | What it does | Without it |
+|---|---|---|
+| `defaultTools` | the tools that are on. names replace the list, `+name` and `-name` change it | `read`, `bash`, `edit`, `write` |
+| `compaction.enabled` | shortens a long conversation by itself. `/compact` works either way | `true` |
+| `compaction.reserveTokens` | shortens when less than this is free | `16384` |
+| `compaction.keepRecentTokens` | how much of the latest conversation stays word for word | `20000` |
+| `compaction.modelOverrides` | the two above for one model, by `provider/id` | none |
+| `branchSummary.reserveTokens` | what stays free when a branch is summed up | `16384` |
+| `branchSummary.skipPrompt` | leaves a branch in `/tree` without asking for a summary, and without one | `false` |
+| `retry.enabled` | asks again when a reply fails in a way that may pass | `true` |
+| `retry.maxRetries` | how often | `3` |
+| `retry.baseDelayMs` | the first wait. each one after it is twice as long | `2000` |
+| `retry.maxAgentDelayMs` | the longest wait | `60000` |
+
+serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
+only your own file counts. a `.serum/settings.json` in a project isn't read.
+
 ## tell it how you work
 
 put it in `AGENTS.md`: how to run the tests, what not to touch, how you like your commits. serum reads one from
