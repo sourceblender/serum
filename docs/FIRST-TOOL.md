@@ -21,9 +21,8 @@ is this useful? a bit. is it small enough to see every part of a real tool? yes,
 you don't need to know Blood. you need to have [installed it](../README.md#try-it) and cloned this repository.
 
 > [!NOTE]
-> **you'll be editing serum itself.** there's a shorter way: `serum run` can load a tool from a TypeScript file,
-> [as Pi does](USING.md#give-it-a-tool-of-your-own). here you build one in, so you see how serum works inside, and `serum chat` can use it
-> too. that takes a file in your clone plus two small edits that plug it in.
+> **you'll be editing serum itself.** there's a shorter way: serum can load a tool from a TypeScript file,
+> [as Pi does](USING.md#give-it-a-tool-of-your-own). here you build one in, so you see how serum works inside. that takes a file in your clone plus two small edits that plug it in.
 
 ## how a tool works
 
@@ -188,11 +187,11 @@ blood test -k "tool selection"
 this fails, and it should. one test asks for every tool with `*` and checks the exact list it gets back. there's
 a new one on it now. good test.
 
-in `packages/serum/tool_selection.blood`, find the line with `"*,ls"` and add yours at the end:
+in `packages/serum/tool_selection.blood`, find the line with `"*,ls"` and add yours after `find`:
 
 ```diff
--        (ToolSelection { tools: .Some("*,ls"), exclude: "r*d,*i*e" }, ["ls", "bash", "edit", "grep", "find"].to_vec()),
-+        (ToolSelection { tools: .Some("*,ls"), exclude: "r*d,*i*e" }, ["ls", "bash", "edit", "grep", "find", "spin"].to_vec()),
+-        (ToolSelection { tools: .Some("*,ls"), exclude: "r*d,*i*e,code*" }, ["ls", "bash", "edit", "grep", "find", "tool_search"].to_vec()),
++        (ToolSelection { tools: .Some("*,ls"), exclude: "r*d,*i*e,code*" }, ["ls", "bash", "edit", "grep", "find", "spin", "tool_search"].to_vec()),
 ```
 
 run it again and it passes.
