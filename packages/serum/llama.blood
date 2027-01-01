@@ -21,6 +21,10 @@ struct LlamaModel {
     label: str = "",
     /// Settings in the words of `models.json`.
     thinking: str = "",
+    /// Made to decide, with an API of its own for that.
+    decides: bool = false,
+    /// It does nothing else, so it's no model to talk with.
+    is_silent: bool = false,
 }
 
 @derive(std.Json)
@@ -86,25 +90,35 @@ fn llama_key(url: str) -> ProviderKey needs { std.sys.Env } {
     ProviderKey { key: if key.is_empty() { "local" } else { key } }
 }
 
-/// Its models that can be used now. `None` when nobody named a server.
+/// Its models to talk with that can be used now. `None` when nobody named a server.
 fn load_llama(refresh: Refresh, file: ModelsFile) -> Option<Catalog> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    look_at_llama(refresh, file).0
+}
+
+/// Its models as judges. Any chat model can be one.
+fn llama_judges(refresh: Refresh, file: ModelsFile) -> Vec<serum.ai.MediaModel> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    look_at_llama(refresh, file).1
+}
+
+fn look_at_llama(refresh: Refresh, file: ModelsFile) -> (Option<Catalog>, Vec<serum.ai.MediaModel>) needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if (std.sys.Env.var("LLAMA_BASE_URL") ?? "").trim().is_empty() {
-        return .None
+        return (.None, [])
     }
     let .Some(server) = llama_server(file) else {
-        return .Some(Catalog { provider: LLAMA, failure: .Some("LLAMA_BASE_URL has to start with http:// or https://") })
+        return (.Some(Catalog { provider: LLAMA, failure: .Some("LLAMA_BASE_URL has to start with http:// or https://") }), [])
     }
     let path = agent_dir().map { move dir => std.path.join(dir, "lists/llama.cpp.json") }
     let saved = read_llama_list(path, server)
     let now = serum.agent.now_ms()
-    let catalog = Catalog { provider: LLAMA, models: saved.models.map { model => model.as_model(server.url) } }
+    let catalog = Catalog { provider: LLAMA }
+    let all = saved.models.clone()
     if saved.checked_at > 0 {
         catalog.refreshed_at = .Some(saved.checked_at)
     }
     if refresh != Refresh.Never {
         try {
             let (models, missing) = ask_llama(server, saved)?
-            catalog.models = models.map { model => model.as_model(server.url) }
+            all = models.clone()
             if missing.is_some() {
                 // Half an answer doesn't take the place of a whole one.
                 catalog.failure = missing
@@ -119,8 +133,8 @@ fn load_llama(refresh: Refresh, file: ModelsFile) -> Option<Catalog> needs { ser
     }
     let provider = serum.ai.Provider { id: LLAMA, name: LLAMA, base_url: "${server.url}/v1", key_vars: [], listed_as: "" }
     provider.api = "openai-completions"
-    catalog.models = file.laid_over(provider, catalog.models)
-    .Some(catalog)
+    catalog.models = file.laid_over(provider, all.filter({ model => !model.is_silent }).map { model => model.as_model(server.url) })
+    (.Some(catalog), all.map { model => model.as_judge(server.url) })
 }
 
 fn read_llama_list(path: Option<str>, server: LlamaServer) -> LlamaList needs { std.sys.Fs } {
@@ -164,6 +178,26 @@ fn LlamaModel.as_model(own: LlamaModel, url: str) -> serum.ai.Model {
         max_tokens: .Some(own.context),
     }
     serum.ai.with_settings(serum.ai.with_compat(model, json_of(LLAMA_COMPAT)), json_of(own.thinking))
+}
+
+/// A model made for it has llama.cpp's own API. Of any other the server says how likely each answer is.
+fn LlamaModel.as_judge(own: LlamaModel, url: str) -> serum.ai.MediaModel {
+    let sees = own.decides && own.images
+    let out = Obj {}
+    out.set("type", json_string(serum.ai.DECISIONS))
+    out.set("id", json_string(own.id))
+    out.set("name", json_string(own.id))
+    out.set("api", if own.decides { "\"typesafe-system-one\"" } else { "\"llama-cpp-classify\"" })
+    out.set("provider", json_string(LLAMA))
+    out.set("baseUrl", json_string(if own.decides { "$url/v1" } else { url }))
+    out.set("input", if sees { "[\"text\",\"image\"]" } else { "[\"text\"]" })
+    out.set("cost", "{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}")
+    out.set("contextWindow", "${own.context}")
+    out.set("rank", "${own.rank}")
+    if !own.label.is_empty() { out.set("label", json_string(own.label)) }
+    // It takes pictures its own way, and no header for them.
+    if sees { out.set("compat", "{\"imageInput\":\"images\",\"sendImageOptInHeader\":false}") }
+    serum.ai.media_model(json_of(out.text()))
 }
 
 /// `text` as JSON, or null.
@@ -235,9 +269,7 @@ fn ask_llama(server: LlamaServer, before: LlamaList) -> (Vec<LlamaModel>, Option
         let can_load = loads_itself || (unsure && before.models.any { model => model.id == id })
         let is_usable = runs || (can_load && status == "unloaded" && !has_failed)
         let gives = entry.get("architecture") ?? std.json.Value.Null
-        let makes = words_in(gives, "output_modalities")
-        // One that only decides can't write.
-        if !is_usable || (makes.contains("decisions") && !makes.contains("text")) {
+        if !is_usable {
             continue
         }
         let known = LlamaModel { id: id.clone() }
@@ -246,7 +278,11 @@ fn ask_llama(server: LlamaServer, before: LlamaList) -> (Vec<LlamaModel>, Option
                 known = model.clone()
             }
         }
-        if runs {
+        // Servers before 0.6.0 don't say so, and their judges are taken for chat models.
+        let makes = words_in(gives, "output_modalities")
+        known.decides = makes.contains("decisions")
+        known.is_silent = known.decides && !makes.contains("text")
+        if runs && !known.is_silent {
             // A sleeping model answers this without waking up. Without an answer it's as it was.
             let name = ""
             std.url.encode_component(mut name, id)
