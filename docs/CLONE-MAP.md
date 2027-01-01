@@ -1168,11 +1168,27 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what `publish` is to keep is written when the search is over, because the login can change until then. `publish`
     says yes before that. When writing fails, it's in `errors`, and a search that is stopped keeps nothing.
   - Not there yet: `/model` doesn't start a search. `getDefaultModelId` is still refused.
+- 2027-01-01 · `addNative` and `tokenOf` in `packages/extensions/runtime.blood`, `over_whole` in
+  `packages/serum/extension_providers.blood`, and `their_word` in `packages/serum/brought_logins.blood`: **complete providers**
+  (`registerProvider(provider)`, `createProvider`, `envApiKeyAuth`), from pi's `core/provider-composer.ts`, `ai/src/models.ts` and
+  `ai/src/auth/`. `whole_providers.ts` ran in real pi 1.12.0 and here in 24 situations, with the same variables and files. Keys, addresses, headers,
+  variables and the lists of models were the same, but for what follows.
+  - Different: when one provider fails to say whether it has a key, only that one isn't available. In pi none of them is.
+  - Different: one without any way to sign in is refused, and what had its name stays. pi takes it, says nothing, and can't use it.
+  - Different: a model without a key can't be chosen at the start. pi starts, and says so at the first prompt.
+  - Different: Serum says when a saved login is for a provider that has no sign-in. pi is silent.
+  - Different: one that hasn't said within 15 seconds whether it has a key counts as not having one.
+  - Different: the gateway's name, `litellm`, is refused, as everywhere.
+  - Different: a model in use that the provider doesn't list any more loses the headers of its own. pi keeps them.
+  - A key, like a request, is only asked of the registration that it's for.
+  - Not there yet: `auth.apiKey.login`, so `/login` asks for a key in the usual way; `getDefaultModelId`; `fetchDeferred`.
+  - Different: a key that the provider's code finds, or makes of a login, is thrown away when another provider took the name meanwhile,
+    or none has it any more. pi sends it. A login that was renewed is saved all the same, since it belongs to the name.
 - 2027-01-01 · `packages/serum/extension_providers.blood`, and `registerProvider` and `unregisterProvider` in
   `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
   `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
   before and after a change went to the same places with the same keys and headers.
-  - Not there yet: a complete `Provider`, `images` and `classifiers`. Serum says so and changes nothing.
+  - Complete providers, and `images` and `classifiers`, have entries of their own above and below.
   - Different: `apiKey: ""` is no key, as in `models.json`. pi sends such requests without one.
   - Different: a provider that loses its key stops being available at once. pi offers its models until it next looks.
   - Different: `getAll()` leaves out the built-in providers without a key. Those of `models.json` and extensions are in it.
