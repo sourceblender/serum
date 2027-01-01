@@ -543,6 +543,22 @@ too, like `serializeConversation` and `getAgentDir`. whatever isn't there yet sa
 `ctx.getContextUsage()` says how full the model's window is: `{ tokens, contextWindow, percent }`. right after a compaction
 `tokens` is `null`, until the model has answered.
 
+a command can wait for the answers, and go on from there:
+
+```ts
+pi.registerCommand("fix", {
+  description: "Ask until the tests pass",
+  handler: async (_args, ctx) => {
+    for (let round = 0; round < 3; round++) {
+      const { code, stdout } = await pi.exec("npm", ["test"]);
+      if (code === 0) return;
+      pi.sendUserMessage(`Fix what fails:\n\n${stdout}`);
+      await ctx.waitForIdle();
+    }
+  },
+});
+```
+
 `ctx.isIdle()` says whether anything is being answered or summed up. `ctx.abort()` stops that, and `ctx.shutdown()` ends the
 chat or `serum rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message
 before the next request, and `"followUp"` after the last answer. `ctx.hasPendingMessages()` says whether one still waits.
