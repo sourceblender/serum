@@ -192,6 +192,7 @@ fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = fal
                         all.truncated = all.truncated || one.truncated
                     }
                 }
+                t.run_waiting(mut all, mut interrupt)
                 return all
             }
         }
@@ -204,16 +205,43 @@ fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = fal
         prompt = serum.resources.with_prompt_file(prompt, t.resources.prompts.prompts)
     }
 
+    t.run(serum.ai.Message.User(serum.ai.UserMessage {
+        content: serum.ai.UserContent.Blocks { blocks: [serum.ai.UserBlock.Text { text: prompt }] },
+        timestamp: serum.agent.now_ms(),
+    }), mut interrupt)
+}
+
+/// Has `message` answered, and after that the messages with which extensions ask for a reply.
+fn Talk.run(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    let all = t.run_one(message, mut interrupt)
+    t.run_waiting(mut all, mut interrupt)
+    all
+}
+
+fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    while !interrupt.stopped {
+        let message = t.record.waiting.runs.remove(0) catch { std.NotFound => return }
+        let one = t.run_one(message, mut interrupt)
+        for event in one.finished {
+            all.finished.push(event.clone())
+        }
+        all.truncated = all.truncated || one.truncated
+    }
+}
+
+fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    // Sent while this was about to start: pi puts them before it.
+    let _ = t.record.put_waiting()
     let prompts: Vec<serum.ai.Message> = Vec.new()
     // The whole prompt the first time, and later what's different: another model, say, or a changed AGENTS.md.
     let sections = prompt_changes(model_messages(t.record.session.context().messages), prompt_sections(t.resources, t.tools, t.model, t.place.cwd))
     if !sections.is_empty() {
         prompts.push(serum.ai.Message.System(serum.ai.SystemMessage { sections, timestamp: serum.agent.now_ms() }))
     }
-    prompts.push(serum.ai.Message.User(serum.ai.UserMessage {
-        content: serum.ai.UserContent.Blocks { blocks: [serum.ai.UserBlock.Text { text: prompt }] },
-        timestamp: serum.agent.now_ms(),
-    }))
+    prompts.push(message.clone())
+    for late in std.mem.take(mut t.record.waiting.next_turn) {
+        prompts.push(late.clone())
+    }
     t.answer(prompts, mut interrupt)
 }
 
@@ -226,7 +254,9 @@ struct Answer {
 }
 
 /// Sends `prompts` and stays until the reply is there, or there won't be one.
-fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    t.record.waiting.running = true
+    let prompts = first.clone()
     let cancel = interrupt.run.share()
     let token = cancel.token()
     // The loop runs on a thread of its own, while this one saves what it says.
@@ -250,6 +280,8 @@ fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Inter
         let ask_sink = asks.sink()
         let answers: std.sync.Channel<Option<Vec<serum.ai.Message>>> = std.sync.Channel.unbounded()
         // After a turn the loop asks for the conversation before it goes on, and extensions make it ask more.
+        // Messages of extensions that the loop doesn't know of, because they wait for no reply.
+        let quiet = false
         let asks_often = extensions.hears("tool_call") || extensions.hears("tool_result") || extensions.hears("context") || extensions.history
         let between_turns = false
         let asked: Option<LoopAsk> = .None
@@ -310,11 +342,20 @@ fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Inter
                             if shorter is .Some(messages) {
                                 said = messages.clone()
                             }
-                            let _ = answers.try_send(shorter)
+                            let _ = answers.try_send(if quiet { .Some(said.clone()) } else { shorter })
+                            quiet = false
                         }
                         LoopAsk.CaughtUp => {
                             t.record.share(t.extensions, mut interrupt)
                             let _ = answers.try_send(.None)
+                        }
+                        LoopAsk.Steering => {
+                            t.record.save_notes(t.extensions)
+                            let _ = answers.try_send(.Some(next_of(mut t.record.waiting.steering)))
+                        }
+                        LoopAsk.FollowUps => {
+                            t.record.save_notes(t.extensions)
+                            let _ = answers.try_send(.Some(next_of(mut t.record.waiting.follow_ups)))
                         }
                         LoopAsk.Trouble { message } => Show.show(TalkEvent.Trouble { message: message.clone() }),
                     }
@@ -353,7 +394,13 @@ fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Inter
                                 Show.show(TalkEvent.RetryEnd { attempt: attempt, error: .None })
                             }
                         }
-                        finished.push(event)
+                        finished.push(event.clone())
+                    }
+                    if event is serum.agent.AgentEvent.TurnEnd { .. } {
+                        for message in t.record.put_waiting() {
+                            said.push(message.clone())
+                            quiet = true
+                        }
                     }
                 }
             }
@@ -375,15 +422,26 @@ fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Inter
             let ask_again = !interrupt.stopped && provide { Stream.Completions(t.config) } {
                 t.shortening.settle(mut t.record, false, mut interrupt)
             }
-            if !ask_again || interrupt.stopped {
+            if interrupt.stopped {
                 break
+            }
+            if !ask_again {
+                // What a handler sent when the loop had already ended.
+                prompts = next_of(mut t.record.waiting.steering)
+                if prompts.is_empty() {
+                    prompts = next_of(mut t.record.waiting.follow_ups)
+                }
+                if prompts.is_empty() {
+                    break
+                }
+                started = false
             }
             finished.clear()
             transcript = model_messages(t.record.session.context().messages)
             continue
         }
-        // The failed reply is the last message. The model isn't shown it.
-        let failed = transcript.pop() catch { NotFound => break }
+        // The model isn't shown the failed reply. A message of an extension may have come after it.
+        let .Some(failed) = take_last_reply(mut transcript) else { break }
         finished.clear()
         Show.show(TalkEvent.RetryStart { retry: again.clone(), spoke: failed is serum.ai.Message.Assistant(reply) && says_something(reply) })
         if t.record.hide_reply() is .Some(entry) {
@@ -396,14 +454,20 @@ fn Talk.answer(mut t: Talk, prompts: Vec<serum.ai.Message>, mut interrupt: Inter
             break
         }
     }
-    if !transcript.is_empty() {
-        if transcript[transcript.len() - 1] is serum.ai.Message.Assistant(assistant) {
-            truncated = assistant.stop_reason == serum.ai.StopReason.Length
+    // Of this run only: an older reply that was cut off has been reported.
+    for event in finished {
+        if event is serum.agent.AgentEvent.MessageEnd { message: serum.ai.Message.Assistant(reply) } {
+            truncated = reply.stop_reason == serum.ai.StopReason.Length
         }
     }
     std.tasks.CancelSource.close(move cancel)
     let aborted = interrupt.stopped || was_aborted(finished)
+    t.record.save_notes(t.extensions)
+    let _ = t.record.put_waiting()
+    t.record.waiting.running = false
+    t.record.waiting.settling = true
     t.tell("agent_settled", agent_settled_line(aborted), mut interrupt)
+    t.record.waiting.settling = false
     Show.show(TalkEvent.Settled { aborted })
     Answer { finished, truncated }
 }

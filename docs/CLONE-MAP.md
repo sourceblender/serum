@@ -555,9 +555,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
     Serum sends what is new before they run, and saves what they add while they still run. The copy is only kept when one
     of them names `sessionManager` or a call that needs it. What handlers, tools and commands see, and the saved
     file, are those of pi 1.12.0, side by side.
+  - `pi.sendMessage` (pi `core/agent-session.ts` `sendCustomMessage`): a message of an extension is a user message
+    that remembers who wrote it, so providers need to know nothing of it. Every way to deliver one gives the
+    events, the saved file and the requests of pi 1.12.0. `getEntries` right after sending doesn't have it yet.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
-    `registerCommand`, `getCommands`, `appendEntry`, `setLabel`, `setSessionName`, `getSessionName` and
+    `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
     `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager` and a
     silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,

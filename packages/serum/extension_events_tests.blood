@@ -2,12 +2,12 @@
 namespace serum
 
 /// What `serum run` writes to stderr and sends, with the extension in `file`.
-fn extended(file: str, turns: Vec<Vec<str>>, prompt: str = "go", mode: str = "json") -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+fn extended(file: str, turns: Vec<Vec<str>>, prompt: str = "go", mode: str = "json", retry: serum.ai.RetryPolicy = serum.ai.RetryPolicy { base_delay_ms: 1 }) -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let script = serum.ai.wire_script_turns(turns.clone())
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
     let err = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(config) } {
         let code = try {
-            run(RunOptions { prompt: prompt.clone(), mode: mode.clone(), session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"] })?
+            run(RunOptions { prompt: prompt.clone(), mode: mode.clone(), retry: retry.clone(), session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"] })?
         } catch {
             std.sys.IoError { .. } => 99u8,
         }
@@ -78,5 +78,45 @@ test "extensions: what they note is in the conversation where pi has it" {
             assert sent.len() == 2 && sent[1].body.contains("noted")
             std.test.assert_eq_str("order", err[err.find("notes ")?..err.len()].trim(), "notes noted: model_change thinking_level_change session_info heard(system) system heard(user) user heard(assistant) assistant tool(message) heard(toolResult) toolResult heard(assistant) assistant")
         }
+    }
+}
+
+test "extensions: each message they send arrives when pi delivers it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for _ in 0..10 {
+            let turns = canned_bash_turns("echo asked")
+            for _ in 0..3 {
+                turns.push(canned_text_turn())
+            }
+            let (err, sent) = extended("says.ts", turns)
+            std.test.assert_eq_str("order", err[err.find("said ")?..err.len()].trim(), "said idle user assistant toolResult quiet steer assistant steer2 assistant follow assistant after next assistant")
+            // What waits for no reply is in the next request all the same.
+            assert sent.len() == 5 && sent[0].body.contains("idle") && sent[1].body.contains("quiet") && !sent[1].body.contains("steer2")
+        }
+    }
+}
+
+test "extensions: messages that a command sends are answered in one run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (err, sent) = extended("says.ts", [canned_text_turn(), canned_text_turn()], "/says")
+        std.test.assert_eq_str("order", err[err.find("said ")?..err.len()].trim(), "said idle before first second assistant after assistant")
+        assert sent.len() == 2 && !sent[0].body.contains("/says")
+    }
+}
+
+test "a message from an extension stays one, and the user may not be shown it" {
+    let saved = std.json.Value.parse(r#"{"role":"custom","customType":"c","content":"hi","display":false,"details":{"a":1},"timestamp":5}"#)?
+    let .Some(message) = model_message(saved) else { fail std.NotFound {} }
+    let serum.ai.Message.User(user) = message else { fail std.NotFound {} }
+    assert is_hidden(user) && !is_hidden(serum.ai.UserMessage {})
+    std.test.assert_eq_str("saved", message_json(message), saved.encode())
+}
+
+test "extensions: a message after a failed or cut off reply changes nothing about it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (_, sent) = extended("aside.ts", [["fail: overloaded"], canned_text_turn()])
+        assert sent.len() == 2 && sent[1].body.contains("an aside") && !sent[1].body.contains("\"assistant\"")
+        let (err, _) = extended("aside.ts", [canned_text_turn("length")], "go", "text")
+        std.test.assert_eq_str("cut off", err, "1: thinking \nResponse was truncated: the model reached its output token limit.\n")
     }
 }

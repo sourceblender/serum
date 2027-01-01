@@ -14,6 +14,8 @@ you don't need permission to be curious. in rough order of effort:
   if you have a key, you have a contribution.
   [tell us how it went](https://github.com/sourceblender/serum/issues/new?template=provider_report.yml).
   "it worked" counts.
+- **build a tool.** [the tutorial](docs/FIRST-TOOL.md) ends with a centrifuge. it's yours to keep, and a
+  quick way to see how the pieces fit before you change one of ours.
 - **catch us being different.** run the same thing in Pi and in Serum. if they disagree, and the
   [divergence log](docs/CLONE-MAP.md) doesn't say we meant it,
   [that's a report](https://github.com/sourceblender/serum/issues/new?template=pi_mismatch.yml).
