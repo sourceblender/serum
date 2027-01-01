@@ -20,7 +20,20 @@ export default async function (pi: ExtensionAPI) {
 		if (text === "not this") return { action: "handled" };
 	});
 	const end = pi.on("turn_start", () => { console.log("heard once"); once++; end(); });
-	pi.on("message_end", ({ message }) => {
+	pi.on("agent_settled", async () => {
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		console.log("settled");
+	});
+	// Nothing goes on, so there's nothing to stop.
+	pi.registerCommand("free", {
+		handler: async (_args, ctx) => {
+			ctx.abort();
+			const { stdout, killed } = await pi.exec("echo", ["still there"]);
+			console.log(`${stdout.trim()} ${killed} ${ctx.isIdle()}`);
+		},
+	});
+	pi.on("message_end", ({ message }, ctx) => {
+		if (stop === "while it waits" && message.role === "assistant" && message.stopReason === "error") setTimeout(() => ctx.abort(), 100);
 		if (message.role === "user") console.log(`user ${typeof message.content === "string" ? message.content : message.content.map((part: any) => part.text).join()}`);
 		if (message.role === "assistant") console.log(`reply ${message.stopReason}`);
 	});
