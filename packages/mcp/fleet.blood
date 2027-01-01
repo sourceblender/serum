@@ -305,31 +305,13 @@ fn connect_all(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, si
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for at in 0..plan.servers.len() {
             if plan.servers[at].enabled {
-                tasks.push_linear(fork { open_wanted(rooms, plan, at, signal) })
+                tasks.push_linear(fork {
+                    // Why it failed is in the state and in the log.
+                    let _: Result<u64, Failed> = try ready(rooms, plan, at, signal)
+                })
             }
         }
         Vec.drain_with(move tasks) { move task => task.join_ok() }
-    }
-}
-
-/// Connects to a server, unless it is given up before that is done. Why it failed is in the state and in the log then.
-fn open_wanted(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, signal: Option<std.tasks.CancelToken>) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } {
-    let over = std.tasks.CancelSource.new()
-    defer over.close()
-    let done = std.tasks.CancelSource.new()
-    defer done.close()
-    scope {
-        let (stop, opened) = (over.token(), done.token())
-        let opening = fork {
-            let _: Result<u64, Failed> = try ready(rooms, plan, at, .Some(stop))
-            done.cancel()
-        }
-        while !opened.wait_timeout(FREE_AGAIN_NS) {
-            if is_stopped(signal) || std.sync.Shared.with_mutex(rooms[at], { mut room => room.is_given_up }) {
-                over.cancel()
-            }
-        }
-        opening.join_ok()
     }
 }
 
@@ -754,10 +736,10 @@ fn ready(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64,
             .Open { number } => return number,
             .Yours { old } => {
                 end_any(move old, signal)
-                return open_room(rooms, plan, at, signal)?
+                return open_wanted(rooms, plan, at, signal)?
             }
             .Later => {}
-            .Shut => fail Failed { reason: Reason.Broken, why: "the extension that brought MCP server \"${plan.servers[at].name}\" took it back" },
+            .Shut => fail taken_back(plan.servers[at].name),
         }
         wait_a_moment(signal)?
     }
@@ -784,6 +766,41 @@ fn Room.door(mut r: Room) -> Door {
     r.current += 1
     // Calls that the old one still has will finish there.
     Door.Yours { old: if is_idle { r.pick(number) } else { Option.None } }
+}
+
+fn taken_back(server: str) -> Failed {
+    Failed { reason: Reason.Broken, why: "the extension that brought MCP server \"$server\" took it back" }
+}
+
+fn is_given_up(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64) -> bool {
+    std.sync.Shared.with_mutex(rooms[at]) { mut room => room.is_given_up }
+}
+
+/// Opens the room, and stops when it's given up meanwhile. Whoever opens it has to watch for that: a call may be the
+/// first to need the server.
+fn open_wanted(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, signal: Option<std.tasks.CancelToken>) -> u64 needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } fails { Failed } {
+    let over = std.tasks.CancelSource.new()
+    defer over.close()
+    let done = std.tasks.CancelSource.new()
+    defer done.close()
+    let opened = scope {
+        let (stop, is_done) = (over.token(), done.token())
+        let watching = fork {
+            while !is_done.wait_timeout(FREE_AGAIN_NS) {
+                if is_stopped(signal) || is_given_up(rooms, at) {
+                    over.cancel()
+                }
+            }
+        }
+        let opened: Result<u64, Failed> = try open_room(rooms, plan, at, .Some(stop))
+        done.cancel()
+        watching.join_ok()
+        opened
+    }
+    if is_given_up(rooms, at) {
+        fail taken_back(plan.servers[at].name)
+    }
+    opened?
 }
 
 /// Connects, asks for the tools and opens the room again, whatever came of it.
