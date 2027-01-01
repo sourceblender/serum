@@ -1163,7 +1163,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a found model with an API that Serum doesn't speak is refused, like one that is registered. pi lists it.
   - Different: a provider that is registered again is asked alone. pi asks all of them, without the network.
   - Different: a login is renewed five minutes before its end here as well, as for a request. pi waits for the end.
-  - Different: `publish` says yes before the list is written. When that fails, it's in `errors`.
+  - Different: nothing is kept when `auth.json` has another login for the provider by then, also one from another program. pi
+    ends a search after its own logins and logouts alone.
+  - Different: `publish` says yes before the list is written. When that fails, it's in `errors`. When the login changed, nobody
+    is told.
   - Not there yet: `/model` doesn't start a search. `getDefaultModelId` is still refused.
 - 2027-01-01 · `packages/serum/extension_providers.blood`, and `registerProvider` and `unregisterProvider` in
   `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
