@@ -15,6 +15,8 @@ pub struct ChatArgs {
     pub session: Option<str>,
     @cli.Command(long: "no-session", help: "Don't save this conversation")
     pub no_session: bool,
+    @cli.Command(long: "no-mcp", help: "Leave out the MCP servers of mcp.json")
+    pub no_mcp: bool,
 }
 
 enum ChatCommand {
@@ -375,6 +377,7 @@ fn watch_chat(
     output: std.sync.Sink<ChatEvent>,
     ready: std.sync.Sink<bool>,
     waker: terminal.Waker,
+    hurry: std.tasks.CancelSource,
 ) -> u8 needs { std.sys.Signals, std.sys.Clock, std.sys.Process, std.tasks.Tasks, terminal.TermWakeSys } {
     let interrupt = Interrupt.watch() catch {
         std.sys.IoError { .. } => {
@@ -390,6 +393,8 @@ fn watch_chat(
         interrupt.look()
         if interrupt.got.is_some() && !closing {
             closing = true
+            // The servers have to be gone before that deadline.
+            hurry.cancel()
             // Restore the terminal before Interrupt can enforce the shutdown deadline.
             let _ = output.try_send(.Close)
             let _ = waker.wake()
@@ -429,7 +434,7 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
     }
 }
 
-fn chat_prompts(mut talk: Talk, choices: Vec<RunModel>, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { serum.extensions.Engine, Show, serum.ai.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+fn chat_prompts(mut talk: Talk, choices: Vec<RunModel>, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.mcp.Fleet, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
     talk.start()
     loop {
         let next = try { Option.Some(prompts.recv()?) } catch { std.sync.ChannelClosed => .None }
@@ -477,10 +482,11 @@ fn model_from_choices(choices: Vec<RunModel>, name: str) -> RunModel fails { NoS
     fail NoSuchModel { message: "Model not found: ${name}" }
 }
 
-pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
+pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
     let talk = open_talk(RunOptions {
         overrides: LiteLLMConfig { allow_http: args.allow_http, allow_private_ips: args.allow_private },
         session: SessionAsk { continue_last: args.continue_last, open: args.session.clone(), unsaved: args.no_session },
+        no_mcp: args.no_mcp,
     }) catch {
         NoTalk { message, code } => {
             std.sys.Stdio.eprintln(message)
@@ -512,11 +518,13 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, std.
     let waker = wake.waker()
     let state = ChatScreen { editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
     reset_transcript(mut state, model_messages(talk.record.session.context().messages))
+    let hurry = std.tasks.CancelSource.new()
+    defer hurry.close()
     let status = scope {
         let watcher = fork {
             let output = inbox_sink.share()
             let started = ready_sink.share()
-            let code = watch_chat(inbox, output, started, waker)
+            let code = watch_chat(inbox, output, started, waker, hurry)
             std.sync.Sink.release(move started)
             std.sync.Sink.release(move output)
             code
@@ -526,9 +534,18 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, std.
         let worker = fork {
             if watched {
                 let output = inbox_sink.share()
-                provide { Show.Screen(output, waker) } {
+                provide { Show.Screen(output, waker), serum.mcp.Fleet.Live(talk.servers.plan) } {
                     let conversation = talk.clone()
-                    chat_prompts(mut conversation, choices, prompts, output, waker, active)
+                    let leaving = std.tasks.CancelSource.new()
+                    defer leaving.close()
+                    scope {
+                        let token = leaving.token()
+                        let connecting = fork { serum.mcp.Fleet.connect(.Some(token)) }
+                        chat_prompts(mut conversation, choices, prompts, output, waker, active)
+                        leaving.cancel()
+                        connecting.join_ok()
+                        serum.mcp.Fleet.close(.Some(hurry.token()))
+                    }
                 }
                 std.sync.Sink.release(move output)
             }

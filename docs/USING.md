@@ -260,6 +260,37 @@ see. add `{ triggerTurn: true }` to have it answered.
 the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
 its other modules, and `serum chat` doesn't load them.
 
+## give it an MCP server
+
+an MCP server is a program or a web address that offers tools. name it in `~/.serum/agent/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "docs": { "command": "my-docs-server", "args": ["--quiet"], "exposure": "direct" },
+    "tickets": {
+      "url": "https://tickets.example.com/mcp",
+      "headers": { "Authorization": "Bearer $TICKETS_KEY" },
+      "toolExposure": { "search_*": "direct" }
+    }
+  }
+}
+```
+
+`"exposure": "direct"` gives the model all of a server's tools, and `toolExposure` picks single ones. every tool takes
+up room in each request, so pick. a server without either isn't started: its tools are for scripts, which serum
+doesn't have yet.
+
+```sh
+serum mcp list                                  # what each server offers, and what's wrong with it
+serum run "find the ticket about the red build"
+serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
+serum run --no-mcp "no servers at all"
+```
+
+the first prompt waits up to ten seconds for a server to start. after that serum goes ahead without it and says so.
+a server runs as you, with your files. only add ones you trust.
+
 ## choose how hard it thinks
 
 ```sh
