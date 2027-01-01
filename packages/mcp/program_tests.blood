@@ -1,0 +1,167 @@
+/// Servers that are small shell scripts, so nothing has to be installed.
+namespace serum.mcp
+
+fn script(text: str, args: Vec<str>) -> Program needs { std.sys.Process } fails { NotStarted } {
+    let all = ["-c", text.clone(), "sh"].to_vec()
+    for arg in args {
+        all.push(arg.clone())
+    }
+    start_program("/bin/sh", all, ["PATH=/usr/bin:/bin", "TOKEN=t 1"].to_vec(), "/", 64)?
+}
+
+fn heard(mut p: Program) -> str {
+    // A line may come in several parts.
+    for _ in 0..100 {
+        match p.hear(1_000_000_000) {
+            .Line { bytes } => return std.text.from_utf8_lossy(bytes.view_of()),
+            .TooLong => return "(too long)",
+            .Nothing => {}
+            .End => return "(end)",
+        }
+    }
+    "(nothing)"
+}
+
+fn send(mut p: Program, text: str) -> bool {
+    p.send(std.bytes.of_str(text).view_of())
+}
+
+test "mcp: a program hears whole lines and answers in whole lines" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = script(r#"while read -r l; do printf 'got %s' "$l"; sleep 0.05; printf ' %s %s\n\n\r\n' "$TOKEN" "$PWD"; done; echo last"#, [])?
+        assert send(mut p, "one é")
+        std.test.assert_eq_str("", heard(mut p), "got one é t 1 /")
+        assert send(mut p, "two")
+        std.test.assert_eq_str("", heard(mut p), "got two t 1 /")
+        p.stop(.None)
+    }
+}
+
+test "mcp: a line that is too long is dropped and the next one still comes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = script(r#"printf '%0100d\nshort\n%064d\n' 0 7; echo oops >&2; exit 3"#, [])?
+        std.test.assert_eq_str("", heard(mut p), "(too long)")
+        std.test.assert_eq_str("", heard(mut p), "short")
+        assert heard(mut p).len() == 64
+        std.test.assert_eq_str("", heard(mut p), "(end)")
+        std.test.assert_eq_str("", heard(mut p), "(end)")
+        std.test.assert_eq_str("", p.last_errors(), "oops")
+        p.stop(.None)
+    }
+}
+
+test "mcp: only the end of a flood on stderr is kept, and it blocks nobody" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = script(r#"i=0; while [ $i -lt 3000 ]; do printf '%0100d\n' $i >&2; i=$((i+1)); done; echo done"#, [])?
+        std.test.assert_eq_str("", heard(mut p), "done")
+        std.test.assert_eq_str("", heard(mut p), "(end)")
+        let errors = p.last_errors()
+        assert errors.len() <= 64 * 1024 && errors.len() > 60_000
+        assert errors.ends_with("2999")
+        p.stop(.None)
+    }
+}
+
+/// Stops a script that writes to a file what happened to it. Gives back the file and the milliseconds it took.
+fn stopped(text: str, signal: Option<std.tasks.CancelToken> = Option.None) -> (str, u64) needs { std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { NotStarted, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+    let log = std.path.join(folder.path(), "log")
+    let took: Result<u64, NotStarted> = try time_to_stop(text, log, signal)
+    let said = std.sys.Fs.read_text(log) catch {
+        std.sys.IoError { .. } => "(no file)",
+        std.Malformed { .. } => "(not text)",
+    }
+    folder.close()?
+    (said.trim(), took?)
+}
+
+fn time_to_stop(text: str, log: str, signal: Option<std.tasks.CancelToken>) -> u64 needs { std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { NotStarted } {
+    let p = script(text, [log.clone()].to_vec())?
+    std.test.assert_eq_str("", heard(mut p), "up")
+    let timer = std.time.Timer.start()
+    p.stop(signal)
+    let took = timer.elapsed_ns() / 1_000_000
+    std.sys.Clock.sleep(std.time.millis(100))
+    took
+}
+
+test "mcp: a server is stopped politely first" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (by_itself, soon) = stopped(r#"echo up; while read -r l; do :; done; echo bye >"$1""#)?
+        std.test.assert_eq_str("", by_itself, "bye")
+        assert soon < 450
+
+        let (told, later) = stopped(r#"trap 'echo told >"$1"; exit' TERM; echo up; while :; do sleep 0.05; done"#)?
+        std.test.assert_eq_str("", told, "told")
+        assert later >= 490 && later < 2000
+
+        let (_, last) = stopped(r#"trap '' TERM; echo up; while :; do sleep 0.05; done"#)?
+        assert last >= 2400 && last < 4500
+    }
+}
+
+test "mcp: after Ctrl+C a server is stopped fast" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        source.cancel()
+        let (told, soon) = stopped(r#"trap 'echo told >"$1"; exit' TERM; echo up; while :; do sleep 0.05; done"#, .Some(source.token()))?
+        std.test.assert_eq_str("", told, "told")
+        assert soon < 450
+
+        // Serum is gone after two seconds. A server and a helper that won't listen must be gone before.
+        let deaf = r#"(trap '' TERM; while :; do sleep 0.05; done) & echo "$!" >"$1"; trap '' TERM; echo up; while :; do sleep 0.05; done"#
+        let (helper, took) = stopped(deaf, .Some(source.token()))?
+        assert took < 1500
+        let still_there: Result<(), std.os.Errno> = try std.sys.Process.kill(std.num.parse_u64(helper)?, 0)
+        assert still_there.is_err()
+
+        let lazy = r#"(trap '' TERM; while :; do sleep 0.05; done) & echo "$!" >"$1"; echo up; while read -r l; do :; done"#
+        let (left, took_left) = stopped(lazy, .Some(source.token()))?
+        assert took_left < 1500
+        let left_there: Result<(), std.os.Errno> = try std.sys.Process.kill(std.num.parse_u64(left)?, 0)
+        assert left_there.is_err()
+    }
+}
+
+test "mcp: the fast stop kills by itself, should Serum be gone" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = script(r#"trap '' TERM; (trap '' TERM; echo up; while :; do sleep 0.05; done) & while :; do sleep 0.05; done"#, [])?
+        std.test.assert_eq_str("", heard(mut p), "up")
+        let .Some(shell) = shell_about(p.group, STOP_FAST) else {
+            p.stop(.None)
+            return
+        }
+        let ended = has_exited(mut p.child, 1_500_000_000)
+        shell.abort()
+        p.stop(.None)
+        assert ended
+    }
+}
+
+test "mcp: what a server started goes with it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (said, _) = stopped(r#"(trap 'echo child >"$1"; exit' TERM; while :; do sleep 0.05; done) & echo up; while read -r l; do :; done"#)?
+        std.test.assert_eq_str("", said, "child")
+
+        // One that won't listen is killed.
+        let (number, took) = stopped(r#"(trap '' TERM; while :; do sleep 0.05; done) & echo "$!" >"$1"; echo up; while read -r l; do :; done"#)?
+        assert took >= 1900 && took < 4500
+        let still_there: Result<(), std.os.Errno> = try std.sys.Process.kill(std.num.parse_u64(number)?, 0)
+        assert still_there.is_err()
+    }
+}
+
+test "mcp: a program that isn't there is named" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let why = match try start_program("sh", [], ["PATH=/serum/nowhere"].to_vec(), "/", 64) {
+            .Ok(p) => {
+                p.stop(.None)
+                "started"
+            }
+            .Err(NotStarted { why }) => why,
+        }
+        // Serum's own PATH has one, which doesn't count.
+        std.test.assert_eq_str("", why, "could not start sh: No such file or directory")
+    }
+}

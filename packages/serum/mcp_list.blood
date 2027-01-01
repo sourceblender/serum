@@ -1,0 +1,226 @@
+/// `serum mcp list`: connects to every server in `mcp.json` and shows what it found (pi `extensions/mcp/cli.ts`).
+namespace serum
+
+@derive(cli.Command)
+pub enum McpCommand {
+    @cli.Command(help: "Connect to every server and show its state, tools and errors. Exits 1 when one failed")
+    List(McpListArgs),
+}
+
+@derive(cli.Command)
+pub struct McpListArgs {
+    @cli.Command(long: "json", help: "Print the list as JSON")
+    pub json: bool,
+}
+
+/// What is known about a server after trying it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ServerReport {
+    name: str,
+    scope: str,
+    source: str,
+    @std.Json(rename: "override", omit_empty)
+    changed_in: str = "",
+    enabled: bool,
+    exposure: str,
+    transport: str,
+    @std.Json(omit_empty)
+    auth_provider: str = "",
+    state: str = "disabled",
+    tools: Vec<str> = [],
+    @std.Json(omit_empty)
+    tool_exposure: Map<str, str> = Map.new(),
+    @std.Json(omit_empty)
+    resources: Option<bool> = Option.None,
+    @std.Json(omit_empty)
+    error: str = "",
+}
+
+@derive(std.Json)
+struct ServerList {
+    servers: Vec<ServerReport>,
+    errors: Vec<str>,
+    @std.Json(omit_empty)
+    note: str = "",
+}
+
+pub fn run_mcp(command: McpCommand) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let McpCommand.List(args) = command
+    let .Some(home) = agent_dir() else {
+        std.sys.Stdio.eprintln("serum: there is no home folder to read mcp.json from")
+        return 1
+    }
+    let folder = std.sys.Fs.resolve(".")?
+    let found = users_servers(home)
+    let ours = std.path.join(folder, ".serum/mcp.json")
+    let note = if std.sys.Fs.exists(ours)? { "$ours is ignored: Serum can't tell yet whether to trust a project." } else { "" }
+    let interrupt = Interrupt.watch()?
+    let servers = try_servers(found.all, folder, mut interrupt)
+    if interrupt.close()? is .Some(code) {
+        return code
+    }
+    let list = ServerList { servers, errors: found.problems.clone(), note }
+    let text = if args.json {
+        let pretty = std.json.format_pretty(std.json.encode(list)) catch { std.json.Bad { .. } => std.json.encode(list) }
+        "${pretty.trim()}\n"
+    } else {
+        server_listing(list, std.path.join(home, "mcp.json"))
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
+    if list_failed(list) { 1 } else { 0 }
+}
+
+fn list_failed(list: ServerList) -> bool {
+    for report in list.servers {
+        if report.enabled && report.state != "connected" {
+            return true
+        }
+    }
+    !list.errors.is_empty()
+}
+
+/// The servers of the person's own `mcp.json`. A project's file counts once Serum knows which projects to trust.
+fn users_servers(home: str) -> serum.mcp.Servers needs { std.sys.Fs } {
+    let all = serum.mcp.Servers {}
+    let file = std.path.join(home, "mcp.json")
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return all,
+        std.sys.IoError { kind, .. } => {
+            all.problems.push("$file: ${kind.message()}")
+            return all
+        }
+        std.Malformed { .. } => {
+            all.problems.push("$file: this isn't text")
+            return all
+        }
+    }
+    serum.mcp.read_servers(text, file, false, mut all)
+    all
+}
+
+/// Connects to all of them at the same time, so one slow server costs no more than itself. Ctrl+C stops them all.
+fn try_servers(servers: Vec<serum.mcp.Server>, folder: str, mut interrupt: Interrupt) -> Vec<ServerReport> needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    let environment = std.sys.Env.vars()
+    let reports: Vec<ServerReport> = []
+    let run = interrupt.run.share()
+    let token = run.token()
+    let done: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+    scope {
+        let tasks: Vec<std.tasks.Task<ServerReport, std.tasks.NoError>> = []
+        for at in 0..servers.len() {
+            tasks.push(fork {
+                let report = try_server(servers[at], folder, environment, .Some(token))
+                let _ = done.try_send(true)
+                report
+            })
+        }
+        let left = servers.len()
+        while left > 0 {
+            if done.recv_timeout(LOOK_NS).is_ok() {
+                left -= 1
+            }
+            interrupt.look()
+        }
+        for task in move tasks {
+            if task.join() is .Ok(report) {
+                reports.push(report)
+            }
+        }
+    }
+    std.sync.Channel.release(move done)
+    std.tasks.CancelSource.close(move run)
+    reports
+}
+
+fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> ServerReport needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let (transport, auth_provider) = match server.reach {
+        .Program { command, args, .. } => ("$command ${std.text.join(args, " ")}".trim(), ""),
+        .Address { url, provider, .. } => (url.clone(), provider.clone()),
+    }
+    let report = ServerReport {
+        name: server.name.clone(),
+        scope: if server.is_project { "project" } else { "global" },
+        source: server.file.clone(),
+        changed_in: server.changed_in.clone(),
+        enabled: server.enabled,
+        exposure: server.exposure.name(),
+        transport,
+        auth_provider,
+    }
+    if !server.enabled {
+        return report
+    }
+    report.state = "failed"
+    if server.reach is .Address { .. } {
+        report.error = "Serum can't talk to servers at an address yet."
+        return report
+    }
+    let launch = serum.mcp.launch_of(server, folder, environment, signal) catch {
+        serum.mcp.Unfilled { why } => {
+            report.error = why
+            return report
+        }
+    }
+    let c = serum.mcp.connect(launch, server.timeout_ms, server.stateless, signal) catch {
+        serum.mcp.Failed { why, .. } => {
+            report.error = why
+            return report
+        }
+    }
+    match try c.tools(signal) {
+        .Ok(tools) => {
+            report.state = "connected"
+            if c.has_resources {
+                report.resources = .Some(true)
+            }
+            for tool in tools {
+                report.tools.push(tool.name.clone())
+                let exposure = serum.mcp.exposure_of(server, tool.name).name()
+                if exposure != report.exposure {
+                    report.tool_exposure.insert(tool.name.clone(), exposure)
+                }
+            }
+        }
+        .Err(serum.mcp.Failed { why, .. }) => report.error = why,
+    }
+    c.close(signal)
+    report
+}
+
+fn server_listing(list: ServerList, file: str) -> str {
+    let out = ""
+    if list.servers.is_empty() && list.errors.is_empty() {
+        out.push("No MCP servers configured. Add them to $file.\n")
+    }
+    for report in list.servers {
+        let count = report.tools.len()
+        let state = if report.state == "connected" { "connected, $count tool${if count == 1 { "" } else { "s" }}" } else { report.state.clone() }
+        out.push("${report.name}: $state (${report.exposure}, ${report.scope})\n  ${report.transport}\n")
+        if !report.changed_in.is_empty() {
+            out.push("  project override: ${report.changed_in}\n")
+        }
+        if count > 0 {
+            let names = report.tools.map { tool =>
+                match report.tool_exposure.get_view(tool) {
+                    .Some(exposure) => "$tool [$exposure]",
+                    .None => tool.clone(),
+                }
+            }
+            out.push("  tools: ${std.text.join(names, ", ")}\n")
+        }
+        if report.resources is .Some(_) {
+            out.push("  offers resources\n")
+        }
+        if !report.error.is_empty() {
+            out.push("  ${report.error.replace("\n", "\n  ")}\n")
+        }
+    }
+    for problem in list.errors {
+        out.push("config error: $problem\n")
+    }
+    if !list.note.is_empty() {
+        out.push("${list.note}\n")
+    }
+    out
+}
