@@ -106,7 +106,7 @@ See [README.md](README.md) for how to read and update a row.
 | C76 | todo | `--session-id` does not write a session for metadata commands such as help. | - | ca/session-id-readonly | - |
 | C77 | matched | `--fork <path or id>` copies a session into a new one in the current directory, and --session-id sets the new ID or fails if it exists. | cli.md:80 | ca/args, ca/session-id-readonly | `a session is opened by the start of its ID, and a fork leaves the first one alone` |
 | C78 | todo | Rejects --fork with --session, --continue, --resume or --no-session, and --session-id with --session, --continue or --resume. | cli.md:80 | - | - |
-| C79 | todo | `--session-dir <dir>` overrides session storage and lookup, above PI_CODING_AGENT_SESSION_DIR and the sessionDir setting. | cli.md:80 | ca/session-id-readonly | Precedence itself is not tested |
+| C79 | matched | `--session-dir <dir>` overrides session storage and lookup, above PI_CODING_AGENT_SESSION_DIR and the sessionDir setting. | cli.md:80 | ca/session-id-readonly | serum/settings_start_tests "conversations are kept where the file says" |
 | C80 | todo | `--agent-dir <dir>` replaces ~/.pi/agent for this run and its child processes, above PI_CODING_AGENT_DIR, in any position including before subcommands. | cli.md:80 | ca/agent-dir-arg | The last one wins and a missing value is reported |
 | C81 | matched | `--no-session` keeps the session in memory only. | cli.md:80 | ca/args | `--no-session saves nothing` |
 | C82 | matched | `-n`, `--name <name>` sets the session display name, trims it and rejects an empty one. | cli.md:80 | ca/args, ca/startup-session-name | `a run is saved, and --continue sends it back with the new prompt` |
@@ -436,10 +436,10 @@ See [README.md](README.md) for how to read and update a row.
 | C326 | todo | Saving one setting keeps edits made to the file by others and unknown keys. | - | ca/settings-manager, ca/settings-manager-bug, ca/config-schemas | - |
 | C327 | todo | Accepts config files that start with a UTF-8 byte order mark. | - | ca/suite/regressions/8337-utf8-bom-parsing | - |
 | C328 | todo | Migrates legacy settings such as queueMode, showCacheMissNotices and old skills objects. | - | ca/config-schemas, ca/settings-manager | - |
-| C329 | todo | `defaultProvider` sets the startup provider. | settings.md:7 | ca/model-resolver | - |
-| C330 | todo | `defaultModel` sets the startup model ID. | settings.md:7 | ca/model-resolver | Ignored when the model has no credentials |
-| C331 | todo | `defaultThinkingLevel` sets the startup thinking level, default medium. | settings.md:7 | ca/suite/agent-session-model-extension, ca/settings-manager | - |
-| C332 | todo | `modelThinkingLevels` sets startup levels per exact provider/modelId. | settings.md:7 | ca/suite/agent-session-model-extension, ca/settings-selector | - |
+| C329 | different | `defaultProvider` sets the startup provider. | settings.md:7 | ca/model-resolver | serum/settings_start_tests "a new conversation starts with the model and level of the file", "a model of the file that isn't there is said"; `LITELLM_MODEL` goes first |
+| C330 | different | `defaultModel` sets the startup model ID. | settings.md:7 | ca/model-resolver | serum/settings_start_tests "a new conversation starts with the model and level of the file", "a model of the file that isn't there is said"; pi says nothing when the model isn't there |
+| C331 | matched | `defaultThinkingLevel` sets the startup thinking level, default medium. | settings.md:7 | ca/suite/agent-session-model-extension, ca/settings-manager | serum/settings_start_tests "a new conversation starts with the model and level of the file" |
+| C332 | matched | `modelThinkingLevels` sets startup levels per exact provider/modelId. | settings.md:7 | ca/suite/agent-session-model-extension, ca/settings-selector | serum/settings_start_tests "a new conversation starts with the model and level of the file" |
 | C333 | todo | `thinkingBudgets` sets token budgets for minimal, low, medium and high. | settings.md:7 | - | - |
 | C334 | todo | `enabledModels` limits startup selection and cycling with the same patterns as --models. | settings.md:7 | ca/model-scope-session-replacement, ca/model-resolver | - |
 | C335 | todo | `hideThinkingBlock` hides thinking in the transcript, default false. | settings.md:7 | ca/suite/regressions/5943-session-start-notify | - |
@@ -458,7 +458,7 @@ See [README.md](README.md) for how to read and update a row.
 | C348 | todo | `/reload` enables tools newly added to defaultTools without disabling removed ones or undoing --tools choices. | settings.md:41, cli.md:115 | ca/default-tools-setting | - |
 | C349 | todo | `codemode.mode` is on (default) or only, the latter hiding other tools so the model reaches them through codemode. | settings.md:41 | ca/suite/agent-session-codemode | - |
 | C350 | todo | `codemode.inlineBudget` limits the estimated tokens spent on tool declarations in the prompt, default 0. | settings.md:41 | ca/suite/agent-session-codemode, ca/config-schemas | - |
-| C351 | todo | `sessionDir` sets session storage, with relative paths from the working directory and ~ expanded. | settings.md:65 | ca/settings-manager | Read from project settings before trust is decided |
+| C351 | matched | `sessionDir` sets session storage, with relative paths from the working directory and ~ expanded. | settings.md:65 | ca/settings-manager | serum/settings_start_tests "conversations are kept where the file says"; serum/tools paths_tests "a path is placed as written" |
 | C352 | todo | `sessionShareDestination` is auto (default), gist or radius, and radius never falls back to a gist. | settings.md:65, usage.md:78 | ca/session-share, ca/settings-selector | - |
 | C353 | matched | `compaction.enabled` turns automatic compaction on, default true. | settings.md:72 | ca/settings-manager-compaction | serum/settings_tests "a long conversation is shortened when the file says" and "with automatic shortening off" |
 | C354 | different | `compaction.reserveTokens` sets the free tokens below which compaction starts, default 16384. | settings.md:72 | ca/settings-manager-compaction | serum/settings_tests "a long conversation is shortened when the file says", "every file means what it means to pi"; a wrong value is named at the start and counts as left out |
@@ -484,8 +484,8 @@ See [README.md](README.md) for how to read and update a row.
 | C374 | todo | `terminal.hyperlinks` forces OSC 8 links on or off, default auto. | settings.md:94 | ca/settings-manager | - |
 | C375 | todo | `terminal.images` forces kitty, iterm2 or no images, default auto. | settings.md:94 | ca/settings-manager | - |
 | C376 | todo | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | - |
-| C377 | todo | `images.autoResize` shrinks images to at most 2000 by 2000 pixels before sending, default true. | settings.md:94 | ca/image-resize-callers, ca/block-images | - |
-| C378 | todo | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | - |
+| C377 | matched | `images.autoResize` shrinks images to at most 2000 by 2000 pixels before sending, default true. | settings.md:94 | ca/image-resize-callers, ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
+| C378 | matched | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all"; serum/tools image_tests "without images" |
 | C379 | todo | `markdown.codeBlockIndent` sets the code block prefix, default two spaces. | settings.md:94 | - | - |
 | C380 | todo | `markdown.mermaid` renders diagrams off, final or streaming (default). | settings.md:94 | ca/settings-manager, ca/mermaid | - |
 | C381 | todo | `markdown.showLinkUrls` prints link targets after link text, default false. | settings.md:94 | tui/markdown | The test covers the renderer option, not the setting |
@@ -500,8 +500,8 @@ See [README.md](README.md) for how to read and update a row.
 | C390 | todo | `retry.provider.timeoutMs` sets the provider request timeout, default httpIdleTimeoutMs. | settings.md:124 | ca/sdk-stream-options, ca/suite/regressions/7572-provider-retry-settings-merge | - |
 | C391 | todo | `retry.provider.maxRetries` sets provider-level retries, default 0. | settings.md:124 | ca/sdk-stream-options, ca/suite/regressions/7572-provider-retry-settings-merge | - |
 | C392 | todo | `retry.provider.maxRetryDelayMs` caps server-requested delays, default 60000, with 0 for no limit. | settings.md:124 | ca/sdk-stream-options, ai/provider-retry | - |
-| C393 | todo | `shellPath` sets the shell executable, with a leading ~ expanded. | settings.md:142, shell-aliases.md:18 | ca/settings-manager, ca/shell-path-exists | - |
-| C394 | todo | `shellCommandPrefix` is prepended to every shell command. | settings.md:142, shell-aliases.md:38 | ca/settings-manager | - |
+| C393 | matched | `shellPath` sets the shell executable, with a leading ~ expanded. | settings.md:142, shell-aliases.md:18 | ca/settings-manager, ca/shell-path-exists | serum/settings_start_tests "commands get the shell and the first line of the file"; serum/tools bash_tests |
+| C394 | matched | `shellCommandPrefix` is prepended to every shell command. | settings.md:142, shell-aliases.md:38 | ca/settings-manager | serum/settings_start_tests "commands get the shell and the first line of the file"; serum/tools bash_tests |
 | C395 | todo | `npmCommand` sets the command used for npm lookup and installation. | settings.md:142 | ca/package-manager, ca/config | - |
 | C396 | todo | `selfUpdateCommand` sets the argv that updates Pi, from user settings only and below PI_SELF_UPDATE_COMMAND. | settings.md:142, cli.md:273 | ca/config, ca/package-command-paths | - |
 | C397 | todo | `packages` lists npm, git and local package sources. | settings.md:153 | ca/package-manager | - |

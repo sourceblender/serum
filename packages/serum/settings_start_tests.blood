@@ -1,0 +1,204 @@
+/// serum — what the user's `settings.json` says about how a conversation starts: its model, level, folder and shell, and
+/// images.
+namespace serum
+
+fn text_or_null(text: Option<str>) -> str {
+    if text is .Some(some) { json_string(some) } else { "null" }
+}
+
+/// What Serum makes of a file, in the words of the recording.
+fn start_shown(s: Settings) -> str {
+    let start = if s.start_model is .Some(model) { "[${json_string(model.provider)},${json_string(model.id)}]" } else { "null" }
+    let levels = ["a one", "b two", "c three"].to_vec().map { name =>
+        let parts = name.split(" ")
+        text_or_null(s.levels.level_for(serum.ai.Model { provider: parts[0].clone(), id: parts[1].clone(), abilities: serum.ai.Abilities { reasoning: .Some(true) } }))
+    }
+    "\"start\":$start,\"levels\":[${std.text.join(levels, ",")}],\"folder\":${text_or_null(s.session_folder)},\"shell\":[${text_or_null(s.shell_path)},${text_or_null(s.command_prefix)}],\"images\":[${s.images.resize},${s.images.block}]}"
+}
+
+test "settings: every file about the start means what it means to pi" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/serum/test_data/pi_settings_start.jsonl")?.lines() {
+            let text = serum.ai.field_text(std.json.Value.parse(line)?, "file") ?? "no file"
+            let found = settings_in(text, "FILE")
+            std.test.assert_eq_str(text, std.text.join(found.problems, "\n"), "")
+            std.test.assert_eq_str(text, start_shown(found), line[line.find("\"start\":")?..].clone())
+            count += 1
+        }
+        assert count == 17
+    }
+}
+
+test "settings: one about the start that makes no sense is named, and counts as left out" {
+    let usual = start_shown(Settings {})
+    for (text, want) in [
+        (r#"{"defaultProvider":"a"}"#, "defaultProvider and defaultModel only work together"),
+        (r#"{"defaultModel":"one"}"#, "defaultProvider and defaultModel only work together"),
+        (r#"{"defaultProvider":"a","defaultModel":1}"#, "defaultModel has to be text"),
+        (r#"{"defaultThinkingLevel":"hard"}"#, "defaultThinkingLevel has to be one of off, minimal, low, medium, high, xhigh, max"),
+        (r#"{"modelThinkingLevels":{"a/one":true}}"#, "modelThinkingLevels[\"a/one\"] has to be one of off, minimal, low, medium, high, xhigh, max"),
+        (r#"{"modelThinkingLevels":"high"}"#, "modelThinkingLevels has to be an object"),
+        (r#"{"sessionDir":["x"]}"#, "sessionDir has to be text"),
+        (r#"{"shellPath":1}"#, "shellPath has to be text"),
+        (r#"{"shellCommandPrefix":{}}"#, "shellCommandPrefix has to be text"),
+        (r#"{"images":{"blockImages":"yes"}}"#, "images.blockImages has to be true or false"),
+    ] {
+        let found = settings_in(text, "FILE")
+        std.test.assert_eq_str(text, std.text.join(found.problems, "\n"), "settings.json: $want")
+        std.test.assert_eq_str(text, start_shown(found), usual)
+    }
+}
+
+/// Three models: one that thinks and sees small pictures, one that says nothing of thinking, and a third.
+const OWN_MODELS: str = r#"{"providers":{"own":{"baseUrl":"https://own.example.com/v1","api":"openai-completions","apiKey":"k","models":[{"id":"thinker","reasoning":true,"input":["text","image"],"inputLimits":{"images":{"resize":{"maxWidth":2}}}},{"id":"plain"},{"id":"third","reasoning":true}]}}}"#
+
+/// A conversation as it opens, and what it sent.
+struct Opened {
+    /// The model and its level, or why there's no conversation.
+    with: str,
+    warnings: Vec<str> = [],
+    folder: str = "",
+    shell: str = "",
+    requests: Vec<serum.ai.WireRequest> = [],
+}
+
+/// Opens a conversation in a home with these settings, goes to `model` and says each of `prompts`.
+fn open_with(text: str, options: RunOptions, model: str = "", prompts: Vec<str> = [], turns: Vec<Vec<str>> = [], config: LiteLLMConfig = LiteLLMConfig {}) -> Opened needs { Show, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    with_settings(text)?
+    std.sys.write_text("/home/me/.serum/agent/models.json", OWN_MODELS)?
+    let script = serum.ai.wire_script_turns(turns.clone())
+    defer std.sync.Shared.release_mutex(move script)
+    let stop = std.tasks.CancelSource.new()
+    defer { std.tasks.CancelSource.close(move stop) }
+    let opened: Opened = try { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, serum.ai.Wire.Canned(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Config.Fixed(config.clone()) } {
+        let talk = open_talk(options)?
+        talk.start()
+        if !model.is_empty() {
+            talk.select_model(model_from_choices(all_run_models(talk.base_config), model)?)?
+        }
+        for prompt in prompts {
+            let interrupt = Interrupt.watch(StopOn.Token { token: stop.token() })?
+            talk.submit(prompt, mut interrupt)
+            let _ = interrupt.close()?
+        }
+        Opened {
+            with: "${talk.model.provider}/${talk.model.id} ${talk.level_name()}",
+            warnings: talk.warnings.clone(),
+            folder: std.path.parent(talk.record.session.file ?? "/none") catch { NotFound => "no folder" },
+            shell: "${talk.shell.shell_path ?? "usual"} ${talk.shell.command_prefix ?? "nothing"}",
+        }
+    } } catch {
+        NoTalk { message, .. } => Opened { with: message },
+        NoSuchModel { message } => Opened { with: message },
+        serum.sessions.SessionError { message } => Opened { with: message },
+        std.sys.IoError { .. } => Opened { with: "input or output failed" },
+    }
+    opened.requests = script.with_mutex { state => state.requests.clone() }
+    opened
+}
+
+test "settings: a new conversation starts with the model and level of the file, and what was asked for goes first" {
+    for (text, options, model, want) in [
+        ("{}", RunOptions {}, "", "own/thinker medium"),
+        (r#"{"defaultProvider":"own","defaultModel":"third"}"#, RunOptions {}, "", "own/third medium"),
+        (r#"{"defaultProvider":"own","defaultModel":"third"}"#, RunOptions { overrides: LiteLLMConfig { model: "own/plain" } }, "", "own/plain off"),
+        (r#"{"defaultThinkingLevel":"high"}"#, RunOptions {}, "", "own/thinker high"),
+        (r#"{"defaultThinkingLevel":"high"}"#, RunOptions { thinking: "low" }, "", "own/thinker low"),
+        (r#"{"defaultThinkingLevel":"high","modelThinkingLevels":{"own/thinker":"minimal"}}"#, RunOptions {}, "", "own/thinker minimal"),
+        (r#"{"defaultThinkingLevel":"high","modelThinkingLevels":{"own/thinker":"minimal"}}"#, RunOptions { overrides: LiteLLMConfig { model: "own/thinker:low" } }, "", "own/thinker low"),
+        // Nothing is known of this one, so it isn't asked to think.
+        (r#"{"defaultThinkingLevel":"high"}"#, RunOptions { overrides: LiteLLMConfig { model: "own/plain" } }, "", "own/plain off"),
+        // Another model in the chat: its own level, then the usual one, then the one there was.
+        (r#"{"defaultThinkingLevel":"high","modelThinkingLevels":{"own/third":"minimal"}}"#, RunOptions { thinking: "low" }, "own/third", "own/third minimal"),
+        (r#"{"defaultThinkingLevel":"high"}"#, RunOptions { thinking: "low" }, "own/third", "own/third high"),
+        ("{}", RunOptions { thinking: "low" }, "own/third", "own/third low"),
+        (r#"{"modelThinkingLevels":{"own/third":"minimal"}}"#, RunOptions {}, "own/third:high", "own/third high"),
+    ] {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, Show.Afterwards } {
+            let opened = open_with(text, options, model)?
+            std.test.assert_eq_str(text, opened.with, want)
+            std.test.assert_eq_str(text, std.text.join(opened.warnings, "\n"), "")
+        } }
+    }
+}
+
+test "settings: LITELLM_MODEL goes before the file, and a model on the gateway can be in it" {
+    let gateway = LiteLLMConfig { api_base: BASE, api_key: KEY }
+    for (text, config, want) in [
+        (r#"{"defaultProvider":"own","defaultModel":"third"}"#, small_config(), "litellm/test-model off"),
+        (r#"{"defaultProvider":"litellm","defaultModel":"test-model"}"#, gateway, "litellm/test-model off"),
+        // The gateway doesn't say whether this one thinks, so only its own level is asked for.
+        (r#"{"defaultThinkingLevel":"high"}"#, small_config(), "litellm/test-model off"),
+        (r#"{"defaultThinkingLevel":"high","modelThinkingLevels":{"litellm/test-model":"low"}}"#, small_config(), "litellm/test-model low"),
+    ] {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, Show.Afterwards } {
+            std.test.assert_eq_str(text, open_with(text, RunOptions {}, "", [], [], config.clone())?.with, want)
+        } }
+    }
+}
+
+test "settings: a model of the file that isn't there is said, and the usual one answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, Show.Afterwards } {
+        let opened = open_with(r#"{"defaultProvider":"groq","defaultModel":"gone"}"#, RunOptions {})?
+        std.test.assert_eq_str("model", opened.with, "own/thinker medium")
+        std.test.assert_eq_str("warning", std.text.join(opened.warnings, "\n"), "settings.json: there is no model groq/gone, or no key for it. Using own/thinker.")
+    } }
+}
+
+test "settings: an old conversation keeps its model and level, whatever the file says now" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, Show.Afterwards } {
+        let first = open_with("{}", RunOptions { thinking: "low" }, "own/third", ["hi"], [reply_turn("one", 10)])?
+        std.test.assert_eq_str("first", first.with, "own/third low")
+        let later = open_with(r#"{"defaultProvider":"own","defaultModel":"plain","defaultThinkingLevel":"high","modelThinkingLevels":{"own/third":"max"}}"#, RunOptions { session: AGAIN })?
+        std.test.assert_eq_str("later", later.with, "own/third low")
+    } }
+}
+
+test "settings: conversations are kept where the file says, after the flag and the environment" {
+    for (text, flag, variable, want) in [
+        (r#"{"sessionDir":"~/talks"}"#, "", "", "/home/me/talks"),
+        (r#"{"sessionDir":"/all/talks"}"#, "", "", "/all/talks"),
+        (r#"{"sessionDir":"/all/talks"}"#, "", "/env/talks", "/env/talks"),
+        (r#"{"sessionDir":"/all/talks"}"#, "/flag/talks", "/env/talks", "/flag/talks"),
+    ] {
+        let env = std.sys.EnvMap.from([("HOME", "/home/me"), ("SERUM_CODING_AGENT_SESSION_DIR", variable.clone())])?
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(env), std.sys.MemFs, Show.Afterwards } {
+            let opened = open_with(text, RunOptions { session: SessionAsk { folder: .Some(flag.clone()) } })?
+            std.test.assert_eq_str(text, opened.folder, want)
+        } }
+    }
+}
+
+test "settings: commands get the shell and the first line of the file" {
+    for (text, want) in [
+        ("{}", "usual nothing"),
+        (r#"{"shellPath":"~/bin/bash","shellCommandPrefix":"x=1"}"#, "/home/me/bin/bash x=1"),
+        (r#"{"shellPath":"/opt/bash","shellCommandPrefix":""}"#, "/opt/bash nothing"),
+    ] {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, Show.Afterwards } {
+            std.test.assert_eq_str(text, open_with(text, RunOptions {})?.shell, want)
+        } }
+    }
+}
+
+test "settings: pictures are sent smaller, as they are, or not at all" {
+    let picture = image.png_encode(image.Image { w: 4, h: 1, pixels: Vec.filled(16, 255) })?
+    let same = std.enc.base64_str(picture, std.enc.Base64.Standard)
+    let call: Vec<str> = [sse(chunk_with_delta("c", "test-model", r#"{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read","arguments":"{\"path\":\"/a.png\"}"}}]}"#))]
+    call.append_cloned(reply_turn("", 10, "tool_calls"))
+    for (text, want) in [
+        ("{}", "another picture"),
+        (r#"{"images":{"autoResize":false}}"#, "the picture"),
+        (r#"{"images":{"blockImages":true}}"#, "Image reading is disabled."),
+    ] {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, Show.Afterwards } {
+            std.sys.Fs.write("/a.png", picture)?
+            let opened = open_with(text, RunOptions {}, "", ["look"], [call.clone(), reply_turn("seen", 10)])?
+            assert opened.requests.len() == 2
+            let body = opened.requests[1].body.clone()
+            let got = if body.contains(same) { "the picture" } else if body.contains("data:image/") { "another picture" } else if body.contains("Image reading is disabled.") { "Image reading is disabled." } else { "nothing" }
+            std.test.assert_eq_str(text, got, want)
+        } }
+    }
+}

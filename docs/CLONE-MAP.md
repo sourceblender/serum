@@ -907,3 +907,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - pi says what JavaScript's parser says about a broken file. Ours only says that it isn't valid JSON.
   Not here yet: pi's other settings, its old names, saving, and a project's own file. That one has to wait until Serum
   asks whether a project is trusted.
+
+- 2027-01-01 · `packages/serum/settings.blood`, **the start of a conversation**: `defaultProvider`, `defaultModel`,
+  `defaultThinkingLevel`, `modelThinkingLevels`, `sessionDir`, `shellPath`, `shellCommandPrefix` and `images`, from pi's
+  `core/model-resolver.ts` (`findInitialModel`), `core/sdk.ts` and `core/agent-session.ts`.
+  `serum/test_data/pi_settings_start.jsonl` has what pi makes of 17 files. Different on purpose:
+  - `LITELLM_MODEL` goes before `defaultModel`, as the environment does for `sessionDir`.
+  - A default model that isn't there, or has no key, is said before another one answers. pi takes the other one silently.
+  - One of `defaultProvider` and `defaultModel` without the other is said too. pi ignores it.
+  - `defaultThinkingLevel` only holds for models that are known to think. A gateway often doesn't say.
