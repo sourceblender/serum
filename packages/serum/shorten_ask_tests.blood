@@ -1,0 +1,122 @@
+/// Extensions have the conversation summed up (`ctx.compact`). What they hear was compared with pi 1.12.0, line by line.
+namespace serum
+
+/// What `shortens.ts` notes for the prompts `typed` after a first one, and how often the conversation settled for good.
+/// The second answer calls a tool when `tool` says so.
+fn shortened_by(typed: Vec<str>, tool: bool = false, own: str = "") -> (str, u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.tasks.Tasks, serum.extensions.JsSys, std.sys.Host } fails { std.sys.IoError, std.Malformed, NoTalk, serum.sessions.SessionError } {
+    let temp = std.r#test.TempDir.with_prefix("serum-shortens")?
+    defer { let _ = try temp.close() }
+    let folder = std.path.join(temp.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "models.json"), SWITCH_MODELS)?
+    let file = "packages/extensions/fixtures/shortens.ts"
+    if !own.is_empty() {
+        file = std.path.join(temp.path(), "own.ts")
+        std.sys.write_text(file, own)?
+    }
+    let turns: Vec<Vec<str>> = [canned_text_turn()]
+    if tool { for turn in tool_turns("ask", "{}") { turns.push(turn.clone()) } }
+    for _ in 0..4 { turns.push(canned_text_turn()) }
+    let script = serum.ai.wire_script_turns(turns)
+    defer std.sync.Shared.release_mutex(move script)
+    let home = std.sys.EnvMap.from([("HOME", temp.path().clone()), ("PATH", "/usr/bin:/bin")])?
+    let ends = std.sync.Shared.new_mutex<u64>(0)
+    defer std.sync.Shared.release_mutex(move ends)
+    let noted = provide {
+        std.sys.Env.Fixed(home.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline,
+        serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.Live(LiteLLMConfig {}, home), Config.Fixed(LiteLLMConfig {}), Show.Ends(ends),
+    } {
+        let settings = Settings { compaction: CompactionSettings { limits: CompactionLimits { reserve: 1000, keep: 1 } } }
+        let talk = open_talk(RunOptions { overrides: LiteLLMConfig { model: "fake/eye" }, settings: .Some(settings), no_mcp: true, session: SessionAsk { unsaved: true }, extensions: [file] })?
+        let interrupt = Interrupt.watch()?
+        talk.start()
+        talk.begin(.None, mut interrupt)
+        talk.submit("first words here", mut interrupt)
+        for prompt in typed { talk.submit(prompt, mut interrupt) }
+        talk.end(.None, mut interrupt)
+        let _ = interrupt.close()?
+        std.sys.Stdio.Capture.stderr_text()?
+    }
+    (noted, ends.with_mutex { count => count })
+}
+
+/// Counts how often the prompt would come back.
+layer Show.Ends(ends: std.sync.Shared<std.sync.Mutex<u64>>): Show {
+    fn show(event: TalkEvent) {
+        if event is .Settled { goes_on: false, .. } { ends.with_mutex { count => count += 1 } }
+    }
+}
+
+const FIRST: str = "reply stop\n"
+const WELL: str = "before manual mind the gap\nshortened manual false\ncomplete details,estimatedTokensAfter,firstKeptEntryId,summary,tokensBefore,usage idle=true\n"
+
+test "extensions: they have the conversation summed up, and hear how it went" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let asked = "asked idle=true\n"
+        let busy = "asked idle=false\n"
+        for (at, wanted, entries) in [
+            ("/short", "${asked}command over\n$WELL", "compaction, 1 sent"),
+            // A command can wait for it.
+            ("/short wait", "$asked${WELL}went well\ncommand over\n", "compaction, 1 sent"),
+            ("/short bare", "before manual undefined\nshortened manual false\n", "compaction, 1 sent"),
+            ("/short throw", "before manual undefined\nshortened manual false\nerror no thanks\n", "compaction, 1 sent"),
+            ("/short then", "before manual undefined\nshortened manual false\nreply stop\n", "compaction user assistant, 2 sent"),
+            ("/short stop", "${asked}command over\nbefore manual mind the gap\nfailed manual true\nerror Compaction cancelled idle=true\n", ", 1 sent"),
+            // In pi the first of these trips over the second: "Cannot read properties of undefined (reading 'signal')".
+            ("/short twice", "$asked${asked}command over\n${WELL}failed manual false\nerror Already compacted idle=true\n", "compaction, 1 sent"),
+            // It ends the run that goes on.
+            ("before_agent_start", "${busy}reply aborted\n$WELL", "user assistant compaction, 1 sent"),
+            ("turn_start", "${busy}reply aborted\n$WELL", "user assistant compaction, 1 sent"),
+            ("agent_end", "reply stop\n$busy$WELL", "user assistant compaction, 2 sent"),
+            ("agent_settled", "reply stop\n$asked$WELL", "user assistant compaction, 2 sent"),
+        ] {
+            let (noted, ends) = shortened_by([at.clone()])?
+            let gap = if entries.starts_with(",") { "" } else { " " }
+            std.test.assert_eq_str(at, noted, "$FIRST${wanted}system user assistant$gap$entries\n")
+            // Whatever followed, each prompt ends once.
+            assert ends == 2
+        }
+        for at in ["tool", "turn_end"] {
+            let (noted, _) = shortened_by([at.clone()], true)?
+            std.test.assert_eq_str(at, noted, "${FIRST}reply toolUse\n${busy}reply aborted\n${WELL}system user assistant user assistant toolResult assistant compaction, 2 sent\n")
+        }
+        // The prompt after it is answered as always.
+        let (later, _) = shortened_by(["/short", "hi"])?
+        assert later.ends_with("reply stop\nsystem user assistant compaction user assistant, 2 sent\n")
+    }
+}
+
+test "extensions: a handler that waits for a summary of its own run doesn't wait for ever" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // pi sums up beside the handler at the start, and Serum after it. In a run both would wait for each other.
+        let source = r#"export default (pi) => pi.on("session_start", (_event, ctx) => new Promise((resolve) => ctx.compact({ onComplete: resolve, onError: (error) => { console.log(error.message); resolve(); } })));"#
+        let (noted, _) = shortened_by([], false, source)?
+        std.test.assert_eq_str("start", noted, "Nothing to compact (session too small)\n")
+    }
+}
+
+test "extensions: two prompts of a command are one piece of work" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let source = r#"export default (pi) => {
+            pi.registerCommand("two", { handler: async (_args, ctx) => { pi.sendUserMessage("a"); pi.sendUserMessage("b", { deliverAs: "followUp" }); } });
+            pi.on("message_end", ({ message }) => console.log(message.role));
+        };"#
+        let (noted, ends) = shortened_by(["/two"], false, source)?
+        std.test.assert_eq_str("two", noted, "system\nuser\nassistant\nuser\nassistant\nuser\nassistant\n")
+        assert ends == 2
+    }
+}
+
+test "chat: the prompt stays away while something follows that an extension asked for" {
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer {
+        std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+    }
+    let screen = ChatScreen { editing: false }
+    show_chat(mut screen, .Settled { aborted: true, goes_on: true }, 0, active)
+    assert !screen.editing
+    show_chat(mut screen, .Settled { aborted: false }, 0, active)
+    assert screen.editing
+}
