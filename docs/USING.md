@@ -433,6 +433,17 @@ pi.registerCommand("tidy", { handler: (args, ctx) => new Promise((resolve) => ct
 
 only commands can wait like that. everywhere else the summary comes after your handler is done.
 
+`ctx.navigateTree(id, { summarize, customInstructions, replaceInstructions, label })` takes the conversation to another
+entry of its tree, as `/tree` does. only commands have it. it answers `{ cancelled }`, and throws when there's no such
+entry or an answer is on its way:
+
+```ts
+pi.registerCommand("again", { handler: async (_args, ctx) => {
+  const question = ctx.sessionManager.getBranch().findLast((entry) => entry.message?.role === "user");
+  if (question) await ctx.navigateTree(question.id, { summarize: true, label: "first try" });
+} });
+```
+
 the requests to the model are yours too. `before_provider_headers` changes the headers (`null` removes one), and
 `before_provider_request` the body, which looks the way that provider wants it:
 

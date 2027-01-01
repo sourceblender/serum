@@ -1232,7 +1232,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. Twelve moves (without a summary, with the model's, with an extension's, to the first question, cancelled, with a
   handler that throws, with other instructions, with labels) told an extension the same in pi 1.12.0 and Serum, left the same
   conversation and asked the model the same.
-  - Not there yet: a reply that `session_tree` asks for starts with your next prompt, and `ctx.navigateTree()`.
+  - Not there yet: a reply that `session_tree` asks for starts with your next prompt.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **a command goes elsewhere in the tree**
+  (`ctx.navigateTree`), from pi's `navigateTree` in `core/agent-session.ts` and `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
+  Compared with pi 1.12.0 over RPC in 12 cases: what the extension hears and in which order, where the conversation is then, and the
+  entries of the session. To a question, a reply, the place it's at and one that doesn't exist, with a label, a summary and other
+  instructions, refused by a handler, twice at once, after a summary, and while a prompt of the command waits.
+  - Different: after `ctx.compact()` a move is refused until the summary is there. pi makes the move first if it's asked for right after.
+  - Different: once its command is over, or while `session_tree` is heard, a `ctx` that was kept can't move any more.
 - 2027-01-01 · `packages/extensions/runtime.blood`, **the system prompt outside of `before_agent_start`**, from pi's
   `getSystemPrompt`, `getSystemPromptOptions` and `_baseSystemPromptOptions` in `core/agent-session.ts` at `65caf26a5a`: the
   prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
@@ -1285,3 +1292,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Checked the key mappings and empty-draft exit against pi-blood's `src/editor.blood`, `src/keybindings.blood`
   and `src/tui.blood` at `29ad5c4`. Serum uses Blood's text input for movement and range edits.
   The PTY comparison covers default shortcuts. Unicode word segmentation remains open under T231.
+- 2027-01-01 · Prompt history and cursor motion in `packages/serum/prompt_navigation.blood` (T46–47, T50–51, T224).
+  Adapted the Up and Down decisions from pi-blood's `src/editor.blood` and `src/parity/editor_tests.blood`
+  at `29ad5c4` to Serum's existing prompt history. Compared with Pi's `packages/tui/test/editor.test.ts`
+  at `65caf26a5a`. Blood's text input uses logical lines. Wrapped-line movement remains open in T230.
+- 2027-01-01 · Word motion and grouped undo in `packages/serum/prompt_navigation.blood` and `prompt_undo.blood`.
+  Compared with Pi's editor and undo-stack tests at `65caf26a5a` and pi-blood's `src/words.blood` and
+  `src/editor.blood` at `29ad5c4`. Serum steps by grapheme and splits punctuation from words.
+  Dictionary-based segmentation remains open under T231. Windows and WSL shortcuts remain under T68.
