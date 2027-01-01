@@ -492,7 +492,7 @@ See [README.md](README.md) for how to read and update a row.
 | M387 | matched | Starts a stdio server once more with 2026-07-28 when it exits after rejecting initialize | mcp.md:107 | ca/mcp-extension | Serum: `mcp/connection_tests.blood` |
 | M388 | matched | Accepts servers that negotiate an older protocol version | mcp.md:107 | mcp/client | packages/mcp/README.md, Supported protocol surface; Serum: `mcp/connection_tests.blood` |
 | M389 | todo | Answers workspace-roots requests and fails calls that need elicitation or sampling | mcp.md:107 | mcp/client | - |
-| M390 | todo | Follows tool changes of stateless servers on a subscription stream and reopens it when it ends | mcp.md:107 | mcp/client, ca/mcp-extension | - |
+| M390 | matched | Follows tool changes of stateless servers on a subscription stream and reopens it when it ends | mcp.md:107 | mcp/client, ca/mcp-extension | Serum: `mcp/follow_tests.blood`, `mcp talk: tools that a server changes meanwhile are in the next request`, `mcp talk: a tool that comes back is offered again, as it is now` |
 | M391 | matched | Mirrors tool parameters marked x-mcp-header into HTTP headers on the stateless revision | - | mcp/http-headers, mcp/client | packages/mcp/README.md, Protocol versions. Serum: `mcp/marks_tests.blood` |
 | M392 | matched | Resumes a dropped HTTP response stream with Last-Event-ID | - | mcp/streamable-http | packages/mcp/README.md, Supported protocol surface. Serum: `mcp/web_tests.blood` |
 | M393 | matched | Cancels aborted and timed-out requests | - | mcp/client | Serum: `mcp/connection_tests.blood` |

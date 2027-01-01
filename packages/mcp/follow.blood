@@ -1,0 +1,237 @@
+/// Noticing that a server's tools changed while nobody asks it for anything (pi `extensions/mcp/runtime.ts` and the
+/// GET stream of `mcp/src/transports/streamable-http.ts`).
+namespace serum.mcp
+
+/// How often someone looks whether a server had news.
+const NEWS_LOOK_NS: u64 = 100_000_000
+/// How often someone looks whether a server that is gone was started again.
+const ARRIVAL_LOOK_NS: u64 = 10_000_000
+/// The pauses before asking again for news that ended, by how often it did so in a row. After the last one, the
+/// tools aren't followed until the next connection.
+const SUBSCRIBE_AGAIN_MS: [u64; 3] = [1_000, 5_000, 30_000]
+
+/// Keeps the tools of every server that is connected up to date until `stop` is cancelled.
+fn follow_all(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for at in 0..plan.servers.len() {
+            if plan.servers[at].enabled {
+                tasks.push_linear(fork { follow_server(rooms, at, stop) })
+            }
+        }
+        Vec.drain_with(move tasks) { move task => task.join_ok() }
+    }
+}
+
+/// Follows one connection after the other. What a server says before someone listens is missed, so nobody waits long
+/// for one that is about to be there.
+fn follow_server(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } {
+    let last: u64 = 0
+    loop {
+        let (number, is_near) = std.sync.Shared.with_mutex(rooms[at]) { mut room =>
+            (if room.is_opening || !room.state.is_connected { last } else { room.current }, room.is_opening || !room.state.was_tried)
+        }
+        if number != last {
+            last = number
+            follow_connection(rooms, at, number, stop)
+        }
+        if stop.wait_timeout(if is_near { FREE_AGAIN_NS } else { ARRIVAL_LOOK_NS }) {
+            return
+        }
+    }
+}
+
+fn follow_connection(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } {
+    let over = std.tasks.CancelSource.new()
+    defer over.close()
+    scope {
+        let token = over.token()
+        let hearing = fork {
+            let _: Result<(), Failed> = try hear_news(rooms, at, number, token)
+        }
+        loop {
+            if stop.wait_timeout(NEWS_LOOK_NS) || !is_followed(rooms, at, number, stop) {
+                break
+            }
+        }
+        over.cancel()
+        hearing.join_ok()
+    }
+}
+
+/// Takes in what the server said, and lists its tools again if they changed. False once the connection is over.
+fn is_followed(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, stop: std.tasks.CancelToken) -> bool needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } {
+    let taken: Result<Connection, Failed> = try take_out(rooms, at, number, .Some(stop))
+    let c = match move taken {
+        .Ok(c) => c,
+        .Err(_) => return false,
+    }
+    c.catch_up()
+    let (is_gone, has_changed) = (c.is_gone, c.tools_changed)
+    // Answers to the server's own questions. No call may be there to send them.
+    let words = std.mem.take(mut c.words)
+    put_back(rooms, at, move c)
+    for word in words {
+        let _ = tell(Ask { limit_ms: LAST_WORD_MS, ..word.clone() }, .Some(stop))
+    }
+    if is_gone {
+        return false
+    }
+    if has_changed {
+        let listed: Result<(), Failed> = try list_tools(rooms, at, number, .Some(stop))
+        if listed is .Err(failed) && failed.reason != Reason.Stopped {
+            note(rooms, at, number, "Failed to refresh tools: ${failed.why}", stop)
+        }
+    }
+    std.sync.Shared.with_mutex(rooms[at]) { mut room => room.current == number }
+}
+
+fn note(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, text: str, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } {
+    let taken: Result<Connection, Failed> = try take_out(rooms, at, number, .Some(stop))
+    match move taken {
+        .Ok(c) => {
+            c.log.push("{\"level\":\"error\",\"data\":${std.json.encode(text)}}")
+            put_back(rooms, at, move c)
+        }
+        .Err(_) => {}
+    }
+}
+
+/// Keeps a stream open on which the server can say something by itself. A program has its line for that, unless it
+/// speaks the newer protocol, where news has to be asked for.
+fn hear_news(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+    let c = take_out(rooms, at, number, .Some(stop))?
+    let (is_newer, tells_changes, stream) = (c.is_stateless(), c.tells_changes, c.news_stream())
+    put_back(rooms, at, move c)
+    if is_newer {
+        if tells_changes {
+            stay_subscribed(rooms, at, number, stop)?
+        }
+    } else if stream is .Some(ask) {
+        hear_stream(rooms, at, number, ask, .None, stop)
+    }
+}
+
+/// The request for the stream of a server at an address. Not every server has one.
+fn Connection.news_stream(c: Connection) -> Option<Ask> {
+    let .Site { site } = c.line else { return .None }
+    let ask = site.ask("", c.session, mcp.client.SendContext { protocol_version: c.client.protocol_version() })
+    let headers = ask.headers.clone()
+    headers.push(("accept", "text/event-stream"))
+    .Some(Ask { method: http.Method.Get, headers, ..ask })
+}
+
+/// Takes in all that comes on a stream, until it ends for good.
+fn hear_stream(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, ask: Ask, call: Option<mcp.client.CallId>, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } {
+    let heard: std.sync.Channel<Heard> = std.sync.Channel.new(MOST_WAITING)
+    defer std.sync.Channel.release(move heard)
+    scope {
+        let reader = fork {
+            Web.ask(ask, heard, stop)
+            // Ends the loop below.
+            std.sync.Channel.close(heard)
+        }
+        loop {
+            let news = next_heard(heard, LOOK_NS)
+            if news is .End {
+                break
+            }
+            if news is .Nothing {
+                continue
+            }
+            let taken: Result<Connection, Failed> = try take_out(rooms, at, number, .Some(stop))
+            match move taken {
+                .Ok(c) => {
+                    c.take_in(news, call)
+                    put_back(rooms, at, move c)
+                }
+                .Err(_) => break,
+            }
+        }
+        // The reader may be waiting for room in there.
+        std.sync.Channel.close(heard)
+        reader.join_ok()
+    }
+}
+
+/// Asks a server that speaks the newer protocol to say when its tools change, and asks again when that ends. What
+/// changed in between was missed, so the tools are listed again then.
+fn stay_subscribed(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+    let ends: u64 = 0
+    let is_first = true
+    loop {
+        let since = std.sys.Clock.now()
+        if !subscribe(rooms, at, number, is_first, stop)? {
+            return
+        }
+        is_first = false
+        let was_long = std.sys.Clock.now() - since > SUBSCRIBE_AGAIN_MS[SUBSCRIBE_AGAIN_MS.len() - 1] * 1_000_000
+        ends = if was_long { 1 } else { ends + 1 }
+        if ends > SUBSCRIBE_AGAIN_MS.len() || stop.wait_timeout(SUBSCRIBE_AGAIN_MS[ends - 1] * 1_000_000) {
+            return
+        }
+    }
+}
+
+/// One subscription, until it ends. False when there is no use in another one.
+fn subscribe(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, is_first: bool, stop: std.tasks.CancelToken) -> bool needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+    let c = take_out(rooms, at, number, .Some(stop))?
+    c.subscribed = .None
+    let begun: Result<(mcp.client.CallId, Option<Ask>), Failed> = try c.begin_subscription()
+    put_back(rooms, at, move c)
+    let (call, ask) = begun?
+    let over = std.tasks.CancelSource.new()
+    defer over.close()
+    let goes_on = scope {
+        let token = over.token()
+        let reader = fork {
+            if ask is .Some(question) {
+                hear_stream(rooms, at, number, question, .Some(call), token)
+            }
+        }
+        let goes_on: Result<bool, Failed> = try watch_subscription(rooms, at, number, call, is_first, stop)
+        over.cancel()
+        reader.join_ok()
+        goes_on
+    }
+    let c = take_out(rooms, at, number, .None)?
+    if c.waiting.find_index({ other => other.call == call }) is .Some(place) {
+        let is_open = c.waiting[place].answer.is_none()
+        c.forget(place)
+        if is_open && !c.is_gone {
+            // At an address, the end of the stream says it all.
+            let _ = c.cancel(call, "Not needed any more")
+        }
+    }
+    put_back(rooms, at, move c)
+    goes_on?
+}
+
+fn watch_subscription(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, call: mcp.client.CallId, is_first: bool, stop: std.tasks.CancelToken) -> bool needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+    let is_new = true
+    loop {
+        if stop.wait_timeout(NEWS_LOOK_NS) {
+            return false
+        }
+        let c = take_out(rooms, at, number, .Some(stop))?
+        let (is_gone, subscribed) = (c.is_gone, c.subscribed)
+        let has_ended = !c.waiting.any({ other => other.call == call && other.answer.is_none() })
+        if is_new && subscribed == .Some(true) {
+            is_new = false
+            c.tools_changed = c.tools_changed || !is_first
+        }
+        put_back(rooms, at, move c)
+        if is_gone || subscribed == .Some(false) {
+            return false
+        }
+        if has_ended {
+            return true
+        }
+    }
+}
+
+fn Connection.begin_subscription(mut c: Connection) -> (mcp.client.CallId, Option<Ask>) needs { std.sys.Clock } fails { Failed } {
+    let call = c.client.listen_subscriptions(mcp.SubscriptionFilter { tools_list_changed: true }) catch { e => fail from_client(e) }
+    let ask = c.begin(call, CONNECT_MS)?
+    (call, ask)
+}

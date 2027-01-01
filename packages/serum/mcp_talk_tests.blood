@@ -424,3 +424,79 @@ test "mcp talk: the prompt names servers whose tools nobody can call now" {
         assert !r.sent[0].body.contains("<codemode>")
     }
 }
+
+/// Calling `grow` takes `old` away, brings `fresh` and describes `grow` anew, before it answers. Calling it once more
+/// brings `old` back, with another description.
+const GROWING_SERVER: str = r#"
+say() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"; }
+tools='{"name":"grow","description":"Small","inputSchema":{"type":"object"}},{"name":"old","inputSchema":{"type":"object"}}'
+while read -r line; do
+  printf '%s\n' "$line" >>"$1"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) say '{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}},"serverInfo":{"name":"t","version":"1"}}' ;;
+    *'"tools/list"'*) say "{\"tools\":[$tools]}" ;;
+    *'"name":"grow"'*)
+      case "$tools" in
+        *Small*) tools='{"name":"grow","description":"Big","inputSchema":{"type":"object"}},{"name":"fresh","inputSchema":{"type":"object"}}' ;;
+        *) tools='{"name":"grow","description":"Huge","inputSchema":{"type":"object"}},{"name":"old","description":"Returned","inputSchema":{"type":"object"}}' ;;
+      esac
+      echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
+      (sleep 0.6; say '{"content":[{"type":"text","text":"grown"}]}') & ;;
+    *'"name":"fresh"'*) say '{"content":[{"type":"text","text":"so fresh"}]}' ;;
+    *'"name":"old"'*) say '{"content":[{"type":"text","text":"as ever"}]}' ;;
+  esac
+done
+"#
+
+fn growing_entry(log: str, exposure: str) -> str {
+    "\"docs\":${docs_entry(log, "0", "\"exposure\":\"$exposure\"").replace(json_string(DOCS_SERVER), json_string(GROWING_SERVER))}"
+}
+
+test "mcp talk: tools that a server changes meanwhile are in the next request" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for (exposure, before, after) in [
+            ("direct", "read bash edit write mcp__docs__grow mcp__docs__old", "read bash edit write mcp__docs__grow mcp__docs__fresh"),
+            ("codemode", "read bash edit write codemode", "read bash edit write codemode"),
+        ] {
+            let is_direct = exposure == "direct"
+            let (first, second) = if is_direct {
+                (tool_turns("mcp__docs__grow", "{}"), tool_turns("mcp__docs__fresh", "{}"))
+            } else {
+                (
+                    tool_turns("codemode", "{\"code\":\"return await tools.mcp__docs__grow({})\"}"),
+                    tool_turns("codemode", "{\"code\":\"return [(await tools.mcp__docs__fresh({})).content[0].text, 'mcp__docs__old' in tools, (await api('mcp__docs')).includes('Big')].join()\"}"),
+                )
+            }
+            let r = with_servers({ log => growing_entry(log, exposure) }, [first[0].clone(), second[0].clone(), second[1].clone()])?
+            std.test.assert_eq_str("trouble", r.err, "")
+            std.test.assert_eq_str("before", tools_sent(r.sent[0]), before)
+            std.test.assert_eq_str("after", tools_sent(r.sent[1]), after)
+            assert r.sent[2].body.contains(if is_direct { "so fresh" } else { "so fresh,false,true" })
+            if is_direct {
+                assert r.sent[0].body.contains("\"Small\"") && !r.sent[0].body.contains("\"Big\"")
+                assert r.sent[1].body.contains("\"Big\"") && !r.sent[1].body.contains("\"Small\"")
+            }
+        }
+    }
+}
+
+test "mcp talk: a tool that comes back is offered again, as it is now" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let grow = tool_turns("mcp__docs__grow", "{}")[0].clone()
+        let r = with_servers({ log => growing_entry(log, "direct") }, [grow.clone(), grow, tool_turns("mcp__docs__old", "{}")[0].clone(), canned_text_turn()])?
+        let offers = r.sent.map { request => tools_sent(request).replace("read bash edit write ", "").replace("mcp__docs__", "") }
+        std.test.assert_eq_str("offers", std.text.join(offers, "|"), "grow old|grow fresh|grow old|grow old")
+        assert r.sent[2].body.contains("\"Returned\"") && r.sent[2].body.contains("\"Huge\"") && !r.sent[2].body.contains("\"Big\"")
+        assert r.sent[3].body.contains("as ever")
+    }
+}
+
+test "mcp talk: an extension that chooses tools gets a server's changed ones" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let turns = [tool_turns("mcp__docs__grow", "{}")[0].clone(), tool_turns("pick", "{\"spec\":\"-write\"}")[0].clone(), canned_text_turn()]
+        let r = with_servers({ log => growing_entry(log, "direct") }, turns.to_vec(), RunOptions { extensions: ["packages/extensions/fixtures/switches.ts"] })?
+        assert !tools_sent(r.sent[2]).contains("write") && tools_sent(r.sent[2]).contains("mcp__docs__grow")
+        assert r.sent[2].body.contains("\"Big\"") && !r.sent[2].body.contains("\"Small\"")
+    }
+}

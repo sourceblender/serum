@@ -1043,3 +1043,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `mcp/src/protocol/http-headers.ts`. 600 random schemas gave the same as pi's function.
   - Different: pi lists the tools again and repeats a call after a header mismatch also when the server is a program.
     Programs get no headers, so Serum does that only at an address.
+- 2027-01-01, tools that a server changes while a conversation is open: `packages/mcp/follow.blood`, from `watchToolChanges`
+  in pi's `extensions/mcp/runtime.ts` and the GET stream of `mcp/src/transports/streamable-http.ts`. Eight kinds of server
+  did the same with pi 1.12.0 and here: a program, a stream that stays, ends or isn't there, and a subscription that
+  stays, ends, is declined or can't be had.
+  - Different: when listing the tools again fails, pi shows it with the server's state. Serum keeps the old tools, and
+    the reason goes to the server's log, which nobody can read yet.
