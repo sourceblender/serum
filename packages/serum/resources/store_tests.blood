@@ -132,9 +132,10 @@ struct Did {
     said: Vec<str>,
     after: Vec<str>,
     settings: Vec<str>,
+    has_warned: bool,
 }
 
-fn do_job(job: RecordedJob) -> Did needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.Malformed, std.json.Bad, std.sys.IoError } {
+fn do_job(job: RecordedJob) -> Did needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.Malformed, std.json.Bad, std.sys.IoError } {
     let ran = std.sync.Shared.new_mutex<Vec<str>>([])
     defer std.sync.Shared.release_mutex(move ran)
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.sys.Stdio.Capture, Process.Pretend(job.clone(), ran.share()) } {
@@ -150,6 +151,8 @@ fn do_job(job: RecordedJob) -> Did needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
             project: .Some(read_file_settings(job.project)),
         }, job.npm, true)
         let scope = if job.local { Scope.Project } else { Scope.User }
+        let results: Vec<str> = []
+        let has_warned = false
         let ended = try {
             match job.action {
                 "install" => {
@@ -161,33 +164,40 @@ fn do_job(job: RecordedJob) -> Did needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
                     store.remove(job.source, scope)?
                     "${store.remove_from_settings(job.source, scope)?}"
                 },
-                other => "unknown job: $other",
+                _ => {
+                    let updated = store.update(if job.source.is_empty() { .None } else { .Some(job.source.clone()) })?
+                    results = updated.changed.clone()
+                    has_warned = updated.has_warned
+                    "ok"
+                },
             }
         } catch {
             NoPackage { why } => "failed: $why",
         }
         let said = std.sys.Stdio.Capture.stdout_text()?.trim().replace("/root", "$$").lines().map { line => line.clone() }
+        said.append_cloned(results.map { line => "result $line" })
         let after: Vec<str> = []
         all_below("/root", mut after)
         let settings: Vec<str> = []
         for path in ["/root/home/agent/settings.json", "/root/work/.serum/settings.json"] {
             settings.push(std.json.Value.parse(std.sys.Fs.read_text(path)?)?.encode())
         }
-        Did { ended: ended.replace("/root", "$$"), log: ran.with_mutex { all => all.clone() }, said, after, settings }
+        Did { ended: ended.replace("/root", "$$"), log: ran.with_mutex { all => all.clone() }, said, after, settings, has_warned }
     }
 }
 
-test "packages are installed and removed as in pi" {
+test "packages are installed, updated and removed as in pi" {
     provide { std.sys.Host } {
         let recorded = std.sys.Fs.read_text("packages/serum/test_data/pi_package_jobs.jsonl")?
         let wrong: u64 = 0
         for line in recorded.trim().lines() {
             let job = std.json.decode<RecordedJob>(line)?
-            let did = provide { std.sys.MemFs } { do_job(job)? }
+            let did = provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } { do_job(job)? }
             let same = [
                 ("ended", did.ended == job.ended, did.ended.clone(), job.ended.clone()),
                 ("ran", did.log == job.log, "${did.log}", "${job.log}"),
                 ("said", did.said == job.said, "${did.said}", "${job.said}"),
+                ("warned", did.has_warned == job.warned || job.action.starts_with("i") || job.ended != "ok", "${did.has_warned}", "${job.warned}"),
                 ("files", did.after == job.after, "${did.after}", "${job.after}"),
                 ("settings", did.settings == [job.user_after.clone(), job.project_after.clone()], "${did.settings}", "${job.user_after} ${job.project_after}"),
             ]

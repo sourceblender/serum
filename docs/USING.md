@@ -716,6 +716,7 @@ serum install npm:@me/tool@1.2.3        # this version, which no update changes
 serum install git:github.com/me/kit@v1  # a tag, branch or commit. Leave it out for the main branch
 serum install ./kit                     # a folder, used where it is
 serum list
+serum update --extensions               # all of them. Or name one: serum update npm:@me/tool
 serum remove npm:@me/tool
 ```
 
@@ -730,7 +731,8 @@ set up a git credential helper, or use ssh: `serum install git:git@github.com:me
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
 
-serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet, and `serum update` only updates serum.
+serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet.
+`serum update --all` updates serum as well. an update leaves a project's packages alone unless you've trusted the project.
 `-ne` starts without extensions, for when one of them breaks.
 
 ## ask other models from a script
@@ -862,6 +864,16 @@ look at the conversation whenever you like. these are answered at once, also whi
 
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
+
+`compact` sums up the conversation when you say so, with `customInstructions` if you like. the reply has the summary and how many
+tokens there were and are. what goes on is stopped first, what waits keeps waiting, and a `prompt` is refused until it's over.
+`abort` stops it.
+
+| `type` | what it does |
+| --- | --- |
+| `set_auto_compaction` | with `"enabled": false`, Serum doesn't sum up on its own. saved in your settings |
+| `set_auto_retry` | with `"enabled": false`, a reply that failed isn't asked for again. saved in your settings |
+| `abort_retry` | ends the wait before the next try, and the run with it |
 
 when something goes wrong in an extension, that's an event of its own, and the conversation goes on:
 
