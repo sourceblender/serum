@@ -1,0 +1,114 @@
+/// The two steps of Pi's model-thinking setting, following pi-blood
+/// settings_screen. Only public model labels and choices cross into the UI.
+namespace serum
+
+struct LevelChoice {
+    key: str,
+    label: str,
+    levels: Vec<str>,
+    own: Option<str> = .None,
+}
+
+fn searchable_settings(title: str, names: Vec<str>) -> CheckedPicker {
+    CheckedPicker { kind: .Models, title: title.clone(), labels: names.clone(), visible: serum.model_filter.filter(names, ""), cursor: 0, marked: .None }
+}
+
+fn LevelChoice.menu(one: LevelChoice, usual: str, index: u64 = 0) -> CheckedPicker {
+    let menu = thinking_menu(one.levels, one.own ?? "", "")
+    menu.kind = .Override(index)
+    menu.title = "Thinking Level for ${one.label}"
+    if one.own.is_some() {
+        menu.visible.push(menu.labels.len())
+        menu.labels.push("(clear override)  Revert to global default ($usual)")
+    }
+    menu
+}
+
+fn ChatScreen.open_level_models(mut screen: ChatScreen) {
+    let names = screen.preferences.choices.map { one =>
+        if one.own is .Some(level) { "${one.label}  $level" } else { one.label.clone() }
+    }
+    screen.preferences.open = false
+    screen.checked = .Some(searchable_settings("Per-Model Thinking Level", names))
+}
+
+fn ChatScreen.start_levels(mut screen: ChatScreen, command: ChatCommand, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
+    screen.preferences.error = ""
+    if start_chat_command(command, prompts, active) {
+        screen.preferences.open = false
+        screen.editing = false
+    } else {
+        screen.preferences.open = true
+        screen.preferences.error = "Could not open model settings"
+    }
+}
+
+fn ChatScreen.level_step(mut screen: ChatScreen, move menu: CheckedPicker, step: CheckedStep, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
+    match step {
+        .Stay => screen.checked = .Some(move menu),
+        .Cancel => {
+            if menu.kind is .Models {
+                screen.preferences.choices.clear()
+                screen.preferences.open = true
+            } else { screen.open_level_models() }
+        },
+        .Choose(at, _) => {
+            if menu.kind is .Override(index) {
+                let one = screen.preferences.choices[index]
+                let level: Option<str> = if at < one.levels.len() { .Some(one.levels[at].clone()) } else { .None }
+                screen.start_levels(.SetOverride { key: one.key.clone(), level }, prompts, active)
+            } else {
+                screen.checked = .Some(screen.preferences.choices[at].menu(screen.preferences.usual, at))
+            }
+        },
+    }
+    .Redraw
+}
+
+fn Talk.level_options(t: Talk) -> ChatEvent needs { serum.extensions.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, serum.ai.Fetch } {
+    let settings = read_settings()
+    let saved = if settings.start_model is .Some(m) { "${m.provider}/${m.id}" } else { "" }
+    let current = "${t.model.provider}/${t.model.id}"
+    let choices: Vec<LevelChoice> = []
+    let catalog = model_snapshot(with_providers(t.base_config, t.extensions), .Never)
+    for m in catalog.models {
+        let entry = model_entry(m)
+        let key = entry.key()
+        let own: Option<str> = .None
+        for (id, level) in settings.levels.for_models { if key == id { own = .Some(level.clone()) } }
+        let levels: Vec<str> = if m.abilities.reasoning == .Some(true) { serum.ai.supported_thinking_levels(m) } else { ["off"] }
+        choices.push(LevelChoice { key, label: "${entry.id} [${entry.provider}]", levels, own })
+    }
+    if choices.is_empty() { return .LevelProblem("No models available. Log in to a provider or configure an API key first.") }
+    std.sort.sort_by_key(mut choices, { one => if one.key == current { "0" } else if one.key == saved { "1" } else { "2${one.key.split("/")[0]}" } })
+    .LevelOptions { choices, usual: settings.levels.usual.clone() ?? "medium", count: settings.levels.for_models.len() }
+}
+
+fn Settings.save_override(settings: Settings, key: str, level: Option<str>) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let .Some(path) = settings.file.clone() else { return .Some("There is no home folder") }
+    let file = serum.mcp.JsonFile { path, what: "the settings", is_secret: false }
+    if level is .Some(name) { return settings.save_within("modelThinkingLevels", key, .Str(name.clone())) }
+    // Pi drops the group on clearing the last override. Recheck under the
+    // settings lock so a concurrent update to another model survives.
+    file.migrate({ all =>
+        let group = all.get("modelThinkingLevels") ?? std.json.Value.Null
+        if group.get_view(key).is_none() { return Option<std.json.Value>.None }
+        let rest = serum.mcp.with_member(group, key, .None)
+        let next: Option<std.json.Value> = if serum.ai.members_of(rest).is_empty() { .None } else { .Some(rest) }
+        Option.Some(serum.mcp.with_member(all, "modelThinkingLevels", next))
+    }) catch { serum.mcp.LoginTrouble { why } => return .Some(why) }
+    .None
+}
+
+fn Talk.set_override(mut t: Talk, key: str, level: Option<str>, mut interrupt: Interrupt) -> ChatEvent needs { Models, serum.extensions.Engine, Show, serum.ai.Fetch, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if read_settings().save_override(key, level) is .Some(why) { return .LevelProblem(why) }
+    let user = read_settings()
+    let now = if t.trusted { user.with_project(t.place.cwd) } else { user.clone() }
+    t.shortening.settings.levels = now.levels.clone()
+    t.extensions.show_settings(now.written)
+    if key == "${t.model.provider}/${t.model.id}" {
+        let wanted = level ?? (now.levels.usual ?? "medium")
+        t.change_level(wanted, mut interrupt) catch { serum.sessions.SessionError { message } => return .LevelProblem(message) }
+    }
+    t.level_options()
+}
