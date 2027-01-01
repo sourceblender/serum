@@ -215,6 +215,20 @@ export default function (pi) {
 `tool_call` can also change the arguments, `tool_result` what the tool said, and `context` what the model is
 sent. if a `tool_call` handler breaks, the tool doesn't run.
 
+`input` gets what you typed before anything else does, and `before_agent_start` what the model is told:
+
+```ts
+pi.on("input", ({ text }) => {
+  if (text.startsWith("?")) return { action: "transform", text: `answer in one sentence: ${text.slice(1)}` };
+});
+pi.on("before_agent_start", ({ systemPromptOptions }) => {
+  systemPromptOptions.sections.manners = "say please before you delete anything";
+});
+```
+
+return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
+both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
@@ -242,6 +256,37 @@ see. add `{ triggerTurn: true }` to have it answered.
 `setTimeout`, `AbortController` and `console.log` work too. what you log goes to stderr, so it never ends up in
 the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
 its other modules, and `serum chat` doesn't load them.
+
+## give it an MCP server
+
+an MCP server is a program or a web address that offers tools. name it in `~/.serum/agent/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "docs": { "command": "my-docs-server", "args": ["--quiet"], "exposure": "direct" },
+    "tickets": {
+      "url": "https://tickets.example.com/mcp",
+      "headers": { "Authorization": "Bearer $TICKETS_KEY" },
+      "toolExposure": { "search_*": "direct" }
+    }
+  }
+}
+```
+
+`"exposure": "direct"` gives the model all of a server's tools, and `toolExposure` picks single ones. every tool takes
+up room in each request, so pick. a server without either isn't started: its tools are for scripts, which serum
+doesn't have yet.
+
+```sh
+serum mcp list                                  # what each server offers, and what's wrong with it
+serum run "find the ticket about the red build"
+serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
+serum run --no-mcp "no servers at all"
+```
+
+the first prompt waits up to ten seconds for a server to start. after that serum goes ahead without it and says so.
+a server runs as you, with your files. only add ones you trust.
 
 ## choose how hard it thinks
 

@@ -358,7 +358,7 @@ See [README.md](README.md) for how to read and update a row.
 | W248 | matched | `${@:N}` and `${@:N:L}` insert a slice of the arguments | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
 | W249 | matched | Inserted argument text is not expanded again | prompt-templates.md:27 | ca/prompt-templates | Serum: `placeholders take arguments, defaults and slices`, and 6,000 random folder trees against pi |
 | W250 | matched | Arguments split on spaces with shell-like quotes; apostrophes inside words and unclosed quotes are plain text | prompt-templates.md:27 | ca/prompt-templates | Serum: `arguments split like a shell's, and a lone quote is text`, and 6,000 random folder trees against pi |
-| W251 | todo | Extensions see the raw command before templates expand | prompt-templates.md:27 | ca/extensions-input-event, ca/suite/agent-session-prompt | - |
+| W251 | matched | Extensions see the raw command before templates expand | prompt-templates.md:27 | ca/extensions-input-event, ca/suite/agent-session-prompt | Side by side with pi 1.12.0: the handler hears `/name args`, the model gets the file's text |
 | W252 | todo | Templates load from user, trusted project, settings, package and `--prompt-template` paths | prompt-templates.md:53 | ca/prompt-templates, ca/resource-loader, ca/suite/regressions/2753-reload-stale-resource-settings | - |
 | W253 | matched | A template with invalid frontmatter is reported and the others still load | prompt-templates.md:7 | ca/prompt-templates, ca/resource-loader | Serum: `a prompt file is a command with its arguments filled in`, and 6,000 random folder trees against pi |
 
@@ -415,7 +415,7 @@ See [README.md](README.md) for how to read and update a row.
 | W290 | todo | `session_before_tree` can cancel tree navigation or supply the branch summary and instructions | extensions.md:469, compaction.md:385 | ca/branch-summary-extensions, ca/suite/regressions/3688-tree-cancel-compacting | - |
 | W291 | todo | `session_tree` fires after tree navigation | extensions.md:469 | ca/suite/regressions/9154-prompt-during-tree-navigation | - |
 | W292 | todo | `session_shutdown` fires before exit, reload or replacement, with the reason and target session file | extensions.md:469 | ca/print-mode, ca/agent-session-runtime-events, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | also on termination signals |
-| W293 | todo | `before_agent_start` can add messages and replace the system prompt for the run | extensions.md:613 | ca/suite/agent-session-model-extension, ca/extensions-runner, ca/suite/agent-session-prompt | - |
+| W293 | matched | `before_agent_start` can add messages and replace the system prompt for the run | extensions.md:613 | ca/suite/agent-session-model-extension, ca/extensions-runner, ca/suite/agent-session-prompt | Side by side with pi 1.12.0. Serum: `extensions: what the model is told changes for one run, and the tools stay as they were set` |
 | W294 | matched | `agent_start` and `agent_end` fire around each run | extensions.md:613 | ca/suite/agent-session-retry-events, ca/suite/agent-session-prompt | Serum: `every event comes in pi's order, and changes reach the tool and the model`, and side by side with pi 1.12.0 |
 | W295 | todo | `agent_before_settle` can add entries and ask for one more turn before the agent goes idle | extensions.md:613 | ca/suite/agent-session-boundaries, ca/extensions-runner | - |
 | W296 | todo | `agent_settled` fires once when no retry, compaction or queued message is left | extensions.md:613 | ca/suite/regressions/6363-agent-settled-event, ca/suite/agent-session-boundaries | carries an `aborted` flag |
@@ -437,7 +437,7 @@ See [README.md](README.md) for how to read and update a row.
 | W312 | matched | `tool_result` can change a tool's content, details or error state, field by field | extensions.md:971 | ca/extensions-runner, ca/suite/agent-session-model-extension, ca/suite/agent-session-codemode | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W313 | todo | `user_bash` can run a user's `!` command elsewhere or supply its result | extensions.md:1076 | ca/extensions-runner, ca/suite/regressions/9068-user-bash-fail-closed | - |
 | W314 | todo | If a `user_bash` handler throws or returns an invalid result, the command does not run | extensions.md:1076 | ca/suite/regressions/9068-user-bash-fail-closed, ca/extensions-runner | - |
-| W315 | todo | `input` can pass on, rewrite or fully handle user input before commands and templates expand | extensions.md:1110 | ca/extensions-input-event, ca/suite/agent-session-model-extension, ca/input-transform-streaming-example | reports source and queue mode |
+| W315 | different | `input` can pass on, rewrite or fully handle user input before commands and templates expand | extensions.md:1110 | ca/extensions-input-event, ca/suite/agent-session-model-extension, ca/input-transform-streaming-example | reports source and queue mode. Side by side with pi 1.12.0. Serum: `extensions: what the user typed can be changed or dealt with before the model sees it`. Different: it can't add images yet |
 
 ## Extension context
 
