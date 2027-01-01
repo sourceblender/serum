@@ -2,7 +2,7 @@
 namespace serum
 
 /// What the worker of a chat with the extension `file` puts on the screen and, after that, writes to stderr.
-fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts", user: Option<Vec<Option<serum.extensions.Reply>>> = .None) -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts", user: Option<Vec<Option<serum.extensions.Reply>>> = .None, look_ns: u64 = LOOK_NS) -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
     let script = serum.ai.wire_script_turns([canned_text_turn()])
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
     let wake = terminal.WakeChannel.open()
@@ -26,7 +26,7 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts"
     let after = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Config.Fixed(config), Show.Screen(output, waker) } {
         try {
             let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], mode: "tui", dialogs: user.is_some() })?
-            serve_chat(mut talk, prompts, output, waker, active, came_from, hurry, replies)
+            serve_chat(mut talk, prompts, output, waker, active, came_from, hurry, replies, look_ns)
         } catch {
             _ => std.sys.Stdio.eprintln("no conversation"),
         }
@@ -48,6 +48,15 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts"
             let parts = message.split("): ")
             shown.push(parts.pop() ?? "")
         }
+        if event is .Extras(.Title(text)) {
+            shown.push("title: $text")
+        }
+        // Told only when the loop that passes things on is too slow to do it by itself.
+        if look_ns > LOOK_NS {
+            if event is .Extras(.PromptText(text)) { shown.push("text: $text") }
+            if event is .Extras(.Pasted(text)) { shown.push("paste: $text") }
+            if event is .Talk(.Settled { .. }) { shown.push("settled") }
+        }
         if event is .Stays(why) {
             shown.push(why.clone())
         }
@@ -61,6 +70,13 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts"
             _ => (),
         }
     }
+    if !screen.extras.statuses.is_empty() {
+        shown.push("status: ${screen.extras.status_line(80)}")
+    }
+    for line in screen.extras.widget_rows(false, 80, 99) { shown.push("above: $line") }
+    for line in screen.extras.widget_rows(true, 80, 99) { shown.push("below: $line") }
+    if screen.extras.hides_working || screen.extras.working.is_some() { shown.push("working: ${screen.extras.working_line()}") }
+    if !screen.prompt.is_empty() { shown.push("prompt: ${screen.prompt.text()}") }
     std.sync.Sink.release(move answers)
     std.sync.Channel.release(move replies)
     std.tasks.CancelSource.close(move hurry)
@@ -277,4 +293,118 @@ test "questions: without a screen nobody is asked, and notices are shown in a ch
         std.test.assert_eq_str("shown", std.text.join(shown, "|"), "false|plain|Warning: careful|Error: broken")
         std.test.assert_eq_str("after", after, "bye\n")
     }
+}
+
+test "status: extensions keep texts at the bottom, by key, until they take them away" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, _) = served([ChatCommand.Prompt("/status")], .None, "asks.ts")
+        std.test.assert_eq_str("set", std.text.join(shown, "|"), "status: first two lines")
+        let (shown, _) = served([ChatCommand.Prompt("/status"), ChatCommand.Prompt("/status again")], .None, "asks.ts")
+        std.test.assert_eq_str("changed", std.text.join(shown, "|"), "status: changed two lines")
+    }
+}
+
+test "widgets: lines stay above and below the prompt, ten of each at most" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, _) = served([ChatCommand.Prompt("/widgets")], .None, "asks.ts")
+        let long: Vec<str> = []
+        for at in 0..10 { long.push("above: line $at") }
+        std.test.assert_eq_str("all", std.text.join(shown, "|"), "above: one|above:  |above: two|${std.text.join(long, "|")}|above: … (widget truncated)|below: below")
+        let (shown, _) = served([ChatCommand.Prompt("/widgets component")], .None, "asks.ts")
+        std.test.assert_eq_str("a component only takes the lines away", std.text.join(shown, "|"), "above: one|above:  |above: two|below: below")
+    }
+}
+
+test "extras: what a command put in the prompt is there before the user types again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, _) = served([ChatCommand.Begin, ChatCommand.Prompt("/prompt"), ChatCommand.Switch("/elsewhere")], .None, "asks.ts", .None, 1_500_000_000)
+        std.test.assert_eq_str("order", std.text.join(shown.slice(0, 7), "|"), "begun|title: my title|text: old|text: dear |paste: Ada\tL|settled|may switch /elsewhere")
+    }
+}
+
+test "extras: the title, the prompt and the words while it works" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, _) = served([ChatCommand.Prompt("/prompt")], .None, "asks.ts")
+        std.test.assert_eq_str("prompt", std.text.join(shown, "|"), "title: my title|working: Thinking hard · Esc or Ctrl+C to cancel · PgUp/PgDn|prompt: dear Ada    L")
+        let (shown, _) = served([ChatCommand.Prompt("/working hidden")], .None, "asks.ts")
+        std.test.assert_eq_str("hidden", std.text.join(shown, "|"), "working: ")
+        let (shown, _) = served([ChatCommand.Prompt("/working default")], .None, "asks.ts")
+        std.test.assert_eq_str("default", std.text.join(shown, "|"), "")
+    }
+}
+
+fn with_status(text: str) -> ScreenExtras {
+    let extras = ScreenExtras {}
+    extras.keep(.Status { key: "k", text: .Some(text.clone()) })
+    extras
+}
+
+test "status: one line that fits, without control characters" {
+    let line = with_status("a\tb\r\n  c\u{1b}[31m red").status_line(80)
+    assert line.starts_with("a b c") && !line.contains("\u{1b}")
+    std.test.assert_eq_str("fits", with_status("0123456789").status_line(10), "0123456789")
+    std.test.assert_eq_str("cut", with_status("0123456789").status_line(8), "0123456…")
+}
+
+fn drawn(mut screen: ChatScreen, rows: u16) -> str {
+    for at in 0..40 {
+        screen.transcript.rows.push(TranscriptRow.Note("row $at"))
+    }
+    let app = tui.TestApp<ChatEvent>.new(60, rows)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    app.text()
+}
+
+test "status: it is the last line, under a long conversation too" {
+    let screen = ChatScreen { editing: true, extras: with_status("all well") }
+    let text = drawn(mut screen, 14)
+    assert text.contains("row 39") && text.contains("Enter to send") && text.contains("Type a prompt")
+    assert text.trim().ends_with("all well")
+    // The conversation gives up a row for it, not the three of the prompt.
+    assert !text.contains("row 33") && text.contains("Type a prompt\n\n\n")
+}
+
+test "widgets: on both sides of the prompt, which keeps its rows however little room there is" {
+    for height in [14u16, 9].to_vec() {
+        let screen = ChatScreen { editing: true, extras: with_status("all well") }
+        screen.extras.keep(.Widget { key: "a", lines: .Some(["over 1", "over 2"].to_vec()), below: false })
+        screen.extras.keep(.Widget { key: "b", lines: .Some(["under"].to_vec()), below: true })
+        let text = drawn(mut screen, height)
+        if height == 14 {
+            assert text.contains("row 39\n over 1\n over 2\n Type a prompt\n\n\n under\n Enter to send") && !text.contains("row 36")
+        } else {
+            assert text.contains("over 1\n Type a prompt\n\n\n Enter to send") && !text.contains("row 39")
+        }
+        assert text.trim().ends_with("all well")
+    }
+}
+
+test "widgets: a question keeps the rows it needs" {
+    let plan: Vec<str> = []
+    for at in 0..8 { plan.push("plan $at") }
+    for (message, widgets) in [("short", 8u64), ("echo one; ".repeat(70), 0)].to_vec() {
+        let screen = ChatScreen { editing: true, extras: with_status("all well") }
+        screen.extras.keep(.Widget { key: "a", lines: .Some(plan.clone()), below: false })
+        screen.questions.ask(serum.extensions.Question { id: "1", extension: "gate", ask: .Confirm { title: "Really?", message: "${message}rm -rf THE-END" } })
+        let first = drawn(mut screen, 18)
+        let seen: u64 = 0
+        for line in plan { if first.contains(line) { seen += 1 } }
+        assert seen == widgets && first.trim().ends_with("all well")
+        let yes = terminal.Event.Key { code: 'y', mods: 0, kind: terminal.KEY_PRESS }
+        let last = first
+        for _ in 0..9 {
+            if question_key(mut screen.questions, yes, []) is .Some(_) { break }
+            last = drawn(mut screen, 18)
+        }
+        // What was on the screen when Yes counted.
+        assert screen.questions.waiting.is_empty() && last.contains("THE-END") && last.contains("› ")
+    }
+}
+
+test "widgets: the words of an extension while it works" {
+    let screen = ChatScreen {}
+    screen.extras.keep(.Working(.Some("Thinking\nhard")))
+    assert drawn(mut screen, 14).contains("Thinking hard · Esc")
+    screen.extras.keep(.WorkingVisible(false))
+    assert !drawn(mut screen, 14).contains("Esc or")
 }

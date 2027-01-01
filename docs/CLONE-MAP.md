@@ -611,8 +611,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
     to `showExtensionNotify`): what each answer, a cancelled one, `timeout` and `signal` give is read from pi's code.
   - Different: when the user stops what an extension was called for, its open questions are cancelled. In pi only the
     extension's own `signal` does that.
+  - Different on purpose: a yes or no question starts on No. In pi it starts on Yes, so Enter agrees.
   - Different: each notice stays as a line. In pi an `info` notice takes the place of the one right before it.
-  - Not here yet: the countdown of `timeout`, `blockedKind`, and the rest of `ctx.ui`.
+  - `ctx.ui.setStatus` (pi `components/footer.ts`): one line under the chat, in the order of the keys, cut with `…`
+    where pi has `...`. `ctx.ui.theme` has pi's functions, but the chat has no colours yet, so the text stays plain.
+  - `setWidget` with lines, `setTitle`, `setWorkingMessage`, `setWorkingVisible`, `setEditorText` and `pasteToEditor`
+    work as in pi. While it works, the chat still says how to cancel. A title
+    set when the session starts stays; pi writes its own over it. On a small screen widgets give way to the prompt.
+  - Not here yet: `getEditorText`, widgets that are components, the countdown of `timeout`, `blockedKind`, and the rest
+    of `ctx.ui`.
   - Not here yet in `serum chat`: the reasons `new`, `fork` and `reload`, and completion of commands.
   - `session_before_switch`, `model_select`, `thinking_level_select`, `session_info_changed`, `ctx.model`,
     `ctx.thinkingLevel` and `pi.getThinkingLevel()`: four cases in a real terminal (other models and a name, and a
