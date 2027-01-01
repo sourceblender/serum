@@ -329,16 +329,16 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M262 | todo | An extension registers a provider with pi.registerProvider(), as a complete Provider or as a legacy ProviderConfig | custom-provider.md:19, models.md:264, models.md:5 | ca/agent-session-dynamic-provider, ca/model-runtime-modify-models-compat | relies on running TypeScript |
-| M263 | todo | Pi waits for asynchronous extension factories, so their providers count for startup model selection and --list-models | custom-provider.md:19 | - | - |
-| M264 | todo | Registering only baseUrl or headers for an existing provider keeps its models and auth | custom-provider.md:32, custom-provider.md:7 | ca/model-registry | - |
-| M265 | todo | Supplying models in the legacy form replaces that provider's chat, image and decision models | custom-provider.md:19 | ca/model-registry, ca/model-runtime-images | - |
-| M266 | todo | An extension can register a compatible endpoint with its own model list | custom-provider.md:51 | ca/model-registry | - |
+| M262 | todo | An extension registers a provider with pi.registerProvider(), as a complete Provider or as a legacy ProviderConfig | custom-provider.md:19, models.md:264, models.md:5 | ca/agent-session-dynamic-provider, ca/model-runtime-modify-models-compat | `extension_providers_tests.blood` has the form with a name and a config; a complete Provider is refused so far |
+| M263 | matched | Pi waits for asynchronous extension factories, so their providers count for startup model selection and --list-models | custom-provider.md:19 | - | `extension_providers_tests.blood`: it chooses the model at the start and is in `--list-models` |
+| M264 | matched | Registering only baseUrl or headers for an existing provider keeps its models and auth | custom-provider.md:32, custom-provider.md:7 | ca/model-registry | `extension_providers_tests.blood`, side by side with pi |
+| M265 | matched | Supplying models in the legacy form replaces that provider's chat, image and decision models | custom-provider.md:19 | ca/model-registry, ca/model-runtime-images | `extension_providers_tests.blood`, side by side with pi: all three kinds |
+| M266 | matched | An extension can register a compatible endpoint with its own model list | custom-provider.md:51 | ca/model-registry | `extension_providers_tests.blood`, side by side with pi |
 | M267 | todo | One provider can register image and classifier models together with their implementations | custom-provider.md:82 | ca/model-runtime-images | - |
-| M268 | todo | A provider registered at command time takes effect at once, without a reload | custom-provider.md:82 | ca/agent-session-dynamic-provider | - |
-| M269 | todo | pi.unregisterProvider() removes the provider and restores the built-in behaviour it replaced | custom-provider.md:82 | ca/model-registry | - |
+| M268 | matched | A provider registered at command time takes effect at once, without a reload | custom-provider.md:82 | ca/agent-session-dynamic-provider | `extension_providers_tests.blood`: in `ctx.modelRegistry` at once, and the next request goes there, also within a reply |
+| M269 | matched | pi.unregisterProvider() removes the provider and restores the built-in behaviour it replaced | custom-provider.md:82 | ca/model-registry | `extension_providers_tests.blood`, side by side with pi |
 | M270 | todo | models.json overrides apply on top of an extension's native provider | custom-provider.md:19 | ca/model-runtime-modify-models-compat, ca/model-registry | - |
-| M271 | todo | A registration that fails leaves the existing provider unchanged | - | ca/model-registry | - |
+| M271 | matched | A registration that fails leaves the existing provider unchanged | - | ca/model-registry | `extension_providers_tests.blood`, side by side with pi: eight kinds of failure |
 | M272 | todo | A provider can add its own OAuth login, refresh and token resolution, and then appears in /login | custom-provider.md:126, custom-provider.md:7 | ca/model-runtime-auth-options, ca/suite/regressions/5433-extension-oauth-prompt-input | - |
 | M273 | todo | A provider can discover models at runtime with refreshModels, with cancellation and optional persistence | custom-provider.md:145, custom-provider.md:7 | ai/models-runtime, ca/model-runtime-modify-models-compat | - |
 | M274 | todo | A provider can reuse a built-in streaming API and customise only auth, URLs, headers or filtering | custom-provider.md:168 | ca/provider-composer-routing | - |

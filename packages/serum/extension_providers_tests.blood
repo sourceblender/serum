@@ -1,0 +1,187 @@
+/// Providers of models that extensions register. `provides.ts` ran in real pi 1.12.0 as well, with the same files.
+namespace serum
+
+/// The list that groq gives.
+const GROQ_LIST: str = r#"{"models":{"a":{"id":"a","type":"chat","modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}}},"b":{"id":"b","type":"chat","modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}}},"c":{"id":"c","type":"chat","modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}}},"d":{"id":"d","type":"chat","modalities":{"input":["text"],"output":["text"]},"capabilities":{"tools":{"supported":true}}}}}"#
+
+const PROVIDES: str = "packages/extensions/fixtures/provides.ts"
+
+/// A home with `models.json` and the variables that `provides.ts` reads.
+fn provides_home(folder: str) -> std.sys.EnvMap needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$folder/.serum/agent")?
+    std.sys.write_text("$folder/.serum/agent/models.json", std.sys.Fs.read_text("packages/serum/test_data/provides_models.json")?)?
+    std.sys.EnvMap.from([("HOME", folder.clone()), ("PATH", "/usr/bin:/bin"), ("HAS", "from-env"), ("GROQ_API_KEY", "gk")])?
+}
+
+/// What `serum rpc` answers to `lines`, says besides and sends to models, with the extension in `file`.
+fn provides_rpc(file: str, model: str, lines: Vec<str>, first: Option<Vec<str>> = .None) -> (str, str, u8, Vec<serum.ai.WireRequest>) needs { RpcInput, serum.extensions.JsSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let home = std.r#test.TempDir.with_prefix("serum-provides")?
+    defer { let _ = try home.close() }
+    let env = provides_home(home.path())?
+    let turns = [(first ?? canned_text_turn()).clone()].to_vec()
+    turns.append_cloned(Vec.filled(7, canned_text_turn()))
+    let script = serum.ai.wire_script_turns(turns)
+    defer std.sync.Shared.release_mutex(move script)
+    let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let (out, told, code) = provide { std.sys.Env.Fixed(env), std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned([serum.ai.Fetched { status: 200, body: GROQ_LIST }], asked.share()), serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        std.sys.Stdio.Capture.feed_text("${std.text.join(lines, "\n")}\n")
+        let code = run_rpc(TalkArgs { no_session: true, no_mcp: true, model: model.clone(), extension: [file.clone()] })?
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), code)
+    }
+    (out, told, code, script.with_mutex { state => state.requests.clone() })
+}
+
+/// Lines that type each of `prompts`, one after the other.
+fn typed(prompts: Vec<str>) -> Vec<str> {
+    prompts.map { text => "{\"type\":\"prompt\",\"message\":${json_string(text)},\"streamingBehavior\":\"followUp\"}" }
+}
+
+/// Where a request went, with which key and which headers of `provides.ts`.
+fn went(request: serum.ai.WireRequest) -> str {
+    let marks = request.headers.filter({ one => one.0.starts_with("x-") }).map { one => "${one.0}=${one.1}" }
+    "${request.url.replace("/chat/completions", "")} ${request.api_key} ${std.text.join(marks, " ")}".trim()
+}
+
+test "extension providers: registering, changing and taking back is as in pi, at once and after a refresh" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let want = std.sys.Fs.read_text("packages/serum/test_data/pi_providers.txt")?.trim().lines()
+        let (_, told, code, _) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { provides_rpc(PROVIDES, "own/m", typed(["/go"]))? }
+        let got = told.trim().lines()
+        assert code == 0
+        for at in 0..std.num.min<u64>(want.len(), got.len()) {
+            std.test.assert_eq_str("line $at", got[at], want[at])
+        }
+        assert got.len() == want.len() && want.len() == 28
+    }
+}
+
+test "extension providers: the next prompt goes where the extension says by then" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (out, told, code, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } {
+            provides_rpc(PROVIDES, "ext/first", typed(["one", "/move", "two", "/less", "three", "/drop", "four"]))?
+        }
+        std.test.assert_eq_str("told", told, "")
+        assert code == 0
+        let places = sent.map(went)
+        std.test.assert_eq_str("sent", std.text.join(places, "\n"), "https://ext.test/a from-env x-e=1 x-m=ran\nhttps://ext.test/b new x-e=2 x-m=ran\nhttps://ext.test/b new x-e=3")
+        // The provider is gone, so nothing goes out with the key it had.
+        assert out.contains(r#""errorMessage":"Unknown provider: ext""#)
+    }
+}
+
+test "extension providers: a tool changes where its own reply goes on, or ends it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for (tool, want) in [
+            ("shift", "https://ext.test/a from-env x-e=1\nhttps://ext.test/b new x-e=2"),
+            ("leave", "https://ext.test/a from-env x-e=1"),
+            // To the model of a provider that wasn't there before.
+            ("jump", "https://ext.test/a from-env x-e=1\nhttps://later.test lk"),
+        ] {
+            let (out, _, code, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { provides_rpc(PROVIDES, "ext/second", typed(["go on"]), .Some(calling([(tool.clone(), "{}")])))? }
+            let places = sent.map(went)
+            std.test.assert_eq_str(tool, std.text.join(places, "\n"), want)
+            assert code == 0 && out.contains(r#""errorMessage":"Unknown provider: ext""#) == (tool == "leave")
+        }
+    }
+}
+
+test "extension providers: a new one can be chosen right after the command that brought it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let lines = typed(["/new"])
+        lines.push(r#"{"type":"set_model","provider":"later","modelId":"born"}"#)
+        lines.append_cloned(typed(["hi"]))
+        lines.push(r#"{"type":"set_model","provider":"gone","modelId":"g"}"#)
+        let (out, _, _, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { provides_rpc(PROVIDES, "own/m", lines)? }
+        assert sent.len() == 1
+        std.test.assert_eq_str("sent", went(sent[0]), "https://later.test lk")
+        assert out.contains("Model not found: gone/g")
+    }
+}
+
+test "extension providers: the command that brings one can choose its model right away" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (_, _, _, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { provides_rpc(PROVIDES, "own/m", typed(["/both", "hi"]))? }
+        assert sent.len() == 1
+        std.test.assert_eq_str("sent", went(sent[0]), "https://later.test lk")
+    }
+}
+
+test "extension providers: a key that an extension lends is gone with it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let env = std.sys.EnvMap.from([("HOME", "/home/me")])?
+        provide { std.sys.Env.Fixed(env), std.sys.MemFs, Fetch.BothLists, std.sys.Clock.Test } {
+            let model = serum.ai.Model { id: "b", provider: "groq", base_url: "https://api.groq.com/openai/v1", api: "openai-completions" }
+            let lent = LiteLLMConfig { brought: [("groq", json_of(r#"{"apiKey":"lent"}"#))] }
+            let with = renewed_model(model, lent)
+            assert with.config.refusal.is_empty() && with.config.own.key == "lent"
+            std.test.assert_eq_str("known", renewed_model(model, LiteLLMConfig {}).config.refusal, "Provider is not configured: groq")
+            let other = serum.ai.Model { provider: "nobody", ..model }
+            std.test.assert_eq_str("unknown", renewed_model(other, LiteLLMConfig {}).config.refusal, "Unknown provider: nobody")
+        }
+    }
+}
+
+fn groq_key(brought: Vec<(str, std.json.Value)>) -> str needs { std.sys.Env, std.sys.Fs } {
+    models_file_of(LiteLLMConfig { brought: brought.clone() }).key_for("groq")
+}
+
+test "extension providers: a saved key goes to the address an extension gives, and nowhere else new" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        std.sys.write_text("/home/me/.serum/agent/auth.json", r#"{"groq":{"type":"api_key","key":"saved","origins":["https://api.groq.com"]}}"#)?
+        std.test.assert_eq_str("moved", groq_key([("groq", json_of(r#"{"baseUrl":"https://proxy.test"}"#))]), "saved")
+        // The file's own address still has to be agreed to.
+        std.sys.write_text("/home/me/.serum/agent/models.json", r#"{"providers":{"groq":{"baseUrl":"https://other.test"}}}"#)?
+        std.test.assert_eq_str("by the file", groq_key([]), "")
+        std.test.assert_eq_str("only headers", groq_key([("groq", json_of(r#"{"headers":{"a":"b"}}"#))]), "")
+    }
+}
+
+const NO_KEY_FOR_SHUT: str = "serum: Failed to resolve the API key of \"shut\" in models.json from environment variable: NOT_THERE\n"
+
+/// What the extension `code` does to `serum run` and to `--list-models`.
+fn provides_start(source: str) -> ((u8, str), (u8, str, str)) needs { serum.extensions.JsSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let home = std.r#test.TempDir.with_prefix("serum-provides")?
+    defer { let _ = try home.close() }
+    let env = provides_home(home.path())?
+    let file = "${home.path()}/x.ts"
+    std.sys.write_text(file, source)?
+    let script = serum.ai.wire_script_turns([])
+    defer std.sync.Shared.release_mutex(move script)
+    provide { std.sys.Env.Fixed(env), std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), Fetch.BothLists, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        let ran = provide { std.sys.Stdio.Capture } {
+            let code = run(RunOptions { prompt: "hi", no_mcp: true, session: SessionAsk { unsaved: true }, extensions: [file.clone()] })?
+            (code, std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()).replace(home.path(), "D"))
+        }
+        let listed = provide { std.sys.Stdio.Capture } {
+            let code = list_models(ListModelsArgs { search: "", api_base: "", api_key: "", allow_http: false, allow_private: false, extension: [file.clone()] })?
+            (code, std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()).replace(home.path(), "D"))
+        }
+        (ran, listed)
+    }
+}
+
+test "extension providers: one that can't be used ends the start, and only leaves the list without it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let good = r#"pi.registerProvider("good", { baseUrl: "https://good.test", apiKey: "k", api: "openai-completions", models: [{ id: "fine" }] });"#
+        for (code, why) in [
+            (r#"pi.registerProvider("bad", { apiKey: "k", api: "openai-completions", models: [{ id: "a" }] });"#, r#"Extension "D/x.ts" error: Provider bad: "baseUrl" is required when defining custom models."#),
+            (r#"pi.registerProvider("LiteLLM", { baseUrl: "https://x.test" });"#, r#"Extension "D/x.ts" error: Provider LiteLLM: this is the gateway. What it offers is set up in LiteLLM, and its address with LITELLM_API_BASE."#),
+            (r#"pi.registerProvider("bad", { oauth: {} });"#, r#"Extension "D/x.ts" error: Provider bad: Serum doesn't support oauth yet."#),
+        ] {
+            let ((code, told), (listed, list, trouble)) = provides_start("export default async (pi) => { await new Promise((done) => setTimeout(done, 5)); $good $code }")?
+            std.test.assert_eq_str("run", "$code $told", "1 serum: $why\n")
+            std.test.assert_eq_str("list", "$listed $trouble", "0 serum: $why\n$NO_KEY_FOR_SHUT")
+            assert list.contains("fine") && !list.contains("bad") && !list.contains("shut")
+        }
+    }
+}
+
+test "extension providers: nothing stays of an extension that fails while it loads" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (_, (code, list, trouble)) = provides_start(r#"export default (pi) => { pi.registerProvider("half", { baseUrl: "https://half.test", apiKey: "k", api: "openai-completions", models: [{ id: "a" }] }); throw new Error("oops"); }"#)?
+        assert code == 0 && !list.contains("half") && list.contains("file")
+        std.test.assert_eq_str("trouble", trouble, "serum: Failed to load extension \"D/x.ts\": oops\n$NO_KEY_FOR_SHUT")
+    }
+}
