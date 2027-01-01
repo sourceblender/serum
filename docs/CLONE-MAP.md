@@ -916,3 +916,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A default model that isn't there, or has no key, is said before another one answers. pi takes the other one silently.
   - One of `defaultProvider` and `defaultModel` without the other is said too. pi ignores it.
   - `defaultThinkingLevel` only holds for models that are known to think. A gateway often doesn't say.
+  - `images.blockImages` also holds for a request that an extension wrote itself in `before_provider_request`. pi 1.12.0
+    sends such a picture. What tools take and what the model gave them is left alone.
+
+- 2027-01-01 · `packages/serum/settings.blood`, **waiting messages and the tree**: `steeringMode`, `followUpMode`,
+  `treeFilterMode`, and `queueMode`, the old name of the first. `serum/test_data/pi_settings_queues.jsonl` has what pi makes
+  of 13 files. `enableSkillCommands` is read, and nothing uses it until commands are suggested as you type. Different on
+  purpose: a value that isn't one of the words is named, and the usual one holds. pi doesn't check it.

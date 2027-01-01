@@ -17,7 +17,7 @@ See [README.md](README.md) for how to read and update a row.
 | W7 | matched | Read detects jpg, png, gif, webp and bmp by file content, not extension, and returns the image as an attachment | - | ca/tools | bmp is converted to png. Serum: `tools/image_tests.blood`, `tools/read_tests.blood`, 40,000 file headers and 119 pictures against pi |
 | W8 | matched | Read resizes images to the current model's inline limits (2000x2000 by default) unless `images.autoResize` is off | - | ca/image-resize-callers, ca/image-process, ca/image-processing, ca/tools, ca/image-resize-worker-teardown | serum/tools image_tests; serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
 | W9 | different | Read returns a text note instead of an image when the image cannot be processed | - | ca/tools, ca/image-process | Serum also leaves out some damaged files that pi sends on. Serum: `a damaged image is left out with a note` |
-| W10 | matched | With `images.blockImages` on, images are replaced before they reach the model | - | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
+| W10 | different | With `images.blockImages` on, images are replaced before they reach the model | - | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
 | W11 | todo | Aborting a read rejects it with `Operation aborted` | - | ca/read-streaming | from src/core/tools/read.ts |
 | W12 | todo | The read call display shows the requested line range next to the path | - | ca/read-line-range-display | terminal rendering |
 
@@ -169,7 +169,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | W111 | todo | Messages sent while the agent works can be queued as steering (delivered after the current tool calls) or follow-up (delivered when the agent would stop) | extensions.md:1651 | ca/suite/agent-session-queue, agent/agent, ca/agent-session-concurrent | - |
-| W112 | todo | Steering and follow-up queues each deliver one message at a time by default, or all at once | - | agent/agent, ca/suite/agent-session-queue | `steeringMode` and `followUpMode` |
+| W112 | matched | Steering and follow-up queues each deliver one message at a time by default, or all at once | - | agent/agent, ca/suite/agent-session-queue | "messages that wait go one by one, or all at once"; by `steeringMode` and `followUpMode` |
 | W113 | todo | Queued messages can be listed and cleared, and clearing returns their text | - | ca/suite/agent-session-queue, agent/agent | - |
 | W114 | todo | Queued messages keep their attached images | - | ca/agent-session-queued-images | - |
 | W115 | todo | A prompt template or skill command queued during a run is expanded; an extension command cannot be queued | - | ca/suite/agent-session-queue, ca/suite/agent-session-prompt | - |
@@ -336,7 +336,7 @@ See [README.md](README.md) for how to read and update a row.
 | W231 | matched | Only skill names, descriptions and paths go into the system prompt; the model reads the file when needed | skills.md:41 | ca/skills, ca/system-prompt | the read or bash tool must be active. Serum: `the model is told of skills it can read, and not of hidden ones`, `a run tells the model of the user's skills, and a prompt file replaces its name`, and 6,000 random folder trees against pi |
 | W232 | matched | `/skill:name [arguments]` loads a skill into the prompt with the arguments added as the request | skills.md:41 | ca/suite/agent-session-prompt | Serum: `/skill:name puts the skill in the prompt`, and 6,000 random folder trees against pi |
 | W233 | matched | `disable-model-invocation: true` hides a skill from the model but keeps its command | skills.md:41, skills.md:67 | ca/skills | Serum: `/skill:name puts the skill in the prompt`, `the model is told of skills it can read, and not of hidden ones`, and 6,000 random folder trees against pi |
-| W234 | todo | `enableSkillCommands: false` hides skill commands from suggestions only | skills.md:41 | - | setting is in the settings lane |
+| W234 | todo | `enableSkillCommands: false` hides skill commands from suggestions only | skills.md:41 | - | read in `settings.offer_skills`; waits for the list of suggestions |
 | W235 | todo | Pi finds skills in the user and trusted project skill folders, recursively, and in `.agents/skills` from the current folder up to the repository root | skills.md:57 | ca/skills, ca/resource-loader, ca/sdk-skills | also `~/.agents/skills` |
 | W236 | different | Skill discovery skips dot folders, `node_modules` and ignored files, and stops at a folder's own `SKILL.md` | skills.md:57 | ca/skills, ca/resource-loader | from src/core/skills.ts. Serum: links that loop are followed once, and an escaped `\\!` in an ignore file is a name, as in git. `ignored, hidden and installed folders have no skills`, and 6,000 random folder trees against pi |
 | W237 | todo | `--skill` and settings add skill paths, and `--no-skills` turns discovery off but keeps explicit paths | skills.md:57 | ca/skills, ca/resource-loader | flags are in the CLI lane |
@@ -603,7 +603,7 @@ See [README.md](README.md) for how to read and update a row.
 | W448 | todo | At most two scripts run at once per process, and others wait up to 60 seconds | codemode.md:248 | ca/codemode-worker-admission | `PI_CODEMODE_MAX_WORKERS` changes the limit |
 | W449 | matched | A script waiting on something that can never finish fails at once | codemode.md:248 | codemode/sandbox | - |
 | W450 | todo | Codemode finds its worker file in source, bundled and binary installs | - | ca/codemode-worker-config | packaging detail of the JavaScript build |
-| W451 | todo | The chat shows a script's output, running time and model cost, shortened until expanded | - | ca/codemode-renderer | terminal rendering |
+| W451 | todo | The chat shows a script's output, running time and model cost, shortened until expanded | - | ca/codemode-renderer | Serum shows the script, nested calls, output and running/final time; Ctrl+O expands. Model cost still needs `models.*`. |
 
 ## Codemode library
 

@@ -448,11 +448,11 @@ See [README.md](README.md) for how to read and update a row.
 | C338 | todo | `notices.compactionCosts` shows the cost of compactions and branch summaries, default false. | settings.md:7 | ca/interactive-mode-compaction, ca/settings-manager | - |
 | C339 | todo | `notices.reasoningDrops` shows when a provider drops reasoning items, default false. | settings.md:7 | ca/interactive-mode-assistant-diagnostics, ca/settings-manager | - |
 | C340 | todo | `cacheWarming` is off, streaming or idle (default, up to 30 minutes between runs) and is read from user settings only. | settings.md:7 | ca/settings-manager, ca/cache-warmer, ca/sdk-stream-options | Runs only when the estimated saving is at least $0.05 |
-| C341 | todo | `steeringMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | - |
-| C342 | todo | `followUpMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | - |
+| C341 | matched | `steeringMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | "messages that wait go one by one, or all at once", "every file about waiting messages, the tree and skills means what it means to pi"; the old name `queueMode` too |
+| C342 | matched | `followUpMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | "messages that wait go one by one, or all at once", "every file about waiting messages, the tree and skills means what it means to pi" |
 | C343 | todo | `externalEditor` sets the editor command, falling back to VISUAL, EDITOR and a platform default. | settings.md:30 | ca/settings-manager | - |
 | C344 | todo | `doubleEscapeAction` makes double Escape in an empty editor open tree (default), fork or nothing. | settings.md:30 | - | - |
-| C345 | todo | `treeFilterMode` sets the initial /tree filter: default, no-tools, user-only, labeled-only or all. | settings.md:30 | - | - |
+| C345 | matched | `treeFilterMode` sets the initial /tree filter: default, no-tools, user-only, labeled-only or all. | settings.md:30 | - | "the tree opens with the filter of the file", "every file about waiting messages, the tree and skills means what it means to pi" |
 | C346 | todo | `defaultProjectTrust` is ask (default), always or never, and is read from user settings only. | settings.md:30, security.md:59 | ca/settings-manager, ca/package-command-paths | - |
 | C347 | todo | `defaultTools` replaces the startup tools by name or edits them with +name and -name, with project lists applied on top of the user's. | settings.md:41 | ca/settings-manager, ca/default-tools-setting | The user's list works: serum/settings_tests "defaultTools is what a run starts with". A project's isn't read yet |
 | C348 | todo | `/reload` enables tools newly added to defaultTools without disabling removed ones or undoing --tools choices. | settings.md:41, cli.md:115 | ca/default-tools-setting | - |
@@ -485,7 +485,7 @@ See [README.md](README.md) for how to read and update a row.
 | C375 | todo | `terminal.images` forces kitty, iterm2 or no images, default auto. | settings.md:94 | ca/settings-manager | - |
 | C376 | todo | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | - |
 | C377 | matched | `images.autoResize` shrinks images to at most 2000 by 2000 pixels before sending, default true. | settings.md:94 | ca/image-resize-callers, ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
-| C378 | matched | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all"; serum/tools image_tests "without images" |
+| C378 | different | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all"; serum/tools image_tests "without images", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
 | C379 | todo | `markdown.codeBlockIndent` sets the code block prefix, default two spaces. | settings.md:94 | - | - |
 | C380 | todo | `markdown.mermaid` renders diagrams off, final or streaming (default). | settings.md:94 | ca/settings-manager, ca/mermaid | - |
 | C381 | todo | `markdown.showLinkUrls` prints link targets after link text, default false. | settings.md:94 | tui/markdown | The test covers the renderer option, not the setting |
@@ -509,7 +509,7 @@ See [README.md](README.md) for how to read and update a row.
 | C399 | todo | `skills` lists skill files or directories. | settings.md:153 | ca/package-manager | - |
 | C400 | todo | `prompts` lists prompt-template files or directories. | settings.md:153 | ca/package-manager, ca/suite/regressions/2753-reload-stale-resource-settings | - |
 | C401 | todo | `themes` lists theme files or directories. | settings.md:153 | ca/package-manager | - |
-| C402 | todo | `enableSkillCommands` registers skills as /skill:name, default true. | settings.md:153 | - | - |
+| C402 | todo | `enableSkillCommands` registers skills as /skill:name, default true. | settings.md:153 | - | read in `settings.offer_skills`; there is no list of suggestions to leave them out of yet |
 | C403 | todo | Resource lists accept globs, `!pattern` exclusions, `+path` inclusion and `-path` exclusion, and combine user and project entries. | settings.md:153 | ca/package-manager | - |
 | C404 | todo | `-builtin:mcp`, `-builtin:llama.cpp`, `-builtin:codemode` and `-builtin:tool-search` in extensions disable built-ins, and project entries override the user's. | settings.md:153 | ca/package-manager, ca/resource-loader, ca/package-command-paths | - |
 | C405 | todo | `collapseChangelog` condenses changelogs after an update, default false. | settings.md:170, packages.md:80 | - | - |
