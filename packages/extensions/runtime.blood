@@ -452,7 +452,7 @@ const RUNTIME: str = r##"(function (send) {
 		find: (provider, id) => findModel("chat", provider, id), findOfType: findModel, getModelOfType: findModel, getModelsOfType: ofType,
 		getAvailableOfType: async (type, provider) => ofType(type, provider).filter((model) => catalog().ready.includes(model.provider)),
 		hasConfiguredAuth: (model) => catalog().ready.includes(model.provider),
-		getProviderDisplayName: (provider) => providers.get(provider)?.config.name ?? rules?.file[provider]?.name ?? catalog().names[provider] ?? provider,
+		getProviderDisplayName: (provider) => (providers.get(provider)?.native ? rules?.file[provider]?.name : undefined) ?? providers.get(provider)?.config.name ?? rules?.file[provider]?.name ?? catalog().names[provider] ?? provider,
 		refresh: async ({ signal, allowNetwork, force, providers: only } = {}) => {
 			let errors = {};
 			if ([...providers.values()].some(({ name, refresh }) => refresh && (!only || only.includes(name)))) {
@@ -701,8 +701,15 @@ const RUNTIME: str = r##"(function (send) {
 		if (!Array.isArray(all)) throw new Error(`Provider ${native.id}: its models must be a list.`);
 		return all.filter((model) => Object.hasOwn(MODEL_KINDS, model.type ?? "chat"));
 	};
-	const nativeConfig = (native) => {
-		const models = modelsOf(native), { name, baseUrl, headers, auth: { oauth } } = native;
+	// Those that `credential`, what the user saved, is good for. Nothing is said about that without one (null).
+	const allowed = (native, all, credential) => {
+		if (native.filterAllModels) return native.filterAllModels(all, credential ?? undefined);
+		if (!native.filterModels) return all;
+		const isChat = ({ type }) => (type ?? "chat") === "chat", ids = new Set(native.filterModels(all.filter(isChat), credential ?? undefined).map(({ id }) => id));
+		return all.filter((model) => !isChat(model) || ids.has(model.id));
+	};
+	const nativeConfig = (native, credential) => {
+		const listed = modelsOf(native), models = credential === undefined ? listed : allowed(native, listed, credential), { name, baseUrl, headers, auth: { oauth } } = native;
 		const apisOf = (kind) => [...new Set([...native[MODEL_KINDS[kind]] ?? [], ...models.filter(({ type = "chat" }) => type === kind).map(({ api }) => api)])];
 		return JSON.parse(JSON.stringify({
 			name, baseUrl, headers, models: models.map(({ provider, ...model }) => model), ownStreams: apisOf("chat"),
@@ -711,16 +718,15 @@ const RUNTIME: str = r##"(function (send) {
 		}));
 	};
 	const authContext = {
-		env: async (name) => modules["node:process"].env[name] || undefined,
-		fileExists: async (path) => modules["node:fs"].existsSync(path.replace(/^~(?=$|\/)/, modules["node:os"].homedir())),
+		env: async (name) => process.env[name] || undefined,
+		fileExists: async (path) => modules.fs.existsSync(path.replace(/^~(?=$|\/)/, modules.os.homedir())),
 	};
 	// Whether it can be used without anything saved (pi `Models.checkAuth`).
 	const isReachable = async ({ auth: { apiKey } }) => {
 		const input = { ctx: authContext, signal: AbortSignal.timeout(15_000) };
-		try { return !!(apiKey && await (apiKey.check ? apiKey.check(input) : apiKey.resolve(input))); }
-		catch { return false; }
+		return !!(apiKey && await (apiKey.check ? apiKey.check(input) : apiKey.resolve(input)));
 	};
-	let reaching = [];
+	let reaching = [], unreachable = [];
 	const addNative = (native, path, isStart) => {
 		const name = native.id;
 		if (typeof name !== "string" || !name.trim()) throw new Error("Provider id must not be empty.");
@@ -735,9 +741,9 @@ const RUNTIME: str = r##"(function (send) {
 			oauth: oauth && {
 				login: (told) => oauth.login(interactionOf(told)), refreshToken: (...args) => oauth.refresh(...args), toAuth: (login) => oauth.toAuth(login),
 			},
-			refresh: native.refreshModels && (async (context) => {
-				await native.refreshModels(native.refreshModelsAuth === "configured" ? { ...context, credential: undefined } : context);
-				return nativeConfig(native).models;
+			refresh: (native.refreshModels || native.filterModels || native.filterAllModels) && (async (context) => {
+				await native.refreshModels?.(native.refreshModelsAuth === "configured" ? { ...context, credential: undefined } : context);
+				return nativeConfig(native, context.credential ?? null).models;
 			}),
 		};
 		providers.set(name, one);
@@ -749,6 +755,9 @@ const RUNTIME: str = r##"(function (send) {
 			tellProviders();
 			showProvider(name, { ...one.config, models: one.found ?? one.config.models });
 			if (!isStart) relist();
+		}).catch((error) => {
+			if (providers.get(name) !== one) return;
+			if (isStart) unreachable.push(`Extension "${path}" error: ${name}: ${about(error)}`); else complain(error, path, "registerProvider");
 		}));
 		if (!isStart && one.refresh) modelRegistry.refresh({ allowNetwork: false, providers: [name] });
 		else relist();
@@ -1570,7 +1579,7 @@ const RUNTIME: str = r##"(function (send) {
 	const settle = async (post) => {
 		await Promise.all(reaching);
 		reaching = [];
-		post("done", {});
+		post("done", { unreachable });
 	};
 	const findModels = async (post, name, { baseUrl, turn, registration, ...known }) => {
 		const one = providers.get(name);
@@ -1596,16 +1605,16 @@ const RUNTIME: str = r##"(function (send) {
 			post("done", { found: !!found });
 		} catch (error) { post("done", isOver() ? {} : { why: error?.message ?? String(error) }); }
 	};
-	// Serum has seen that the login is still the one they were looked up with.
+	// Serum has seen that the login is still the one they were looked up with. Says whether this is still the last search.
 	const keepFound = async (post, name, { registration, turn }) => {
-		const one = providers.get(name);
-		if (one?.registration === registration && one.turn === turn && one.waiting?.turn === turn) {
+		const one = providers.get(name), isLast = one?.registration === registration && one.turn === turn;
+		if (isLast && one.waiting?.turn === turn) {
 			one.found = one.waiting.found;
 			one.waiting = undefined;
 			tellProviders();
 			showProvider(name, { ...one.config, models: one.found });
 		}
-		post("done", {});
+		post("done", { isLast });
 	};
 	// What somebody who sent a request by hand makes of a part of it.
 	const relay = async (post, id, hook, value) => {

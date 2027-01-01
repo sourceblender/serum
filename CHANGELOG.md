@@ -16,10 +16,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
+- `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
   to cycle through matches. Escape returns to the draft.
+- Click in a prompt to position the cursor, or click an autocomplete row to insert it without submitting.
 - Click a web link in an extension result to open it. Drag across the link to select its text.
 - Drag across the transcript to select text. Double-click a word or triple-click a line.
   Hold the pointer at an edge to scroll. Selection copies automatically unless you set
@@ -31,6 +33,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   or press Ctrl+End to follow new output, even after resizing.
   The first click on an auto-hidden track reveals it without scrolling.
   Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
+- `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
+  choosing the model and how hard it thinks, summing up, and retries. It opens without a model too.
 
 ### Fixed
 
