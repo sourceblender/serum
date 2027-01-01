@@ -50,7 +50,11 @@ fn rpc_watch_wrongs(extensions: serum.extensions.Extensions, gate: view std.sync
 layer Show.Settling(desk: std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, gate: std.sync.Shared<std.sync.Mutex<()>>, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>): Show needs { Show, std.sys.Stdio } {
     fn show(event: TalkEvent) {
         if event is .Taken { ticket, how } {
-            if desk.with_mutex({ d => d.ticket(ticket) }) is .Some(request) { rpc_tell(gate, rpc_taken(request, how), lost) }
+            let reply: Option<str> = desk.with_mutex { d =>
+                let asked = d.ticket(ticket)
+                if how is .Planned { plan } { d.decide(plan) } else { asked.map { move request => rpc_taken(request, how) } }
+            }
+            if reply is .Some(line) { rpc_tell(gate, line, lost) }
             return
         }
         // As in pi, who hears that it's over can go on.
@@ -77,9 +81,8 @@ fn rpc_write(gate: view std.sync.Shared<std.sync.Mutex<()>>, line: str) needs { 
 
 fn run_rpc(args: TalkArgs) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
-    let settings = read_settings()
-    let options = RunOptions { settings: .Some(settings.clone()), ..args.options() }
-    let wanted = SessionAsk { usual_folder: settings.session_folder_in(place.cwd), ..options.session.clone() }
+    let options = args.options()
+    let wanted = SessionAsk { usual_folder: read_settings().session_folder_in(place.cwd), ..options.session.clone() }
     let session = pick_session(wanted, place, false) catch {
         NoSession { message, code } => {
             std.sys.Stdio.eprintln("serum: ${message}")
@@ -87,40 +90,103 @@ fn run_rpc(args: TalkArgs) -> u8 needs { RpcInput, serum.extensions.Engine, seru
         },
         error => fail error,
     }
-    let trust = decide_trust(options.trust, settings.usual_trust, session.cwd)
-    // Each conversation decides again, and says what's wrong with the user's answers.
-    if trust.trusted { options.settings = .Some(settings.with_project(session.cwd)) }
-    let npm = (options.settings.clone() ?? settings.clone()).npm_command
-    let (loaded, warnings) = extensions_for(options, npm, place, serum.tools.Place { cwd: session.cwd.clone(), home: place.home.clone() }, trust.trusted) catch {
+    let opened = rpc_opening(options, session, place) catch {
         NoTalk { message, code } => {
             std.sys.Stdio.eprintln(message)
             return code
-        }
+        },
+        error => fail error,
     }
-    for warning in warnings { std.sys.Stdio.eprintln("serum: $warning") }
     let interrupt = Interrupt.watch()?
-    let result = try rpc_turns(session, options, loaded, mut interrupt)
+    let result = try rpc_turns(session, options, opened, mut interrupt)
     let stopped = interrupt.close()?
     let code = result?
     stopped ?? code
 }
 
-fn rpc_turns(session: serum.sessions.Session, options: RunOptions, loaded: serum.extensions.Loaded, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+/// What a session needs before anybody asks something of it.
+struct RpcOpening {
+    settings: Settings,
+    loaded: serum.extensions.Loaded,
+    warnings: Vec<str> = [],
+}
+
+fn rpc_opening(options: RunOptions, session: serum.sessions.Session, place: serum.tools.Place) -> RpcOpening needs { serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { NoTalk, std.sys.IoError } {
+    let settings = read_settings()
+    let trust = decide_trust(options.trust, settings.usual_trust, session.cwd)
+    // Each conversation decides again, and says what's wrong with the user's answers.
+    if trust.trusted { settings = settings.with_project(session.cwd) }
+    let (loaded, warnings) = extensions_for(options, settings.npm_command, place, serum.tools.Place { cwd: session.cwd.clone(), home: place.home.clone() }, trust.trusted)?
+    RpcOpening { settings, loaded, warnings }
+}
+
+fn rpc_open(options: RunOptions, session: serum.sessions.Session, opening: RpcOpening) -> Talk needs { Config, serum.ai.Fetch, serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { NoTalk, std.sys.IoError } {
+    open_talk(RunOptions { settings: .Some(opening.settings.clone()), may_lack_model: true, ..options.clone() }, .Some(session.clone()), .Some(opening.loaded.clone()))?
+}
+
+/// The conversation that comes after another one.
+struct RpcEntered {
+    change: RpcMove,
+    opening: RpcOpening,
+    talk: Talk,
+}
+
+/// Opens the session that the client changes to. When that doesn't work, it's the one before again, which was open until now.
+fn rpc_enter(options: RunOptions, change: RpcMove, left: serum.sessions.Session, before: RpcOpening, place: serum.tools.Place) -> RpcEntered needs { Config, serum.ai.Fetch, serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { NoTalk, std.sys.IoError } {
+    let back = RpcMove { session: left.clone(), reason: "resume", ..change.clone() }
+    for to in [change.clone(), back.clone()] {
+        try {
+            let opening = rpc_opening(options, to.session, place)?
+            let talk = rpc_open(options, to.session, opening)?
+            return RpcEntered { change: RpcMove { failed: back.failed.clone(), ..to.clone() }, opening, talk }
+        } catch {
+            NoTalk { message, .. } => if back.failed.is_none() { back.failed = .Some(message) },
+            error => fail error,
+        }
+    }
+    // What is wrong now wasn't when it was opened the first time.
+    RpcEntered { talk: rpc_open(options, left, before)?, change: back, opening: before.clone() }
+}
+
+/// One conversation after the other, when the client changes to another session.
+fn rpc_turns(session: serum.sessions.Session, options: RunOptions, opened: RpcOpening, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
-    let input = RpcLines { drawers: loaded.extensions.clone(), place }
-    let settings = options.settings.clone() ?? read_settings()
+    let (here, now) = (session.clone(), opened.clone())
+    let input = RpcLines { drawers: now.loaded.extensions.clone(), place: place.clone() }
+    input.warn(now.warnings)
+    let came: Option<RpcMove> = .None
+    let next: Option<Talk> = .None
+    // What the client asked before there was a conversation for it.
+    let held: Vec<RpcRequest> = []
     try {
         loop {
-            let .Some(first) = next_rpc_work(mut input, session, mut settings, mut interrupt)? else { break 0u8 }
-            let now = RunOptions { settings: .Some(settings.clone()), may_lack_model: true, ..options.clone() }
-            let talk = open_talk(now, .Some(session.clone()), .Some(loaded.clone())) catch {
-                NoTalk { message, .. } => {
-                    write_out("${rpc_error(first.id, first.command, message)}\n")?
-                    continue
+            let talk = if std.mem.replace(mut next, .None) is .Some(one) { one } else {
+                let .Some(first) = next_rpc_work(mut input, here, mut now.settings, mut interrupt)? else { break 0u8 }
+                held = [first]
+                rpc_open(options, here, now) catch {
+                    NoTalk { message, .. } => {
+                        write_out("${rpc_error(held[0].id, held[0].command, message)}\n")?
+                        continue
+                    }
+                    error => fail error,
+                }
+            }
+            let end = rpc_conversation(mut input, mut talk, came, held, mut interrupt)?
+            let .Some(change) = end.next else { break end.code }
+            let there = rpc_enter(options, change, talk.record.session, now, place) catch {
+                NoTalk { message, code } => {
+                    write_out("${rpc_error(change.request.id, change.request.command, message)}\n")?
+                    break code
                 }
                 error => fail error,
             }
-            break rpc_conversation(mut input, mut talk, first, mut interrupt)?
+            here = there.change.session.clone()
+            now = there.opening.clone()
+            held = end.held.clone()
+            input.drawers = now.loaded.extensions.clone()
+            input.warn(now.warnings)
+            came = .Some(there.change.clone())
+            next = .Some(there.talk)
         }
     } catch {
         RpcTooLong { .. } => {
@@ -155,6 +221,17 @@ struct RpcLines {
     /// What an export needs besides the session: who draws the calls of their tools, and where paths start.
     drawers: serum.extensions.Extensions,
     place: serum.tools.Place,
+    /// What the user was warned of already.
+    warned: Vec<str> = [],
+}
+
+/// Warns the user, once of each.
+fn RpcLines.warn(mut r: RpcLines, warnings: Vec<str>) needs { std.sys.Stdio } {
+    for warning in warnings {
+        if r.warned.contains(warning) { continue }
+        std.sys.Stdio.eprintln("serum: $warning")
+        r.warned.push(warning.clone())
+    }
 }
 
 /// Whether an extension wanted to end the program, now or while something was being answered.
@@ -231,7 +308,7 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             write_out("${rpc_export(request, session, input.drawers, input.place)}\n")?
             continue
         }
-        if MODEL_COMMANDS.to_vec().contains(request.command) || RPC_QUEUE.to_vec().contains(request.command) || RPC_READS.to_vec().contains(request.command) || request.command == "compact" {
+        if MODEL_COMMANDS.to_vec().contains(request.command) || RPC_QUEUE.to_vec().contains(request.command) || RPC_READS.to_vec().contains(request.command) || RPC_MOVES.to_vec().contains(request.command) || request.command == "compact" {
             return .Some(request)
         }
         if request.command != "prompt" {
@@ -302,12 +379,10 @@ fn change_setting(request: RpcRequest, mut settings: Settings) -> str needs { st
     rpc_response(request.id, request.command, true).text()
 }
 
-fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+fn rpc_conversation(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, held: Vec<RpcRequest>, mut interrupt: Interrupt) -> RpcEnd needs { RpcInput, serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     talk.mode = "rpc"
     input.extensions = .Some(talk.extensions.clone())
-    for warning in talk.warnings {
-        std.sys.Stdio.eprintln("serum: ${warning}")
-    }
+    input.warn(talk.warnings)
     let lost = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(.None)
     defer std.sync.Shared.release_mutex(move lost)
     let leaving = std.tasks.CancelSource.new()
@@ -329,10 +404,10 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
                 let failing = talk.extensions.clone()
                 let watching = fork { rpc_watch_wrongs(failing, gate, lost, gone) }
                 let outcome = try {
-                    rpc_desk(mut input, mut talk, first, lost, gate, mut interrupt) catch {
+                    rpc_desk(mut input, mut talk, came, held, lost, gate, mut interrupt) catch {
                         RpcTooLong { .. } => {
                             std.sys.Stdio.eprintln("serum: RPC record exceeds 16 MiB")
-                            1u8
+                            RpcEnd { code: 1 }
                         },
                         error => fail error,
                     }
@@ -378,12 +453,20 @@ struct RpcDesk {
     aborts: Vec<RpcRequest> = [],
     /// The client has the conversation summed up.
     is_compacting: bool = false,
+    /// Changes to another session that extensions are about to be asked about.
+    moves: Vec<RpcRequest> = [],
+    /// Whether the client gets another session isn't known yet.
+    is_deciding: bool = false,
+    /// The session that comes after this one. What is left to do is still done, but nothing is answered any more.
+    next: Option<RpcMove> = .None,
+    /// How many commands of the user aren't over.
+    running: u64 = 0,
     is_closed: bool = false,
     is_done: bool = false,
 }
 
 fn RpcDesk.is_free(d: RpcDesk) -> bool {
-    !d.is_busy && !d.has_news && d.commands == 0 && d.work.is_empty()
+    !d.is_busy && !d.has_news && !d.is_deciding && d.commands == 0 && d.work.is_empty()
 }
 
 fn RpcDesk.has_prompt(d: RpcDesk) -> bool {
@@ -423,6 +506,11 @@ fn RpcDesk.take_typed(mut d: RpcDesk, request: RpcRequest, mail: view std.sync.S
     mail.with_mutex { all => all.push(rpc_typed(request, d.tickets)) }
 }
 
+/// Takes in what is answered at once, also during an answer.
+fn RpcDesk.take_read(mut d: RpcDesk, request: RpcRequest, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) {
+    if d.is_answering || d.is_compacting { d.take_typed(request, mail) } else { d.work.push(request.clone()) }
+}
+
 fn RpcDesk.ticket(mut d: RpcDesk, ticket: u64) -> Option<RpcRequest> {
     for at in 0..d.typed.len() {
         if d.typed[at].0 == ticket { return (try d.typed.remove(at)).ok().map { move one => one.1 } }
@@ -434,14 +522,14 @@ fn RpcDesk.ticket(mut d: RpcDesk, ticket: u64) -> Option<RpcRequest> {
 /// a prompt, or when the client stopped the answer or has it all summed up, all of it just waits.
 fn RpcDesk.take_back(mut d: RpcDesk, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) {
     let prompts = d.typed.filter { one => one.1.command == "prompt" }
-    if d.aborts.is_empty() && !d.wants_compact() && !prompts.is_empty() {
+    if d.aborts.is_empty() && !d.wants_compact() && d.next.is_none() && !prompts.is_empty() {
         let ticket = prompts[0].0
         mail.with_mutex { all => all.retain { one => one.ticket != ticket } }
         if d.ticket(ticket) is .Some(request) { d.work.push(request) }
         return
     }
     mail.with_mutex { all => all.clear() }
-    for one in std.mem.take(mut d.typed) { d.work.push(RpcRequest { only_waits: !RPC_READS.to_vec().contains(one.1.command), ..one.1.clone() }) }
+    for one in std.mem.take(mut d.typed) { d.work.push(RpcRequest { only_waits: !one.1.is_read(), ..one.1.clone() }) }
 }
 
 /// Takes in that the conversation is to be summed up. Returns whether there's something to stop first.
@@ -452,7 +540,7 @@ fn RpcDesk.take_compact(mut d: RpcDesk, request: RpcRequest) -> bool {
 
 /// What to do next. A `compact` counts as going on from here, so that no prompt comes between.
 fn RpcDesk.next(mut d: RpcDesk) -> Option<RpcRequest> {
-    let next: Option<RpcRequest> = if d.is_closed { .None } else { (try d.work.remove(0)).ok() }
+    let next: Option<RpcRequest> = if d.is_closed && d.next.is_none() { .None } else { (try d.work.remove(0)).ok() }
     d.is_busy = next.is_some()
     d.is_compacting = if next is .Some(one) { one.command == "compact" } else { false }
     next
@@ -484,9 +572,12 @@ fn RpcDesk.settle(mut d: RpcDesk, mail: view std.sync.Shared<std.sync.Mutex<Vec<
 
 /// Reads what the client wants, while another task works on the conversation. Like pi, it runs commands of extensions at
 /// once, whatever else goes on, and the rest in order.
-fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, gate: view std.sync.Shared<std.sync.Mutex<()>>, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+fn rpc_desk(mut input: RpcLines, mut talk: Talk, came: Option<RpcMove>, first: Vec<RpcRequest>, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, gate: view std.sync.Shared<std.sync.Mutex<()>>, mut interrupt: Interrupt) -> RpcEnd needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
     talk.start()
-    talk.begin(.None, mut interrupt)
+    if came is .Some(change) {
+        talk.begin(change.previous, mut interrupt, change.reason)
+        rpc_tell(gate, rpc_moved(change), lost)
+    } else { talk.begin(.None, mut interrupt) }
     let desk = std.sync.Shared.new_mutex(RpcDesk {})
     defer std.sync.Shared.release_mutex(move desk)
     let mail = std.sync.Shared.new_mutex<Vec<Typed>>([])
@@ -519,16 +610,19 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
     let env = std.sys.Env.snapshot()
     let read_error: Option<std.sys.IoError> = .None
     let too_long = false
+    // What the client asked that nobody has looked at yet.
+    let held = first.clone()
     scope {
         let worker = fork {
             provide { std.sys.Env.Fixed(env.clone()) } { rpc_work(talk.clone(), place, desk, mail, bell, active, gate, lost, token) }
         }
         let commands: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-        let held: Option<RpcRequest> = .Some(first.clone())
         loop {
             interrupt.look()
             if interrupt.stopped || lost.with_mutex({ one => one.is_some() }) { break }
-            let request = if std.mem.replace(mut held, .None) is .Some(one) { one } else {
+            let (is_over, waits) = desk.with_mutex { d => (d.next.is_some(), d.is_deciding) }
+            if is_over { break }
+            let request = if !waits && !held.is_empty() { held.remove(0) catch { std.NotFound => break } } else {
                 let line = input.line() catch { RpcTooLong { .. } => { too_long = true; break } }
                 let .Some(line) = line else {
                     // As in pi, what came in before an extension wanted to quit is dealt with first.
@@ -552,21 +646,40 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
                     }
                 }
             }
+            // What comes after it is for the conversation that the client has then. What an extension asks the user isn't.
+            if waits && !["abort", "abort_bash", "extension_ui_response"].to_vec().contains(request.command) {
+                held.push(request.clone())
+                continue
+            }
             let is_beside = false
+            if RPC_MOVES.to_vec().contains(request.command) {
+                if rpc_move_problem(request) is .Some(why) {
+                    rpc_tell(gate, rpc_error(request.id, request.command, why), lost)
+                    continue
+                }
+                is_beside = extensions.hears(before_move(request).0)
+                desk.with_mutex { d =>
+                    d.is_deciding = true
+                    if is_beside { d.moves.push(request.clone()) } else { d.take_read(request, mail) }
+                }
+                if !is_beside {
+                    let _ = bell.try_send(())
+                    continue
+                }
+            }
             if request.command == "bash" {
                 if rpc_bash_problem(request) is .Some(why) {
                     rpc_tell(gate, rpc_error(request.id, "bash", why), lost)
                     continue
                 }
-                desk.with_mutex { d => d.shells.push((request.clone(), d.shell_stops)) }
+                desk.with_mutex { d =>
+                    d.shells.push((request.clone(), d.shell_stops))
+                    d.running += 1
+                }
                 is_beside = true
             }
             if request.command == "abort_bash" {
-                // Those that begin from now on have another one. See `shell_stop`.
-                desk.with_mutex { d => d.shell_stops += 1 }
-                cancel_chat(shells)
-                let past = shells.with_mutex { slot => std.mem.replace(mut slot, .Some(std.tasks.CancelSource.new())) }
-                if move past is .Some(open) { std.tasks.CancelSource.close(move open) }
+                stop_shells(shells, desk)
                 rpc_tell(gate, rpc_response(request.id, "abort_bash", true).text(), lost)
                 continue
             }
@@ -599,18 +712,27 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
                 desk.with_mutex { d => d.take_typed(request, mail) }
             } else {
                 desk.with_mutex { d =>
-                    if (d.is_answering || d.is_compacting) && RPC_READS.to_vec().contains(request.command) { d.take_typed(request, mail) } else { d.work.push(request.clone()) }
+                    if RPC_READS.to_vec().contains(request.command) { d.take_read(request, mail) } else { d.work.push(request.clone()) }
                 }
             }
             // For both kinds, as a loop can only have one fork.
             if is_beside {
                 commands.push(fork {
-                    if !rpc_bash(extensions, shell, folder, shells, desk, mail, bell, gate, lost, token) { rpc_run_command(extensions, desk, bell, gate, lost, token) }
+                    if !rpc_ask_move(extensions, desk, mail, bell, gate, lost, token) && !rpc_bash(extensions, shell, folder, shells, desk, mail, bell, gate, lost, token) { rpc_run_command(extensions, desk, bell, gate, lost, token) }
                 })
             }
             let _ = bell.try_send(())
         }
         extensions.expect_commands(false)
+        let stays = interrupt.stopped || too_long || read_error.is_some() || lost.with_mutex({ one => one.is_some() })
+        if stays { desk.with_mutex { d => d.next = .None } } else if desk.with_mutex({ d => d.next.is_some() }) {
+            // The client hears what its commands came to.
+            stop_shells(shells, desk)
+            while desk.with_mutex({ d => d.running > 0 }) && !interrupt.stopped {
+                interrupt.look()
+                std.tasks.sleep(std.time.Duration { ns: 2_000_000 }) catch { std.tasks.Cancelled => break }
+            }
+        }
         desk.with_mutex { d => d.is_closed = true }
         let _ = bell.try_send(())
         leaving.cancel()
@@ -627,8 +749,19 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
     if too_long { fail RpcTooLong {} }
     if move read_error is .Some(error) { fail error }
     if lost.with_mutex({ one => one.clone() }) is .Some(error) { fail error }
-    talk.end(.None, mut interrupt)
-    0
+    let .Some(change) = desk.with_mutex({ d => std.mem.replace(mut d.next, .None) }) else {
+        talk.end(.None, mut interrupt)
+        return RpcEnd {}
+    }
+    let previous = talk.record.session.file.clone()
+    talk.end(change.session.file, mut interrupt, change.reason)
+    // The same file has grown since.
+    let file = change.session.file.clone() ?? ""
+    if change.reason == "resume" && !file.is_empty() && (previous ?? "") == file {
+        let _ = try change.session.load_file(file)
+    }
+    change.previous = previous
+    RpcEnd { next: .Some(change), held }
 }
 
 /// Runs a command of an extension, and says when it's over.
@@ -686,7 +819,7 @@ fn rpc_work(talk: Talk, place: serum.tools.Place, desk: view std.sync.Shared<std
             // When the client stopped the one that was next.
             let aborts: Vec<RpcRequest> = if d.is_answering && !d.has_prompt() { d.settle(mail) } else { [] }
             let next = d.next()
-            (next, aborts, d.is_closed, if d.commands > 0 { LOOK_NS / 5 } else { 1_000_000_000 })
+            (next, aborts, d.is_closed && next.is_none(), if d.commands > 0 { LOOK_NS / 5 } else { 1_000_000_000 })
         }
         rpc_stopped(aborts, gate, lost)
         if is_closed {
@@ -707,7 +840,9 @@ fn rpc_work(talk: Talk, place: serum.tools.Place, desk: view std.sync.Shared<std
             continue
         }
         let quiet = Interrupt.for_token(leaving)
-        let reply: Option<str> = if request.only_waits {
+        let reply: Option<str> = if RPC_MOVES.to_vec().contains(request.command) {
+            desk.with_mutex { d => d.decide(t.plan_move(request)) }
+        } else if request.only_waits {
             .Some(rpc_taken(request, t.queue(rpc_typed(request, 0), mut quiet)))
         } else if request.command == "abort" {
             .Some(rpc_response(request.id, "abort", true).text())
@@ -735,7 +870,7 @@ fn rpc_answer(mut t: Talk, request: Option<RpcRequest>, desk: view std.sync.Shar
     // Stopped before it began.
     let is_stopped = desk.with_mutex { d =>
         d.begin()
-        !d.aborts.is_empty() || d.wants_compact() || d.is_closed
+        !d.aborts.is_empty() || d.wants_compact() || d.is_closed || d.next.is_some()
     }
     if is_stopped { stop.cancel() }
     let turn = Interrupt.for_token(stop.token())
@@ -776,7 +911,7 @@ fn rpc_compact(mut t: Talk, request: RpcRequest, desk: view std.sync.Shared<std.
     if move previous is .Some(open) { std.tasks.CancelSource.close(move open) }
     defer release_chat(active)
     let is_stopped = desk.with_mutex { d =>
-        d.is_closed || d.work.any({ one => one.command == "abort" || one.command == "compact" })
+        d.is_closed || d.next.is_some() || d.work.any({ one => one.command == "abort" || one.command == "compact" })
     }
     if is_stopped { stop.cancel() }
     let turn = Interrupt.for_token(stop.token())
@@ -828,7 +963,7 @@ fn rpc_typed(request: RpcRequest, ticket: u64) -> Typed {
     let follows = request.command == "follow_up" || serum.ai.field_text(request.value, "streamingBehavior") == .Some("followUp")
     Typed {
         ticket,
-        how: if RPC_READS.to_vec().contains(request.command) { TypedHow.Ask { request: request.clone() } } else if request.command == "clear_queue" { TypedHow.Clear } else if follows { TypedHow.FollowUp } else { TypedHow.Steer },
+        how: if request.is_read() { TypedHow.Ask { request: request.clone() } } else if request.command == "clear_queue" { TypedHow.Clear } else if follows { TypedHow.FollowUp } else { TypedHow.Steer },
         said: Said { text: serum.ai.field_text(request.value, "message") ?? "", images: said_images(saved_items(request.value, "images")) },
         from: "rpc",
     }
@@ -837,6 +972,7 @@ fn rpc_typed(request: RpcRequest, ticket: u64) -> Typed {
 fn rpc_taken(request: RpcRequest, how: Taken) -> str {
     match how {
         Taken.Answered { reply } => reply.clone(),
+        Taken.Planned { .. } => "",
         Taken.Queued => rpc_disposed(request.id, "queued", request.command),
         Taken.Handled => rpc_disposed(request.id, "handled", request.command),
         Taken.Cleared { steering, follow_ups } => {
@@ -864,6 +1000,13 @@ struct RpcRequest {
     only_waits: bool = false,
     /// What a command of the user came to, as the client gets it. See [[rpc_bash]].
     ran: Option<std.json.Value> = .None,
+    /// Where the conversation was when the client wanted a copy of it.
+    entry: Option<str> = .None,
+}
+
+/// Whether it's answered at once, also during an answer.
+fn RpcRequest.is_read(request: RpcRequest) -> bool {
+    RPC_READS.to_vec().contains(request.command) || RPC_MOVES.to_vec().contains(request.command)
 }
 
 struct BadRpc {

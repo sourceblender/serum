@@ -14,12 +14,19 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
+- The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
+  come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
 - Leaving the chat prints the command that brings the session back.
+- The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
+  that off.
+- The list of saved sessions (`serum -r` and `/resume`) threads forks under their parents and shows how old each session is.
+  Tab adds the other folders. It can sort, show paths, keep to named sessions, rename and delete, and search by
+  words, `"phrases"` and `re:patterns`.
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
@@ -49,7 +56,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
 - Every reply of a model says how long it took (`durationMs`), in `--mode json`, over RPC and in the session's file.
 - `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
-  choosing the model and how hard it thinks, summing up, retries, and shell commands of your own. It opens without a model too.
+  choosing the model and how hard it thinks, summing up, retries, shell commands of your own, and changing to
+  another session. It opens without a model too.
 
 ### Fixed
 
