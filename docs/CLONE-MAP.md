@@ -1104,6 +1104,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `test_data/pi_strict.jsonl`. Beside real pi 1.12.0 against one server: the same requests, the same fallback when Claude refuses,
   and the same note on the reply (`diagnostics`).
   - Pi remembers the sessions that go without in a list for the whole program. Here an open conversation knows its own.
+- 2027-01-01 · `packages/ai/*.blood`, **tool choice** (`RequestOptions.tool_choice`, pi's `toolChoice`), at `65caf26a5a`. An extension
+  gives it as the model's API has it, and each provider passes it on as pi does: Gemini turns it into a mode, Bedrock gets no tools for
+  `none`, Claude gets a word as `{ type }`. `packages/ai/test_data/pi_tool_choice.jsonl` has what pi's own code sent for 192 cases.
+  - Different: `null` counts as no choice for every provider. pi passes `null` and `""` on to OpenAI's Responses API.
+  - Different: what Mistral has no name for goes out as it is, and Mistral can say so. pi throws on it.
 - 2027-01-01, `packages/ai/grammar.blood`: **tools with a grammar**, from pi's `constrained-sampling.ts`, `openai-responses-shared.ts`
   and `openai-completions.ts`, and the grammar of `codemode` from `packages/codemode/src/source.ts`. Requests, events and replies of
   6700 conversations are those of pi's own code. 300 of them are in `test_data/pi_grammar.jsonl`.
@@ -1177,10 +1182,5 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/ai/responses.blood`, **the namespace of a tool call** (`AssistantContent.ToolCall.family`, `namespace` in a saved
   session), from pi's `packages/ai/src/api/openai-responses-shared.ts` at `65caf26a5a`. It goes back to the model that made the call and to
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
-- 2027-01-01 · `packages/ai/*.blood`, **tool choice** (`RequestOptions.tool_choice`, pi's `toolChoice`), at `65caf26a5a`. An extension
-  gives it as the model's API has it, and each provider passes it on as pi does: Gemini turns it into a mode, Bedrock gets no tools for
-  `none`, Claude gets a word as `{ type }`. `packages/ai/test_data/pi_tool_choice.jsonl` has what pi's own code sent for 192 cases.
-  - Different: `null` counts as no choice for every provider. pi passes `null` and `""` on to OpenAI's Responses API.
-  - Different: what Mistral has no name for goes out as it is, and Mistral can say so. pi throws on it.
-- 2027-01-01 · `packages/ai/assistant_fold.blood`: the namespace of a tool call is there when the call is complete. pi has it from the
-  call's first event.
+  - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
+    the first event.
