@@ -485,7 +485,7 @@ See [README.md](README.md) for how to read and update a row.
 | C375 | todo | `terminal.images` forces kitty, iterm2 or no images, default auto. | settings.md:94 | ca/settings-manager | - |
 | C376 | todo | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | - |
 | C377 | matched | `images.autoResize` shrinks images to at most 2000 by 2000 pixels before sending, default true. | settings.md:94 | ca/image-resize-callers, ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
-| C378 | matched | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all"; serum/tools image_tests "without images" |
+| C378 | different | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all"; serum/tools image_tests "without images", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
 | C379 | todo | `markdown.codeBlockIndent` sets the code block prefix, default two spaces. | settings.md:94 | - | - |
 | C380 | todo | `markdown.mermaid` renders diagrams off, final or streaming (default). | settings.md:94 | ca/settings-manager, ca/mermaid | - |
 | C381 | todo | `markdown.showLinkUrls` prints link targets after link text, default false. | settings.md:94 | tui/markdown | The test covers the renderer option, not the setting |

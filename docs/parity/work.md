@@ -17,7 +17,7 @@ See [README.md](README.md) for how to read and update a row.
 | W7 | matched | Read detects jpg, png, gif, webp and bmp by file content, not extension, and returns the image as an attachment | - | ca/tools | bmp is converted to png. Serum: `tools/image_tests.blood`, `tools/read_tests.blood`, 40,000 file headers and 119 pictures against pi |
 | W8 | matched | Read resizes images to the current model's inline limits (2000x2000 by default) unless `images.autoResize` is off | - | ca/image-resize-callers, ca/image-process, ca/image-processing, ca/tools, ca/image-resize-worker-teardown | serum/tools image_tests; serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
 | W9 | different | Read returns a text note instead of an image when the image cannot be processed | - | ca/tools, ca/image-process | Serum also leaves out some damaged files that pi sends on. Serum: `a damaged image is left out with a note` |
-| W10 | matched | With `images.blockImages` on, images are replaced before they reach the model | - | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
+| W10 | different | With `images.blockImages` on, images are replaced before they reach the model | - | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
 | W11 | todo | Aborting a read rejects it with `Operation aborted` | - | ca/read-streaming | from src/core/tools/read.ts |
 | W12 | todo | The read call display shows the requested line range next to the path | - | ca/read-line-range-display | terminal rendering |
 

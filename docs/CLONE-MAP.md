@@ -916,3 +916,5 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A default model that isn't there, or has no key, is said before another one answers. pi takes the other one silently.
   - One of `defaultProvider` and `defaultModel` without the other is said too. pi ignores it.
   - `defaultThinkingLevel` only holds for models that are known to think. A gateway often doesn't say.
+  - `images.blockImages` also holds for a request that an extension wrote itself in `before_provider_request`. pi 1.12.0
+    sends such a picture. What tools take and what the model gave them is left alone.
