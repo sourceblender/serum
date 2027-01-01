@@ -4,6 +4,7 @@ fn ChatScreen.stop_edit(mut screen: ChatScreen) {
     screen.kills.stop()
     screen.undo.typing = false
     screen.history.leave()
+    screen.jump = .None
 }
 
 fn ChatScreen.restore_prompt(mut screen: ChatScreen, move text: str, cursor: u64) {
@@ -38,12 +39,7 @@ fn ChatScreen.navigate_prompt(mut screen: ChatScreen, key: tui.KeyEvent) -> tui.
         let backward = key.code == terminal.KEY_LEFT || key.code == 'b'
         let text = screen.prompt.text()
         let target = prompt_word(text, screen.prompt.caret(), backward)
-        let arrow = if backward { terminal.KEY_LEFT } else { terminal.KEY_RIGHT }
-        while screen.prompt.caret() != target {
-            let at = screen.prompt.caret()
-            let _ = screen.prompt.handle_key(tui.KeyEvent { code: arrow, mods: 0, kind: key.kind })
-            if screen.prompt.caret() == at { break }
-        }
+        screen.move_prompt_to(target)
         return .None
     }
     if key.mods == terminal.MOD_CTRL && (key.code == 'b' || key.code == 'f') {
@@ -105,4 +101,67 @@ fn ChatScreen.load_prompts(mut screen: ChatScreen, messages: Vec<std.json.Value>
             .Blocks { blocks } => screen.history.record(serum.ai.user_block_text(blocks)),
         }
     }
+}
+
+enum JumpDirection { Forward, Backward }
+
+fn ChatScreen.move_prompt_to(mut screen: ChatScreen, target: u64) {
+    let backward = target < screen.prompt.caret()
+    let code = if backward { terminal.KEY_LEFT } else { terminal.KEY_RIGHT }
+    while if backward { screen.prompt.caret() > target } else { screen.prompt.caret() < target } {
+        let at = screen.prompt.caret()
+        let _ = screen.prompt.handle_key(tui.KeyEvent { code, mods: 0, kind: terminal.KEY_PRESS })
+        if screen.prompt.caret() == at { break }
+    }
+}
+
+// Pi's jumpToChar and pi-blood's Editor.jump_to skip the current character.
+fn ChatScreen.jump_key(mut screen: ChatScreen, event: terminal.Event, legacy_del: bool = false) -> bool {
+    let terminal.Event.Key { code, mods, kind, .. } = event else { return false }
+    if kind == terminal.KEY_RELEASE { return false }
+    let pending = std.mem.replace(mut screen.jump, .None)
+    let forward = screen.bindings.matches("tui.editor.jumpForward", event)
+    if forward || screen.bindings.matches("tui.editor.jumpBackward", event) {
+        if pending.is_none() {
+            screen.jump = .Some(if forward { JumpDirection.Forward } else { JumpDirection.Backward })
+            screen.menu = serum.completion.Menu {}
+        }
+        return true
+    }
+    let .Some(direction) = pending else { return false }
+    if legacy_del || (code == terminal.KEY_ESCAPE && mods == 0) { return true }
+    if !prompt_printable(tui.KeyEvent { code, mods, kind }) { return false }
+    screen.kills.stop()
+    screen.undo.typing = false
+    let text = screen.prompt.text()
+    let pos = screen.prompt.caret()
+    let backward = direction is .Backward
+    while if backward { pos > 0 } else { pos < text.len() } {
+        pos = if backward { std.text.prev_grapheme(text, pos) } else { std.text.next_grapheme(text, pos) }
+        if pos < text.len() && std.text.decode_char(text, pos).c == code {
+            screen.move_prompt_to(pos)
+            break
+        }
+    }
+    true
+}
+
+// Blood decodes both DEL and CSI 127 u as KEY_BACKSPACE. The callback receives
+// the entire input batch, so keep the origins in order even when a read mixes
+// both encodings. Reuse the decoder to skip paste payloads and control strings.
+fn ChatScreen.legacy_del(mut screen: ChatScreen, event: terminal.Event, input: [u8]) -> bool {
+    if !(event is .Key { code, mods: 0, kind, .. } && code == terminal.KEY_BACKSPACE && kind != terminal.KEY_RELEASE) { return false }
+    if screen.backspaces.is_empty() {
+        let decoder = terminal.Decoder.with_options(terminal.Decoder.Options {})
+        loop {
+            let start = decoder.at
+            let key = terminal.next_event(input, mut decoder, false)
+            if key is .None { break }
+            if key is .Key { code, mods: 0, kind, .. } && code == terminal.KEY_BACKSPACE && kind != terminal.KEY_RELEASE {
+                screen.backspaces.push(decoder.at == start + 1 && input[start] == 127)
+            }
+        }
+        screen.backspaces.reverse()
+    }
+    screen.backspaces.pop() ?? false
 }
