@@ -643,7 +643,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M499 | matched | A tool can prefer or require strict schemas; prefer falls back and require fails when unsupported | - | ai/constrained-sampling, ai/anthropic-strict-tool-schema, ca/builtin-tool-strict-mode | packages/ai/README.md, Constrained Sampling for Tools; 1392 requests of pi's, `packages/ai/strict_tests.blood` |
 | M500 | matched | When a provider rejects a strict tool, Pi retries once non-strict and remembers it for the session | - | ai/anthropic-strict-tool-fallback, ai/bedrock-strict-tool-fallback, ai/strict-tool-rejections | `packages/ai/strict_tests.blood`, `packages/serum/strict_tools_tests.blood`, and run beside pi 1.12.0 |
-| M501 | todo | A caller can force or forbid tool use with a tool choice | - | ai/azure-openai-tool-choice, ai/openai-completions-tool-choice | - |
+| M501 | matched | A caller can force or forbid tool use with a tool choice | - | ai/azure-openai-tool-choice, ai/openai-completions-tool-choice | `packages/ai/tool_choice_tests.blood` "a tool choice goes out as pi's own code sends it"; from an extension in `packages/serum/extension_models_tests.blood` "they talk with a model" |
 
 ## Errors and retries
 
