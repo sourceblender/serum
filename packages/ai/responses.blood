@@ -29,6 +29,8 @@ pub struct ResponsesCompat {
     pub developer_role: bool = true,
     /// Tools say whether they are strict.
     pub strict_tools: bool = false,
+    /// Takes tools with a grammar (pi `supportsOpenAIGrammarTools`).
+    pub grammar_tools: bool = false,
     pub max_output_tokens: bool = true,
     pub prompt_cache_key: bool = true,
     /// Can be asked to keep a cache for longer (pi `supportsLongCacheRetention`).
@@ -105,7 +107,7 @@ pub fn build_responses_body(model: Model, context: TranscriptContext, options: R
     let signed_in = is_chatgpt_token(model, options.api_key)
     let body = ObjBuilder {}
     body.set("model", litellm_json_string(model.deployment ?? model.id))
-    body.set("input", litellm_json_array(convert_to_items(model, collapse_system_messages(context.messages))))
+    body.set("input", litellm_json_array(convert_to_items(model, collapse_system_messages(context.messages), grammar_arguments(model, context.messages))))
     body.set("stream", "true")
     if options.session() is .Some(session) {
         if quirks.prompt_cache_key {
@@ -155,6 +157,10 @@ pub fn build_responses_body(model: Model, context: TranscriptContext, options: R
 }
 
 fn responses_tool(tool: Tool, quirks: ResponsesCompat, loose: bool) -> str {
+    if (sent_grammar(tool, quirks.grammar_tools) ?? Option.None) is .Some(grammar) {
+        let format = "{\"type\":\"grammar\",\"syntax\":\"${grammar.syntax}\",\"definition\":${litellm_json_string(grammar.definition)}}"
+        return "{\"type\":\"custom\",\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"format\":$format}"
+    }
     let as_sent = tool_as_sent(tool, quirks.strict_tools, false, loose)
     let out = ObjBuilder {}
     out.set("type", "\"function\"")
@@ -181,7 +187,7 @@ fn first_chars(text: str, most: u64) -> str {
 }
 
 /// The conversation as input items (pi `convertResponsesMessages`).
-fn convert_to_items(model: Model, messages: Vec<Message>) -> Vec<str> {
+fn convert_to_items(model: Model, messages: Vec<Message>, grammars: Vec<(str, str)>) -> Vec<str> {
     let out: Vec<str> = []
     let thinks = model.abilities.reasoning == Option.Some(true)
     let role = if thinks && model.responses_compat.developer_role { "developer" } else { "system" }
@@ -207,7 +213,7 @@ fn convert_to_items(model: Model, messages: Vec<Message>) -> Vec<str> {
                 out.push("{\"role\":\"user\",\"content\":${litellm_json_array(parts)}}")
             }
             .Assistant(reply) => {
-                let items = reply_items(model, reply, place)
+                let items = reply_items(model, reply, place, grammars)
                 if items.is_empty() {
                     continue
                 }
@@ -217,7 +223,8 @@ fn convert_to_items(model: Model, messages: Vec<Message>) -> Vec<str> {
             }
             .ToolResult(result) => {
                 let item = ObjBuilder {}
-                item.set("type", "\"function_call_output\"")
+                let is_text = argument_of(grammars, result.tool_name).is_some()
+                item.set("type", if is_text { "\"custom_tool_call_output\"" } else { "\"function_call_output\"" })
                 item.set("call_id", litellm_json_string(split_call_id(result.tool_call_id).0))
                 item.set("output", result_output(result.content))
                 out.push(item.text())
@@ -257,7 +264,7 @@ fn result_output(content: Vec<UserBlock>) -> str {
 }
 
 /// One reply as the items it came in.
-fn reply_items(model: Model, reply: AssistantMessage, place: u64) -> Vec<str> {
+fn reply_items(model: Model, reply: AssistantMessage, place: u64, grammars: Vec<(str, str)>) -> Vec<str> {
     let out: Vec<str> = []
     // OpenAI remembers which call came with which thinking. Another of its models never had that
     // thinking, so its calls go without their item ids.
@@ -295,15 +302,21 @@ fn reply_items(model: Model, reply: AssistantMessage, place: u64) -> Vec<str> {
             .ToolCall { id, name, arguments, .. } => {
                 let (call_id, item_id) = split_call_id(id)
                 let item = ObjBuilder {}
-                item.set("type", "\"function_call\"")
-                if item_id.starts_with("fc_") && !sibling {
+                let input = grammar_input(grammars, name, arguments)
+                item.set("type", if input.is_some() { "\"custom_tool_call\"" } else { "\"function_call\"" })
+                // Each kind of call has ids of its own.
+                if item_id.starts_with(if input.is_some() { "ctc_" } else { "fc_" }) && !sibling {
                     item.set("id", litellm_json_string(item_id))
                 }
                 item.set("call_id", litellm_json_string(call_id))
                 item.set("name", litellm_json_string(name))
                 // As OpenAI sent it. Left out, the history looks edited and it drops the thinking after it.
                 item.set("status", "\"completed\"")
-                item.set("arguments", litellm_json_string(if arguments.is_object() { arguments.encode() } else { "{}" }))
+                if input is .Some(text) {
+                    item.set("input", litellm_json_string(text))
+                } else {
+                    item.set("arguments", litellm_json_string(if arguments.is_object() { arguments.encode() } else { "{}" }))
+                }
                 out.push(item.text())
             }
         }
@@ -442,17 +455,31 @@ fn StreamState.consume_response_event(mut state: StreamState, name: str, data: s
         }
         "response.reasoning_summary_part.done" => state.grow_thinking(slot, "\n\n"),
         "response.function_call_arguments.delta" => {
-            if state.open_block_of(slot, "toolCall") is .Some(at) {
+            if state.open_call(slot, false) is .Some(at) {
                 state.grow_arguments(at, litellm_string_field(event, "delta"))
             }
         }
         "response.function_call_arguments.done" => {
-            if state.open_block_of(slot, "toolCall") is .Some(at) {
+            if state.open_call(slot, false) is .Some(at) {
                 let missing = state.settle_arguments(at, litellm_string_field(event, "arguments"))
                 if !missing.is_empty() {
                     state.grow_arguments(at, missing)
                 }
             }
+        }
+        "response.custom_tool_call_input.delta" => {
+            if state.open_call(slot, true) is .Some(at) {
+                let more = state.grow_input(at, litellm_string_field(event, "delta"))
+                state.send_input(at, more)
+            }
+            return state.failure.is_none()
+        }
+        "response.custom_tool_call_input.done" => {
+            if state.open_call(slot, true) is .Some(at) {
+                let rest = state.end_input(at, litellm_string_field_opt(event, "input"))
+                state.send_input(at, rest)
+            }
+            return state.failure.is_none()
         }
         "response.output_item.done" => {
             state.close_item(slot, inside(event, "item"))
@@ -479,12 +506,30 @@ fn StreamState.open_block_of(state: StreamState, slot: u64, kind: str) -> Option
     if at is .Some(index) && state.blocks[index].kind == kind { at } else { Option.None }
 }
 
+/// The open call in `slot`, if it is of the kind that takes text, or of the other.
+fn StreamState.open_call(state: StreamState, slot: u64, takes_text: bool) -> Option<u64> {
+    let at = state.open_block_of(slot, "toolCall")
+    if at is .Some(index) && state.blocks[index].argument.is_empty() != takes_text { at } else { Option.None }
+}
+
+/// Hands on how the arguments go on, after what was there from the start.
+fn StreamState.send_input(mut state: StreamState, at: u64, more: str) {
+    if state.failure.is_some() {
+        return
+    }
+    let delta = "${state.blocks[at].unsent}$more"
+    state.blocks[at].unsent = ""
+    if !delta.is_empty() {
+        state.events.push(AssistantEvent.ToolcallDelta { content_index: at, delta, identity: Option.None })
+    }
+}
+
 /// Starts the block of an item. Kinds of items we never ask for are passed over.
 fn StreamState.open_item(mut state: StreamState, slot: u64, item: std.json.Value) -> Option<u64> {
     let kind = match litellm_string_field(item, "type") {
         "message" => "text",
         "reasoning" => "thinking",
-        "function_call" => "toolCall",
+        "function_call" | "custom_tool_call" => "toolCall",
         _ => return Option.None,
     }
     // An item takes its slot from whatever was there.
@@ -515,6 +560,13 @@ fn StreamState.open_item(mut state: StreamState, slot: u64, item: std.json.Value
                 args_text: litellm_string_field(item, "arguments"),
                 stream_index,
             })
+            if litellm_string_field(item, "type") == "custom_tool_call" {
+                let argument = state.text_argument(name)
+                state.blocks[at].args = object_of([(argument.clone(), std.json.Value.Str { value: "" })])
+                state.blocks[at].argument = argument
+                let start = state.grow_input(at, litellm_string_field(item, "input"))
+                state.blocks[at].unsent = start
+            }
             state.events.push(AssistantEvent.ToolcallStart { content_index: at, id, name })
         }
     }
@@ -572,7 +624,7 @@ fn StreamState.close_item(mut state: StreamState, slot: u64, item: std.json.Valu
             state.blocks[at].text = std.text.join(said, "")
             state.blocks[at].signature = Option.Some(text_signature(litellm_string_field(item, "id"), litellm_string_field(item, "phase")))
         }
-        "function_call" if state.blocks[at].kind == "toolCall" => {
+        "function_call" | "custom_tool_call" if state.blocks[at].kind == "toolCall" => {
             // Servers that leave out `output_index` mix their calls up, and one must never run with
             // another's arguments.
             let (call_id, name) = (litellm_string_field(item, "call_id"), litellm_string_field(item, "name"))
@@ -580,6 +632,13 @@ fn StreamState.close_item(mut state: StreamState, slot: u64, item: std.json.Valu
             if call_id != open_id || name != state.blocks[at].name {
                 state.failure = Option.Some("OpenAI Responses stream mixed up its tool calls: ${state.blocks[at].name} (${open_id}) ended as ${name} (${call_id})")
                 return
+            }
+            if !state.blocks[at].argument.is_empty() {
+                let rest = state.end_input(at, litellm_string_field_opt(item, "input"))
+                state.send_input(at, rest)
+                if state.failure.is_some() {
+                    return
+                }
             }
             let full = litellm_string_field(item, "arguments")
             if !full.is_empty() {
@@ -783,6 +842,7 @@ pub fn stream_responses(
         model: model.id.clone(),
         request_model: model.clone(),
         timestamp: std.time.wall_ns() / 1_000_000,
+        grammars: grammar_arguments(model, context.messages),
     })
     let problem = responses_key_problem(model, options)
     let outcome = if options.is_cancelled() {

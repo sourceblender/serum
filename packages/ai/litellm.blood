@@ -278,9 +278,12 @@ fn tool_call_blocks(blocks: Vec<AssistantContent>) -> Vec<AssistantContent> {
     out
 }
 
-fn assistant_tool_call_json(block: AssistantContent) -> str {
+fn assistant_tool_call_json(block: AssistantContent, grammars: Vec<(str, str)>) -> str {
     match block {
         AssistantContent.ToolCall { id, name, arguments, .. } => {
+            if grammar_input(grammars, name, arguments) is .Some(input) {
+                return "{\"id\":${litellm_json_string(id)},\"type\":\"custom\",\"custom\":{\"name\":${litellm_json_string(name)},\"input\":${litellm_json_string(input)}}}"
+            }
             let function = ObjBuilder {}
             function.set("name", litellm_json_string(name))
             // pi sends the arguments object as a JSON *string* (`JSON.stringify(tc.arguments)`).
@@ -387,6 +390,7 @@ fn assistant_message_json(
     assistant: AssistantMessage,
     model: Model,
     compat: Compat,
+    grammars: Vec<(str, str)>,
 ) -> Option<str> {
     let text = text_blocks_text(assistant.content.clone())
     let thinking = thinking_blocks(assistant.content.clone())
@@ -439,7 +443,7 @@ fn assistant_message_json(
     if calls.len() > 0 {
         let entries: Vec<str> = Vec.new()
         for call in calls {
-            entries.push(assistant_tool_call_json(call.clone()))
+            entries.push(assistant_tool_call_json(call, grammars))
         }
         builder.set("tool_calls", litellm_json_array(entries))
     }
@@ -494,6 +498,7 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
         "system"
     }
     let last_role: str = ""
+    let grammars = grammar_arguments(model, context.messages)
     let pending_images: Vec<str> = Vec.new()
     let sent = if compat.supports_later_system_messages {
         context.messages.clone()
@@ -596,7 +601,7 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
                         }
                     }
                     Message.Assistant(assistant) => {
-                        if assistant_message_json(assistant, model, compat) is .Some(text) {
+                        if assistant_message_json(assistant, model, compat, grammars) is .Some(text) {
                             out.push(text)
                             last_role = "assistant"
                         }
@@ -633,6 +638,11 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
 pub fn convert_tools(tools: Vec<Tool>, compat: Compat, loose: bool = false) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for tool in tools {
+        if (sent_grammar(tool, compat.grammar_tools) ?? Option.None) is .Some(grammar) {
+            let format = "{\"type\":\"grammar\",\"grammar\":{\"syntax\":\"${grammar.syntax}\",\"definition\":${litellm_json_string(grammar.definition)}}}"
+            out.push("{\"type\":\"custom\",\"custom\":{\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"format\":$format}}")
+            continue
+        }
         let function = ObjBuilder {}
         function.set("name", litellm_json_string(tool.name.clone()))
         function.set("description", litellm_json_string(tool.description.clone()))
@@ -912,6 +922,11 @@ struct Block {
     stream_index: Option<u64> = Option.None,
     /// Whether a tool call's arguments are all there. For Mistral, whether words are.
     complete: bool = false,
+    /// The argument that the text of a call to a tool with a grammar is, and whether that text has ended.
+    argument: str = "",
+    input_ended: bool = false,
+    /// The start of the arguments, which goes out with what comes next.
+    unsent: str = "",
 }
 
 fn block_content(block: Block) -> AssistantContent {
@@ -965,6 +980,8 @@ struct StreamState {
     /// OpenRouter: why the provider behind it stopped, in its own word.
     native_reason: str = "",
     diagnostics: Vec<Diagnostic> = [],
+    /// The tools with a grammar, each with the argument that its text is.
+    grammars: Vec<(str, str)> = [],
     /// Set when a chunk could not be parsed; the stream then ends with an error event.
     failure: Option<str> = Option.None,
 }
@@ -1150,17 +1167,29 @@ fn StreamState.push_tool_call_delta(mut state: StreamState, tool_call: std.json.
     let stream_index = litellm_u64_field_opt(tool_call.clone(), "index")
     let id = litellm_string_field(tool_call.clone(), "id")
     let function = litellm_json_field(tool_call.clone(), "function")
-    let name = match function.clone() {
+    // A tool with a grammar gets text.
+    let custom: Option<std.json.Value> = if function.is_none() { litellm_json_field(tool_call, "custom") } else { Option.None }
+    let name = match if function.is_some() { function.clone() } else { custom.clone() } {
         .Some(value) => litellm_string_field(value.clone(), "name"),
         .None => "",
     }
     // pi pushes a `toolcall_delta` for every tool-call delta, even one without arguments.
-    let delta = match function {
-        .Some(value) => litellm_string_field(value, "arguments"),
-        .None => "",
-    }
     let (index, identity) = state.ensure_tool_call_block(stream_index, id, name)
-    state.blocks[index].args_text.push(delta)
+    if custom.is_some() && state.blocks[index].argument.is_empty() {
+        let argument = state.text_argument(state.blocks[index].name)
+        state.blocks[index].args = object_of([(argument.clone(), std.json.Value.Str { value: "" })])
+        state.blocks[index].argument = argument
+    }
+    let is_text = !state.blocks[index].argument.is_empty()
+    let delta = match function {
+        .Some(value) if !is_text => litellm_string_field(value, "arguments"),
+        _ => "",
+    }
+    if custom is .Some(call) {
+        delta = state.grow_input(index, litellm_string_field(call, "input"))
+    } else {
+        state.blocks[index].args_text.push(delta)
+    }
     state.events.push(AssistantEvent.ToolcallDelta { content_index: index, delta, identity })
 }
 
@@ -1307,6 +1336,11 @@ fn StreamState.finish_block(mut state: StreamState, index: u64) {
     if block.kind == "thinking" {
         state.events.push(AssistantEvent.ThinkingEnd { content_index: index, content: block.text, signature: block.signature })
         return
+    }
+    if !block.argument.is_empty() && !block.input_ended {
+        let rest = state.end_input(index, Option.None)
+        state.events.push(AssistantEvent.ToolcallDelta { content_index: index, delta: rest, identity: Option.None })
+        block = state.blocks[index].clone()
     }
     let parsed = parse_tool_call_arguments(Option.Some(block.args_text.clone()))
     let updated = Block { args: parsed.arguments, args_error: parsed.arguments_error, complete: true, ..block }
@@ -1511,6 +1545,7 @@ pub fn stream_completions(
         model: model.id.clone(),
         request_model: model.clone(),
         timestamp: std.time.wall_ns() / 1_000_000,
+        grammars: grammar_arguments(model, context.messages),
     })
 
     let outcome = if options.is_cancelled() { WireOutcome {} } else { Wire.send(request, options.signal, |head: WireHead| {
