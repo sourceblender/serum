@@ -16,13 +16,15 @@ struct Trial {
     url: str = "",
     /// Whether whoever has the terminal heard that the wait is over.
     is_done: bool = false,
+    took_ms: u64 = 0,
 }
 
 fn param(url: str, name: str) -> str {
     field_in(query_in(address(url)), name)
 }
 
-/// Goes to each of `visits` at the address in `url`. An empty one connects and says nothing.
+/// Goes to each of `visits` at the address in `url`. An empty one connects and says nothing,
+/// and one with `SLOWLY ` before it takes 600 ms to say it.
 fn browse(url: str, visits: Vec<str>) -> Vec<str> needs { std.sys.Clock, std.sys.Net } {
     let pages: Vec<str> = []
     let .Some(home) = address(param(url, "redirect_uri")) else { return ["no address"] }
@@ -39,9 +41,14 @@ fn browse(url: str, visits: Vec<str>) -> Vec<str> needs { std.sys.Clock, std.sys
             quiet.push_linear(move fd)
             continue
         }
-        let target = visit.replace("STATE", param(url, "state"))
+        let is_slow = visit.starts_with("SLOWLY ")
+        let target = visit.replace("SLOWLY ", "").replace("STATE", param(url, "state"))
         let request = if target.starts_with("/") { "GET $target HTTP/1.1" } else { target }
-        let _ = try std.sys.Net.send(fd, std.bytes.of_str("$request\r\nhost: x\r\n\r\n").view_of())
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("$request\r\n").view_of())
+        if is_slow {
+            std.sys.Clock.sleep(std.time.millis(600))
+        }
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("host: x\r\n\r\n").view_of())
         let bytes = std.bytes.Bytes.new()
         while (std.sys.Net.recv_upto(fd, mut bytes, 65_536) ?? 0) > 0 {}
         pages.push(std.text.from_utf8_lossy(bytes.view_of()))
@@ -100,6 +107,7 @@ fn attempt(answers: Vec<(str, u16, str)>, visits: Vec<str>, how: How = How {}) -
                 stop.cancel()
             }
         }
+        let from = std.sys.Clock.now()
         trial.said = provide { Desk.Pretend(answers, asked), Person.Elsewhere(shown, keys) } {
             try {
                 client.sign_in(how.challenge, how.limit_ms, stop.token())?
@@ -109,6 +117,7 @@ fn attempt(answers: Vec<(str, u16, str)>, visits: Vec<str>, how: How = How {}) -
                 Failed { reason, why, .. } => "$reason: $why".replace("Reason.", ""),
             }
         }
+        trial.took_ms = (std.sys.Clock.now() - from) / 1_000_000
         std.sync.Channel.close(shown)
         key.join_ok()
         let (url, pages) = browser.join_ok()
@@ -218,6 +227,27 @@ test "strangers at the door don't end the wait" {
         }
         // Only the right code is ever sent on.
         assert t.asked[3].contains("code=c%2F1")
+    }
+}
+
+test "a visitor can't keep the wait going after its end" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Each would still be heard within the second a visitor gets.
+        let visit = "SLOWLY $YES"
+        assert attempt(full(), [visit.clone()])?.said == "fine"
+        for t in [attempt(full(), [visit.clone()], limit_ms: 200)?, attempt(full(), [visit.clone()], stop_ms: 200)?] {
+            assert t.said == "gave up" && t.is_done && is_untouched(t)
+            // The code went nowhere.
+            assert t.asked.len() == 3
+            assert t.took_ms < 550
+        }
+    }
+}
+
+test "port 0 in the settings is any free port" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = attempt(full(), ["/back?code=c&state=STATE"], oauth: OAuth { callback_url: "http://127.0.0.1:0/back" })?
+        assert t.said == "fine" && !param(t.url, "redirect_uri").contains(":0/") && param(t.url, "redirect_uri").ends_with("/back")
     }
 }
 

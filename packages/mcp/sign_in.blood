@@ -276,7 +276,9 @@ fn open_door(oauth: OAuth, liked: u16) -> Porch needs { std.sys.Net } fails { Fa
     let .Some(read) = loopback_address(wanted) else {
         fail Failed { reason: Reason.Broken, why: "oauth.callbackUrl isn't an address on this machine" }
     }
-    let port = read.port ?? oauth.callback_port
+    // 0 means any free port, as when none is given.
+    let own_port = read.port ?? 0
+    let port = if own_port > 0 { own_port } else { oauth.callback_port }
     let listener = listen_here(read.host, if port > 0 { port } else { liked }) catch {
         std.sys.IoError { kind, .. } => {
             if port > 0 || liked == 0 {
@@ -295,7 +297,7 @@ fn open_door(oauth: OAuth, liked: u16) -> Porch needs { std.sys.Net } fails { Fa
         std.sys.IoError { kind, .. } => fail Failed { reason: Reason.Broken, why: "can't listen for the browser: ${kind.message()}" }
     }
     // An address with a port is sent exactly as written, since services compare it letter by letter.
-    let redirect = if read.port.is_some() { wanted } else { "http://${read.host}:$got${read.path}" }
+    let redirect = if own_port > 0 { wanted } else { "http://${read.host}:$got${read.path}" }
     Porch { listener: move listener, redirect }
 }
 
@@ -313,7 +315,7 @@ fn Porch.close(move porch: Porch) needs { std.sys.Net } {
 /// Waits for the browser, or for the address it was sent to, pasted by the person.
 fn Porch.wait(porch: Porch, step: Step, ends: u64, stop: std.tasks.CancelToken) -> Arrival needs { Person, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Failed, GaveUp } {
     loop {
-        if stop.is_cancelled() || std.sys.Clock.now() >= ends {
+        if is_over(ends, stop) {
             fail GaveUp {}
         }
         match Person.pasted() {
@@ -329,7 +331,13 @@ fn Porch.wait(porch: Porch, step: Step, ends: u64, stop: std.tasks.CancelToken) 
             std.sys.Clock.sleep(std.time.millis(DOOR_LOOK_MS))
             continue
         }
-        match read_knock(asked_by(browser), step) {
+        let line = asked_by(browser, ends, stop)
+        if is_over(ends, stop) {
+            // Even the right code is too late now.
+            send_page(move browser, "400 Bad Request", "Serum no longer waits for this sign-in. You can close this window.")
+            fail GaveUp {}
+        }
+        match read_knock(line, step) {
             .Stray { status, text } => send_page(move browser, status, text),
             .No { why } => {
                 send_page(move browser, "400 Bad Request", "The sign-in failed: $why. You can close this window.")
@@ -340,11 +348,16 @@ fn Porch.wait(porch: Porch, step: Step, ends: u64, stop: std.tasks.CancelToken) 
     }
 }
 
-/// Method and target of a request. Empty when it doesn't come, so that a silent visitor holds up nobody for long.
-fn asked_by(browser: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Net } {
+fn is_over(ends: u64, stop: std.tasks.CancelToken) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    stop.is_cancelled() || std.sys.Clock.now() >= ends
+}
+
+/// Method and target of a request. Empty when it doesn't come, so that a silent visitor holds up nobody for long,
+/// and never past the end of the wait.
+fn asked_by(browser: std.os.Fd, wait_ends: u64, stop: std.tasks.CancelToken) -> str needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
     let bytes = std.bytes.Bytes.new()
-    let ends = std.sys.Clock.now() + VISITOR_MS * 1_000_000
-    while std.sys.Clock.now() < ends && bytes.len() < MOST_VISITOR_BYTES {
+    let ends = std.num.min<u64>(wait_ends, std.sys.Clock.now() + VISITOR_MS * 1_000_000)
+    while !is_over(ends, stop) && bytes.len() < MOST_VISITOR_BYTES {
         let text = std.text.from_utf8_lossy(bytes.view_of())
         if text.contains("\r\n\r\n") {
             return text.lines()[0].clone()

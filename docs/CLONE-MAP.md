@@ -761,6 +761,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - The pasted address is read key by key. A terminal hands over 1,024 characters of a line at most, and addresses can be
     longer.
   - When a server answers without a sign-in, `login` says so instead of "already signed in".
+  - Port 0 in `callbackUrl` or `callbackPort` is any free port, and the service hears the real one. pi sends `:0`.
   - `--timeout` takes whole seconds, a day at most.
   Not here yet: `-l` for the servers of a project, signing in from `/mcp`, and sending the key of one of Serum's own
   logins (`auth`).
