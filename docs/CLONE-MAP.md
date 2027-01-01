@@ -1303,7 +1303,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: some come at another moment. `prepare_loadout` is also asked when a session starts, `before_agent_start` is told
     after the prompt's `started`, and a tool's `directCallError` after the events of its call.
   - Different: a second `sendUserMessage` without `deliverAs` is refused before `input` handlers see it.
-  - What goes wrong while nothing is asked of Serum, from a timer say, goes to stderr.
+  - What goes wrong beside an event, in a listener on the event bus say, is told at once, whatever command still runs.
+  - Different: an error that a timer throws itself goes to stderr. It ends pi.
 - 2027-01-01 · `packages/serum/rpc.blood` and `packages/extensions/runtime.blood`, **commands of extensions run beside each other and
   beside an answer over RPC**, from pi's `modes/rpc/rpc-mode.ts` and `core/agent-session.ts` at `65caf26a5a`. One task reads what the
   client sends, one works on the conversation, and each command has its own. Compared with pi 1.12.0 in 19 orders of commands,
