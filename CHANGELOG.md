@@ -17,7 +17,19 @@ nothing has been released yet, so everything is under "Unreleased", including us
 - `serum run` streams one prompt through a LiteLLM / OpenAI-compatible gateway,
   including `--mode json` for Pi's JSONL event stream.
 - `serum chat` holds a conversation in the terminal, with `/model`, `/scoped-models`, `/resume`, `/tree`,
-  `/compact` and `/quit`.
+  `/compact`, `/settings` and `/quit`.
+- Cut words or parts of a line in chat. `Ctrl+Y` pastes the most recent cut, and `Alt+Y`
+  cycles through earlier cuts. [#178](https://github.com/sourceblender/serum/pull/178)
+- Browse recent prompts with Up and Down, including after resuming a session. Returning
+  to your draft restores the text and cursor position. [#180](https://github.com/sourceblender/serum/pull/180)
+- Move by word with `Alt+B` and `Alt+F`, undo edits with `Ctrl+-`, and start a new line
+  with a backslash followed by Enter. [#183](https://github.com/sourceblender/serum/pull/183)
+- Type `/` to find commands, templates and skills. Type `@` to search for files or press Tab
+  to complete a path. [#185](https://github.com/sourceblender/serum/pull/185)
+- Remap or disable chat editor and completion menu shortcuts in
+  `~/.serum/agent/keybindings.json`. [#186](https://github.com/sourceblender/serum/pull/186)
+- Search `/settings` to toggle skill suggestions, adjust editor padding or change how many
+  autocomplete items appear at once. [#189](https://github.com/sourceblender/serum/pull/189)
 - `--model` and `--provider` pick a model by name, from the gateway or from any of 39
   providers whose key is set.
 - `serum auth login` saves a provider's key, or signs in with an OpenRouter account or a ChatGPT plan.
