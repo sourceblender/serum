@@ -120,8 +120,8 @@ See [README.md](README.md) for how to read and update a row.
 | M95 | todo | Radius: pi auth login configures the Radius MCP server once and leaves other MCP servers alone | providers.md:108 | ca/auth-login | - |
 | M96 | todo | Radius: decision and image models enabled for the organization load from the gateway | models.md:243 | ai/radius-provider | needs an account |
 | M97 | todo | Radius: Pi warns when a model switches from membership to pay-as-you-go, and the footer shows the current billing | - | ca/radius, ca/footer-width | - |
-| M98 | todo | OpenRouter: with a key, only the chat models that key may use are listed, with the key's limits and prices | providers.md:122 | ai/openrouter-user-models, ca/remote-catalog-provider | - |
-| M99 | todo | OpenRouter: all models are listed when /models/user rejects the key or does not exist | providers.md:122 | ai/openrouter-user-models | - |
+| M98 | matched | OpenRouter: with a key, only the chat models that key may use are listed, with the key's limits and prices | providers.md:122 | ai/openrouter-user-models, ca/remote-catalog-provider | `openrouter_key_tests.blood` in `packages/ai` and `packages/serum`, side by side with pi 1.12.0 |
+| M99 | matched | OpenRouter: all models are listed when /models/user rejects the key or does not exist | providers.md:122 | ai/openrouter-user-models | serum/openrouter_key_tests "openrouter: everything is listed when nobody has a list for the key, and trouble keeps the last one", side by side with pi 1.12.0 |
 | M100 | todo | OpenRouter: the personal list refreshes at interactive startup, on /model, after /login and on pi update --models, and is reused offline, in -p and in RPC | providers.md:122 | ca/remote-catalog-provider | test covers save and restore, not each trigger |
 | M101 | matched | OpenRouter: a regional endpoint is chosen by setting its baseUrl in models.json | providers.md:122 | ca/model-registry | serum/models_file_tests "a file changes a known provider's models"; as in pi, the test is of any provider's baseUrl |
 | M102 | matched | Azure: root URLs under ai.azure.com, cognitiveservices.azure.com and openai.azure.com are normalized to /openai/v1 | providers.md:142 | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
@@ -185,7 +185,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M151 | todo | Pi ships a bundled model catalog and overlays newer catalog data from pi.dev | models.md:5 | ca/remote-catalog-provider, ca/model-catalog-protocol, ai/catalog-import-boundary | network refresh |
 | M152 | matched | Cached catalog data stays available offline | models.md:5 | ca/models-store, ca/remote-catalog-provider, ai/models-runtime | serum/catalog_tests "a refreshed list is saved" |
-| M153 | todo | pi update --models forces a catalog refresh | models.md:5 | ca/package-command-paths | - |
+| M153 | matched | pi update --models forces a catalog refresh | models.md:5 | ca/package-command-paths | serum/update_tests "update: --models gets every list again, and only those", side by side with pi 1.12.0 |
 | M154 | matched | Catalog refresh uses ETags, a freshness window, and keeps the old list after a transient failure | - | ca/remote-catalog-provider | serum/provider_catalog_tests "a provider's list is fetched", "a host in trouble"; LiteLLM has no ETags |
 | M155 | todo | A catalog refresh runs in the background, is shared by concurrent callers and can be cancelled | - | ca/model-catalog-refresh, ca/suite/regressions/7301-stalled-availability-refresh, ca/suite/regressions/7443-model-command-cached-match | - |
 | M156 | todo | /model names each catalog that failed to refresh | - | ca/model-selector | - |
