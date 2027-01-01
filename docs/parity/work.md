@@ -481,7 +481,7 @@ See [README.md](README.md) for how to read and update a row.
 | W341 | matched | `pi.sendMessage()` adds a custom message now, as steering, as follow-up or with the next prompt, and can start a turn | extensions.md:1627 | ca/suite/agent-session-queue, ca/suite/agent-session-prompt, ca/suite/agent-session-boundaries | Serum: `extensions: each message they send arrives when pi delivers it`, `extensions: messages that a command sends are answered in one run`, and seven cases side by side with pi 1.12.0 |
 | W342 | todo | `pi.sendUserMessage()` sends text or images as the user; while streaming it needs a queue mode | extensions.md:1651 | ca/suite/agent-session-prompt, ca/suite/agent-session-queue | templates and commands expand only on request |
 | W343 | matched | `pi.appendEntry()` saves extension data in the session | extensions.md:1683 | ca/suite/print-mode-session-start-events, ca/session-manager/save-entry | Serum: `extensions: what they note is in the conversation where pi has it` and side by side with pi 1.12.0 |
-| W344 | todo | `pi.appendUsage()` adds an outside cost to the session totals | extensions.md:1701 | ca/suite/agent-session-extension-usage | - |
+| W344 | matched | `pi.appendUsage()` adds an outside cost to the session totals | extensions.md:1701 | ca/suite/agent-session-extension-usage | Serum: `serum/usage_tests`, `sessions/totals_tests`; 250 sessions counted as pi 1.12.0 does |
 | W345 | matched | `pi.setSessionName()` names the session | extensions.md:1718 | ca/suite/regressions/3686-session-name-event, ca/suite/regressions/5996-session-name-newlines | Side by side with pi 1.12.0 |
 | W346 | matched | `pi.getSessionName()` returns the session name | extensions.md:1726 | ca/session-manager/session-name | Serum: `history: extensions see what Serum shows them, and what they added themselves` and side by side with pi 1.12.0 |
 | W347 | matched | `pi.setLabel()` sets or clears an entry's label | extensions.md:1737 | ca/session-manager/labels | Side by side with pi 1.12.0 |
@@ -514,7 +514,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W372 | todo | A custom tool returns content for the model and details for display, and can report cost | extensions.md:2211, extensions.md:2251 | ca/agent-session-dynamic-tools, ca/nested-tool-calls | tools without a schema are rejected |
+| W372 | matched | A custom tool returns content for the model and details for display, and can report cost | extensions.md:2211, extensions.md:2251 | ca/agent-session-dynamic-tools, ca/nested-tool-calls | tools without a schema are rejected; Serum: `serum/usage_tests`, `serum/late_tools_tests` |
 | W373 | todo | Tool parameters use TypeBox or JSON Schema; near-miss values such as `"5"` for 5 are converted | extensions.md:172 | agent/agent-loop, agent/agent-tool-typebox | no Refine, BigInt, Codec or custom formats |
 | W374 | matched | A tool reports failure by throwing or returning `isError` | extensions.md:2251, extensions.md:3293 | agent/agent-loop | Serum: `a tool's updates, errors and endless recursion stay with that call` |
 | W375 | matched | A tool can declare an output schema and return structured content for scripts | extensions.md:2251 | ca/suite/agent-session-codemode, agent/agent-loop | Serum: `serum/tool_exposure_tests.blood`; refused and failed results in `codemode_tests.blood` |
