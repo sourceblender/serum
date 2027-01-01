@@ -162,3 +162,54 @@ test "media: an override of one limit on images keeps the others" {
     let judge = file.media().filter { one => one.id == "judge" }
     std.test.assert_eq_str("limits", member_of(judge[0].entry, "inputLimits").encode(), r#"{"images":{"maxPerRequest":3,"resize":{"maxWidth":5,"maxHeight":20}}}"#)
 }
+
+test "media: the key of the command line counts for its provider" {
+    // Both have a model called `judge`, and no key of their own.
+    let entry = "\"baseUrl\":\"https://h.example.com/v1\",\"apiKey\":\"$$NOT_THERE\",\"models\":[{\"id\":\"judge\",\"type\":\"classifier\",\"api\":\"pi-decision\",\"contextWindow\":9}]"
+    let config = LiteLLMConfig { run_key: RunKey { key: "given", provider: "house" } }
+    let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, serum.ai.Fetch.Canned([serum.ai.Fetched { status: 200, body: "{\"answers\":{}}" }], asked.share()) } {
+    provide { Models.Live(config, std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        std.sys.write_text("/home/me/.serum/agent/models.json", "{\"providers\":{\"locked\":{$entry},\"house\":{$entry}}}")?
+        let ready = Models.media(true).filter({ one => one.id == "judge" }).map { one => one.provider.clone() }
+        std.test.assert_eq_str("ready", std.text.join(ready, ","), "house")
+        let why: Vec<str> = []
+        for model in Models.media(false) {
+            if model.id == "judge" { why.push((Models.ask(model, json("{\"state\":{},\"questions\":{}}"), serum.ai.MediaOptions {}, run.token()).error ?? "answered").clone()) }
+        }
+        std.test.assert_eq_str("asked", std.text.join(why, ", "), "Provider is not configured: locked, answered")
+        assert asked.with_mutex { all => all.len() == 1 && all[0].api_key == "given" }
+    }
+    }
+    }
+}
+
+test "media: who gives up doesn't wait for a command that gets the key" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let file = models_in(HOUSE.replace("\"none\"", "\"!sleep 8; echo k\"").replace("\"models\":[", "\"models\":[{\"id\":\"brush\",\"type\":\"image\",\"api\":\"pi-image\"},"), "models.json")
+        let model = file.media().filter { one => one.id == "brush" }
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let token = run.token()
+        let began = std.sys.Clock.now()
+        let result = provide { serum.ai.Fetch.Offline } {
+            scope {
+                let stopping = fork {
+                    std.sys.Clock.sleep(std.time.millis(100))
+                    run.cancel()
+                }
+                let result = file.ask_media(model[0], json("{\"input\":[{\"type\":\"text\",\"text\":\"x\"}]}"), serum.ai.MediaOptions {}, token)
+                stopping.join_ok()
+                result
+            }
+        }
+        std.test.assert_eq_str("why", result.error ?? "", "Failed to resolve API key for provider \"house\": its shell command failed or printed nothing")
+        assert result.stop == serum.ai.StopReason.Aborted
+        assert std.sys.Clock.now() - began < 4_000_000_000
+    }
+}
