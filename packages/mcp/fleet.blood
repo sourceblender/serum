@@ -95,6 +95,10 @@ pub shareable service Fleet {
     /// Puts `servers` in the place of those that can be changed. New ones are connected by `follow`, and those that are
     /// gone lose their tools at once. Nothing happens if a change of this `version` or a later one was there before.
     fn change(version: u64, servers: Vec<Server>);
+    /// Puts `server` in the place of the one with its name, as the user wants it from now on. One that is off loses its
+    /// connection and its tools, one that wasn't there is connected by `follow`, and another way to offer the tools keeps the
+    /// connection. One that is `for_good` stays whatever `change` says, another one as long as its name is among those.
+    fn put(server: Server, for_good: bool);
     fn states() -> Vec<ServerState>;
     /// The tools of all servers that answered, in the order of the servers. Hidden ones are left out.
     fn tools() -> Vec<ServedTool>;
@@ -127,6 +131,10 @@ pub layer Fleet.Live(plan: Plan): Fleet needs { std.sys.Clock, std.sys.Process, 
 
     fn change(version: u64, servers: Vec<Server>) {
         house.with_mutex { mut house => house.change(version, servers) }
+    }
+
+    fn put(server: Server, for_good: bool) {
+        house.with_mutex { mut house => house.put(server, for_good) }
     }
 
     fn states() -> Vec<ServerState> {
@@ -181,6 +189,8 @@ pub layer Fleet.None: Fleet {
 
     fn change(version: u64, servers: Vec<Server>) {}
 
+    fn put(server: Server, for_good: bool) {}
+
     fn states() -> Vec<ServerState> {
         []
     }
@@ -210,6 +220,10 @@ pub layer Fleet.None: Fleet {
 linear struct House {
     rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>,
     plan: Plan,
+    /// The names of those that are for good.
+    own: Vec<str>,
+    /// The names of those others that the user changed.
+    kept: Vec<str> = [],
 }
 
 linear struct Room {
@@ -227,6 +241,8 @@ linear struct Room {
     state: ServerState,
     /// Nobody wants this server any more.
     is_given_up: bool = false,
+    /// It was the user who changed it.
+    is_changed: bool = false,
 }
 
 linear enum Turn {
@@ -270,7 +286,8 @@ fn new_room(server: Server) -> std.sync.Shared<std.sync.Mutex<Room>> {
 }
 
 fn new_house(plan: Plan) -> std.sync.Shared<std.sync.Mutex<House>> {
-    let house = House { rooms: new_rooms(plan), plan: plan.clone() }
+    let fixed = std.num.min<u64>(plan.fixed, plan.servers.len())
+    let house = House { rooms: new_rooms(plan), plan: plan.clone(), own: plan.servers.slice(0, fixed).map { server => server.name.clone() } }
     std.sync.Shared.new_mutex(move house)
 }
 
@@ -303,24 +320,53 @@ fn House.change(mut h: House, version: u64, servers: Vec<Server>) {
         return
     }
     h.plan.version = version
-    let known: Vec<str> = []
-    for at in h.plan.fixed..h.plan.servers.len() {
+    h.kept = h.kept.filter { name => servers.any({ server => server.name == name }) }
+    let known = h.kept.clone()
+    for at in 0..h.plan.servers.len() {
         let old = h.plan.servers[at].clone()
-        if old.name.is_empty() {
+        if old.name.is_empty() || h.own.contains(old.name) || h.kept.contains(old.name) {
             continue
         }
         if servers.any({ server => server.is_same(old) }) {
             known.push(old.name.clone())
             continue
         }
-        h.plan.servers[at] = Server { name: "", enabled: false, ..old }
-        std.sync.Shared.with_mutex(h.rooms[at]) { mut room => room.is_given_up = true }
+        h.give_up(at, false)
     }
     for server in servers {
         if !known.contains(server.name) {
             h.rooms.push_linear(new_room(server))
             h.plan.servers.push(server.clone())
         }
+    }
+}
+
+fn House.give_up(mut h: House, at: u64, by_user: bool) {
+    let old = h.plan.servers[at].clone()
+    h.plan.servers[at] = Server { name: "", enabled: false, ..old }
+    std.sync.Shared.with_mutex(h.rooms[at]) { mut room =>
+        room.is_given_up = true
+        room.is_changed = by_user
+    }
+}
+
+fn House.put(mut h: House, server: Server, for_good: bool) {
+    if for_good {
+        if !h.own.contains(server.name) { h.own.push(server.name.clone()) }
+    } else if !h.kept.contains(server.name) {
+        h.kept.push(server.name.clone())
+    }
+    if h.plan.servers.find_index({ other => other.name == server.name }) is .Some(at) {
+        let old = h.plan.servers[at].clone()
+        if server.enabled && old.enabled && old.is_reached_as(server) {
+            h.plan.servers[at] = server.clone()
+            return
+        }
+        h.give_up(at, true)
+    }
+    if server.enabled {
+        h.rooms.push_linear(new_room(server))
+        h.plan.servers.push(server.clone())
     }
 }
 
@@ -702,7 +748,7 @@ fn take_out(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: 
             .Yours { connection } => return connection,
             .Never => {
                 if is_given_up(rooms, at) {
-                    fail taken_back(std.sync.Shared.with_mutex(rooms[at]) { mut room => room.state.server.clone() })
+                    fail given_up(rooms, at)
                 }
                 fail Failed { reason: Reason.Lost, why: "the connection to the server was lost" }
             }
@@ -781,7 +827,7 @@ fn ready(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64,
                 return open_wanted(rooms, plan, at, signal)?
             }
             .Later => {}
-            .Shut => fail taken_back(plan.servers[at].name),
+            .Shut => fail given_up(rooms, at),
         }
         wait_a_moment(signal)?
     }
@@ -810,8 +856,12 @@ fn Room.door(mut r: Room) -> Door {
     Door.Yours { old: if is_idle { r.pick(number) } else { Option.None } }
 }
 
-fn taken_back(server: str) -> Failed {
-    Failed { reason: Reason.Broken, why: "the extension that brought MCP server \"$server\" took it back" }
+fn taken_back(server: str, by_user: bool) -> Failed {
+    Failed { reason: Reason.Broken, why: if by_user { "MCP server \"$server\" was turned off or changed" } else { "the extension that brought MCP server \"$server\" took it back" } }
+}
+
+fn given_up(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64) -> Failed {
+    std.sync.Shared.with_mutex(rooms[at]) { mut room => taken_back(room.state.server, room.is_changed) }
 }
 
 fn is_given_up(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64) -> bool {
@@ -849,7 +899,7 @@ fn tell_wanted(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, word:
 fn open_wanted(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, signal: Option<std.tasks.CancelToken>) -> u64 needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } fails { Failed } {
     let opened: Result<u64, Failed> = while_wanted(rooms, at, signal) { stop => try open_room(rooms, plan, at, .Some(stop)) }
     if is_given_up(rooms, at) {
-        fail taken_back(plan.servers[at].name)
+        fail given_up(rooms, at)
     }
     opened?
 }

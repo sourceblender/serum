@@ -126,8 +126,8 @@ Type words to search, `"a phrase"` for exactly that, or `re:` and a regular expr
 Settings, keys and sessions are in `~/.serum/agent`. `serum --agent-dir <folder>` uses another folder for one run, and so does
 `SERUM_CODING_AGENT_DIR` for every run. It goes for commands such as `serum auth login` too.
 
-`/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
-system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
+`/export` turns the conversation into one HTML page you can open anywhere, offline too, in the colors of
+[the chat's theme](#pick-its-colors). it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
 paths with spaces.
 `/export notes.jsonl` saves just the branch you're on, as a session that `--session` opens again. the folder's own
 session file is off limits.
@@ -264,7 +264,8 @@ the chat draws headings, lists, tables, code and formulas, and colors them to go
 own text color, background and palette, and asks again when that turns light or dark. a terminal that doesn't answer gets
 plain colors. the background always stays yours.
 
-if you'd rather pick, put `theme` in `~/.serum/agent/settings.json`:
+if you'd rather pick, send `/settings` and open Theme. the colors change while you look around, Enter keeps one and Esc
+brings the old ones back. it's `theme` in `~/.serum/agent/settings.json`:
 
 | `"theme"` | What you get |
 |---|---|
@@ -785,6 +786,10 @@ serum -p --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum -p --no-mcp "no servers at all"
 ```
 
+never want them? `"extensions": ["-builtin:mcp"]` in your settings turns servers off for good, and `-e builtin:mcp` brings them
+back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way. a trusted project's
+settings go over yours.
+
 a server may change its tools while you talk. the model has the new ones from its next request on.
 
 some servers also share things to read: pages, files, pictures. three tools find and read them, `list_mcp_resources`,
@@ -805,6 +810,10 @@ own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICK
 a server of your own may take the key you have for a model provider. name that provider instead:
 `"auth": { "provider": "litellm" }`. the key goes along with every message to the server's `url`, as it is at that moment.
 if the server doesn't take it, `serum auth login litellm` saves another one.
+
+in the chat, `/mcp` lists your servers and how they're doing. pick one to sign in or out, connect again, see its tools, turn
+it off or change its exposure. that's saved in the file the server is in. "Disable in this project" goes into the
+project's `.serum/mcp.json` instead. a server that an extension brought changes until you leave the conversation.
 
 the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
@@ -838,6 +847,10 @@ set up a git credential helper, or use ssh: `serum install git:git@github.com:me
 **a package runs with everything you can do**, and npm runs its install scripts. read it first.
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
+
+`serum config` lists every extension, skill, prompt and theme there is, from packages, settings and folders, and turns them on
+and off one by one. Space changes the one you're on, and typing searches. `Tab`, or `serum config -l` from the start, is for
+this project alone: there each file goes from what you have everywhere (dimmed) to its own on `[+]` or off `[-]`, and back.
 
 serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet.
 `serum update --all` updates serum as well. an update leaves a project's packages alone unless you've trusted the project.
