@@ -1,0 +1,182 @@
+/// serum.resources — what the user's files tell every conversation: `AGENTS.md` and its kin, and the files that
+/// replace the system prompt or add to it (pi `core/resource-loader.ts`).
+namespace serum.resources
+
+/// The first of these in a folder counts, and no other.
+const CONTEXT_FILES: [str; 5] = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"]
+
+pub struct ContextFile {
+    pub path: str,
+    pub text: str,
+}
+
+pub struct Instructions {
+    /// Stands where Serum's own prompt would. Empty when there's none.
+    pub prompt: str = "",
+    /// Comes after the prompt.
+    pub addendum: str = "",
+    /// The user's own first, then from the top folder down to where the work is.
+    pub files: Vec<ContextFile> = [],
+    pub warnings: Vec<str> = [],
+}
+
+fn load_instructions(ask: ResourceAsk, place: serum.tools.Place, typed: serum.tools.Place, agent_dir: Option<str>) -> Instructions needs { std.sys.Fs } {
+    let out = Instructions {}
+    out.prompt = if ask.system_prompt.is_empty() {
+        found_text(prompt_file("SYSTEM.md", ask, place, agent_dir), "system prompt", mut out.warnings)
+    } else {
+        text_or_file(ask.system_prompt, "system prompt", typed, mut out.warnings)
+    }
+    out.addendum = if ask.append_system_prompt.is_empty() {
+        found_text(prompt_file("APPEND_SYSTEM.md", ask, place, agent_dir), "append system prompt", mut out.warnings)
+    } else {
+        std.text.join(ask.append_system_prompt.filter({ one => !one.is_empty() }).map({ one => text_or_file(one, "append system prompt", typed, mut out.warnings) }), "\n\n")
+    }
+    if !ask.no_context_files {
+        out.files = context_files(place.cwd, agent_dir, mut out.warnings)
+    }
+    out
+}
+
+/// Where the file `name` is: the project's, when it's trusted, or else the user's. Empty when there's neither.
+fn prompt_file(name: str, ask: ResourceAsk, place: serum.tools.Place, agent_dir: Option<str>) -> str needs { std.sys.Fs } {
+    let own = std.path.join(std.path.join(place.cwd, ".serum"), name)
+    if ask.trusted && kind_of(own).is_some() {
+        return own
+    }
+    let .Some(dir) = agent_dir else { return "" }
+    let user = std.path.join(dir, name)
+    if kind_of(user).is_some() { user } else { "" }
+}
+
+/// The text of the file that `given` names, or `given` itself when there's no such file (pi `resolvePromptInput`).
+fn text_or_file(given: str, what: str, typed: serum.tools.Place, mut warnings: Vec<str>) -> str needs { std.sys.Fs } {
+    let path = if given.starts_with("/") { given.clone() } else { std.path.join(typed.cwd, given) }
+    if given.is_empty() || kind_of(path).is_none() {
+        return given.clone()
+    }
+    // Can be a pipe: that's what `<(command)` in a shell gives.
+    text_or_path(text_of(path), given, what, mut warnings)
+}
+
+/// The text of `path`, a file that nobody named. Empty when there's none.
+fn found_text(path: str, what: str, mut warnings: Vec<str>) -> str needs { std.sys.Fs } {
+    if path.is_empty() { "" } else { text_or_path(text_of_file(path), path, what, mut warnings) }
+}
+
+fn text_or_path(text: Option<str>, path: str, what: str, mut warnings: Vec<str>) -> str {
+    match text {
+        .Some(found) => found.clone(),
+        .None => {
+            warnings.push("Could not read $what file $path")
+            path.clone()
+        }
+    }
+}
+
+/// What a file that nobody named says. A pipe there could keep us waiting forever.
+fn text_of_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    if is_file(path) { text_of(path) } else { .None }
+}
+
+/// What a file says, without a byte order mark in front.
+fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? return .None
+    let text = std.text.from_utf8_lossy(bytes)
+    .Some(if text.starts_with("\u{FEFF}") { text["\u{FEFF}".len()..].clone() } else { text })
+}
+
+/// The context file of the folder `dir`.
+fn context_file(dir: str, mut warnings: Vec<str>) -> Option<ContextFile> needs { std.sys.Fs } {
+    for name in CONTEXT_FILES {
+        let path = std.path.join(dir, name)
+        if !is_file(path) {
+            continue
+        }
+        if text_of_file(path) is .Some(text) {
+            return .Some(ContextFile { path, text })
+        }
+        warnings.push("Could not read $path")
+    }
+    .None
+}
+
+/// Those that count for work in `cwd`, each file once (pi `loadProjectContextFiles`).
+fn context_files(cwd: str, agent_dir: Option<str>, mut warnings: Vec<str>) -> Vec<ContextFile> needs { std.sys.Fs } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<ContextFile> = []
+    if agent_dir is .Some(own) && context_file(own, mut warnings) is .Some(file) {
+        let _ = seen.insert(real_path(file.path))
+        out.push(file.clone())
+    }
+    let copied = copied_file(cwd)
+    let found: Vec<ContextFile> = []
+    let dir = cwd.clone()
+    loop {
+        if context_file(dir, mut warnings) is .Some(file) {
+            // By the folder's real path: a file in a worktree can be a link to the one it's a copy of.
+            let is_copied = std.path.join(real_path(dir), file_name(file.path)) == copied
+            if !is_copied && seen.insert(real_path(file.path)) {
+                found.push(file.clone())
+            }
+        }
+        let up = std.path.parent(dir) ?? break
+        if up == dir {
+            break
+        }
+        dir = up
+    }
+    found.reverse()
+    out.append_cloned(found)
+    out
+}
+
+fn real_path(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(path) ?? path.clone()
+}
+
+/// The context file of a repository, when `cwd` is in a worktree inside it that has a copy of its own. Both speak
+/// for the same folder of the project. Empty otherwise (pi `findShadowedContextFile`).
+fn copied_file(cwd: str) -> str needs { std.sys.Fs } {
+    let root = cwd.clone()
+    let git = ""
+    loop {
+        let mark = std.path.join(root, ".git")
+        let kind = kind_of(mark)
+        if kind is .Some(std.sys.FileKind.Dir) {
+            return ""
+        }
+        if kind is .Some(std.sys.FileKind.File) {
+            let said = serum.schema.js_trimmed(text_of_file(mark) ?? "")
+            if said.starts_with("gitdir: ") {
+                git = beside(root, said[8..])
+                break
+            }
+        }
+        let up = std.path.parent(root) ?? return ""
+        if up == root {
+            return ""
+        }
+        root = up
+    }
+    if kind_of(std.path.join(git, "HEAD")).is_none() {
+        return ""
+    }
+    // Only a worktree's has this file. Any other is the repository's own.
+    let common = real_path(beside(git, text_of_file(std.path.join(git, "commondir")) ?? ""))
+    let main = std.path.parent(common) ?? return ""
+    let worktree = real_path(root)
+    // Not beside the repository, and not in a bare one or a submodule, whose folder holds no files of it.
+    if !worktree.starts_with("$main/") || real_path(std.path.join(main, ".git")) != common {
+        return ""
+    }
+    let ignored: Vec<str> = []
+    let .Some(own) = context_file(worktree, mut ignored) else { return "" }
+    std.path.join(main, file_name(own.path))
+}
+
+/// `path` as seen from `dir`.
+fn beside(dir: str, path: str) -> str {
+    let name = serum.schema.js_trimmed(path)
+    std.path.normalize(if name.starts_with("/") { name.clone() } else { std.path.join(dir, name) })
+}

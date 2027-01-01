@@ -60,25 +60,25 @@ See [README.md](README.md) for how to read and update a row.
 | M40 | todo | Provider ant-ling: API key (ANT_LING_API_KEY) | providers.md:22 | ai/stream, ai/openai-completions-tool-choice | needs an account |
 | M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | needs an account |
 | M42 | todo | Provider openai-codex: ChatGPT sign-in only, by browser or device code, no API key | subscriptions.md:45, subscriptions.md:28 | ai/openai-codex-oauth, ai/openai-codex-stream, ai/stream | needs a ChatGPT plan |
-| M43 | todo | Provider azure: API key (AZURE_OPENAI_API_KEY) plus AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME | providers.md:142 | ai/azure-openai-base-url, ai/azure-openai-completions | needs an account; formerly azure-openai-responses |
-| M44 | todo | Provider amazon-bedrock: bearer token, AWS profile, IAM keys or the ambient AWS credential chain | providers.md:182 | ai/bedrock-credentials, ai/bedrock-models, ai/providers | needs an AWS account |
+| M43 | matched | Provider azure: API key (AZURE_OPENAI_API_KEY) plus AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME | providers.md:142 | ai/azure-openai-base-url, ai/azure-openai-completions | needs an account; formerly azure-openai-responses; Serum: `ai/azure_tests.blood` |
+| M44 | matched | Provider amazon-bedrock: bearer token, AWS profile, IAM keys or the ambient AWS credential chain | providers.md:182 | ai/bedrock-credentials, ai/bedrock-models, ai/providers | needs an AWS account |
 | M45 | todo | Provider baseten: API key (BASETEN_API_KEY) | providers.md:22 | ai/baseten-models, ai/stream | needs an account |
 | M46 | todo | Provider cerebras: API key (CEREBRAS_API_KEY) | providers.md:22 | ai/stream | needs an account |
-| M47 | todo | Provider cloudflare-ai-gateway: token (CLOUDFLARE_API_KEY) plus account ID and gateway ID | providers.md:206 | ai/providers, ai/openai-completions-empty-tools | needs an account |
-| M48 | todo | Provider cloudflare-workers-ai: token (CLOUDFLARE_API_KEY) plus account ID | providers.md:220 | ai/providers, ai/cloudflare-stream | needs an account |
+| M47 | matched | Provider cloudflare-ai-gateway: token (CLOUDFLARE_API_KEY) plus account ID and gateway ID | providers.md:206 | ai/providers, ai/openai-completions-empty-tools | needs an account; Serum: `ai/cloudflare_tests.blood` |
+| M48 | matched | Provider cloudflare-workers-ai: token (CLOUDFLARE_API_KEY) plus account ID | providers.md:220 | ai/providers, ai/cloudflare-stream | needs an account; Serum: `ai/cloudflare_tests.blood` |
 | M49 | todo | Provider deepseek: API key (DEEPSEEK_API_KEY) | providers.md:22 | ai/stream | needs an account |
 | M50 | todo | Provider fireworks: API key (FIREWORKS_API_KEY), models split over Anthropic- and OpenAI-compatible APIs | providers.md:22 | ai/fireworks-models | needs an account |
 | M51 | todo | Provider github-copilot: token (COPILOT_GITHUB_TOKEN) or GitHub device-code sign-in | providers.md:22, subscriptions.md:54, subscriptions.md:28 | ai/env-api-keys, ai/github-copilot-oauth, ai/stream | needs a Copilot plan |
 | M52 | todo | Provider google: API key (GEMINI_API_KEY) | providers.md:22, subscriptions.md:60 | ai/stream | needs an account |
 | M53 | todo | Provider google-ai-ultra: Google account sign-in only | subscriptions.md:60, subscriptions.md:28 | ai/google-ai-ultra-oauth | needs the plan and an OAuth client Google approved for the app; not in builtinProviders() (packages/ai/README.md, OAuth Providers) |
-| M54 | todo | Provider google-vertex: API key (GOOGLE_CLOUD_API_KEY), or Application Default Credentials or a service-account file | providers.md:231 | ai/google-vertex-api-key-resolution, ai/providers, ai/stream | needs a Google Cloud account |
+| M54 | matched | Provider google-vertex: API key (GOOGLE_CLOUD_API_KEY), or Application Default Credentials or a service-account file | providers.md:231 | ai/google-vertex-api-key-resolution, ai/providers, ai/stream | Serum: `ai/vertex_tests.blood`; no real account tried |
 | M55 | todo | Provider groq: API key (GROQ_API_KEY) | providers.md:22 | ai/stream | needs an account |
 | M56 | todo | Provider huggingface: token (HF_TOKEN) | providers.md:22 | ai/stream | needs an account |
 | M57 | todo | Provider kimi-coding: API key (KIMI_API_KEY) or Kimi Code device-code sign-in | providers.md:22, subscriptions.md:79, subscriptions.md:28 | ai/kimi-coding-oauth, ai/stream | needs a membership |
 | M58 | todo | Provider meta: API key (META_API_KEY) or Meta device-code sign-in | providers.md:22, subscriptions.md:83, subscriptions.md:28 | ai/meta-oauth, ai/stream | needs an account |
 | M59 | todo | Provider minimax: API key (MINIMAX_API_KEY) | providers.md:22 | ai/stream | needs an account |
 | M60 | todo | Provider minimax-cn: API key (MINIMAX_CN_API_KEY) | providers.md:22 | ai/cross-provider-handoff | needs a China account; live test only |
-| M61 | todo | Provider mistral: API key (MISTRAL_API_KEY) | providers.md:22 | ai/mistral-http-transport, ai/stream | needs an account |
+| M61 | matched | Provider mistral: API key (MISTRAL_API_KEY) | providers.md:22 | ai/mistral-http-transport, ai/stream | needs an account; Serum: `ai/mistral_tests.blood` |
 | M62 | todo | Provider moonshotai: API key (MOONSHOT_API_KEY) | providers.md:22 | ai/providers, ai/openai-completions-tool-choice | needs an account |
 | M63 | todo | Provider moonshotai-cn: the same MOONSHOT_API_KEY against the China endpoint | providers.md:22 | ai/providers, ai/openai-completions-tool-choice | needs a China account |
 | M64 | todo | Provider nvidia: API key (NVIDIA_API_KEY) | providers.md:22 | ai/stream, ai/identity | needs an account |
@@ -124,24 +124,24 @@ See [README.md](README.md) for how to read and update a row.
 | M99 | todo | OpenRouter: all models are listed when /models/user rejects the key or does not exist | providers.md:122 | ai/openrouter-user-models | - |
 | M100 | todo | OpenRouter: the personal list refreshes at interactive startup, on /model, after /login and on pi update --models, and is reused offline, in -p and in RPC | providers.md:122 | ca/remote-catalog-provider | test covers save and restore, not each trigger |
 | M101 | todo | OpenRouter: a regional endpoint is chosen by setting its baseUrl in models.json | providers.md:122 | ca/model-registry | test covers the generic baseUrl override |
-| M102 | todo | Azure: root URLs under ai.azure.com, cognitiveservices.azure.com and openai.azure.com are normalized to /openai/v1 | providers.md:142 | ai/azure-openai-base-url | - |
-| M103 | todo | Azure: serves OpenAI models over Responses and Foundry models over Chat Completions | providers.md:142 | ai/azure-openai-completions | - |
-| M104 | todo | Azure: AZURE_OPENAI_DEPLOYMENT_NAME_MAP maps model IDs to deployment names; otherwise the ID is the deployment name | providers.md:142 | ai/azure-openai-completions | - |
-| M105 | todo | Azure: AZURE_OPENAI_API_VERSION overrides the API version (default v1) | providers.md:142 | - | - |
+| M102 | matched | Azure: root URLs under ai.azure.com, cognitiveservices.azure.com and openai.azure.com are normalized to /openai/v1 | providers.md:142 | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
+| M103 | matched | Azure: serves OpenAI models over Responses and Foundry models over Chat Completions | providers.md:142 | ai/azure-openai-completions | Serum: `ai/azure_tests.blood` |
+| M104 | matched | Azure: AZURE_OPENAI_DEPLOYMENT_NAME_MAP maps model IDs to deployment names; otherwise the ID is the deployment name | providers.md:142 | ai/azure-openai-completions | Serum: `ai/azure_tests.blood` |
+| M105 | matched | Azure: AZURE_OPENAI_API_VERSION overrides the API version (default v1) | providers.md:142 | - | Serum: `ai/azure_tests.blood` |
 | M106 | todo | Azure: unlisted Foundry models can be added in models.json; AZURE_OPENAI_BASE_URL and RESOURCE_NAME win over its baseUrl | providers.md:142 | - | - |
-| M107 | todo | Azure: Responses requests disable server-side storage | - | ai/azure-openai-base-url | - |
-| M108 | todo | Bedrock: region comes from AWS_REGION or AWS_DEFAULT_REGION, the profile, or the inference-profile ARN | providers.md:182 | ai/bedrock-endpoint-resolution | - |
+| M107 | matched | Azure: Responses requests disable server-side storage | - | ai/azure-openai-base-url | Serum: `ai/azure_tests.blood` |
+| M108 | matched | Bedrock: region comes from AWS_REGION or AWS_DEFAULT_REGION, the profile, or the inference-profile ARN | providers.md:182 | ai/bedrock-endpoint-resolution | - |
 | M109 | todo | Bedrock: a configured profile wins over ambient access keys | - | ai/bedrock-credentials | - |
-| M110 | todo | Bedrock: ECS task credentials and IRSA web-identity tokens work through the standard AWS variables | providers.md:182 | - | needs AWS |
+| M110 | matched | Bedrock: ECS task credentials and IRSA web-identity tokens work through the standard AWS variables | providers.md:182 | - | needs AWS |
 | M111 | todo | Bedrock: profile credentials resolve through a configured HTTP proxy | - | ai/bedrock-proxy-credentials | - |
-| M112 | todo | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
+| M112 | matched | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
 | M113 | todo | Bedrock: failures record status, error code and request ID as a diagnostic | - | ai/bedrock-error-metadata | - |
 | M114 | todo | Bedrock: a custom fetch is rejected | - | ai/fetch-option | - |
-| M115 | todo | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | - |
+| M115 | todo | Cloudflare: account and gateway IDs come from the environment or the credential's env object | providers.md:206, providers.md:220 | ai/providers, ai/cloudflare-stream, ca/model-runtime-cloudflare-compat | from the environment; a saved credential comes with sign-in |
 | M116 | todo | Cloudflare AI Gateway: upstream access can use an Authorization header set in models.json | providers.md:206 | ai/openai-completions-empty-tools | - |
 | M117 | todo | Cloudflare: requests can go through a Workers AI binding's fetch instead of the network | - | ai/cloudflare-ai-binding | Workers runtime only |
-| M118 | todo | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | - |
-| M119 | todo | Vertex: GOOGLE_APPLICATION_CREDENTIALS selects a service-account key file | providers.md:231 | - | needs a Google Cloud account |
+| M118 | matched | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | Serum: `serum/run_model_tests.blood` |
+| M119 | matched | Vertex: GOOGLE_APPLICATION_CREDENTIALS selects a service-account key file | providers.md:231 | - | Serum: `ai/vertex_tests.blood`; no real account tried |
 | M120 | todo | OpenAI: a ChatGPT sign-in hides decision models and links to ChatGPT usage when a plan limit is hit | subscriptions.md:45, models.md:158 | ai/classifier-models, ai/openai-responses-usage-limit | - |
 | M121 | matched | OpenAI: request fields the ChatGPT sign-in rejects are left out | - | ai/openai-responses-chatgpt-sign-in | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M122 | todo | GitHub Copilot: sign-in asks for an optional GitHub Enterprise domain | subscriptions.md:54 | ai/oauth-auth | test covers the domain's use, not the prompt |
@@ -316,8 +316,8 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M253 | todo | Bedrock supportsStrictMode enables strict tool schemas | models-configuration.md:293 | ai/bedrock-convert-messages | - |
-| M254 | todo | Bedrock supportsReasoningReplay false drops earlier reasoning | models-configuration.md:293 | ai/bedrock-convert-messages | - |
-| M255 | todo | Mistral supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:300 | - | - |
+| M254 | matched | Bedrock supportsReasoningReplay false drops earlier reasoning | models-configuration.md:293 | ai/bedrock-convert-messages | - |
+| M255 | todo | Mistral supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:300 | - | request side done and tested; needs `models.json` to be set |
 | M256 | todo | Mistral supportsStrictMode (default false) enables strict tools | models-configuration.md:300 | ai/mistral-tool-schema | - |
 | M257 | todo | Google supportsStrictMode enables validated function calling (detected for Gemini 3 and later) | models-configuration.md:307 | ai/google-shared-convert-tools | - |
 | M258 | matched | Google thinkingConfig sends a thinking level or a token budget | models-configuration.md:307 | ai/google-thinking-level-map | side by side with pi, 10,542 random cases; a varied 174 in google_tests.blood |
@@ -440,23 +440,23 @@ See [README.md](README.md) for how to read and update a row.
 | M345 | todo | pi mcp add --bearer-token-env-var sends a bearer token from an environment variable | mcp.md:5 | ca/mcp-command | - |
 | M346 | todo | pi mcp add --env sets the server's environment | mcp.md:5 | ca/mcp-command | - |
 | M347 | todo | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | - |
-| M348 | todo | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | - |
-| M349 | todo | pi mcp list can print JSON | - | ca/mcp-command | - |
+| M348 | matched | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
+| M349 | matched | pi mcp list can print JSON | - | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M350 | todo | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | - |
 | M351 | todo | A project entry replaces the user entry of the same name | mcp.md:30 | ca/mcp-extension | - |
 | M352 | todo | A project entry without command, url or type overrides only enabled, exposure and toolExposure | mcp.md:30 | ca/mcp-extension, mcp/config, ca/config-schemas | - |
 | M353 | todo | A Claude Desktop, Claude Code or Cursor mcpServers entry works unchanged | mcp.md:117, mcp.md:30 | mcp/config | - |
 | M354 | todo | mcp.json accepts "$schema"; unknown fields are kept and only the schema flags them | mcp.md:30 | ca/config-schemas, mcp/config-schema, mcp/config | - |
-| M355 | todo | Field command names one executable and args its arguments; neither is parsed by a shell | mcp.md:78, mcp.md:30 | mcp/config, mcp/stdio | - |
-| M356 | todo | Field cwd resolves against the session directory, and a leading ~/ expands in command, args and cwd | mcp.md:30 | ca/mcp-extension | test covers home expansion only |
-| M357 | todo | Field timeout sets the request timeout in seconds (default 60), reset by progress | mcp.md:30 | mcp/client | - |
-| M358 | todo | Field protocol "2026-07-28" pins the stateless revision; the default is auto | mcp.md:30, mcp.md:107 | mcp/client, ca/mcp-extension | - |
-| M359 | todo | Field enabled false keeps the entry without connecting | mcp.md:30 | ca/mcp-extension | - |
+| M355 | matched | Field command names one executable and args its arguments; neither is parsed by a shell | mcp.md:78, mcp.md:30 | mcp/config, mcp/stdio | Serum: `mcp/settings_tests.blood` |
+| M356 | matched | Field cwd resolves against the session directory, and a leading ~/ expands in command, args and cwd | mcp.md:30 | ca/mcp-extension | test covers home expansion only; Serum: `mcp/settings_tests.blood` |
+| M357 | matched | Field timeout sets the request timeout in seconds (default 60), reset by progress | mcp.md:30 | mcp/client | Serum: `mcp/connection_tests.blood` |
+| M358 | matched | Field protocol "2026-07-28" pins the stateless revision; the default is auto | mcp.md:30, mcp.md:107 | mcp/client, ca/mcp-extension | Serum: `mcp/connection_tests.blood` |
+| M359 | matched | Field enabled false keeps the entry without connecting | mcp.md:30 | ca/mcp-extension | Serum: `serum/mcp_list_tests.blood` |
 | M360 | todo | Field description supplies the server's summary for the prompt, tool search and describeNamespace() | mcp.md:30, mcp.md:218 | ca/suite/agent-session-mcp, mcp/naming | - |
-| M361 | todo | Field type is optional and must be stdio, http or streamable-http; sse is rejected | mcp.md:78 | mcp/config | - |
+| M361 | matched | Field type is optional and must be stdio, http or streamable-http; sse is rejected | mcp.md:78 | mcp/config | Serum: `mcp/config_tests.blood` |
 | M362 | todo | env and header values take ${NAME} interpolation or a whole-value !command | mcp.md:78 | ca/resolve-config-value | - |
-| M363 | todo | Server names allow letters, digits, _ and -, and names differing only in - and _ conflict | mcp.md:78 | ca/mcp-extension, mcp/config | - |
-| M364 | todo | Invalid entries are reported and skipped while other servers connect | mcp.md:78 | ca/mcp-extension | - |
+| M363 | matched | Server names allow letters, digits, _ and -, and names differing only in - and _ conflict | mcp.md:78 | ca/mcp-extension, mcp/config | Serum: `mcp/config_tests.blood` |
+| M364 | matched | Invalid entries are reported and skipped while other servers connect | mcp.md:78 | ca/mcp-extension | Serum: `serum/mcp_list_tests.blood` |
 
 ## Mcp sessions
 
@@ -474,7 +474,7 @@ See [README.md](README.md) for how to read and update a row.
 | M374 | todo | HTTP connections are retried twice on network errors, 408, 429 and 5xx | mcp.md:97 | ca/mcp-extension | - |
 | M375 | todo | A dropped connection reconnects on the next call, and an expired session is restarted once | mcp.md:97 | ca/mcp-extension, mcp/streamable-http | - |
 | M376 | todo | When a server changes its tool list, new tools are added and withdrawn ones become unreachable | mcp.md:97 | ca/suite/agent-session-mcp, ca/mcp-extension | - |
-| M377 | todo | Stopping a stdio server closes stdin, then sends SIGTERM, then SIGKILL to its process group | mcp.md:97 | mcp/stdio | process groups are POSIX |
+| M377 | matched | Stopping a stdio server closes stdin, then sends SIGTERM, then SIGKILL to its process group | mcp.md:97 | mcp/stdio | process groups are POSIX; Serum: `mcp/program_tests.blood` |
 | M378 | todo | --no-mcp disables MCP for one run | mcp.md:218, mcp.md:293 | ca/args | - |
 | M379 | todo | Extensions add servers for the session with pi.registerMcpServer(); a mcp.json server of the same name wins | mcp.md:287 | ca/suite/agent-session-mcp | relies on running TypeScript |
 | M380 | todo | An extension that registers /mcp replaces the built-in MCP support in sessions | mcp.md:293 | ca/resource-loader | - |
@@ -486,17 +486,17 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M384 | todo | Connects to servers over stdio | mcp.md:30 | mcp/stdio, mcp/lines | - |
+| M384 | matched | Connects to servers over stdio | mcp.md:30 | mcp/stdio, mcp/lines | Serum: `mcp/connection_tests.blood` |
 | M385 | todo | Connects to servers over streamable HTTP, answering as JSON or SSE, but not legacy SSE | mcp.md:30 | mcp/streamable-http | - |
-| M386 | todo | Starts with initialize and falls back to server/discover and the stateless 2026-07-28 revision if it is rejected | mcp.md:107 | mcp/client, mcp/streamable-http | - |
-| M387 | todo | Starts a stdio server once more with 2026-07-28 when it exits after rejecting initialize | mcp.md:107 | ca/mcp-extension | - |
-| M388 | todo | Accepts servers that negotiate an older protocol version | mcp.md:107 | mcp/client | packages/mcp/README.md, Supported protocol surface |
+| M386 | matched | Starts with initialize and falls back to server/discover and the stateless 2026-07-28 revision if it is rejected | mcp.md:107 | mcp/client, mcp/streamable-http | Serum: `mcp/connection_tests.blood` |
+| M387 | matched | Starts a stdio server once more with 2026-07-28 when it exits after rejecting initialize | mcp.md:107 | ca/mcp-extension | Serum: `mcp/connection_tests.blood` |
+| M388 | matched | Accepts servers that negotiate an older protocol version | mcp.md:107 | mcp/client | packages/mcp/README.md, Supported protocol surface; Serum: `mcp/connection_tests.blood` |
 | M389 | todo | Answers workspace-roots requests and fails calls that need elicitation or sampling | mcp.md:107 | mcp/client | - |
 | M390 | todo | Follows tool changes of stateless servers on a subscription stream and reopens it when it ends | mcp.md:107 | mcp/client, ca/mcp-extension | - |
 | M391 | todo | Mirrors tool parameters marked x-mcp-header into HTTP headers on the stateless revision | - | mcp/http-headers, mcp/client | packages/mcp/README.md, Protocol versions |
 | M392 | todo | Resumes a dropped HTTP response stream with Last-Event-ID | - | mcp/streamable-http | packages/mcp/README.md, Supported protocol surface |
-| M393 | todo | Cancels aborted and timed-out requests | - | mcp/client | - |
-| M394 | todo | Limits message size and drops an oversized message while keeping the connection | - | mcp/lines, mcp/pipe, mcp/streamable-http | - |
+| M393 | matched | Cancels aborted and timed-out requests | - | mcp/client | Serum: `mcp/connection_tests.blood` |
+| M394 | matched | Limits message size and drops an oversized message while keeping the connection | - | mcp/lines, mcp/pipe, mcp/streamable-http | Serum: `mcp/program_tests.blood` |
 | M395 | todo | Speaks MCP over a caller-provided pipe to a program started elsewhere | - | mcp/pipe | library only; packages/mcp/README.md, Stdio servers started elsewhere |
 | M396 | todo | Client extensions can be declared and their results handled | - | mcp/client | library only; packages/mcp/README.md, Extensions |
 
@@ -576,8 +576,8 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M453 | todo | The prompt lists active tools with their snippets and guidelines, without duplicates, and leaves hidden tools out | how-pi-works.md:15 | ca/system-prompt, ca/tool-system-prompt-contributions | - |
-| M454 | todo | The prompt names the current model and is patched, not resent, after a model switch | - | ca/system-prompt, ca/system-prompt-updates | - |
-| M455 | todo | Prompt and tools are recorded once per session and reused on resume; changes are appended as patches | - | ca/system-prompt-updates, ai/system-message-replay | - |
+| M454 | matched | The prompt names the current model and is patched, not resent, after a model switch | - | ca/system-prompt, ca/system-prompt-updates | Serum: `the prompt goes out once, and later only what changed`, and 3,000 random changes against pi |
+| M455 | matched | Prompt and tools are recorded once per session and reused on resume; changes are appended as patches | - | ca/system-prompt-updates, ai/system-message-replay | Serum: `the prompt goes out once, and later only what changed`, `a conversation that is nearly full is shortened after the reply` |
 | M456 | todo | A forced system prompt is sent exactly and never recorded | - | ca/system-prompt, ca/system-prompt-updates | - |
 
 ## Streaming apis
@@ -588,11 +588,11 @@ See [README.md](README.md) for how to read and update a row.
 | M458 | todo | Streams over openai-completions, tolerating null chunks, missing finish reasons and changing tool-call IDs | custom-provider.md:168 | ai/openai-completions-tool-choice, ai/stream | - |
 | M459 | matched | Streams over openai-responses and rejects a stream that ends before its terminal event | custom-provider.md:168 | ai/openai-responses-terminal-event, ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M460 | todo | Streams over openai-codex-responses by WebSocket or SSE, reusing sockets and falling back to SSE | - | ai/openai-codex-stream | packages/ai/README.md, Programmatic OAuth provider notes |
-| M461 | todo | Streams over azure-openai-responses | custom-provider.md:168 | ai/azure-openai-base-url, ai/azure-openai-responses-reasoning-replay | - |
-| M462 | todo | Streams over google-generative-ai and google-vertex | custom-provider.md:168 | ai/google-raw-stop-reason, ai/google-stream-errors, ai/stream | - |
+| M461 | matched | Streams over azure-openai-responses | custom-provider.md:168 | ai/azure-openai-base-url, ai/azure-openai-responses-reasoning-replay | Serum: `ai/azure_tests.blood` |
+| M462 | matched | Streams over google-generative-ai and google-vertex | custom-provider.md:168 | ai/google-raw-stop-reason, ai/google-stream-errors, ai/stream | Serum: `ai/google_tests.blood`, `ai/vertex_tests.blood` |
 | M463 | todo | Streams over google-interactions for the AI Ultra plan | - | ai/google-interactions, ai/google-interactions-replay | - |
-| M464 | todo | Streams over mistral-conversations | custom-provider.md:168 | ai/mistral-http-transport | - |
-| M465 | todo | Streams over bedrock-converse-stream | custom-provider.md:168 | ai/bedrock-raw-stop-reason, ai/bedrock-stream-state | Node only, not in browsers |
+| M464 | matched | Streams over mistral-conversations | custom-provider.md:168 | ai/mistral-http-transport | Serum: `ai/mistral_tests.blood` |
+| M465 | matched | Streams over bedrock-converse-stream | custom-provider.md:168 | ai/bedrock-raw-stop-reason, ai/bedrock-stream-state | Node only, not in browsers |
 | M466 | todo | Streams over pi-messages, the protocol of Radius and other Pi gateways | - | ai/pi-messages | - |
 | M467 | todo | Parses SSE correctly for any chunking and line ending | - | ai/sse | - |
 | M468 | todo | Tool-call arguments are shown while still partial and parsed fully at the end; malformed final JSON is rejected | custom-provider.md:178 | ai/streaming-json, ai/streaming-tool-arguments, ai/json-parse, ai/openai-responses-partial-json-cleanup | - |
@@ -614,7 +614,7 @@ See [README.md](README.md) for how to read and update a row.
 | M479 | todo | Claude models that need it use adaptive thinking with an effort value, also on Bedrock and Copilot | - | ai/bedrock-thinking-payload, ai/github-copilot-anthropic, ai/anthropic-force-adaptive-thinking | - |
 | M480 | todo | xhigh works on supporting models and fails on others when called directly | models.md:114 | ai/xhigh | live test |
 | M481 | todo | Claude can think between tool calls | - | ai/interleaved-thinking | live test |
-| M482 | todo | Mistral uses prompt_mode or reasoning_effort depending on the model | - | ai/mistral-reasoning-mode | - |
+| M482 | matched | Mistral uses prompt_mode or reasoning_effort depending on the model | - | ai/mistral-reasoning-mode | Serum: `ai/mistral_tests.blood` |
 | M483 | todo | Thinking and its signature are replayed to the same model across turns | - | ai/openai-completions-reasoning, ai/openai-completions-reasoning-details, ai/openai-completions-reasoning-opaque, ai/bedrock-redacted-reasoning, ai/google-thinking-signature, ai/google-shared-signed-empty-blocks, ai/openai-reasoning-replay-e2e, ai/radius-thinking-replay-e2e | two are live |
 | M484 | todo | Pi can show when a provider dropped reasoning from the context, with the reason | - | ca/interactive-mode-assistant-diagnostics, ai/openai-responses-input-transformations | - |
 

@@ -18,6 +18,7 @@ come back when you want to know why.
 
 - [the checklist](parity/README.md). every Pi behavior we could find, one row each, and whether serum
   matches it.
+- [the log](log/README.md). what merged, what broke, and how far the tube rose.
 - [the evidence](../parity/README.md). the same prompts through Pi and through serum, with the
   recordings and the diffs.
 - [the clone map](CLONE-MAP.md). what we took from Pi, what we skipped, and a dated log of everything

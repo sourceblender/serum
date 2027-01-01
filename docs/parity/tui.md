@@ -20,7 +20,7 @@ See [README.md](README.md) for how to read and update a row.
 | T10 | todo | `/resume` opens the session picker to resume another session. | slash-commands.md:19 | ca/session-selector-selection, ca/session-selector-rename, ca/interactive-mode-resume-missing-cwd | - |
 | T11 | todo | `/name [name]` sets the session display name, or shows the current one when omitted. | slash-commands.md:19 | ca/suite/regressions/5996-session-name-newlines | newlines are stripped from names |
 | T12 | todo | `/session` shows current session information and statistics (tokens, cost, context use). | slash-commands.md:19 | ca/agent-session-stats | test covers the statistics, not the screen |
-| T13 | todo | `/tree` opens the session tree navigator. | slash-commands.md:19 | ca/tree-selector, ca/interactive-mode-tree-navigation | - |
+| T13 | matched | `/tree` opens the session tree navigator. | slash-commands.md:19 | ca/tree-selector, ca/interactive-mode-tree-navigation | - |
 | T14 | todo | `/fork` lists earlier user messages and creates a new session from the chosen one. | slash-commands.md:19 | ca/agent-session-branching | test covers the fork, not the picker |
 | T15 | todo | `/clone` duplicates the current session at its current position; with nothing to clone it shows "Nothing to clone yet". | slash-commands.md:19 | ca/interactive-mode-clone-command | - |
 | T16 | todo | `/compact [instructions]` compacts the context, optionally with custom instructions; during a response it aborts and saves the response first. | slash-commands.md:19 | ca/suite/regressions/7253-manual-compact-during-response, ca/interactive-mode-compaction | Available between responses. Submitting it during a response is pending. |
@@ -136,22 +136,22 @@ See [README.md](README.md) for how to read and update a row.
 | T116 | todo | `app.thinking.toggle` (`ctrl+t`) collapses or expands thinking blocks without losing running tool output. | keybindings.md:148 | ca/suite/regressions/8611-thinking-toggle-pending-bash-output, ca/suite/regressions/4167-thinking-toggle-pending-tool-render | - |
 | T117 | todo | `app.tools.expand` (`ctrl+o`) collapses or expands tool output, bash output, header and resource listing together. | keybindings.md:160 | ca/interactive-mode-status | - |
 | T118 | todo | `app.message.copy` (`ctrl+x`) copies the last assistant message. | keybindings.md:160 | ca/interactive-tui | - |
-| T119 | todo | `ctrl+x` in `/tree` copies the full selected message. | keybindings.md:160 | ca/tree-selector | - |
+| T119 | different | `ctrl+x` in `/tree` copies the full selected message. | keybindings.md:160 | ca/tree-selector | Uses OSC 52 when the terminal supports clipboard writes. |
 | T120 | todo | `ctrl+x` in fullscreen copies the active selection when `fullscreenCopyOnSelect` is false. | keybindings.md:160 | ca/interactive-tui, tui/tui-alt-screen | - |
 | T121 | todo | `ctrl+x` on an OAuth sign-in screen copies the sign-in URL. | keybindings.md:160 | ca/auth-url-copy | also on the MCP sign-in screen |
 | T122 | todo | `app.message.followUp` (`alt+enter`; `ctrl+q` on Windows and WSL) queues the message as a follow-up. | keybindings.md:160, tmux.md:35, terminal-setup.md:187 | ca/custom-editor-keybindings, ca/keybindings | accepts an open slash-command suggestion first |
 | T123 | todo | `app.message.dequeue` (`alt+up`; `alt+q` on Windows and WSL) moves queued messages back to the editor, above the draft. | keybindings.md:160 | ca/interactive-mode-paste, ca/keybindings | - |
-| T124 | todo | `app.tree.foldOrUp` (`ctrl+left`, `alt+left`) folds the branch segment or jumps to the previous segment start. | keybindings.md:169 | ca/tree-selector | - |
-| T125 | todo | `app.tree.unfoldOrDown` (`ctrl+right`, `alt+right`) unfolds the segment or jumps to the next segment start or branch end. | keybindings.md:169 | ca/tree-selector | - |
-| T126 | todo | `app.tree.editLabel` (`shift+l`) edits the selected node's label. | keybindings.md:169 | ca/tree-selector | - |
-| T127 | todo | `app.tree.toggleLabelTimestamp` (`shift+t`) toggles label timestamps. | keybindings.md:169 | ca/tree-selector | - |
-| T128 | todo | `app.tree.filter.default` (`ctrl+d`) returns to the default view. | keybindings.md:169 | ca/tree-selector | - |
-| T129 | todo | `app.tree.filter.noTools` (`ctrl+t`) toggles hiding tool results. | keybindings.md:169 | - | - |
-| T130 | todo | `app.tree.filter.userOnly` (`ctrl+u`) toggles showing only user messages. | keybindings.md:169 | ca/tree-selector | - |
-| T131 | todo | `app.tree.filter.labeledOnly` (`ctrl+l`) toggles showing only labelled entries. | keybindings.md:169 | ca/tree-selector | - |
-| T132 | todo | `app.tree.filter.all` (`ctrl+a`) toggles showing all entries, including context edits. | keybindings.md:169 | ca/tree-selector | test covers the view, not the key |
-| T133 | todo | `app.tree.filter.cycleForward` (`ctrl+o`) cycles the tree filters forward. | keybindings.md:169 | - | - |
-| T134 | todo | `app.tree.filter.cycleBackward` (`shift+ctrl+o`) cycles the tree filters backward. | keybindings.md:169 | - | - |
+| T124 | matched | `app.tree.foldOrUp` (`ctrl+left`, `alt+left`) folds the branch segment or jumps to the previous segment start. | keybindings.md:169 | ca/tree-selector | - |
+| T125 | matched | `app.tree.unfoldOrDown` (`ctrl+right`, `alt+right`) unfolds the segment or jumps to the next segment start or branch end. | keybindings.md:169 | ca/tree-selector | - |
+| T126 | matched | `app.tree.editLabel` (`shift+l`) edits the selected node's label. | keybindings.md:169 | ca/tree-selector | - |
+| T127 | matched | `app.tree.toggleLabelTimestamp` (`shift+t`) toggles label timestamps. | keybindings.md:169 | ca/tree-selector | - |
+| T128 | matched | `app.tree.filter.default` (`ctrl+d`) returns to the default view. | keybindings.md:169 | ca/tree-selector | - |
+| T129 | matched | `app.tree.filter.noTools` (`ctrl+t`) toggles hiding tool results. | keybindings.md:169 | - | - |
+| T130 | matched | `app.tree.filter.userOnly` (`ctrl+u`) toggles showing only user messages. | keybindings.md:169 | ca/tree-selector | - |
+| T131 | matched | `app.tree.filter.labeledOnly` (`ctrl+l`) toggles showing only labelled entries. | keybindings.md:169 | ca/tree-selector | - |
+| T132 | matched | `app.tree.filter.all` (`ctrl+a`) toggles showing all entries, including context edits. | keybindings.md:169 | ca/tree-selector | test covers the view, not the key |
+| T133 | matched | `app.tree.filter.cycleForward` (`ctrl+o`) cycles the tree filters forward. | keybindings.md:169 | - | - |
+| T134 | matched | `app.tree.filter.cycleBackward` (`shift+ctrl+o`) cycles the tree filters backward. | keybindings.md:169 | - | - |
 | T135 | todo | `app.models.enableAll` (`ctrl+a`) enables all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | - |
 | T136 | todo | `app.models.clearAll` (`ctrl+x`) clears all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | - |
 | T137 | todo | `app.models.toggleProvider` (`ctrl+p`) toggles every model of the current provider. | keybindings.md:185 | - | - |
@@ -298,8 +298,8 @@ See [README.md](README.md) for how to read and update a row.
 | T248 | todo | Session search supports plain fuzzy words, `"exact phrase"` and `re:<regex>`; an invalid regex returns nothing. | - | ca/session-selector-search | - |
 | T249 | todo | The session picker threads forked sessions under their parents and sorts threads by latest activity. | - | ca/session-selector-path-delete | - |
 | T250 | todo | Resuming a session whose folder is gone offers to fork it into, or continue it from, the current folder. | - | ca/interactive-mode-resume-missing-cwd | - |
-| T251 | todo | The tree screen starts at the nearest visible ancestor of the current point, searches by typing, and resets folds on search or filter change. | - | ca/tree-selector | - |
-| T252 | todo | Navigating the tree to a user message puts its text back in the editor; navigation is refused during compaction and aborts an active response first. | - | ca/interactive-mode-tree-navigation, ca/agent-session-tree-navigation, ca/suite/regressions/9178-tree-during-compaction | - |
+| T251 | matched | The tree screen starts at the nearest visible ancestor of the current point, searches by typing, and resets folds on search or filter change. | - | ca/tree-selector | - |
+| T252 | todo | Navigating the tree to a user message puts its text back in the editor; navigation is refused during compaction and aborts an active response first. | - | ca/interactive-mode-tree-navigation, ca/agent-session-tree-navigation, ca/suite/regressions/9178-tree-during-compaction | Prompt restoration works. The picker is available between responses. |
 | T253 | todo | The provider sign-in picker shows whether each provider is configured by stored key, environment, models.json or OAuth, with preferred partners first. | - | ca/oauth-selector | - |
 | T254 | todo | Device-code sign-in opens the verification page and copies the code after confirmation, and still works by hand if both fail. | - | ca/login-dialog-device-code | needs a provider account |
 | T255 | todo | Sign-in dialogs keep earlier answers and instructions visible when a later prompt appears. | - | ca/suite/regressions/5433-extension-oauth-prompt-input | - |

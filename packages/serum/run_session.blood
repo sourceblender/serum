@@ -58,7 +58,7 @@ fn filled(value: Option<str>) -> Option<str> {
 
 /// Opens, copies or starts the session `wanted` means. Files appear with the first message, or at once for a
 /// copy.
-fn pick_session(wanted: SessionAsk, place: serum.tools.Place) -> serum.sessions.Session needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { NoSession, std.sys.IoError } {
+fn pick_session(wanted: SessionAsk, place: serum.tools.Place, ask_to_fork: bool = true) -> serum.sessions.Session needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { NoSession, std.sys.IoError } {
     if wanted.conflict() is .Some(message) {
         fail NoSession { message, code: 2 }
     }
@@ -66,7 +66,7 @@ fn pick_session(wanted: SessionAsk, place: serum.tools.Place) -> serum.sessions.
     if ask.name is .Some(name) && serum.schema.js_trimmed(name).is_empty() {
         fail NoSession { message: "--name requires a non-empty value", code: 2 }
     }
-    let session = open_wanted(ask, place) catch {
+    let session = open_wanted(ask, place, ask_to_fork) catch {
         serum.sessions.SessionError { message } => fail NoSession { message },
         serum.agent.ToolError { message } => fail NoSession { message },
         _ => ?,
@@ -82,7 +82,7 @@ fn pick_session(wanted: SessionAsk, place: serum.tools.Place) -> serum.sessions.
     session
 }
 
-fn open_wanted(ask: SessionAsk, place: serum.tools.Place) -> serum.sessions.Session needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { NoSession, serum.sessions.SessionError, serum.agent.ToolError, std.sys.IoError } {
+fn open_wanted(ask: SessionAsk, place: serum.tools.Place, ask_to_fork: bool) -> serum.sessions.Session needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { NoSession, serum.sessions.SessionError, serum.agent.ToolError, std.sys.IoError } {
     let fresh = serum.sessions.NewSession { id: ask.id.clone() }
     let agent = agent_dir()
     if ask.unsaved || agent.is_none() {
@@ -111,6 +111,9 @@ fn open_wanted(ask: SessionAsk, place: serum.tools.Place) -> serum.sessions.Sess
         return match locate(from, folders, place)? {
             serum.sessions.FoundSession.Here { path } => serum.sessions.open_session(path, folders, .None)?,
             serum.sessions.FoundSession.Elsewhere { path, cwd } => {
+                if !ask_to_fork {
+                    fail NoSession { message: "Session found in different project: ${cwd}. To open it over RPC, pass its file path to --session.", code: 2 }
+                }
                 std.sys.Stdio.eprintln("Session found in different project: ${cwd}")
                 if !confirm("Fork this session into current directory?")? {
                     fail NoSession { message: "Aborted.", code: 0 }
@@ -158,6 +161,10 @@ struct Record {
     failed: bool = false,
     /// Where the latest reply is.
     reply: Option<str> = Option.None,
+    /// How many entries extensions have been shown.
+    shown: u64 = 0,
+    /// The entries that extensions added and were not shown as saved yet.
+    taken: Vec<str> = [],
 }
 
 /// Notes a new session's model and level, so that they hold when it is resumed. A level that was `asked` for
@@ -226,6 +233,65 @@ fn Record.hide_last_reply(mut r: Record) -> Vec<std.json.Value> needs { std.sys.
         }
     }
     out
+}
+
+const SHARED_AT_ONCE: u64 = 1000
+
+/// Saves what extensions added to the conversation. It never waits for them.
+fn Record.save_notes(mut r: Record, extensions: serum.extensions.Extensions) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
+    if !extensions.history {
+        return
+    }
+    for written in extensions.unsaved() {
+        r.taken.push(saved_text(written, "id"))
+        let entry = r.session.add_written(written) catch {
+            serum.sessions.SessionError { message } => {
+                r.trouble(message)
+                continue
+            }
+        }
+        if entry.kind == "custom" {
+            Show.show(TalkEvent.EntryAdded { entry: entry.value.clone() })
+        }
+    }
+}
+
+/// Saves what extensions added, and shows them what is new in the conversation. In pi they work on the session
+/// itself, so this comes before they run and after.
+fn Record.share(mut r: Record, extensions: serum.extensions.Extensions, mut interrupt: Interrupt) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, Show } {
+    if !extensions.history {
+        return
+    }
+    r.save_notes(extensions)
+    let facts = Obj {}
+    facts.set("id", json_string(r.session.id))
+    facts.set("dir", json_string(r.session.folder ?? ""))
+    if r.session.file is .Some(file) {
+        facts.set("file", json_string(file))
+    }
+    facts.set("header", value_json(r.session.header()))
+    let text = facts.text()
+    // In parts, because the VM may not work on one message for long.
+    loop {
+        let (from, leaf, taken) = (r.shown, r.session.leaf.clone(), std.mem.take(mut r.taken))
+        let part = r.session.after(from, SHARED_AT_ONCE).map { entry => value_json(entry.value) }
+        let why = while_looking(mut r, extensions, mut interrupt) { _ =>
+            try {
+                extensions.remember(text, from, part, leaf, taken)?
+                ""
+            } catch {
+                serum.extensions.Threw { text: why, .. } => why,
+            }
+        }
+        if !why.is_empty() {
+            Show.show(TalkEvent.Trouble { message: "Extensions can't see the whole conversation: $why" })
+            return
+        }
+        r.shown += part.len()
+        if part.len() < SHARED_AT_ONCE {
+            return
+        }
+    }
 }
 
 fn Record.trouble(mut r: Record, why: str) needs { Show } {

@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 33 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the 39 direct providers are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -43,19 +43,25 @@ serum run --model groq/gpt-oss "prompt"
 
 | Provider | Id | Key |
 |---|---|---|
+| Amazon Bedrock | `amazon-bedrock` | `AWS_BEARER_TOKEN_BEDROCK`, or an AWS sign-in (below) |
 | Ant Ling | `ant-ling` | `ANT_LING_API_KEY` |
 | Anthropic | `anthropic` | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` |
+| Azure | `azure` | `AZURE_OPENAI_API_KEY`, with `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME` |
 | Baseten | `baseten` | `BASETEN_API_KEY` |
 | Cerebras | `cerebras` | `CEREBRAS_API_KEY` |
+| Cloudflare AI Gateway | `cloudflare-ai-gateway` | `CLOUDFLARE_API_KEY`, with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_GATEWAY_ID` |
+| Cloudflare Workers AI | `cloudflare-workers-ai` | `CLOUDFLARE_API_KEY`, with `CLOUDFLARE_ACCOUNT_ID` |
 | DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
 | Fireworks | `fireworks` | `FIREWORKS_API_KEY` |
 | Google | `google` | `GEMINI_API_KEY` |
+| Google Vertex AI | `google-vertex` | `GOOGLE_CLOUD_API_KEY`, or a Google Cloud login (below) |
 | Groq | `groq` | `GROQ_API_KEY` |
 | Hugging Face | `huggingface` | `HF_TOKEN` |
 | Kimi For Coding | `kimi-coding` | `KIMI_API_KEY` |
 | Meta | `meta` | `META_API_KEY` |
 | MiniMax | `minimax` | `MINIMAX_API_KEY` |
 | MiniMax CN | `minimax-cn` | `MINIMAX_CN_API_KEY` |
+| Mistral | `mistral` | `MISTRAL_API_KEY` |
 | Moonshot AI | `moonshotai` | `MOONSHOT_API_KEY` |
 | Moonshot AI CN | `moonshotai-cn` | `MOONSHOT_API_KEY` |
 | NVIDIA | `nvidia` | `NVIDIA_API_KEY` |
@@ -84,6 +90,43 @@ where more than one name is listed, the first one wins. each key only goes to it
 
 a Claude Pro or Max plan won't work here, only an API key. Pi gets those plans through by dressing up as
 Claude Code. we'd rather go as ourselves.
+
+### Amazon Bedrock
+
+a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` is enough. without one serum signs in the way Amazon's own
+tools do, and takes the first of these that's there:
+
+1. `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with `AWS_SESSION_TOKEN` if you have one.
+2. the profile in `AWS_PROFILE`: keys, `aws sso login`, a role, a web identity or a `credential_process`.
+3. `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, as Kubernetes and CI set them.
+4. what Amazon gives a container.
+
+```sh
+aws sso login --profile work
+export AWS_PROFILE=work
+export AWS_REGION=us-west-2
+serum run --provider amazon-bedrock --model claude-sonnet-5-5 "hi"
+```
+
+the region is the one in the model's ARN, then `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's. keys that
+run out are replaced in time and never written down. when Amazon refuses a sign-in serum stops there, and
+doesn't try the next one: that could be another account's bill.
+
+not yet: `aws login`, codes from an MFA device, and the keys of an EC2 machine.
+
+### Google Vertex AI
+
+an API key is enough. without one serum uses the Google login on this machine:
+
+```sh
+gcloud auth application-default login
+export GOOGLE_CLOUD_PROJECT=your-project     # or GCLOUD_PROJECT
+export GOOGLE_CLOUD_LOCATION=us-central1     # or global, us, eu
+serum run --provider google-vertex --model gemini-4-argon "hi"
+```
+
+for a service account, put the path of its key file in `GOOGLE_APPLICATION_CREDENTIALS`. serum gets a
+token from Google that lasts an hour, gets another when it's about to run out, and never writes one down.
 
 ## naming a model
 
@@ -120,21 +163,16 @@ the gateway's list comes from the gateway. a direct provider's list comes from
 ## what it can't talk to yet
 
 Anthropic and MiniMax speak `anthropic-messages`, OpenAI, xAI and Meta speak `openai-responses`, Google
-speaks `google-generative-ai`, and most of the others speak `openai-completions`. Vercel
-speaks the first for every model. Fireworks and OpenRouter speak two of these and OpenCode all four,
-depending on the model. Pi speaks more, and has a few
+speaks `google-generative-ai` (`google-vertex` in its cloud), Mistral speaks `mistral-conversations`, Amazon speaks `bedrock-converse-stream`, and most of the others speak `openai-completions`. Vercel
+speaks the first for every model. Fireworks and OpenRouter speak two of these, Cloudflare's gateway three and
+OpenCode all four, depending on the model. Pi speaks more, and has a few
 providers we haven't wired up. for now these need a gateway in front of them:
 
 | Provider in Pi | Protocol |
 |---|---|
 | `openai-codex` | `openai-codex-responses` |
-| `google-vertex` | `google-vertex` |
 | `google-ai-ultra` | `google-interactions` |
-| `mistral` | `mistral-conversations` |
-| `amazon-bedrock` | `bedrock-converse-stream` |
-| `azure` | `openai-completions`, `azure-openai-responses` |
-| `github-copilot`, `cloudflare-ai-gateway` | `openai-completions`, `openai-responses`, `anthropic-messages` |
-| `cloudflare-workers-ai` | `openai-completions` |
+| `github-copilot` | `openai-completions`, `openai-responses`, `anthropic-messages` |
 
 subscription sign-in (OAuth) isn't here yet either. the [models checklist](parity/models.md) has every
 row.
@@ -148,15 +186,15 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 | Pi API | Implementation | In Serum |
 |---|---|---|
 | `openai-completions` | `api/openai-completions.ts` | Yes, for the gateway and most providers above. |
-| `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta and OpenCode. Not yet for the gateways that speak it. |
-| `azure-openai-responses` | `api/azure-openai-responses.ts` | Not yet. |
+| `openai-responses` | `api/openai-responses.ts` | Yes, for OpenAI, xAI, Meta, OpenCode and Cloudflare. Not yet for Copilot. |
+| `azure-openai-responses` | `api/azure-openai-responses.ts` | Yes, for Azure. |
 | `openai-codex-responses` | `api/openai-codex-responses.ts` | Not yet. ChatGPT OAuth. |
-| `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter and Vercel. Not yet for Cloudflare and Copilot. |
+| `anthropic-messages` | `api/anthropic-messages.ts` | Yes, for Anthropic, MiniMax, Fireworks, OpenCode, OpenRouter, Vercel and Cloudflare. Not yet for Copilot. |
 | `google-generative-ai` | `api/google-generative-ai.ts` | Yes, for Google and OpenCode. |
-| `google-vertex` | `api/google-vertex.ts` | Not yet. |
+| `google-vertex` | `api/google-vertex.ts` | Yes, for Google Vertex AI. |
 | `google-interactions` | `api/google-interactions.ts` | Not yet. Google AI Ultra. |
-| `mistral-conversations` | `api/mistral-conversations.ts` | Not yet. |
-| `bedrock-converse-stream` | `api/bedrock-converse-stream.ts` | Not yet. AWS credentials. |
+| `mistral-conversations` | `api/mistral-conversations.ts` | Yes, for Mistral. |
+| `bedrock-converse-stream` | `api/bedrock-converse-stream.ts` | Yes, for Amazon Bedrock. |
 | `pi-messages` | `api/pi-messages.ts` | Deferred. Pi-native protocol. |
 
 - The providers are one list in [`packages/ai/providers.blood`](../packages/ai/providers.blood). Another

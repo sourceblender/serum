@@ -1,0 +1,436 @@
+/// The part of the runtime that is JavaScript: what an extension can import, and `pi`.
+namespace serum.extensions
+
+const RUNTIME: str = r##"(function (send) {
+	"use strict";
+	const tools = new Map();
+	// Event name to its handlers, in the order they were added.
+	const handlers = new Map();
+	// Path to the commands of that extension, by name.
+	const commands = new Map();
+	// The running command: the number of its call, and what it wants to be asked next. `null` while none runs.
+	let running = null;
+	// The calls that Serum gave up on and that may still wake up, by number, with a name for each.
+	const stuck = new Map();
+	// What the host says about the session.
+	let facts = {};
+	let turnIndex = 0;
+	// Each call from the host has a number until it's answered: what it has to say, and what stops it.
+	const calls = new Map();
+	let lastCall = 0;
+	// What the host is asked to do, and who waits for it.
+	const asks = [], waiting = new Map(), logs = [];
+	let lastAsk = 0;
+	const timers = new Map();
+	let lastTimer = 0;
+
+	// A name we don't have says so when it's used, not as "undefined is not a function".
+	const module = (name, members) => new Proxy(members, {
+		get(target, key) {
+			if (key in target || typeof key === "symbol" || key === "default") return target[key];
+			throw new Error(`Serum doesn't have \`${key}\` from "${name}" yet`);
+		},
+	});
+	const StringEnum = (values, options) => __typebox.Type.Unsafe({
+		type: "string",
+		enum: [...values],
+		...(options?.description && { description: options.description }),
+		...(options?.default && { default: options.default }),
+	});
+	const modules = {
+		"pi-coding-agent": { __esModule: true, defineTool: (tool) => tool },
+		"pi-ai": { __esModule: true, Type: __typebox.Type, StringEnum },
+	};
+	const require = (name) => {
+		if (name === "typebox" || name === "@sinclair/typebox") return __typebox;
+		const own = /^@(?:earendil-works|mariozechner)\/(.+)$/.exec(name)?.[1];
+		if (own && Object.hasOwn(modules, own)) return module(name, modules[own]);
+		throw new Error(`Serum can't import "${name}" yet`);
+	};
+
+	class AbortSignal {
+		constructor() { this.aborted = false; this.reason = undefined; this.onabort = null; this.heard = new Map(); }
+		addEventListener(type, listener, options) { if (type === "abort" && listener) this.heard.set(listener, !!options?.once); }
+		removeEventListener(type, listener) { if (type === "abort") this.heard.delete(listener); }
+		throwIfAborted() { if (this.aborted) throw this.reason; }
+		static abort(reason) { const controller = new AbortController(); controller.abort(reason); return controller.signal; }
+		static timeout(ms) {
+			const controller = new AbortController();
+			setTimeout(() => controller.abort(named("TimeoutError", "The operation was aborted due to timeout")), ms).unref();
+			return controller.signal;
+		}
+		static any(signals) {
+			const controller = new AbortController();
+			for (const signal of signals) {
+				if (signal.aborted) { controller.abort(signal.reason); break; }
+				signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+			}
+			return controller.signal;
+		}
+	}
+	class AbortController {
+		constructor() { this.signal = new AbortSignal(); }
+		abort(reason = named("AbortError", "This operation was aborted")) {
+			const signal = this.signal;
+			if (signal.aborted) return;
+			signal.aborted = true;
+			signal.reason = reason;
+			const event = { type: "abort", target: signal }, heard = [...signal.heard];
+			for (const [listener, once] of heard) if (once) signal.heard.delete(listener);
+			for (const listener of [signal.onabort, ...heard.map(([listener]) => listener)]) {
+				if (!listener) continue;
+				try { typeof listener === "function" ? listener.call(signal, event) : listener.handleEvent(event); }
+				catch (error) { complain(error); }
+			}
+		}
+	}
+	const named = (name, message) => Object.assign(new Error(message), { name });
+
+	// Timers only run while the host waits for an answer. Nothing happens in here at other times.
+	const timer = (run, ms, args, again) => {
+		if (typeof run !== "function") throw new TypeError("The \"callback\" argument must be of type function.");
+		const every = ms >= 1 && ms <= 2147483647 ? Math.trunc(ms) : 1, id = ++lastTimer;
+		const handle = {
+			ref() { entry.idle = false; return handle; }, unref() { entry.idle = true; return handle; }, hasRef: () => !entry.idle,
+			refresh() { entry.at = Date.now() + every; return handle; }, close() { timers.delete(id); return handle; }, [Symbol.toPrimitive]: () => id,
+		};
+		const entry = { at: Date.now() + every, run: () => run(...args), every: again ? every : 0, idle: false };
+		timers.set(id, entry);
+		return handle;
+	};
+	const clear = (handle) => { if (handle != null) timers.delete(Number(handle)); };
+	const written = (values) => values.map((value) => {
+		if (typeof value === "string") return value;
+		if (value instanceof Error) return value.stack ? `${value.name}: ${value.message}\n${value.stack}`.trimEnd() : String(value);
+		try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
+	}).join(" ");
+	const log = (...values) => { logs.push(written(values)); };
+	Object.assign(globalThis, {
+		AbortSignal, AbortController,
+		setTimeout: (run, ms, ...args) => timer(run, ms, args, false), setInterval: (run, ms, ...args) => timer(run, ms, args, true),
+		setImmediate: (run, ...args) => timer(run, 0, args, false), clearTimeout: clear, clearInterval: clear, clearImmediate: clear,
+		console: { log, info: log, debug: log, warn: log, error: log, trace: log },
+	});
+
+	const host = (what, args) => new Promise((resolve) => {
+		waiting.set(++lastAsk, resolve);
+		asks.push(["ask", lastAsk, what, args]);
+	});
+	const exec = async (command, args = [], options = {}) => {
+		const { signal, timeout, cwd, maxBuffer } = options ?? {};
+		if (maxBuffer !== undefined && (!Number.isInteger(maxBuffer) || maxBuffer < 0 || maxBuffer > 536870888))
+			throw new RangeError("maxBuffer must be an integer between 0 and 536870888 bytes");
+		const answer = host("exec", { command, args, cwd: cwd ?? facts.cwd, timeout: timeout > 0 ? Math.ceil(timeout) : undefined, maxBuffer });
+		const id = lastAsk, stop = () => { if (waiting.has(id)) asks.push(["unwanted", id]); };
+		if (signal?.aborted) stop();
+		signal?.addEventListener("abort", stop, { once: true });
+		try { return await answer; }
+		finally { signal?.removeEventListener("abort", stop); }
+	};
+
+	// Without a screen pi's dialogs answer at once and the rest does nothing.
+	const nothing = () => {};
+	const ui = module("ctx.ui", {
+		select: async () => undefined, confirm: async () => false, input: async () => undefined, editor: async () => undefined, custom: async () => undefined,
+		notify: nothing, setStatus: nothing, setWorkingMessage: nothing, setWorkingVisible: nothing, setWorkingIndicator: nothing,
+		setHiddenThinkingLabel: nothing, setWidget: nothing, setFooter: nothing, setHeader: nothing, setTitle: nothing, pasteToEditor: nothing,
+		setEditorText: nothing, getEditorText: () => "", addAutocompleteProvider: nothing, setEditorComponent: nothing, getEditorComponent: nothing,
+		onTerminalInput: () => nothing, getToolsExpanded: () => false, setToolsExpanded: nothing,
+	});
+	// The conversation as Serum has it, and after that what extensions added and Serum hasn't saved yet.
+	const book = { facts: {}, entries: [], own: [], leaf: null };
+	let index = null;
+	const byId = () => index ??= new Map([...book.entries, ...book.own].map((entry) => [entry.id, entry]));
+	const leafId = () => book.own.at(-1)?.id ?? book.leaf;
+	const branchOf = (from) => {
+		const entries = byId(), path = [], seen = new Set();
+		for (let entry = entries.get(from ?? leafId()); entry && !seen.has(entry.id); entry = entries.get(entry.parentId)) { seen.add(entry.id); path.push(entry); }
+		return path.reverse();
+	};
+	const labels = () => {
+		const all = new Map();
+		for (const entry of [...book.entries, ...book.own])
+			if (entry.type === "label") entry.label ? all.set(entry.targetId, entry) : all.delete(entry.targetId);
+		return all;
+	};
+	const nameOf = () => [...book.entries, ...book.own].findLast((entry) => entry.type === "session_info")?.name?.trim() || undefined;
+	const treeOf = () => {
+		const named = labels(), roots = [];
+		const nodes = new Map([...byId()].map(([id, entry]) => [id, { entry, children: [], label: named.get(id)?.label, labelTimestamp: named.get(id)?.timestamp }]));
+		for (const node of nodes.values()) {
+			const { parentId, id } = node.entry, parent = parentId === id ? undefined : nodes.get(parentId);
+			(parent ? parent.children : roots).push(node);
+		}
+		for (const node of nodes.values()) node.children.sort((a, b) => Date.parse(a.entry.timestamp) - Date.parse(b.entry.timestamp));
+		return roots;
+	};
+	const sessionManager = module("ctx.sessionManager", {
+		getCwd: () => facts.cwd, getSessionDir: () => book.facts.dir ?? "", getSessionId: () => book.facts.id, getSessionFile: () => book.facts.file ?? undefined,
+		getSessionName: nameOf, getHeader: () => book.facts.header ?? null, getLeafId: leafId, getLeafEntry: () => byId().get(leafId()),
+		getEntry: (id) => byId().get(id), getEntries: () => [...book.entries, ...book.own], getBranch: branchOf, getLabel: (id) => labels().get(id)?.label, getTree: treeOf,
+	});
+	// Adds an entry in the order of pi's fields. Serum saves it as soon as it looks.
+	const write = (type, before, after) => {
+		const taken = byId();
+		let id;
+		do id = Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, "0"); while (taken.has(id));
+		const entry = JSON.parse(JSON.stringify({ type, ...before, id, parentId: leafId(), timestamp: new Date().toISOString(), ...after }));
+		say("entry", entry);
+		book.own.push(entry);
+		index = null;
+	};
+
+	const contextOf = (signal) => module("ctx", { ui, hasUI: false, signal, sessionManager, get cwd() { return facts.cwd; }, get mode() { return facts.mode; } });
+
+	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
+		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context"];
+
+	// The commands under the names they are typed with: two of one name become `name:1` and `name:2`.
+	const named_commands = () => {
+		const all = [...commands.values()].flatMap((own) => [...own.values()]);
+		const seen = new Map(), taken = new Set();
+		return all.map((command) => {
+			const nth = (seen.get(command.name) ?? 0) + 1;
+			seen.set(command.name, nth);
+			let typed = all.filter((other) => other.name === command.name).length > 1 ? `${command.name}:${nth}` : command.name;
+			for (let suffix = nth + 1; taken.has(typed); suffix++) typed = `${command.name}:${suffix}`;
+			taken.add(typed);
+			return { ...command, typed };
+		});
+	};
+
+	const command_of = (text) => {
+		const space = text.indexOf(" "), name = space < 0 ? text.slice(1) : text.slice(1, space);
+		return { name, args: space < 0 ? "" : text.slice(space + 1), found: text.startsWith("/") ? named_commands().find(({ typed }) => typed === name) : undefined };
+	};
+	// Whether the model has something to answer. Another command isn't for the model.
+	const busy = ({ prompts }) => prompts.some(({ text, expand }) => !(expand && command_of(text).found));
+
+	const api = (path, found, heard, own) => new Proxy({
+		on(event, handler) {
+			if (!EVENTS.includes(event)) throw new Error(`Serum doesn't have the "${event}" event yet`);
+			if (loaded.has(path)) throw new Error("Serum can't add a handler after loading yet");
+			const entry = { path, event, handler };
+			heard.push(entry);
+			return () => {
+				const all = handlers.get(event) ?? heard;
+				if (all.includes(entry)) all.splice(all.indexOf(entry), 1);
+			};
+		},
+		exec,
+		appendEntry(customType, data) { ready(path); write("custom", { customType, data }); },
+		setLabel(targetId, label) {
+			ready(path);
+			if (!byId().has(targetId)) throw new Error(`Entry ${targetId} not found`);
+			write("label", {}, { targetId, label });
+		},
+		setSessionName(name) { ready(path); write("session_info", {}, { name: name.replace(/[\r\n]+/g, " ").trim() }); },
+		getSessionName() { ready(path); return nameOf(); },
+		registerCommand(name, options) {
+			if (typeof name !== "string" || name.length === 0)
+				throw new Error(`Command registered by extension "${path}" must have a non-empty string name. Use pi.registerCommand("name", { description, handler }).`);
+			if (typeof options?.handler !== "function") throw new Error(`Command "/${name}" registered by extension "${path}" must define handler().`);
+			own.set(name, { name, path, ...options });
+		},
+		getCommands() {
+			ready(path);
+			return [
+				...named_commands().map(({ typed, description, path }) => ({ name: typed, description, source: "extension", sourceInfo: sourceOf(path, "cli") })),
+				...(facts.commands ?? []).map(({ name, description, source, path }) => ({ name, description, source, sourceInfo: sourceOf(path, "local") })),
+			];
+		},
+		sendUserMessage(content, options) {
+			if (!running) throw new Error("Serum can only use `pi.sendUserMessage` in a command so far");
+			const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
+			if (parts.some((part) => part.type !== "text")) throw new Error("Serum can't send images from an extension yet");
+			const text = parts.map((part) => part.text).join("\n"), expand = !!options?.expandPromptTemplates;
+			// In pi the first message is already being answered now, and a second one needs to say when it is meant.
+			if (busy(running) && options?.deliverAs !== "steer" && options?.deliverAs !== "followUp")
+				return running.post("trouble", "Extension error (<runtime>): Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
+			running.prompts.push({ text, expand });
+		},
+		registerTool(tool) {
+			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters))
+				throw new Error(`Tool "${tool.name}" registered by extension "${path}" must define an object parameter schema.`);
+			found.set(tool.name, tool);
+		},
+	}, {
+		get(target, key) {
+			if (key in target || typeof key === "symbol" || key === "then") return target[key];
+			throw new Error(`Serum doesn't have \`pi.${key}\` yet`);
+		},
+	});
+
+	const sourceOf = (path, source) => ({ path, source, scope: "temporary", origin: "top-level", baseDir: path.slice(0, Math.max(0, path.lastIndexOf("/"))) });
+	const loaded = new Set();
+	const ready = (path) => {
+		if (!loaded.has(path)) throw new Error("Extension runtime not initialized. Action methods cannot be called during extension loading.");
+	};
+	const listen = (entry) => handlers.set(entry.event, [...(handlers.get(entry.event) ?? []), entry]);
+
+	const about = (error) => error instanceof Error ? error.message : String(error);
+	const shown = (tool) => ({
+		name: tool.name, label: tool.label ?? tool.name, description: tool.description ?? "", parameters: tool.parameters,
+		outputSchema: tool.outputSchema, executionMode: tool.executionMode, promptSnippet: tool.promptSnippet, promptGuidelines: tool.promptGuidelines,
+	});
+
+	const load = async (post, path, code) => {
+		const exports = {}, holder = { exports }, found = new Map(), heard = [], own = new Map();
+		const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+		const script = __ts(code, path).replace(/\bimport\.meta\b/g, "__meta");
+		new Function("require", "module", "exports", "__filename", "__dirname", "__meta", script + "\n//# sourceURL=" + path)(
+			require, holder, exports, path, folder, { url: "file://" + encodeURI(path), filename: path, dirname: folder });
+		const factory = holder.exports?.default ?? holder.exports;
+		if (typeof factory !== "function") throw new Error("Extension does not export a valid factory function: " + path);
+		await factory(api(path, found, heard, own));
+		// Only now, so nothing is left of one that failed halfway.
+		for (const name of found.keys()) if (tools.has(name)) throw new Error(`Tool "${name}" conflicts with ${tools.get(name).path}`);
+		const added = [...found.values()].map(shown);
+		for (const [name, tool] of found) tools.set(name, { tool, path });
+		heard.forEach(listen);
+		commands.set(path, own);
+		loaded.add(path);
+		post("done", { tools: added, events: heard.map((entry) => entry.event) });
+	};
+	const execute = async (post, name, callId, args) =>
+		post("done", await tools.get(name).tool.execute(callId, args, post.signal, (partial) => post("update", partial), contextOf(post.signal)));
+	const prepare = async (post, name, args) => post("done", tools.get(name).tool.prepareArguments?.(args) ?? args);
+
+	// Handlers run one after another, and each sees what the one before it changed (pi `runner.ts`).
+	const each = async (post, type, run) => {
+		// Between runs there is nothing to stop.
+		const ctx = contextOf(/^session_|^agent_settled$/.test(type) ? undefined : post.signal);
+		for (const { path, handler } of (handlers.get(type) ?? []).slice()) {
+			try { await run((event) => handler(event, ctx)); }
+			catch (error) { post("trouble", `Extension error (${path}): ${about(error)}`); }
+		}
+	};
+	const events = {
+		// One that throws blocks the call, so it isn't caught here.
+		async tool_call(post, event) {
+			const ctx = contextOf(post.signal);
+			let result;
+			for (const { handler } of (handlers.get("tool_call") ?? []).slice()) {
+				result = (await handler(event, ctx)) || result;
+				if (result?.block) break;
+			}
+			return { block: !!result?.block, reason: result?.reason, terminate: !!result?.terminate, input: event.input };
+		},
+		async tool_result(post, event) {
+			let changed = false;
+			await each(post, "tool_result", async (ask) => {
+				const result = await ask(event);
+				if (!result) return;
+				if (result.content !== undefined && result.structuredContent === undefined) { delete event.structuredContent; }
+				for (const key of ["content", "details", "structuredContent", "isError", "usage"])
+					if (result[key] !== undefined) { event[key] = result[key]; changed = true; }
+			});
+			return changed ? event : null;
+		},
+		// The answer is the new list, with a number for each message that is still what it was.
+		async context(post, event) {
+			const before = event.messages.map((message) => JSON.stringify(message));
+			const at = new Map(event.messages.map((message, index) => [message, index]));
+			let messages = event.messages;
+			await each(post, "context", async (ask) => {
+				const seen = { type: "context", messages: messages.slice() };
+				messages = (await ask(seen))?.messages ?? seen.messages;
+			});
+			const kept = messages.map((message) => at.has(message) && JSON.stringify(message) === before[at.get(message)] ? at.get(message) : message);
+			return kept.length === before.length && kept.every((entry, index) => entry === index) ? null : kept;
+		},
+	};
+	const emit = async (post, event) => {
+		if (event.type === "agent_start") turnIndex = 0;
+		if (event.type === "agent_end") delete event.willRetry;
+		if (event.type === "turn_start") Object.assign(event, { turnIndex, timestamp: Date.now() });
+		if (event.type === "turn_end") event.turnIndex = turnIndex++;
+		if (events[event.type]) return post("done", await events[event.type](post, event));
+		await each(post, event.type, async (ask) => {
+			const answer = await ask(event);
+			if (answer && (event.type === "message_end" || event.type === "turn_end")) throw new Error(`Serum can't use what a "${event.type}" handler returns yet`);
+		});
+		post("done", null);
+	};
+	// Answers `null` when no command is called that.
+	const command = async (post, text) => {
+		const { name, args, found } = command_of(text);
+		if (!found) return post("done", null);
+		// It could wake up now, and nothing would tell its messages from this command's.
+		for (const one of stuck.values()) {
+			post("trouble", `Extension error (command:${name}): Serum can't run it, because ${one} never finished`);
+			return post("done", []);
+		}
+		const own = running = { id: post.id, post, prompts: [] };
+		const ctx = Object.assign(contextOf(undefined), { isIdle: () => !busy(own), waitForIdle: async () => {
+			if (busy(own)) throw new Error("Serum can't wait for a prompt in a command yet");
+		} });
+		try { await found.handler(args, ctx); }
+		catch (error) { post("trouble", `Extension error (command:${name}): ${about(error)}`); }
+		// Serum may have given up on this one, and another may be running.
+		if (running === own) running = null;
+		post("done", own.prompts);
+	};
+	const session = async (post, about) => { facts = about; post("done", null); };
+
+	const say = (...message) => send(JSON.stringify(message));
+	const complain = (error) => { for (const { said } of calls.values()) return said.push(["trouble", `Extension error: ${about(error)}`]); };
+	const begin = (what, ...rest) => {
+		const id = ++lastCall, said = [], controller = new AbortController();
+		const call = { said, controller, over: false, name: what === "command" ? `/${command_of(rest[0]).name}` : "another handler" };
+		calls.set(id, call);
+		// What it says after its answer reaches nobody.
+		const post = (...message) => { said.push(message); };
+		post.signal = controller.signal;
+		post.id = id;
+		say("call", id);
+		({ load, execute, prepare, emit, session, command })[what](post, ...rest).catch((error) => post("failed", about(error)))
+			.finally(() => { call.over = true; stuck.delete(id); });
+	};
+	const direct = {
+		// What the call `id` has said, what the host should do, and how long nothing will happen in here.
+		collect(id) {
+			const now = Date.now();
+			let next = null;
+			for (const [key, entry] of timers) if (!next || entry.at < next[1].at) next = [key, entry];
+			let fired = false;
+			if (next && next[1].at <= now) {
+				const [key, entry] = next;
+				if (entry.every) entry.at = now + entry.every; else timers.delete(key);
+				fired = true;
+				try { entry.run(); } catch (error) { complain(error); }
+			}
+			for (const line of logs.splice(0)) say("log", line);
+			for (const ask of asks.splice(0)) say(...ask);
+			for (const message of calls.get(id).said.splice(0)) {
+				say(...message);
+				if (message[0] === "done" || message[0] === "failed") { calls.delete(id); return; }
+			}
+			const alive = waiting.size > 0 || [...timers.values()].some((entry) => !entry.idle);
+			say("wait", fired ? 0 : next ? Math.max(0, next[1].at - now) : 1000, fired || alive);
+		},
+		// Nobody waits for the call `id` any more. What its code does later belongs to no call.
+		drop(id) {
+			const call = calls.get(id);
+			calls.delete(id);
+			if (call && !call.over) stuck.set(id, call.name);
+			if (running?.id === id) running = null;
+		},
+		// What Serum has now: `entries` come after the first `from`. Those it has `taken` are no longer our own.
+		history(about, from, entries, leaf, taken) {
+			book.facts = about;
+			book.entries.length = from;
+			book.entries.push(...entries);
+			book.leaf = leaf;
+			book.own = book.own.filter(({ id }) => !taken.includes(id));
+			index = null;
+		},
+		stop(id) { calls.get(id)?.controller.abort(); },
+		answer(id, value) { const resolve = waiting.get(id); waiting.delete(id); resolve?.(value); },
+	};
+	globalThis.__recv = (text) => {
+		const [what, ...rest] = JSON.parse(text);
+		Object.hasOwn(direct, what) ? direct[what](...rest) : begin(what, ...rest);
+	};
+})(__send);
+"##

@@ -1,0 +1,669 @@
+/// serum.ai — Amazon Bedrock's own chat API, ConverseStream (pi `api/bedrock-converse-stream.ts` and
+/// `catalog/providers/amazon-bedrock.ts`).
+///
+/// The sign-in is in `aws.blood`, and the wire turns AWS's binary frames into events. Part of this is from
+/// pi-blood's `src/bedrock.blood` (MIT, see NOTICE and docs/CLONE-MAP.md).
+namespace serum.ai
+
+const BEDROCK_API: str = "bedrock-converse-stream"
+
+/// Bedrock takes no message without text.
+const NO_TEXT: str = "<empty>"
+
+const REDACTED: str = "[Reasoning redacted]"
+
+const RETENTION_DOCS: str = "https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html"
+
+/// What a model takes (pi `BedrockCompat`).
+@derive(Copy, std.Eq)
+pub struct BedrockCompat {
+    /// Whether it wants its earlier thinking back.
+    pub replays_thinking: bool = true,
+}
+
+// ---------------------------------------------------------------------------
+// The catalog
+// ---------------------------------------------------------------------------
+
+/// Models that take an effort by its name. Bedrock passes one on without a look, so no other gets any.
+const BEDROCK_FLAT_EFFORT: Vec<str> = ["moonshotai.kimi-k3", "zai.glm-5.3"]
+
+/// Fail when their thinking is sent back.
+const BEDROCK_NO_REPLAY: Vec<str> = ["moonshotai.kimi-k3"]
+
+fn bedrock_model(move model: Model, efforts: Vec<LevelWord>) -> Option<Model> {
+    // The first is only served under the names of its regions. The others can't call tools in a stream, or
+    // take no system message.
+    if model.id == "anthropic.claude-opus-5" || model.id.starts_with("ai21.jamba") || model.id.starts_with("mistral.mistral-7b-instruct-v0") {
+        return Option.None
+    }
+    let area = if model.id.starts_with("eu.") { "eu-central-1" } else { "us-east-1" }
+    Option.Some(Model {
+        base_url: bedrock_address(area),
+        thinking_level_map: if names_any(model.id, BEDROCK_FLAT_EFFORT) { efforts.clone() } else { [] },
+        bedrock_compat: BedrockCompat { replays_thinking: !names_any(model.id, BEDROCK_NO_REPLAY) },
+        ..model
+    })
+}
+
+fn bedrock_address(area: str) -> str {
+    "https://${amazon_host("bedrock-runtime", area)}"
+}
+
+/// The region in one of Bedrock's own addresses. Empty for any other address.
+fn bedrock_region(address: str) -> str {
+    let host = std.text.lower(host_name(address))
+    for start in ["bedrock-runtime-fips.", "bedrock-runtime."] {
+        for end in [".amazonaws.com.cn", ".amazonaws.com"] {
+            if host.starts_with(start) && host.ends_with(end) && host.len() > start.len() + end.len() {
+                let area = host[start.len()..host.len() - end.len()].clone()
+                return if area.contains(".") { "" } else { area }
+            }
+        }
+    }
+    ""
+}
+
+/// `https://name:8443/path` has the host `name:8443`.
+fn host_name(address: str) -> str {
+    let from = (address.find("://") catch { NotFound => return "" }) + 3
+    let rest = address[from..].clone()
+    let end = rest.len()
+    for mark in ["/", "?", "#"] {
+        end = std.num.min<u64>(end, rest.find(mark) catch { NotFound => rest.len() })
+    }
+    rest[0..end].clone()
+}
+
+/// The region an ARN names, as in `arn:aws:bedrock:us-west-2:…`.
+fn arn_region(id: str) -> str {
+    let parts = id.split(":")
+    let known = parts.len() > 4 && parts[0] == "arn" && (parts[1] == "aws" || parts[1].starts_with("aws-")) && parts[2] == "bedrock"
+    if known { parts[3].clone() } else { "" }
+}
+
+/// `model` in the region to use: the one in its own name, or else `region`. An address of the user's own stays.
+pub fn on_bedrock(model: Model, area: str) -> Model {
+    let own = arn_region(model.id)
+    let wanted = if own.is_empty() { area.clone() } else { own }
+    if wanted.is_empty() || bedrock_region(model.base_url).is_empty() {
+        return model.clone()
+    }
+    Model { base_url: bedrock_address(wanted), ..model.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// What each model takes
+// ---------------------------------------------------------------------------
+
+/// Whether the id or the name has one of `parts`. A profile of the user's own only has it in its name.
+fn bedrock_names(model: Model, parts: Vec<str>) -> bool {
+    for value in [model.id.clone(), model.name.clone()] {
+        let plain = std.text.lower(value)
+        if names_any(plain, parts) || names_any(dashed(plain), parts) {
+            return true
+        }
+    }
+    false
+}
+
+/// With one dash for each run of spaces, dots, colons and underscores.
+fn dashed(text: str) -> str {
+    let out = ""
+    let gap = false
+    for char in text.chars() {
+        let code: u32 = char
+        let is_gap = code == 32 || code >= 9 && code <= 13 || code == 95 || code == 46 || code == 58
+        if !is_gap {
+            std.text.push_char(mut out, char)
+        } else if !gap {
+            out.push("-")
+        }
+        gap = is_gap
+    }
+    out
+}
+
+fn is_bedrock_claude(model: Model) -> bool {
+    names_any(std.text.lower(model.id), ["anthropic.claude", "anthropic/claude"]) || std.text.lower(model.name).contains("claude")
+}
+
+/// Claude models that decide themselves how much to think.
+const BEDROCK_ADAPTIVE: Vec<str> = ["opus-4-6", "opus-4-7", "opus-4-8", "opus-5", "sonnet-4-6", "sonnet-5", "haiku-5", "fable-5"]
+
+/// Those of them that take `xhigh`, and that can drop thinking the prompt no longer fits.
+const BEDROCK_NEWEST: Vec<str> = ["opus-4-7", "opus-4-8", "opus-5", "sonnet-5", "haiku-5", "fable-5"]
+
+const BEDROCK_CACHES: Vec<str> = ["fable-5", "opus-5", "sonnet-5", "haiku-5", "-4-", "claude-3-7-sonnet", "claude-3-5-haiku"]
+
+fn bedrock_caches(model: Model) -> bool {
+    bedrock_names(model, ["claude"]) && bedrock_names(model, BEDROCK_CACHES)
+}
+
+// ---------------------------------------------------------------------------
+// The request
+// ---------------------------------------------------------------------------
+
+/// An image of a kind Bedrock doesn't take.
+struct UnknownImage {
+    mime_type: str,
+}
+
+const BEDROCK_CACHE_POINT: str = "{\"cachePoint\":{\"type\":\"default\"}}"
+
+fn bedrock_url(model: Model) -> str {
+    with_path(model.base_url, "/model/${aws_encoded(model.id)}/converse-stream")
+}
+
+/// The model's own headers, without those the sign-in is made of.
+fn bedrock_headers(model: Model) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("accept", "application/vnd.amazon.eventstream")]
+    for header in model.headers {
+        let name = std.text.lower(header.0)
+        if !name.starts_with("x-amz-") && name != "authorization" && name != "host" {
+            out = out.filter { other => other.0 != name }
+            out.push((name, header.1.clone()))
+        }
+    }
+    out
+}
+
+/// The JSON body (pi's `commandInput`).
+pub fn build_bedrock_body(model: Model, context: TranscriptContext, options: RequestOptions) -> str fails { UnknownImage } {
+    let sent = collapse_system_messages(context.messages)
+    let cached = !options.one_off && bedrock_caches(model)
+    let limit = model.max_tokens ?? UNKNOWN_MAX_TOKENS
+    let room = fit_answer(model, context.messages, if options.max_tokens > 0 { options.max_tokens } else { limit })
+    let budget: u64 = 0
+    if options.reasoning_effort is .Some(level) && is_bedrock_claude(model) && !bedrock_names(model, BEDROCK_ADAPTIVE) {
+        // The answer needs room beside the thinking.
+        let wanted = messages_budget(level)
+        room = fit_answer(model, context.messages, std.num.min<u64>(room + wanted, limit))
+        budget = std.num.min<u64>(wanted, if room > MIN_ANSWER_TOKENS { room - MIN_ANSWER_TOKENS } else { 0 })
+    }
+    let body = ObjBuilder {}
+    body.set("messages", litellm_json_array(convert_to_bedrock(model, sent, cached)?))
+    if !sent.is_empty() {
+        if sent[0] is Message.System(system) {
+            let prompt = system_message_text(system)
+            if !prompt.is_empty() {
+                let parts = [bedrock_text(prompt)].to_vec()
+                if cached {
+                    parts.push(BEDROCK_CACHE_POINT.clone())
+                }
+                body.set("system", litellm_json_array(parts))
+            }
+        }
+    }
+    let limits = ObjBuilder {}
+    limits.set("maxTokens", litellm_json_number(room))
+    if options.temperature is .Some(value) {
+        limits.set("temperature", litellm_json_float(value))
+    }
+    body.set("inferenceConfig", limits.text())
+    let tools = current_tools(context.messages).map { tool =>
+        "{\"toolSpec\":{\"name\":${litellm_json_string(tool.name)},\"inputSchema\":{\"json\":${tool.parameters.encode()}},\"description\":${litellm_json_string(tool.description)}}}"
+    }
+    if !tools.is_empty() {
+        body.set("toolConfig", "{\"tools\":${litellm_json_array(tools)}}")
+    }
+    let more = bedrock_thinking(model, options, budget)
+    if !more.is_empty() {
+        body.set("additionalModelRequestFields", more)
+    }
+    body.text()
+}
+
+/// How the model is asked to think (pi `buildAdditionalModelRequestFields`), or nothing.
+fn bedrock_thinking(model: Model, options: RequestOptions, budget: u64) -> str {
+    if model.abilities.reasoning != Option.Some(true) {
+        return ""
+    }
+    let level = options.reasoning_effort ?? "off"
+    let entry = level_entry(model, level)
+    let word = match entry { .Some(found) => found.word ?? "", .None => "" }
+    let claude = is_bedrock_claude(model)
+    if !claude && !bedrock_names(model, ["gpt-"]) {
+        // `off` goes too: without a word, Kimi K3.1 thinks as much as it can.
+        return if word.is_empty() { "" } else { "{\"reasoning_effort\":${litellm_json_string(word)}}" }
+    }
+    if level == "off" {
+        return ""
+    }
+    if !claude {
+        let plain = if level == "minimal" { "low" } else { level.clone() }
+        if bedrock_names(model, ["gpt-oss"]) {
+            return "{\"reasoning_effort\":\"${if plain == "xhigh" || plain == "max" { "high" } else { plain }}\"}"
+        }
+        return "{\"reasoning\":{\"effort\":${litellm_json_string(if word.is_empty() { plain } else { word })}}}"
+    }
+    // AWS's cloud for the US government refuses these two.
+    let id = std.text.lower(model.id)
+    let government = bedrock_region(model.base_url).starts_with("us-gov-") || id.starts_with("us-gov.") || id.starts_with("arn:aws-us-gov:")
+    let display = if government { "" } else { ",\"display\":\"summarized\"" }
+    if !bedrock_names(model, BEDROCK_ADAPTIVE) {
+        return "{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":${budget}${display}},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}"
+    }
+    let newest = bedrock_names(model, BEDROCK_NEWEST)
+    let effort = if level == "xhigh" && newest { "xhigh" } else { messages_effort(model, level) }
+    let (binding, beta) = if newest && !government {
+        (",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}", ",\"anthropic_beta\":[\"thinking-binding-controls-2026-08-01\"]")
+    } else {
+        ("", "")
+    }
+    "{\"thinking\":{\"type\":\"adaptive\"${display}${binding}},\"output_config\":{\"effort\":${litellm_json_string(effort)}}${beta}}"
+}
+
+fn bedrock_text(text: str) -> str {
+    "{\"text\":${litellm_json_string(text)}}"
+}
+
+/// Texts and images, without the blank texts.
+fn bedrock_parts(blocks: Vec<UserBlock>) -> Vec<str> fails { UnknownImage } {
+    let out: Vec<str> = []
+    for block in blocks {
+        match block {
+            .Text { text } => {
+                if !text.trim().is_empty() {
+                    out.push(bedrock_text(text))
+                }
+            }
+            .Image { data, mime_type } => {
+                let format = match mime_type {
+                    "image/jpeg" | "image/jpg" => "jpeg",
+                    "image/png" => "png",
+                    "image/gif" => "gif",
+                    "image/webp" => "webp",
+                    _ => fail UnknownImage { mime_type: mime_type.clone() },
+                }
+                out.push("{\"image\":{\"format\":\"${format}\",\"source\":{\"bytes\":${litellm_json_string(data)}}}}")
+            }
+        }
+    }
+    out
+}
+
+fn or_no_text(move parts: Vec<str>) -> Vec<str> {
+    if parts.is_empty() {
+        parts.push(bedrock_text(NO_TEXT))
+    }
+    parts
+}
+
+/// The conversation without its prompt (pi `convertMessages`).
+fn convert_to_bedrock(model: Model, messages: Vec<Message>, cached: bool) -> Vec<str> fails { UnknownImage } {
+    let out: Vec<MessageParts> = []
+    // Results in a row go back as one message. Claude takes only text in a failed one, so its images come
+    // after all of them.
+    let results: Vec<str> = []
+    let images: Vec<str> = []
+    let claude = is_bedrock_claude(model)
+    for message in transform_messages(messages, model, { id, _ => messages_safe_id(id) }) {
+        if !(message is Message.ToolResult(_)) {
+            push_results(mut out, mut results, mut images)
+        }
+        match message {
+            .System(_) => (),
+            .User(user) => {
+                let parts = match user.content {
+                    .Plain { text } => bedrock_parts([UserBlock.Text { text: text.clone() }])?,
+                    .Blocks { blocks } => bedrock_parts(blocks)?,
+                }
+                out.push(MessageParts { role: "user", parts: or_no_text(parts) })
+            }
+            .Assistant(reply) => {
+                let parts = bedrock_reply(model, reply.content)
+                if !parts.is_empty() {
+                    out.push(MessageParts { role: "assistant", parts })
+                }
+            }
+            .ToolResult(result) => {
+                let content = result.content.clone()
+                if claude && result.is_error && content.any({ block => block is UserBlock.Image { .. } }) {
+                    images.push(bedrock_text("Images from the error result of tool call ${result.tool_call_id} (${result.tool_name}):"))
+                    for part in bedrock_parts(content.filter { block => block is UserBlock.Image { .. } })? {
+                        images.push(part.clone())
+                    }
+                    content = note_images(content, "(image attached after the tool results)")
+                }
+                let parts = or_no_text(bedrock_parts(content)?)
+                results.push("{\"toolResult\":{\"toolUseId\":${litellm_json_string(result.tool_call_id)},\"content\":${litellm_json_array(parts)},\"status\":\"${if result.is_error { "error" } else { "success" }}\"}}")
+            }
+        }
+    }
+    push_results(mut out, mut results, mut images)
+    let count = out.len()
+    if cached && count > 0 && out[count - 1].role == "user" {
+        out[count - 1].parts.push(BEDROCK_CACHE_POINT.clone())
+    }
+    out.map { one => "{\"role\":\"${one.role}\",\"content\":${litellm_json_array(one.parts)}}" }
+}
+
+fn bedrock_reply(model: Model, content: Vec<AssistantContent>) -> Vec<str> {
+    let out: Vec<str> = []
+    for block in content {
+        match block {
+            .Text { text, .. } => {
+                if !text.trim().is_empty() {
+                    out.push(bedrock_text(text))
+                }
+            }
+            .Thinking { thinking, signature, redacted } => {
+                if !model.bedrock_compat.replays_thinking {
+                    continue
+                }
+                let proof = signature ?? ""
+                if redacted {
+                    // A chat edited by hand can hold something else.
+                    let secret = std.enc.base64_decode_vec(proof, std.enc.Base64.Standard) catch { std.Malformed { .. } => [] }
+                    if !secret.is_empty() {
+                        out.push("{\"reasoningContent\":{\"redactedContent\":${litellm_json_string(proof)}}}")
+                    }
+                } else if thinking.trim().is_empty() {
+                    continue
+                } else if !is_bedrock_claude(model) {
+                    out.push("{\"reasoningContent\":{\"reasoningText\":${bedrock_text(thinking)}}}")
+                } else if proof.trim().is_empty() {
+                    // Cut off before its signature came. Claude would refuse it as thinking.
+                    out.push(bedrock_text(thinking))
+                } else {
+                    out.push("{\"reasoningContent\":{\"reasoningText\":{\"text\":${litellm_json_string(thinking)},\"signature\":${litellm_json_string(proof)}}}}")
+                }
+            }
+            .ToolCall { id, name, arguments, .. } => {
+                let given = if arguments.is_object() { without_unnamed(arguments) } else { "{}" }
+                out.push("{\"toolUse\":{\"toolUseId\":${litellm_json_string(id)},\"name\":${litellm_json_string(name)},\"input\":${given}}}")
+            }
+        }
+    }
+    out
+}
+
+/// `value` as JSON, without the entries that have an empty name. Bedrock refuses those.
+fn without_unnamed(value: std.json.Value) -> str {
+    if value.is_array() {
+        return litellm_json_array(litellm_list_items(value).map { item => without_unnamed(item) })
+    }
+    let .Object { keys, .. } = value else { return value.encode() }
+    let out = ObjBuilder {}
+    for i in 0..value.len() {
+        if !keys[i].is_empty() {
+            out.set(keys[i], without_unnamed(inside(value, keys[i])))
+        }
+    }
+    out.text()
+}
+
+// ---------------------------------------------------------------------------
+// The stream
+// ---------------------------------------------------------------------------
+
+/// What Pi says before each kind of failure. Retries and the check for a full context go by these words.
+fn bedrock_trouble(kind: str) -> str {
+    match std.text.lower(kind) {
+        "internalserverexception" => "Internal server error",
+        "modelstreamerrorexception" => "Model stream error",
+        "validationexception" => "Validation error",
+        "throttlingexception" => "Throttling error",
+        "serviceunavailableexception" => "Service unavailable",
+        _ => kind.clone(),
+    }
+}
+
+fn with_retention_hint(text: str) -> str {
+    if std.text.lower(text).contains("data retention mode") {
+        "$text See $RETENTION_DOCS for supported data retention modes."
+    } else {
+        text.clone()
+    }
+}
+
+/// Takes one event. False ends the stream.
+fn StreamState.consume_bedrock_event(mut state: StreamState, event: http.SseEvent) -> bool {
+    let said = std.json.Value.parse(event.data) catch {
+        std.json.Bad { .. } => {
+            state.failure = Option.Some("Invalid JSON in a stream event: ${event.data}")
+            return false
+        },
+    }
+    if event.event == AWS_EXCEPTION {
+        let why = litellm_string_field(said, "message")
+        state.failure = Option.Some("${bedrock_trouble(event.id)}: ${if why.is_empty() { event.data } else { why }}")
+        return false
+    }
+    if event.event == "messageStart" && litellm_string_field(said, "role") != "assistant" {
+        state.failure = Option.Some("Unexpected assistant message start but got user message start instead")
+        return false
+    }
+    if !state.started {
+        state.started = true
+        let partial = state.partial()
+        state.events.push(AssistantEvent.Start { partial })
+    }
+    let slot = litellm_u64_field(said, "contentBlockIndex")
+    match event.event {
+        "contentBlockStart" => {
+            let call = inside(inside(said, "start"), "toolUse")
+            if call.is_object() {
+                let (id, name) = (litellm_string_field(call, "toolUseId"), litellm_string_field(call, "name"))
+                state.events.push(AssistantEvent.ToolcallStart { content_index: state.blocks.len(), id: id.clone(), name: name.clone() })
+                state.blocks.push(Block { kind: "toolCall", id, name, args: litellm_empty_object(), stream_index: Option.Some(slot) })
+            }
+        }
+        "contentBlockDelta" => state.grow_bedrock(slot, inside(said, "delta")),
+        "contentBlockStop" => {
+            if state.open_block_at(slot) is .Some(at) {
+                state.seal_bedrock(at)
+                state.finish_block(at)
+                state.blocks[at].stream_index = Option.None
+            }
+        }
+        "messageStop" => {
+            let reason = litellm_string_field(said, "stopReason")
+            state.raw_stop_reason = Option.Some(reason.clone())
+            state.stop_reason = match reason {
+                "end_turn" | "stop_sequence" => StopReason.Stop,
+                "max_tokens" | "model_context_window_exceeded" => StopReason.Length,
+                "tool_use" => StopReason.ToolUse,
+                _ => StopReason.Error,
+            }
+            state.error_message = if state.stop_reason == StopReason.Error { Option.Some("Provider stopped with: $reason") } else { Option.None }
+        }
+        "metadata" => state.take_bedrock_usage(inside(said, "usage")),
+        _ => (),
+    }
+    true
+}
+
+fn StreamState.grow_bedrock(mut state: StreamState, slot: u64, delta: std.json.Value) {
+    let found = state.open_block_at(slot)
+    let (words, call, thought) = (inside(delta, "text"), inside(delta, "toolUse"), inside(delta, "reasoningContent"))
+    if words.as_str() is .Some(text) {
+        // Bedrock doesn't announce text.
+        let at = found ?? state.blocks.len()
+        if found.is_none() {
+            state.blocks.push(Block { kind: "text", stream_index: Option.Some(slot) })
+            state.events.push(AssistantEvent.TextStart { content_index: at })
+        }
+        if state.blocks[at].kind == "text" {
+            state.blocks[at].text.push(text)
+            state.events.push(AssistantEvent.TextDelta { content_index: at, delta: text.clone() })
+        }
+    } else if call.is_object() {
+        if found is .Some(at) && state.blocks[at].kind == "toolCall" {
+            let piece = litellm_string_field(call, "input")
+            state.blocks[at].args_text.push(piece)
+            state.events.push(AssistantEvent.ToolcallDelta { content_index: at, delta: piece, identity: Option.None })
+        }
+    } else if thought.is_object() {
+        let at = found ?? state.blocks.len()
+        let secret = litellm_string_field(thought, "redactedContent")
+        if found.is_none() {
+            let signature = Option.Some("")
+            state.blocks.push(Block { kind: "thinking", signature: signature.clone(), stream_index: Option.Some(slot) })
+            state.events.push(AssistantEvent.ThinkingStart { content_index: at, signature, redacted: !secret.is_empty() })
+        }
+        if state.blocks[at].kind != "thinking" {
+            return
+        }
+        state.think_bedrock(at, litellm_string_field(thought, "text"))
+        if !state.blocks[at].redacted {
+            state.blocks[at].signature = Option.Some("${state.blocks[at].signature ?? ""}${litellm_string_field(thought, "signature")}")
+        }
+        if !secret.is_empty() {
+            if !state.blocks[at].redacted {
+                state.blocks[at].redacted = true
+                state.blocks[at].signature = Option.Some("")
+                state.think_bedrock(at, REDACTED)
+            }
+            // Each piece is base64 of its own, so they're put together at the end.
+            state.blocks[at].args_text.push("$secret ")
+        }
+    }
+}
+
+fn StreamState.think_bedrock(mut state: StreamState, at: u64, delta: str) {
+    if !delta.is_empty() {
+        state.blocks[at].text.push(delta)
+        state.events.push(AssistantEvent.ThinkingDelta { content_index: at, delta: delta.clone() })
+    }
+}
+
+/// Puts the pieces of hidden thinking together, for the next request to send back.
+fn StreamState.seal_bedrock(mut state: StreamState, at: u64) {
+    if !state.blocks[at].redacted || state.blocks[at].args_text.is_empty() {
+        return
+    }
+    let whole: Vec<u8> = []
+    for piece in state.blocks[at].args_text.split(" ") {
+        whole.append_cloned(std.enc.base64_decode_vec(piece, std.enc.Base64.Standard) catch { std.Malformed { .. } => [] })
+    }
+    state.blocks[at].args_text = ""
+    state.blocks[at].signature = Option.Some(std.enc.base64_str(whole.view_of(), std.enc.Base64.Standard))
+}
+
+fn StreamState.take_bedrock_usage(mut state: StreamState, raw: std.json.Value) {
+    if !raw.is_object() {
+        return
+    }
+    let details = inside(raw, "cacheDetails")
+    let long: u64 = 0
+    for detail in litellm_list_items(details) {
+        if litellm_string_field(detail, "ttl") == "1h" {
+            long += litellm_u64_field(detail, "inputTokens")
+        }
+    }
+    let (input, output, total) = (litellm_u64_field(raw, "inputTokens"), litellm_u64_field(raw, "outputTokens"), litellm_u64_field(raw, "totalTokens"))
+    let usage = Usage {
+        input,
+        output,
+        cache_read: litellm_u64_field(raw, "cacheReadInputTokens"),
+        cache_write: litellm_u64_field(raw, "cacheWriteInputTokens"),
+        cache_write_1h: if details.is_array() { Option.Some(long) } else { Option.None },
+        total_tokens: if total > 0 { total } else { input + output },
+    }
+    state.set_usage(Usage { cost: calculate_cost(state.request_model, usage), ..usage })
+}
+
+fn StreamState.push_bedrock_event(mut state: StreamState, event: http.SseEvent) -> ChunkOutcome {
+    let keep = state.consume_bedrock_event(event)
+    ChunkOutcome { events: state.take_events(), keep }
+}
+
+/// The end of the stream: the last event says how it went.
+fn StreamState.finish_bedrock(mut state: StreamState, outcome: WireOutcome, aborted: bool) -> Settled {
+    for at in 0..state.blocks.len() {
+        state.seal_bedrock(at)
+    }
+    let trouble: Option<str> = if outcome.failure is .Some(why) {
+        let kind = match outcome.status {
+            400 => "Validation error: ",
+            429 => "Throttling error: ",
+            500 => "Internal server error: ",
+            503 => "Service unavailable: ",
+            _ => "",
+        }
+        Option.Some("$kind$why")
+    } else if outcome.status < 200 || outcome.status >= 300 {
+        Option.Some("HTTP ${outcome.status} from the provider")
+    } else if state.failure.is_some() {
+        state.failure.clone()
+    } else if state.stop_reason == StopReason.Pending {
+        Option.Some("Bedrock stream ended without a stop reason")
+    } else if state.stop_reason == StopReason.Error {
+        state.error_message.clone()
+    } else if state.stop_reason != StopReason.Length && state.blocks.any({ block => block.kind == "toolCall" && !block.complete }) {
+        // Pi hands the call over with the arguments it has. They may not be all of them, so it must not run.
+        Option.Some("Bedrock stream ended without finishing a tool call")
+    } else {
+        Option.None
+    }
+    if aborted {
+        state.abort_event()
+    } else if trouble is .Some(text) {
+        state.fail_event(with_retention_hint(text))
+    } else {
+        state.read_cut_off_calls()
+        let message = state.partial()
+        state.events.push(AssistantEvent.Done { reason: message.stop_reason.clone(), message })
+    }
+    Settled { message: state.partial(), tail: state.take_events() }
+}
+
+/// What to send, or why nothing can be.
+fn bedrock_request(model: Model, context: TranscriptContext, options: RequestOptions) -> Result<WireRequest, str> {
+    if options.api_key.is_empty() {
+        return Result.Err("No API key for provider: ${model.provider}")
+    }
+    let body = build_bedrock_body(model, context, options) catch {
+        UnknownImage { mime_type } => return Result.Err("Unknown image type: $mime_type"),
+    }
+    let signed = options.api_key == AWS_LOGIN
+    Result.Ok(WireRequest {
+        url: bedrock_url(model),
+        body,
+        api_key: if signed { "" } else { options.api_key.clone() },
+        headers: bedrock_headers(model),
+        allow_http: options.allow_http,
+        allow_private_ips: options.allow_private_ips,
+        aws_region: if signed { Option.Some(bedrock_region(model.base_url)) } else { Option.None },
+    })
+}
+
+/// Streams one reply from Bedrock: every event goes into `events` as it happens, and the final message
+/// comes back.
+pub fn stream_bedrock(
+    model: Model,
+    context: TranscriptContext,
+    options: RequestOptions,
+    events: std.sync.Sink<AssistantEvent>,
+) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    let state = std.sync.Shared.new_mutex(StreamState {
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        request_model: model.clone(),
+        timestamp: std.time.wall_ns() / 1_000_000,
+    })
+    let outcome = if options.is_cancelled() {
+        WireOutcome {}
+    } else {
+        match bedrock_request(model, context, options) {
+            .Err(why) => WireOutcome { failure: Option.Some(why.clone()) },
+            .Ok(request) => Wire.send(request, |event: http.SseEvent| -> bool {
+                let produced = state.with_mutex { current => current.push_bedrock_event(event) }
+                for one in produced.events {
+                    let _ = events.try_send(one.clone())
+                }
+                produced.keep && !options.is_cancelled()
+            }),
+        }
+    }
+    let aborted = options.is_cancelled()
+    let settled = state.with_mutex { current => current.finish_bedrock(outcome, aborted) }
+    for one in settled.tail {
+        let _ = events.try_send(one.clone())
+    }
+    std.sync.Shared.release_mutex(move state)
+    settled.message
+}

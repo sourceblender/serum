@@ -17,8 +17,19 @@ pub struct ChatArgs {
     pub no_session: bool,
 }
 
+enum ChatCommand {
+    Prompt(str),
+    OpenTree,
+    Navigate { id: str, leaving: Leaving },
+    Label { id: str, text: Option<str> },
+}
+
 enum ChatEvent {
     Talk(TalkEvent),
+    TreeReady(serum.sessions.TreeView),
+    TreeMoved { messages: Vec<serum.ai.Message>, draft: Option<str> },
+    TreeLabeled { id: str, label: Option<serum.sessions.Label> },
+    TreeFailed(str),
     Close,
 }
 
@@ -31,6 +42,7 @@ layer Show.Screen(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker): Show
 
 struct ChatScreen {
     transcript: ChatTranscript = ChatTranscript {},
+    tree: Option<TreeScreen> = .None,
     editing: bool = false,
     notice: str = "",
     prompt: tui.TextInputState = tui.TextInputState.multiline(),
@@ -57,6 +69,14 @@ fn append_chat_lines(mut lines: Vec<str>, text: str, width: u64) {
 }
 
 fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
+    if screen.editing && screen.tree.is_some() {
+        let panel = std.mem.replace(mut screen.tree, .None)
+        if move panel is .Some(tree) {
+            draw_tree(mut tree, screen.notice, mut view)
+            screen.tree = .Some(move tree)
+        }
+        return
+    }
     let cols = view.width().to_u64()
     let width = if cols > 2 { cols - 2 } else { 1u64 }
     let rows = view.height().to_u64()
@@ -117,18 +137,24 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     }
 }
 
-fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<str>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
+fn start_chat_command(command: ChatCommand, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> bool {
     let previous = active.with_mutex { slot => std.mem.replace(mut slot, .Some(std.tasks.CancelSource.new())) }
     if move previous is .Some(open) { std.tasks.CancelSource.close(move open) }
-    if prompts.try_send(text.clone()).is_ok() {
-        screen.prompt = tui.TextInputState.multiline()
+    if prompts.try_send(command.clone()).is_ok() { return true }
+    release_chat(active)
+    false
+}
+
+fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
+    let tree = text == "/tree"
+    let command = if tree { ChatCommand.OpenTree } else { ChatCommand.Prompt(text.clone()) }
+    if start_chat_command(command, prompts, active) {
+        if !tree { screen.prompt.clear() }
         screen.last_editor_interrupt = .None
         screen.lines_back = 0
-        screen.notice = ""
+        screen.notice = if tree { "Opening session tree…" } else { "" }
         screen.editing = false
-        screen.transcript.running = true
-    } else {
-        release_chat(active)
+        screen.transcript.running = !tree
     }
 }
 
@@ -164,8 +190,105 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, active: std.sync.Sha
     }
 }
 
+fn reset_transcript(mut screen: ChatScreen, messages: Vec<serum.ai.Message>) {
+    screen.transcript = ChatTranscript {}
+    screen.lines_back = 0
+    screen.available_back = 0
+    for message in messages {
+        screen.transcript.apply(serum.agent.AgentEvent.MessageEnd { message: message.clone() })
+    }
+}
+
+fn finish_tree_command(mut screen: ChatScreen, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
+    release_chat(active)
+    screen.editing = true
+    screen.transcript.running = false
+    screen.notice = ""
+}
+
+fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
+    match move event {
+        ChatEvent.Talk(said) => show_chat(mut screen, move said, active),
+        ChatEvent.TreeReady(view) => {
+            finish_tree_command(mut screen, active)
+            if screen.prompt.text().trim() == "/tree" { screen.prompt.clear() }
+            if view.len() == 0 {
+                screen.notice = "No entries in session"
+            } else {
+                screen.tree = .Some(TreeScreen { view })
+            }
+        },
+        ChatEvent.TreeMoved { messages, draft } => {
+            finish_tree_command(mut screen, active)
+            screen.tree = .None
+            reset_transcript(mut screen, messages)
+            if draft is .Some(text) && screen.prompt.text().trim().is_empty() {
+                screen.prompt.set_text(text.clone())
+            }
+            screen.notice = "Navigated to selected point"
+        },
+        ChatEvent.TreeLabeled { id, label } => {
+            finish_tree_command(mut screen, active)
+            let panel = std.mem.replace(mut screen.tree, .None)
+            if move panel is .Some(tree) {
+                tree.view.relabel(id, label)
+                screen.tree = .Some(move tree)
+            }
+        },
+        ChatEvent.TreeFailed(message) => {
+            finish_tree_command(mut screen, active)
+            let panel = std.mem.replace(mut screen.tree, .None)
+            if move panel is .Some(tree) {
+                tree.mode = .Rows
+                screen.tree = .Some(move tree)
+            }
+            screen.notice = message.clone()
+        },
+        ChatEvent.Close => return .Quit,
+    }
+    .Redraw
+}
+
+fn copy_tree_text(text: str) -> str needs { std.sys.Env, std.sys.Stdio } {
+    let caps = terminal.caps_from_env()
+    if !caps.can_write_clipboard() { return "This terminal does not support clipboard copy" }
+    let encoded = std.bytes.Bytes.new()
+    if !terminal.write_clipboard_target(mut encoded, .Clipboard, std.bytes.of_str(text).view_of(), caps.mux) {
+        return "Could not copy this entry"
+    }
+    try {
+        if std.sys.Stdio.write_out_or_broken_pipe(encoded.view_of())? { "Sent selected entry to terminal clipboard" } else { "Could not copy this entry" }
+    } catch { std.sys.IoError { .. } => "Could not copy this entry" }
+}
+
+fn tree_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action needs { std.sys.Env, std.sys.Stdio } {
+    let panel = std.mem.replace(mut screen.tree, .None)
+    let .Some(tree) = move panel else { return .None }
+    screen.notice = ""
+    match edit_tree(mut tree, event, input) {
+        .Close => return .Redraw,
+        .Stay => (),
+        .Copy(text) => screen.notice = copy_tree_text(text),
+        .Navigate { id, leaving } => {
+            let summarizes = leaving.summarize
+            if start_chat_command(ChatCommand.Navigate { id, leaving }, prompts, active) {
+                screen.editing = false
+                screen.notice = if summarizes { "Summarizing branch…" } else { "Opening selected point…" }
+            }
+        },
+        .Label { id, text } => {
+            if start_chat_command(ChatCommand.Label { id, text }, prompts, active) {
+                screen.editing = false
+                screen.notice = "Saving branch label…"
+            }
+        },
+    }
+    screen.tree = .Some(move tree)
+    .Redraw
+}
+
 /// Submit and backslash-newline behavior adapted from pi-blood's editor.blood at 29ad5c4.
-fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<str>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action needs { std.sys.Clock } {
+fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action needs { std.sys.Clock } {
     if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
         let now = std.sys.Clock.now()
         if screen.last_editor_interrupt is .Some(last) && now - last < 500_000_000 {
@@ -259,7 +382,37 @@ fn watch_chat(
     interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) } ?? 0
 }
 
-fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<str>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { Show, serum.ai.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+fn send_chat_event(event: ChatEvent, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker) needs { terminal.TermWakeSys } {
+    let _ = output.try_send(event.clone())
+    let _ = waker.wake()
+}
+
+fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> ChatEvent needs { Show, serum.ai.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    match command {
+        .OpenTree => .TreeReady(serum.sessions.tree_view(talk.record.session, .Default, .None, talk.place.home)),
+        .Navigate { id, leaving } => try {
+            let plan = talk.record.session.plan_move(id)?
+            if plan.stays {
+                ChatEvent.TreeFailed("Already at this point")
+            } else {
+                let moved = talk.go_to(id, leaving, mut interrupt)?
+                ChatEvent.TreeMoved { messages: model_messages(talk.record.session.context().messages), draft: moved.text }
+            }
+        } catch {
+            NoSummary { message, stopped } => .TreeFailed(if stopped { "Branch summarization cancelled" } else { message }),
+            serum.sessions.SessionError { message } => .TreeFailed(message),
+        },
+        .Label { id, text } => try {
+            let _ = talk.record.session.set_label(id, text)?
+            ChatEvent.TreeLabeled { id: id.clone(), label: talk.record.session.label(id) }
+        } catch {
+            serum.sessions.SessionError { message } => .TreeFailed(message),
+        },
+        _ => .TreeFailed("Unknown tree command"),
+    }
+}
+
+fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { serum.extensions.Engine, Show, serum.ai.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
     talk.start()
     loop {
         let next = try { Option.Some(prompts.recv()?) } catch { std.sync.ChannelClosed => .None }
@@ -276,12 +429,16 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<str>, active: std.sync
                 continue
             },
         }
-        let _ = talk.submit(prompt, mut interrupt)
+        if prompt is .Prompt(text) {
+            talk.submit(text, mut interrupt)
+        } else {
+            send_chat_event(talk_tree(mut talk, prompt, mut interrupt), output, waker)
+        }
         let _ = interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) }
     }
 }
 
-pub fn terminal_chat(args: ChatArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
+pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
     let talk = open_talk(RunOptions {
         overrides: LiteLLMConfig { allow_http: args.allow_http, allow_private_ips: args.allow_private },
         session: SessionAsk { continue_last: args.continue_last, open: args.session.clone(), unsaved: args.no_session },
@@ -298,7 +455,7 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, s
     defer terminal.WakeChannel.close(move wake)
     if !wake.is_open() { return 1 }
     let inbox = std.sync.Channel.unbounded<ChatEvent>()
-    let prompts = std.sync.Channel.unbounded<str>()
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
     let prompt_sink = prompts.sink()
     let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
     let ready = std.sync.Channel.unbounded<bool>()
@@ -306,9 +463,7 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, s
     let inbox_sink = inbox.sink()
     let waker = wake.waker()
     let state = ChatScreen { editing: true, notice: std.text.join(talk.warnings, " · ") }
-    for message in model_messages(talk.record.session.context().messages) {
-        state.transcript.apply(serum.agent.AgentEvent.MessageEnd { message: message.clone() })
-    }
+    reset_transcript(mut state, model_messages(talk.record.session.context().messages))
     let status = scope {
         let watcher = fork {
             let output = inbox_sink.share()
@@ -325,23 +480,18 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, s
                 let output = inbox_sink.share()
                 provide { Show.Screen(output, waker) } {
                     let conversation = talk.clone()
-                    chat_prompts(mut conversation, prompts, active)
+                    chat_prompts(mut conversation, prompts, output, waker, active)
                 }
                 std.sync.Sink.release(move output)
             }
         }
         let result = tui.run(mut runtime, mut state, display, wake, inbox,
             { mut screen, mut view => draw_chat(mut screen, mut view) },
-            { mut screen, move event =>
-                match move event {
-                    ChatEvent.Talk(said) => {
-                        show_chat(mut screen, move said, active)
-                        tui.Action.Redraw
-                    },
-                    ChatEvent.Close => tui.Action.Quit,
-                }
-            },
+            { mut screen, move event => show_tree_event(mut screen, move event, active) },
             { mut screen, event, input =>
+                if screen.editing && screen.tree.is_some() {
+                    return tree_chat_key(mut screen, event, input, prompt_sink, active)
+                }
                 let scroll = chat_key(mut screen, event)
                 if scroll is .Redraw { return scroll }
                 if screen.editing { return edit_prompt(mut screen, event, input, prompt_sink, active) }
@@ -399,7 +549,7 @@ test "terminal transcript follows the last line, keeps its status, and scrolls b
 test "terminal prompt edits multiline text and only submits a nonblank draft" {
     provide { std.sys.Clock.Test } {
         let screen = ChatScreen { editing: true }
-        let prompts = std.sync.Channel.unbounded<str>()
+        let prompts = std.sync.Channel.unbounded<ChatCommand>()
         let sink = prompts.sink()
         let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
         defer std.sync.Shared.release_mutex_with(move active, |move source| {
@@ -429,8 +579,25 @@ test "terminal prompt edits multiline text and only submits a nonblank draft" {
         let _ = edit_prompt(mut screen, enter, [], sink, active)
         assert !screen.editing && screen.transcript.running
         std.sync.Channel.close(prompts)
-        assert prompts.recv()? == "q\nsecond\n    indented\nthird\nfourth"
+        let .Prompt(sent) = prompts.recv()? else { fail std.Malformed { at: 0 } }
+        assert sent == "q\nsecond\n    indented\nthird\nfourth"
         release_chat(active)
 
     }
+}
+
+test "tree navigation restores a prompt only when it can replace an empty draft" {
+    let screen = ChatScreen { editing: true }
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    screen.prompt.set_text("draft to keep")
+    let _ = show_tree_event(mut screen, ChatEvent.TreeFailed("Branch summarization cancelled"), active)
+    assert screen.prompt.text() == "draft to keep"
+    let _ = show_tree_event(mut screen, ChatEvent.TreeMoved { messages: [], draft: .Some("older prompt") }, active)
+    assert screen.prompt.text() == "draft to keep"
+    screen.prompt.clear()
+    let _ = show_tree_event(mut screen, ChatEvent.TreeMoved { messages: [], draft: .Some("older prompt") }, active)
+    assert screen.prompt.text() == "older prompt"
 }

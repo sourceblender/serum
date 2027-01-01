@@ -26,9 +26,16 @@ nothing has been released yet, so everything is under "Unreleased", including us
   again when a request was refused for its length.
 - Commands the model runs can read `SERUM_SESSION_ID`, `SERUM_SESSION_FILE`, `SERUM_PROVIDER`,
   `SERUM_MODEL` and `SERUM_REASONING_LEVEL`.
+- The model gets a system prompt: what Serum is, its tools and their rules, and your `AGENTS.md` or `CLAUDE.md`
+  files. `--system-prompt`, `--append-system-prompt`, `--no-context-files`, `SYSTEM.md` and `APPEND_SYSTEM.md`
+  change it.
 - `serum run` tells the model of the skills in `~/.serum/agent/skills` and `~/.agents/skills`, and
   `/skill:name` puts one in the prompt. `/name` becomes the text of `~/.serum/agent/prompts/name.md`.
   `--skill` and `--prompt-template` load others; `--no-skills` and `--no-prompt-templates` leave yours out.
+- `serum run --extension` loads a Pi extension written in TypeScript, without Node. It can add tools,
+  watch what happens, block or change tool calls, change their results and what the model is
+  sent, run programs, add `/commands`, and read the conversation and keep
+  notes in it.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
 - Built-in tools: `read`, `bash`, `edit` and `write` by default, plus `grep`, `find`
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.

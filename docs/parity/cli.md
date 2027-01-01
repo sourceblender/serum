@@ -110,11 +110,11 @@ See [README.md](README.md) for how to read and update a row.
 | C80 | todo | `--agent-dir <dir>` replaces ~/.pi/agent for this run and its child processes, above PI_CODING_AGENT_DIR, in any position including before subcommands. | cli.md:80 | ca/agent-dir-arg | The last one wins and a missing value is reported |
 | C81 | matched | `--no-session` keeps the session in memory only. | cli.md:80 | ca/args | `--no-session saves nothing` |
 | C82 | matched | `-n`, `--name <name>` sets the session display name, trims it and rejects an empty one. | cli.md:80 | ca/args, ca/startup-session-name | `a run is saved, and --continue sends it back with the new prompt` |
-| C83 | todo | `-t`, `--tools <list>` replaces the default tools with an allowlist of names or `*` patterns, covering built-in, extension and custom tools. | cli.md:115 | ca/args, ca/default-tools-setting, ca/suite/regressions/2835-tools-allowlist-filters-extension-tools, ca/suite/regressions/5109-exclude-tools | Built-ins verified in one-shot CLI runs. Extension and custom tools are pending. |
+| C83 | matched | `-t`, `--tools <list>` replaces the default tools with an allowlist of names or `*` patterns, covering built-in, extension and custom tools. | cli.md:115 | ca/args, ca/default-tools-setting, ca/suite/regressions/2835-tools-allowlist-filters-extension-tools, ca/suite/regressions/5109-exclude-tools | Serum: `an extension's tools are on unless they are left out, and replace built-in ones` |
 | C84 | matched | `--tools` with only `+name` and `-name` entries adds to or removes from the defaults, and rejects patterns or a mix with plain names. | cli.md:115 | ca/args, ca/default-tools-setting | Serum tool selection tests and a side-by-side run verify these rules against the built-in defaults. |
 | C85 | todo | `--tools` keeps MCP tools unless an entry starts with `mcp__`, and then filters them, resource tools included. | cli.md:115 | - | - |
 | C86 | todo | `-xt`, `--exclude-tools <list>` disables names or patterns after every other tool option, MCP tools included. | cli.md:115 | ca/args, ca/suite/regressions/5109-exclude-tools | Built-in exclusions verified in one-shot CLI runs. MCP integration is pending. |
-| C87 | todo | `-nbt`, `--no-builtin-tools` disables default built-in tools but keeps extension and custom tools. | cli.md:115 | ca/args, ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | Built-in selection verified. The extension and custom tool cases are pending. |
+| C87 | matched | `-nbt`, `--no-builtin-tools` disables default built-in tools but keeps extension and custom tools. | cli.md:115 | ca/args, ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | Serum: `an extension's tools are on unless they are left out, and replace built-in ones` |
 | C88 | todo | `-nt`, `--no-tools` starts with every built-in, extension, custom and MCP tool disabled. | cli.md:115 | ca/args, ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools | Built-in selection verified. Extension, custom and MCP tools are pending. |
 | C89 | todo | Enables read, bash, edit and write by default, with powershell, grep, find and ls available on request. | cli.md:115 | ca/default-tools-setting | powershell is for Windows |
 | C90 | todo | `codemode` can be enabled per session with `--tools +codemode` or for all sessions with `"defaultTools": ["+codemode"]`. | cli.md:162 | ca/default-tools-setting | - |
@@ -130,9 +130,9 @@ See [README.md](README.md) for how to read and update a row.
 | C100 | todo | `--theme <path>` loads a theme file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |
 | C101 | todo | `--use-theme <name[/name]>` sets the initial interactive theme for this run without saving it. | cli.md:190 | ca/args, ca/theme-controller | - |
 | C102 | todo | `--no-themes` disables discovered and configured themes while --theme paths still load. | cli.md:190 | ca/args | Test covers parsing only |
-| C103 | todo | `-nc`, `--no-context-files` disables AGENTS.md and CLAUDE.md discovery. | cli.md:190 | ca/args, ca/resource-loader | - |
-| C104 | todo | `--system-prompt <text or path>` replaces the default system prompt with text or a file's contents. | cli.md:225 | ca/args, ca/resource-loader | - |
-| C105 | todo | `--append-system-prompt <text or path>` appends text or a file to the system prompt and can repeat. | cli.md:225 | ca/args, ca/resource-loader | - |
+| C103 | matched | `-nc`, `--no-context-files` disables AGENTS.md and CLAUDE.md discovery. | cli.md:190 | ca/args, ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
+| C104 | matched | `--system-prompt <text or path>` replaces the default system prompt with text or a file's contents. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
+| C105 | matched | `--append-system-prompt <text or path>` appends text or a file to the system prompt and can repeat. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
 | C106 | todo | `--tui-mode <mode>` selects fullscreen (default) or regular and rejects other values. | cli.md:225, usage.md:84 | ca/args, ca/interactive-tui | - |
 | C107 | todo | `--verbose` shows full startup information, overriding quietStartup. | cli.md:225 | ca/args, ca/interactive-mode-status | - |
 | C108 | todo | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | - |
@@ -235,7 +235,7 @@ See [README.md](README.md) for how to read and update a row.
 | C175 | todo | `pi mcp add <server> --url <url>` adds or replaces a streamable HTTP server with --header, --bearer-token-env-var and --oauth-* options. | cli.md:343 | ca/mcp-command | - |
 | C176 | todo | `pi mcp add` takes `--exposure <mode>` and `--description <text>` and rejects invalid input without writing. | cli.md:343 | ca/mcp-command | - |
 | C177 | todo | `pi mcp remove <server>` removes a server but keeps its stored OAuth credentials. | cli.md:343 | ca/mcp-command | - |
-| C178 | todo | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | - |
+| C178 | matched | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C179 | todo | `pi mcp login <server>` signs in through the browser or a pasted redirect URL, limited by --timeout (default 300 seconds). | cli.md:343 | ca/mcp-command | Tests cover refusals and --local, not a completed sign-in |
 | C180 | todo | `pi mcp logout <server>` deletes the server's stored OAuth credentials. | cli.md:343 | ca/mcp-command | Tests cover refusals and --local, not a completed deletion |
 | C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Project mcp.json is only read for trusted projects |
@@ -352,7 +352,7 @@ See [README.md](README.md) for how to read and update a row.
 | C257 | todo | `clear_queue` removes queued messages and returns their text as steering and followUp. | rpc-commands.md:107 | ca/rpc-client-clear-queue, ca/rpc-prompt-response-semantics | - |
 | C258 | todo | `new_session` starts a fresh session with an optional parentSession and reports cancelled when an extension blocks it. | rpc-commands.md:130 | ca/rpc, ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
 | C259 | todo | `get_state` returns model, thinking level, streaming and compacting flags, queue modes, session file, ID and name, and message counts. | rpc-commands.md:155 | ca/rpc | rpc.test.ts needs an Anthropic key |
-| C260 | todo | `get_messages` returns all messages of the conversation. | rpc-commands.md:188 | - | An idle RPC process returns an empty messages array. Session and prompt wiring are pending. |
+| C260 | todo | `get_messages` returns all messages of the conversation. | rpc-commands.md:188 | - | Idle RPC returns the active saved branch with `--session` or `--continue`, and an empty array for a new session. Live prompt wiring is pending. |
 | C261 | todo | `set_model` switches to provider and modelId and returns the full model, or an error when not found. | rpc-commands.md:210 | - | - |
 | C262 | todo | `cycle_model` moves to the next model and returns null data when only one is available. | rpc-commands.md:228 | ca/suite/agent-session-model-extension | Tested at session level only |
 | C263 | todo | `get_available_models` returns all configured models. | rpc-commands.md:252 | ca/rpc | rpc.test.ts needs an Anthropic key |
@@ -523,7 +523,7 @@ See [README.md](README.md) for how to read and update a row.
 | C408 | todo | User configuration lives in ~/.pi/agent, moved by PI_CODING_AGENT_DIR, --agent-dir or the SDK's agentDir. | configuration.md:7 | ca/agent-dir-arg, ca/sdk-session-manager | - |
 | C409 | todo | `<agent-dir>/settings.json` holds user settings. | configuration.md:7 | ca/settings-manager | - |
 | C410 | todo | `<agent-dir>/keybindings.json` holds custom keybindings. | configuration.md:7 | ca/config-selector-keybindings | - |
-| C411 | todo | `<agent-dir>/mcp.json` holds MCP servers for all projects. | configuration.md:7 | ca/mcp-command | - |
+| C411 | matched | `<agent-dir>/mcp.json` holds MCP servers for all projects. | configuration.md:7 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C412 | todo | `<agent-dir>/models.json` holds endpoints, models and overrides. | configuration.md:7 | ca/agent-dir-arg | - |
 | C413 | todo | `<agent-dir>/auth.json` holds saved API keys and OAuth credentials. | configuration.md:7 | ca/auth-login, ca/auth-logout | - |
 | C414 | todo | Key and header values in config files can be literals, environment references or `!command` output, with command results cached. | - | ca/resolve-config-value, ca/config-value-migration | Uppercase literals are not turned into variable names |
@@ -532,9 +532,9 @@ See [README.md](README.md) for how to read and update a row.
 | C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | - |
 | C418 | todo | `.pi/settings.json` holds project settings and is created only when something is written. | configuration.md:26 | ca/settings-manager | - |
 | C419 | todo | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | - |
-| C420 | todo | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | - |
-| C421 | todo | AGENTS.override.md replaces AGENTS.md or CLAUDE.md in its own directory only. | configuration.md:41 | ca/resource-loader | - |
-| C422 | todo | In a git worktree nested in its main repository, a context file duplicated in the main repository is loaded once. | - | ca/resource-loader | - |
+| C420 | matched | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
+| C421 | matched | AGENTS.override.md replaces AGENTS.md or CLAUDE.md in its own directory only. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
+| C422 | matched | In a git worktree nested in its main repository, a context file duplicated in the main repository is loaded once. | - | ca/resource-loader | Serum: `a worktree inside its repository has the repository's file once`, and 600 random folder trees against pi's loader |
 
 ## Environment
 

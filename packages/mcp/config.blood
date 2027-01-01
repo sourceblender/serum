@@ -1,0 +1,469 @@
+/// The servers a person set up in `mcp.json` (pi `mcp/src/config.ts`, `core/mcp-servers.ts` and
+/// `extensions/mcp/config.ts`). The file has the shape other MCP programs use, so entries can be copied
+/// over. Reading is pure: text in, servers and complaints out. One bad entry doesn't stop the others.
+namespace serum.mcp
+
+/// The revision of MCP without sessions.
+pub const STATELESS: str = "2026-07-28"
+const USUAL_TIMEOUT_MS: u64 = 60_000
+
+/// How the model gets at a tool.
+@derive(Copy, Eq, Show)
+pub enum Exposure {
+    /// Scripts can call it. The model is told only about its server.
+    Codemode,
+    /// The model finds it with `tool_search` and then calls it itself.
+    Deferred,
+    /// The model sees it like a built-in tool.
+    Direct,
+    /// Nobody can reach it.
+    Hidden,
+}
+
+/// The word for it in `mcp.json`.
+pub fn Exposure.name(e: Exposure) -> str {
+    match e {
+        .Codemode => "codemode",
+        .Deferred => "deferred",
+        .Direct => "direct",
+        .Hidden => "hidden",
+    }
+}
+
+/// Signing in to a server over HTTP. Empty means not set.
+pub struct OAuth {
+    pub client_id: str = "",
+    pub client_secret: str = "",
+    pub client_name: str = "",
+    pub callback_port: u16 = 0,
+    pub callback_url: str = "",
+    pub scope: str = "",
+    pub metadata_url: str = "",
+    /// "auto" or "dcr".
+    pub registration: str = "auto",
+}
+
+/// How a server is reached.
+pub enum Reach {
+    /// A program of this machine that talks over its input and output. No shell reads the command.
+    Program { command: str, args: Vec<str>, env: Vec<(str, str)>, cwd: str },
+    /// Streamable HTTP. `provider` names the Serum login whose key is sent along, or is empty.
+    Address { url: str, headers: Vec<(str, str)>, oauth: OAuth, provider: str },
+}
+
+/// One server that is set up right.
+pub struct Server {
+    pub name: str,
+    pub reach: Reach,
+    /// The file it stands in.
+    pub file: str,
+    /// Whether that is the project's file.
+    pub is_project: bool = false,
+    /// The project's file, when that changes a few settings of a server for all projects.
+    pub changed_in: str = "",
+    pub enabled: bool = true,
+    pub description: str = "",
+    pub timeout_ms: u64 = USUAL_TIMEOUT_MS,
+    /// Whether to speak only the revision without sessions.
+    pub stateless: bool = false,
+    pub exposure: Exposure = Exposure.Codemode,
+    /// Exposures of single tools, by name or pattern, in the order written.
+    pub tool_exposure: Vec<(str, Exposure)> = [],
+    /// The entry as written, for a project to change.
+    priv entry: std.json.Value,
+}
+
+/// What the files say so far.
+pub struct Servers {
+    pub all: Vec<Server> = [],
+    pub problems: Vec<str> = [],
+    /// Whether servers that need scripts turn on the tool for them. `None` when no file says.
+    pub auto_codemode: Option<bool> = Option.None,
+}
+
+/// How `server` exposes `tool`: by its name, else by the first pattern it fits, else as the server does.
+pub fn exposure_of(server: Server, tool: str) -> Exposure {
+    for (name, exposure) in server.tool_exposure {
+        if !name.contains("*") && name == tool {
+            return exposure
+        }
+    }
+    for (pattern, exposure) in server.tool_exposure {
+        if pattern.contains("*") && fits(pattern, tool) {
+            return exposure
+        }
+    }
+    server.exposure
+}
+
+/// Adds the servers of `text`, which stands in `file`. Read the file for all projects first: an entry of
+/// the project's file replaces the one of the same name, or changes a few of its settings when it
+/// names neither a command nor an address.
+pub fn read_servers(text: str, file: str, is_project: bool, mut into: Servers) {
+    let body = if text.starts_with("\u{feff}") { text["\u{feff}".len()..].clone() } else { text.clone() }
+    let whole = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => {
+            into.problems.push("$file: this isn't valid JSON")
+            return
+        }
+    }
+    let entries = whole.get_view("mcpServers")
+    let has_shape = match entries {
+        .Some(value) => value.is_object(),
+        .None => true,
+    }
+    if !whole.is_object() || !has_shape {
+        into.problems.push("$file: expected an object with an \"mcpServers\" object")
+        return
+    }
+    if whole.get_view("autoEnableCodemode") is .Some(value) {
+        if value.as_bool() is .Some(on) {
+            into.auto_codemode = .Some(on)
+        } else {
+            into.problems.push("$file: autoEnableCodemode must be a boolean")
+        }
+    }
+    let .Some(found) = entries else { return }
+    for name in names_of(found) {
+        let .Some(entry) = found.get_view(name) else { continue }
+        add_entry(name, entry.to_owned(), file, is_project, mut into) catch {
+            Wrong { why } => into.problems.push("$file: $why")
+        }
+    }
+}
+
+/// Why an entry can't be used.
+struct Wrong {
+    why: str,
+}
+
+fn add_entry(name: str, entry: std.json.Value, file: str, is_project: bool, mut into: Servers) fails { Wrong } {
+    if is_project && entry.is_object() && is_change(entry) {
+        let .Some(at) = into.all.find_index({ other => other.name == name }) else {
+            fail Wrong { why: "server \"$name\" needs \"command\" or \"url\", or a global server to override" }
+        }
+        for key in names_of(entry) {
+            if !(key == "enabled" || key == "exposure" || key == "toolExposure") {
+                fail Wrong { why: "server \"$name\": an override can only set enabled, exposure, toolExposure" }
+            }
+        }
+        let old = into.all[at].clone()
+        let changed = read_entry(name, with_changes(old.entry, entry), old.file)?
+        changed.is_project = old.is_project
+        changed.changed_in = file.clone()
+        into.all[at] = changed
+        return
+    }
+    let server = read_entry(name, entry, file)?
+    server.is_project = is_project
+    for other in into.all {
+        if other.name != name && namespace_of(other.name) == namespace_of(name) {
+            fail Wrong { why: "server \"$name\" conflicts with \"${other.name}\"" }
+        }
+    }
+    // A project could otherwise choose where a person's key is sent.
+    if is_project && has(entry, "auth") && server.reach is .Address { .. } {
+        fail Wrong { why: "server \"$name\": auth is only allowed in the global mcp.json" }
+    }
+    match into.all.find_index({ other => other.name == name }) {
+        .Some(at) => into.all[at] = server,
+        .None => into.all.push(server),
+    }
+}
+
+/// Whether an entry only changes a server that stands elsewhere.
+fn is_change(entry: std.json.Value) -> bool {
+    !has(entry, "command") && !has(entry, "url") && !has(entry, "type")
+}
+
+fn with_changes(entry: std.json.Value, changes: std.json.Value) -> std.json.Value {
+    let keys: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    for from in [entry.clone(), changes.clone()] {
+        for key in names_of(from) {
+            let .Some(value) = from.get_view(key) else { continue }
+            match keys.find_index({ other => other == key }) {
+                .Some(at) => values[at] = value.to_owned(),
+                .None => {
+                    keys.push(key.clone())
+                    values.push(value.to_owned())
+                }
+            }
+        }
+    }
+    std.json.Value.Object { keys: keys.items, values: values.items }
+}
+
+fn read_entry(name: str, entry: std.json.Value, file: str) -> Server fails { Wrong } {
+    if !is_name(name) {
+        fail Wrong { why: "invalid server name \"$name\" (use letters, digits, \"_\" and \"-\")" }
+    }
+    if !entry.is_object() {
+        fail Wrong { why: "server \"$name\" must be an object" }
+    }
+    read_fields(name, entry, file) catch {
+        Wrong { why } => fail Wrong { why: "server \"$name\"$why" }
+    }
+}
+
+fn read_fields(name: str, entry: std.json.Value, file: str) -> Server fails { Wrong } {
+    need(entry, "enabled", std.json.Kind.Bool, ": enabled must be a boolean")?
+    let protocol = text_at(entry, "protocol")
+    if has(entry, "protocol") && protocol != "auto" && protocol != STATELESS {
+        fail Wrong { why: ": protocol must be \"auto\" or \"$STATELESS\"" }
+    }
+    need(entry, "description", std.json.Kind.Str, ": description must be a string")?
+    let timeout_ms = USUAL_TIMEOUT_MS
+    if entry.get_view("timeout") is .Some(value) {
+        let seconds = value.as_f64() ?? 0.0
+        if seconds <= 0.0 {
+            fail Wrong { why: ": timeout must be a positive number of seconds" }
+        }
+        timeout_ms = std.num.max<u64>(1, (seconds * 1000.0).to_u64())
+    }
+    let kind = text_at(entry, "type")
+    if kind == "sse" {
+        fail Wrong { why: ": legacy SSE transport is not supported; use the streamable HTTP URL" }
+    }
+    let any_kind = !has(entry, "type")
+    let reach = if is_text(entry, "url") && (any_kind || kind == "http" || kind == "streamable-http") {
+        read_address(entry)?
+    } else if is_text(entry, "command") && (any_kind || kind == "stdio") {
+        read_program(entry)?
+    } else {
+        fail Wrong { why: " needs either \"command\" (stdio) or \"url\" (streamable HTTP)" }
+    }
+    let exposure = Exposure.Codemode
+    if entry.get_view("exposure") is .Some(value) {
+        exposure = read_exposure(value, ": exposure")?
+    }
+    let tool_exposure: Vec<(str, Exposure)> = []
+    if entry.get_view("toolExposure") is .Some(tools) {
+        if !tools.is_object() {
+            fail Wrong { why: ": toolExposure must map tool names to exposures" }
+        }
+        for tool in names_of(tools) {
+            let .Some(value) = tools.get_view(tool) else { continue }
+            let read = read_exposure(value, ": toolExposure \"$tool\"")?
+            tool_exposure.push((tool.clone(), read))
+        }
+    }
+    if reach is .Address { url, .. } && entry.get_view("auth") is .Some(auth) {
+        if text_at(auth, "provider").is_empty() {
+            fail Wrong { why: ": auth.provider must be a provider name" }
+        }
+        if !is_private(url) {
+            fail Wrong { why: ": auth requires an https URL, or http on localhost, 127.0.0.1, or [::1]" }
+        }
+    }
+    Server {
+        name: name.clone(),
+        reach,
+        file: file.clone(),
+        enabled: flag_at(entry, "enabled", true),
+        description: text_at(entry, "description"),
+        timeout_ms,
+        stateless: protocol == STATELESS,
+        exposure,
+        tool_exposure,
+        entry: entry.clone(),
+    }
+}
+
+fn read_exposure(value: std.json.Value, what: str) -> Exposure fails { Wrong } {
+    match value.as_str() ?? "" {
+        // The second is an older name for it.
+        "codemode" | "codemode-deferred" => Exposure.Codemode,
+        "deferred" => Exposure.Deferred,
+        "direct" => Exposure.Direct,
+        "hidden" => Exposure.Hidden,
+        _ => fail Wrong { why: "$what must be one of \"codemode\", \"deferred\", \"direct\", \"hidden\"" },
+    }
+}
+
+fn read_program(entry: std.json.Value) -> Reach fails { Wrong } {
+    let args: Vec<str> = []
+    if entry.get_view("args") is .Some(list) {
+        if !list.is_array() {
+            fail Wrong { why: ": args must be an array of strings" }
+        }
+        for i in 0..list.len() {
+            let .Some(item) = list.at_view(i) else { continue }
+            let .Some(text) = item.as_str() else {
+                fail Wrong { why: ": args must be an array of strings" }
+            }
+            args.push(text)
+        }
+    }
+    let env = pairs_at(entry, "env", ": env must map names to strings")?
+    need(entry, "cwd", std.json.Kind.Str, ": cwd must be a string")?
+    Reach.Program { command: text_at(entry, "command"), args, env, cwd: text_at(entry, "cwd") }
+}
+
+fn read_address(entry: std.json.Value) -> Reach fails { Wrong } {
+    let url = text_at(entry, "url")
+    let is_web = match address(url) {
+        .Some(read) => read.scheme == "http" || read.scheme == "https",
+        .None => false,
+    }
+    if !is_web {
+        fail Wrong { why: ": url must be an http or https URL" }
+    }
+    let headers = pairs_at(entry, "headers", ": headers must map names to strings")?
+    let oauth = match entry.get_view("oauth") {
+        .Some(value) => read_oauth(value.to_owned())?,
+        .None => OAuth {},
+    }
+    let provider = match entry.get_view("auth") {
+        .Some(auth) => text_at(auth, "provider"),
+        .None => "",
+    }
+    Reach.Address { url, headers, oauth, provider }
+}
+
+fn read_oauth(value: std.json.Value) -> OAuth fails { Wrong } {
+    if !value.is_object() {
+        fail Wrong { why: ": oauth must be an object" }
+    }
+    need(value, "clientId", std.json.Kind.Str, ": oauth.clientId must be a string")?
+    need(value, "clientSecret", std.json.Kind.Str, ": oauth.clientSecret must be a string")?
+    let port: u16 = 0
+    if value.get_view("callbackPort") is .Some(given) {
+        let number = given.as_f64() ?? 0.0
+        if number < 1.0 || number > 65535.0 || number.to_u64().to_f64() != number {
+            fail Wrong { why: ": oauth.callbackPort must be a port number" }
+        }
+        port = number.to_u64().to_u16()
+    }
+    let callback_url = text_at(value, "callbackUrl")
+    if has(value, "callbackUrl") {
+        let .Some(read) = loopback_address(callback_url) else {
+            fail Wrong { why: ": oauth.callbackUrl must be an http URI on localhost, 127.0.0.1, or [::1] without query or fragment" }
+        }
+        if read.port is .Some(named) && port > 0 && named != port {
+            fail Wrong { why: ": oauth.callbackUrl and oauth.callbackPort name different ports" }
+        }
+    }
+    need(value, "scope", std.json.Kind.Str, ": oauth.scope must be a string")?
+    if has(value, "clientName") && text_at(value, "clientName").trim().is_empty() {
+        fail Wrong { why: ": oauth.clientName must be a non-empty string" }
+    }
+    let registration = if has(value, "clientRegistration") { text_at(value, "clientRegistration") } else { "auto" }
+    if registration == "cimd" {
+        if has(value, "clientId") || has(value, "clientName") {
+            fail Wrong { why: ": oauth.clientRegistration \"cimd\" cannot be combined with oauth.clientId or oauth.clientName" }
+        }
+        // Pi has documents on pi.dev that say who it is. They don't speak for Serum, which has none yet.
+        fail Wrong { why: ": oauth.clientRegistration \"cimd\" is not supported: there are no Client ID Metadata Documents" }
+    }
+    if registration != "auto" && registration != "dcr" {
+        fail Wrong { why: ": oauth.clientRegistration must be \"auto\", \"dcr\", or \"cimd\"" }
+    }
+    let metadata_url = text_at(value, "authServerMetadataUrl")
+    if has(value, "authServerMetadataUrl") && !is_private(metadata_url) {
+        fail Wrong { why: ": oauth.authServerMetadataUrl must be an https URL, or http on localhost, 127.0.0.1, or [::1]" }
+    }
+    OAuth {
+        client_id: text_at(value, "clientId"),
+        client_secret: text_at(value, "clientSecret"),
+        client_name: text_at(value, "clientName"),
+        callback_port: port,
+        callback_url,
+        scope: text_at(value, "scope"),
+        metadata_url,
+        registration,
+    }
+}
+
+fn is_name(name: str) -> bool {
+    for byte in std.bytes.of_str(name) {
+        if !(std.text.is_ascii_alnum(byte) || byte == '_' || byte == '-') {
+            return false
+        }
+    }
+    !name.is_empty()
+}
+
+fn address(url: str) -> Option<std.url.Url> {
+    let read: Result<std.url.Url, Malformed> = try std.url.parse(url)
+    read.ok()
+}
+
+fn is_this_machine(host: str) -> bool {
+    host == "localhost" || host == "127.0.0.1" || host == "[::1]"
+}
+
+/// An address on this machine that a browser can be sent back to.
+fn loopback_address(url: str) -> Option<std.url.Url> {
+    let .Some(read) = address(url) else { return Option.None }
+    let plain = (read.query.clone() ?? "").is_empty() && (read.fragment.clone() ?? "").is_empty()
+    if read.scheme == "http" && is_this_machine(read.host) && plain { Option.Some(read) } else { Option.None }
+}
+
+/// Whether nobody on the way can read what is sent to `url`.
+fn is_private(url: str) -> bool {
+    match address(url) {
+        .Some(read) => read.scheme == "https" || (read.scheme == "http" && is_this_machine(read.host)),
+        .None => false,
+    }
+}
+
+/// The names in an object, each once, in the order written.
+fn names_of(value: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    if value is .Object { keys, .. } {
+        let seen: Set<str> = Set.new()
+        for i in 0..keys.len() {
+            if seen.insert(keys[i].clone()) {
+                names.push(keys[i].clone())
+            }
+        }
+    }
+    names
+}
+
+fn has(value: std.json.Value, key: str) -> bool {
+    value.get_view(key).is_some()
+}
+
+fn text_at(value: std.json.Value, key: str) -> str {
+    match value.get_view(key) {
+        .Some(found) => found.as_str() ?? "",
+        .None => "",
+    }
+}
+
+fn is_text(value: std.json.Value, key: str) -> bool {
+    match value.get_view(key) {
+        .Some(found) => found.is_str(),
+        .None => false,
+    }
+}
+
+fn flag_at(value: std.json.Value, key: str, usual: bool) -> bool {
+    match value.get_view(key) {
+        .Some(found) => found.as_bool() ?? usual,
+        .None => usual,
+    }
+}
+
+fn need(value: std.json.Value, key: str, kind: std.json.Kind, why: str) fails { Wrong } {
+    if value.get_view(key) is .Some(found) && found.kind() != kind {
+        fail Wrong { why: why.clone() }
+    }
+}
+
+fn pairs_at(value: std.json.Value, key: str, why: str) -> Vec<(str, str)> fails { Wrong } {
+    let pairs: Vec<(str, str)> = []
+    let .Some(found) = value.get_view(key) else { return pairs }
+    if !found.is_object() {
+        fail Wrong { why: why.clone() }
+    }
+    for name in names_of(found) {
+        if !is_text(found, name) {
+            fail Wrong { why: why.clone() }
+        }
+        pairs.push((name.clone(), text_at(found, name)))
+    }
+    pairs
+}
