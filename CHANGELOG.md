@@ -6,9 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will use [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it leaves pre-alpha.
 
-nothing has been released yet, so everything is under "Unreleased", including us.
+each release has its own section. what's on `main` but not out yet is under "Unreleased", and so are we.
 
 ## [Unreleased]
+
+## [0.1.0] - 2027-01-01
+
+the first one you can install. it's early pre-alpha: flags and file formats will still change, and there is no built-in sandbox.
 
 ### Added
 
@@ -31,6 +35,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
 - Press `Ctrl+]` or `Ctrl+Alt+]`, then type a character to jump to its next or previous
   occurrence in the draft. Press Escape or either shortcut again to cancel.
   During a jump, legacy Backspace cancels and Kitty Backspace deletes as usual.
+- Use `Ctrl+Home` and `Ctrl+End` to jump to either end of the transcript. Bind
+  half-page and single-line scrolling in `keybindings.json`.
 - Move through a long draft with `Ctrl+Page Up` and `Ctrl+Page Down`. Plain `Page Up` and
   `Page Down` scroll the transcript with four rows of overlap.
 - Bracketed pastes stay together across terminal reads. Undo removes the whole paste,
