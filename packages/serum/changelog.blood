@@ -42,7 +42,7 @@ fn leading_version(text: str) -> Option<semver.Version> {
         } else if c < '0' || c > '9' { break }
         end += 1
     }
-    try { .Some(semver.Version.parse(text[0..end])?) } catch { semver.Error { .. } => .None }
+    try { .Some(semver.Version.parse(text[0..end].clone())?) } catch { semver.Error { .. } => .None }
 }
 
 /// The notes of the releases after `seen`. None if that isn't a version.
@@ -56,7 +56,8 @@ fn notes_since(notes: Vec<ReleaseNotes>, seen: str) -> Option<Vec<ReleaseNotes>>
 fn ReleaseNotes.pinned(one: ReleaseNotes) -> str {
     let out = ""
     let rest = one.text.clone()
-    while rest.find("](") is .Some(at) {
+    loop {
+        let at = rest.find("](") catch { std.NotFound => break }
         let target = rest[at + 2..].clone()
         let end: u64 = 0
         while end < target.len() && !(target.byte(end) is ')' | ' ' | '\t' | '\n') { end += 1 }
@@ -75,7 +76,7 @@ fn pinned_target(target: str, tag: str) -> str {
     }
     if target.is_empty() || target.starts_with("#") || target.starts_with("//") || target.contains(":") { return target.clone() }
     let end = target.find("#") ?? target.len()
-    let path = std.path.normalize(target[0..end])
+    let path = std.path.normalize(target[0..end].clone())
     while path.starts_with("/") { path = path[1..].clone() }
     if path.is_empty() || path == "." || path == ".." || path.starts_with("../") { return target.clone() }
     let is_folder = target[0..end].ends_with("/") || !(std.path.file_name(path) ?? "").contains(".")
@@ -108,7 +109,7 @@ struct PackageNews {
 /// What's new in Serum since `settings` last heard of it, and from now on they have. The first time only the version is kept.
 fn serum_news(settings: Settings, notes: Vec<ReleaseNotes>) -> Vec<ReleaseNotes> needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
     if notes.is_empty() { return [] }
-    let seen = settings.seen_version()
+    let seen = word_in(object_in(settings.written), "lastChangelogVersion")
     let fresh = notes_since(notes, seen)
     // If it can't be saved, the worst is that the same is said again next time.
     if fresh is .Some(none) && none.is_empty() { return [] }
@@ -116,8 +117,17 @@ fn serum_news(settings: Settings, notes: Vec<ReleaseNotes>) -> Vec<ReleaseNotes>
     fresh ?? []
 }
 
-fn Settings.seen_version(settings: Settings) -> str {
-    (object_in(settings.written).get("lastChangelogVersion") ?? std.json.Value.Null).as_str() ?? ""
+fn word_in(value: std.json.Value, key: str) -> str { if value.get_view(key) is .Some(word) { word.as_str() ?? "" } else { "" } }
+
+/// What a package says about itself in its `package.json`.
+struct PackageCard {
+    name: str = "",
+    version: str = "",
+}
+
+fn package_card(folder: str) -> PackageCard needs { std.sys.Fs } {
+    let about = object_in(std.sys.Fs.read_text(std.path.join(folder, "package.json")) ?? "")
+    PackageCard { name: word_in(about, "name"), version: word_in(about, "version") }
 }
 
 /// The same for the packages of the extensions in `found`, one for each.
@@ -129,16 +139,18 @@ fn package_news(settings: Settings, found: Vec<serum.resources.Found>) -> Vec<Pa
         if one.kind != serum.resources.Kind.Extensions || !one.is_on { continue }
         let .Package(source) = one.origin else { continue }
         let .Some(changelog) = one.changelog else { continue }
-        let key = "${one.scope.name()}:$source"
+        let shown = serum.packages.to_show(source)
+        let key = "${if one.scope is .Project { "project" } else { "user" }} $shown"
         if done.contains(key) { continue }
         done.push(key.clone())
-        let .Some(version) = serum.resources.installed_version(one.base) else { continue }
-        let seen = if seen_all.get_view(key) is .Some(saved) { saved.as_str() ?? "" } else { "" }
+        let PackageCard { name, version } = package_card(one.base)
+        if version.is_empty() { continue }
+        let seen = word_in(seen_all, key)
         let fresh = notes_since(read_notes(changelog), seen)
         if fresh is .Some(none) && none.is_empty() { continue }
         let _ = settings.save_within("extensionChangelogVersions", key, .Str(version.clone()))
         let .Some(notes) = fresh else { continue }
-        let name = serum.packages.to_show(source)
+        if name.is_empty() { name = shown }
         out.push(PackageNews { text: std.text.join(notes.map { note => "## $name ${note.text[3..].trim()}" }, "\n\n"), name, version })
     }
     out
@@ -157,4 +169,17 @@ fn news_text(own: Vec<ReleaseNotes>, packages: Vec<PackageNews>, collapsed: bool
         parts.push("# Extension Updates\n\n${std.text.join(packages.map { one => one.text.clone() }, "\n\n")}")
     }
     std.text.join(parts, "\n\n")
+}
+
+/// What a chat says when it opens, if something was updated since the last one did.
+fn update_news(talk: Talk, no_extensions: bool) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let settings = read_settings(talk.shortening.settings.known)
+    let found: Vec<serum.resources.Found> = if no_extensions { [] } else { serum.resources.search_here(talk.place, agent_dir(), talk.trusted).find().all }
+    news_text(serum_news(settings, own_notes()), package_news(settings, found), talk.shortening.settings.collapse_news)
+}
+
+/// `/changelog`.
+fn ChatScreen.show_changelog(mut s: ChatScreen) needs { std.sys.Fs, std.sys.Process } {
+    s.transcript.rows.push(TranscriptRow.News(whole_changelog(own_notes())))
+    s.lines_back = 0
 }
