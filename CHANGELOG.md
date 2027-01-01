@@ -29,6 +29,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   or press Ctrl+End to follow new output, even after resizing.
   The first click on an auto-hidden track reveals it without scrolling.
   Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
+- `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
+  choosing the model and how hard it thinks, summing up, and retries. It opens without a model too.
 
 ### Fixed
 

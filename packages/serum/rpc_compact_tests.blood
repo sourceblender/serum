@@ -1,0 +1,100 @@
+/// A client has the conversation summed up and says when Serum asks again, and hears what pi 1.12.0 says.
+namespace serum
+
+/// Refuses what has `flaky` in it, and is [[serum.ai.Wire.Held]] for the rest.
+layer serum.ai.Wire.Flaky(asked: std.sync.Channel<str>): serum.ai.Wire needs { serum.ai.Wire } {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        if !request.body.contains("flaky") { return serum.ai.Wire.send(request, stop, on_head, on_event) }
+        let _ = asked.try_send(request.body.clone())
+        on_head(serum.ai.WireHead { status: 503 })
+        serum.ai.WireOutcome { status: 503, failure: .Some("HTTP 503 from the provider: no") }
+    }
+}
+
+fn heard_of_summary(out: str) -> str fails { std.json.Bad } {
+    let heard: Vec<str> = []
+    for line in out.lines() {
+        let row = std.json.Value.parse(line)?
+        let data = (row.get_view("data") ?? std.json.Value.Null).to_owned()
+        match saved_text(row, "type") {
+            "agent_settled" => heard.push("over"),
+            "compaction_start" => heard.push("sums up"),
+            "compaction_end" => heard.push(serum.ai.field_text(row, "errorMessage") ?? if (row.get_view("aborted") ?? std.json.Value.Null).as_bool() == .Some(true) { "stopped" } else { "summed up" }),
+            "auto_retry_start" => heard.push("waits"),
+            "auto_retry_end" => heard.push("gives up: ${saved_text(row, "finalError")}"),
+            "response" => {
+                let how = if serum.ai.field_text(row, "error") is .Some(why) { why } else if saved_text(row, "command") == "get_state" {
+                    std.text.join(["isStreaming", "isCompacting", "autoCompactionEnabled", "messageCount", "pendingMessageCount"].to_vec().map({ name => (data.get_view(name) ?? std.json.Value.Null).encode() }), " ")
+                } else if data.get_view("summary").is_some() { "a summary" } else { serum.ai.field_text(data, "disposition") ?? "ok" }
+                heard.push("${(row.get_view("id") ?? std.json.Value.Null).encode()} $how")
+            }
+            _ => (),
+        }
+    }
+    std.text.join(heard, "\n")
+}
+
+/// What the client hears, how often the model was asked, and the settings afterwards.
+fn compacting(steps: Vec<(str, str)>, settings: str) -> (str, u64, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, serum.extensions.JsSys } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-compact")?
+    defer { let _ = try home.close() }
+    let agent = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(agent)?
+    let file = std.path.join(agent, "settings.json")
+    std.sys.write_text(file, settings)?
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asked)
+    let heard = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path())])?), std.sys.Stdio.Capture, RpcInput.Once(steps, true), std.sys.Signals.Test, serum.ai.Wire.Held(asked), serum.ai.Wire.Flaky(asked), serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+        assert run_rpc(TalkArgs { no_session: true, no_mcp: true, extension: ["packages/extensions/fixtures/renames.ts"] })? == 0
+        heard_of_summary(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()))?
+    }
+    let times: u64 = 0
+    while asked.try_recv() is .Ok(_) { times += 1 }
+    (heard, times, std.sys.Fs.read_text(file)?)
+}
+
+test "RPC: a client has the conversation summed up, and can ask for other things meanwhile" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let over = "{\"type\":\"agent_settled\""
+        let begun = "{\"type\":\"compaction_start\""
+        // It's written once the client has reply 9.
+        let held = ",\"customInstructions\":\"hold\""
+        let said = sends(1, "prompt", "a", "")
+        for (name, steps, wanted, requests) in [
+            ("meanwhile", [said.clone(), wants(2, "compact", over, held), wants(3, "get_state", begun), sends(4, "prompt", "b", replied_to(3)), sends(5, "steer", "c", replied_to(4)), sends(6, "prompt", "/mark", replied_to(5)), wants(7, "set_auto_compaction", replied_to(6), ",\"enabled\":false"), sends(8, "follow_up", "d", replied_to(7)), wants(9, "get_state", replied_to(8)), wants(10, "get_state", replied_to(2))].to_vec(),
+                "1 started\nover\nsums up\n3 false true true 3 0\n4 Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.\n5 queued\n6 handled\n7 ok\n8 queued\n9 false true false 3 2\nsummed up\n2 a summary\n10 false false false 3 2", Option<u64>.Some(2)),
+            ("stopped", [said.clone(), wants(2, "compact", over, held), wants(3, "abort", begun), wants(4, "get_state", replied_to(3))].to_vec(), "1 started\nover\nsums up\nstopped\n2 Compaction cancelled\n3 ok\n4 false false true 3 0", .Some(2)),
+            ("twice at once", [said.clone(), wants(2, "compact", over, held), wants(3, "compact", begun), wants(4, "compact", replied_to(3))].to_vec(), "1 started\nover\nsums up\nstopped\n2 Compaction cancelled\nsums up\nsummed up\n3 a summary\nsums up\nCompaction failed: Already compacted\n4 Already compacted", .Some(3)),
+            ("beside an answer", [sends(1, "prompt", "hold", ""), sends(2, "steer", "s", replied_to(1)), wants(3, "compact", replied_to(2)), wants(10, "get_state", replied_to(3))].to_vec(), "1 started\n2 queued\nover\nsums up\nCompaction failed: Nothing to compact (session too small)\n3 Nothing to compact (session too small)\n10 false false true 3 1", .None),
+            ("nothing to sum up", [wants(1, "compact", ""), wants(2, "set_auto_compaction", replied_to(1)), wants(3, "set_auto_retry", replied_to(2), ",\"enabled\":1")].to_vec(), "sums up\nCompaction failed: Nothing to compact (session too small)\n1 Nothing to compact (session too small)\n2 enabled has to be true or false\n3 enabled has to be true or false", .Some(0)),
+        ] {
+            let (heard, times, settings) = compacting(steps, "{\"compaction\":{\"keepRecentTokens\":1}}")?
+            std.test.assert_eq_str(name, heard, wanted)
+            // Without a number: it's stopped before or after the model was asked.
+            assert requests is .None || requests == .Some(times)
+            // The rest of the group stays.
+            assert settings.contains("\"keepRecentTokens\"") && settings.contains("\"enabled\": false") == (name == "meanwhile")
+        }
+    }
+}
+
+test "RPC: a client can do without the next try of a reply that failed, or without any" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let waits = "{\"type\":\"auto_retry_start\""
+        let over = "{\"type\":\"agent_settled\""
+        // Nobody waits a minute for this test.
+        let patient = "{\"retry\":{\"baseDelayMs\":60000}}"
+        let quick = "{\"retry\":{\"baseDelayMs\":1,\"maxRetries\":2}}"
+        for (name, settings, steps, wanted, requests) in [
+            ("not this one", patient.clone(), [wants(1, "abort_retry", ""), sends(2, "prompt", "flaky", replied_to(1)), wants(3, "get_state", waits), wants(4, "abort_retry", replied_to(3)), wants(5, "get_state", over)].to_vec(),
+                "1 ok\n2 started\nwaits\n3 true false true 2 0\n4 ok\ngives up: Retry cancelled\nover\n5 false false true 2 0", 1u64),
+            ("none", quick, [wants(1, "set_auto_retry", "", ",\"enabled\":false"), sends(2, "prompt", "flaky", replied_to(1))].to_vec(), "1 ok\n2 started\nover", 1),
+            ("none after this one", "{\"retry\":{\"baseDelayMs\":1000}}", [sends(1, "prompt", "flaky", ""), wants(2, "set_auto_retry", waits, ",\"enabled\":false")].to_vec(), "1 started\nwaits\n2 ok\ngives up: HTTP 503 from the provider: no\nover", 2),
+            ("summed up instead", patient, [sends(1, "prompt", "flaky", ""), wants(2, "compact", waits)].to_vec(), "1 started\nwaits\ngives up: Retry cancelled\nover\nsums up\nCompaction failed: Nothing to compact (session too small)\n2 Nothing to compact (session too small)", 1),
+        ] {
+            let (heard, times, _) = compacting(steps, settings)?
+            std.test.assert_eq_str(name, heard, wanted)
+            assert times == requests
+        }
+    }
+}
