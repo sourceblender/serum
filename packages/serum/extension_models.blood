@@ -81,13 +81,65 @@ fn answer_question(extensions: serum.extensions.Extensions, jobs: std.sync.Chann
                 let _ = done.wait_timeout(ASKED_LOOK_NS.to_u64())
             }
         }
-        let json = answer_to(question, no_images, stop)
+        let json = if question.what == "chat" {
+            reply_to(extensions, question, no_images, own)
+        } else {
+            answer_to(question, no_images, stop)
+        }
         answered.cancel()
         watching.join_ok()
         json
     }
     unwanted.with_mutex { mut all => all = all.filter { id => id != question.id } }
     extensions.answer_tool(question.id, json)
+}
+
+/// The reply of a chat model. What comes of it on the way is handed over as well.
+fn reply_to(extensions: serum.extensions.Extensions, question: serum.extensions.ModelQuestion, no_images: bool, run: std.tasks.CancelSource) -> str needs { serum.extensions.Engine, Models, std.tasks.Tasks } {
+    let (given, options) = (question.context.clone(), question.options.clone())
+    let tools = saved_items(given, "tools").map { tool => serum.ai.Tool { name: saved_text(tool, "name"), description: saved_text(tool, "description"), parameters: saved_field(tool, "parameters") ?? std.json.Value.Null } }
+    let said = serum.ai.normalize_context(serum.ai.Context { system_prompt: serum.ai.field_text(given, "systemPrompt"), messages: model_messages(saved_items(given, "messages")), tools })
+    let messages = provide { serum.agent.Hooks.None, serum.tools.Hooks.Pictured(no_images) } { serum.agent.Hooks.transform_context(said.messages) }
+    let usual = serum.ai.Patience {}
+    let time = (saved_field(options, "timeoutMs") ?? std.json.Value.Null).as_u64()
+    let ask = ChatAsk {
+        provider: question.provider.clone(),
+        model: question.model.clone(),
+        context: serum.ai.TranscriptContext { messages },
+        request: serum.ai.RequestOptions {
+            session_id: serum.ai.field_text(options, "sessionId"),
+            one_off: saved_text(options, "cacheRetention") == "none",
+            max_tokens: (saved_field(options, "maxTokens") ?? std.json.Value.Null).as_u64() ?? 0,
+            temperature: (saved_field(options, "temperature") ?? std.json.Value.Null).as_f64(),
+            sampling: serum.ai.members_of(saved_field(options, "samplingParams") ?? std.json.Value.Null),
+            reasoning_effort: serum.ai.field_text(options, "reasoning"),
+        },
+        patience: serum.ai.Patience {
+            headers_ms: time ?? usual.headers_ms,
+            idle_ms: time ?? usual.idle_ms,
+            max_retries: (saved_field(options, "maxRetries") ?? std.json.Value.Null).as_u64() ?? 0,
+            max_retry_delay_ms: (saved_field(options, "maxRetryDelayMs") ?? std.json.Value.Null).as_u64() ?? usual.max_retry_delay_ms,
+        },
+    }
+    let events: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move events)
+    let sink = events.sink()
+    let message = scope {
+        let asking = fork {
+            let message = Models.talk(ask, run, sink)
+            // Ends the loop below.
+            std.sync.Sink.close(sink)
+            message
+        }
+        loop {
+            let event = events.recv() catch { std.sync.ChannelClosed => break }
+            let json = if event is .Start { partial } { "{\"type\":\"start\",\"partial\":${assistant_message_json(partial)}}" } else { assistant_event_json(event) }
+            if !json.is_empty() { extensions.answer_tool(question.id, "{\"partial\":$json}") }
+        }
+        asking.join_ok()
+    }
+    std.sync.Sink.release(move sink)
+    assistant_message_json(message)
 }
 
 /// The answer as pi gives it, or `{ why }` when there is nobody to ask.
@@ -104,8 +156,8 @@ fn answer_to(question: serum.extensions.ModelQuestion, no_images: bool, stop: st
         session_id: serum.ai.field_text(question.options, "sessionId"),
         aspect_ratio: serum.ai.field_text(question.options, "aspectRatio"),
         size: serum.ai.field_text(question.options, "size"),
-        max_retries: (member(question.options, "maxRetries") ?? std.json.Value.Null).as_u64(),
-        max_retry_delay_ms: (member(question.options, "maxRetryDelayMs") ?? std.json.Value.Null).as_u64() ?? 60_000,
+        max_retries: (saved_field(question.options, "maxRetries") ?? std.json.Value.Null).as_u64(),
+        max_retry_delay_ms: (saved_field(question.options, "maxRetryDelayMs") ?? std.json.Value.Null).as_u64() ?? 60_000,
     }
     media_result_json(found[0], ask_media_model(found[0], question.context, options, no_images, stop), serum.agent.now_ms())
 }

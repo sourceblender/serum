@@ -18,6 +18,20 @@ service Models {
     /// Those that decide or draw. With `ready`, only the ones whose provider has a key.
     fn media(ready: bool) -> Vec<serum.ai.MediaModel>;
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult;
+    /// Asks one to talk with. What goes wrong is in the message.
+    fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage;
+}
+
+struct ChatAsk {
+    provider: str,
+    model: str,
+    context: serum.ai.TranscriptContext,
+    request: serum.ai.RequestOptions = serum.ai.RequestOptions {},
+    patience: serum.ai.Patience = serum.ai.Patience {},
+}
+
+fn no_answer(ask: ChatAsk, why: str) -> serum.ai.AssistantMessage {
+    serum.ai.AssistantMessage { provider: ask.provider.clone(), model: ask.model.clone(), stop_reason: serum.ai.StopReason.Error, error_message: .Some(why.clone()) }
 }
 
 layer Models.None: Models {
@@ -26,11 +40,18 @@ layer Models.None: Models {
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
         serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("Provider is not configured: ${model.provider}") }
     }
+    fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage {
+        no_answer(ask, "Provider is not configured: ${ask.provider}")
+    }
 }
 
 /// Reads the user's files anew each time, so a login counts at once. `environment` is a copy, because threads can't
 /// share the real one.
-layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models needs { serum.ai.Fetch, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models needs { serum.ai.Wire, serum.ai.Fetch, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    // So that the command of a saved key runs once.
+    let keys: std.sync.Shared<std.sync.Mutex<SaidKeys>> = std.sync.Shared.new_mutex(SaidKeys {})
+    defer forget_keys(move keys)
+
     fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model> {
         provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { all_run_models(config).map { one => one.model.clone() } }
     }
@@ -50,6 +71,24 @@ layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models ne
             file.ask_media(now[0], context, options, run)
         }
     }
+
+    fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage {
+        let all = provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run.token()) } { all_run_models(config) }
+        let theirs = all.filter { one => one.model.provider == ask.provider }
+        if theirs.is_empty() {
+            return no_answer(ask, "Provider is not configured: ${ask.provider}")
+        }
+        let named = theirs.filter { one => one.model.id == ask.model }
+        // The user may have picked one that isn't in the lists. It's reached like the others of its provider.
+        let one = if named.is_empty() { RunModel { model: serum.ai.Model { id: ask.model.clone(), name: ask.model.clone(), ..theirs[0].model.clone() }, ..theirs[0].clone() } } else { named[0].clone() }
+        let effort = if ask.request.reasoning_effort is .Some(level) { serum.ai.clamp_thinking_level(one.model, level) } else { "off" }
+        let request = serum.ai.RequestOptions { reasoning_effort: if effort == "off" { .None } else { .Some(effort) }, signal: .Some(run.token()), ..ask.request.clone() }
+        provide { serum.ai.Wire.Patient(ask.patience, run.share()) } { ask_chat_model(one.config, keys, one.model, ask.context, request, events) }
+    }
+}
+
+fn forget_keys(move keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>) {
+    std.sync.Shared.release_mutex(move keys)
 }
 
 fn media_ready(config: LiteLLMConfig, ready: bool) -> Vec<serum.ai.MediaModel> needs { std.sys.Env, std.sys.Fs } {

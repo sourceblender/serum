@@ -24,6 +24,29 @@ export default function (pi: ExtensionAPI) {
 		await all.refresh();
 		tell("again", ids(all.getModelsOfType("image")));
 	});
+	// Talks with the model of the conversation, in a command.
+	pi.registerCommand("talks", {
+		handler: async (_args, ctx) => {
+			const all = ctx.modelRegistry, model = ctx.model!, message = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }], timestamp: Date.now() });
+			const plain = ({ durationMs, ...rest }: any) => rest;
+			const tools = [{ name: "look", description: "Looks", parameters: { type: "object", properties: { at: { type: "string" } } } }] as any;
+			tell("reply", plain(await all.complete(model, { systemPrompt: "Be short.", messages: [message("hi")] }, { maxTokens: 50, temperature: 0.5, cacheRetention: "none", sessionId: "s2" })));
+			tell("effort", plain(await all.complete(model, { messages: [message("hard")] }, { reasoningEffort: "high", samplingParams: { top_k: 3 } } as any)).stopReason);
+			const events: any[] = [], stream = all.streamSimple(model, { messages: [message("call a tool")], tools }, { reasoning: "low" });
+			for await (const event of stream) events.push("partial" in event ? { ...event, partial: event.partial.content.length } : event.type);
+			tell("events", events);
+			tell("called", plain(await stream.result()));
+			tell("failed", plain(await all.complete(model, { messages: [message("fail")] })));
+			const first = await all.complete(model, { messages: [message("call a tool")], tools });
+			tell("went on", plain(await all.complete(model, { messages: [message("call a tool"), first, { role: "toolResult", toolCallId: "t1", toolName: "look", content: [{ type: "text", text: "seen" }], isError: false, timestamp: 0 }], tools })).content);
+			const stop = new AbortController(), from = Date.now();
+			setTimeout(() => stop.abort(), 200);
+			const { stopReason, errorMessage } = await all.complete(model, { messages: [message("slow")] }, { signal: stop.signal });
+			tell("stopped", [stopReason, errorMessage, Date.now() - from < 2000]);
+			tell("wrong", (await all.complete(all.findOfType("classifier", "fake", "judge") as any, { messages: [] })).errorMessage);
+			tell("unknown", (await all.complete({ ...model, provider: "nobody" }, { messages: [message("hi")] })).errorMessage);
+		},
+	});
 	pi.on("before_agent_start", async (_event, ctx) => {
 		const judge = ctx.modelRegistry.findOfType("classifier", "fake", "judge")!, from = Date.now();
 		const each = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => ctx.modelRegistry.classify(judge, { state: { n }, questions } as any)));
