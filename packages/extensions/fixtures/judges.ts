@@ -7,7 +7,7 @@ const tell = (name: string, value: any) => console.error(`${name}: ${typeof valu
 
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
-		const all = ctx.modelRegistry, judge = all.findOfType("classifier", "fake", "judge")!, ids = (list: readonly any[]) => list.filter((one) => ["fake", "locked"].includes(one.provider)).map((one) => `${one.provider}/${one.id}`);
+		const all = ctx.modelRegistry, judge = all.findOfType("classifier", "fake", "judge")!, ids = (list: readonly any[]) => list.filter((one) => ["fake", "locked", "only"].includes(one.provider)).map((one) => `${one.provider}/${one.id}`);
 		tell("found", [judge, all.find("fake", "judge"), all.find("fake", "eye")?.id, all.find("fake", "nope"), all.getModelOfType("image", "fake", "painter")?.id]);
 		tell("lists", [ids(all.getModelsOfType("classifier")), ids(await all.getAvailableOfType("classifier")), all.getModelsOfType("image", "fake").length, all.getModelsOfType("chat", "fake").length, all.getAvailable().length]);
 		tell("keys", [all.hasConfiguredAuth(judge), all.hasConfiguredAuth(all.findOfType("classifier", "locked", "shut") as any), all.getProviderDisplayName("openai"), all.getProviderDisplayName("fake")]);
@@ -35,8 +35,10 @@ export default function (pi: ExtensionAPI) {
 			tell("reply", plain(await all.complete(model, { systemPrompt: "Be short.", messages: [message("hi")] }, { maxTokens: 50, temperature: 0.5, cacheRetention: "none", sessionId: "s2" })));
 			tell("effort", plain(await all.complete(model, { messages: [message("hard")] }, { reasoningEffort: "high", samplingParams: { top_k: 3 } } as any)).stopReason);
 			const events: any[] = [], stream = all.streamSimple(model, { messages: [message("call a tool")], tools }, { reasoning: "low" });
-			for await (const event of stream) events.push("partial" in event ? { ...event, partial: event.partial.content.length } : event.type);
+			let last: any;
+			for await (const event of stream) { last = "partial" in event ? event.partial.content : last; events.push("partial" in event ? { ...event, partial: event.partial.content.length } : event.type); }
 			tell("events", events);
+			tell("last", last);
 			tell("called", plain(await stream.result()));
 			tell("failed", plain(await all.complete(model, { messages: [message("fail")] })));
 			const first = await all.complete(model, { messages: [message("call a tool")], tools });

@@ -1093,5 +1093,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `complete()` and `stream()` send the model's own limit for a reply when there's no `maxTokens`, as `streamSimple()`
     does in pi.
   - Different: with `images.blockImages` on, pictures stay out of these calls. pi 1.12.0 sends them.
+  - Different: `partial` of a stream has no `thinkingSignature`. The finished message does.
   - Not there yet: `getProvider`, `isUsingOAuth`, `registerProvider` and the calls for deferred replies. `getProviderAuthStatus` says
     only whether there's a key.
