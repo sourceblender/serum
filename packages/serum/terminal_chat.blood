@@ -122,6 +122,9 @@ struct ChatScreen {
     left_early: bool = false,
     prompt: tui.TextInputState = tui.TextInputState.multiline(),
     history: serum.tui.PromptHistory = serum.tui.PromptHistory.new(),
+    bindings: EditorBindings = EditorBindings {},
+    provider: serum.completion.Provider = serum.completion.Provider {},
+    menu: serum.completion.Menu = serum.completion.Menu {},
     undo: PromptUndo = PromptUndo {},
     kills: PromptKills = PromptKills {},
     last_editor_interrupt: Option<u64> = .None,
@@ -328,6 +331,8 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     ask_to_render(mut screen, width)
     let rows = view.height().to_u64()
     let reserved = if screen.editing { 7u64 } else { 4u64 }
+    let menu_rows = if screen.editing && question.is_none() && rows > reserved { std.num.min<u64>(5, std.num.min(rows - reserved, screen.menu.items.len())) } else { 0u64 }
+    let reserved = reserved + menu_rows
     let reserved = if screen.extras.statuses.is_empty() { reserved } else { reserved + 1 }
     let answer_rows = if question is .Some(asked) {
         match asked.ask {
@@ -481,6 +486,14 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                 },
             }
         } else if screen.editing {
+            if menu_rows > 0 {
+                let first = if screen.menu.selected >= menu_rows { screen.menu.selected + 1 - menu_rows } else { 0u64 }
+                for index in first..first + menu_rows {
+                    let mark = if index == screen.menu.selected { "› " } else { "  " }
+                    let item = screen.menu.items[index]
+                    body.text_untrusted("$mark${item.label} ${item.about}")
+                }
+            }
             screen.prompt.sync_scroll(width.to_u16(), 3)
             tui.text_input_themed(mut body, "prompt", mut screen.prompt, "Type a prompt", tui.TextInputOptions { height: .Fixed(3) })
         }
@@ -1283,7 +1296,9 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let ready_sink = ready.sink()
     let inbox_sink = inbox.sink()
     let waker = wake.waker()
-    let state = ChatScreen { editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
+    let state = ChatScreen { provider: chat_completions(talk), editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
+    state.bindings = EditorBindings.load(folders.agent)
+    if !state.bindings.warning.is_empty() { state.notice = state.bindings.warning.clone() }
     let saved = talk.record.session.context().messages
     state.load_prompts(saved)
     reset_transcript(mut state, model_messages(saved))
@@ -1364,7 +1379,28 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 if screen.editing && screen.scope_panel.is_some() {
                     return scope_chat_key(mut screen, event, input, prompt_sink, active)
                 }
+                let event = event
+                if screen.editing && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
+                    if !screen.menu.items.is_empty() && screen.bindings.matches("tui.select.confirm", event) {
+                        let submit = screen.menu.slash && screen.bindings.matches("tui.input.submit", event)
+                        screen.accept_completion()
+                        if !submit { return tui.Action.Redraw }
+                    }
+                    let route = screen.bindings.route(event, !screen.menu.items.is_empty(), screen.prompt.is_empty())
+                    match route {
+                        .None => return tui.Action.None,
+                        .Older | .Newer => {
+                            let older = route is .Older
+                            screen.menu = serum.completion.Menu {}
+                            if older && !screen.history.browsing() { screen.snapshot() }
+                            screen.browse(older)
+                            return tui.Action.Redraw
+                        },
+                        .Key { code, mods } => event = terminal.Event.Key { code, mods, kind },
+                    }
+                }
                 if screen.editing {
+                    if screen.completion_key(event) { return tui.Action.Redraw }
                     if model_cycle_key(mut screen, event, prompt_sink, active) { return tui.Action.Redraw }
                 }
                 let scroll = chat_key(mut screen, event)
@@ -1375,7 +1411,14 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                         open_resume(mut screen, folders, screen.prompt.text().trim())
                         return tui.Action.Redraw
                     }
-                    return edit_prompt(mut screen, event, input, prompt_sink, active)
+                    let revision = screen.prompt.rev()
+                    let action = edit_prompt(mut screen, event, input, prompt_sink, active)
+                    if event is terminal.Event.Key { kind, mods, .. } && kind != terminal.KEY_RELEASE {
+                        if (mods == 0 || mods == terminal.MOD_SHIFT) && screen.editing && screen.prompt.rev() != revision && !screen.prompt.is_empty() {
+                            screen.suggest(false)
+                        } else { screen.menu = serum.completion.Menu {} }
+                    } else if event is terminal.Event.Paste { .. } { screen.menu = serum.completion.Menu {} }
+                    return action
                 }
                 if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event)
                     || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
