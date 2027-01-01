@@ -15,14 +15,14 @@ const PICTURE_SHAPE: str = r#"{ input: [{ type: "text", text: <prompt> }, ...opt
 service Models {
     /// Those to talk with. Only providers with a key are known. `run` ends a look at the network.
     fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model>;
-    /// Those that decide or draw. With `ready`, only the ones whose provider has a key.
-    fn media(ready: bool) -> Vec<serum.ai.MediaModel>;
+    /// Those that decide or draw. With `ready`, only the ones whose provider has a key. `run` is as for `chat`.
+    fn media(ready: bool, run: std.tasks.CancelToken) -> Vec<serum.ai.MediaModel>;
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult;
 }
 
 layer Models.None: Models {
     fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model> { [] }
-    fn media(ready: bool) -> Vec<serum.ai.MediaModel> { [] }
+    fn media(ready: bool, run: std.tasks.CancelToken) -> Vec<serum.ai.MediaModel> { [] }
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
         serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("Provider is not configured: ${model.provider}") }
     }
@@ -31,30 +31,42 @@ layer Models.None: Models {
 /// Reads the user's files anew each time, so a login counts at once. `environment` is a copy, because threads can't
 /// share the real one.
 layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models needs { serum.ai.Fetch, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let known: std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> = no_tokens()
+    defer forget_tokens(move known)
+
     fn chat(run: std.tasks.CancelToken) -> Vec<serum.ai.Model> {
         provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { all_run_models(config).map { one => one.model.clone() } }
     }
 
-    fn media(ready: bool) -> Vec<serum.ai.MediaModel> {
-        provide { std.sys.Env.Fixed(environment.clone()) } { media_ready(config, ready) }
+    fn media(ready: bool, run: std.tasks.CancelToken) -> Vec<serum.ai.MediaModel> {
+        provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { media_ready(config, ready) }
     }
 
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
         provide { std.sys.Env.Fixed(environment.clone()) } {
             // The address and the key come from one look at the files. `model` may be from an earlier one.
             let file = own_models_file(config)
-            let now = file.media().filter { one => one.kind == model.kind && one.provider == model.provider && one.id == model.id }
+            // A llama.cpp server isn't asked again for each question. What it said of this model still holds.
+            let now = file.media(if model.provider == LLAMA { [model.clone()] } else { [] }).filter { one => one.kind == model.kind && one.provider == model.provider && one.id == model.id }
             if now.is_empty() {
                 return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("${model.provider}/${model.id} isn't in models.json any more") }
             }
-            file.ask_media(now[0], context, options, run)
+            provide { serum.ai.Fetch.KnowsTokens(known) } { file.ask_media(now[0], context, options, run) }
         }
     }
 }
 
-fn media_ready(config: LiteLLMConfig, ready: bool) -> Vec<serum.ai.MediaModel> needs { std.sys.Env, std.sys.Fs } {
+fn no_tokens() -> std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>> {
+    std.sync.Shared.new_mutex(std.Map.new())
+}
+
+fn forget_tokens(move known: std.sync.Shared<std.sync.Mutex<std.Map<serum.ai.FetchRequest, serum.ai.Fetched>>>) {
+    std.sync.Shared.release_mutex(move known)
+}
+
+fn media_ready(config: LiteLLMConfig, ready: bool) -> Vec<serum.ai.MediaModel> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let file = own_models_file(config)
-    let all = file.media()
+    let all = file.media(llama_judges(Refresh.WhenOld, file))
     if !ready {
         return all
     }
@@ -117,7 +129,7 @@ fn answer_about_models(questions: std.sync.Channel<serum.extensions.ScriptCall>,
         if stop.is_cancelled() {
             continue
         }
-        let all = media ?? Models.media(false)
+        let all = media ?? Models.media(false, stop)
         media = .Some(all.clone())
         let args = std.json.Value.parse(call.args ?? "[]") ?? std.json.Value.Null
         let reply = model_reply(call, args, all, session, stop) catch {
@@ -184,7 +196,7 @@ fn model_entries(kind: str, provider: Option<str>, ready: bool, all: Vec<serum.a
         }
         return out
     }
-    for model in if ready { Models.media(true) } else { all.clone() } {
+    for model in if ready { Models.media(true, stop) } else { all.clone() } {
         if model.kind == kind && (provider == .None || provider == .Some(model.provider.clone())) {
             let entry = Obj {}
             for (name, value) in serum.ai.members_of(model.entry) {

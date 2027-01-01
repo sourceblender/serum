@@ -882,7 +882,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `LLAMA_API_KEY` only goes to the server of `LLAMA_BASE_URL`. An address in `models.json` is asked for its models too.
   - The saved list belongs to one address and one key.
   - An address that isn't `http://` or `https://` is named and doesn't stop the program.
-  Not here yet: `/login llama.cpp`, `/llama` with loading and downloading, and classifying.
+  Not here yet: `/login llama.cpp`, `/llama` with loading and downloading. (Classifying came on 2027-01-01, see below.)
 - 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
   login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
   Different on purpose:
@@ -1078,6 +1078,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An empty file counts as one without servers. Pi stops at it.
   - `--env` and `--header` without a name aren't shown again when they're wrong, as they may hold a key.
   - `-l` for the project's file isn't there yet: serum doesn't read that file.
+- 2027-01-01, judging with a llama.cpp server: `packages/ai/llama_decisions.blood`, from pi's `api/llama-cpp-classify.ts`
+  with much of it taken from pi-blood's `src/classify_llama.blood` (29ad5c4, MIT), and `LlamaModel.as_judge` in
+  `packages/serum/llama.blood`, from `toPiClassifierModel` in pi's `extensions/llama/provider.ts`. 170 calls recorded from
+  real pi 1.12.0 are in `test_data/pi_llama_decisions.jsonl`. Different on purpose:
+  - A model that was found on one server isn't asked once `LLAMA_BASE_URL` or `models.json` names another one. The key
+    would go to the old address.
+  - The tokens of the labels are remembered for one run of serum, not in a global.
+  Not here yet: a `temperature` from a script or an extension. The library takes one.
 - 2027-01-01, the log of MCP servers: `packages/mcp/log.blood`, from `log.ts` in pi's `extensions/mcp`. The lines are the
   same, apart from these differences:
   - Serum adds lines of its own, from a logger called `serum`: why a server couldn't connect, a tool it had to leave out,

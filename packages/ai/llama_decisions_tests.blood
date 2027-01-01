@@ -1,0 +1,82 @@
+/// Chat models on a llama.cpp server as judges. `test_data/pi_llama_decisions.jsonl` has what real pi asked a made-up
+/// server for each case, what that said, and what pi made of it.
+namespace serum.ai
+
+/// One request and its answer: the address, the body, the key, the status and the text.
+fn recorded(call: std.json.Value) -> Vec<std.json.Value> {
+    litellm_list_items(call)
+}
+
+/// Says what the server told pi. Asking how likely words are goes in pi's order; anything pi didn't ask is 404.
+layer Fetch.AsPiHeard(said: Vec<std.json.Value>, listed: Vec<std.json.Value>, asked: std.sync.Channel<str>): Fetch {
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
+        let _ = cancel
+        let body = parsed_object(request.json)
+        for call in if request.url.ends_with("/completion") { listed } else { said } {
+            let parts = recorded(call)
+            if parts[0].as_str() == .Some(request.url.clone()) && is_same_json(parts[1], body) && parts[2].as_str() == .Some("Bearer ${request.api_key}") {
+                let _ = asked.try_send("${request.url} ${body.encode()}")
+                return Fetched { status: (parts[3].as_u64() ?? 0).to_u16(), body: parts[4].as_str() ?? "" }
+            }
+        }
+        let _ = asked.try_send("not pi's: ${request.url} ${request.json}")
+        Fetched { status: 404 }
+    }
+}
+
+fn judge(base: str) -> MediaModel {
+    MediaModel { kind: DECISIONS, provider: "llama.cpp", id: "m \"q\"", api: "llama-cpp-classify", base_url: base.clone(), reads_images: true }
+}
+
+test "llama.cpp decisions: the questions and the answers are pi's" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let wrong: Vec<str> = []
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_llama_decisions.jsonl")?.trim().split("\n") {
+            let case = std.json.Value.parse(line)?
+            let (said, listed) = (litellm_list_items(inside(case, "said")), litellm_list_items(inside(case, "listed")))
+            let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let known = std.sync.Shared.new_mutex<std.Map<FetchRequest, Fetched>>(std.Map.new())
+            let options = MediaOptions { api_key: "local", max_retries: .Some(0), temperature: field_number(case, "temperature") }
+            let result = provide { Fetch.AsPiHeard(said, listed, asked) } { provide { Fetch.KnowsTokens(known) } { decide(judge(field_text(case, "base") ?? ""), inside(case, "context"), options, run.token()) } }
+            std.sync.Shared.release_mutex(move known)
+            let all = std.sync.Channel.into_vec(move asked)
+            let about = "${field_text(case, "mode") ?? ""} ${inside(case, "context").encode()}"
+            if all.any({ one => one.starts_with("not pi's") }) { wrong.push("$about\n  asked ${std.text.join(all.filter { one => one.starts_with("not pi's") }, "\n")}") }
+            if (result.error ?? "") != (field_text(case, "error") ?? "") || !is_same_json(result.answers, inside(case, "answers")) {
+                wrong.push("$about\n  ours ${result.error ?? ""} ${result.answers.encode()}\n  pi's ${field_text(case, "error") ?? ""} ${inside(case, "answers").encode()}")
+            }
+            // Each thing once. After a mistake pi has asked more, because it asks for all labels at the same time.
+            if result.error.is_none() && all.len() != said.len() + listed.len() {
+                wrong.push("$about\n  asked ${all.len()} things, and pi ${said.len() + listed.len()}")
+            }
+        }
+        std.test.assert_eq_str("first of ${wrong.len()}", std.text.join(if wrong.len() > 3 { wrong.slice(0, 3) } else { wrong.clone() }, "\n"), "")
+    }
+}
+
+/// Has other tokens for each key and each header, as a gateway with several servers might.
+layer Fetch.ByWho(asked: std.sync.Channel<str>): Fetch {
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
+        let _ = cancel
+        let who = "${request.api_key}${std.text.join(request.headers.map { header => header.1.clone() }, "")}"
+        let _ = asked.try_send(who.clone())
+        Fetched { status: 200, body: who }
+    }
+}
+
+test "llama.cpp decisions: tokens are remembered only for who asked" {
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let known = std.sync.Shared.new_mutex<std.Map<FetchRequest, Fetched>>(std.Map.new())
+    defer std.sync.Shared.release_mutex(move known)
+    let question = FetchRequest { url: "http://h/tokenize", json: "{}", api_key: "one" }
+    let heard: Vec<str> = []
+    provide { Fetch.ByWho(asked) } { provide { Fetch.KnowsTokens(known) } {
+        for request in [question.clone(), FetchRequest { api_key: "two", ..question.clone() }, FetchRequest { headers: [("x-team", "three")], ..question.clone() }, question.clone()] {
+            heard.push(Fetch.get(request, .None).body.clone())
+        }
+    } }
+    std.test.assert_eq_str("", std.text.join(heard, " "), "one two onethree one")
+    std.test.assert_eq_str("", std.text.join(std.sync.Channel.into_vec(move asked), " "), "one two onethree")
+}

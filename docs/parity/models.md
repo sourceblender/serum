@@ -422,11 +422,11 @@ See [README.md](README.md) for how to read and update a row.
 | M332 | todo | If the router disconnects /llama offers Retry and Close, without replaying the operation | llama-cpp.md:85 | - | - |
 | M333 | matched | /thinking offers the effort levels the chat template reports, or off and medium for older servers and on/off templates | llama-cpp.md:110 | ca/llama-extension | `llama_tests` |
 | M334 | matched | An unloaded model keeps the thinking levels found while it last ran | llama-cpp.md:110 | ca/llama-extension | `llama_tests` |
-| M335 | todo | Native decision models on llama.cpp 0.6.0 or later appear only as classifiers and use /v1/systemone | llama-cpp.md:119 | ca/llama-extension | - |
-| M336 | todo | Chat models are also listed as classifiers through llama-cpp-classify | llama-cpp.md:119, models.md:158 | ca/llama-extension | - |
-| M337 | todo | Chat-model classification reads next-token label probabilities, up to 62 choice options and 10 score levels | llama-cpp.md:128 | ai/llama-cpp-classify | - |
-| M338 | todo | A temperature option softens classification probabilities without changing the answer | llama-cpp.md:128 | ai/llama-cpp-classify | - |
-| M339 | todo | All questions of a request share one prompt prefix so the server's cache is reused | llama-cpp.md:128 | ai/llama-cpp-classify | - |
+| M335 | matched | Native decision models on llama.cpp 0.6.0 or later appear only as classifiers and use /v1/systemone | llama-cpp.md:119 | ca/llama-extension | `llama_tests`: pi's own entries for a catalog, and a script that asks one |
+| M336 | matched | Chat models are also listed as classifiers through llama-cpp-classify | llama-cpp.md:119, models.md:158 | ca/llama-extension | `llama_tests`: as above |
+| M337 | matched | Chat-model classification reads next-token label probabilities, up to 62 choice options and 10 score levels | llama-cpp.md:128 | ai/llama-cpp-classify | `ai/llama_decisions_tests`: 170 calls as real pi makes them |
+| M338 | todo | A temperature option softens classification probabilities without changing the answer | llama-cpp.md:128 | ai/llama-cpp-classify | the library takes one and answers as pi does (`ai/llama_decisions_tests`); nothing sets it yet |
+| M339 | matched | All questions of a request share one prompt prefix so the server's cache is reused | llama-cpp.md:128 | ai/llama-cpp-classify | `ai/llama_decisions_tests`: the prompts are pi's |
 | M340 | matched | An unreachable router is reported with the server address and the cause | llama-cpp.md:137 | ca/llama-extension | `llama_tests` |
 | M341 | different | The llama.cpp provider and /llama can be disabled in pi config or with "-builtin:llama.cpp" | llama-cpp.md:137 | ca/package-manager, ca/resource-loader | built in; without `LLAMA_BASE_URL` it does nothing |
 | M342 | matched | A router preset's section name is the model ID in /model, for example from an NVIDIA RTX recipe | nvidia-rtx-llama-cpp.md:92, nvidia-rtx-llama-cpp.md:14, nvidia-rtx-llama-cpp.md:80 | - | `llama_tests` |
