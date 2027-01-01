@@ -407,7 +407,7 @@ fn Connection.wait_for(mut c: Connection, call: mcp.client.CallId, wait_ms: u64,
         if c.line is .Site { site } && message.context.call == .Some(call) {
             asked = .Some(Ask { connect_ms: wait_ms, ..site.ask(std.text.from_utf8_lossy(message.bytes), c.session, message.context) })
         } else {
-            c.send(message, signal)?
+            c.send(message, wait_ms, signal)?
         }
     }
     let .Some(ask) = asked else { return c.listen(call, wait_ms, signal, heard)? }
@@ -445,7 +445,7 @@ fn Connection.listen(mut c: Connection, call: mcp.client.CallId, wait_ms: u64, s
         let limit = wait_ms * 1_000_000
         if gone >= limit {
             c.cancel(call, "Request timed out", signal)
-            fail Failed { reason: Reason.TimedOut, why: "the server didn't answer within $wait_ms ms" }
+            fail too_slow(wait_ms)
         }
         let line = match c.line.hear(std.num.min<u64>(LOOK_NS, limit - gone), heard) {
             .Line { bytes } => bytes,
@@ -465,14 +465,26 @@ fn Connection.listen(mut c: Connection, call: mcp.client.CallId, wait_ms: u64, s
                 fail failed
             }
         }
-        if c.answer_folders(line, signal) {
+        // What we have to say in between comes out of the same time.
+        let spent = (std.sys.Clock.now() - since) / 1_000_000
+        let left_ms = std.num.max<u64>(wait_ms - std.num.min<u64>(wait_ms, spent), 1)
+        if c.answer_folders(line, left_ms, signal) {
             continue
         }
         let event = c.client.feed(line.view_of())
         // The client may have an answer of its own for the server, to a ping for instance.
-        c.flush(signal)?
+        let flushed: Result<(), Failed> = try c.flush(left_ms, signal)
         match event {
-            .Some(.Ready { .. }) => return Option.None,
+            .Some(.Ready { .. }) => {
+                // The server has to know that it can begin.
+                if flushed is .Err(failed) {
+                    if std.sys.Clock.now() - since >= limit {
+                        fail too_slow(wait_ms)
+                    }
+                    fail failed.clone()
+                }
+                return Option.None
+            }
             .Some(.Response { call: answered, response }) => {
                 if answered == call {
                     return Option.Some(response)
@@ -496,7 +508,7 @@ fn Connection.listen(mut c: Connection, call: mcp.client.CallId, wait_ms: u64, s
 }
 
 /// Answers a server that asks which folder this is about. Blood's client leaves that out.
-fn Connection.answer_folders(mut c: Connection, line: std.bytes.Bytes, signal: Option<std.tasks.CancelToken>) -> bool needs { std.sys.Process, std.tasks.Tasks, Web } {
+fn Connection.answer_folders(mut c: Connection, line: std.bytes.Bytes, limit_ms: u64, signal: Option<std.tasks.CancelToken>) -> bool needs { std.sys.Process, std.tasks.Tasks, Web } {
     let text = std.text.from_utf8_lossy(line.view_of())
     if !text.contains("roots/list") {
         return false
@@ -521,7 +533,7 @@ fn Connection.answer_folders(mut c: Connection, line: std.bytes.Bytes, signal: O
         context: mcp.client.SendContext { protocol_version: c.client.protocol_version() },
     }
     // When it's gone, listening finds out.
-    let _ = try c.send(answer, signal)
+    let _ = try c.send(answer, limit_ms, signal)
     true
 }
 
@@ -540,17 +552,21 @@ fn Connection.cancel(mut c: Connection, call: mcp.client.CallId, why: str, signa
     }
 }
 
-fn Connection.flush(mut c: Connection, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+fn Connection.flush(mut c: Connection, limit_ms: u64, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
     for message in c.client.take_outbound() {
-        c.send(message, signal)?
+        c.send(message, limit_ms, signal)?
     }
 }
 
 /// Sends a message that gets no answer, or whose answer comes on the line of a program.
-fn Connection.send(mut c: Connection, message: mcp.client.Outbound, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+fn too_slow(wait_ms: u64) -> Failed {
+    Failed { reason: Reason.TimedOut, why: "the server didn't answer within $wait_ms ms" }
+}
+
+fn Connection.send(mut c: Connection, message: mcp.client.Outbound, limit_ms: u64, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
     let ask: Option<Ask> = match c.line {
         .Program { .. } => .None,
-        .Site { site } => .Some(Ask { limit_ms: c.timeout_ms, ..site.ask(std.text.from_utf8_lossy(message.bytes), c.session, message.context) }),
+        .Site { site } => .Some(Ask { limit_ms, ..site.ask(std.text.from_utf8_lossy(message.bytes), c.session, message.context) }),
     }
     let .Some(ask) = ask else {
         if !c.line.send(message.bytes) {
