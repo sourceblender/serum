@@ -58,7 +58,7 @@ serum auth login openrouter --api-key     # asks for a key you already have
 ```
 
 on another machine, paste the address the browser ends up at, or the code in it. `serum auth logout openrouter`
-forgets the key here, and it stays good until you delete it in your settings at OpenRouter. nobody has signed in with a
+forgets the key here, and it stays good until you delete it in your settings at OpenRouter, or until the end you gave it there. nobody has signed in with a
 real account this way yet: OpenRouter's page and its answer to a wrong code are as far as we got.
 
 - a saved key goes before the ones in `models.json` and the environment. `serum auth logout groq` forgets it.
@@ -69,6 +69,19 @@ real account this way yet: OpenRouter's page and its answer to a wrong code are 
   provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
 - saving doesn't try the key out. Bedrock, Vertex AI and llama.cpp can't be saved yet, and no account but
   OpenRouter's can be signed in to.
+
+is a provider ready, and what is its key?
+
+```sh
+serum auth check --provider groq              # ready, not_ready or invalid. exits with 0, 1 or 2
+serum auth check --model gpt-oss --json       # for the provider a run would use. --json is for programs
+serum auth print-api-key --provider groq      # the key alone, for another program
+serum auth print-bearer-token --provider openrouter   # the same for a sign-in with an account
+```
+
+- nothing is asked of the provider, so a wrong key is `ready` too. the reason for anything else goes to stderr.
+- a `!command` is run to see whether it gives a key. `--no-refresh` leaves that out.
+- these print secrets: the two `print` commands, and `check` with `--credentials`.
 
 | Provider | Id | Key |
 |---|---|---|
