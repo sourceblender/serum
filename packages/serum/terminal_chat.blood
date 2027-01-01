@@ -470,7 +470,7 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
     }
 }
 
-fn chat_prompts(mut talk: Talk, choices: std.sync.Shared<std.sync.Mutex<Vec<RunModel>>>, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.mcp.Fleet, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
     talk.start()
     loop {
         let next = try { Option.Some(prompts.recv()?) } catch { std.sync.ChannelClosed => .None }
@@ -490,7 +490,16 @@ fn chat_prompts(mut talk: Talk, choices: std.sync.Shared<std.sync.Mutex<Vec<RunM
         if prompt is .Prompt(text) {
             talk.submit(text, mut interrupt)
         } else if prompt is .SelectModel(name) {
-            let event = choices.with_mutex { available =>
+            let available: Vec<RunModel> = []
+            for catalog in load_catalogs(talk.base_config, Refresh.WhenOld) {
+                for model in catalog.models {
+                    available.push(reach(model, talk.base_config, ""))
+                }
+            }
+            interrupt.look()
+            let event = if interrupt.stopped {
+                ChatEvent.ModelFailed("Model selection cancelled")
+            } else {
                 try {
                     talk.select_model(model_from_choices(available, name)?)?
                     ChatEvent.ModelChosen { provider: talk.model.provider.clone(), id: talk.model.id.clone() }
@@ -507,19 +516,7 @@ fn chat_prompts(mut talk: Talk, choices: std.sync.Shared<std.sync.Mutex<Vec<RunM
     }
 }
 
-/// Discover only when the user asks to change models. Opening chat already resolves its starting
-/// model, so asking the gateway here at startup would double a slow or failing request.
-fn refresh_chat_models(config: LiteLLMConfig, choices: std.sync.Shared<std.sync.Mutex<Vec<RunModel>>>) needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let found: Vec<RunModel> = []
-    for catalog in load_catalogs(config, Refresh.WhenOld) {
-        for model in catalog.models {
-            found.push(reach(model, config, ""))
-        }
-    }
-    choices.with_mutex { available => available = found }
-}
-
-/// Resolve a command against the credential-scoped list loaded before the terminal starts.
+/// Resolve a command against the credential-scoped list loaded by the prompt worker.
 fn model_from_choices(choices: Vec<RunModel>, name: str) -> RunModel fails { NoSuchModel } {
     let exact: Vec<RunModel> = []
     for choice in choices {
@@ -583,11 +580,10 @@ fn chat_once(args: ChatArgs) -> ChatFinished needs { serum.extensions.Engine, se
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     if !wake.is_open() { return ChatFinished { code: 1 } }
-    let choices = std.sync.Shared.new_mutex<Vec<RunModel>>([])
-    let source_config = talk.base_config.clone()
     let inbox = std.sync.Channel.unbounded<ChatEvent>()
     let prompts = std.sync.Channel.unbounded<ChatCommand>()
     let prompt_sink = prompts.sink()
+    let environment = std.sync.Shared.new_mutex<std.sys.EnvMap>(std.sys.Env.snapshot())
     let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
     let ready = std.sync.Channel.unbounded<bool>()
     let ready_sink = ready.sink()
@@ -611,21 +607,21 @@ fn chat_once(args: ChatArgs) -> ChatFinished needs { serum.extensions.Engine, se
             if args.prompt == "/resume" || args.prompt.starts_with("/resume ") {
                 open_resume(mut state, folders, args.prompt)
             } else {
-                if args.prompt.starts_with("/model ") { refresh_chat_models(source_config, choices) }
                 submit_chat(mut state, args.prompt, prompt_sink, active)
             }
         }
         let worker = fork {
             if watched {
                 let output = inbox_sink.share()
-                provide { Show.Screen(output, waker), serum.mcp.Fleet.Live(talk.servers.plan) } {
+                let snapshot = environment.with_mutex { vars => vars.clone() }
+                provide { std.sys.Env.Fixed(move snapshot), Show.Screen(output, waker), serum.mcp.Fleet.Live(talk.servers.plan) } {
                     let conversation = talk.clone()
                     let leaving = std.tasks.CancelSource.new()
                     defer leaving.close()
                     scope {
                         let token = leaving.token()
                         let connecting = fork { serum.mcp.Fleet.connect(.Some(token)) }
-                        chat_prompts(mut conversation, choices, prompts, output, waker, active)
+                        chat_prompts(mut conversation, prompts, output, waker, active)
                         leaving.cancel()
                         connecting.join_ok()
                         serum.mcp.Fleet.close(.Some(hurry.token()))
@@ -652,10 +648,6 @@ fn chat_once(args: ChatArgs) -> ChatFinished needs { serum.extensions.Engine, se
                         open_resume(mut screen, folders, screen.prompt.text().trim())
                         return tui.Action.Redraw
                     }
-                    if screen.prompt.text().trim().starts_with("/model ")
-                        && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
-                        refresh_chat_models(source_config, choices)
-                    }
                     return edit_prompt(mut screen, event, input, prompt_sink, active)
                 }
                 if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event)
@@ -679,7 +671,7 @@ fn chat_once(args: ChatArgs) -> ChatFinished needs { serum.extensions.Engine, se
     std.sync.Shared.release_mutex_with(move active, |move source| {
         if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
     })
-    std.sync.Shared.release_mutex(move choices)
+    std.sync.Shared.release_mutex(move environment)
     std.sync.Sink.release(move inbox_sink)
     std.sync.Channel.release(move inbox)
     std.sync.Sink.release(move prompt_sink)
