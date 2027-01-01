@@ -1,11 +1,18 @@
 /// What the user types while an answer is being given (pi `core/agent-session.ts`, `_queueUserInput` and `clearQueue`).
 namespace serum
 
+/// What the user says, or an extension in their place.
+struct Said {
+    text: str = "",
+    /// Only images. They are made to fit when the model gets them.
+    images: Vec<serum.ai.UserBlock> = [],
+}
+
 /// Something typed beside an answer. Whoever gave it its `ticket` hears of that in a [[TalkEvent.Taken]].
 struct Typed {
     ticket: u64,
     how: TypedHow,
-    text: str = "",
+    said: Said = Said {},
     /// Who says it, as extensions hear it.
     from: str = "interactive",
 }
@@ -51,18 +58,55 @@ fn Talk.queue(mut t: Talk, typed: Typed, mut interrupt: Interrupt) -> Taken need
     }
     let follows = typed.how is .FollowUp
     let how = if !t.record.waiting.running { "" } else if follows { "followUp" } else { "steer" }
-    let .Some(prompt) = t.input(typed.text, typed.from, how, mut interrupt) else {
+    let .Some(prompt) = t.input(typed.said, typed.from, how, mut interrupt) else {
         return Taken.Handled
     }
-    t.record.queue(user_prompt(t.expanded(prompt)), follows)
+    t.record.queue(user_prompt(Said { text: t.expanded(prompt.text), images: prompt.images.clone() }), follows)
     Taken.Queued
 }
 
-fn user_prompt(text: str) -> serum.ai.Message needs { std.sys.Clock } {
+fn user_prompt(said: Said) -> serum.ai.Message needs { std.sys.Clock } {
+    let blocks = [serum.ai.UserBlock.Text { text: said.text.clone() }].to_vec()
+    blocks.append_cloned(said.images)
     serum.ai.Message.User(serum.ai.UserMessage {
-        content: serum.ai.UserContent.Blocks { blocks: [serum.ai.UserBlock.Text { text: text.clone() }] },
+        content: serum.ai.UserContent.Blocks { blocks },
         timestamp: serum.agent.now_ms(),
     })
+}
+
+/// Images as a client or an extension gives them (pi `ImageContent`).
+fn said_images(values: Vec<std.json.Value>) -> Vec<serum.ai.UserBlock> {
+    values.filter({ one => saved_text(one, "type") == "image" }).map { one => serum.ai.UserBlock.Image { data: saved_text(one, "data"), mime_type: saved_text(one, "mimeType") } }
+}
+
+/// How large an image may be for the model that gets it.
+fn Talk.image_options(t: Talk) -> serum.tools.ImageOptions {
+    let images = serum.tools.image_options(t.shortening.model_with_limits(t.record.session))
+    images.auto_resize = t.shortening.settings.images.resize
+    images
+}
+
+/// A prompt as the model gets it, with its images made to fit.
+fn Talk.fitted(t: Talk, message: serum.ai.Message) -> serum.ai.Message {
+    let serum.ai.Message.User(user) = message else { return message.clone() }
+    if user.custom.is_some() || prompt_images(user).is_empty() { return message.clone() }
+    let serum.ai.UserContent.Blocks { blocks } = user.content else { return message.clone() }
+    serum.ai.Message.User(serum.ai.UserMessage { content: .Blocks { blocks: serum.tools.prompt_blocks(blocks, t.image_options()) }, ..user.clone() })
+}
+
+/// What the model gets next of what waits, or of what waits for the end when it `follows`.
+fn Talk.next_queued(mut t: Talk, follows: bool) -> Vec<serum.ai.Message> {
+    let queues = t.shortening.settings.queues
+    let next = if follows { next_of(mut t.record.waiting.follow_ups, queues.all_follow_ups) } else { next_of(mut t.record.waiting.steering, queues.all_steering) }
+    let out: Vec<serum.ai.Message> = []
+    for message in next {
+        let fitted = t.fitted(message)
+        if message is .User(before) && fitted is .User(after) && prompt_text(before) != prompt_text(after) {
+            t.record.waiting.noted.push((prompt_text(after), prompt_text(before)))
+        }
+        out.push(fitted)
+    }
+    out
 }
 
 /// Has a message wait for the next reply, or for the end of the run when it `follows`.
@@ -79,6 +123,10 @@ fn Record.queue(mut r: Record, message: serum.ai.Message, follows: bool) needs {
 fn Record.leaves_queue(mut r: Record, message: serum.ai.Message) needs { Show } {
     if message is serum.ai.Message.User(user) && user.custom.is_none() {
         let text = prompt_text(user)
+        if r.waiting.noted.find_index({ one => one.0 == text }) is .Some(at) {
+            text = r.waiting.noted[at].1.clone()
+            let _ = try r.waiting.noted.remove(at)
+        }
         if !take_text(mut r.waiting.steering_texts, text) && !take_text(mut r.waiting.follow_up_texts, text) { return }
         r.tell_queue()
     }

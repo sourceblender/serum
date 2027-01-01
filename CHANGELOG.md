@@ -10,6 +10,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+### Added
+
+- `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
+  skills and prompt files, and install what's missing. Their extensions and themes aren't loaded yet.
+
 ### Fixed
 
 - Starting in a folder that was deleted says so, where it ended without a word.
@@ -53,6 +58,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Move over or delete a paste marker in one keystroke. Undo restores the full paste,
   even when deleting an earlier marker renumbers the rest.
 - Up and Down remember the prompt column across short lines and wrapped rows.
+- Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
+  `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
   Combining marks and joined emoji stay together.
 - Long prompts scroll with the cursor. The top and bottom borders show how many

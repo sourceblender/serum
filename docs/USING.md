@@ -705,6 +705,32 @@ with why it couldn't connect. past 5 MB the file moves to `mcp.log.1`.
 
 a server runs as you, with your files. only add ones you trust.
 
+## install a package
+
+a package brings extensions, skills, prompts and themes together, from npm, git or a folder:
+
+```sh
+serum install npm:@me/tool              # the newest version
+serum install npm:@me/tool@1.2.3        # this version, which no update changes
+serum install git:github.com/me/kit@v1  # a tag, branch or commit. Leave it out for the main branch
+serum install ./kit                     # a folder, used where it is
+serum list
+serum remove npm:@me/tool
+```
+
+they're listed in `packages` in `~/.serum/agent/settings.json`. with `-l` it's the project's `.serum/settings.json` instead,
+which has to be a project you trust. npm and git do the work, so you need them installed. to use pnpm or Bun, set
+`"npmCommand": ["pnpm"]`.
+
+an address with a password or token in it is refused, since settings and messages would show it. for a private repository,
+set up a git credential helper, or use ssh: `serum install git:git@github.com:me/kit`.
+
+**a package runs with everything you can do**, and npm runs its install scripts. read it first.
+
+a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
+
+for now serum uses a package's skills and prompt files. its extensions and themes aren't loaded yet, and `serum update` only updates serum.
+
 ## ask other models from a script
 
 some models don't chat. one kind decides: you hand it some facts and a few questions, and it answers each with how sure it
@@ -813,6 +839,9 @@ say more while it works: `steer` reaches the model with its next request, `follo
 {"id":2,"type":"steer","message":"skip the tests folder"}
 {"id":3,"type":"follow_up","message":"then write the changelog"}
 ```
+
+these two and `prompt` also take pictures: `"images": [{"type": "image", "data": "<base64>", "mimeType": "image/png"}]`. large ones are
+made smaller first, and the text then says so.
 
 `queue_update` lists what waits, each time that changes. `clear_queue` takes it all back and gives you the texts. `abort`
 doesn't: what waits goes out with your next prompt.
