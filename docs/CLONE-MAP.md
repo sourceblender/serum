@@ -923,3 +923,5 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `treeFilterMode`, and `queueMode`, the old name of the first. `serum/test_data/pi_settings_queues.jsonl` has what pi makes
   of 13 files. `enableSkillCommands` is read, and nothing uses it until commands are suggested as you type. Different on
   purpose: a value that isn't one of the words is named, and the usual one holds. pi doesn't check it.
+    sends such a picture. What tools take and what the model gave them is left alone. In a tool result for Gemini, whose
+    `parts` only take media, the text goes into `response`. A request with a screenshot for OpenAI's computer tool isn't sent.
