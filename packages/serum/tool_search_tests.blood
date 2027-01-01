@@ -31,14 +31,15 @@ fn Talk.submit_until(mut t: Talk, typed: str, stop: std.tasks.CancelToken) needs
 
 /// A conversation with one server. A step is a prompt, `resume` for leaving and coming back, `back` for going to where
 /// the conversation began, or `stop`, a prompt that is stopped as soon as `~/marker` is there.
-fn searching(steps: Vec<str>, turns: Vec<Vec<str>>, sleeps: str = "0", more: str = DEFERRED, selection: ToolSelection = ToolSelection {}, waits_ms: u64 = 5_000, extensions: Vec<str> = []) -> Searched needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+/// `argument` is what the server calls the argument of `add`.
+fn searching(steps: Vec<str>, turns: Vec<Vec<str>>, sleeps: str = "0", more: str = DEFERRED, selection: ToolSelection = ToolSelection {}, waits_ms: u64 = 5_000, extensions: Vec<str> = [], argument: str = "a") -> Searched needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
     let home = std.r#test.TempDir.with_prefix("serum-search")?
     defer { let _ = try home.close() }
     let folder = std.path.join(home.path(), ".serum/agent")
     let log = std.path.join(home.path(), "log")
     let marker = std.path.join(home.path(), "marker")
     std.sys.Fs.make_dir_all(folder)?
-    std.sys.write_text(std.path.join(folder, "mcp.json"), "{\"mcpServers\":{\"docs\":${docs_entry(log, sleeps, more)}}}")?
+    std.sys.write_text(std.path.join(folder, "mcp.json"), "{\"mcpServers\":{\"docs\":${docs_entry(log, sleeps, more).replace("\\\"a\\\":{", "\\\"$argument\\\":{")}}}")?
     let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
     let script = serum.ai.wire_script_turns(turns.clone())
     defer std.sync.Shared.release_mutex(move script)
@@ -130,18 +131,24 @@ test "tool search: it says what is wrong with a question, and finds a tool once"
     }
 }
 
-test "tool search: next to codemode, a call made together with the search isn't sent to a script" {
+test "tool search: next to codemode, a call that comes too early is told what to do" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let wait = calling([("bash", "{\"command\":\"sleep 1\"}")])
+        // Calls that run side by side are looked up before the search is done.
         let both = calling([("tool_search", "{\"query\":\"adds\",\"limit\":1}"), ("mcp__docs__add", "{}")])
+        // With `step` they run one after another. The search has found the tool, so scripts aren't the way to it.
+        let steps = calling([("step", "{}"), ("tool_search", "{\"query\":\"slow\",\"limit\":1}"), ("mcp__docs__slow", "{}")])
         let names = calling([(CODEMODE, "{\"code\":\"return ALL_TOOLS.map((tool) => tool.name).join(' ')\"}")])
         let more = "\"exposure\":\"deferred\",\"toolExposure\":{\"slow\":\"codemode\"}"
-        let r = searching(["go"], [both, names, canned_text_turn()], "0", more)?
-        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "codemode tool_search|codemode tool_search add|codemode tool_search add")
-        std.test.assert_eq_str("told", r.told[1], "Tool mcp__docs__add not found")
+        // The server comes when the prompt is long sent.
+        let r = searching(["go"], [wait, both, steps, names, canned_text_turn()], "0.3", more, ToolSelection {}, 5_000, ["packages/extensions/fixtures/steps.ts"])?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "codemode tool_search|codemode tool_search|codemode tool_search add|codemode tool_search add slow|codemode tool_search add slow")
+        std.test.assert_eq_str("side by side", r.told[2], "Tool mcp__docs__add is not available as a direct tool call: call it from a codemode script, as `await tools.mcp__docs__add(args)`")
+        std.test.assert_eq_str("in order", r.told[3], "Tool mcp__docs__slow not found")
         // Each tool once, and the search itself isn't for scripts.
-        assert r.told[2].ends_with("\nread bash edit write mcp__docs__add mcp__docs__slow mcp__docs__fail mcp__docs__hang")
+        std.test.assert_eq_str("names", output_of(r.told[4]), "Script completed|read bash edit write step mcp__docs__add mcp__docs__slow mcp__docs__fail mcp__docs__hang")
         // What a script gets of it is said, as for any tool.
-        assert r.sent[1].body.contains("Codemode: `tools.mcp__docs__add(args)` resolves to ")
+        assert r.sent[2].body.contains("Codemode: `tools.mcp__docs__add(args)` resolves to ")
     }
 }
 
@@ -150,6 +157,10 @@ test "tool search: --exclude-tools hides tools from it, and --tools with its nam
         let find = calling([("tool_search", "{\"query\":\"adds mcp docs\",\"limit\":9}")])
         let r = searching(["go"], [find, canned_text_turn()], "0", "\"exposure\":\"codemode\"", ToolSelection { tools: .Some("tool_search"), exclude: "mcp__docs__add" })?
         std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "tool_search|tool_search slow fail hang")
+        // A tool that the model was to have from the start isn't to be found either, when `--tools` leaves it out.
+        let find = calling([("tool_search", "{\"query\":\"adds mcp docs\",\"limit\":9}")])
+        let r = searching(["go"], [find, canned_text_turn()], "0", "\"exposure\":\"deferred\",\"toolExposure\":{\"add\":\"direct\"}", ToolSelection { tools: .Some("tool_search") })?
+        std.test.assert_eq_str("direct", std.text.join(r.offered, "|"), "tool_search|tool_search slow fail hang")
         let r = searching(["go"], [canned_text_turn()], "0", DEFERRED, ToolSelection { exclude: "tool_search" })?
         std.test.assert_eq_str("without", std.text.join(r.offered, "|"), "")
         assert r.shown.contains("MCP tools are only reachable from the codemode or tool_search tool, but neither is on; they can't be called")
@@ -180,5 +191,13 @@ test "tool search: what it found before the run was stopped is there for the nex
         let r = searching(["stop", "two"], [both, canned_text_turn()])?
         std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "tool_search|tool_search add")
         assert r.shown.contains("stopped")
+    }
+}
+
+test "tool search: a tool whose arguments providers refuse isn't found" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let find = calling([("tool_search", "{\"query\":\"adds mcp docs\",\"limit\":9}")])
+        let r = searching(["go"], [find, canned_text_turn()], "0", DEFERRED, ToolSelection {}, 5_000, [], "a b")?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "tool_search|tool_search slow fail hang")
     }
 }
