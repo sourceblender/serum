@@ -542,7 +542,7 @@ See [README.md](README.md) for how to read and update a row.
 | M427 | todo | Tools loaded by tool_search stay declared on that branch after resume | mcp.md:218 | ca/suite/agent-session-mcp | - |
 | M428 | todo | Text results over 20 KB lose their middle for the model and are saved whole to a temporary file | mcp.md:218 | mcp/output-limit, ca/mcp-extension | - |
 | M429 | todo | Scripts receive the complete CallToolResult, including structuredContent and isError | mcp.md:218 | ca/mcp-extension, mcp/result-schema | - |
-| M430 | todo | Text, images and structured results are converted for the model; other blocks become text | - | mcp/content, mcp/model-content | packages/mcp/README.md, Tools for an LLM |
+| M430 | matched | Text, images and structured results are converted for the model; other blocks become text | - | mcp/content, mcp/model-content | packages/mcp/README.md, Tools for an LLM. Serum: `mcp/content_tests.blood` |
 | M431 | todo | Calls to MCP tools that are no longer registered still render, also in HTML exports | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
 | M432 | todo | list_mcp_resources lists resources, one page for one server or everything for all | mcp.md:265 | ca/suite/agent-session-mcp | - |
 | M433 | todo | list_mcp_resource_templates lists resource URI templates | mcp.md:265 | ca/suite/agent-session-mcp | - |

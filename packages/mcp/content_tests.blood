@@ -1,0 +1,81 @@
+/// pi `mcp/test/content.test.ts`, `model-content.test.ts` and `output-limit.test.ts`.
+namespace serum.mcp
+
+/// Names files by what is in them.
+layer OutputFiles.Pretend(works: bool): OutputFiles {
+    fn save(data: [u8], extension: str) -> str fails { NotSaved } {
+        if !works {
+            fail NotSaved { why: "disk full" }
+        }
+        "/saved/${data.len()}$extension"
+    }
+}
+
+fn converted(result: str, works: bool) -> Converted fails { mcp.Error } {
+    let raw = mcp.JsonObject.parse(result)?
+    let given = mcp.client.ToolResult { content: [], is_error: result.contains("\"isError\":true"), raw }
+    provide { OutputFiles.Pretend(works) } { convert("srv", "tool", given, true) }
+}
+
+fn shown(result: Converted) -> str {
+    let parts = result.blocks.map { block =>
+        match block {
+            .Text { text } => text.clone(),
+            .Image { data, mime_type } => "<$mime_type $data>",
+        }
+    }
+    std.text.join(parts, "|")
+}
+
+test "mcp content: every kind of block" {
+    let cases = [
+        (r#"{"type":"text","text":"hi"}"#, "hi"),
+        (r#"{"type":"image","data":"AA==","mimeType":"image/png"}"#, "<image/png AA==>"),
+        (r#"{"type":"audio","data":"AA==","mimeType":"audio/wav"}"#, "[audio audio/wav omitted]"),
+        (r#"{"type":"video"}"#, "[unsupported MCP content video]"),
+        (r#"{"type":"resource_link","uri":"a:b","name":"n"}"#, r#"[Resource a:b "n". Read it with read_mcp_resource (server "srv")]"#),
+        (r#"{"type":"resource_link","uri":"a:b","name":"n","title":"T","description":"D","mimeType":"text/x","size":1280}"#, r#"[Resource a:b "T" (text/x, 1.3KB): D. Read it with read_mcp_resource (server "srv")]"#),
+        (r#"{"type":"resource","resource":{"uri":"a:b","text":"in it"}}"#, "in it"),
+        (r#"{"type":"resource","resource":{"uri":"a:b","mimeType":"image/png","blob":"AA=="}}"#, "<image/png AA==>"),
+        (r#"{"type":"resource","resource":{"uri":"a:b","mimeType":"Application/X+JSON; q","blob":"e30="}}"#, "{}"),
+        (r#"{"type":"resource","resource":{"uri":"http://h/a.pdf?x=1","mimeType":"application/pdf","blob":"AAAA"}}"#, "[Binary resource http://h/a.pdf?x=1 (application/pdf, 3B) saved to /saved/3.pdf]"),
+        // Nothing counts after the padding.
+        (r#"{"type":"resource","resource":{"uri":"a:b","mimeType":"text/plain","blob":"QUI=QUJD"}}"#, "AB"),
+        // The end of a host isn't the end of a file. Base64 may be broken into lines and lack its end.
+        (r#"{"type":"resource","resource":{"uri":"http://x.com","blob":"_-\nAA\nAA"}}"#, "[Binary resource http://x.com (unknown type, 4B) saved to /saved/4.bin]"),
+    ]
+    for (block, wanted) in cases {
+        std.test.assert_eq_str("", shown(converted("{\"content\":[$block]}", true)?), wanted)
+    }
+    let unsaved = converted(r#"{"content":[{"type":"resource","resource":{"uri":"a.b","blob":"AAAA"}}]}"#, false)?
+    std.test.assert_eq_str("", shown(unsaved), "[Binary resource a.b (unknown type, 3B) could not be saved: disk full]")
+}
+
+test "mcp content: structured results, errors, and what scripts get" {
+    std.test.assert_eq_str("", shown(converted(r#"{"content":[],"structuredContent":{"a":[1]}}"#, true)?), "{\n  \"a\": [\n    1\n  ]\n}")
+    let error = "MCP tool srv/tool returned an error"
+    std.test.assert_eq_str("", shown(converted(r#"{"content":[],"isError":true}"#, true)?), error)
+    // A picture alone doesn't say that something went wrong.
+    let picture = converted(r#"{"content":[{"type":"image","data":"AA==","mimeType":"image/png"}],"isError":true,"_meta":{"a":1},"more":{"_meta":2}}"#, true)?
+    std.test.assert_eq_str("", shown(picture), "<image/png AA==>|$error")
+    std.test.assert_eq_str("", picture.whole.encode(), r#"{"content":[{"type":"image","data":"AA==","mimeType":"image/png"}],"isError":true,"more":{"_meta":2}}"#)
+    assert picture.is_error
+}
+
+test "mcp content: a long text loses its middle" {
+    let image = r#"{"type":"image","data":"AA==","mimeType":"image/png"}"#
+    let fits = converted("{\"content\":[{\"type\":\"text\",\"text\":\"${"a".repeat(MOST_TEXT - 2)}\"},$image,{\"type\":\"text\",\"text\":\"b\"}]}", true)?
+    assert fits.blocks.len() == 3 && fits.full_output_path.is_empty()
+
+    // One more than fits. The cut never splits a character.
+    let text = "${"a".repeat(10_239)}é${"b".repeat(3)}é${"c".repeat(10_239)}"
+    let given = "{\"content\":[$image,{\"type\":\"text\",\"text\":\"$text\"}]}"
+    let cut = converted(given, true)?
+    let wanted = "Warning: truncated output (original token count: 5122)\nTotal output lines: 1\n\n${"a".repeat(10_239)}…5 chars truncated…${"c".repeat(10_239)}\n\n[Full output: /saved/20485.txt (read it with offset/limit)]|<image/png AA==>"
+    std.test.assert_eq_str("", shown(cut), wanted)
+    std.test.assert_eq_str("", cut.full_output_path, "/saved/20485.txt")
+    std.test.assert_eq_str("", cut.whole.encode(), given)
+
+    let unsaved = converted(given, false)?
+    assert unsaved.full_output_path.is_empty() && shown(unsaved).contains("\n\n[Could not save the full output: disk full]|")
+}
