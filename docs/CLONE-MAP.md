@@ -1160,3 +1160,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
   that changes, one that is replaced and one whose tools change, and after a command changed its parts.
   - Different: the parts don't list `powershell`, which Serum doesn't have, and they name `SERUM_*` variables.
+- 2027-01-01 · `packages/ai/responses.blood`, **the namespace of a tool call** (`AssistantContent.ToolCall.family`, `namespace` in a saved
+  session), from pi's `packages/ai/src/api/openai-responses-shared.ts` at `65caf26a5a`. It goes back to the model that made the call and to
+  no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
