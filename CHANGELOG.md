@@ -17,19 +17,16 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
 - Leaving the chat prints the command that brings the session back.
+- An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
-<<<<<<< HEAD
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
 - Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.
-||||||| parent of c8a4906 (Run shell commands of the user in the chat)
-=======
 - Start a prompt in the chat with `!` to run a shell command yourself, or with `!!` when the model shouldn't hear of it.
->>>>>>> c8a4906 (Run shell commands of the user in the chat)
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
   to cycle through matches. Escape returns to the draft.
 - Drag across the visible prompt to copy text without moving the cursor. Use Ctrl+X when automatic copying is off.
