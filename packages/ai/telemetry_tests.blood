@@ -1,0 +1,136 @@
+namespace serum.ai
+
+/// Pi, asked with the same stream, recorded what the two tests after this expect.
+/// A reply with thinking, a text and two tool calls whose pieces come mixed.
+fn watched_chunks() -> Vec<str> {
+    sse_chunks([
+        r#"data: {"id":"response-1","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thinking-secret"}}]}"#,
+        r#"data: {"id":"response-1","choices":[{"index":0,"delta":{"content":"text-secret 🧊"}}]}"#,
+        r#"data: {"id":"response-1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-secret-a","type":"function","function":{"name":"lookup","arguments":"{\"a\":"}}]}}]}"#,
+        r#"data: {"id":"response-1","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call-secret-b","type":"function","function":{"name":"fetch","arguments":"{}"}}]}}]}"#,
+        r#"data: {"id":"response-1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"argument-secret\"}"}}]}}]}"#,
+        r#"data: {"id":"response-1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":110,"completion_tokens":22,"prompt_tokens_details":{"cached_tokens":33}}}"#,
+        "data: [DONE]",
+    ].to_vec())
+}
+
+fn priced_model() -> Model { Model { cost: ModelCost { input: .Some(1.0), output: .Some(2.0), cache_read: .Some(3.0), cache_write: .Some(4.0) }, ..test_model() } }
+
+struct Watched {
+    run: Run,
+    spans: Vec<serum.telemetry.SpanRecord>,
+    measured: Vec<serum.telemetry.Measurement>,
+}
+
+/// One request inside a span "caller".
+fn watch_script(move script: std.sync.Shared<std.sync.Mutex<WireScript>>, model: Model, options: RequestOptions) -> Watched needs { serum.telemetry.Telemetry, serum.telemetry.Recording, std.sys.Clock, std.tasks.Tasks } {
+    let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
+    let sink = channel.sink()
+    let (message, spans, measured) = provide { Wire.Canned(script.share()) } {
+        let message = serum.telemetry.in_span(serum.telemetry.Spot.Root, serum.telemetry.SpanStart { name: "caller" }) { spot =>
+            stream_reply_within(spot, model, user_context("prompt-secret"), options, sink)
+        }
+        (message, serum.telemetry.Recording.spans(), serum.telemetry.Recording.measurements())
+    }
+    std.sync.Sink.release(move sink)
+    std.sync.Shared.release_mutex(move script)
+    Watched { run: Run { message, events: std.sync.Channel.into_vec(move channel) }, spans, measured }
+}
+
+fn attributes_of(attributes: Vec<serum.telemetry.Attribute>) -> str {
+    std.text.join(attributes.map { one => "${one.name}=${one.value.to_json()}" }, " ")
+}
+
+fn events_of(span: serum.telemetry.SpanRecord) -> Vec<str> { span.events.map { event => "${event.name} ${attributes_of(event.attributes)}".trim().clone() } }
+
+test "a model request is a span with what it was, what it took and what came, and never the words" {
+    let watched = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.Tasks.Deterministic, serum.telemetry.Telemetry.InMemory } {
+        watch_script(wire_script(watched_chunks()), priced_model(), RequestOptions { api_key: "key-secret", reasoning_effort: .Some("high") })
+    }
+    assert watched.spans.len() == 2
+    let span = watched.spans[1].clone()
+    assert span.name == "pi.ai.request" && span.parent_number == .Some(1u64) && span.ended_as == .Some(1u64)
+    let usage = watched.run.message.usage.clone()
+    assert usage.input == 77 && usage.output == 22 && usage.cache_read == 33
+    assert attributes_of(span.attributes) == "provider=\"litellm\" model=\"Qwen/Qwen4-35B-A3B\" api=\"openai-completions\" reasoning=\"high\" stop=\"toolUse\" usage.input=77 usage.output=22 usage.cache_read=33 usage.cache_write=0 cost.total=0.00022 response.id=\"response-1\""
+    assert events_of(span) == [
+        "pi.ai.first_chunk",
+        "pi.ai.block type=\"thinking\" index=0 chars=15",
+        "pi.ai.block type=\"text\" index=1 chars=14",
+        "pi.ai.block type=\"tool_call\" index=2 chars=23 tool=\"lookup\"",
+        "pi.ai.block type=\"tool_call\" index=3 chars=2 tool=\"fetch\"",
+    ].to_vec()
+    assert span.status == serum.telemetry.Status.Ok
+    let all = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.Tasks.Deterministic, serum.telemetry.Telemetry.InMemory } { "${attributes_of(span.attributes)} ${std.text.join(events_of(span), " ")}" }
+    assert !all.contains("secret")
+}
+
+test "watching a request changes neither its events nor its reply" {
+    let (plain, watched) = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.Tasks.Deterministic, serum.telemetry.Telemetry.InMemory } {
+        let options = RequestOptions { api_key: "k" }
+        (run_provider(watched_chunks(), priced_model(), user_context("prompt-secret"), options), watch_script(wire_script(watched_chunks()), priced_model(), options))
+    }
+    assert plain.events.len() > 10
+    assert provider_event_names(watched.run.events) == provider_event_names(plain.events)
+    assert content_text(watched.run.message.content) == content_text(plain.message.content) && watched.run.message.usage.cost.total == plain.message.usage.cost.total
+}
+
+test "a request is measured: how long it took, until the first piece, its tokens and its cost" {
+    let watched = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.Tasks.Deterministic, serum.telemetry.Telemetry.InMemory } { watch_script(wire_script(watched_chunks()), priced_model(), RequestOptions { api_key: "k" }) }
+    let lines = watched.measured.map { one =>
+        "${one.instrument.name} ${one.instrument.unit} ${serum.telemetry.Value.Number(one.value).to_json()} ${attributes_of(one.attributes)} ${one.within.is_some()}"
+    }
+    let who = r#"provider="litellm" model="Qwen/Qwen4-35B-A3B""#
+    assert lines == [
+        "pi.ai.first_chunk.duration ms 0 $who true",
+        "pi.ai.request.duration ms 0 $who stop=\"toolUse\" true",
+        "pi.ai.tokens token 77 $who kind=\"input\" false",
+        "pi.ai.tokens token 22 $who kind=\"output\" false",
+        "pi.ai.tokens token 33 $who kind=\"cache_read\" false",
+        "pi.ai.tokens token 0 $who kind=\"cache_write\" false",
+        "pi.ai.cost USD 0.00022 $who false",
+    ].to_vec()
+    assert watched.measured[0].within == .Some(watched.spans[1].carrier.clone())
+}
+
+test "durations run from the request, in milliseconds" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, serum.telemetry.Telemetry.InMemory } {
+        serum.telemetry.in_span(serum.telemetry.Spot.Root, serum.telemetry.SpanStart { name: "caller" }) { spot =>
+            let watch = RequestWatch { spot: spot.clone(), of: ModelFacts { provider: "p", model: "m" }, began_ns: std.sys.Clock.now() }
+            std.sys.Clock.sleep(std.time.millis(25))
+            watch.hear(AssistantEvent.Start { partial: AssistantMessage {} })
+            std.sys.Clock.sleep(std.time.millis(50))
+            watch.hear(AssistantEvent.TextStart { content_index: 0 })
+            watch.finish(AssistantMessage { stop_reason: .Stop })
+        }
+        let times = serum.telemetry.Recording.measurements().filter { one => one.instrument.unit == "ms" }
+        assert times.map({ one => one.value }) == [25.0f64, 75.0].to_vec()
+    }
+}
+
+test "a failed request says so with the start of the provider's message, a stopped one doesn't" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, serum.telemetry.Telemetry.InMemory } {
+        let long = "${"🧊".repeat(250)}discarded-tail"
+        for (reason, message) in [(StopReason.Error, Option.Some(long)), (StopReason.Error, .None), (StopReason.Aborted, .Some("error-secret"))].to_vec() {
+            serum.telemetry.in_span(serum.telemetry.Spot.Root, serum.telemetry.SpanStart { name: "request" }) { spot =>
+                let watch = RequestWatch { spot: spot.clone(), of: ModelFacts { provider: "p", model: "m" }, began_ns: 0 }
+                watch.finish(AssistantMessage { stop_reason: reason.clone(), error_message: message.clone() })
+            }
+        }
+        let spans = serum.telemetry.Recording.spans()
+        assert spans[0].status == serum.telemetry.Status.Error(.Some(serum.telemetry.Problem { name: "provider_error", message: "🧊".repeat(250) }))
+        assert spans[1].status == serum.telemetry.Status.Error(.Some(serum.telemetry.Problem { name: "provider_error", message: "" }))
+        assert spans[2].status == serum.telemetry.Status.Ok
+        for span in spans { assert !attributes_of(span.attributes).contains("secret") && !attributes_of(span.attributes).contains("🧊") }
+        assert js_start("a${"🧊".repeat(250)}", 500) == "a${"🧊".repeat(249)}"
+    }
+}
+
+test "a request that can't be sent is a span too" {
+    let watched = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.Tasks.Deterministic, serum.telemetry.Telemetry.InMemory } {
+        watch_script(wire_script([]), Model { base_url: "", ..test_model() }, RequestOptions {})
+    }
+    assert watched.run.message.stop_reason == StopReason.Error
+    assert watched.spans[1].status != serum.telemetry.Status.Ok
+    assert events_of(watched.spans[1]) == ["pi.ai.first_chunk"].to_vec()
+}

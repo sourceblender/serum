@@ -17,6 +17,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - When the chat crashed, was killed or lost its terminal, the next start says so.
 - `/debug` or Shift+Ctrl+D writes every row of the chat and the messages to `~/.serum/agent/serum-debug.log`.
   `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
+- For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
+  model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
   project, to change how the model gets its tools, to sign in or out, or to connect again. `/mcp login`, `/mcp logout` and
   `/mcp reconnect` do that without the menu.
@@ -27,6 +29,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
+- Use `/thinking` to browse levels or `/thinking high` to change this session. Ctrl+S saves a default.
+- Use `/trust` to see the saved decision and current session side by side. Changes take effect on restart.
+- In `/settings`, search for a model to set or clear its thinking level. The check mark stays on the saved level
+  while you browse. Trusted project settings are shown, and changes are saved to your user settings.
+  Clearing the active model’s override restores the default immediately.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.

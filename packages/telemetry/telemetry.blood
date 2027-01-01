@@ -1,0 +1,148 @@
+/// serum.telemetry — spans, measurements, and where they go (pi `packages/telemetry/src/index.ts`).
+///
+/// A span is a timed record of one piece of work. [`in_span`] runs the work and records it; the [`Spot`] it hands over
+/// is the parent for whatever smaller work happens inside. Nothing is global: pass the spot along.
+///
+/// Where it all goes is up to the layer that stands for [`Telemetry`]. [`Telemetry.None`] throws it away,
+/// [`Telemetry.InMemory`] keeps it, and an application can write its own for OpenTelemetry, Sentry or a log file.
+namespace serum.telemetry
+
+/// The value of an attribute (pi `AttributeValue`).
+@derive(std.Eq)
+pub enum Value {
+    Text(str),
+    Number(f64),
+    Flag(bool),
+    Texts(Vec<str>),
+    Numbers(Vec<f64>),
+    Flags(Vec<bool>),
+}
+
+/// A named fact about a span, an event, a link or a measurement.
+@derive(std.Eq)
+pub struct Attribute {
+    pub name: str,
+    pub value: Value,
+}
+
+/// What another process needs to go on below a span. Its content belongs to the layer that made it (pi `TelemetryCarrier`).
+/// It's for diagnosis and never proves who sent it.
+@derive(std.Eq)
+pub struct Carrier {
+    pub entries: Vec<(str, str)> = [],
+}
+
+/// A place in the tree of spans: where new work belongs (pi `TelemetryContext`).
+@derive(std.Eq)
+pub enum Spot {
+    /// Above everything. A span that starts here has no parent.
+    Root,
+    /// Nowhere. Nothing that happens below it is recorded.
+    Inert,
+    /// A span of this layer.
+    Span(Carrier),
+    /// A span that came in a carrier.
+    Remote(Carrier),
+}
+
+/// Points at related work elsewhere, without becoming its child (pi `SpanLink`).
+pub struct Link {
+    pub to: Spot,
+    pub attributes: Vec<Attribute> = [],
+}
+
+/// pi `SpanOptions`
+pub struct SpanStart {
+    pub name: str,
+    pub attributes: Vec<Attribute> = [],
+    pub links: Vec<Link> = [],
+}
+
+/// How the work went (pi `SpanStatus`).
+@derive(std.Eq)
+pub enum Status {
+    Ok,
+    Error(Option<Problem>),
+}
+
+@derive(std.Eq)
+pub struct Problem {
+    pub name: str = "",
+    pub message: str = "",
+}
+
+@derive(std.Eq, Copy)
+pub enum InstrumentKind {
+    Counter,
+    UpDownCounter,
+    Histogram,
+}
+
+/// Something that is measured again and again (pi `InstrumentOptions`, `HistogramOptions`).
+pub struct Instrument {
+    pub kind: InstrumentKind,
+    pub name: str,
+    pub description: str = "",
+    pub unit: str = "",
+    /// Where a histogram's buckets had better end, in rising order. A hint.
+    pub boundaries: Vec<f64> = [],
+}
+
+/// Takes what is recorded (pi `TelemetryContext`, `TelemetrySpan`, `TelemetryMetrics` and `TelemetryPropagation`).
+/// Programs call [`in_span`] and the methods of [`Spot`] and of the instruments, not this.
+pub shareable service Telemetry {
+    /// Starts a span below `parent`.
+    fn open(parent: Spot, start: SpanStart) -> Spot;
+    /// Ends it. `failed` says that the work did, which counts unless a status was set by hand.
+    fn close(spot: Spot, failed: bool);
+    fn set_attributes(spot: Spot, attributes: Vec<Attribute>);
+    fn add_event(spot: Spot, name: str, attributes: Vec<Attribute>);
+    fn add_link(spot: Spot, link: Link);
+    fn set_status(spot: Spot, status: Status);
+    /// `spot` is the span the measurement was taken in, for one to look up later (pi's exemplar).
+    fn measure(instrument: Instrument, value: f64, attributes: Vec<Attribute>, spot: Spot);
+    /// What to send along so that another process can go on below `spot`. `None` when there is nothing to go on below.
+    fn inject(spot: Spot) -> Option<Carrier>;
+    /// The place a carrier speaks of; the root for one this layer doesn't know.
+    fn extract(carrier: Carrier) -> Spot;
+}
+
+/// Records nothing (pi `NOOP_TELEMETRY_CONTEXT`).
+pub layer Telemetry.None: Telemetry {
+    fn open(_parent: Spot, _start: SpanStart) -> Spot { Spot.Inert }
+    fn close(_spot: Spot, _failed: bool) {}
+    fn set_attributes(_spot: Spot, _attributes: Vec<Attribute>) {}
+    fn add_event(_spot: Spot, _name: str, _attributes: Vec<Attribute>) {}
+    fn add_link(_spot: Spot, _link: Link) {}
+    fn set_status(_spot: Spot, _status: Status) {}
+    fn measure(_instrument: Instrument, _value: f64, _attributes: Vec<Attribute>, _spot: Spot) {}
+    fn inject(_spot: Spot) -> Option<Carrier> { .None }
+    fn extract(_carrier: Carrier) -> Spot { Spot.Inert }
+}
+
+/// Runs `work` in a span below `parent` and answers with what it answers. The span ends when `work` does, however it does.
+pub fn in_span<T>(parent: Spot, start: SpanStart, work: |Spot| -> T fails E) -> T needs { Telemetry } fails E {
+    let spot = Telemetry.open(parent, start)
+    errdefer Telemetry.close(spot, true)
+    let answer = work(spot)?
+    Telemetry.close(spot, false)
+    answer
+}
+
+/// As a JSON object, for a header or a message to another process.
+pub fn Carrier.to_json(carrier: Carrier) -> str {
+    let fields: Vec<str> = []
+    for (key, value) in carrier.entries { fields.push("${quoted(key)}:${quoted(value)}") }
+    "{${std.text.join(fields, ",")}}"
+}
+
+/// Entries that aren't text are left out, which makes it a carrier nobody knows.
+pub fn Carrier.from_json(text: str) -> Carrier fails { std.json.Bad } {
+    let entries: Vec<(str, str)> = []
+    if std.json.Value.parse(text)? is std.json.Value.Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i].as_str() is .Some(said) { entries.push((keys[i].clone(), said)) }
+        }
+    }
+    Carrier { entries }
+}

@@ -1,0 +1,79 @@
+namespace serum.telemetry
+
+fn field(value: std.json.Value, key: str) -> std.json.Value { value.get(key) catch { NotFound => std.json.Value.Null } }
+fn field_text(value: std.json.Value, key: str) -> str { field(value, key).as_str() ?? "" }
+fn field_us(value: std.json.Value, key: str) -> i64 { field(value, key).as_i64() ?? -1 }
+
+fn items(value: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..value.len() {
+        if value.at_view(i) is .Some(one) { out.push(one.to_owned()) }
+    }
+    out
+}
+
+fn recorded_value(value: std.json.Value) -> Value {
+    if value.as_str() is .Some(text) { return .Text(text) }
+    if value.as_bool() is .Some(flag) { return .Flag(flag) }
+    if value.as_f64() is .Some(number) { return .Number(number) }
+    let all = items(value)
+    if all.is_empty() || all[0].is_str() { return .Texts(all.map { one => one.as_str() ?? "" }) }
+    if all[0].is_bool() { .Flags(all.map { one => one.as_bool() ?? false }) } else { .Numbers(all.map { one => one.as_f64() ?? 0.0 }) }
+}
+
+fn recorded_attributes(value: std.json.Value) -> Vec<Attribute> {
+    items(field(value, "attributes")).map { pair =>
+        let both = items(pair)
+        Attribute { name: both[0].as_str() ?? "", value: recorded_value(both[1]) }
+    }
+}
+
+fn recorded_span(value: std.json.Value) -> StoredSpan {
+    let status = field(value, "status")
+    let error = field(status, "error")
+    StoredSpan {
+        id: field_text(value, "id"),
+        trace_id: field_text(value, "traceId"),
+        parent_id: field(value, "parentId").as_str(),
+        name: field_text(value, "name"),
+        started_us: field_us(value, "startedUs"),
+        ended_us: field_us(value, "endedUs"),
+        attributes: recorded_attributes(value),
+        events: items(field(value, "events")).map { event => StoredEvent { name: field_text(event, "name"), time_us: field_us(event, "timeUs"), attributes: recorded_attributes(event) } },
+        links: items(field(value, "links")).map { link => StoredLink { trace_id: field_text(link, "traceId"), span_id: field_text(link, "spanId"), attributes: recorded_attributes(link) } },
+        status: if field_text(status, "status") == "ok" { Status.Ok } else if error.is_null() { Status.Error(.None) } else {
+            Status.Error(.Some(Problem { name: field_text(error, "name"), message: field_text(error, "message") }))
+        },
+    }
+}
+
+test "traces are printed as pi prints them" {
+    provide { std.sys.Host } {
+        let cases = items(std.json.Value.parse(std.sys.Fs.read_text("packages/telemetry/fixtures/render.json")?)?)
+        assert cases.len() == 60
+        let lines: u64 = 0
+        for one in cases {
+            let (said, pi) = (render_trace(items(field(one, "spans")).map { span => recorded_span(span) }), field_text(one, "text"))
+            assert said == pi
+            lines += pi.lines().len()
+        }
+        assert lines > 400
+    }
+}
+
+test "control characters of values are written out too, and a very deep trace is no trouble" {
+    let hostile = "\u{1b}]0;title\u{7}\u{9b}2J\u{7f}"
+    let span = StoredSpan { id: "0", trace_id: "t", name: hostile, attributes: [text(hostile, hostile), number("no", 0.0 / 0.0)] }
+    let said = render_trace([span.clone()])
+    for char in said.chars() {
+        let code: u32 = char
+        assert code >= 0x20 && (code < 0x7f || code > 0x9f)
+    }
+    assert said.contains("\\u009b2J\\u007f\" no=null (0ms)")
+    let deep: Vec<StoredSpan> = []
+    for i in 0..2000u64 {
+        deep.push(StoredSpan { id: "$i", trace_id: "t", parent_id: if i == 0 { Option.None<str> } else { .Some("${i - 1}") }, name: "$i", ended_us: 308 })
+    }
+    let lines = render_trace(deep).lines()
+    assert lines.len() == 2000 && lines[1999] == "${"  ".repeat(1999)}1999 (0.308ms)"
+}

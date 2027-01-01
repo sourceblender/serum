@@ -1,0 +1,81 @@
+namespace serum
+
+// Pi settings-submenu.test.ts and settings-selector.test.ts
+test "a searchable settings submenu selects the best match and keeps dark-green on Left and Home" {
+    let keys = EditorBindings.parse("", "{}")
+    let names: Vec<str> = ["dark-blue", "dark-green", "light"]
+    let menu = searchable_settings("Theme", names)
+    menu.cursor = 2
+    for c in "dark".chars() { let _ = menu.edit(keys, pressed(c), []) }
+    assert menu.cursor == 0
+    for key in [terminal.KEY_DOWN, terminal.KEY_LEFT, terminal.KEY_HOME] { let _ = menu.edit(keys, pressed(key), []) }
+    assert menu.edit(keys, pressed(terminal.KEY_ENTER), []) is .Choose(1, false)
+    let many: Vec<str> = []
+    for n in 0..20 { many.push("theme-$n") }
+    let page = searchable_settings("Theme", many)
+    let _ = page.edit(keys, pressed(terminal.KEY_PAGE_DOWN), [])
+    assert page.edit(keys, pressed(terminal.KEY_ENTER), []) is .Choose(10, false)
+}
+
+test "the configured per-model level stays marked when browsing another level" {
+    let one = LevelChoice { key: "fixture/thinking-model", label: "thinking-model", levels: ["medium", "high"], own: .Some("medium") }
+    let menu = one.menu("high")
+    assert menu.line(0).starts_with("→ ✓ medium")
+    assert menu.line(2).starts_with("    (clear override)")
+    let keys = EditorBindings.parse("", "{}")
+    let _ = menu.edit(keys, pressed(terminal.KEY_DOWN), [])
+    assert menu.line(0).starts_with("  ✓ medium")
+    assert menu.line(1).starts_with("→   high")
+    assert menu.edit(keys, pressed('s', terminal.MOD_CTRL), []) is .Stay
+}
+
+test "save and clear one model override without touching a sibling or global default" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let path = "/settings.json"
+        std.sys.write_text(path, r#"{"defaultThinkingLevel":"high","modelThinkingLevels":{"fixture/other":"low"}}"#)?
+        let settings = Settings { file: .Some(path.clone()) }
+        assert settings.save_override("fixture/org/name", .Some("medium")).is_none()
+        let both = settings_at(path).levels
+        assert both.for_models.contains(("fixture/org/name", "medium")) && both.for_models.contains(("fixture/other", "low"))
+        assert settings.save_override("fixture/org/name", .None).is_none()
+        let after = settings_at(path).levels
+        assert after.usual == .Some("high") && after.for_models.len() == 1 && after.for_models.contains(("fixture/other", "low"))
+        assert settings.save_override("fixture/other", .None).is_none()
+        assert !std.sys.Fs.read_text(path)?.contains("modelThinkingLevels")
+    }
+}
+
+test "model picker reads effective thinking settings but writes only the user file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test } { provide { serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+        with_settings(r#"{"defaultThinkingLevel":"low","modelThinkingLevels":{"own/third":"low"}}"#)?
+        std.sys.write_text("/home/me/.serum/agent/models.json", ASKED_MODELS)?
+        let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, overrides: LiteLLMConfig { model: "own/thinker" } })?
+        let path = project_settings_file(talk.place.cwd)
+        let local = r#"{"defaultThinkingLevel":"high","modelThinkingLevels":{"own/thinker":"medium"}}"#
+        put(path, local)?
+        talk.trusted = false
+        assert talk.level_options() is .LevelOptions { usual: "low", count: 1, .. }
+        talk.trusted = true
+        talk.shortening.settings = read_settings().with_project(talk.place.cwd)
+        let .LevelOptions { choices, usual, count } = talk.level_options() else { fail std.Malformed { at: 0 } }
+        std.test.assert_eq_str("project default", usual, "high")
+        assert count == 2 && choices[0].key == "own/thinker" && choices[0].own == .Some("medium")
+        let menu = choices[0].menu(usual)
+        assert menu.line(menu.cursor).starts_with("→ ✓ medium")
+        assert menu.line(menu.visible.len() - 1).contains("global default (high)")
+        let interrupt = Interrupt.watch()?
+        let result = talk.set_override("own/third", .Some("medium"), mut interrupt)
+        assert result is .LevelOptions { usual: "high", count: 2, .. }
+        // Both saves count for the next session, also when the file is broken by then.
+        let _ = talk.thinking_command("medium", true, mut interrupt)
+        let _ = interrupt.close()?
+        let user_file = "/home/me/.serum/agent/settings.json"
+        let saved = std.sys.Fs.read_text(user_file)?
+        std.sys.write_text(user_file, "{")?
+        let after = read_settings(talk.shortening.settings.known)
+        assert after.levels.for_models.contains(("own/third", "medium")) && after.levels.usual == .Some("medium")
+        std.sys.write_text(user_file, saved)?
+        assert read_settings().levels.for_models.contains(("own/third", "medium"))
+        assert std.sys.Fs.read_text(path)? == local
+    } } }
+}
