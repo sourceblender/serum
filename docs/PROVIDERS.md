@@ -237,6 +237,29 @@ an MCP server or an extension. a model that takes more, or less, can say so. wha
 
 that happens once. after switching models, pictures already in the chat stay as they are.
 
+### caches, routers and queues
+
+a provider keeps the start of a conversation for a few minutes, and reads it again for much less. go for lunch and
+it's gone. `SERUM_CACHE_RETENTION=long` asks for the longest it offers: an hour from Claude, 30 minutes or a day from
+OpenAI. the longer one costs more to write with Claude, so it's off unless you ask.
+
+these switches of `compat` have to do with it:
+
+- `supportsLongCacheRetention: false` is for a server that won't have it. serum knows which of its own providers won't.
+- `promptCacheKeyMode` is for servers that find the cache by the session's name. `enabled` always sends the name,
+  `disabled` never, and `auto` sends it to OpenAI, and to others with the long cache.
+
+two gateways choose who answers. tell them whom you want, in their own words, under `compat`:
+
+```json
+{ "providers": { "openrouter": { "compat": { "openRouterRouting": { "only": ["anthropic"], "allow_fallbacks": false } } } } }
+```
+
+for a model on Vercel's gateway it's `"vercelGatewayRouting": { "only": ["bedrock"] }`, and it takes `only` and `order`.
+
+your own vLLM can let some requests go first: `"vllmPriority": -1` goes before the usual `0`. start it with
+`--scheduling-policy priority`.
+
 serum reads `promptCache` and a few switches of `compat`, and does nothing with them yet. it tells you which when it starts.
 
 ### models that judge, models that draw
