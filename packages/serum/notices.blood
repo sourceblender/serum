@@ -1,0 +1,153 @@
+/// serum — lines in the chat about money and lost reasoning: a reply that paid again for what the provider had in its cache, what
+/// summing up cost, and thoughts that the provider left out (pi `addCacheMissNotice`, `addCompactionCostNotice` and
+/// `maybeShowThinkingDropNotice` in `modes/interactive/interactive-mode.ts`).
+namespace serum
+
+/// Which of them to show.
+@derive(std.Eq)
+pub struct Notices {
+    pub cache_misses: bool = false,
+    pub summary_costs: bool = false,
+    pub lost_reasoning: bool = false,
+}
+
+/// Less than this isn't worth a line, unless it costs as much as `NOTICE_COST`.
+const NOTICE_TOKENS: u64 = 20_000
+const NOTICE_COST: f64 = 0.1
+/// Providers forget after this long.
+const CACHE_LIFE_MS: u64 = 300_000
+/// The role of a line that only the screen has.
+const NOTICE_ROLE: str = "serum.notice"
+
+/// What the user reads about `miss`, if it's worth a line.
+fn cache_notice(miss: serum.sessions.CacheMiss) -> Option<str> {
+    if miss.tokens < NOTICE_TOKENS && miss.cost < NOTICE_COST { return .None }
+    let cause = if miss.has_other_model {
+        " after model switch"
+    } else if miss.idle_ms >= CACHE_LIFE_MS {
+        " after ${(miss.idle_ms + 30_000) / 60_000}m idle"
+    } else {
+        ""
+    }
+    let cost = if miss.cost >= 0.01 { " (~$$${fixed(miss.cost, 2)})" } else { "" }
+    .Some("Cache miss$cause: ${short_count(miss.tokens)} tokens re-billed$cost")
+}
+
+fn summary_notice(what: str, usage: serum.ai.Usage) -> str {
+    let cost = if usage.cost.total >= 0.01 { " (~$$${fixed(usage.cost.total, 2)})" } else { "" }
+    "$what: ${short_count(usage.input + usage.output + usage.cache_read + usage.cache_write)} tokens billed$cost"
+}
+
+/// The thoughts that a provider says it left out of the request.
+struct Dropped {
+    provider: str,
+    /// What the provider calls them.
+    name: str,
+    count: u64,
+    reasons: Vec<str>,
+}
+
+fn dropped_from(reply: serum.ai.AssistantMessage) -> Option<Dropped> {
+    for note in reply.diagnostics {
+        let (provider, kind, name) = match note.kind {
+            "anthropic_input_transformations" => ("Anthropic", "thinking_dropped", "thinking block"),
+            "openai_input_transformations" => ("OpenAI", "reasoning", "reasoning item"),
+            _ => continue,
+        }
+        let dropped = Dropped { provider, name, count: 0, reasons: [] }
+        for change in saved_items(note.details, "transformations") {
+            if saved_text(change, "type") != kind { continue }
+            dropped.count += 1
+            if saved_word(change, "reason") is .Some(reason) && !dropped.reasons.contains(reason) { dropped.reasons.push(reason.clone()) }
+        }
+        if dropped.count > 0 { return .Some(dropped) }
+    }
+    .None
+}
+
+/// A provider says it again with every later request, so only more of them than `before` are news.
+fn dropped_notice(reply: serum.ai.AssistantMessage, before: Option<serum.ai.AssistantMessage>) -> Option<str> {
+    let .Some(now) = dropped_from(reply) else { return .None }
+    if before is .Some(older) && dropped_from(older) is .Some(known) && known.provider == now.provider && now.count <= known.count { return .None }
+    let reasons = if now.reasons.is_empty() { "" } else { ": ${std.text.join(now.reasons, ", ")}" }
+    .Some("${now.provider} dropped ${now.count} ${now.name}${if now.count == 1 { "" } else { "s" }}$reasons (details in session)")
+}
+
+/// What a token from the cache of each model costs, by `provider/model`.
+fn cache_prices(catalogs: Vec<Catalog>) -> Map<str, f64> {
+    let prices: Map<str, f64> = Map.new()
+    for catalog in catalogs {
+        for one in catalog.models {
+            let name = "${one.provider}/${one.id}"
+            if !prices.contains(name) { prices.insert(move name, (one.cost.cache_read ?? 0.0) / 1_000_000.0) }
+        }
+    }
+    prices
+}
+
+/// Reads those prices for the notices, if they're on. Nobody is asked.
+fn Talk.learn_prices(mut t: Talk) needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if t.shortening.settings.notices.cache_misses { t.cache_prices = cache_prices(load_catalogs(t.base_config, Refresh.Never, .Some(models_file_of(t.base_config)))) }
+}
+
+fn Talk.misses(t: Talk) -> Vec<serum.sessions.CacheMiss> {
+    t.record.session.each_cache_miss({ provider, model => t.cache_prices.lookup("$provider/$model") ?? 0.0 })
+}
+
+/// Tells about the reply that was just saved.
+fn Talk.notice_reply(t: Talk, reply: serum.ai.AssistantMessage) needs { Show } {
+    if t.watched.is_none() || has_broken_off(reply) { return }
+    let wanted = t.shortening.settings.notices
+    if wanted.lost_reasoning && dropped_notice(reply, t.reply_before()) is .Some(text) { Show.show(TalkEvent.Noticed { text, waits: true }) }
+    if !wanted.cache_misses { return }
+    let misses = t.misses()
+    if misses.is_empty() { return }
+    let last = misses[misses.len() - 1]
+    if t.record.session.leaf != .Some(last.entry.clone()) { return }
+    if cache_notice(last) is .Some(text) { Show.show(TalkEvent.Noticed { text, waits: true }) }
+}
+
+/// The reply before the last one, on this branch.
+fn Talk.reply_before(t: Talk) -> Option<serum.ai.AssistantMessage> {
+    let branch = t.record.session.branch_of(t.record.session.leaf)
+    let at = branch.len()
+    let is_last = true
+    while at > 0 {
+        at -= 1
+        let .Some(message) = branch[at].value.get_view("message") else { continue }
+        if saved_text(message, "role") != "assistant" { continue }
+        if !is_last { return .Some(saved_assistant(message, 0)) }
+        is_last = false
+    }
+    .None
+}
+
+/// The conversation as a screen shows it, with the lines about its replies and summaries. Like in pi, those about lost reasoning
+/// only come with a new reply.
+fn Talk.shown(t: Talk) -> Vec<serum.ai.Message> {
+    let context = t.record.session.context()
+    let wanted = t.shortening.settings.notices
+    if !wanted.cache_misses && !wanted.summary_costs { return shown_messages(context.messages) }
+    let misses = if wanted.cache_misses { t.misses() } else { [] }
+    let out: Vec<serum.ai.Message> = []
+    for part in context.entries {
+        let messages = shown_messages(part.messages)
+        out.append_cloned(messages)
+        if wanted.summary_costs && !messages.is_empty() && (part.entry.kind == "compaction" || part.entry.kind == "branch_summary") && part.entry.value.get_view("usage") is .Some(usage) {
+            out.push(notice_message(summary_notice(if part.entry.kind == "compaction" { "Compaction" } else { "Branch summary" }, saved_usage(usage))))
+        }
+        if messages.len() != 1 { continue }
+        let .Some(at) = misses.find_index({ miss => miss.entry == part.entry.id }) else { continue }
+        if messages[0] is .Assistant(reply) && !has_broken_off(reply) && cache_notice(misses[at]) is .Some(text) { out.push(notice_message(text)) }
+    }
+    out
+}
+
+/// Such a reply has its own line about what went wrong.
+fn has_broken_off(reply: serum.ai.AssistantMessage) -> bool {
+    reply.stop_reason == serum.ai.StopReason.Error || reply.stop_reason == serum.ai.StopReason.Aborted
+}
+
+fn notice_message(text: str) -> serum.ai.Message {
+    serum.ai.Message.User(serum.ai.UserMessage { content: serum.ai.UserContent.Plain { text: text.clone() }, custom: .Some(object_of([("role", std.json.Value.Str { value: NOTICE_ROLE }), ("text", std.json.Value.Str { value: text.clone() })])) })
+}

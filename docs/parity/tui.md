@@ -392,7 +392,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T308 | todo | Working, compaction, summary and retry indicators show in the editor border or on their own row without moving the layout. | - | ca/status-indicator, ca/interactive-tui, ca/interactive-mode-compaction | - |
 | T309 | matched | Terminal tab progress (OSC 9;4) can be shown while a turn runs. | - | tui/terminal | serum/program_status_tests "progress: shown while a turn or a summary runs, again each second, for who wants it", and run in a real terminal |
 | T310 | matched | The terminal title is set with control characters removed. | - | tui/terminal | serum/program_status_tests "title: the session's name and the folder, without control characters", and run in a real terminal |
-| T311 | matched | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | serum/cache_notices_tests |
+| T311 | matched | Notices report prompt cache misses with idle time or model switch as the likely cause. | - | ca/cache-stats | serum/notices_tests |
 
 ## Images
 
