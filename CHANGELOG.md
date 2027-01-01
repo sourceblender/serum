@@ -65,6 +65,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models.
 
+- Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
+  order, so `codex52` can find `gpt-5.2-codex`.
+- `/scoped-models` searches model names and labels and uses provider ranks to break close matches. Moving the
+  search cursor keeps the highlighted row. Editor settings now show the strongest matches first.
 - Starting in a folder that was deleted says so, where it ended without a word.
 
 ## [0.1.0] - 2027-01-01
