@@ -1,0 +1,152 @@
+/// serum — how each provider stands, for the lists of `/login` and `/logout` (pi `getProviderAuthStatus` in
+/// `core/model-runtime.ts` and `components/oauth-selector.ts`).
+namespace serum
+
+/// What a row of such a list says next to its name.
+@derive(std.Eq)
+struct PickerRow {
+    /// What a search looks at.
+    search: str,
+    state: str = "",
+    tone: StateTone = .Quiet,
+}
+
+@derive(std.Eq, Copy)
+enum StateTone { Quiet, Good, Odd, Bad }
+
+@derive(std.Eq)
+enum LoginState {
+    Missing,
+    /// Something is saved that gives no key. Nothing else counts then, so it isn't the same as having none.
+    Unresolved,
+    /// `from` says where it comes from, if that's known.
+    Ready { is_account: bool, from: str },
+}
+
+/// What the lists are made of.
+struct LoginLook {
+    file: ModelsFile,
+    /// `auth.json` as it is, before extensions have their say.
+    saved: StoredKeys,
+    config: LiteLLMConfig,
+    /// The providers whose saved `!command` gave no key.
+    silent: Vec<str> = [],
+}
+
+fn login_look(config: LiteLLMConfig) -> LoginLook needs { std.sys.Env, std.sys.Fs } {
+    LoginLook { file: models_file_of(config), saved: read_stored_keys(), config: config.clone() }
+}
+
+/// Whether a key of the command line is for `id`. Nothing else counts then.
+fn LoginLook.is_given(look: LoginLook, id: str) -> bool { !look.config.run_key.key.is_empty() && look.config.run_key.provider == id }
+
+/// Runs the saved commands of `ids` that haven't said a key in this conversation yet, and remembers those that don't. One
+/// whose key wouldn't be used isn't run.
+fn LoginLook.ask_commands(mut look: LoginLook, ids: Vec<str>, mut said: SaidKeys, mut interrupt: Interrupt) needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    let asked: Vec<(str, StoredKey)> = []
+    for (id, entry) in look.saved.all {
+        if entry.trouble.is_empty() && entry.key.starts_with("!") && ids.contains(id) && !look.is_given(id) && !said.all.any({ one => one.provider == id && one.command == entry.key }) {
+            asked.push((id.clone(), entry.clone()))
+        }
+    }
+    let environment = std.sys.Env.vars()
+    let (answers, stop): (Vec<Option<str>>, std.tasks.CancelToken) = ([], interrupt.token())
+    scope {
+        let running = Vec.new_linear<std.tasks.Task<Option<str>, std.tasks.NoError>>()
+        for i in 0..asked.len() {
+            running.push_linear(fork {
+                let (id, entry) = asked[i].clone()
+                (try serum.mcp.filled_setting(entry.key, "the saved key of $id", entry.over(environment), .Some(stop))).ok()
+            })
+        }
+        running.drain_with { move one => answers.push(std.tasks.Task.join_ok(move one)) }
+    }
+    for i in 0..asked.len() {
+        let (id, entry) = asked[i].clone()
+        match answers[i] {
+            .Some(key) => said.all.push(SaidKey { provider: id, command: entry.key, key: key.clone() }),
+            .None => look.silent.push(id),
+        }
+    }
+    interrupt.look()
+}
+
+fn LoginLook.state_of(look: LoginLook, id: str) -> LoginState needs { std.sys.Env, std.sys.Fs } {
+    if look.is_given(id) { return .Ready { is_account: false, from: "--api-key" } }
+    let saved = look.saved.of(id)
+    // A saved llama.cpp server isn't used yet.
+    if id != LLAMA && look.saved.all.any({ one => one.0 == id }) {
+        // The file as extensions leave it knows what has become of it.
+        let trouble = if saved.trouble.is_empty() { look.file.stored.of(id).trouble } else { saved.trouble.clone() }
+        let fills = saved.key.is_empty() || can_fill(saved.key, saved.over(std.sys.Env.vars()))
+        return if trouble.is_empty() && fills && !look.silent.contains(id) { .Ready { is_account: saved.is_account, from: "stored" } } else { .Unresolved }
+    }
+    if id == GATEWAY {
+        if look.config.api_base.is_empty() || look.config.api_key.is_empty() { return .Missing }
+        return .Ready { is_account: false, from: if std.sys.Env.var("LITELLM_API_KEY") == .Some(look.config.api_key.clone()) { "LITELLM_API_KEY" } else { "--api-key" } }
+    }
+    if id == LLAMA {
+        return if llama_server(look.file).is_some() { .Ready { is_account: false, from: if (std.sys.Env.var("LLAMA_BASE_URL") ?? "").is_empty() { "models.json" } else { "LLAMA_BASE_URL" } } } else { .Missing }
+    }
+    let (brought, written) = (look.file.brought_for(id), look.file.written_for(id))
+    let from_extension = serum.ai.field_text(brought, "apiKey")
+    let raw = from_extension ?? serum.ai.field_text(written, "apiKey") ?? ""
+    let place = if from_extension.is_some() { "extension" } else { "models.json" }
+    if raw.starts_with("!") { return .Ready { is_account: false, from: "$place command" } }
+    if !raw.is_empty() {
+        let names = serum.mcp.variables_in(raw)
+        if !can_fill(raw, std.sys.Env.vars()) { return .Missing }
+        return .Ready { is_account: false, from: if names.is_empty() { "$place key" } else { std.text.join(names, ", ") } }
+    }
+    if is_whole(brought) { return if saved_flag(brought, "isReady") { .Ready { is_account: false, from: "" } } else { .Missing } }
+    for provider in serum.ai.providers() {
+        if provider.id == id {
+            let found = key_of(provider).key
+            return if found.is_empty() || serum.ai.is_claude_plan_token(found) { .Missing } else { .Ready { is_account: false, from: key_source(provider, found) } }
+        }
+    }
+    .Missing
+}
+
+/// Where the environment has the key of `provider` that [[key_of]] found.
+fn key_source(provider: serum.ai.Provider, found: str) -> str needs { std.sys.Env } {
+    if found == serum.ai.GOOGLE_LOGIN { return "gcloud application default credentials" }
+    if found == serum.ai.AWS_LOGIN {
+        for (name, source) in [("AWS_PROFILE", "AWS_PROFILE"), ("AWS_ACCESS_KEY_ID", "AWS access keys"), ("AWS_WEB_IDENTITY_TOKEN_FILE", "web identity token")] {
+            if !(std.sys.Env.var(name) ?? "").is_empty() { return source.clone() }
+        }
+        return "ECS task role"
+    }
+    let names = provider.key_vars.clone()
+    names.append_cloned(["AWS_BEARER_TOKEN_BEDROCK", "GOOGLE_CLOUD_API_KEY"].to_vec())
+    for name in names {
+        if (std.sys.Env.var(name) ?? "").trim() == found.trim() { return name.clone() }
+    }
+    ""
+}
+
+/// The way in of a row: what an account there is called, or an API key.
+fn way_name(by_account: bool, is_plan: bool) -> str {
+    if !by_account { "API key" } else if is_plan { "subscription" } else { "account" }
+}
+
+/// What a row for signing in `by_account`, or with a key, says about `state` (pi `formatAuthSelectorProviderStatus`).
+fn state_row(search: str, state: LoginState, by_account: bool, is_plan: bool) -> PickerRow {
+    let (said, tone) = match state {
+        .Missing => (" • not configured", StateTone.Quiet),
+        .Unresolved => (" • stored key did not resolve", StateTone.Bad),
+        .Ready { is_account, from } => if is_account != by_account {
+            (" • ${way_name(is_account, is_plan)} configured", StateTone.Odd)
+        } else {
+            (" ✓ ${if from.is_empty() { "configured" } else if are_variables(from) { "env: $from" } else { from.clone() }}", StateTone.Good)
+        },
+    }
+    PickerRow { search: search.clone(), state: said, tone }
+}
+
+/// Whether `from` is names of variables and nothing else, such as `A_KEY, B_2`.
+fn are_variables(from: str) -> bool {
+    from.split(", ").all { name =>
+        !name.is_empty() && name.byte(0) >= 'A' && name.byte(0) <= 'Z' && std.bytes.of_str(name).all({ b => b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' })
+    }
+}

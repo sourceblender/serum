@@ -1139,7 +1139,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi also starts without a model, and picks one after the first login. Serum's chat needs one to start, so the
     first login is `serum auth login`.
   - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
-  - Not here yet: the providers' state in the list, and completing a provider's name.
+  - Not here yet: completing a provider's name.
+- 2027-01-01 · How each provider stands in those lists: `packages/serum/login_states.blood`, from pi's
+  `modes/interactive/components/oauth-selector.ts` and `getProviderAuthStatus` in `core/model-runtime.ts`. With the same
+  files and variables, 17 rows for keys and 2 for accounts said the same in a terminal as in pi 1.12.0, but for what's below.
+  - Different: pi calls a key or command of `models.json` `models_json_key` and `models_json_command`, and one of an extension
+    `fallback`. Here they're `models.json key`, `models.json command`, and `extension key` or `extension command`.
+  - Different: a saved `$NAME` that isn't set counts as a key that did not resolve. Pi uses the provider's own variable then, if
+    that's set, and says `✓ stored`. Here a saved key never gives way to another one.
+  - Different: saved commands run side by side and get ten seconds each, and only those of the providers that are listed run.
 - 2027-01-01, `serum mcp add` and `remove`: `packages/serum/mcp_add.blood` and `JsonFile.set_within`, from `cli.ts` and
   `config.ts` in pi's `extensions/mcp`. Forty command lines and files wrote the same bytes with pi 1.12.0 and here,
   tabs included, apart from these differences:
@@ -1353,7 +1361,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   same as Node's `Intl.Segmenter` in 2.6 million texts), words and an `EventEmitter`. It starts when an extension first asks for it.
   `test_data/pi_tui.txt` is what pi 1.12.0 draws for 399 random cases, and Serum's is the same.
   - Different: Chinese, Japanese, Thai, Lao, Khmer and Burmese words need a dictionary, so each character counts as one.
-  - Different: the terminal shows no pictures.
   - Not there yet: pi's `CustomEditor` and its other components.
 - 2027-01-01 · `packages/extensions/drawing.blood`, **rows of the chat that extensions draw**, from pi's `ToolExecutionComponent`,
   `CustomMessageComponent`, `CustomEntryComponent` in `modes/interactive/components/` and `resolveToolRenderers` in
@@ -1797,8 +1804,20 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a terminal that answers that it has all colors gets them, also if its variables don't say so, such as over SSH.
     pi only goes by the variables. `terminal.trueColor` and `PI_TRUE_COLOR` still turn them off.
   - Different: `NO_COLOR` and `TERM=dumb` stay without colors.
-  - Not there yet: pictures. `terminal.images`, `terminal.showImages`, `terminal.imageWidthCells` and `PI_IMAGE_PROTOCOL` are
-    read for them.
+- 2027-01-01 · `packages/serum/terminal_pictures.blood` and `chat_pictures.blood`: **pictures in the results of tools**, from
+  pi's `tui/src/terminal-image.ts`, `components/image.ts`, `tui-alt-screen.ts` and the images of `tool-execution.ts` at
+  `65caf26a5a`, adapted from pi-blood's `term_image.blood` and `screen_image.blood` at `29ad5c4`. Kitty's protocol in the
+  chat, as in pi's fullscreen, and the line `[Image: [image/png] 200x100]` elsewhere. Kitty and iTerm2 both get the
+  pictures when the chat is left and the conversation is printed.
+  - Different: Blood's renderer knows only text, so pictures follow in a write of their own right after the frame, and are
+    placed once more after the next one. pi writes both at once.
+  - Different: pi cuts a picture where a menu or panel begins. Serum's panels take the whole screen, so it hides it.
+  - Different: where pictures aren't shown the line is always there. pi has it for `read` once the row is expanded.
+  - Different: data that isn't base64 of a picture that can be read never reaches the terminal. Of what an extension's `Image`
+    writes only size and data are taken, and other Kitty commands are dropped. What the file holds counts, not its type.
+  - Different: the size of a cell is asked again after the window changed.
+  - Not there yet: pictures between the text in iTerm2, which pi has only in its regular mode (T141), and pictures that aren't
+    PNG in an extension's own `Image`. Those are a line of text.
 - 2027-01-01 · `packages/environ`: `--agent-dir` and `--offline`, from pi's `cli/agent-dir-arg.ts` and `main.ts` in 1.12.0. Like
   in pi they set environment variables, so the programs that Serum starts follow them. Blood can't set one, so a few lines
   of C call `setenv` before anything else runs.
