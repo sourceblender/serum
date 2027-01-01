@@ -1168,6 +1168,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when the user stops a route, the reply says "Request was aborted", where pi has the route's own error.
   - Different: `apiKey`, `headers` and `env` for `streamSimple()` on a virtual model never reach another provider, as in pi. For a
     route within the same provider they're an error, as they are for every other model here.
+- 2027-01-01 · `packages/serum/footer.blood`: **the chat's footer and `/session`**, from pi's `components/footer.ts`,
+  `core/footer-data-provider.ts` and `handleSessionCommand()` of `modes/interactive/interactive-mode.ts`. 3,000 made-up sessions
+  gave the same two lines as the footer of real pi 1.12.0, and 40 the same `/session` (`test_data/pi_footer.jsonl` and
+  `pi_session_info.jsonl` have some of them).
+  - Different: a window of fewer than 12 rows has no footer. pi always shows it.
+  - Different: the branch is read again after each message and command, and not while nothing goes on. pi watches the files.
+  - Different: `/session` waits for a reply to end, as every command here does. In pi it works meanwhile.
+  - Not there yet: "Cache Warming" in `/session`, as Serum has no cache warming, the mark for pay-as-you-go accounts, which
+    only Radius has in pi, and `xp` for experimental features.
+  - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
   - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end. Different: in an
     unattended `serum run` such a tool waits until Ctrl+C. `pi -p` ends at once, without an answer.
@@ -1366,3 +1376,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
   (29ad5c4) as a reference. Other preferences and submenus remain open.
+- 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
+  pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
+  and terminal height. The Blood text field still scrolls long lines horizontally.
+- 2027-01-01 · Legacy keybindings (T41). The 59 aliases from pi-blood’s
+  keybindings_migration.blood at 29ad5c4 agree with Pi’s core/keybindings.ts at
+  65caf26a5a. Serum keeps the file’s key order and indentation when migrating
+  to minimize diffs. Pi sorts known actions first and indents with two spaces.
+  Renaming an action does not imply its handler is implemented (T34).

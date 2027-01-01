@@ -15,7 +15,14 @@ import termios
 import threading
 import time
 
+PAGE_DRAFT = b"00\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10"
 KEYS = {
+    "page up": (PAGE_DRAFT + b"\x1b[5~X\r", PAGE_DRAFT.decode()+"X"),
+    "page down": (PAGE_DRAFT + b"\x1b[5;5~\x1b[5;5~\x1b[6~X\r", PAGE_DRAFT.decode().replace("00", "00X")),
+    "page ctrl up": (PAGE_DRAFT + b"\x1b[5;5~X\r", PAGE_DRAFT.decode().replace("02", "02X")),
+    "page ctrl down": (PAGE_DRAFT + b"\x1b[5;5~\x1b[5;5~\x1b[6;5~X\r", PAGE_DRAFT.decode().replace("08", "08X")),
+    "page wrapped": (b"\x1b[200~"+b"a"*203+b"\n1\n2\n3\n4\n5\n6\n77\x1b[201~\x1b[5;5~X\r",
+                     "a"*101+"X"+"a"*102+"\n1\n2\n3\n4\n5\n6\n77"),
     "left": (b"ac\x1b[Db\r", "abc"), "ctrl+b": (b"ac\x02b\r", "abc"),
     "right": (b"ac\x1b[D\x1b[Db\x1b[Cx\r", "baxc"), "ctrl+f": (b"ac\x02\x02b\x06x\r", "baxc"),
     "home": (b"bc\x1b[Ha\r", "abc"), "ctrl+a": (b"bc\x01a\r", "abc"),
@@ -40,6 +47,14 @@ KEYS = {
     "underscore kill": (b"keep-_\x17\r", "keep"),
     "undo": (b"hello world\x1b[45;5u\r", "hello"),
     "undo paste": (b"hello\x1b[200~ world\x1b[201~\x1b[45;5u\r", "hello"),
+    "jump DEL": (b"ab\x1d\x7fX\r", "abX"),
+    "jump Kitty Backspace": (b"ab\x1d\x1b[127uX\r", "aX"),
+    "jump mixed Backspace": (b"abc\x7f\x1d\x1b[127u\x1d\x7fX\r", "aX"),
+    "jump forward": (b"hello world\x01\x1do\x1doX\r", "hello wXorld"),
+    "jump backward": (b"abc\ndef\x1b\x1dbX\r", "aXbc\ndef"),
+    "jump miss": (b"abc\x01\x1dBX\r", "Xabc"),
+    "jump cancel": (b"abc\x01\x1d\x1db\r", "babc"),
+    "jump kitty": (b"hello world\x1b[93;7uoX\r", "hello wXorld"),
     "word left": (b"one two\x1bbx\r", "one xtwo"),
     "word right": (b"one two\x01\x1bfx\r", "onex two"),
     "ctrl+left": (b"one two\x1b[1;5Dx\r", "one xtwo"),
@@ -83,6 +98,9 @@ def wait_screen(fd, timeout):
 
 def exercise(kind, binary, output):
     requests = []
+    waiting = threading.Event()
+    release = threading.Event()
+    release.set()
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -94,7 +112,16 @@ def exercise(kind, binary, output):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            for delta, finish in [({"content": "fixture answer"}, None), ({}, "stop")]:
+            deltas = [({"content": "fixture answer"}, None), ({}, "stop")]
+            if not release.is_set():
+                if body["messages"][-1]["role"] == "user":
+                    call = {"index": 0, "id": "call_123", "type": "function",
+                            "function": {"name": "probe", "arguments": "{}"}}
+                    deltas = [({"role": "assistant", "tool_calls": [call]}, None), ({}, "tool_calls")]
+                else:
+                    waiting.set()
+                    release.wait(10)
+            for delta, finish in deltas:
                 c = {"id": "fixture", "object": "chat.completion.chunk", "model": body["model"],
                      "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
                 self.wfile.write(("data: " + json.dumps(c) + "\n\n").encode())
@@ -122,7 +149,10 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"typed folder", "typed dot", "tab folder", "exact command", "backspace command", "later slash",
+        matched = {"page wrapped", "page up", "page down", "page ctrl up", "page ctrl down",
+                   "jump DEL", "jump Kitty Backspace", "jump mixed Backspace",
+                   "jump forward", "jump backward", "jump miss", "jump cancel", "jump kitty",
+                   "typed folder", "typed dot", "tab folder", "exact command", "backspace command", "later slash",
                    "tab file", "at file", "undo completion", "undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
                    "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
                    "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
@@ -278,6 +308,53 @@ def exercise(kind, binary, output):
             recalled(fd, trace, b"", "Say the fixture greeting.\n")
             finish(pid, fd)
             traces["confirm"] = trace
+            bindings = agent / "keybindings.json"
+            bindings.write_text("\ufeff" + json.dumps({
+                "cursorLeft": ["f2"], "expandTools": "ctrl+x",
+                "cursorRight": "f3", "tui.editor.cursorRight": [],
+                "custom.action": ["ctrl+a"],
+            }))
+            pid, fd, trace, alive = start()
+            assert alive, trace
+            assert json.loads(bindings.read_text()) == {
+                "tui.editor.cursorLeft": ["f2"], "app.tools.expand": "ctrl+x",
+                "tui.editor.cursorRight": [], "custom.action": ["ctrl+a"],
+            }, (kind, bindings.read_text())
+            recalled(fd, trace, b"ab\x1bOQ\x1bORx", "axb")
+            finish(pid, fd)
+            traces["legacy-bindings"] = trace
+
+            # Hold the response after the tool call to test shortcuts while the prompt is locked.
+            ext = agent / "expand-probe.ts"
+            ext.write_text("""import { Text } from "@earendil-works/pi-tui";
+export default function (pi: any) {
+    pi.registerTool({
+        name: "probe", label: "probe", description: "test", parameters: {type: "object", properties: {}},
+        async execute() { return {content: [{type: "text", text: "ok"}], details: {}} },
+        renderResult: (_: any, { expanded }: any) => new Text(expanded ? "OPENVIEW" : "SHUTCASE", 0, 0),
+    });
+}""")
+            for value in ["ctrl+x", []]:
+                bindings.write_text(json.dumps({"expandTools": value}))
+                release.clear()
+                waiting.clear()
+                pid, fd, trace, alive = start("--extension", str(ext))
+                assert alive, trace
+                count = len(requests)
+                try:
+                    send(fd, b"probe expansion\r", trace, 1.3)
+                    assert waiting.is_set() and b"SHUTCASE" in trace, (kind, value, "missing tool result")
+                    send(fd, b"\x0f", trace)
+                    assert b"OPENVIEW" not in trace, (kind, value, "default still active")
+                    send(fd, b"\x18", trace, 0.8)
+                    assert (b"OPENVIEW" in trace) == bool(value), (kind, value, "custom shortcut")
+                    assert len(requests) == count + 2 and not release.is_set()
+                    print(kind, "expand during reply", value, "pass")
+                finally:
+                    release.set()
+                wait_screen(fd, 0.5)
+                finish(pid, fd)
+                traces["expand" if value else "disabled"] = trace
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)

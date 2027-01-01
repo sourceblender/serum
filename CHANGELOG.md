@@ -26,8 +26,16 @@ nothing has been released yet, so everything is under "Unreleased", including us
   with a backslash followed by Enter. [#183](https://github.com/sourceblender/serum/pull/183)
 - Type `/` to find commands, templates and skills. Type `@` to search for files or press Tab
   to complete a path. [#185](https://github.com/sourceblender/serum/pull/185)
+- Press `Ctrl+]` or `Ctrl+Alt+]`, then type a character to jump to its next or previous
+  occurrence in the draft. Press Escape or either shortcut again to cancel.
+  During a jump, legacy Backspace cancels and Kitty Backspace deletes as usual.
+- Move through a long draft with `Ctrl+Page Up` and `Ctrl+Page Down`. Plain `Page Up` and
+  `Page Down` scroll the transcript with four rows of overlap.
 - Remap or disable chat editor and completion menu shortcuts in
   `~/.serum/agent/keybindings.json`. [#186](https://github.com/sourceblender/serum/pull/186)
+- Serum updates 59 legacy shortcut names in `keybindings.json` on startup. If both
+  `cursorLeft` and `tui.editor.cursorLeft` are present, the namespaced setting wins.
+  The tool expansion shortcut also follows your binding while an answer is streaming.
 - Search `/settings` to toggle skill suggestions, adjust editor padding or change how many
   autocomplete items appear at once. [#189](https://github.com/sourceblender/serum/pull/189)
 - `--model` and `--provider` pick a model by name, from the gateway or from any of 39
