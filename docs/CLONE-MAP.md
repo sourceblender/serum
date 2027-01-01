@@ -1090,7 +1090,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi also starts without a model, and picks one after the first login. Serum's chat needs one to start, so the
     first login is `serum auth login`.
   - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
-  - Not here yet: the providers' state in the list, logins that extensions bring, and completing a provider's name.
+  - Not here yet: the providers' state in the list, and completing a provider's name.
 - 2027-01-01, `serum mcp add` and `remove`: `packages/serum/mcp_add.blood` and `JsonFile.set_within`, from `cli.ts` and
   `config.ts` in pi's `extensions/mcp`. Forty command lines and files wrote the same bytes with pi 1.12.0 and here,
   tabs included, apart from these differences:
@@ -1156,13 +1156,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
   `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
   before and after a change went to the same places with the same keys and headers.
-  - Not there yet: a complete `Provider`, `oauth`, `refreshModels`, `images` and `classifiers`. Serum says so and changes nothing.
+  - Not there yet: a complete `Provider`, `refreshModels`, `images` and `classifiers`. Serum says so and changes nothing.
   - Different: `apiKey: ""` is no key, as in `models.json`. pi sends such requests without one.
   - Different: a provider that loses its key stops being available at once. pi offers its models until it next looks.
   - Different: `getAll()` leaves out the built-in providers without a key. Those of `models.json` and extensions are in it.
   - Different: `--model` with a provider whose key isn't set says "not found", where pi says "No API key found".
   - Different: `litellm` can't be registered, as in `models.json`. An unknown `api` is an error at once, where pi fails later.
   - Serum ties a saved key to an address. One that an extension gives counts as agreed to: its code can read the key anyway.
+- 2027-01-01 · `packages/serum/brought_logins.blood`, and `signIn` and `tokenOf` in `packages/extensions/runtime.blood`:
+  **sign-ins that extensions bring** with `registerProvider({ oauth })`, from `adaptOAuth` in pi's `core/provider-composer.ts`
+  and the renewal in `ai/src/auth/resolve.ts`. `/login` offers them. A login is renewed five minutes before it ends, by one
+  Serum at a time, and saved before its key is used.
+  - Until a request goes out, a mark stands in for the key inside Serum.
+  - Different: pi has a dialog that keeps the page and the instructions on top. Here they stay above each question.
+  - Different: cancelling says "Login cancelled.", whichever question it was at.
+  - Not there yet: `oauth.modifyModels`, which Serum refuses by name; `serum auth login` with these providers, because it
+    loads no extensions; and their keys for models that decide or draw, and for MCP servers.
 - 2027-01-01 · `packages/serum/own_streams.blood`, `packages/extensions/pi_ai.blood`, and `streamSimple` and the built-in APIs in
   `packages/extensions/runtime.blood`: **providers that talk to their models by themselves**, from pi's
   `core/provider-composer.ts`, and `models.ts`, `utils/` and `api/` of its `packages/ai`. `own_streams.ts` ran in real pi 1.12.0

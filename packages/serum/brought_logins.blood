@@ -1,0 +1,142 @@
+/// serum — logins of providers that extensions bring (pi `adaptOAuth` in `core/provider-composer.ts` and
+/// `ai/src/auth/resolve.ts`). The extension signs in, renews and says what the key is. Serum keeps the login in
+/// `auth.json`, and only asks for the key when it's sent: until then a mark stands in its place.
+namespace serum
+
+/// Goes before the provider's ID.
+const THEIR_MARK: str = "serum-login:@"
+
+fn StoredKeys.leave_to_extension(mut stored: StoredKeys, id: str) {
+    for (known, entry) in mut stored.all {
+        if known == id && entry.is_account { entry = StoredKey { key: as_written("$THEIR_MARK$id"), is_account: true } }
+    }
+}
+
+/// `config` with the key itself, if it's an extension's login that has one.
+fn signed(config: LiteLLMConfig, extensions: serum.extensions.Extensions, environment: std.sys.EnvMap, stop: Option<std.tasks.CancelToken>) -> LiteLLMConfig needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let out = config.clone()
+    if config.own.key.starts_with(THEIR_MARK) {
+        let provider = config.own.key[THEIR_MARK.len()..config.own.key.len()].clone()
+        out.own.key = as_written(their_key(extensions, provider, folder_in(environment), stop) catch {
+            NoToken { why } => {
+                out.refusal = why
+                return out
+            }
+        })
+    }
+    out
+}
+
+fn folder_in(environment: std.sys.EnvMap) -> str {
+    provide { std.sys.Env.Fixed(environment.clone()) } { agent_dir() ?? "" }
+}
+
+/// The key that the login with `provider` is good for now. `stop` only ends the wait for another Serum: a renewal that has
+/// begun may have used the old login up, so its result is saved in any case.
+fn their_key(extensions: serum.extensions.Extensions, provider: str, folder: str, stop: Option<std.tasks.CancelToken>) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+    let file = key_file(folder)
+    let before = their_login(file, provider)?
+    if !is_ending(before) { return their_word(extensions, provider, before, false, file)? }
+    let held = turn_to_renew(folder, stop, provider, provider)?
+    defer held.release()
+    let now = their_login(file, provider)?
+    their_word(extensions, provider, now, is_ending(now), file)?
+}
+
+fn is_ending(login: std.json.Value) -> bool needs { std.sys.Clock } {
+    login_in(login).ends_at <= wall_ms() + RENEW_BEFORE_MS
+}
+
+fn their_login(file: serum.mcp.JsonFile, provider: str) -> std.json.Value needs { std.sys.Fs } fails { NoToken } {
+    let all = file.read() catch { serum.mcp.LoginTrouble { why } => fail NoToken { why: "auth.json error: $why" } }
+    let login = all.get(provider) ?? std.json.Value.Null
+    if serum.ai.field_text(login, "type") != .Some("oauth") {
+        fail NoToken { why: "You have logged out of $provider. /login $provider signs in again." }
+    }
+    login
+}
+
+fn their_word(extensions: serum.extensions.Extensions, provider: str, login: std.json.Value, is_old: bool, file: serum.mcp.JsonFile) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+    let trouble = ""
+    let limit = std.tasks.CancelSource.new()
+    defer limit.close()
+    let heard = scope {
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        let clock = fork {
+            let late = limit.share()
+            defer late.close()
+            if !over.token().wait_timeout(RENEWAL_MS * 1_000_000) { late.cancel() }
+        }
+        let heard = extensions.token_of(provider, value_json(login), is_old, .Some(limit.token())) { part =>
+            if part.get_view("credential") is .Some(new) {
+                let there = try file.change(provider, { entry =>
+                    // Someone may have logged out or in again meanwhile.
+                    if entry is .Some(one) && serum.ai.field_text(one, "refresh") == serum.ai.field_text(login, "refresh") { .Some(new.to_owned()) } else { .None }
+                })
+                if there is .Err(serum.mcp.LoginTrouble { why }) { trouble = "The renewed login couldn't be saved: $why. You may have to sign in again with /login $provider." }
+            }
+        }
+        over.cancel()
+        clock.join_ok()
+        heard
+    }
+    if !trouble.is_empty() { fail NoToken { why: trouble } }
+    let why = if limit.is_cancelled() { Option.Some("the extension took too long") } else if heard.failed is .Some(why) { Option.Some(why) } else { saved_word(heard.value, "why") }
+    if why is .Some(why) {
+        fail NoToken { why: "Your $provider login couldn't be ${if is_old { "renewed" } else { "used" }}: $why" }
+    }
+    let key = saved_text(heard.value, "key")
+    if key.is_empty() { fail NoToken { why: "The extension gave no key for your $provider login." } }
+    key
+}
+
+/// Signs in with `provider` in the chat, and saves what comes of it. Whether someone is signed in now, and what to say.
+fn their_sign_in(extensions: serum.extensions.Extensions, provider: LoginProvider, folder: str, mut interrupt: Interrupt) -> (bool, str) needs { std.sys.Signals, Hands, serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let file = key_file(folder)
+    let pages: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let stop = interrupt.token()
+    let heard = scope {
+        let id = provider.id.clone()
+        let signing = fork {
+            let found = pages.sink()
+            let heard = extensions.sign_in(id, .Some(stop)) { part =>
+                if saved_word(part, "page") is .Some(page) { let _ = found.try_send(page) }
+            }
+            std.sync.Sink.close(found)
+            std.sync.Sink.release(move found)
+            heard
+        }
+        loop {
+            let page = pages.recv() catch { std.sync.ChannelClosed => break }
+            Hands.open_page(page)
+        }
+        std.tasks.Task.join_ok(move signing)
+    }
+    std.sync.Channel.release(move pages)
+    interrupt.look()
+    let why = if heard.failed is .Some(why) { why } else { saved_text(heard.value, "why") }
+    if interrupt.stopped || why == "Login cancelled" { return (false, LOGIN_STOPPED) }
+    let login = heard.value.get("credential") ?? std.json.Value.Null
+    if !why.is_empty() || login.is_null() { return (false, "Failed to log in to ${provider.name}: $why") }
+    let _ = file.set(provider.id, .Some(login)) catch {
+        serum.mcp.LoginTrouble { why } => return (false, "Failed to save the login for ${provider.name}: $why")
+    }
+    (true, "Logged in to ${provider.name}. Credentials saved to ${file.path}")
+}
+
+/// With the key that the mark stands for. The extension that asked sends it itself.
+fn OwnKey.with_their_token(own: OwnKey, extensions: serum.extensions.Extensions, environment: std.sys.EnvMap, provider: str, stop: std.tasks.CancelToken) -> OwnKey needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let (mark, parts) = ("$THEIR_MARK$provider", header_values(own.headers))
+    parts.push(own.key.clone())
+    if !parts.any({ part => part.contains(mark) }) { return own.clone() }
+    let key = their_key(extensions, provider, folder_in(environment), .Some(stop)) catch { NoToken { why } => return OwnKey { trouble: why } }
+    OwnKey { key: own.key.replace(mark, key), headers: own.headers.map { header => (header.0.clone(), header.1.replace(mark, key)) }, ..own.clone() }
+}
+
+/// Whether an extension's login pays for the model in use, and calls itself a plan.
+fn Talk.pays_by_plan(t: Talk) -> bool {
+    if !t.config.own.key.starts_with(THEIR_MARK) { return false }
+    let brought = ModelsFile { brought: t.base_config.brought.clone() }.brought_for(t.model.provider)
+    saved_flag(brought.get("oauth") ?? std.json.Value.Null, "isSubscription")
+}

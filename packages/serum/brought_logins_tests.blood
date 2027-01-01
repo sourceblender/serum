@@ -1,0 +1,100 @@
+/// Tests for logins that extensions bring (pi `test/suite/regressions/5433-extension-oauth-prompt-input.test.ts` and
+/// `ai/test/auth-resolve.test.ts`).
+namespace serum
+
+const SIGNS_IN: str = "signs_in.ts"
+
+/// Like `login_talk`, with the providers of `signs_in.ts`.
+fn brought_talk(home: str, commands: Vec<ChatCommand>, user: Vec<Option<serum.extensions.Reply>>) -> Vec<str> needs { std.sys.Net, serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } fails { std.Malformed } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
+        let (shown, _) = served(commands, .None, SIGNS_IN, .Some(user.clone()))
+        shown.map { line => line.replace(home, "~") }
+    }
+}
+
+test "an extension's sign-in asks in the chat, and what it showed stays with each question" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-brought")?
+        defer { let _ = try home.close() }
+        let path = std.path.join(home.path(), ".serum/agent/auth.json")
+        let code = serum.extensions.Reply.Line("abc")
+        let shown = "asks: Sign in at https://corp.test/authorize\nUse your work account.\n"
+        // Giving up at either question, and a refusal, save nothing.
+        let given: Vec<(Vec<Option<serum.extensions.Reply>>, str)> = [
+            ([Option.Some(serum.extensions.Reply.Cancelled)].to_vec(), LOGIN_STOPPED),
+            ([Option.Some(code.clone()), Option.Some(serum.extensions.Reply.Cancelled)].to_vec(), LOGIN_STOPPED),
+            ([Option.Some(serum.extensions.Reply.Line("bad"))].to_vec(), "Failed to log in to Corp: Corp says no"),
+        ]
+        for (answers, want) in given {
+            let said = brought_talk(home.path(), [.LogIn("corp")], answers.clone())?
+            std.test.assert_msg(said.contains(want) && !std.sys.Fs.exists(path)?, std.text.join(said, "|"))
+        }
+        let said = brought_talk(home.path(), [.LogIn("corp"), .LogOut], [.Some(code.clone()), .Some(.Chosen("Blue")), .Some(.Cancelled)])?
+        let text = std.text.join(said, "|")
+        std.test.assert_msg(text.contains("${shown}Paste the code: abc") && text.contains("${shown}Which team? Red/Blue") && text.contains("Logged in to Corp. Credentials saved to ~/.serum/agent/auth.json") && text.ends_with("logout: Corp"), text)
+        let saved = std.json.Value.parse(std.sys.Fs.read_text(path)?)?.get("corp") ?? std.json.Value.Null
+        assert saved_text(saved, "type") == "oauth" && saved_text(saved, "access") == "abc-t2" && saved_text(saved, "refresh") == "r0" && saved_text(saved, "team") == "t2"
+        assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+        // One that takes both is asked which.
+        let both = brought_talk(home.path(), [.LogIn("both")], [.Some(.Cancelled)])?
+        std.test.assert_msg(both.any({ line => line.contains("Both Plan") && line.contains(BY_KEY) }), std.text.join(both, "|"))
+    }
+}
+
+/// What is sent, and said, when `corp` has the login `saved`. Then what its login is.
+fn corp_sends(saved: str, prompts: Vec<str>) -> (str, str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.tasks.Tasks, serum.extensions.JsSys, std.sys.Host } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    let home = std.r#test.TempDir.with_prefix("serum-corp")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    let path = std.path.join(folder, "auth.json")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(path, saved)?
+    let script = serum.ai.wire_script_turns([canned_text_turn(), canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    let env = std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin")])?
+    let said = provide {
+        std.sys.Env.Fixed(env.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None,
+        serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards,
+    } {
+        let talk = open_talk(RunOptions { overrides: LiteLLMConfig { model: "corp/m" }, no_mcp: true, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$SIGNS_IN"] })?
+        provide { Models.Live(talk.base_config.clone(), talk.extensions.clone(), env) } {
+            let interrupt = Interrupt.watch()?
+            show_models(talk.extensions)
+            let theirs = talk.extensions.clone()
+            let screen = std.tasks.CancelSource.new()
+            scope {
+                let gone = screen.token()
+                let judging = fork { answer_extensions(theirs, false, gone) }
+                for prompt in prompts { talk.submit(prompt, mut interrupt) }
+                screen.cancel()
+                judging.join_ok()
+            }
+            screen.close()
+            let _ = interrupt.close()?
+        }
+        std.sys.Stdio.Capture.stderr_text()?
+    }
+    let keys = script.with_mutex({ state => state.requests.clone() }).map { request => request.api_key.clone() }
+    (std.text.join(keys, " "), said, std.sys.Fs.read_text(path)?)
+}
+
+fn corp_login(access: str, refresh: str, left_ms: i64) -> str needs { std.sys.Clock } {
+    "{\"corp\":{\"type\":\"oauth\",\"access\":\"$access\",\"refresh\":\"$refresh\",\"team\":\"t1\",\"expires\":${wall_ms().to_i64() + left_ms}}}"
+}
+
+test "the extension makes the key of its login, which is renewed before it ends and saved first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (keys, said, _) = corp_sends(corp_login("a", "r", 3_600_000), ["one", "/corp-key", "two"])?
+        std.test.assert_eq_str("good", keys, "t1:a t1:a")
+        std.test.assert_msg(said.contains("key t1:a") && !said.contains(THEIR_MARK), said)
+        // Within five minutes of its end it's renewed, once.
+        for left in [200_000i64, -1] {
+            let (keys, said, file) = corp_sends(corp_login("a", "r", left), ["one", "/corp-key", "two"])?
+            std.test.assert_eq_str("renewed", keys, "t1:new1 t1:new1")
+            std.test.assert_msg(said.contains("key t1:new1") && file.contains("\"refresh\":\"r1\"") && file.contains("\"team\":\"t1\""), "$said $file")
+        }
+        // One that can't be renewed sends nothing, says why, and stays.
+        let (none, why, file) = corp_sends(corp_login("a", "spent", -1), ["one", "/corp-key"])?
+        std.test.assert_msg(none.is_empty() && times(why, "Corp forgot you") == 2 && file.contains("spent"), "$none $why $file")
+    }
+}
