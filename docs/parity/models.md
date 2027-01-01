@@ -308,7 +308,7 @@ See [README.md](README.md) for how to read and update a row.
 | M248 | matched | supportsMidConvoEffort sends effort changes as system messages with thinking binding | models-configuration.md:274 | ai/anthropic-mid-conversation-effort, ai/anthropic-thinking-binding-e2e | 4500 conversations of pi's, `packages/ai/claude_later_tests.blood`; pi 1.12.0 and serum side by side |
 | M249 | matched | supportsMidConvoSystemMessages sends later system messages in place | models-configuration.md:274 | ai/transcript-tool-changes | the same |
 | M250 | matched | supportsMidConvoToolChanges sends tool additions and removals as native blocks | models-configuration.md:274 | ai/transcript-tool-changes | the same |
-| M251 | todo | supportsMessageThreads continues from the previous reply on the server and sends only new messages (default on api.anthropic.com only) | models-configuration.md:274 | ai/anthropic-message-threads | tests cover the URL default, not the flag |
+| M251 | matched | supportsMessageThreads continues from the previous reply on the server and sends only new messages (default on api.anthropic.com only) | models-configuration.md:274 | ai/anthropic-message-threads | 48 whole sessions of pi's, with the flag and without, `packages/ai/threads_tests.blood` and `packages/serum/threads_tests.blood` |
 | M252 | matched | allowedFallbackModels lets Anthropic answer a refusal with a listed fallback model, priced as that model | models-configuration.md:274 | ai/anthropic-sse-parsing, ai/anthropic-mid-conversation-effort, ca/model-registry | 180 requests and replies of pi's and its own list, `packages/ai/claude_fallback_tests.blood` |
 
 ## Compat other apis
