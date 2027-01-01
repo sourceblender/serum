@@ -1245,6 +1245,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   for a request before it's sent, a summary's too; and for ending `rpc` at once, later, after the answer and with a prompt that waits.
   - As in pi, when a message of an extension starts another run after this one, that one's reply decides how `serum run` ends.
   - Different: a stopped run ends with "Request was aborted", pi's with "This operation was aborted". It was that way before.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **an extension has the conversation summed up**
+  (`ctx.compact`), from pi's `compact` in `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 over RPC in 14 cases: what the
+  extension hears and in which order, the entries of the session and the number of requests. In a command that waits for it, one that
+  doesn't, without options, with an `onComplete` that throws or that sends a prompt, stopped, and at six points of a run.
+  - Different: of two that are asked for at once, the first is done and the second hears "Already compacted". In pi the first fails with
+    "Cannot read properties of undefined (reading 'signal')".
+  - Different: `serum run` finishes the summary before it ends or takes the next prompt. `pi -p` cancels it at the end.
+  - Different: outside of a command, a handler that waits for the summary is given up with an error, and hears of it afterwards.
+  - Not there yet: one that a timer asks for while nothing goes on is done before the next prompt.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/model_switch.blood`, **extensions change the model and how much it
   thinks** (`pi.setModel`, `pi.setThinkingLevel`), from pi's `setModel` and `setThinkingLevel` in `core/agent-session.ts` at
   `65caf26a5a`. Compared with pi 1.12.0 in a command and at five events of a run with a tool, and with `--mode json`: to a model that

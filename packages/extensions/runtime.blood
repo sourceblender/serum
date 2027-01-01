@@ -444,17 +444,27 @@ const RUNTIME: str = r##"(function (send) {
 		return __prompt.text({ ...options, model: modelNow(options.model) }, ours);
 	};
 
+	// Ends the run or the summary that goes on. Serum stops it as soon as it looks.
+	const stopRun = () => {
+		if (!active) return;
+		for (const { controller } of calls.values()) controller.abort();
+		say("stop");
+	};
+	// Who asked for a summary, by number, until they hear how it went.
+	const shortenings = new Map();
+	let lastShortening = 0;
 	// Only commands have these in pi, and an extension may look whether they're there.
 	const FOR_COMMANDS = Object.fromEntries(["getSystemPromptOptions", "waitForIdle", "newSession", "fork", "navigateTree", "switchSession", "reload"].map((name) => [name, undefined]));
 	// `over` ends with the run. `signal` is the same, where pi has one.
 	const contextOf = (path, over, signal, others = FOR_COMMANDS) => module("ctx", { ...others, ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
 		get model() { return facts.model; }, get thinkingLevel() { return facts.level; }, get scopedModels() { return facts.scoped ?? []; }, getSystemPrompt: promptNow,
 		isIdle: () => !active, hasPendingMessages: () => pending.length > 0,
-		// Ends the run or the summary that goes on. Serum stops it as soon as it looks.
-		abort() {
-			if (!active) return;
-			for (const { controller } of calls.values()) controller.abort();
-			say("stop");
+		abort: stopRun,
+		// Ends the run, and Serum sums up the conversation once that is settled.
+		compact(options) {
+			stopRun();
+			shortenings.set(++lastShortening, { options, path });
+			say("shorten", lastShortening, options?.customInstructions ?? null);
 		},
 		// The chat and `serum rpc` end when nothing is being answered. `serum run` ends by itself, and doesn't look.
 		shutdown() { say("show", "quit", null); },
@@ -1273,6 +1283,23 @@ const RUNTIME: str = r##"(function (send) {
 		if (running === own) running = null;
 		post("done", own.prompts);
 	};
+	// Serum has summed up the conversation for the one who asked with the number `id`, or `error` says why not. What they want
+	// to be asked now is the answer, as with a command.
+	const shortened = async (post, id, result, error) => {
+		const { options, path } = shortenings.get(id);
+		shortenings.delete(id);
+		const own = running ? undefined : running = { id: post.id, post, prompts: [] };
+		const tell = (heard) => { heard?.catch?.((wrong) => complain(wrong, path)); };
+		try {
+			if (!result) throw new Error(error);
+			tell(options?.onComplete?.(result));
+		} catch (wrong) {
+			try { tell(options?.onError?.(wrong instanceof Error ? wrong : new Error(String(wrong)))); }
+			catch (worse) { complain(worse, path); }
+		}
+		if (own && running === own) running = null;
+		post("done", own?.prompts ?? []);
+	};
 	const session = async (post, about) => { facts = about; post("done", null); };
 
 	const say = (...message) => send(JSON.stringify(message));
@@ -1312,7 +1339,7 @@ const RUNTIME: str = r##"(function (send) {
 		post.signal = controller.signal;
 		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session, command, route })[what](post, ...rest).catch((error) => post("failed", about(error)))
+		({ load, execute, prepare, emit, session, command, shortened, route })[what](post, ...rest).catch((error) => post("failed", about(error)))
 			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {
@@ -1323,7 +1350,8 @@ const RUNTIME: str = r##"(function (send) {
 				say(...message);
 				if (message[0] === "done" || message[0] === "failed") { calls.delete(id); return; }
 			}
-			const alive = waiting.size > 0 || [...timers.values()].some((entry) => !entry.idle);
+			// Serum sums up beside a command. Anything else that waited for it would wait for ever.
+			const alive = waiting.size > 0 || running && shortenings.size > 0 || [...timers.values()].some((entry) => !entry.idle);
 			// Whoever listens for the end of this call still hears that.
 			const { signal } = calls.get(id).controller, listens = !signal.aborted && (signal.heard.size > 0 || !!signal.onabort);
 			say("wait", quiet ?? 1000, quiet === 0 || alive, listens);
