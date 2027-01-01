@@ -557,7 +557,9 @@ const RUNTIME: str = r##"(function (send) {
 	// The model providers that extensions brought, by name (pi `ModelRuntime.registerProvider` and `provider-composer.ts`).
 	// Serum lays them over its own and those of `models.json`. What is registered while extensions load waits until all of
 	// them are there. `rules` then say which API is for which kind of model, and the kinds that each provider has already.
-	const providers = new Map(), NOT_YET = ["images", "classifiers", "getDefaultModelId"];
+	const providers = new Map(), NOT_YET = ["getDefaultModelId"];
+	// How the code for media models is called, by the type of the model, and the field of a provider that brings it.
+	const MAKERS = { image: ["images", "generateImages"], classifier: ["classifiers", "classify"] };
 	let waitingProviders = [], rules, registrations = 0;
 	const checkProvider = (name, config) => {
 		const bad = (why) => { throw new Error(`Provider ${name}: ${why}`); };
@@ -568,6 +570,11 @@ const RUNTIME: str = r##"(function (send) {
 		if (missing.length) bad(`Serum doesn't support ${missing.join(", ")} yet.`);
 		// It would otherwise only come out once someone signs in, or much later.
 		if (config.oauth?.modifyModels !== undefined) bad("Serum doesn't support oauth.modifyModels yet.");
+		for (const [field, how] of Object.values(MAKERS)) {
+			if (config[field] === undefined) continue;
+			if (!isRecord(config[field])) bad(`${field} must map APIs to their implementations.`);
+			for (const [api, maker] of Object.entries(config[field])) if (typeof maker?.[how] !== "function") bad(`${field}["${api}"].${how} must be a function.`);
+		}
 		if (config.refreshModels !== undefined && typeof config.refreshModels !== "function") bad("refreshModels must be a function.");
 		for (const part of ["login", "refreshToken", "getApiKey"]) if (config.oauth && typeof config.oauth[part] !== "function") bad(`oauth.${part} must be a function.`);
 		for (const model of config.models ?? []) {
@@ -668,15 +675,16 @@ const RUNTIME: str = r##"(function (send) {
 		if (!catalog().ready.includes(target.provider)) throw new Error(`${routed}, which has no credentials.`);
 		return { model: target, thinkingLevel: route.thinkingLevel, state: route.state };
 	};
-	// `ownStream` is the API whose models the extension talks to by itself.
-	const tellProviders = () => say("providers", JSON.stringify([...providers.values()].map(({ name, path, registration, stream, refresh, found, config }) => ({ name, path, config: { ...config, registration, ...(found && { models: found }), ...(stream && { ownStream: config.api }), ...(refresh && { refreshModels: true }) } }))));
+	// `ownStream` is the API whose models the extension talks to by itself, and `ownMedia` those whose media models it asks.
+	const tellProviders = () => say("providers", JSON.stringify([...providers.values()].map(({ name, path, registration, stream, media, refresh, found, config }) => ({ name, path, config: { ...config, registration, images: undefined, classifiers: undefined, ownMedia: { image: Object.keys(media.image), classifier: Object.keys(media.classifier) }, ...(found && { models: found }), ...(stream && { ownStream: config.api }), ...(refresh && { refreshModels: true }) } }))));
 	// What it says goes over what the same provider was registered with before.
 	const addProvider = (name, config, path, isStart) => {
 		checkProvider(name, config);
 		const before = providers.get(name), stream = config.streamSimple ? (...args) => config.streamSimple(...args) : before?.stream;
+		const media = Object.fromEntries(Object.entries(MAKERS).map(([type, [field]]) => [type, config[field] ?? before?.media[type] ?? {}]));
 		// A search that goes on was for the one before, as in pi.
 		before?.finding?.abort();
-		providers.set(name, { name, path, registration: ++registrations, stream, oauth: config.oauth ?? before?.oauth, refresh: config.refreshModels ? (...args) => config.refreshModels(...args) : before?.refresh, config: { ...before?.config, ...JSON.parse(JSON.stringify(config)) } });
+		providers.set(name, { name, path, registration: ++registrations, stream, media, oauth: config.oauth ?? before?.oauth, refresh: config.refreshModels ? (...args) => config.refreshModels(...args) : before?.refresh, config: { ...before?.config, ...JSON.parse(JSON.stringify(config)) } });
 		tellProviders();
 		showProvider(name, providers.get(name).config);
 		// Serum has the models found by now as well, and asks by itself at the start.
@@ -1356,10 +1364,17 @@ const RUNTIME: str = r##"(function (send) {
 		if (routed.state !== undefined && routed.state !== state) write("custom", { customType: VIRTUAL_STATE, data: { provider, modelId: id, state: routed.state } });
 		post("done", { provider: routed.model.provider, id: routed.model.id, level: routed.thinkingLevel });
 	};
+	// The provider `name`, for a request whose address, key and headers are for the one with this `registration`. One that
+	// was registered since never gets them.
+	const registered = (name, registration) => {
+		const one = providers.get(name);
+		if (one && one.registration !== registration) throw new Error(`Provider ${name} was registered again before the request went out. Nothing was sent.`);
+		return one ?? {};
+	};
 	// One reply of a model whose extension talks to it by itself (pi `streamSimple`). What comes of it is passed on at once.
 	// `{ why }` is the answer when there is no reply. With `isSeen` the handlers for requests see what the extension shows of its own.
-	const speak = async (post, { model, messages, isSeen, options }) => {
-		const { signal } = post, { stream: talk, config } = providers.get(model.provider) ?? {};
+	const speak = async (post, { model, messages, isSeen, options, registration }) => {
+		const { signal } = post;
 		const show = (type, event) => each(post, type, (ask) => ask({ type, ...event }));
 		const hooks = isSeen ? {
 			async onPayload(payload) {
@@ -1373,8 +1388,9 @@ const RUNTIME: str = r##"(function (send) {
 			onProviderStreamEvent: (data, { provider, api, id }) => show("provider_stream_event", { provider, api, model: id, data }),
 		} : {};
 		try {
+			const { stream: talk, config, found } = registered(model.provider, registration);
 			if (!talk) throw new Error(`Provider is not configured: ${model.provider}`);
-			const { headers, ...known } = config.models?.find(({ id, type }) => id === model.id && (type ?? "chat") === "chat") ?? {};
+			const { headers, ...known } = (found ?? config.models)?.find(({ id, type }) => id === model.id && (type ?? "chat") === "chat") ?? {};
 			const stream = await talk({ ...known, ...model }, { messages }, { ...options, ...hooks, signal });
 			if (typeof stream?.[Symbol.asyncIterator] !== "function" || typeof stream.result !== "function") throw new Error("The extension's streamSimple didn't return a stream");
 			const names = new Map(), begun = new Set();
@@ -1414,6 +1430,17 @@ const RUNTIME: str = r##"(function (send) {
 			const message = await stream.result();
 			if (message?.content === undefined) throw new Error("The result of the extension's stream isn't a message");
 			post("done", { message });
+		} catch (error) { post("done", { why: about(error) }); }
+	};
+	// What a media model gives whose extension asks it by itself (pi `images` and `classifiers`): `{ result }` or `{ why }`.
+	const make = async (post, { model, context, options, registration }) => {
+		try {
+			const { media, config, found } = registered(model.provider, registration), [field, how] = MAKERS[model.type], maker = media?.[model.type][model.api];
+			if (!maker) throw new Error(`Provider ${model.provider} has no ${model.type} implementation for "${model.api}"`);
+			const { headers, ...known } = (found ?? config.models)?.find(({ id, type }) => id === model.id && type === model.type) ?? {};
+			const result = await maker[how]({ ...known, ...model }, context, { ...options, signal: post.signal });
+			if (typeof result?.stopReason !== "string") throw new Error(`What ${field}["${model.api}"].${how} gave isn't a result`);
+			post("done", { result });
 		} catch (error) { post("done", { why: about(error) }); }
 	};
 	// Signing in with a provider that an extension brought (pi `adaptOAuth`). It asks like `ctx.ui`. What it only shows
@@ -1633,7 +1660,7 @@ const RUNTIME: str = r##"(function (send) {
 	};
 	const begin = (what, ...rest) => {
 		const id = ++lastCall, said = [], controller = new AbortController();
-		const names = { command: () => `/${command_of(rest[0]).name}`, execute: () => `the tool ${rest[0]}`, speak: () => `the model ${rest[0].model.provider}/${rest[0].model.id}`, signIn: () => `the login of ${rest[0]}`, userBash: () => "the command of the user", tokenOf: () => `the login of ${rest[0]}`, findModels: () => `the search for models of ${rest[0]}` };
+		const names = { command: () => `/${command_of(rest[0]).name}`, execute: () => `the tool ${rest[0]}`, speak: () => `the model ${rest[0].model.provider}/${rest[0].model.id}`, make: () => `the model ${rest[0].model.provider}/${rest[0].model.id}`, signIn: () => `the login of ${rest[0]}`, tokenOf: () => `the login of ${rest[0]}`, findModels: () => `the search for models of ${rest[0]}`, userBash: () => "the command of the user" };
 		// The call of a tool that it belongs to.
 		const tool = what === "execute" ? rest[1] : what === "emit" && ["tool_call", "tool_result"].includes(rest[0].type) ? rest[0].toolCallId : undefined;
 		// What goes wrong beside a tool isn't part of its result.
@@ -1645,7 +1672,7 @@ const RUNTIME: str = r##"(function (send) {
 		post.signal = controller.signal;
 		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, relay, signIn, tokenOf, findModels, keepFound, userBash })[what](post, ...rest).catch((error) => post("failed", about(error)))
+		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, make, relay, signIn, tokenOf, findModels, keepFound, userBash })[what](post, ...rest).catch((error) => post("failed", about(error)))
 			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {
