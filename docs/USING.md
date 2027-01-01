@@ -158,13 +158,23 @@ has used: tokens in (↑) and out (↓), from the cache (R) and into it (W), how
 the cache (CH), the cost, and how full the context is. That turns yellow above 70% and red above 90%. Send
 `/session` between responses for the whole list, with the session's file.
 
+### copy and paste
+
+Ctrl+V pastes what is on the clipboard: the paths of files you copied, else a picture, else text. A picture is saved
+as a file in the temporary folder, and its path goes into your prompt. In a command that starts with `!` paths with
+spaces get quotes. Another key goes into `keybindings.json` as `app.clipboard.pasteImage`.
+
+`/copy` copies the last answer. Over SSH it also goes to your own computer, when your terminal can do that (OSC 52) and
+the answer is under 75,000 bytes. `PI_CLIPBOARD_OSC52=1` does the same where serum can't tell that you are far away.
+
+While serum waits for you to sign in somewhere, Ctrl+X copies the address.
+
 ### branch a conversation
 
 Send `/tree` between responses to browse the saved conversation. Type to search,
 use the arrow keys to move, and press Enter to select a point. Alt+Left and
 Alt+Right fold and unfold branches, and Ctrl+O cycles the filters. Shift+L edits
-the selected entry’s label. Ctrl+X copies the entry in terminals with clipboard
-support.
+the selected entry’s label. Ctrl+X copies the whole entry.
 
 Choose whether to summarize the branch you are leaving. Selecting an earlier
 user message brings its prompt back into the editor, where you can edit it
@@ -727,6 +737,18 @@ pi.registerCommand("fix", {
 });
 ```
 
+`pi.registerFlag` adds an option to the command line, and `pi.getFlag` says what somebody typed:
+
+```ts
+pi.registerFlag("plan", { description: "Look, don't touch", type: "boolean", default: false });
+pi.registerFlag("color", { description: "Paint it", type: "string" });
+pi.on("session_start", () => { if (pi.getFlag("plan")) pi.setActiveTools(["read", "grep", "find", "ls"]); });
+```
+
+that's `serum --plan --color red`, and `serum --help` lists both. while the extension loads, `getFlag` only has the default. put
+your prompt before the options, or after `--`: in `serum --plan "fix it"` the prompt would be the option's value, so Serum
+stops and says so.
+
 `ctx.isIdle()` says whether anything is being answered or summed up. `ctx.abort()` stops that, and `ctx.shutdown()` ends the
 chat or `serum --mode rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message
 before the next request, and `"followUp"` after the last answer. `ctx.hasPendingMessages()` says whether one still waits.
@@ -811,8 +833,8 @@ serum -p --no-mcp "no servers at all"
 ```
 
 never want them? `"extensions": ["-builtin:mcp"]` in your settings turns servers off for good, and `-e builtin:mcp` brings them
-back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way. a trusted project's
-settings go over yours.
+back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way, and
+`serum config` has all four to switch. a trusted project's settings go over yours.
 
 a server may change its tools while you talk. the model has the new ones from its next request on.
 
