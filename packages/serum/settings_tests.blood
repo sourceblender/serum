@@ -1,0 +1,149 @@
+/// serum — the user's `settings.json`.
+namespace serum
+
+/// What Serum makes of a file, in the words of the recording.
+fn settings_shown(s: Settings) -> str {
+    let tools = if s.default_tools is .Some(names) { json_array(names.map { name => json_string(name) }) } else { "null" }
+    let limits = ["a one", "b two", "c three"].to_vec().map { name =>
+        let parts = name.split(" ")
+        let own = s.compaction.limits_for(serum.ai.Model { provider: parts[0].clone(), id: parts[1].clone() })
+        "[${own.reserve},${own.keep}]"
+    }
+    let r = s.retry.clone()
+    "\"tools\":$tools,\"automatic\":${s.compaction.automatic},\"limits\":[${std.text.join(limits, ",")}],\"branch\":[${s.branch_reserve},${s.skip_branch_question}],\"retry\":[${r.enabled},${r.max_retries},${r.base_delay_ms},${r.max_delay_ms}]}"
+}
+
+test "settings: every file means what it means to pi" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/serum/test_data/pi_settings.jsonl")?.lines() {
+            let text = serum.ai.field_text(std.json.Value.parse(line)?, "file") ?? "no file"
+            let found = settings_in(text, "FILE")
+            std.test.assert_eq_str(text, std.text.join(found.problems, "\n"), "")
+            std.test.assert_eq_str(text, settings_shown(found), line[line.find("\"tools\":")?..].clone())
+            count += 1
+        }
+        assert count == 21
+    }
+}
+
+test "settings: one that makes no sense is named, and counts as left out" {
+    let usual = settings_shown(Settings {})
+    for (text, want) in [
+        (r#"{"defaultTools":"read"}"#, "settings.json: defaultTools has to be a list of tool names"),
+        (r#"{"defaultTools":["read",1]}"#, "settings.json: defaultTools has to be a list of tool names"),
+        (r#"{"compaction":true}"#, "settings.json: compaction has to be an object"),
+        (r#"{"compaction":{"enabled":"no","reserveTokens":-1}}"#, "settings.json: compaction.reserveTokens has to be a whole number, 0 or more\nsettings.json: compaction.enabled has to be true or false"),
+        (r#"{"compaction":{"keepRecentTokens":1.5}}"#, "settings.json: compaction.keepRecentTokens has to be a whole number, 0 or more"),
+        (r#"{"compaction":{"keepRecentTokens":1e300}}"#, "settings.json: compaction.keepRecentTokens has to be a whole number, 0 or more"),
+        (r#"{"compaction":{"modelOverrides":{"a/one":5}}}"#, "settings.json: compaction.modelOverrides[\"a/one\"] has to be an object"),
+        (r#"{"compaction":{"modelOverrides":{"a/one":{"reserveTokens":"x"}}}}"#, "settings.json: compaction.modelOverrides[\"a/one\"].reserveTokens has to be a whole number, 0 or more"),
+        (r#"{"branchSummary":{"reserveTokens":"1","skipPrompt":1}}"#, "settings.json: branchSummary.reserveTokens has to be a whole number, 0 or more\nsettings.json: branchSummary.skipPrompt has to be true or false"),
+        (r#"{"retry":{"enabled":0,"maxRetries":[]}}"#, "settings.json: retry.enabled has to be true or false\nsettings.json: retry.maxRetries has to be a whole number, 0 or more"),
+        (r#"{"codemode":{"mode":"off","inlineBudget":-1}}"#, "settings.json: codemode.mode has to be \"on\" or \"only\"\nsettings.json: codemode.inlineBudget has to be a number, 0 or more"),
+        ("{", "Invalid settings file FILE: it isn't valid JSON"),
+        ("[]", "Invalid settings file FILE: it isn't an object"),
+    ] {
+        let found = settings_in(text, "FILE")
+        std.test.assert_eq_str(text, std.text.join(found.problems, "\n"), want)
+        std.test.assert_eq_str(text, settings_shown(found), usual)
+        assert found.codemode == CodemodeSettings {}
+    }
+}
+
+test "settings: a mistake in one leaves the others alone" {
+    let found = settings_in(r#"{"retry":{"maxRetries":"x","baseDelayMs":5},"codemode":{"mode":"only","inlineBudget":1.5}}"#, "FILE")
+    assert found.problems.len() == 1 && found.retry.max_retries == 3 && found.retry.base_delay_ms == 5
+    assert found.codemode == CodemodeSettings { only: true, inline_budget: 1.5 }
+}
+
+/// Puts `text` where the user's settings are.
+fn with_settings(text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+    std.sys.write_text("/home/me/.serum/agent/settings.json", text)?
+}
+
+test "settings: defaultTools is what a run starts with, and the flags go on top" {
+    for (text, selection, want) in [
+        (r#"{"defaultTools":["read","grep"]}"#, ToolSelection {}, "read grep"),
+        (r#"{"defaultTools":["+ls","-write"]}"#, ToolSelection {}, "read bash edit ls"),
+        (r#"{"defaultTools":["+tool_search"]}"#, ToolSelection {}, "read bash edit write tool_search"),
+        (r#"{"defaultTools":["read","grep"]}"#, ToolSelection { tools: .Some("+ls,-grep") }, "read ls"),
+        (r#"{"defaultTools":["read","grep"]}"#, ToolSelection { tools: .Some("bash") }, "bash"),
+        (r#"{"defaultTools":["read","grep"]}"#, ToolSelection { exclude: "g*" }, "read"),
+        (r#"{"defaultTools":["read","grep"]}"#, ToolSelection { no_builtin_tools: true, tools: .Some("+ls") }, "ls"),
+        (r#"{"defaultTools":["read","nothing-of-the-kind","re*"]}"#, ToolSelection {}, "read"),
+        (r#"{"defaultTools":[]}"#, ToolSelection {}, ""),
+        (r#"{"defaultTools":"read"}"#, ToolSelection {}, "read bash edit write"),
+    ] {
+        provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Random.Live } {
+            with_settings(text)?
+            let shown = run_small([RunOptions { prompt: "hi", tool_selection: selection.clone() }], [reply_turn("one", 10)], 1, "json", true)
+            assert shown[0].code == 0
+            std.test.assert_eq_str(text, tools_sent(shown[0].requests[0]), want)
+        }
+    }
+}
+
+test "settings: retries are as many as the file says, and a mistake in it is on stderr" {
+    for (text, want, told) in [
+        (r#"{"retry":{"enabled":false}}"#, 1u64, ""),
+        (r#"{"retry":{"maxRetries":1,"baseDelayMs":1}}"#, 2, ""),
+        (r#"{"retry":{"baseDelayMs":1,"maxRetries":-1}}"#, 4, "serum: settings.json: retry.maxRetries has to be a whole number, 0 or more"),
+    ] {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+            with_settings(text)?
+            let shown = run_small([RunOptions { prompt: "hi" }], [[BUSY]], 1, "json", true)
+            assert shown[0].requests.len() == want
+            assert shown[0].err.contains(told) && shown[0].err.contains("settings.json") == !told.is_empty()
+        } }
+    }
+}
+
+test "settings: a long conversation is shortened when the file says, for the model it names" {
+    // The small model takes in 10000 tokens, and the first reply says that 9500 are used.
+    for (text, want) in [
+        (r#"{"compaction":{"reserveTokens":1000,"keepRecentTokens":1}}"#, true),
+        (r#"{"compaction":{"reserveTokens":100,"keepRecentTokens":1}}"#, false),
+        (r#"{"compaction":{"enabled":false,"reserveTokens":1000,"keepRecentTokens":1}}"#, false),
+        (r#"{"compaction":{"reserveTokens":100,"keepRecentTokens":1,"modelOverrides":{"litellm/test-model":{"reserveTokens":1000}}}}"#, true),
+        (r#"{"compaction":{"reserveTokens":100,"keepRecentTokens":1,"modelOverrides":{"litellm/other":{"reserveTokens":1000}}}}"#, false),
+    ] {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+            with_settings(text)?
+            let shown = run_small([RunOptions { prompt: "one" }, RunOptions { prompt: "two", session: SessionAsk { continue_last: true } }], [reply_turn("first", FULL), reply_turn("second", 100), reply_turn("third", 100)], 1, "json", true)
+            std.test.assert_eq_str(text, if shown.any({ one => one.out.contains("compaction_start") }) { "shortened" } else { "as it was" }, if want { "shortened" } else { "as it was" })
+        } }
+    }
+}
+
+test "settings: with automatic shortening off, a request that is too long and a full turn stay as they are" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        with_settings(r#"{"compaction":{"enabled":false,"reserveTokens":1000,"keepRecentTokens":1}}"#)?
+        let calling: Vec<str> = [sse(chunk_with_delta("c", "test-model", r#"{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"nothing","arguments":"{}"}}]}"#))]
+        calling.append_cloned(reply_turn("", FULL, "tool_calls"))
+        let shown = run_small([RunOptions { prompt: "one" }, RunOptions { prompt: "two", session: AGAIN }], [calling, reply_turn("first", 100), [TOO_LONG]], 1, "json", true)
+        assert shown.map({ one => one.requests.len() }) == [2, 1]
+        assert !shown.any({ one => one.out.contains("compaction_start") }) && shown[1].code == 1
+    } }
+}
+
+test "settings: branchSummary.skipPrompt reaches the chat's tree" {
+    for (text, want) in [("{}", false), (r#"{"branchSummary":{"skipPrompt":true}}"#, true)] {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+            with_settings(text)?
+            let script = serum.ai.wire_script_turns([])
+            defer std.sync.Shared.release_mutex(move script)
+            let skips: Option<bool> = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Config.Fixed(small_config()), Show.Afterwards } {
+                let talk = open_talk(RunOptions { overrides: small_config() })?
+                let run = std.tasks.CancelSource.new()
+                defer { std.tasks.CancelSource.close(move run) }
+                let interrupt = Interrupt.watch(StopOn.Token { token: run.token() })?
+                let shown = talk_tree(mut talk, .OpenTree, mut interrupt)
+                let _ = interrupt.close()?
+                if shown is .TreeReady { skip_question, .. } { .Some(skip_question) } else { .None }
+            }
+            assert skips == .Some(want)
+        } }
+    }
+}
