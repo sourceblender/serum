@@ -1,0 +1,146 @@
+/// Tests for `serum auth check` and the commands that print a key (pi `coding-agent/test/auth-check.test.ts` and
+/// `credential-print.test.ts`).
+namespace serum
+
+fn checked(provider: str, model: str = "", json: bool = false, credentials: bool = false, no_refresh: bool = false) -> AuthCommand {
+    AuthCommand.Check(AuthCheckArgs { provider: provider.clone(), model: model.clone(), json, credentials, no_refresh })
+}
+
+fn key_of_provider(provider: str, model: str = "") -> AuthCommand {
+    AuthCommand.PrintApiKey(PrintKeyArgs { provider: provider.clone(), model: model.clone() })
+}
+
+fn token_of(provider: str, least: str = "30m", model: str = "") -> AuthCommand {
+    AuthCommand.PrintBearerToken(PrintTokenArgs { provider: provider.clone(), model: model.clone(), min_expiry: least.clone() })
+}
+
+/// What `commands` say, in a home with these files and these variables.
+fn says_at_home(auth: str, models: str, variables: Vec<(str, str)>, commands: Vec<AuthCommand>) -> Vec<str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let home = std.r#test.TempDir.with_prefix("serum-check")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    for (name, text) in [("auth.json", auth.clone()), ("models.json", models.clone())].to_vec() {
+        if !text.is_empty() {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.write_text(std.path.join(folder, name), text)?
+        }
+    }
+    let all = variables.clone()
+    all.push(("HOME", home.path().clone()))
+    all.push(("PATH", "/usr/bin:/bin"))
+    let out: Vec<str> = []
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(all)?) } {
+        for command in commands {
+            out.push(auth_says(command, [])?)
+        }
+        // Looking never makes the folder.
+        assert std.sys.Fs.exists(folder)? == !(auth.is_empty() && models.is_empty())
+    }
+    out
+}
+
+const SAVED: str = r#"{"groq":{"type":"api_key","key":"sk-groq"},"xai":{"type":"api_key","key":"$NOBODY"},"cerebras":{"type":"api_key","key":"!echo sk-cmd"},
+"mistral":{"type":"api_key","key":"!exit 3"},"kimi-coding":{"type":"oauth","access":"a","refresh":"b","expires":1},
+"openrouter":{"type":"oauth","access":"sk-or-$1","refresh":"","expires":9007199254740991}}"#
+
+test "check says whether a provider can be used, for people and for programs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<(AuthCommand, str)> = [
+            (checked("groq"), "0 ready\n"),
+            (checked("Groq", "", true), "0 {\"status\":\"ready\",\"provider\":\"groq\",\"authType\":\"api_key\"}\n"),
+            (checked("groq", "", false, true), "0 sk-groq\n"),
+            (checked("openrouter", "", true, true), "0 {\"status\":\"ready\",\"provider\":\"openrouter\",\"authType\":\"oauth\",\"credentials\":\"sk-or-$$1\"}\n"),
+            // A variable that isn't set is no key.
+            (checked("xai", "", true), "1 serum: xAI needs a key.\n{\"status\":\"not_ready\",\"provider\":\"xai\",\"reason\":\"credentials_not_configured\"}\n"),
+            (checked("anthropic"), "1 serum: Anthropic needs a key.\nnot_ready\n"),
+            (checked("cerebras"), "0 ready\n"),
+            (checked("cerebras", "", false, true, true), "0 sk-cmd\n"),
+            // Only running it can tell.
+            (checked("mistral", "", false, false, true), "0 ready\n"),
+            (checked("mistral", "", true), "1 serum: Failed to resolve the API key of Mistral from shell command: exit 3.\n{\"status\":\"not_ready\",\"provider\":\"mistral\",\"reason\":\"credential_not_available\"}\n"),
+            (checked(" "), "2 Error: Auth checks require --provider <provider> or --model <model>\n"),
+            (checked("", "groq/whatever"), "0 ready\n"),
+            (checked("llama.cpp"), "1 serum: LLAMA_BASE_URL isn't set, or isn't an address.\nnot_ready\n"),
+            (checked("litellm"), "1 serum: LITELLM_API_BASE (or LITELLM_BASE_URL) is not set.\nnot_ready\n"),
+        ]
+        let said = says_at_home(SAVED, "", [], cases.map { one => one.0.clone() })?
+        for at in 0..cases.len() {
+            std.test.assert_eq_str("case $at", said[at], cases[at].1)
+        }
+        let barred = says_at_home(SAVED, "", [], [checked("kimi-coding"), checked("nobody", "", true), key_of_provider("nobody")])?
+        assert barred[1].starts_with("1 serum: Unknown provider \"nobody\".\nProviders: amazon-bedrock, ") && barred[1].ends_with("\n{\"status\":\"not_ready\",\"provider\":\"nobody\",\"reason\":\"provider_not_found\"}\n")
+        assert barred[2].starts_with("1 Error: Unknown provider \"nobody\".\nProviders: amazon-bedrock, ")
+        assert barred[0].starts_with("1 serum: ") && barred[0].contains("can't use a sign-in with this provider yet") && barred[0].ends_with("not_ready\n")
+    }
+}
+
+test "check knows the keys of the environment, and logins that have none to show" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let variables: Vec<(str, str)> = [
+            ("OPENAI_API_KEY", "sk-env"), ("CLOUDFLARE_API_KEY", "cf"), ("LITELLM_API_BASE", "https://gateway.example.com"), ("LITELLM_API_KEY", "sk-lite"),
+            ("AWS_ACCESS_KEY_ID", "id"), ("AWS_SECRET_ACCESS_KEY", "secret"), ("LLAMA_BASE_URL", "http://127.0.0.1:8080"), ("ANTHROPIC_OAUTH_TOKEN", "sk-ant-oat01-x"),
+        ]
+        let cases: Vec<(AuthCommand, str)> = [
+            (checked("openai", "", false, true), "0 sk-env\n"),
+            (checked("litellm", "", false, true), "0 sk-lite\n"),
+            (checked("cloudflare-workers-ai"), "1 serum: Cloudflare Workers AI needs CLOUDFLARE_ACCOUNT_ID.\nnot_ready\n"),
+            (checked("amazon-bedrock"), "0 ready\n"),
+            (checked("amazon-bedrock", "", true, true), "1 serum: Amazon Bedrock is used with a login that has no key to show.\n{\"status\":\"not_ready\",\"provider\":\"amazon-bedrock\",\"reason\":\"credential_not_available\"}\n"),
+            (key_of_provider("amazon-bedrock"), "1 Error: Amazon Bedrock is used with a login that has no key to show.\n"),
+            (checked("llama.cpp"), "0 ready\n"),
+            (checked("anthropic"), "1 serum: This token is of a Claude plan, and Serum can't use those. It needs an API key.\nnot_ready\n"),
+        ]
+        let said = says_at_home("", "", variables, cases.map { one => one.0.clone() })?
+        for at in 0..cases.len() {
+            std.test.assert_eq_str("case $at", said[at], cases[at].1)
+        }
+    }
+}
+
+test "a file that can't be read makes every answer invalid" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let broken = says_at_home("{\"groq\":", "", [("GROQ_API_KEY", "k")], [checked("groq", "", true), checked("", "llama"), key_of_provider("groq")])?
+        assert broken[0].starts_with("2 serum: auth.json error: ") && broken[0].ends_with("\n{\"status\":\"invalid\",\"provider\":\"groq\",\"reason\":\"invalid_state\"}\n")
+        assert broken[1].starts_with("2 serum: auth.json error: ") && broken[1].ends_with("\ninvalid\n")
+        assert broken[2].starts_with("1 Error: auth.json error: ")
+        let odd = says_at_home("", "{\"providers\":5}", [("GROQ_API_KEY", "k")], [checked("groq")])?
+        assert odd[0].starts_with("2 serum: models.json error: ") && odd[0].ends_with("\ninvalid\n")
+    }
+}
+
+test "a key is printed by itself, and a login only as one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let soon = SAVED.replace("9007199254740991", "${serum.agent.now_ms() + 3_000_000}")
+        let cases: Vec<(AuthCommand, str)> = [
+            (key_of_provider("groq"), "0 sk-groq\n"),
+            (key_of_provider("cerebras"), "0 sk-cmd\n"),
+            (key_of_provider("openrouter"), "1 Error: Provider \"openrouter\" is configured with OAuth, not an API key\n"),
+            (key_of_provider("xai"), "1 Error: xAI needs a key.\n"),
+            (key_of_provider(""), "1 Error: Credential printing requires --provider <provider> or --model <model>\n"),
+            (token_of("openrouter"), "0 sk-or-$$1\n"),
+            (token_of("openrouter", "49M"), "0 sk-or-$$1\n"),
+            (token_of("openrouter", "1h"), "1 Error: The login of OpenRouter doesn't stay good that long. Log in again with serum auth login openrouter.\n"),
+            (token_of("openrouter", "soon"), "1 Error: --min-expiry must use a duration such as 30m or 1h\n"),
+            (token_of("groq"), "1 Error: Provider \"groq\" is not configured with an OAuth bearer token\n"),
+        ]
+        let said = says_at_home(soon, "", [], cases.map { one => one.0.clone() })?
+        for at in 0..cases.len() {
+            std.test.assert_eq_str("case $at", said[at], cases[at].1)
+        }
+        assert milliseconds("5ms") == .Some(5) && milliseconds("2S") == .Some(2_000) && milliseconds("-1m").is_none() && milliseconds("m").is_none() && milliseconds("30").is_none()
+    }
+}
+
+test "a model leads to the provider that has it and a key" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let models = r#"{"providers":{"house":{"baseUrl":"https://a.example.com/v1","api":"openai-completions","apiKey":"one","models":[{"id":"big"},{"id":"both"}]},
+"barn":{"baseUrl":"https://b.example.com/v1","api":"openai-completions","apiKey":"two","models":[{"id":"both"}]},
+"openrouter":{"models":[{"id":"far/big-one"}]}}}"#
+        let said = says_at_home(SAVED, models, [], [key_of_provider("", "big"), key_of_provider("", "both"), key_of_provider("barn", "both"), key_of_provider("", "nothing"), token_of("", "1m", "far/big-one"), checked("", "nothing")])?
+        std.test.assert_eq_str("one", said[0], "0 one\n")
+        assert said[1].starts_with("1 Error: Model \"both\" is ambiguous across providers: barn/both, house/both. ")
+        std.test.assert_eq_str("named", said[2], "0 two\n")
+        assert said[3].starts_with("1 Error: Model \"nothing\" not found.") && said[5].starts_with("2 Error: Model \"nothing\" not found.")
+        std.test.assert_eq_str("account", said[4], "0 sk-or-$$1\n")
+    }
+}
