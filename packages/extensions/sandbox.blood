@@ -1,0 +1,387 @@
+/// Runs a script of the model in its own VM (pi `packages/codemode`). Adapted from pi-blood's `codemode.blood`
+/// at `29ad5c4`.
+namespace serum.extensions
+
+const OPTIONS: str = "// @options:"
+const OPTION_NAMES: str = "`max_output_tokens` and `timeout_ms`"
+/// Room for what a script may say (16 MiB of characters) and the JSON around it.
+const SCRIPT_QUEUE: u64 = 134_217_728
+
+@derive(Show, Eq)
+pub struct BadSource {
+    pub message: str,
+}
+
+/// A script and its options (pi `ParsedCodemodeSource`).
+@derive(Show, Eq)
+pub struct Source {
+    pub code: str,
+    pub max_output_tokens: Option<u64> = .None,
+    pub timeout_ms: Option<u64> = .None,
+}
+
+/// Takes the options line off. An empty line stays in its place, so line numbers stay right.
+pub fn Source.read(input: str) -> Source fails { BadSource } {
+    if input.trim().is_empty() {
+        fail BadSource { message: "Expected JavaScript source text (non-empty). Provide JS only, optionally with a first line `$OPTIONS {\"max_output_tokens\": 1000}`." }
+    }
+    let lines = input.split("\n")
+    for i in 1..lines.len() {
+        if lines[i].trim().starts_with(OPTIONS) {
+            fail BadSource { message: "The $OPTIONS line must be the first line of the input; found one on line ${i + 1}" }
+        }
+    }
+    let first = lines[0].trim()
+    if !first.starts_with(OPTIONS) {
+        return Source { code: input.clone() }
+    }
+    let code = input[lines[0].len()..input.len()].clone()
+    if code.trim().is_empty() {
+        fail BadSource { message: "The @options line must be followed by JavaScript source on subsequent lines" }
+    }
+    let source = Source { code }
+    let not_an_object = BadSource { message: "@options must be a JSON object with supported fields $OPTION_NAMES" }
+    let given = first[OPTIONS.len()..first.len()].trim()
+    if given.is_empty() {
+        fail not_an_object
+    }
+    let options = std.json.Value.parse(given) catch {
+        _ => fail BadSource { message: "@options must be valid JSON with supported fields $OPTION_NAMES" },
+    }
+    let .Object { keys, values } = options else { fail not_an_object }
+    for i in 0..keys.len() {
+        // What JavaScript counts exactly.
+        let number = whole(values[i])
+        if keys[i] == "max_output_tokens" {
+            if number.is_none() {
+                fail BadSource { message: "@options field `max_output_tokens` must be a non-negative safe integer" }
+            }
+            source.max_output_tokens = number
+        } else if keys[i] == "timeout_ms" {
+            let ms = number ?? 0
+            if ms == 0 || ms > 2_147_483_647 {
+                fail BadSource { message: "@options field `timeout_ms` must be a positive integer up to 2147483647" }
+            }
+            source.timeout_ms = number
+        } else {
+            fail BadSource { message: "@options only supports $OPTION_NAMES; got `${keys[i]}`" }
+        }
+    }
+    source
+}
+
+/// A whole number that JavaScript counts exactly.
+fn whole(value: std.json.Value) -> Option<u64> {
+    let number = value.as_u64() ?? return .None
+    if number > 9_007_199_254_740_991 { .None } else { .Some(number) }
+}
+
+/// The name a script uses for a tool (pi `toCodemodeIdentifier`).
+pub fn script_name(tool: str) -> str {
+    let name = ""
+    for c in tool.chars() {
+        let code: u32 = c
+        let letter = (code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z') || code == '_' || code == '$'
+        let digit = code >= '0' && code <= '9'
+        if letter || (digit && !name.is_empty()) {
+            std.text.push_char(mut name, c)
+        } else {
+            name.push("_")
+        }
+    }
+    if name.is_empty() { "_" } else { name }
+}
+
+/// A tool as scripts see it in `ALL_TOOLS`.
+pub struct ScriptTool {
+    pub name: str,
+    pub description: str = "",
+}
+
+/// A function of the host that isn't a tool. `spread`: it gets all its arguments, as a list.
+pub struct ScriptGlobal {
+    pub name: str,
+    pub spread: bool = false,
+}
+
+/// What a script can reach. `store` is a JSON object of its kept values, each as JSON text. `pending` names the
+/// namespaces whose tools may still come.
+pub struct Reach {
+    pub tools: Vec<ScriptTool> = [],
+    pub globals: Vec<ScriptGlobal> = [],
+    pub store: str = "{}",
+    pub pending: Vec<str> = [],
+}
+
+/// A call the script waits for. `args` is JSON, or nothing if it gave none.
+pub struct ScriptCall {
+    pub id: u64,
+    pub global: bool = false,
+    pub name: str,
+    pub args: Option<str> = .None,
+}
+
+/// The answer to one: JSON, nothing for `undefined`, or why it failed.
+pub struct ScriptAnswer {
+    pub id: u64,
+    pub value: std.Result<Option<str>, str>,
+}
+
+@derive(Show, Eq)
+pub enum ScriptItem {
+    Text { text: str, console: bool },
+    Image { data: str, mime_type: str },
+}
+
+@derive(Show, Eq)
+pub enum ScriptFailure {
+    /// It threw.
+    Script { name: str, message: str, stack: str },
+    Timeout { ms: u64 },
+    Aborted,
+    /// There is no VM for it, or the VM broke.
+    Sandbox { message: str },
+}
+
+/// How a script ended. `value` is JSON, or nothing for `undefined`. `stored` has what it kept with `store()`, as
+/// JSON, and nothing for a key it took away.
+pub struct ScriptEnd {
+    pub value: Option<str> = .None,
+    pub stored: Vec<(str, Option<str>)> = [],
+    pub failure: Option<ScriptFailure> = .None,
+}
+
+/// One script in its own VM, which reaches nothing but `Reach`. Ask `waits_for` what it needs and `answer` it until
+/// there is an `end`, then `close` it.
+pub linear struct Script {
+    priv h: u64,
+    priv ends_at: Option<u64>,
+    priv timeout_ms: u64,
+    pub said: Vec<ScriptItem>,
+    pub end: Option<ScriptEnd>,
+}
+
+/// A VM for it, with all it can reach. `run` starts it.
+pub fn Script.open(source: Source, reach: Reach) -> Script needs { JsSys, std.sys.Clock } {
+    let h = JsSys.vm_new(MEMORY, SCRIPT_QUEUE, 0)
+    let timeout_ms = source.timeout_ms ?? 0
+    let script = Script { h, ends_at: .None, timeout_ms, said: [], end: .None }
+    if h == 0 {
+        script.ended(.Sandbox { message: "There is no memory for the script" })
+        return script
+    }
+    if timeout_ms > 0 {
+        script.ends_at = .Some(std.sys.Clock.now() + timeout_ms * 1_000_000)
+        JsSys.vm_deadline(h, timeout_ms)
+    }
+    let made = try Vm { h }.run("codemode-prelude.js", "$GLUE($SANDBOX, __send, ${reach.as_arguments()})")
+    if made is .Err(threw) {
+        script.threw(threw)
+        return script
+    }
+    script
+}
+
+/// Runs it until it waits for something.
+pub fn Script.run(mut script: Script, source: Source) needs { JsSys, std.sys.Clock } {
+    if script.end.is_some() {
+        return
+    }
+    let code = "(async () => {${source.code}\n})"
+    if JsSys.vm_start(script.h, std.bytes.of_str(code).view_of(), std.bytes.of_str("codemode.js").view_of()) < 0 {
+        script.threw(Vm { h: script.h }.thrown())
+    }
+}
+
+fn Reach.as_arguments(reach: Reach) -> str {
+    let tools = reach.tools.map { tool =>
+        "{\"name\":${text_json(tool.name)},\"jsName\":${text_json(script_name(tool.name))},\"description\":${text_json(tool.description)}}"
+    }
+    let globals = reach.globals.map { global => "{\"name\":${text_json(global.name)},\"spread\":${global.spread}}" }
+    let pending = reach.pending.map { name => text_json(name) }
+    let lists = [tools, globals].to_vec().map { list => text_json("[${std.text.join(list, ",")}]") }
+    "${lists[0]}, ${lists[1]}, ${text_json(reach.store)}, ${text_json("[${std.text.join(pending, ",")}]")}"
+}
+
+fn Vm.run(vm: Vm, name: str, code: str) needs { JsSys } fails { Threw } {
+    if JsSys.vm_eval(vm.h, std.bytes.of_str(code).view_of(), std.bytes.of_str(name).view_of()) < 0 {
+        fail vm.thrown()
+    }
+}
+
+fn Script.ended(mut script: Script, move failure: ScriptFailure) {
+    if script.end.is_none() {
+        script.end = .Some(ScriptEnd { failure: .Some(failure) })
+    }
+}
+
+fn Script.threw(mut script: Script, threw: Threw) needs { JsSys, std.sys.Clock } {
+    // One that had already said how it ended is stopped on purpose.
+    let _ = script.hear()
+    if script.end.is_some() {
+        return
+    }
+    if threw.text.contains("interrupted") {
+        script.ended(if script.ends_at.is_some() { ScriptFailure.Timeout { ms: script.timeout_ms } } else { ScriptFailure.Aborted })
+        return
+    }
+    let (name, message) = match try threw.text.find(": ") {
+        .Ok(at) => (threw.text[0..at].clone(), threw.text[at + 2..threw.text.len()].clone()),
+        .Err(_) => ("Error", threw.text.clone()),
+    }
+    let frames = threw.stack.trim_end()
+    let stack = if frames.is_empty() { threw.text.clone() } else { "${threw.text}\n$frames" }
+    script.ended(.Script { name, message, stack })
+}
+
+/// Takes what it said since the last time. Returns what it asked for.
+fn Script.hear(mut script: Script) -> Vec<ScriptCall> needs { JsSys } {
+    let calls: Vec<ScriptCall> = []
+    let vm = Vm { h: script.h }
+    while vm.next() is .Some(raw) {
+        let said = std.json.Value.parse(raw) catch { std.json.Bad { .. } => continue }
+        let kind = word(said, 0) ?? ""
+        if kind == "call" || kind == "global" {
+            let id = (said.at_view(1) ?? continue).as_u64() ?? continue
+            calls.push(ScriptCall { id, global: kind == "global", name: word(said, 2) ?? "", args: word(said, 3) })
+        } else if kind == "output" {
+            let what = word(said, 1) ?? ""
+            let text = word(said, 2) ?? ""
+            script.said.push(if what == "image" {
+                ScriptItem.Image { data: text, mime_type: word(said, 3) ?? "" }
+            } else {
+                ScriptItem.Text { text, console: what == "console" }
+            })
+        } else if kind == "done" && script.end.is_none() {
+            let fine = (said.at_view(1) ?? continue).as_bool() ?? false
+            if fine {
+                script.end = .Some(ScriptEnd { value: word(said, 2), stored: writes(word(said, 3) ?? "[]") })
+            } else {
+                let why = std.json.Value.parse(word(said, 2) ?? "") ?? std.json.Value.Null
+                script.ended(.Script { name: field_text(why, "name"), message: field_text(why, "message"), stack: field_text(why, "stack") })
+            }
+        }
+    }
+    calls
+}
+
+/// From `[[key, json] | [key]]`.
+fn writes(text: str) -> Vec<(str, Option<str>)> {
+    let out: Vec<(str, Option<str>)> = []
+    let all = std.json.Value.parse(text) catch { std.json.Bad { .. } => return out }
+    let at: u64 = 0
+    while all.at_view(at) is .Some(one) {
+        if word(one, 0) is .Some(key) { out.push((key.clone(), word(one, 1))) }
+        at += 1
+    }
+    out
+}
+
+fn word(list: std.json.Value, at: u64) -> Option<str> {
+    let .Some(value) = list.at_view(at) else { return .None }
+    value.as_str()
+}
+
+fn field_text(value: std.json.Value, name: str) -> str {
+    let .Some(found) = value.get_view(name) else { return "" }
+    found.as_str() ?? ""
+}
+
+/// What it asked for since the last time. Nothing comes once there is an `end`. `.None` answers outstanding: give
+/// `waiting`, or it counts as stuck.
+pub fn Script.waits_for(mut script: Script, waiting: bool = false) -> Vec<ScriptCall> needs { JsSys, std.sys.Clock } {
+    let calls = script.hear()
+    if calls.is_empty() && script.end.is_none() && !waiting {
+        // Nothing can wake it any more. It says so itself.
+        script.tell("[]")
+        calls = script.hear()
+        if calls.is_empty() {
+            script.ended(.Sandbox { message: "The script stopped without a result" })
+        }
+    }
+    if script.end.is_some() { [] } else { calls }
+}
+
+/// Gives it these answers, and runs it until it waits again.
+pub fn Script.answer(mut script: Script, answers: Vec<ScriptAnswer>) needs { JsSys, std.sys.Clock } {
+    if script.end.is_some() {
+        return
+    }
+    if script.ends_at is .Some(end) {
+        let now = std.sys.Clock.now()
+        if now >= end {
+            script.ended(.Timeout { ms: script.timeout_ms })
+            return
+        }
+        // Zero would mean no limit.
+        JsSys.vm_deadline(script.h, (end - now) / 1_000_000 + 1)
+    }
+    let given = answers.map { answer =>
+        match answer.value {
+            .Ok(json) => "[${answer.id},true,${if json is .Some(text) { text_json(text) } else { "null" }}]",
+            .Err(why) => "[${answer.id},false,${text_json(why)}]",
+        }
+    }
+    script.tell("[${std.text.join(given, ",")}]")
+}
+
+fn Script.tell(mut script: Script, text: str) needs { JsSys, std.sys.Clock } {
+    if JsSys.vm_recv(script.h, std.bytes.of_str(text).view_of()) < 0 {
+        script.threw(Vm { h: script.h }.thrown())
+    }
+}
+
+pub fn Script.close(move script: Script) needs { JsSys } {
+    let Script { h, .. } = move script
+    if h != 0 {
+        JsSys.vm_free(h)
+    }
+}
+
+/// What a script that plays says to whoever answers it.
+pub enum ScriptStep {
+    /// Good for `Engine.stop_script` until the answers are closed.
+    Started { script: u64 },
+    Asks { calls: Vec<ScriptCall> },
+    Ended { said: Vec<ScriptItem>, end: ScriptEnd },
+}
+
+const ANSWER_LOOK_NS: u64 = 10_000_000
+
+/// Plays a script to its end: says what it asks for, and goes on with each answer as it comes. Keeps its VM until
+/// `answers` is closed.
+fn play(source: Source, reach: Reach, steps: std.sync.Sink<ScriptStep>, answers: std.sync.Channel<Vec<ScriptAnswer>>) needs { JsSys, std.sys.Clock } {
+    let script = Script.open(source, reach)
+    let _ = steps.try_send(ScriptStep.Started { script: script.h })
+    script.run(source)
+    let open: u64 = 0
+    while script.end.is_none() {
+        let calls = script.waits_for(open > 0)
+        open += calls.len()
+        if script.end.is_some() {
+            break
+        }
+        if !calls.is_empty() {
+            let _ = steps.try_send(ScriptStep.Asks { calls })
+        }
+        match answers.recv_timeout(ANSWER_LOOK_NS) {
+            .Ok(given) => {
+                open -= given.len()
+                script.answer(given)
+            }
+            .Err(std.sync.RecvTimeoutError.Closed) => script.ended(.Aborted),
+            .Err(_) => script.check_time(),
+        }
+    }
+    let _ = steps.try_send(ScriptStep.Ended { said: script.said.clone(), end: script.end.clone() ?? ScriptEnd {} })
+    // Until then someone may still want to stop it.
+    while !(try answers.recv()).is_err() {}
+    script.close()
+}
+
+/// Ends a script when its time is up, also while it waits for an answer.
+fn Script.check_time(mut script: Script) needs { std.sys.Clock } {
+    if script.ends_at is .Some(end) && std.sys.Clock.now() >= end {
+        script.ended(.Timeout { ms: script.timeout_ms })
+    }
+}

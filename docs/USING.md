@@ -108,6 +108,7 @@ tree without moving the conversation.
 | `grep` | searches inside files, needs `ripgrep` | no |
 | `find` | finds files by name, needs `fd` | no |
 | `ls` | lists a folder | no |
+| `codemode` | runs a script that calls the other tools | no |
 
 | Flag | What's left |
 |---|---|
