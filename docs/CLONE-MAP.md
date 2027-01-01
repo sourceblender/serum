@@ -1128,3 +1128,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
   - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
   - Not there yet: `withFileMutationQueue`, `parseFrontmatter`, everything that makes tools, and everything for the screen.
+- 2027-01-01 · the same file, **what the model sees of a conversation and how many tokens that is**, from pi's
+  `buildContextEntries`, `buildSessionProjection` and `buildSessionContext` in `core/session-manager.ts` and `getContextUsage`
+  in `core/agent-session.ts` at `65caf26a5a`. `packages/sessions/test_data/pi_contexts.jsonl` has 60 sessions put together at
+  random and what pi 1.12.0 makes of each. extensions get the same from it, and `Session.context_tokens` the same size.

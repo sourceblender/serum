@@ -448,13 +448,13 @@ See [README.md](README.md) for how to read and update a row.
 | W318 | todo | `ctx.hasUI` is true only in interactive and RPC mode | extensions.md:1175 | ca/extensions-runner | Serum: true in `serum chat`, `rpc` is missing |
 | W319 | matched | `ctx.cwd` is the session's working folder | extensions.md:1179 | ca/tools | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W320 | todo | `ctx.isProjectTrusted()` reports the trust decision in effect | extensions.md:1197 | ca/extensions-runner, ca/project-trust-saved-decision | - |
-| W321 | different | `ctx.sessionManager` gives read-only access to entries, the branch, the leaf and the session file | extensions.md:1163, extensions.md:1203 | - | Serum: `history: extensions see what Serum shows them, and what they added themselves` and side by side with pi 1.12.0. `buildContextEntries` and `buildSessionProjection` are missing |
+| W321 | matched | `ctx.sessionManager` gives read-only access to entries, the branch, the leaf and the session file | extensions.md:1163, extensions.md:1203 | - | Serum: `history: extensions see what Serum shows them, and what they added themselves` and side by side with pi 1.12.0; `exports_tests` |
 | W322 | matched | `ctx.modelRegistry` finds models, resolves their login, and makes text, classifier and image requests | extensions.md:1216 | ca/compaction-extensions-example | `extension_models_tests.blood`; `getProvider`, `isUsingOAuth` and `registerProvider` come with W363 on |
 | W323 | todo | `ctx.model`, `ctx.thinkingLevel` and `ctx.scopedModels` report the current model choices | extensions.md:1216 | ca/extensions-runner | - |
 | W324 | matched | `ctx.signal` is the abort signal of the current run | extensions.md:1230 | ca/extensions-runner | Serum: `a tool hears that the run was stopped` |
 | W325 | todo | `ctx.isIdle()`, `ctx.abort()` and `ctx.hasPendingMessages()` report and stop activity | extensions.md:1255 | ca/suite/regressions/6363-agent-settled-event, ca/suite/agent-session-boundaries, ca/suite/regressions/8935-parallel-preflight-abort | - |
 | W326 | todo | `ctx.shutdown()` asks Pi to exit once it is idle; it does nothing in print mode | extensions.md:1259 | ca/rpc-prompt-response-semantics | - |
-| W327 | todo | `ctx.getContextUsage()` returns used tokens and share of the window | extensions.md:1277 | ca/agent-session-stats, ca/trigger-compact-extension | may be unknown after compaction |
+| W327 | matched | `ctx.getContextUsage()` returns used tokens and share of the window | extensions.md:1277 | ca/agent-session-stats, ca/trigger-compact-extension | side by side with pi 1.12.0, at every event of a run and after `--continue`; `exports_tests` |
 | W328 | todo | `ctx.compact()` starts compaction with optional instructions and result callbacks | extensions.md:1288 | ca/trigger-compact-extension | - |
 | W329 | todo | `ctx.getSystemPrompt()` returns the current system prompt with earlier handlers' changes | extensions.md:1304 | ca/extensions-runner, ca/suite/regressions/6162-extension-active-tools-next-turn | - |
 

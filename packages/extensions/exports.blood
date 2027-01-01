@@ -3,7 +3,7 @@
 /// `core/event-bus.ts`, `config.ts`), so that text cut or counted in an extension comes out the same.
 namespace serum.extensions
 
-const EXPORTS: str = r##"globalThis.__exports = (function (node) {
+const EXPORTS: str = r##"(function (node) {
 	"use strict";
 	const { Buffer } = node("node:buffer"), process = node("node:process"), os = node("node:os"), path = node("node:path");
 
@@ -188,6 +188,98 @@ const EXPORTS: str = r##"globalThis.__exports = (function (node) {
 	};
 	const estimateTokens = (message) => Math.ceil(messageLength(message) / 4);
 
+	// --- What the model sees of a conversation
+	const getLatestCompactionEntry = (entries) => entries.findLast((entry) => entry.type === "compaction") ?? null;
+	const indexOf = (entries) => new Map(entries.map((entry) => [entry.id, entry]));
+	/** From the first entry to `leafId`. Without one, to the last entry. With `null`, there's nothing. */
+	function pathTo(entries, leafId, byId = indexOf(entries)) {
+		const path = [];
+		if (leafId === null) return path;
+		for (let entry = (leafId && byId.get(leafId)) ?? entries.at(-1); entry; entry = entry.parentId ? byId.get(entry.parentId) : undefined) path.push(entry);
+		return path.reverse();
+	}
+	function sessionEntryToContextMessages(entry) {
+		const timestamp = new Date(entry.timestamp).getTime(), { message } = entry;
+		switch (entry.type) {
+			case "message":
+				if (message.content != null || !["system", "user", "assistant", "toolResult"].includes(message.role)) return [message];
+				return [{ ...message, content: message.role === "system" ? "" : [] }];
+			case "custom_message":
+				return [{ role: "custom", customType: entry.customType, content: entry.content ?? [], display: entry.display, details: entry.details, timestamp }];
+			case "branch_summary": return entry.summary ? [{ role: "branchSummary", summary: entry.summary, fromId: entry.fromId, timestamp }] : [];
+			case "compaction": {
+				const summary = { role: "compactionSummary", summary: entry.summary, tokensBefore: entry.tokensBefore, timestamp };
+				return entry.systemMessage ? [entry.systemMessage, summary] : [summary];
+			}
+			default: return [];
+		}
+	}
+	/** The entries of a branch that count: from the last compaction on, that one first, and then what it kept. */
+	function buildContextEntries(entries, leafId, byId) {
+		const path = pathTo(entries, leafId, byId), compaction = getLatestCompactionEntry(path);
+		if (!compaction) return path;
+		const at = path.findIndex((entry) => entry.id === compaction.id), kept = path.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
+		const before = kept < 0 ? [] : path.slice(kept, at).filter((entry) => !(entry.type === "message" && entry.message.role === "system"));
+		return [compaction, ...before, ...path.slice(at + 1)];
+	}
+	function buildSessionProjection(entries, leafId, byId) {
+		let thinkingLevel = "off", model = null;
+		for (const entry of pathTo(entries, leafId, byId)) {
+			if (entry.type === "thinking_level_change") thinkingLevel = entry.thinkingLevel;
+			else if (entry.type === "model_change") model = { provider: entry.provider, modelId: entry.modelId };
+			else if (entry.type === "message" && entry.message.role === "assistant") model = { provider: entry.message.provider, modelId: entry.message.model };
+		}
+		const chosen = buildContextEntries(entries, leafId, byId);
+		const edits = new Map(chosen.filter((entry) => entry.type === "context_edit").map((entry) => [entry.targetId, entry]));
+		const edited = (entry) => {
+			const messages = sessionEntryToContextMessages(entry), edit = edits.get(entry.id);
+			if (!edit) return messages;
+			if (edit.replacement === null) return [];
+			const { content } = edit.replacement;
+			return messages.map((message) => !["user", "assistant", "toolResult", "custom"].includes(message.role) ? message
+				: { ...message, content: typeof content === "string" && (message.role === "assistant" || message.role === "toolResult") ? [{ type: "text", text: content }] : content });
+		};
+		// An older compaction may be among what the last one kept. It doesn't count any more.
+		const projected = chosen.map((sourceEntry, at) => ({ sourceEntry, messages: sourceEntry.type === "compaction" && at > 0 ? [] : edited(sourceEntry) }));
+		return { entries: projected, messages: projected.flatMap((entry) => entry.messages), thinkingLevel, model };
+	}
+	function buildSessionContext(entries, leafId, byId) {
+		const { messages, thinkingLevel, model } = buildSessionProjection(entries, leafId, byId);
+		return { messages, thinkingLevel, model };
+	}
+	const countedTokens = (message) => message.role === "assistant" && message.stopReason !== "aborted" && message.stopReason !== "error" && message.usage
+		? calculateContextTokens(message.usage) : 0;
+	/** All system messages as the one they add up to. A section that was taken away stays as `null`, which counts nothing. */
+	function systemOf(messages) {
+		const content = [], sections = {}, tools = new Map();
+		let isThere = false;
+		for (const message of messages) {
+			if (message.role !== "system") continue;
+			isThere = true;
+			const text = contentText(message.content);
+			if (text) content.push(text);
+			Object.assign(sections, message.sections);
+			for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+			for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+		}
+		return isThere ? { role: "system", content: content.join("\n\n"), sections, ...(tools.size > 0 ? { toolsAdded: [...tools.values()] } : {}) } : undefined;
+	}
+	/** How many tokens the model's context has now (pi `getContextUsage`). `null` after a compaction until the model answered. */
+	function contextTokens(entries, leafId, byId) {
+		const branch = pathTo(entries, leafId, byId), projection = buildSessionProjection(entries, leafId, byId);
+		const answered = projection.entries.filter((entry) => entry.messages.some((message) => countedTokens(message) > 0)).map((entry) => entry.sourceEntry.id);
+		const placeOf = new Map(branch.map((entry, at) => [entry.id, at]));
+		const compacted = branch.findLastIndex((entry) => entry.type === "compaction"), last = answered.length > 0 ? placeOf.get(answered.at(-1)) : -1;
+		if (compacted >= 0 && !answered.some((id) => placeOf.get(id) > compacted)) return null;
+		const sum = (messages) => messages.reduce((all, message) => all + estimateTokens(message), 0);
+		// What a provider counted before a later edit or compaction says nothing about now.
+		if (last > branch.findLastIndex((entry) => entry.type === "context_edit" || entry.type === "compaction")) {
+			const { messages } = projection, at = messages.findLastIndex((message) => countedTokens(message) > 0);
+			return countedTokens(messages[at]) + sum(messages.slice(at + 1));
+		}
+		return sum([systemOf(projection.messages), ...projection.messages.filter((message) => message.role !== "system")].filter(Boolean));
+	}
+
 	// --- Events of tools
 	const resultOf = (name) => (event) => event.toolName === name;
 
@@ -227,11 +319,13 @@ const EXPORTS: str = r##"globalThis.__exports = (function (node) {
 	const languageOf = new Map(Object.entries(languages).flatMap(([name, ends]) => ends.split(" ").map((end) => [end, name])));
 	const getLanguageFromPath = (file) => languageOf.get(file.split(".").pop()?.toLowerCase());
 
-	return {
+	globalThis.__contextTokens = contextTokens;
+	globalThis.__exports = {
 		__esModule: true, defineTool: (tool) => tool, VERSION: "0.1.0", CONFIG_DIR_NAME, getAgentDir, createSyntheticSourceInfo, getLanguageFromPath,
 		DEFAULT_MAX_LINES, DEFAULT_MAX_BYTES, truncateHead, truncateTail, truncateLine, formatSize, formatReadLineRange,
 		convertToLlm, serializeConversation, parseSkillBlock, createEventBus,
 		DEFAULT_COMPACTION_SETTINGS, calculateContextTokens, shouldCompact, getLastAssistantUsage, estimateTokens,
+		getLatestCompactionEntry, sessionEntryToContextMessages, buildContextEntries, buildSessionProjection, buildSessionContext,
 		isToolCallEventType: (name, event) => event.toolName === name,
 		isBashToolResult: resultOf("bash"), isPowerShellToolResult: resultOf("powershell"), isReadToolResult: resultOf("read"), isEditToolResult: resultOf("edit"),
 		isWriteToolResult: resultOf("write"), isGrepToolResult: resultOf("grep"), isFindToolResult: resultOf("find"), isLsToolResult: resultOf("ls"),
