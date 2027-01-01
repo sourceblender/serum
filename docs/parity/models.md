@@ -341,14 +341,14 @@ See [README.md](README.md) for how to read and update a row.
 | M271 | matched | A registration that fails leaves the existing provider unchanged | - | ca/model-registry | `extension_providers_tests.blood`, side by side with pi: eight kinds of failure |
 | M272 | todo | A provider can add its own OAuth login, refresh and token resolution, and then appears in /login | custom-provider.md:126, custom-provider.md:7 | ca/model-runtime-auth-options, ca/suite/regressions/5433-extension-oauth-prompt-input | - |
 | M273 | todo | A provider can discover models at runtime with refreshModels, with cancellation and optional persistence | custom-provider.md:145, custom-provider.md:7 | ai/models-runtime, ca/model-runtime-modify-models-compat | - |
-| M274 | todo | A provider can reuse a built-in streaming API and customise only auth, URLs, headers or filtering | custom-provider.md:168 | ca/provider-composer-routing | - |
-| M275 | todo | A provider can implement its own wire protocol with streamSimple | custom-provider.md:178, custom-provider.md:7 | ca/model-registry | relies on running TypeScript |
-| M276 | todo | A stream emits one start, balanced text, thinking and tool-call events, then exactly one done or error | custom-provider.md:178 | ai/faux-provider, ai/event-stream | - |
-| M277 | todo | Extensions can inspect or replace the payload, read response headers and observe provider events on every request | custom-provider.md:178 | ai/provider-error-response, ai/bedrock-response-headers, ai/openai-completions-provider-stream-event, ca/sdk-stream-options | - |
-| M278 | todo | Error and aborted replies carry an errorMessage, and successful ones carry usage and cost | custom-provider.md:206 | ai/faux-provider, ai/tokens | - |
+| M274 | matched | A provider can reuse a built-in streaming API and customise only auth, URLs, headers or filtering | custom-provider.md:168 | ca/provider-composer-routing | `own_streams_tests.blood`: an OpenAI and an Anthropic request with another key, address and headers, side by side with pi |
+| M275 | matched | A provider can implement its own wire protocol with streamSimple | custom-provider.md:178, custom-provider.md:7 | ca/model-registry | `own_streams_tests.blood`, side by side with pi |
+| M276 | matched | A stream emits one start, balanced text, thinking and tool-call events, then exactly one done or error | custom-provider.md:178 | ai/faux-provider, ai/event-stream | `own_streams_tests.blood`, side by side with pi. A stream that isn't like that ends with an error or loses the odd parts; pi waits for ever or shows a second start |
+| M277 | matched | Extensions can inspect or replace the payload, read response headers and observe provider events on every request | custom-provider.md:178 | ai/provider-error-response, ai/bedrock-response-headers, ai/openai-completions-provider-stream-event, ca/sdk-stream-options | `own_streams_tests.blood` for an extension's own streams and for built-in APIs it uses, side by side with pi; `extension_events_tests.blood` for Serum's requests |
+| M278 | matched | Error and aborted replies carry an errorMessage, and successful ones carry usage and cost | custom-provider.md:206 | ai/faux-provider, ai/tokens | `own_streams_tests.blood`, side by side with pi |
 | M279 | todo | Extensions can replace a finished reply's cost in message_end | - | ca/suite/regressions/3982-message-end-cost-override | - |
 | M280 | matched | Extension commands can call models through ctx.modelRegistry | models.md:243 | ca/suite/regressions/8964-extension-provider-streaming | `extension_models_tests.blood`: a command talks with a model |
-| M281 | todo | Extensions can import the pi-ai models entry point | - | ca/suite/regressions/11156-pi-ai-models-virtual-module | relies on running TypeScript |
+| M281 | matched | Extensions can import the pi-ai models entry point | - | ca/suite/regressions/11156-pi-ai-models-virtual-module | `own_streams_tests.blood`: the same module under both names, side by side with pi |
 
 ## Virtual models
 
