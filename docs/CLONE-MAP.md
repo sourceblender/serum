@@ -1337,3 +1337,5 @@ What is left, row by row: [docs/parity/](parity/README.md).
   65caf26a5a. Serum keeps the file’s key order and indentation when migrating
   to minimize diffs. Pi sorts known actions first and indents with two spaces.
   Renaming an action does not imply its handler is implemented (T34).
+- 2027-01-01 · T233. Blood’s decoder already buffers split bracketed input. Adapted normalization
+  and path separation from pi-blood editor.blood at 29ad5c4.

@@ -274,7 +274,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T230 | todo | Vertical movement remembers the column through shorter and wrapped lines. | - | tui/editor | - |
 | T231 | todo | Editing, wrapping and word movement treat emoji, combining marks and CJK as whole characters and stop at CJK punctuation. | - | tui/editor, tui/input, tui/word-navigation | - |
 | T232 | todo | Long prompts scroll inside the editor with indicators in the border. | - | tui/editor | - |
-| T233 | todo | Bracketed paste arrives as one paste, even split across reads, without triggering autocomplete. | - | tui/stdin-buffer, tui/editor | - |
+| T233 | matched | Bracketed paste arrives as one paste, even split across reads, without triggering autocomplete. | - | tui/stdin-buffer, tui/editor | `prompt_paste_tests.blood` exercises every chunk size. Paired Pi and Serum PTYs in `parity/reconcile_terminal.py` verify split terminators, no @ completion, one undo, paths and CSI-u. |
 | T234 | todo | A prompt starting with `!` runs a bash command and `!!` runs it without adding it to the context. | windows.md:35 | ca/suite/regressions/9068-user-bash-fail-closed | another lane owns bash details |
 | T235 | todo | A prompt submitted during startup is kept: restored to the editor with a notice, or queued. | - | ca/interactive-mode-startup-input | - |
 | T236 | todo | Double Escape in an empty editor opens `/tree`, `/fork` or nothing, by the `doubleEscapeAction` setting. | - | - | documented in settings.md; within 500 ms per source |
