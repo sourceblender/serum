@@ -265,6 +265,10 @@ some terminals show how the programs in them are doing. serum tells those when i
 the session's name, the title of a question or the first line of an error. it never tells them your messages or the answers.
 `PI_PROGRAM_STATUS=0` turns that off, and `1` is for a terminal that wants it but doesn't say so, such as one behind tmux.
 
+a terminal can also bring your session back after it restarts, if it gives serum an `OSC7577_TOKEN`. serum then tells it the command,
+with the flags you typed for tools, extensions, skills and instructions. leaving the chat takes the command back. programs that serum
+starts never see the token.
+
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
 
@@ -701,6 +705,10 @@ pi.registerCommand("review", {
   },
 });
 ```
+
+`ctx.ui.theme` has the colors of your chat, for text in statuses, widgets and what an extension draws:
+`ctx.ui.setStatus("build", ctx.ui.theme.fg("success", "green"))`. `ctx.ui.setTheme("light")` switches the chat to another theme and
+saves that, and `ctx.ui.getAllThemes()` lists them.
 
 extensions can talk to each other with `pi.events.on("my:event", (data) => …)` and `pi.events.emit("my:event", data)`.
 `pi.getSettings()` is a copy of your `settings.json`.
