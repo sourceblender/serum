@@ -1,0 +1,92 @@
+/// serum — what the user's `settings.json` says about messages that wait, `/tree` and the commands on offer.
+namespace serum
+
+fn queue_mode(all: bool) -> str {
+    if all { "all" } else { "one-at-a-time" }
+}
+
+fn queues_shown(s: Settings) -> str {
+    let tree = match s.tree_filter {
+        .Default => "default",
+        .NoTools => "no-tools",
+        .UserOnly => "user-only",
+        .LabeledOnly => "labeled-only",
+        .All => "all",
+    }
+    "\"queues\":[\"${queue_mode(s.queues.all_steering)}\",\"${queue_mode(s.queues.all_follow_ups)}\"],\"tree\":\"$tree\",\"skills\":${s.offer_skills}}"
+}
+
+test "settings: every file about waiting messages, the tree and skills means what it means to pi" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/serum/test_data/pi_settings_queues.jsonl")?.lines() {
+            let text = serum.ai.field_text(std.json.Value.parse(line)?, "file") ?? "no file"
+            let found = settings_in(text, "FILE")
+            std.test.assert_eq_str(text, std.text.join(found.problems, "\n"), "")
+            std.test.assert_eq_str(text, queues_shown(found), line[line.find("\"queues\":")?..].clone())
+            count += 1
+        }
+        assert count == 13
+    }
+    for (text, want) in [
+        (r#"{"steeringMode":"both"}"#, "steeringMode has to be one of one-at-a-time, all"),
+        (r#"{"queueMode":1}"#, "queueMode has to be one of one-at-a-time, all"),
+        (r#"{"followUpMode":true}"#, "followUpMode has to be one of one-at-a-time, all"),
+        (r#"{"treeFilterMode":"some"}"#, "treeFilterMode has to be one of default, no-tools, user-only, labeled-only, all"),
+        (r#"{"enableSkillCommands":"no"}"#, "enableSkillCommands has to be true or false"),
+    ] {
+        let found = settings_in(text, "FILE")
+        std.test.assert_eq_str(text, std.text.join(found.problems, "\n"), "settings.json: $want")
+        std.test.assert_eq_str(text, queues_shown(found), queues_shown(Settings {}))
+    }
+}
+
+/// The text of a message, in one piece or in blocks.
+fn said_text(message: std.json.Value) -> str {
+    let content = field_value(message, "content")
+    content.as_str() ?? std.text.join(list_items(content).map({ block => field_str(block, "text") }), "")
+}
+
+test "settings: messages that wait go one by one, or all at once" {
+    for (queues, want) in [
+        (QueueSettings {}, "go | steer-a | steer-b | follow-a | follow-b"),
+        (QueueSettings { all_steering: true }, "go | steer-a steer-b | follow-a | follow-b"),
+        (QueueSettings { all_follow_ups: true }, "go | steer-a | steer-b | follow-a follow-b"),
+        (QueueSettings { all_steering: true, all_follow_ups: true }, "go | steer-a steer-b | follow-a follow-b"),
+    ] {
+        provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+            let turns = canned_bash_turns("true")
+            for _ in 0..3 {
+                turns.push(turns[1].clone())
+            }
+            let (err, sent) = extended("queues.ts", turns, "go", "json", QUICK, queues)
+            std.test.assert_eq_str("stderr", err, "0: ")
+            // What each request has that the one before it didn't.
+            let known: u64 = 0
+            let steps: Vec<str> = []
+            for request in sent {
+                let said = list_items(field_value(json(request.body), "messages")).filter { message => field_str(message, "role") == "user" }
+                steps.push(std.text.join(said.slice(known, said.len()).map({ message => said_text(message) }), " "))
+                known = said.len()
+            }
+            std.test.assert_eq_str("steps", std.text.join(steps, " | "), want)
+        }
+    }
+}
+
+test "settings: the tree opens with the filter of the file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        with_settings(r#"{"treeFilterMode":"user-only"}"#)?
+        let script = serum.ai.wire_script_turns([])
+        defer std.sync.Shared.release_mutex(move script)
+        provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Config.Fixed(small_config()), Show.Afterwards } {
+            let talk = open_talk(RunOptions { overrides: small_config() })?
+            let run = std.tasks.CancelSource.new()
+            defer { std.tasks.CancelSource.close(move run) }
+            let interrupt = Interrupt.watch(StopOn.Token { token: run.token() })?
+            let shown = talk_tree(mut talk, .OpenTree, mut interrupt)
+            let _ = interrupt.close()?
+            assert shown is .TreeReady { view, .. } && view.filter == serum.sessions.TreeFilter.UserOnly
+        }
+    } }
+}
