@@ -23,6 +23,8 @@ pub struct UpdateArgs {
     pub extensions: bool = false,
     @cli.Command(long: "extension", help: "Update this package")
     pub extension: Option<str> = .None,
+    @cli.Command(long: "models", help: "Get the lists of models again, and nothing else")
+    pub models: bool = false,
     @cli.Command(long: "all", help: "Update Serum and all packages")
     pub all: bool = false,
     @cli.Command(long: "force", help: "Refused: run the installer again to repair an install")
@@ -36,6 +38,7 @@ struct UpdatePlan {
     packages: bool = false,
     /// Only this package.
     only: Option<str> = .None,
+    models: bool = false,
 }
 
 /// The arguments don't go together.
@@ -52,10 +55,15 @@ struct Install {
 
 fn UpdateArgs.plan(args: UpdateArgs) -> UpdatePlan fails { NoPlan } {
     let named = !args.target.is_empty()
-    if args.all && (args.itself || args.extensions || args.extension.is_some()) {
-        fail NoPlan { why: "--all cannot be combined with --self, --extensions, or --extension" }
+    if args.all && (args.itself || args.extensions || args.models || args.extension.is_some()) {
+        fail NoPlan { why: "--all cannot be combined with --self, --extensions, --models, or --extension" }
     }
     if args.all && named { fail NoPlan { why: "--all cannot be combined with a positional source" } }
+    if args.models {
+        if args.itself || args.extensions || args.extension.is_some() { fail NoPlan { why: "--models cannot be combined with --self, --extensions, --all, or --extension" } }
+        if named { fail NoPlan { why: "--models cannot be combined with a positional source" } }
+        return UpdatePlan { models: true }
+    }
     if args.extension is .Some(source) {
         if args.itself || args.extensions { fail NoPlan { why: "--extension cannot be combined with --self, --extensions, or --all" } }
         if named { fail NoPlan { why: "--extension cannot be combined with a positional source" } }
@@ -69,10 +77,11 @@ fn UpdateArgs.plan(args: UpdateArgs) -> UpdatePlan fails { NoPlan } {
 }
 
 /// The command: packages first, then Serum itself.
-pub fn update(args: UpdateArgs, cwd: str) -> u8 needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn update(args: UpdateArgs, cwd: str) -> u8 needs { serum.Config, serum.extensions.Engine, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let plan = args.plan() catch { NoPlan { why } => return refused(why) }
     // Refused before anything changes, whatever the update is for.
     if args.force { return refused("serum: serum update doesn't support --force. To repair an install, run the installer again") }
+    if plan.models { return update_models()? }
     if plan.packages {
         let code = update_packages(plan.only, args.trust, cwd)?
         if code != 0 { return code }
@@ -82,7 +91,7 @@ pub fn update(args: UpdateArgs, cwd: str) -> u8 needs { serum.ai.Fetch, std.sys.
     if plan.itself { update_self()? } else { 0 }
 }
 
-fn update_packages(only: Option<str>, trust: TrustArgs, cwd: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn update_packages(only: Option<str>, trust: TrustArgs, cwd: str) -> u8 needs { serum.extensions.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let (updated, is_offline) = try {
         let store = store_here(trust, false, cwd, false)?
         (store.update(only)?, store.is_offline)
@@ -104,8 +113,20 @@ fn update_packages(only: Option<str>, trust: TrustArgs, cwd: str) -> u8 needs { 
     0
 }
 
+/// Gets every list of models again that the user has a key for (pi `refreshModelCatalogs`).
+fn update_models() -> u8 needs { serum.Config, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if has_var("SERUM_OFFLINE") { return refused("Error: the lists of models can't be refreshed while SERUM_OFFLINE is set") }
+    let failures: Vec<str> = []
+    for catalog in load_catalogs(gateway_config(LiteLLMConfig {}), Refresh.Now) {
+        if catalog.failure is .Some(why) { failures.push("${catalog.provider}: ${one_line(why)}") }
+    }
+    if !failures.is_empty() { return refused("Error: Could not refresh model catalogs: ${std.text.join(failures, "; ")}") }
+    std.sys.Stdio.write_out("Model catalogs refreshed\n")?
+    0
+}
+
 /// Puts the newest release in place of this one, and says how that went. Returns the exit status.
-pub fn update_self() -> u8 needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn update_self() -> u8 needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let .Some(install) = this_install() else {
         std.sys.Stdio.eprintln("serum: this serum didn't come from the installer, so it can't update itself. If you built it from source, pull and build again")
         return 1
@@ -114,7 +135,7 @@ pub fn update_self() -> u8 needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.
         std.sys.Stdio.eprintln("serum: can't look for a new version while SERUM_OFFLINE is set")
         return 1
     }
-    let latest = release_in(serum.ai.fetch_with_retry(latest_request())) catch {
+    let latest = release_in(serum.ai.fetch_within(latest_request(), VERSION_CHECK_MS)) catch {
         NoRelease { why } => {
             std.sys.Stdio.eprintln("serum: could not find out the newest version: $why")
             return 1
@@ -163,11 +184,15 @@ fn this_install() -> Option<Install> needs { std.sys.Fs, std.sys.Process } {
     .Some(Install { root, release })
 }
 
+/// The longest that a search for a new version may take, attempts after the first included (pi `DEFAULT_VERSION_CHECK_TIMEOUT_MS`).
+const VERSION_CHECK_MS: u64 = 10_000
+
 /// `SERUM_RELEASES_URL` is for trying an update without GitHub. install.sh knows it too.
 fn latest_request() -> serum.ai.FetchRequest needs { std.sys.Env } {
     let other = std.sys.Env.var_non_empty("SERUM_RELEASES_URL")
     serum.ai.FetchRequest {
         url: "${other ?? RELEASES}/latest",
+        limit_ms: VERSION_CHECK_MS,
         headers: [("user-agent", "serum/$VERSION")],
         allow_http: other.is_some(),
         allow_private_ips: other.is_some(),

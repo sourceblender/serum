@@ -31,6 +31,8 @@ struct Trial {
     code: u8 = 0,
     /// The check of a chat that opens, in place of the command.
     at_start: bool = false,
+    /// The same command once more, right after it.
+    twice: bool = false,
 }
 
 fn try_update(t: Trial) -> Tried needs { std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
@@ -40,13 +42,14 @@ fn try_update(t: Trial) -> Tried needs { std.sys.Clock, std.sys.Random, std.sys.
     defer std.sync.Shared.release_mutex(move ran)
     let program = "$INSTALLED/releases/$VERSION/serum"
     let environment = std.sys.EnvMap.from(t.vars)?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move environment), std.sys.Stdio.Capture, serum.ai.Fetch.Canned(t.answers.clone(), asked.share()), Process.At(program, t.code, ran.share()) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move environment), std.sys.Stdio.Capture, serum.ai.Fetch.Canned(t.answers.clone(), asked.share()), Process.At(program, t.code, ran.share()), serum.extensions.Engine.None } {
         put(program, "")?
         if !t.marker.is_empty() { put("$INSTALLED/managed-install.json", "${t.marker}\n")? }
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
         let newer = if t.at_start { newer_release(stop.token()) } else { Option<str>.None }
-        let ended = if t.at_start { 0u8 } else { update(t.args, "/work")? }
+        if t.twice { let _ = provide { Config.Fixed(LiteLLMConfig {}) } { update(t.args, "/work")? } }
+        let ended = if t.at_start { 0u8 } else { provide { Config.Fixed(LiteLLMConfig {}) } { update(t.args, "/work")? } }
         Tried {
             code: ended, newer,
             out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()?,
@@ -139,7 +142,10 @@ test "update: packages, Serum or both, as the arguments say" {
         (UpdateArgs { all: true }, "serum, packages"),
         (UpdateArgs { target: "npm:a" }, "packages npm:a"),
         (UpdateArgs { extension: some.clone() }, "packages npm:a"),
-        (UpdateArgs { all: true, itself: true }, "--all cannot be combined with --self, --extensions, or --extension"),
+        (UpdateArgs { all: true, itself: true }, "--all cannot be combined with --self, --extensions, --models, or --extension"),
+        (UpdateArgs { all: true, models: true }, "--all cannot be combined with --self, --extensions, --models, or --extension"),
+        (UpdateArgs { models: true, extension: some.clone() }, "--models cannot be combined with --self, --extensions, --all, or --extension"),
+        (UpdateArgs { models: true, target: "self" }, "--models cannot be combined with a positional source"),
         (UpdateArgs { all: true, target: "self" }, "--all cannot be combined with a positional source"),
         (UpdateArgs { extension: some.clone(), extensions: true }, "--extension cannot be combined with --self, --extensions, or --all"),
         (UpdateArgs { extension: some.clone(), target: "npm:b" }, "--extension cannot be combined with a positional source"),
@@ -168,5 +174,26 @@ test "update: a chat asks once, and only an install that wants to know" {
         }
         assert try_update(Trial { answers: [released("v99.0.0")], marker: "", at_start: true })?.asked == 0
         assert try_update(Trial { answers: [released("v99.0.0")], vars: [("SERUM_SKIP_VERSION_CHECK", "1")] })?.code == 0
+    }
+}
+
+test "update: --models gets every list again, and only those" {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let lists: Vec<serum.ai.Fetched> = [serum.ai.Fetched { status: 200, body: ALL_ROUTED }, serum.ai.Fetched { status: 200, body: "{\"models\":{}}" }]
+        let (args, vars) = (UpdateArgs { models: true }, [("OPENROUTER_API_KEY", "k")].to_vec())
+        let good = lists.clone()
+        good.push(serum.ai.Fetched { status: 200, body: KEY_LIST })
+        let done = try_update(Trial { answers: good.clone(), args: args.clone(), vars: vars.clone() })?
+        std.test.assert_eq_str("done", "${done.code} ${done.out}${done.err}", "0 Model catalogs refreshed\n")
+        assert done.asked == 3 && done.ran.is_empty()
+        // Also when the saved lists are fresh.
+        let both = good.clone()
+        for answer in good { both.push(answer.clone()) }
+        assert try_update(Trial { answers: both, args: args.clone(), vars: [("OPENROUTER_API_KEY", "k"), ("HOME", "/home/me")], twice: true })?.asked == 6
+        lists.push(serum.ai.Fetched { status: 500 })
+        let failed = try_update(Trial { answers: lists, args: args.clone(), vars: vars.clone() })?
+        std.test.assert_eq_str("failed", "${failed.code} ${failed.out}${failed.err}", "1 Error: Could not refresh model catalogs: openrouter: OpenRouter model list request failed: 500\n")
+        let offline = try_update(Trial { answers: [], args: args.clone(), vars: [("OPENROUTER_API_KEY", "k"), ("SERUM_OFFLINE", "1")] })?
+        assert offline.code == 1 && offline.asked == 0
     }
 }

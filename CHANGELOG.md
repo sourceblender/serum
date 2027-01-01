@@ -12,9 +12,15 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
+- OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
+  lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
 - Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
+- Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
+  settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
@@ -23,6 +29,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Leaving the chat prints the command that brings the session back.
 - The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
   that off.
+- `--agent-dir <folder>` keeps settings, keys and sessions somewhere else for one run, and `--offline` starts without looking
+  for new versions, packages and model lists.
+- `-p` with several prompts prints only the answer to the last.
 - The list of saved sessions (`serum -r` and `/resume`) threads forks under their parents and shows how old each session is.
   Tab adds the other folders. It can sort, show paths, keep to named sessions, rename and delete, and search by
   words, `"phrases"` and `re:patterns`.
@@ -33,7 +42,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
+- An extension of yours can decide whether a project is trusted (`project_trust`), and ask which way it went (`ctx.isProjectTrusted()`).
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Open the model picker with `/model` or Ctrl+L. An exact name switches immediately and a partial name starts a search.
+  Browse cached models while catalogs refresh. Tab switches between Scoped and All. Enter selects for this session,
+  and Ctrl+S saves the default and adds it to an existing scope. If the provider loses its key while the picker
+  is open, the current model and default stay unchanged.
 - Remap or disable `/scoped-models` shortcuts in `keybindings.json`. The picker shows active shortcuts,
   supports page navigation and keeps the cursor on the same row after a keyboard toggle.
 - Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.
@@ -60,6 +74,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
+- `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
+  A missing entry no longer makes a partial selection count as all models. Enabling every available model
+  lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
 - Starting in a folder that was deleted says so, where it ended without a word.
 
 ## [0.1.0] - 2027-01-01

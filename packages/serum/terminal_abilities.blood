@@ -1,0 +1,131 @@
+/// What the terminal can show: links, all colors and pictures (pi `packages/tui/src/terminal-image.ts`).
+///
+/// A setting goes before its variable, and both before what the terminal's own variables say.
+///
+/// Adapted from pi-blood's `term_image.blood` at `29ad5c4`.
+namespace serum
+
+/// How a terminal takes pictures.
+@derive(Copy, std.Eq, std.Show)
+pub enum PictureProtocol { Kitty, Iterm2 }
+
+@derive(Copy, std.Eq, std.Show)
+pub struct TerminalAbilities {
+    /// None if it shows no pictures.
+    pub pictures: Option<PictureProtocol> = .None,
+    pub true_color: bool = false,
+    pub links: bool = false,
+}
+
+/// What the user says about the terminal. What they leave out is found out.
+@derive(Copy, std.Eq, std.Show)
+pub struct TerminalWishes {
+    /// `.Some(.None)` is no pictures at all.
+    pub pictures: Option<Option<PictureProtocol>> = .None,
+    pub true_color: Option<bool> = .None,
+    pub links: Option<bool> = .None,
+}
+
+/// `first` has the say, and `then` fills in what it leaves out.
+fn TerminalWishes.or(first: TerminalWishes, then: TerminalWishes) -> TerminalWishes {
+    TerminalWishes {
+        pictures: if first.pictures.is_some() { first.pictures } else { then.pictures },
+        true_color: if first.true_color.is_some() { first.true_color } else { then.true_color },
+        links: if first.links.is_some() { first.links } else { then.links },
+    }
+}
+
+/// `PI_HYPERLINKS`, `PI_IMAGE_PROTOCOL` and `PI_TRUE_COLOR`. Anything they don't know, such as `auto`, says nothing.
+fn TerminalWishes.from_variables() -> TerminalWishes needs { std.sys.Env } {
+    TerminalWishes {
+        pictures: match lower_variable("PI_IMAGE_PROTOCOL") {
+            "kitty" => .Some(.Some(.Kitty)),
+            "iterm2" => .Some(.Some(.Iterm2)),
+            "none" | "0" => .Some(.None),
+            _ => .None,
+        },
+        true_color: switch_variable("PI_TRUE_COLOR"),
+        links: switch_variable("PI_HYPERLINKS"),
+    }
+}
+
+fn switch_variable(name: str) -> Option<bool> needs { std.sys.Env } {
+    match std.sys.Env.var(name) ?? "" {
+        "1" => .Some(true),
+        "0" => .Some(false),
+        _ => .None,
+    }
+}
+
+fn lower_variable(name: str) -> str needs { std.sys.Env } { std.text.lower(std.sys.Env.var(name) ?? "") }
+
+fn has_variable(name: str) -> bool needs { std.sys.Env } { !(std.sys.Env.var(name) ?? "").is_empty() }
+
+/// What this terminal can do. `tmux_passes_links` is only asked inside tmux, and not if the user already said.
+fn TerminalAbilities.find(wishes: TerminalWishes, tmux_passes_links: () -> bool) -> TerminalAbilities needs { std.sys.Env } {
+    let found = if in_tmux() {
+        // Pictures don't come through tmux reliably.
+        TerminalAbilities { true_color: says_true_color(), links: wishes.links ?? tmux_passes_links() }
+    } else {
+        abilities_by_name()
+    }
+    TerminalAbilities {
+        pictures: if wishes.pictures is .Some(pictures) { pictures } else { found.pictures },
+        true_color: wishes.true_color ?? found.true_color,
+        links: wishes.links ?? found.links,
+    }
+}
+
+fn in_tmux() -> bool needs { std.sys.Env } { has_variable("TMUX") || lower_variable("TERM").starts_with("tmux") }
+
+fn says_true_color() -> bool needs { std.sys.Env } {
+    let color = lower_variable("COLORTERM")
+    color == "truecolor" || color == "24bit" || lower_variable("TERM").ends_with("-direct")
+}
+
+fn abilities_by_name() -> TerminalAbilities needs { std.sys.Env } {
+    let (term, program) = (lower_variable("TERM"), lower_variable("TERM_PROGRAM"))
+    // GNU screen drops links, and all colors too unless it's told not to. An inherited COLORTERM can't tell.
+    if term.starts_with("screen") { return TerminalAbilities { true_color: term.ends_with("-direct") } }
+    // These come first, because the variables of the terminal around them leak in.
+    if program == "herdr" { return TerminalAbilities { pictures: .Some(.Kitty), true_color: says_true_color(), links: true } }
+    // Older Orcas show no pictures, and don't say so.
+    let is_orca = program == "orca" && std.sys.Env.var("ORCA_IMAGE_PROTOCOL") == .Some("kitty")
+    let is_ghostty = program == "ghostty" || term.contains("ghostty") || has_variable("GHOSTTY_RESOURCES_DIR")
+    let is_warp = program == "warpterminal" || has_variable("WARP_SESSION_ID") || has_variable("WARP_TERMINAL_SESSION_UUID")
+    if program == "rex" || is_orca || program == "kitty" || has_variable("KITTY_WINDOW_ID") || is_ghostty || program == "wezterm" || has_variable("WEZTERM_PANE") || is_warp {
+        return TerminalAbilities { pictures: .Some(.Kitty), true_color: true, links: true }
+    }
+    if program == "iterm.app" || has_variable("ITERM_SESSION_ID") {
+        return TerminalAbilities { pictures: .Some(.Iterm2), true_color: true, links: true }
+    }
+    let is_alacritty = program == "alacritty" || term.starts_with("alacritty") || has_variable("ALACRITTY_WINDOW_ID")
+    if has_variable("WT_SESSION") || is_alacritty || program == "vscode" || program == "zed" {
+        return TerminalAbilities { true_color: true, links: true }
+    }
+    if lower_variable("TERMINAL_EMULATOR") == "jetbrains-jediterm" { return TerminalAbilities { true_color: true } }
+    // A terminal nobody knows may swallow a link together with its address.
+    TerminalAbilities { true_color: says_true_color() }
+}
+
+/// Whether tmux hands links on to the terminal around it. It drops them unless that terminal is known to have them.
+fn tmux_passes_links() -> bool needs { std.sys.Process } {
+    let command = std.sys.command("tmux")
+    command.args = ["display-message", "-p", "#{client_termfeatures}"]
+    command.timeout_ns = 250_000_000
+    let output = std.sys.run_bytes(command, 10_000) catch {
+        // No tmux to ask, or it's too slow.
+        std.sys.IoError { .. } => return false,
+    }
+    std.text.from_utf8_lossy(output.stdout).split(",").any { feature => feature.trim() == "hyperlinks" }
+}
+
+/// Tells the screen what was found out. A terminal that later says it has all colors still gets them, unless the user
+/// said no.
+fn TerminalAbilities.tell(abilities: TerminalAbilities, mut caps: terminal.Caps) {
+    caps.osc8 = abilities.links
+    caps.force_hyperlink = .Some(abilities.links)
+    caps.force_truecolor = abilities.true_color
+    // `NO_COLOR` and a dumb terminal stay without.
+    if caps.color != std.sys.ColorDepth.Mono { caps.color = if abilities.true_color { .Truecolor } else { .C256 } }
+}
