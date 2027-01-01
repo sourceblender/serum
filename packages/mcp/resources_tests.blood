@@ -171,3 +171,57 @@ test "mcp resources: a busy server is asked once more, and so is one that forgot
         assert about(newer, "resources/read").contains("mcp-name: doc://a\r\n")
     }
 }
+
+/// Is gone in the middle of its first answer, and answers when it's started again.
+const HALF_WAY: str = r#"
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*) say '{"tools":[{"name":"a","inputSchema":{"type":"object"}}]}' ;;
+    *'"resources/read"'*|*'"tools/call"'*)
+      if [ "$(grep -c '"initialize"' "$1")" = 1 ]; then printf '{"jsonrpc":"2.0","id":'; exit 0; fi
+      say '{"contents":[{"uri":"doc://a","text":"page"}],"content":[]}' ;;
+  esac
+done
+"#
+
+test "mcp resources: a program that ends half-way is asked once more, and never called again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline, OutputFiles.Pretend(true) } {
+        for (reads, want) in [(true, "page 2"), (false, "Lost: the server ended 1")] {
+            let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+            defer { let _ = try folder.close() }
+            let log = log_of(folder)
+            provide { Fleet.Live(Plan { servers: [program("s", HALF_WAY, log)], environment: [("PATH", "/usr/bin:/bin")] }) } {
+                Fleet.connect(.None)
+                let said = if reads { used(READ_RESOURCE, r#"{"server":"s","uri":"doc://a"}"#) } else { outcome("s", "a", "{}") }
+                let asked = heard_by(log).split(if reads { "\"resources/read\"" } else { "\"tools/call\"" }).len() - 1
+                std.test.assert_eq_str("", "$said $asked", want)
+            }
+        }
+    }
+}
+
+test "mcp resources: after an answer that broke off, a read goes out again and a call doesn't" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
+        let hello = answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", SHARING.replace("{\"resources\":{}}", "{\"resources\":{},\"tools\":{}}"))
+        let gone = answer("404 Not Found", "", "")
+        let numbered = events("retry: 1\nid: 1\ndata:\n\n")
+        let broken = "the server's answer broke off: "
+        // The rest of a numbered answer can be asked for. By then the server may have forgotten the session.
+        for (half, rest, why) in [
+            (numbered.clone(), gone.clone(), "Expired: ${broken}the server has forgotten this session"),
+            (numbered, answer("501 No", "", ""), "Lost: ${broken}the server answered with status 501"),
+            (events("data: {}\n\n"), gone.clone(), "Lost: ${broken}it ended too early"),
+        ] {
+            let rules = [
+                Rule { on: "\"initialize\"", say: hello.clone() }, news(), Rule { on: "tools/list", say: json(TOOLS) }, Rule { on: "GET /mcp", say: rest.clone() },
+                Rule { on: "resources/read", say: half.clone(), turns: 1 }, Rule { on: "resources/read", say: json(PAGE) },
+                Rule { on: "tools/call", say: half.clone(), turns: 1 }, Rule { on: "tools/call", say: json(DONE) },
+            ].to_vec()
+            let read = visit(rules, false, 5_000, 0, true, 0, .None, "127.0.0.1", "doc://ä")?
+            let call = visit(rules, false, 5_000, 0, true, 1)?
+            std.test.assert_eq_str(why, "${read.said} ${how_often(read, "resources/read")}", "page 2")
+            std.test.assert_eq_str(why, "${call.said} ${how_often(call, "tools/call")}", "$why 1")
+        }
+    }
+}
