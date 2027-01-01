@@ -79,6 +79,9 @@ pub struct Plan {
 pub shareable service Fleet {
     /// Connects to every server that is on, all at once. What went wrong stands in `states`.
     fn connect(signal: Option<std.tasks.CancelToken>);
+    /// Keeps `tools` up to date when servers say that theirs changed, until `stop` is cancelled. It can begin before
+    /// `connect` does.
+    fn follow(stop: std.tasks.CancelToken);
     fn states() -> Vec<ServerState>;
     /// The tools of all servers that answered, in the order of the servers. Hidden ones are left out.
     fn tools() -> Vec<ServedTool>;
@@ -99,6 +102,10 @@ pub layer Fleet.Live(plan: Plan): Fleet needs { std.sys.Clock, std.sys.Process, 
 
     fn connect(signal: Option<std.tasks.CancelToken>) {
         connect_all(rooms, plan, signal)
+    }
+
+    fn follow(stop: std.tasks.CancelToken) {
+        follow_all(rooms, plan, stop)
     }
 
     fn states() -> Vec<ServerState> {
@@ -125,6 +132,8 @@ pub layer Fleet.Live(plan: Plan): Fleet needs { std.sys.Clock, std.sys.Process, 
 /// No servers at all.
 pub layer Fleet.None: Fleet {
     fn connect(signal: Option<std.tasks.CancelToken>) {}
+
+    fn follow(stop: std.tasks.CancelToken) {}
 
     fn states() -> Vec<ServerState> {
         []
@@ -389,10 +398,45 @@ fn deliver(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u6
 /// Asks a server for its tools again, if it gets arguments in headers. For any other, `failed` stands.
 fn list_again(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, failed: Failed, signal: Option<std.tasks.CancelToken>) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
     let c = take_out(rooms, at, number, signal)?
-    let listed: Result<Vec<mcp.client.Tool>, Failed> = if c.sends_marks() { try c.tools(signal) } else { Result.Err(failed.clone()) }
+    let sends_marks = c.sends_marks()
     put_back(rooms, at, move c)
-    let tools = listed?
-    std.sync.Shared.with_mutex(rooms[at]) { mut room => room.tools = tools.clone() }
+    if !sends_marks {
+        fail failed.clone()
+    }
+    list_tools(rooms, at, number, signal)?
+}
+
+/// Lists the tools of a server again. Calls go on meanwhile.
+fn list_tools(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, signal: Option<std.tasks.CancelToken>) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+    // Nobody listens to its progress.
+    let steps: std.sync.Channel<str> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move steps)
+    let pages = mcp.client.PageCursorTracker.new() catch { e => fail from_client(e) }
+    let all: Vec<mcp.client.Tool> = []
+    let cursor: Option<str> = .None
+    loop {
+        let c = take_out(rooms, at, number, signal)?
+        if all.is_empty() {
+            // What changes from here on needs another look.
+            c.tools_changed = false
+        }
+        let begun: Result<Begun, Failed> = try c.begin_page(cursor)
+        put_back(rooms, at, move c)
+        let page = page_of(finish(rooms, at, number, begun?, steps, signal)?)?
+        all.append_cloned(page.tools)
+        cursor = pages.record(page.tools.len(), page.next_cursor) catch { e => fail from_client(e) }
+        if cursor.is_none() {
+            break
+        }
+    }
+    let c = take_out(rooms, at, number, signal)?
+    let good = c.without_bad_marks(all)
+    put_back(rooms, at, move c)
+    std.sync.Shared.with_mutex(rooms[at]) { mut room =>
+        if room.current == number {
+            room.tools = good.clone()
+        }
+    }
 }
 
 /// Sends a message on the connection in use. That one may have ended, or be given up by another call at this very moment.
