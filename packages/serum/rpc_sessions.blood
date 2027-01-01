@@ -1,0 +1,163 @@
+/// serum — changing to another session over RPC (pi `modes/rpc/rpc-mode.ts`, `core/agent-session-runtime.ts`). Extensions can
+/// keep the client where it is. Then the next session is made, while the conversation still goes on. Only once that worked does
+/// it end, and [[serum.rpc_turns]] opens the other one.
+namespace serum
+
+/// The requests that change to another session.
+const RPC_MOVES: [str; 4] = ["new_session", "switch_session", "fork", "clone"]
+
+/// A session that takes the place of this one.
+struct RpcMove {
+    request: RpcRequest,
+    session: serum.sessions.Session,
+    /// For the extensions: `new`, `resume` or `fork`.
+    reason: str,
+    /// What the user said where the conversation splits.
+    text: Option<str> = .None,
+    /// The file of the session before.
+    previous: Option<str> = .None,
+    /// Why it's the session before again.
+    failed: Option<str> = .None,
+}
+
+/// How a conversation over RPC ended.
+struct RpcEnd {
+    code: u8 = 0,
+    next: Option<RpcMove> = .None,
+    /// What the client asked that is for the next one.
+    held: Vec<RpcRequest> = [],
+}
+
+/// The next session, or why there is none.
+struct RpcPlan {
+    request: RpcRequest,
+    next: std.Result<RpcMove, serum.sessions.SessionError>,
+}
+
+fn rpc_move_problem(request: RpcRequest) -> Option<str> {
+    let (name, needed) = match request.command {
+        "new_session" => ("parentSession", false),
+        "switch_session" => ("sessionPath", true),
+        "fork" => ("entryId", true),
+        _ => return .None,
+    }
+    if serum.ai.field_text(request.value, name).is_some() || !needed && saved_field(request.value, name).is_none() { return .None }
+    .Some("$name has to be text")
+}
+
+/// The event that lets extensions cancel it, and its text.
+fn before_move(request: RpcRequest) -> (str, str) {
+    let forks = request.command == "fork" || request.command == "clone"
+    let name = if forks { "session_before_fork" } else { "session_before_switch" }
+    let event = Obj {}
+    event.set("type", json_string(name))
+    match request.command {
+        "new_session" => event.set("reason", "\"new\""),
+        "switch_session" => {
+            event.set("reason", "\"resume\"")
+            event.set("targetSessionFile", json_string(serum.ai.field_text(request.value, "sessionPath") ?? ""))
+        }
+        "fork" => {
+            event.set("entryId", json_string(serum.ai.field_text(request.value, "entryId") ?? ""))
+            event.set("position", "\"before\"")
+        }
+        _ => event.set("position", "\"at\""),
+    }
+    (name, event.text())
+}
+
+/// Asks the extensions about the next change to another session. False when there is none to ask about.
+fn rpc_ask_move(extensions: serum.extensions.Extensions, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, bell: std.sync.Channel<()>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, leaving: std.tasks.CancelToken) -> bool needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Ok(request) = desk.with_mutex { d => try d.moves.remove(0) } else { return false }
+    let (name, event) = before_move(request)
+    let heard = extensions.emit(name, event, .Some(leaving))
+    if leaving.is_cancelled() { return true }
+    for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
+    rpc_tell_wrongs(extensions, gate, lost)
+    let reply: Option<str> = if saved_flag(heard.value, "cancel") { .Some(rpc_move_reply(request, .None, true)) } else { .None }
+    let now = desk.with_mutex { d =>
+        d.has_news = true
+        let .Some(line) = reply else {
+            d.take_read(RpcRequest { entry: serum.ai.field_text(heard.value, "entryId"), ..request.clone() }, mail)
+            return false
+        }
+        d.is_deciding = false
+        let is_busy = d.is_answering || d.is_compacting
+        if !is_busy { d.over.push(line.clone()) }
+        is_busy
+    }
+    if now && reply is .Some(line) { rpc_tell(gate, line, lost) }
+    let _ = bell.try_send(())
+    true
+}
+
+fn rpc_move_reply(request: RpcRequest, text: Option<str>, cancelled: bool) -> str {
+    let data = Obj {}
+    if text is .Some(said) { data.set("text", json_string(said)) }
+    data.set("cancelled", "$cancelled")
+    let reply = rpc_response(request.id, request.command, true)
+    reply.set("data", data.text())
+    reply.text()
+}
+
+/// What the client hears once the other session is open.
+fn rpc_moved(change: RpcMove) -> str {
+    if change.failed is .Some(why) { return rpc_error(change.request.id, change.request.command, why) }
+    rpc_move_reply(change.request, change.text, false)
+}
+
+/// Changes to what was planned, or returns what to say when that isn't possible.
+fn RpcDesk.decide(mut d: RpcDesk, plan: RpcPlan) -> Option<str> {
+    d.is_deciding = false
+    match plan.next {
+        .Ok(next) => {
+            d.next = .Some(next.clone())
+            .None
+        }
+        .Err(error) => .Some(rpc_error(plan.request.id, plan.request.command, error.message)),
+    }
+}
+
+/// Makes the session that the client wants instead of this one.
+fn Talk.plan_move(mut t: Talk, request: RpcRequest) -> RpcPlan needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    t.record.save_notes(t.extensions)
+    RpcPlan { request: request.clone(), next: try t.next_session(request) }
+}
+
+fn Talk.next_session(t: Talk, request: RpcRequest) -> RpcMove needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { serum.sessions.SessionError } {
+    let now = t.record.session
+    if request.command == "new_session" {
+        return RpcMove { request: request.clone(), session: now.successor(filled(serum.ai.field_text(request.value, "parentSession")))?, reason: "new" }
+    }
+    if request.command == "switch_session" {
+        let path = serum.tools.resolve_path(serum.ai.field_text(request.value, "sessionPath") ?? "", t.place) catch {
+            serum.agent.ToolError { message } => fail serum.sessions.SessionError { message }
+        }
+        let folders = serum.sessions.Folders { cwd: t.place.cwd.clone(), agent: t.agent.clone(), custom: now.shared_folder(t.agent) }
+        let session = serum.sessions.open_session(path, folders, .None)?
+        if !(std.sys.Fs.exists(session.cwd) catch { std.sys.IoError { .. } => false }) {
+            fail serum.sessions.SessionError { message: "Stored session working directory does not exist: ${session.cwd}\nSession file: $path\nCurrent working directory: ${t.place.cwd}" }
+        }
+        return RpcMove { request: request.clone(), session, reason: "resume" }
+    }
+    let copies = request.command == "clone"
+    let id = if !copies { serum.ai.field_text(request.value, "entryId") ?? "" } else {
+        request.entry.clone() ?? now.leaf.clone() ?? fail serum.sessions.SessionError { message: "Cannot clone session: no current entry selected" }
+    }
+    let no_entry = serum.sessions.SessionError { message: "Invalid entry ID for forking" }
+    let .Some(entry) = now.entry(id) else { fail no_entry }
+    let (end, text): (Option<str>, Option<str>) = if copies { (.Some(id), .None) } else {
+        let message = (entry.value.get_view("message") ?? std.json.Value.Null).to_owned()
+        if entry.kind != "message" || saved_text(message, "role") != "user" { fail no_entry }
+        (entry.parent, .Some(words_said(message)))
+    }
+    let session = now.successor(now.file)?
+    if end is .Some(last) {
+        if now.file is .Some(file) && !(std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => false }) {
+            fail serum.sessions.SessionError { message: "This session has not been saved yet. Send a message before cloning or forking it." }
+        }
+        session = now.clone()
+        session.split_off(last)?
+    }
+    RpcMove { request: request.clone(), session, reason: "fork", text }
+}
