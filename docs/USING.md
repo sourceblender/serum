@@ -108,7 +108,7 @@ tree without moving the conversation.
 | `grep` | searches inside files, needs `ripgrep` | no |
 | `find` | finds files by name, needs `fd` | no |
 | `ls` | lists a folder | no |
-| `codemode` | runs a script that calls the other tools | no |
+| `codemode` | runs a script that looks up and calls the other tools | with an MCP server |
 
 | Flag | What's left |
 |---|---|
@@ -350,7 +350,7 @@ an MCP server is a program or a web address that offers tools. name it in `~/.se
 ```json
 {
   "mcpServers": {
-    "docs": { "command": "my-docs-server", "args": ["--quiet"], "exposure": "direct" },
+    "docs": { "command": "my-docs-server", "args": ["--quiet"], "description": "the handbook" },
     "tickets": {
       "url": "https://tickets.example.com/mcp",
       "headers": { "Authorization": "Bearer $TICKETS_KEY" },
@@ -360,9 +360,17 @@ an MCP server is a program or a web address that offers tools. name it in `~/.se
 }
 ```
 
-`"exposure": "direct"` gives the model all of a server's tools, and `toolExposure` picks single ones. every tool takes
-up room in each request, so pick. a server without either isn't started: its tools are for scripts, which serum
-doesn't have yet.
+the model reaches a server's tools from scripts. each request only names the server, so a hundred tools cost no more
+room than one. `codemode` comes on by itself for that, and a script looks up what it needs:
+
+```js
+return await api("docs")                          // what the server offers
+return await api({ query: "find a ticket" })      // a search through all tools
+return (await tools.mcp__docs__search({ words: "deploy" })).content[0].text
+```
+
+`"exposure": "direct"` gives the model all of a server's tools itself, and `toolExposure` picks single ones. those take
+up room in each request, so pick. `"autoEnableCodemode": false` at the top of the file leaves `codemode` off.
 
 ```sh
 serum mcp list                                  # what each server offers, and what's wrong with it
