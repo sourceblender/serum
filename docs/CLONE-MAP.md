@@ -552,7 +552,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     extension starts after that, to clean up, isn't hurried. Timers only run during a call, so one can't tick
     between two prompts.
   - The conversation (pi `session-manager.ts`): extensions have a copy in the VM, because pi's calls answer at once.
-    Serum sends what is new before they run, and saves what they added right after. The copy is only kept when one
+    Serum sends what is new before they run, and saves what they add while they still run. The copy is only kept when one
     of them names `sessionManager` or a call that needs it. What handlers, tools and commands see, and the saved
     file, are those of pi 1.12.0, side by side.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
