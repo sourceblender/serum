@@ -181,7 +181,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | C137 | matched | An invalid settings file produces a warning with its path, keeps the previous settings and does not stop Pi. | - | ca/settings-diagnostics, ca/settings-manager, ca/suite/regressions/7829-invalid-settings-warning | serum/startup_notes_tests "a warning is a row of the conversation once, and not again with the next session", "settings that can't be read any more leave the ones from before" |
 | C138 | matched | A broken models.json is reported on stderr once in print, JSON, RPC and --list-models runs. | - | ca/models-json-error-diagnostic | serum/startup_notes_tests "a broken models.json is said once on stderr in every mode, and nothing stops" |
-| C139 | todo | Unmatched enabledModels patterns are reported once at startup and not again on a new session. | - | ca/model-scope-session-replacement, ca/rpc-replacement-diagnostics, ca/agent-session-runtime-diagnostics | In the chat: serum/startup_notes_tests. `new_session` over RPC is left |
+| C139 | matched | Unmatched enabledModels patterns are reported once at startup and not again on a new session. | - | ca/model-scope-session-replacement, ca/rpc-replacement-diagnostics, ca/agent-session-runtime-diagnostics | serum/startup_notes_tests "a model pattern that fits nothing is said once over RPC, though the client begins new sessions"; in the chat "a warning is a row of the conversation once, and not again with the next session" |
 | C140 | todo | Shell output still returns its tail, with the reason, when the full-output temp file cannot be written. | rpc-commands.md:449 | ca/output-file-failures, ca/bash-executor-truncation | - |
 
 ## Package commands

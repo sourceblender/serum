@@ -161,7 +161,7 @@ See [README.md](README.md) for how to read and update a row.
 | W106 | todo | Closing a session while a tool runs saves the aborted turn before disconnecting | - | ca/suite/regressions/9124-runtime-dispose-tool-settlement | - |
 | W107 | matched | The first prompt combines piped stdin, `@file` contents and the first command-line message | - | ca/initial-message | As C52: serum/command_line_tests |
 | W108 | todo | Print mode exits with an error code when the model fails or its answer was cut off | - | ca/print-mode | - |
-| W109 | todo | Warnings are reported once, not again after each session replacement | - | ca/agent-session-runtime-diagnostics | - |
+| W109 | matched | Warnings are reported once, not again after each session replacement | - | ca/agent-session-runtime-diagnostics | As C139: serum/startup_notes_tests |
 | W110 | todo | Text typed before startup finishes is kept and sent as the first prompt | - | ca/interactive-mode-startup-input | interactive mode only |
 
 ## Queueing
