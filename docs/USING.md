@@ -70,6 +70,8 @@ the draft. Press Ctrl+C twice within half a second to close.
 |---|---|
 | `PgUp`, `PgDn` | scroll the conversation |
 | `Home`, `End` | jump to the start or end while an answer is running |
+| `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
+| `Shift+Tab` | cycle thinking levels supported by the current model |
 
 Sessions are saved by default. Use `serum chat -c` to resume the latest session in
 this folder, `--session` to open a saved session by path or ID, or `--no-session` to
@@ -83,6 +85,12 @@ send `/model provider/id` to switch models in the same conversation. A thinking
 level can follow the ID, for example `/model groq/gpt-oss:high`. Run
 `serum --list-models` to see the models your configured providers list. The
 tool selection flags are available in `serum run`.
+
+Send `/scoped-models` to choose which models the cycle keys use. Enter toggles a
+model; Ctrl+A enables all, Ctrl+X clears the list, Ctrl+P toggles a provider,
+and Alt+Up/Down changes the order. Esc applies the choice to this conversation.
+Ctrl+S also saves it as `enabledModels` in your `settings.json` for new
+conversations. A search narrows the visible list without changing the choice.
 
 ### branch a conversation
 
