@@ -19,6 +19,7 @@ pub struct ChatArgs {
 
 enum ChatCommand {
     Prompt(str),
+    SelectModel(str),
     OpenTree,
     Navigate { id: str, leaving: Leaving },
     Label { id: str, text: Option<str> },
@@ -26,6 +27,8 @@ enum ChatCommand {
 
 enum ChatEvent {
     Talk(TalkEvent),
+    ModelChosen { provider: str, id: str },
+    ModelFailed(str),
     TreeReady(serum.sessions.TreeView),
     TreeMoved { messages: Vec<serum.ai.Message>, draft: Option<str> },
     TreeLabeled { id: str, label: Option<serum.sessions.Label> },
@@ -42,6 +45,7 @@ layer Show.Screen(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker): Show
 
 struct ChatScreen {
     transcript: ChatTranscript = ChatTranscript {},
+    model_name: str = "",
     tree: Option<TreeScreen> = .None,
     editing: bool = false,
     notice: str = "",
@@ -121,7 +125,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let end = lines.len() - screen.lines_back
     let first = if end > height { end - height } else { 0u64 }
     view.col(tui.Box { padding: .all(1) }) { mut body =>
-        body.text("Serum", .{ bold: true })
+        body.text_untrusted(if screen.model_name.is_empty() { "Serum" } else { "Serum · ${screen.model_name}" })
         for at in first..end {
             body.text_untrusted(lines[at])
         }
@@ -148,15 +152,20 @@ fn start_chat_command(command: ChatCommand, prompts: std.sync.Sink<ChatCommand>,
 }
 
 fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
+    if text == "/model" {
+        screen.notice = "Use /model provider/id to switch. serum --list-models shows available models."
+        return
+    }
     let tree = text == "/tree"
-    let command = if tree { ChatCommand.OpenTree } else { ChatCommand.Prompt(text.clone()) }
+    let model = text.starts_with("/model ")
+    let command = if tree { ChatCommand.OpenTree } else if model { ChatCommand.SelectModel(text[7..text.len()].trim().clone()) } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         if !tree { screen.prompt.clear() }
         screen.last_editor_interrupt = .None
         screen.lines_back = 0
-        screen.notice = if tree { "Opening session tree…" } else { "" }
+        screen.notice = if tree { "Opening session tree…" } else if model { "Choosing model…" } else { "" }
         screen.editing = false
-        screen.transcript.running = !tree
+        screen.transcript.running = !tree && !model
     }
 }
 
@@ -208,6 +217,15 @@ fn finish_tree_command(mut screen: ChatScreen, active: std.sync.Shared<std.sync.
 fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
     match move event {
         ChatEvent.Talk(said) => show_chat(mut screen, move said, active),
+        ChatEvent.ModelChosen { provider, id } => {
+            finish_tree_command(mut screen, active)
+            screen.model_name = "${provider}/${id}"
+            screen.notice = "Model: ${screen.model_name}"
+        },
+        ChatEvent.ModelFailed(message) => {
+            finish_tree_command(mut screen, active)
+            screen.notice = message.clone()
+        },
         ChatEvent.TreeReady(view) => {
             finish_tree_command(mut screen, active)
             if screen.prompt.text().trim() == "/tree" { screen.prompt.clear() }
@@ -411,7 +429,7 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
     }
 }
 
-fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { serum.extensions.Engine, Show, serum.ai.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+fn chat_prompts(mut talk: Talk, choices: Vec<RunModel>, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { serum.extensions.Engine, Show, serum.ai.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
     talk.start()
     loop {
         let next = try { Option.Some(prompts.recv()?) } catch { std.sync.ChannelClosed => .None }
@@ -430,11 +448,33 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
         }
         if prompt is .Prompt(text) {
             talk.submit(text, mut interrupt)
+        } else if prompt is .SelectModel(name) {
+            let event = try {
+                talk.select_model(model_from_choices(choices, name)?)?
+                ChatEvent.ModelChosen { provider: talk.model.provider.clone(), id: talk.model.id.clone() }
+            } catch {
+                NoSuchModel { message } => ChatEvent.ModelFailed(message),
+                serum.sessions.SessionError { message } => ChatEvent.ModelFailed(message),
+            }
+            send_chat_event(event, output, waker)
         } else {
             send_chat_event(talk_tree(mut talk, prompt, mut interrupt), output, waker)
         }
         let _ = interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) }
     }
+}
+
+/// Resolve a command against the credential-scoped list loaded before the terminal starts.
+fn model_from_choices(choices: Vec<RunModel>, name: str) -> RunModel fails { NoSuchModel } {
+    let models = choices.map { choice => choice.model.clone() }
+    let providers = choices.map { choice => choice.model.provider.clone() }
+    let chosen = choose_model(models, ModelAsk { model: name.clone(), with_keys: providers })?
+    for choice in choices {
+        if choice.model.provider == chosen.model.provider && choice.model.id == chosen.model.id {
+            return RunModel { thinking: chosen.thinking ?? "", ..choice.clone() }
+        }
+    }
+    fail NoSuchModel { message: "Model not found: ${name}" }
 }
 
 pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
@@ -447,6 +487,15 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, std.
             return code
         },
         error => fail error,
+    }
+    let choices: Vec<RunModel> = []
+    for catalog in load_catalogs(talk.base_config, Refresh.WhenOld) {
+        for model in catalog.models {
+            choices.push(reach(model, talk.base_config, ""))
+        }
+    }
+    if !choices.any({ choice => choice.model.provider == talk.model.provider && choice.model.id == talk.model.id }) {
+        choices.push(RunModel { model: talk.model.clone(), config: talk.config.clone() })
     }
     let display = tui.RunConfig { title: "Serum" }
     let runtime = tui.Runtime.new<ChatEvent>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), display)
@@ -461,7 +510,7 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, std.
     let ready_sink = ready.sink()
     let inbox_sink = inbox.sink()
     let waker = wake.waker()
-    let state = ChatScreen { editing: true, notice: std.text.join(talk.warnings, " · ") }
+    let state = ChatScreen { editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
     reset_transcript(mut state, model_messages(talk.record.session.context().messages))
     let status = scope {
         let watcher = fork {
@@ -479,7 +528,7 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, std.
                 let output = inbox_sink.share()
                 provide { Show.Screen(output, waker) } {
                     let conversation = talk.clone()
-                    chat_prompts(mut conversation, prompts, output, waker, active)
+                    chat_prompts(mut conversation, choices, prompts, output, waker, active)
                 }
                 std.sync.Sink.release(move output)
             }
@@ -583,6 +632,34 @@ test "terminal prompt edits multiline text and only submits a nonblank draft" {
         release_chat(active)
 
     }
+}
+
+test "model command is handled by chat and never sent as a user prompt" {
+    let screen = ChatScreen { editing: true }
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    defer std.sync.Sink.release(move sink)
+    defer std.sync.Channel.release(move prompts)
+    submit_chat(mut screen, "/model", sink, active)
+    assert screen.editing && screen.notice.contains("/model provider/id")
+    assert screen.prompt.text().is_empty()
+    submit_chat(mut screen, "/model litellm/test-model:high", sink, active)
+    assert !screen.editing && !screen.transcript.running
+    std.sync.Channel.close(prompts)
+    let .SelectModel(name) = prompts.recv()? else { fail std.Malformed { at: 0 } }
+    assert name == "litellm/test-model:high"
+    release_chat(active)
+}
+
+test "model command resolves a provider and thinking suffix" {
+    let model = serum.ai.Model { id: "second", provider: "litellm" }
+    let choice = RunModel { model, config: LiteLLMConfig {} }
+    let picked = model_from_choices([choice], "litellm/second:high")?
+    assert picked.model.id == "second" && picked.thinking == "high"
 }
 
 test "tree navigation restores a prompt only when it can replace an empty draft" {
