@@ -501,14 +501,14 @@ fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) 
 /// Answers what the user typed: a skill or prompt file it names is put in first. Returns when the reply is
 /// there, or won't come. After that the next prompt can be sent. A command of an extension runs instead, and
 /// what it asks is answered. With `as_is`, `typed` is only a prompt. `from` is for the extensions.
-fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = false, from: str = "interactive") -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
-    let prepared = t.prepare_say(typed, mut interrupt, as_is, from)
+fn Talk.say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool = false, from: str = "interactive", images: Vec<serum.ai.UserBlock> = []) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+    let prepared = t.prepare_say(typed, mut interrupt, as_is, from, images)
     t.finish_say(prepared, mut interrupt)
 }
 
 enum PreparedSay {
     Command { command: CommandWent },
-    Prompt { text: str },
+    Prompt { said: Said },
     Handled,
 }
 
@@ -517,7 +517,7 @@ fn PreparedSay.starts_run(prepared: PreparedSay) -> bool {
 }
 
 /// Resolve commands and input hooks before RPC acknowledges a prompt.
-fn Talk.prepare_say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool, from: str) -> PreparedSay needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+fn Talk.prepare_say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bool, from: str, images: Vec<serum.ai.UserBlock> = []) -> PreparedSay needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     if !as_is {
         if typed.starts_with("/") {
             if t.run_command(typed, mut interrupt) is .Some(command) {
@@ -525,9 +525,9 @@ fn Talk.prepare_say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bo
             }
         }
     }
-    let .Some(prompt) = t.input(typed, from, "", mut interrupt) else { return PreparedSay.Handled }
-    if !as_is { prompt = t.expanded(prompt) }
-    PreparedSay.Prompt { text: prompt }
+    let .Some(prompt) = t.input(Said { text: typed.clone(), images: images.clone() }, from, "", mut interrupt) else { return PreparedSay.Handled }
+    if !as_is { prompt.text = t.expanded(prompt.text) }
+    PreparedSay.Prompt { said: prompt }
 }
 
 /// With the text of the skill or the prompt file that it names.
@@ -552,7 +552,7 @@ fn Talk.finish_say(mut t: Talk, prepared: PreparedSay, mut interrupt: Interrupt)
             t.run_waiting(mut all, mut interrupt)
             return all
         },
-        PreparedSay.Prompt { text: prompt } => t.run(user_prompt(prompt), mut interrupt),
+        PreparedSay.Prompt { said } => t.run(user_prompt(said), mut interrupt),
     }
 }
 
@@ -576,7 +576,7 @@ fn Talk.run_waiting(mut t: Talk, mut all: Answer, mut interrupt: Interrupt) need
         }
         let prompt = try t.record.waiting.prompts.remove(0)
         if prompt is .Ok(wanted) {
-            let one = t.say(wanted.text, mut interrupt, !wanted.expand, "extension")
+            let one = t.say(wanted.text, mut interrupt, !wanted.expand, "extension", said_images(wanted.images))
             all.follow(one)
             continue
         }
@@ -635,7 +635,8 @@ fn Talk.run_knowing(mut t: Talk, message: serum.ai.Message, keys: std.sync.Share
     if !sections.is_empty() {
         prompts.push(serum.ai.Message.System(serum.ai.SystemMessage { sections, timestamp: serum.agent.now_ms() }))
     }
-    prompts.push(message.clone())
+    // Extensions may have chosen another model just now, and an image has to fit that one.
+    prompts.push(t.fitted(message))
     for late in std.mem.take(mut t.record.waiting.next_turn) {
         prompts.push(late.clone())
     }
@@ -694,11 +695,9 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
     served.append_cloned(t.servers.scripted)
     let finished: Vec<serum.agent.AgentEvent> = Vec.new()
     let truncated = false
-    let images = serum.tools.image_options(t.shortening.model_with_limits(t.record.session))
-    images.auto_resize = t.shortening.settings.images.resize
+    let images = t.image_options()
     let no_images = t.shortening.settings.images.block
     let patience = t.shortening.settings.patience
-    let queues = t.shortening.settings.queues
     // A loop that a waiting message began doesn't ask for the next one at once. That one has its own turn.
     let began_by_steering = false
     // What's typed once the run has begun is for the model's next reply, and not for the first one.
@@ -838,14 +837,14 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                         }
                         LoopAsk.Steering => {
                             t.record.save_notes(t.extensions)
-                            let next = if began_by_steering { [] } else { next_of(mut t.record.waiting.steering, queues.all_steering) }
+                            let next = if began_by_steering { [] } else { t.next_queued(false) }
                             began_by_steering = false
                             asked_first = true
                             let _ = answers.try_send(.Some(next))
                         }
                         LoopAsk.FollowUps => {
                             t.record.save_notes(t.extensions)
-                            let _ = answers.try_send(.Some(next_of(mut t.record.waiting.follow_ups, queues.all_follow_ups)))
+                            let _ = answers.try_send(.Some(t.next_queued(true)))
                         }
                         LoopAsk.Keep { data } => {
                             let _ = t.record.session.add_custom("codemode-store", .Some(std.json.Value.parse(data) ?? std.json.Value.Null)) catch {
@@ -933,10 +932,10 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
             if !ask_again {
                 // What a handler sent, or somebody typed, when the loop had already ended.
                 t.take_typed(mut interrupt)
-                prompts = next_of(mut t.record.waiting.steering, queues.all_steering)
+                prompts = t.next_queued(false)
                 began_by_steering = !prompts.is_empty()
                 if prompts.is_empty() {
-                    prompts = next_of(mut t.record.waiting.follow_ups, queues.all_follow_ups)
+                    prompts = t.next_queued(true)
                 }
                 if prompts.is_empty() {
                     break
