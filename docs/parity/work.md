@@ -68,8 +68,8 @@ See [README.md](README.md) for how to read and update a row.
 | W43 | todo | Commands started by the packaged Bun binary get the user's original environment back | - | ca/restore-sandbox-env | only for the Bun binary under a sandbox |
 | W44 | different | Bash commands receive PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL | extensions.md:2387 | ca/tools | `exposeSessionEnvironment: false` turns this off. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
 | W45 | todo | Bash output is wrapped to the display width and shortened in the collapsed view | - | ca/bash-execution-width, ca/truncate-to-width | terminal rendering |
-| W46 | todo | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | - |
-| W47 | todo | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | `!!` results are excluded from the model context |
+| W46 | matched | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | Pi 1.12.0 and Serum side by side. serum/tools/user_shell_tests, serum/rpc_bash_tests |
+| W47 | matched | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | Pi 1.12.0 and Serum side by side: over RPC in 29 conversations, also during an answer, and with `!` and `!!` in a real terminal. serum/rpc_bash_tests, serum/chat_shell_tests |
 
 ## Tool powershell
 
@@ -435,8 +435,8 @@ See [README.md](README.md) for how to read and update a row.
 | W310 | matched | `tool_call` can change a tool's arguments, block it with a reason, or end the run | extensions.md:971 | ca/suite/agent-session-model-extension, ca/suite/regressions/5998-blocked-tool-terminate, ca/suite/regressions/1717-2113-agent-session-event-settlement | Serum: `every event comes in pi's order, and changes reach the tool and the model`, and side by side with pi 1.12.0. Serum: `pi's permission-gate.ts keeps the model's sudo from running` |
 | W311 | matched | If a `tool_call` handler throws, the tool is blocked | extensions.md:971, extensions.md:3293 | - | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W312 | matched | `tool_result` can change a tool's content, details or error state, field by field | extensions.md:971 | ca/extensions-runner, ca/suite/agent-session-model-extension, ca/suite/agent-session-codemode | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
-| W313 | todo | `user_bash` can run a user's `!` command elsewhere or supply its result | extensions.md:1076 | ca/extensions-runner, ca/suite/regressions/9068-user-bash-fail-closed | - |
-| W314 | todo | If a `user_bash` handler throws or returns an invalid result, the command does not run | extensions.md:1076 | ca/suite/regressions/9068-user-bash-fail-closed, ca/extensions-runner | - |
+| W313 | matched | `user_bash` can run a user's `!` command elsewhere or supply its result | extensions.md:1076 | ca/extensions-runner, ca/suite/regressions/9068-user-bash-fail-closed | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests. Over RPC; `!` in the chat is T234 |
+| W314 | matched | If a `user_bash` handler throws or returns an invalid result, the command does not run | extensions.md:1076 | ca/suite/regressions/9068-user-bash-fail-closed, ca/extensions-runner | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests. Over RPC; `!` in the chat is T234 |
 | W315 | matched | `input` can pass on, rewrite or fully handle user input before commands and templates expand | extensions.md:1110 | ca/extensions-input-event, ca/suite/agent-session-model-extension, ca/input-transform-streaming-example | Side by side with pi 1.12.0, also with images. Serum: `extensions: what the user typed can be changed or dealt with before the model sees it`, `RPC: a prompt can have images` |
 
 ## Extension context

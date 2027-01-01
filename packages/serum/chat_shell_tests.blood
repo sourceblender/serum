@@ -1,0 +1,98 @@
+/// `!` and `!!` in a chat.
+namespace serum
+
+fn lines_of(shell: TranscriptShell, expanded: bool = false, width: u64 = 40) -> Vec<str> {
+    let lines: Vec<str> = []
+    let painted: Vec<(u64, RenderLine)> = []
+    append_shell(mut lines, mut painted, shell, width, expanded)
+    for (at, line) in painted { assert lines[at] == line.text }
+    lines
+}
+
+test "chat: what the user types after ! runs, and extensions have their say" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let asked = [ChatCommand.Begin, .Shell { command: "echo hi; exit 3", hidden: false }, .Shell { command: "known", hidden: true }, .Shell { command: "no", hidden: false }, .Shell { command: "far away", hidden: false }, .Prompt("/kept"), .Prompt("go")]
+        let (shown, _) = served(asked.to_vec(), .None, "shells.ts")
+        std.test.assert_eq_str("shown", std.text.join(shown, "|"), "begun|not here|The command failed: not here|ran echo hi; exit 3: hi 3|ran known: kept true 7|ran no:  null|ran far away: there: far away! null|!echo hi; exit 3, !!known, !far away|user: go|reply: Hi there!")
+    }
+}
+
+test "chat: Ctrl+C stops a command of the user" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let began = std.sys.Clock.now()
+        let (shown, _) = served([ChatCommand.Begin, .Shell { command: "echo stop me; sleep 30", hidden: false }].to_vec(), .None, "shells.ts")
+        std.test.assert_eq_str("shown", std.text.join(shown, "|"), "begun|ran echo stop me; sleep 30: stop me null cancelled")
+        assert std.sys.Clock.now() - began < 20_000_000_000
+    }
+}
+
+test "chat: a ! makes a command of what is typed, and not of what the chat was started with" {
+    for (text, command, hidden) in [("!ls -l", "ls -l", false), ("! ls", "ls", false), ("!! ls", "ls", true)] {
+        assert typed_command(text) is .Some((got, mark)) && got == command && mark == hidden
+    }
+    for text in ["!", "!!", "! ", "ls !", "/x !ls", ""] { assert typed_command(text).is_none() }
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for typed in [true, false] {
+            let screen = ChatScreen { editing: true }
+            if typed { submit_chat(mut screen, "!!ls", sink, active) } else {
+                screen.first = "!!ls"
+                send_first(mut screen, serum.sessions.Folders { agent: "/nowhere", cwd: "/nowhere" }, sink, active)
+            }
+            assert !screen.editing && screen.transcript.running && screen.history.entries == ["!!ls"]
+            let got = prompts.try_recv()
+            if typed { assert got is .Ok(.Shell { command: "ls", hidden: true }) } else { assert got is .Ok(.Prompt("!!ls")) }
+        }
+    }
+    release_chat(active)
+    std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move prompts)
+}
+
+test "a command on the screen shows its end, how it went, and all of it when asked" {
+    let screen = ChatTranscript {}
+    screen.add_shell("seq 30", false)
+    screen.rows.push(TranscriptRow.Note("meanwhile"))
+    for n in 1..31 { screen.shell_text("$n\n") }
+    let TranscriptRow.Shell(running) = screen.rows[0] else { fail std.NotFound {} }
+    let lines = lines_of(running)
+    assert lines.len() == 22 && lines[0] == "$$ seq 30" && lines[1] == "11" && lines[21] == "Running… Ctrl+C to cancel"
+    screen.end_shell(std.json.Value.parse(r#"{"exitCode":2,"cancelled":false,"truncated":true,"fullOutputPath":"/t/all"}"#)?)
+    let TranscriptRow.Shell(over) = screen.rows[0] else { fail std.NotFound {} }
+    std.test.assert_eq_str("closed", std.text.join(lines_of(over).slice(20, 24), "|"), "30|… (10 more lines · Ctrl+O to expand)|(exit 2)|Output truncated. Full output: /t/all")
+    let all = lines_of(over, true)
+    assert all.len() == 33 && all[1] == "1" && all[31] == "(exit 2)"
+    // A few long lines are as tall as many short ones.
+    let wide = lines_of(TranscriptShell { command: "x", output: "${"a".repeat(400)}\nend", running: false }, false, 10)
+    assert wide.len() == 22 && wide[20] == "end" && wide[21] == "… (more above · Ctrl+O to expand)"
+}
+
+test "an endless output keeps its end" {
+    let screen = ChatTranscript {}
+    screen.add_shell("yes", false)
+    for n in 0..40 { screen.shell_text("${"é".repeat(5000)}$n\n") }
+    let TranscriptRow.Shell(shell) = screen.rows[0] else { fail std.NotFound {} }
+    assert shell.output.len() <= serum.tools.DEFAULT_MAX_BYTES * 4 && shell.output.ends_with("é39\n")
+}
+
+test "a command from a saved session is on the screen, also one that the model hears nothing of" {
+    let saved = [r#"{"role":"bashExecution","command":"ls","output":"a\n","exitCode":0,"cancelled":false,"truncated":false,"timestamp":1}"#,
+        r#"{"role":"bashExecution","command":"pw","output":"","cancelled":true,"truncated":false,"timestamp":2,"excludeFromContext":true}"#, r#"{"role":"user","content":"go","timestamp":3}"#].to_vec().map { text => std.json.Value.parse(text)? }
+    assert model_messages(saved).len() == 2
+    let screen = ChatTranscript.from_history(shown_messages(saved))
+    let lines: Vec<str> = []
+    for row in screen.rows {
+        let .Shell(shell) = row else {
+            lines.push("other")
+            continue
+         }
+        if shell.hidden { lines.push("hidden") }
+        for line in lines_of(shell) { lines.push(line.clone()) }
+    }
+    std.test.assert_eq_str("rows", std.text.join(lines, "|"), "$$ ls|a|hidden|$$ pw|(cancelled)|other")
+}

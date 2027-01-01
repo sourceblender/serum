@@ -1,0 +1,113 @@
+/// serum — the commands that the user runs, over RPC (pi `modes/rpc/rpc-mode.ts` `bash`, `core/agent-session.ts`
+/// "Bash Execution"). They run at once, beside whatever else goes on.
+namespace serum
+
+fn rpc_bash_problem(request: RpcRequest) -> Option<str> {
+    if serum.ai.field_text(request.value, "command").is_none() { return .Some("command has to be text") }
+    if request.value.get_view("excludeFromContext") is .Some(hidden) && hidden.as_bool().is_none() { return .Some("excludeFromContext has to be true or false") }
+    .None
+}
+
+/// Runs the command of the next `bash` request, until it's over or stopped. The conversation gets what it came to, and answers
+/// the client. Nobody hears of one that Serum's own end cut off.
+/// False when none waits.
+fn rpc_bash(extensions: serum.extensions.Extensions, shell: serum.tools.ShellOptions, folder: str, shells: view std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, bell: std.sync.Channel<()>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, leaving: std.tasks.CancelToken) -> bool needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let .Ok((request, stops)) = desk.with_mutex { d => try d.shells.remove(0) } else { return false }
+    let source = shell_stop(stops, shells, desk)
+    defer source.close()
+    let stop = source.token()
+    let result = user_command(request, extensions, shell, folder, stop) { delta =>
+        let event = Obj {}
+        event.set("type", "\"bash_execution_update\"")
+        if request.id is .Some(id) { event.set("id", id) }
+        event.set("delta", json_string(delta))
+        if !leaving.is_cancelled() { rpc_tell(gate, event.text(), lost) }
+    } catch {
+        serum.agent.ToolError { message } => {
+            if !leaving.is_cancelled() { rpc_tell(gate, rpc_error(request.id, "bash", message), lost) }
+            return true
+        }
+    }
+    if leaving.is_cancelled() { return true }
+    let done = RpcRequest { ran: .Some(result), ..request.clone() }
+    desk.with_mutex { d => if d.is_answering || d.is_compacting { d.take_typed(done, mail) } else { d.work.push(done.clone()) } }
+    let _ = bell.try_send(())
+    true
+}
+
+/// What stops a command that came after `stops` others were stopped. One that was stopped since, before it began, is so from
+/// the start: `shells` has the next one by then, or gets it after the count went up.
+fn shell_stop(stops: u64, shells: view std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>) -> std.tasks.CancelSource needs { std.tasks.Tasks } {
+    let shared = shells.with_mutex { slot => if slot is .Some(source) { source.share() } else { std.tasks.CancelSource.new() } }
+    if desk.with_mutex({ d => d.shell_stops == stops }) { return shared }
+    shared.close()
+    let over = std.tasks.CancelSource.new()
+    over.cancel()
+    over
+}
+
+/// What the command came to, as pi's `BashResult`. An extension may have it already, or run it in its own way.
+fn user_command(request: RpcRequest, extensions: serum.extensions.Extensions, shell: serum.tools.ShellOptions, folder: str, stop: std.tasks.CancelToken, on_text: |str| -> ()) -> std.json.Value needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { serum.agent.ToolError } {
+    let command = serum.ai.field_text(request.value, "command") ?? ""
+    let event = Obj {}
+    event.set("type", "\"user_bash\"")
+    event.set("command", json_string(command))
+    event.set("excludeFromContext", "${saved_flag(request.value, "excludeFromContext")}")
+    event.set("cwd", json_string(folder))
+    let output = serum.tools.UserOutput.new(shell)
+    let line = if shell.command_prefix is .Some(prefix) { "$prefix\n$command" } else { command.clone() }
+    let heard = extensions.user_bash(event.text(), line, stop) { part =>
+        let data = std.enc.base64_decode_vec(std.bytes.of_str(saved_text(part, "data")), std.enc.Base64.Standard) catch { std.Malformed { .. } => [] }
+        let text = output.take(data)
+        if !text.is_empty() { on_text(text) }
+    }
+    for trouble in heard.troubles { Show.show(TalkEvent.Failed { failure: trouble.clone() }) }
+    if heard.failed is .Some(why) { fail serum.agent.ToolError { message: why } }
+    if serum.ai.field_text(heard.value, "why") is .Some(why) { fail serum.agent.ToolError { message: why } }
+    if saved_field(heard.value, "result") is .Some(result) { return result }
+    if !saved_flag(heard.value, "ran") { return ran_json(serum.tools.run_user_shell(command, folder, shell, stop, on_text)?) }
+    let rest = output.finish()
+    if !rest.is_empty() { on_text(rest) }
+    let code = (saved_field(heard.value, "exitCode") ?? std.json.Value.Null).as_i64()
+    ran_json(output.ran(code, stop.is_cancelled()))
+}
+
+fn ran_json(ran: serum.tools.UserRan) -> std.json.Value {
+    let out = Obj {}
+    out.set("output", json_string(ran.output))
+    if ran.code is .Some(code) { out.set("exitCode", "$code") }
+    out.set("cancelled", "${ran.cancelled}")
+    out.set("truncated", "${ran.truncated}")
+    if ran.full_path is .Some(path) { out.set("fullOutputPath", json_string(path)) }
+    if ran.full_error is .Some(why) { out.set("fullOutputError", json_string(why)) }
+    std.json.Value.parse(out.text()) catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+/// Keeps a command and what it came to. The model hears of it with the next prompt. During an answer it would come between a
+/// tool call and its result, so it waits for the end.
+fn Talk.keep_shell(mut t: Talk, request: RpcRequest, result: std.json.Value, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let message = Obj {}
+    message.set("role", "\"bashExecution\"")
+    message.set("command", json_string(serum.ai.field_text(request.value, "command") ?? ""))
+    for name in ["output", "exitCode", "cancelled", "truncated", "fullOutputPath", "fullOutputError"] {
+        if saved_field(result, name) is .Some(value) { message.set(name, value_json(value)) }
+    }
+    message.set("timestamp", "${wall_ms()}")
+    if saved_field(request.value, "excludeFromContext") is .Some(hidden) { message.set("excludeFromContext", value_json(hidden)) }
+    t.record.waiting.shells.push(std.json.Value.parse(message.text()) catch { std.json.Bad { .. } => return })
+    if t.record.waiting.running { return }
+    t.record.put_shells()
+    t.record.share(t.extensions, mut interrupt)
+}
+
+/// Saves the commands that waited.
+fn Record.put_shells(mut r: Record) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
+    for message in std.mem.take(mut r.waiting.shells) {
+        let _ = r.session.add_message(message) catch {
+            serum.sessions.SessionError { message: why } => {
+                r.trouble(why)
+                ""
+            }
+        }
+    }
+}
