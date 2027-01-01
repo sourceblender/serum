@@ -14,6 +14,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
+- Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills and prompt files, and install what's missing. Their themes aren't loaded yet.
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.

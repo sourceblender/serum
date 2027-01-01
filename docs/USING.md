@@ -206,7 +206,8 @@ the chat draws headings, lists, tables, code and formulas, and colors them to go
 own text color, background and palette, and asks again when that turns light or dark. a terminal that doesn't answer gets
 plain colors. the background always stays yours.
 
-if you'd rather pick, put `theme` in `~/.serum/agent/settings.json`:
+if you'd rather pick, send `/settings` and open Theme. the colors change while you look around, Enter keeps one and Esc
+brings the old ones back. it's `theme` in `~/.serum/agent/settings.json`:
 
 | `"theme"` | What you get |
 |---|---|
