@@ -452,6 +452,23 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
 
+`turn_end` comes after each answer and its tools, and `agent_before_settle` when there's nothing left to do. both can add
+to the conversation and ask for one more answer:
+
+```ts
+let asked = false;
+pi.on("agent_before_settle", ({ entries, outcome }) => {
+  if (asked || outcome !== "completed") return;
+  asked = true;
+  const content = "read your own diff once more before you call it done";
+  return { entries: [...entries, { type: "custom_message", customType: "nag", content, display: true }], continue: true };
+});
+```
+
+`entries` takes messages (`custom_message`), data the model never sees (`custom`), a `context_edit` that replaces or removes what an
+earlier message told the model, and a `compaction` with a summary of your own. if one of them can't be used, none is.
+`event.context` shows what the model would see now. keep count, like `asked` does, or the two of them never stop talking.
+
 `user_bash` gets the shell commands that you run yourself, with `!` in the chat or over RPC. Say what came of it, run it somewhere else, or return nothing
 and it runs here:
 
