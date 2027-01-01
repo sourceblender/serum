@@ -3,7 +3,7 @@
 namespace serum.mcp
 
 const GUARD_SAYS: str = r#"Bearer resource_metadata="https://mcp.example.com/papers", scope="read""#
-const FULL_PAPERS: str = r#"{"issuer":"https://login.example.com/team","authorization_endpoint":"https://login.example.com/a?kind=mcp","token_endpoint":"https://login.example.com/t","registration_endpoint":"https://login.example.com/reg","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}"#
+const FULL_PAPERS: str = r#"{"issuer":"https://login.example.com/team","authorization_endpoint":"https://login.example.com/a?scope=old&kind=mcp","token_endpoint":"https://login.example.com/t","registration_endpoint":"https://login.example.com/reg","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}"#
 const YES: str = "/callback?code=c%2F1&state=STATE"
 
 struct Trial {
@@ -14,6 +14,8 @@ struct Trial {
     /// What the browser got for each visit.
     pages: Vec<str> = [],
     url: str = "",
+    /// Whether whoever has the terminal heard that the wait is over.
+    is_done: bool = false,
 }
 
 fn param(url: str, name: str) -> str {
@@ -114,6 +116,10 @@ fn attempt(answers: Vec<(str, u16, str)>, visits: Vec<str>, how: How = How {}) -
         trial.pages = pages
     }
     stop.close()
+    trial.is_done = match shown.try_recv() {
+        .Ok(Errand.Done) => true,
+        _ => false,
+    }
     std.sync.Channel.release(move shown)
     std.sync.Channel.release(move keys)
     trial.asked = std.sync.Channel.into_vec(move asked)
@@ -157,15 +163,18 @@ test "the next sign-in uses the client and the port that are registered" {
         let again = attempt(full(), [YES.clone()], before: first.login.clone())?
         assert again.said == "fine" && again.asked.len() == 3
         assert param(again.url, "redirect_uri") == param(first.url, "redirect_uri") && param(again.url, "state") != param(first.url, "state")
+        // The server has moved to another service, which doesn't know the client.
+        let elsewhere = Login { discovery: json_in(r#"{"authorizationServerUrl":"https://old.example.com"}"#), ..first.login.clone() }
+        let changed = attempt(full(), [YES.clone()], before: elsewhere.clone())?
+        assert changed.said == "fine" && changed.asked.len() == 4
         // Somebody else has the port. Then it takes another one and has to register again.
         let taken = std.sys.Net.listen(std.sys.SocketAddr.localhost(registered_port(first.login)), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move taken)
         let moved = attempt(full(), [YES.clone()], before: first.login.clone())?
         assert moved.said == "fine" && moved.asked.len() == 4 && param(moved.url, "redirect_uri") != param(first.url, "redirect_uri")
-        // The server has moved to another service, which doesn't know the client.
-        let elsewhere = Login { discovery: json_in(r#"{"authorizationServerUrl":"https://old.example.com"}"#), ..first.login.clone() }
-        let changed = attempt(full(), [YES.clone()], before: elsewhere.clone())?
-        assert changed.said == "fine" && changed.asked.len() == 4
+        // Unless the settings ask for that port.
+        let bound = attempt(full(), [], before: first.login.clone(), oauth: OAuth { callback_port: registered_port(first.login) })?
+        assert bound.said.starts_with("Broken: can't listen for the browser on port") && bound.url.is_empty()
     }
 }
 
@@ -182,10 +191,11 @@ test "a sign-in that comes to nothing leaves the login as it was" {
             ("Broken: Code is old", attempt(full(400, r#"{"error":"invalid_grant","error_description":"Code is old"}"#), [YES.clone()], before: old.clone())?),
             ("Broken: the sign-in service answered with status 503", attempt(full(503, "busy"), [YES.clone()], before: old.clone())?),
             ("Broken: OAuth issuer mismatch: expected \"https://login.example.com/team\", received \"https://evil.example.com\"", attempt(full(), ["/callback?code=c&state=STATE&iss=https://evil.example.com"], before: old.clone())?),
+            ("Broken: OAuth issuer mismatch: expected \"https://login.example.com/team\", received \"\"", attempt(full(200, NEW_TOKENS, FULL_PAPERS.replace("{", r#"{"authorization_response_iss_parameter_supported":true,"#)), [YES.clone()], before: old.clone())?),
         ]
         for (want, t) in cases {
             std.test.assert_eq_str("", t.said, want)
-            assert is_untouched(t)
+            assert is_untouched(t) && t.is_done
         }
     }
 }
@@ -278,7 +288,8 @@ test "services that can't do it are told apart before the browser opens" {
             ("https://login.example.com/reg", "http://login.example.com/reg", "Refusing to register at non-HTTPS endpoint http://login.example.com/reg"),
             (r#"["code"]"#, r#"["token"]"#, "does not support authorization codes"),
             (r#"["S256"]"#, r#"["plain"]"#, "does not support PKCE S256"),
-            ("https://login.example.com/a?kind=mcp", "file:///etc/passwd", "no usable authorization_endpoint"),
+            (r#"["S256"]"#, "[]", "does not support PKCE S256"),
+            ("https://login.example.com/a?scope=old&kind=mcp", "file:///etc/passwd", "no usable authorization_endpoint"),
         ]
         for (old, new, want) in cases {
             let t = attempt(full(200, NEW_TOKENS, FULL_PAPERS.replace(old, new)), [])?
