@@ -1257,3 +1257,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Adapted the Up and Down decisions from pi-blood's `src/editor.blood` and `src/parity/editor_tests.blood`
   at `29ad5c4` to Serum's existing prompt history. Compared with Pi's `packages/tui/test/editor.test.ts`
   at `65caf26a5a`. Blood's text input uses logical lines. Wrapped-line movement remains open in T230.
+- 2027-01-01 · Word motion and grouped undo in `packages/serum/prompt_navigation.blood` and `prompt_undo.blood`.
+  Compared with Pi's editor and undo-stack tests at `65caf26a5a` and pi-blood's `src/words.blood` and
+  `src/editor.blood` at `29ad5c4`. Serum steps by grapheme and splits punctuation from words.
+  Dictionary-based segmentation remains open under T231. Windows and WSL shortcuts remain under T68.
