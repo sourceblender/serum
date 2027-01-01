@@ -81,8 +81,8 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
 
 ## what doesn't, yet
 
-- **all of a package.** `serum install`, `remove` and `list` work with npm, git and folders, and runs use the
-  extensions, skills and prompt files ([how](docs/USING.md#install-a-package)). themes and updates come next.
+- **all of a package.** `serum install`, `remove`, `update` and `list` work with npm, git and folders, and runs use the
+  extensions, skills and prompt files ([how](docs/USING.md#install-a-package)). themes come next.
 - **most of Pi's other flags.** see tube.
 - **interrupting, politely.** you can't type to it while it answers in `serum chat`. Ctrl+C works. it isn't polite.
 - **sharing a conversation for you.** no `/share`. `/export` makes the page; who gets to see it is between you and your conscience.
