@@ -259,8 +259,8 @@ See [README.md](README.md) for how to read and update a row.
 | M209 | matched | thinkingFormat selects how thinking is requested: openai, openrouter, deepseek, ant-ling, together, baseten, zai, qwen, qwen-chat-template, chat-template or string-thinking | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/together-models, ai/baseten-models, ai/qwen-token-plan-models, ai/openrouter-reasoning-options | ai/compat_tests "compat: hosts, levels"; serum/models_file_tests "a switch of compat" for ant-ling, which pi treats as deepseek |
 | M210 | matched | chatTemplateKwargs sends custom chat_template_kwargs with $var thinking.enabled, thinking.effort or thinking.budget | models-configuration.md:220 | ai/openai-completions-tool-choice, ai/openai-completions-thinking-token-budget | ai/compat_tests "compat: hosts, levels" |
 | M211 | matched | chatTemplateArgs sends chat_template_args for the baseten format | models-configuration.md:220 | ai/baseten-models | ai/compat_tests "compat: hosts, levels" |
-| M212 | todo | openRouterRouting sends OpenRouter provider routing preferences | models-configuration.md:220 | ca/model-registry | test covers the merged config, not the wire request |
-| M213 | todo | vercelGatewayRouting sends Vercel gateway routing preferences | models-configuration.md:220 | - | - |
+| M212 | matched | openRouterRouting sends OpenRouter provider routing preferences | models-configuration.md:220 | ca/model-registry | 165 requests of pi's, `packages/ai/cache_tests.blood` |
+| M213 | matched | vercelGatewayRouting sends Vercel gateway routing preferences | models-configuration.md:220 | - | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 | M214 | matched | zaiToolStream streams tool-call deltas on z.ai | models-configuration.md:220 | ai/openai-completions-tool-choice | ai/compat_tests "tool_stream goes out only with tools" |
 | M215 | matched | thinkingTokenBudgetField caps reasoning tokens with the vLLM, Qwen/SGLang or llama.cpp field name | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | ai/compat_tests "compat: hosts, levels" |
 | M216 | matched | supportsThinkingTokenBudget is an alias for the vLLM budget field | models-configuration.md:220 | ai/openai-completions-thinking-token-budget | serum/models_file_tests "a switch of compat" |
@@ -271,9 +271,9 @@ See [README.md](README.md) for how to read and update a row.
 | M221 | matched | cacheControlFormat "anthropic" puts cache markers on the system prompt, last tool and last message text | models-configuration.md:220 | ai/openai-completions-cache-control-format | ai/routers_tests "completions: requests, events and replies" |
 | M222 | matched | sendSessionAffinityHeaders sends session-affinity headers (default only for OpenRouter) | models-configuration.md:220 | ai/openai-completions-prompt-cache | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M223 | matched | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:220 | ai/openai-completions-prompt-cache | side by side with pi, 13,500 random cases; a varied 65 in routers_tests.blood |
-| M224 | todo | promptCacheKeyMode auto, enabled or disabled controls prompt_cache_key | models-configuration.md:220 | ai/openai-completions-prompt-cache, ca/model-registry | - |
-| M225 | todo | supportsLongCacheRetention controls whether long cache retention is requested | models-configuration.md:220 | ai/openai-completions-prompt-cache, ai/cache-retention | - |
-| M226 | todo | vllmPriority sends a vLLM scheduler priority | models-configuration.md:220 | ai/openai-completions-vllm-priority | - |
+| M224 | matched | promptCacheKeyMode auto, enabled or disabled controls prompt_cache_key | models-configuration.md:220 | ai/openai-completions-prompt-cache, ca/model-registry | 165 requests of pi's, `packages/ai/cache_tests.blood` |
+| M225 | matched | supportsLongCacheRetention controls whether long cache retention is requested | models-configuration.md:220 | ai/openai-completions-prompt-cache, ai/cache-retention | 165 requests of pi's, `packages/ai/cache_tests.blood` |
+| M226 | matched | vllmPriority sends a vLLM scheduler priority | models-configuration.md:220 | ai/openai-completions-vllm-priority | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 
 ## Compat openai-responses
 
@@ -283,12 +283,12 @@ See [README.md](README.md) for how to read and update a row.
 | M228 | todo | supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:255 | ai/transcript-tool-changes | - |
 | M229 | matched | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:255 | ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M230 | matched | promptCacheKeyMode disabled leaves out prompt_cache_key | models-configuration.md:255 | ai/openai-responses-prompt-cache | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
-| M231 | todo | supportsLongCacheRetention requests a 30m TTL on GPT-5.6 and later, 24h on earlier models | models-configuration.md:255 | ai/cache-retention | - |
+| M231 | matched | supportsLongCacheRetention requests a 30m TTL on GPT-5.6 and later, 24h on earlier models | models-configuration.md:255 | ai/cache-retention | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 | M232 | todo | supportsStrictMode sends strict JSON-schema tools | models-configuration.md:255 | ai/azure-openai-base-url, ai/openai-codex-stream | - |
 | M233 | todo | supportsOpenAIGrammarTools sends grammar tools as custom Responses tools | models-configuration.md:255 | ai/constrained-sampling | - |
 | M234 | todo | supportsAdditionalTools declares tools in additional_tools input items at their message | models-configuration.md:255 | ai/transcript-tool-changes | - |
 | M235 | todo | supportsToolSearch adds later tools through client-executed tool search | models-configuration.md:255 | ai/transcript-tool-changes | - |
-| M236 | todo | supportsExplicitPromptCacheMode sends prompt_cache_options only to models that accept it | models-configuration.md:255 | ai/cache-retention, ai/openai-responses-chatgpt-sign-in | - |
+| M236 | matched | supportsExplicitPromptCacheMode sends prompt_cache_options only to models that accept it | models-configuration.md:255 | ai/cache-retention, ai/openai-responses-chatgpt-sign-in | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 | M237 | todo | supportsMidConvoEffort sends thinking changes as input items so the prompt cache survives | models-configuration.md:255 | ai/openai-responses-mid-convo-effort, ai/openai-codex-stream | - |
 | M238 | matched | supportsMaxOutputTokens false leaves out max_output_tokens | models-configuration.md:255 | ai/openai-responses-compat, ai/openai-codex-stream | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 
@@ -297,7 +297,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M239 | matched | supportsEagerToolInputStreaming false uses the legacy fine-grained tool streaming beta header | models-configuration.md:274 | ai/anthropic-eager-tool-input-compat, ai/anthropic-eager-tool-input-e2e | e2e test is live; side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
-| M240 | todo | supportsLongCacheRetention false omits the cache TTL | models-configuration.md:274 | ai/cache-retention, ai/anthropic-long-cache-retention-e2e | e2e test is live |
+| M240 | matched | supportsLongCacheRetention false omits the cache TTL | models-configuration.md:274 | ai/cache-retention, ai/anthropic-long-cache-retention-e2e | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 | M241 | matched | sendSessionAffinityHeaders sends x-session-affinity when caching is on | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M242 | matched | sessionAffinityFormat "openrouter" sends x-session-id instead | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 3,376 requests to 744 models; a varied 52 in routers_tests.blood |
 | M243 | matched | supportsCacheControlOnTools false omits cache markers on tools | models-configuration.md:274 | ai/fireworks-models | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
@@ -668,7 +668,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M516 | todo | PI_CACHE_RETENTION=long asks for the long cache lifetime; the default is short | - | ai/cache-retention, ai/openai-completions-prompt-cache | also a per-request option |
+| M516 | matched | PI_CACHE_RETENTION=long asks for the long cache lifetime; the default is short | - | ai/cache-retention, ai/openai-completions-prompt-cache | `SERUM_CACHE_RETENTION`, "the long cache is asked for" in `packages/serum/auth_login_tests.blood` |
 | M517 | todo | Cache retention none turns off cache markers, keys and affinity headers | - | ai/cache-retention, ai/openai-completions-prompt-cache, ai/openai-responses-compat | - |
 | M518 | todo | The session ID keeps requests on the same cache through cache keys and headers | - | ai/openai-codex-cache-affinity-e2e, ai/openai-responses-cache-affinity-e2e, ai/openai-completions-prompt-cache | e2e tests are live |
 | M519 | todo | Idle prompt caches are kept warm when the model has a known lifetime and it pays off | models.md:81, custom-provider.md:145 | ca/cache-warmer, ca/sdk-stream-options | - |

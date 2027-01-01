@@ -1,0 +1,136 @@
+/// What a request says about the provider's cache, about whom a router may pass it to, and about its place in a
+/// queue. `test_data/pi_cache.jsonl` holds models, how long to keep the cache, and what pi's own code put in the
+/// request, at the pinned commit.
+namespace serum.ai
+
+/// Every cache mark under `value`, and where it is, as the recording has them.
+fn marks_in(value: std.json.Value, at: str, mut out: Vec<(str, str)>) {
+    for (name, child) in members_of(value) {
+        if name == "cache_control" || name == "cachePoint" {
+            out.push((at.clone(), child.encode()))
+        } else {
+            marks_in(child, "$at/$name", mut out)
+        }
+    }
+    let items = litellm_list_items(value)
+    for i in 0..items.len() {
+        marks_in(items[i], "$at/$i", mut out)
+    }
+}
+
+fn cache_words(body: std.json.Value) -> str {
+    let out = ObjBuilder {}
+    for name in ["prompt_cache_key", "prompt_cache_retention", "prompt_cache_options", "priority", "provider", "providerOptions"] {
+        if body.get_view(name) is .Some(found) {
+            out.set(name, found.encode())
+        }
+    }
+    let marks: Vec<(str, str)> = []
+    marks_in(body, "", mut marks)
+    marks.sort_by { a, b => a.0.cmp(b.0) }
+    out.set("marks", litellm_json_array(marks.map { mark => "[${litellm_json_string(mark.0)},${mark.1}]" }))
+    out.text()
+}
+
+fn cache_body(model: Model, context: TranscriptContext, options: RequestOptions) -> str fails { UnknownImage } {
+    match model.api {
+        "anthropic-messages" => build_messages_body(model, context, options),
+        "openai-responses" | "azure-openai-responses" => build_responses_body(model, context, options),
+        "bedrock-converse-stream" => build_bedrock_body(model, context, options)?,
+        "mistral-conversations" => build_mistral_body(model, context, options),
+        _ => build_request_body(model, context, options, resolve_compat(model)),
+    }
+}
+
+test "what a request says about caches, routes and queues is pi's" {
+    provide { std.sys.Host } {
+        let (count, wrong) = (0u64, 0u64)
+        let look = Tool { name: "look", description: "d", parameters: std.json.Value.parse(r#"{"type":"object","properties":{}}"#)? }
+        let context = normalize_context(Context { system_prompt: .Some("be brief"), tools: [look], messages: user_context("hi").messages })
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_cache.jsonl")?.lines() {
+            let case = std.json.Value.parse(line)?
+            let (settings, keep) = (inside(case, "settings"), case_text(case, "keep"))
+            let plain = Model {
+                id: case_str(settings, "id") ?? "m",
+                api: case_text(case, "api"),
+                provider: case_str(settings, "provider") ?? "p",
+                base_url: case_str(settings, "baseUrl") ?? "https://h.example.com/v1",
+                context_window: .Some(128_000),
+                max_tokens: .Some(4096),
+            }
+            let options = RequestOptions { api_key: case_text(case, "key"), session_id: .Some("s-1"), one_off: keep == "none", long_cache: keep == "long" }
+            let model = with_settings(plain, settings)
+            let ours = cache_words(std.json.Value.parse(cache_body(model, context, options)?)?)
+            if options.one_off {
+                // A summary in a conversation that keeps its cache for long.
+                let both = RequestOptions { long_cache: true, ..options.clone() }
+                std.test.assert_eq_str(line, cache_words(std.json.Value.parse(cache_body(model, context, both)?)?), ours)
+            }
+            let asks = inside(case, "asks").encode()
+            if plain.api == AZURE_RESPONSES && options.one_off {
+                // Pi names the session even then. Serum does so for no provider: nothing follows.
+                assert ours == r#"{"marks":[]}"#
+            } else if ours != asks {
+                std.sys.Stdio.eprintln("$line\nours: $ours")
+                wrong += 1
+            }
+            count += 1
+        }
+        assert count == 165 && wrong == 0
+    }
+}
+
+/// Whether the host of `model` can keep a cache for longer, as its API asks.
+fn keeps_long(model: Model) -> bool {
+    match model.api {
+        "openai-completions" => resolve_compat(model).long_cache,
+        "anthropic-messages" => model.messages_compat.long_cache,
+        _ => model.responses_compat.long_cache,
+    }
+}
+
+test "the models that can't keep a cache for longer, and those that take options for it, are pi's" {
+    provide { std.sys.Host } {
+        let lists = std.json.Value.parse(std.sys.Fs.read_text("packages/ai/test_data/provider_lists.json")?)?
+        let newer = std.json.Value.parse(std.sys.Fs.read_text("packages/ai/test_data/responses_models.json")?)?
+        let models = host_models()?
+        for model in cloudflare_models()? { models.push(model.clone()) }
+        for model in azure_models()? { models.push(model.clone()) }
+        for provider in providers() {
+            let list = if ["openai", "xai"].to_vec().contains(provider.id) { inside(newer, provider.id) } else { inside(inside(lists, "lists"), provider.listed_as) }
+            for model in (try provider_models(provider, ProviderLists { models: list.encode(), serving: inside(lists, "serving").encode() })).ok() ?? [] {
+                models.push(model.clone())
+            }
+        }
+        let short: Vec<str> = []
+        for model in models {
+            // Some hosts can't for one of their APIs, and some for a few models.
+            let name = if ["azure", "opencode"].to_vec().contains(model.provider) { "${model.provider} ${model.id}" } else { "${model.provider} ${model.api}" }
+            if !keeps_long(model) && !short.contains(name) {
+                short.push(name)
+            }
+            assert model.responses_compat.cache_options == (model.provider == "openai" && (model.cost.cache_write ?? 0.0) > 0.0)
+        }
+        short.sort()
+        let pis = ["ant-ling openai-completions", "azure deepseek-v4-pro", "baseten openai-completions", "cloudflare-ai-gateway openai-completions", "cloudflare-workers-ai openai-completions",
+            "fireworks anthropic-messages", "fireworks openai-completions", "nvidia openai-completions", "opencode deepseek-v4-pro", "opencode deepseek-v4.1-flash", "opencode minimax-m2.7", "together openai-completions",
+            "xai openai-responses"].to_vec()
+        std.test.assert_eq_str("short", std.text.join(short, "\n"), std.text.join(pis, "\n"))
+        assert models.any { model => model.responses_compat.cache_options } && models.any { model => model.provider == "openai" && !model.responses_compat.cache_options }
+    }
+}
+
+/// What is sent to a model on Bedrock with `switches` under `compat`.
+fn bedrock_cached(switches: str, long_cache: bool) -> str fails { std.json.Bad, UnknownImage } {
+    let model = Model { id: "anthropic.claude-sonnet-4-20250514-v1:0", api: "bedrock-converse-stream" }
+    build_bedrock_body(with_compat(model, std.json.Value.parse(switches)?), user_context("hi"), RequestOptions { long_cache })?
+}
+
+test "a model on Bedrock that won't keep a cache for long isn't asked to, unlike in pi" {
+    let short = bedrock_cached("{}", false)?
+    assert short.contains("cachePoint") && !short.contains("ttl")
+    let long = bedrock_cached("{}", true)?
+    assert long.contains("\"ttl\":\"1h\"")
+    assert bedrock_cached(r#"{"supportsLongCacheRetention":true}"#, true)? == long
+    std.test.assert_eq_str("switched off", bedrock_cached(r#"{"supportsLongCacheRetention":false}"#, true)?, short)
+}
