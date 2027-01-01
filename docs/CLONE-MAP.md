@@ -719,3 +719,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - The tools of a server that took longer than that come with the next prompt. pi adds them in the middle of a reply.
   Not here yet: `--mode rpc`, the list of servers in the system prompt, the tools for resources, following changed
   tools, `/mcp`, signing in, and the servers of a project.
+- 2026-12-31 — `serum.mcp.logins` and `serum.mcp.sign_in_service` (`packages/mcp/`): **saved logins of MCP servers**, from
+  pi's `mcp/src/oauth/` (`discovery.ts`, `flow.ts`, `auth-provider.ts`) and `extensions/mcp/oauth.ts`, started from
+  pi-blood's `oauth.blood` at `29ad5c4`. A login in `~/.serum/agent/mcp-auth.json` goes along with every message, and
+  is renewed half a minute before it ends or when the server turns it down, once for all programs on this machine.
+  Different on purpose:
+  - The locks are those of the operating system, which end with the program that holds them. The lock files of pi and
+    pi-blood can outlive theirs, and count as abandoned after 20 seconds.
+  - When the key in an `Authorization` header of `mcp.json` is refused, the message says so.
+  - There are no Client ID Metadata Documents. pi's say who pi is, and pi under another name doesn't use
+    them either.
+  Not here yet: signing in itself (`serum mcp login` and `logout`).
