@@ -1486,8 +1486,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `test_data/` has what pi's own code did: 503 sources, 400 version ranges, 150 projects with random folders and settings, and
   220 random installs, updates and removals with a pretend npm and git. Compared locally as well: 30,000 sources, 15,000
   ranges, 7,500 projects and 6,000 jobs. All came out the same: the files found, the commands run, messages, files and
-  settings. Ignore files were left out of that comparison, and so were packages that settings name twice.
-  - Different: an update names such a package once, where pi names it twice. npm and git can write to the terminal, but they
+  settings. Ignore files were left out of that comparison. For updates, pi was given each package once, as the next line says.
+  - Different: a package that one settings file names twice is updated once, as the entry that loads: the user's first, or the
+    project's last. pi updates it twice, for git in the same folder at the same time. npm and git can write to the terminal, but they
     don't read what's typed to Serum; git and ssh ask for passwords at the terminal itself. Serum doesn't tell Dropbox and iCloud to
     leave the npm folder alone. Names say `serum` where pi's say `pi`, such as `serum-extensions` in the npm folder's
     `package.json`.
@@ -1517,6 +1518,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/update.blood` and `resources/store.blood`, **`serum update` for packages**, from pi's
   `package-manager-cli.ts` and `core/package-manager.ts` at `65caf26a5a`, the store's part adapted from pi-blood at `29ad5c4`.
   A project's packages are updated only after a saved yes or with `--approve`, and nobody is asked.
+  - Different: `serum update --all --force` is refused before it does anything. pi updates the packages first.
   - Different: unknown options and missing values are reported by Blood's `cli`, in its words.
   - Not there yet: `--models`.
 - 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
