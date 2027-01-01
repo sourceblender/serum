@@ -1,0 +1,372 @@
+/// The pictures in the results of tools, in the conversation on the screen (pi `components/image.ts`, the images of
+/// `tool-execution.ts`, and `tui-alt-screen.ts`; what stays in the terminal is adapted from pi-blood's `screen_image.blood`).
+///
+/// The renderer knows only text, so a picture is empty rows to it. `plan` notes which pictures are in view, and once the
+/// frame is out, `update` says what to send for them.
+namespace serum
+
+/// What the terminal can show, and what the user wants to see.
+@derive(Copy, Eq)
+struct PictureLook {
+    protocol: Option<PictureProtocol> = .None,
+    /// Pi setting `terminal.showImages`.
+    shows: bool = true,
+    /// Pi setting `terminal.imageWidthCells`.
+    columns: u64 = 60,
+}
+
+/// How many pictures out of view stay in the terminal, and how much of them: as it was sent, and as pixels.
+const MOST_HIDDEN: u64 = 16
+const MOST_HIDDEN_SENT: u64 = 33_554_432
+const MOST_HIDDEN_PIXELS: u64 = 67_108_864
+
+/// A picture of the conversation, for as long as it's there.
+struct KeptPicture {
+    id: u64,
+    /// Whose it is, and a sample of its data. Another picture in the same place is another picture.
+    place: str,
+    sample: Vec<u8>,
+    /// Base64 from the tool, until `png` is made of it. Empty where the terminal shows no pictures.
+    source: str,
+    png: str = "",
+    label: str,
+    /// Its pixels when it's upright.
+    size: (u64, u64),
+    /// It can't be made a PNG.
+    is_broken: bool = false,
+    is_used: bool = true,
+}
+
+/// Where a picture stands in the conversation.
+@derive(Copy)
+struct PictureSpot {
+    id: u64,
+    line: u64,
+    column: u64 = 0,
+    columns: u64,
+    /// The rows that were left empty for it: none in iTerm2.
+    rows: u64,
+    /// The first line of its tool.
+    start: u64 = 0,
+}
+
+/// What the terminal has of a picture.
+@derive(Copy)
+struct SentPicture { id: u64, sent: u64, pixels: u64 }
+
+struct Pictures {
+    look: PictureLook = PictureLook {},
+    cell: CellPixels = CellPixels {},
+    /// The cells of the window.
+    columns: u64 = 0,
+    rows: u64 = 0,
+    /// The terminal is to be asked how large a cell is.
+    asks: bool = true,
+    last_id: u64 = 0,
+    kept: Vec<KeptPicture> = [],
+    spots: Vec<PictureSpot> = [],
+    /// In view by the last drawing, and what the terminal shows.
+    planned: Vec<PlacedPicture> = [],
+    shown: Vec<PlacedPicture> = [],
+    /// What the terminal has, the longest out of view first.
+    sent: Vec<SentPicture> = [],
+    /// The terminal may have lost everything.
+    is_lost: bool = false,
+    /// The last update may have come before the text it belongs to, so the next drawing repeats it.
+    is_fresh: bool = false,
+    is_asked: bool = false,
+}
+
+fn PictureLook.from_settings(settings: TerminalSettings, abilities: TerminalAbilities) -> PictureLook {
+    PictureLook { protocol: abilities.pictures, shows: settings.show_pictures, columns: settings.picture_width }
+}
+
+/// Whether pictures are drawn between the text. iTerm2 can't show a part of one, so there it's only when the chat is left.
+fn PictureLook.draws(look: PictureLook) -> bool { look.shows && look.protocol == .Some(.Kitty) }
+
+/// What extensions are told when they draw.
+fn Pictures.extension_look(pictures: Pictures, width: u64, expanded: bool) -> serum.extensions.Look {
+    let (look, cell) = (pictures.look, pictures.cell)
+    serum.extensions.Look { width, expanded, show_images: look.shows, images: if look.draws() { "kitty" } else { "" }, cell_width: cell.width, cell_height: cell.height }
+}
+
+/// Enough of `data` to tell it from another picture, without going through all of it with each drawing.
+fn picture_sample(data: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let size = data.len()
+    let length = size
+    for _ in 0..8 { out.push((length % 256).to_u8()); length = length / 256 }
+    for at in 0..std.num.min<u64>(size, 512) { out.push(data.byte(at * size / std.num.min<u64>(size, 512))) }
+    for at in (size - std.num.min<u64>(size, 64))..size { out.push(data.byte(at)) }
+    out
+}
+
+/// The picture with `data` at `place`: the one from the last drawing, if it's the same.
+fn Pictures.keep(mut pictures: Pictures, place: str, data: str, mime_type: str) -> u64 {
+    let sample = picture_sample(data)
+    for kept in mut pictures.kept {
+        if !kept.is_used && kept.place == place && kept.sample == sample {
+            kept.is_used = true
+            return kept.id
+        }
+    }
+    let sizes = serum.tools.picture_sizes(serum.mcp.bytes_of(data))
+    let (stored, size) = match sizes {
+        .Some((stored, upright)) => (Option.Some(stored), upright),
+        .None => (Option<(u64, u64)>.None, (800u64, 600u64)),
+    }
+    pictures.last_id = pictures.last_id % MAX_PICTURE_ID + 1
+    let wants_data = pictures.look.shows && pictures.look.protocol.is_some()
+    pictures.kept.push(KeptPicture {
+        id: pictures.last_id, place: place.clone(), sample, size, is_broken: sizes.is_none(),
+        source: if wants_data { data.clone() } else { "" }, label: picture_label(mime_type, stored),
+    })
+    pictures.last_id
+}
+
+fn Pictures.index(pictures: Pictures, id: u64) -> Option<u64> {
+    for at in 0..pictures.kept.len() { if pictures.kept[at].id == id { return .Some(at) } }
+    .None
+}
+
+fn Pictures.label(pictures: Pictures, id: u64) -> str {
+    if pictures.index(id) is .Some(at) { pictures.kept[at].label.clone() } else { "" }
+}
+
+/// Before the conversation is drawn, in a window of `columns` by `rows`. In one of another size everything is drawn again. Some
+/// terminals drop pictures with it, and the font may be another.
+fn Pictures.begin(mut pictures: Pictures, columns: u64, rows: u64) {
+    if pictures.columns != columns || pictures.rows != rows {
+        pictures.columns = columns
+        pictures.rows = rows
+        pictures.asks = true
+        pictures.is_lost = !pictures.sent.is_empty()
+    }
+    pictures.planned.clear()
+    pictures.spots.clear()
+}
+
+/// The text of a tool's result, and a line for each picture that isn't shown.
+fn Pictures.result_text(mut pictures: Pictures, tool: TranscriptTool) -> str {
+    let .Some(result) = tool.result else { return "" }
+    let out = serum.ai.user_block_text(result.content)
+    let labels = pictures.labels(tool)
+    if !out.is_empty() && !labels.is_empty() { out.push("\n") }
+    out.push(labels)
+    out
+}
+
+/// Those lines alone.
+fn Pictures.labels(mut pictures: Pictures, tool: TranscriptTool) -> str {
+    let out: Vec<str> = []
+    if pictures.look.draws() { return "" }
+    let .Some(result) = tool.result else { return "" }
+    for at in 0..result.content.len() {
+        if result.content[at] is .Image { data, mime_type } { out.push(pictures.label(pictures.keep("${tool.id} $at", data, mime_type))) }
+    }
+    std.text.join(out, "\n")
+}
+
+/// Leaves room below a tool for the pictures it returned. `start` is the tool's first line.
+fn Pictures.append(mut pictures: Pictures, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, tool: TranscriptTool, start: u64, width: u64, style: tui.Style) {
+    if !pictures.look.shows || pictures.look.protocol.is_none() { return }
+    let .Some(result) = tool.result else { return }
+    for at in 0..result.content.len() {
+        let .Image { data, mime_type } = result.content[at] else { continue }
+        if data.is_empty() || mime_type.is_empty() { continue }
+        let place = "${tool.id} $at"
+        let columns = std.num.max<u64>(1, std.num.min<u64>(width, pictures.look.columns))
+        if pictures.look.protocol == .Some(.Iterm2) {
+            // `labels` has just kept it, unless an extension drew the result.
+            let known: Option<u64> = .None
+            for kept in pictures.kept { if kept.place == place && kept.is_used { known = .Some(kept.id) } }
+            let id = if known is .Some(one) { one } else { pictures.keep(place, data, mime_type) }
+            pictures.spots.push(PictureSpot { id, line: lines.len(), columns, rows: 0, start })
+            continue
+        }
+        let id = pictures.keep(place, data, mime_type)
+        let .Some(index) = pictures.index(id) else { continue }
+        lines.push("")
+        if pictures.kept[index].is_broken {
+            let first = lines.len()
+            lines.push(cut_to(terminal.sanitize_visible(pictures.kept[index].label), width, "..."))
+            paint_rows(lines, mut painted, first, first + 1, style, 0)
+            continue
+        }
+        let (columns, rows) = picture_cells(pictures.kept[index].size, columns, square_rows(columns, pictures.cell), pictures.cell, true)
+        pictures.spots.push(PictureSpot { id, line: lines.len(), columns, rows, start })
+        for _ in 0..rows { lines.push("") }
+    }
+}
+
+/// The rows an extension drew for a tool, with the pictures among them.
+fn Pictures.append_drawn(mut pictures: Pictures, mut lines: Vec<str>, mut painted: Vec<(u64, RenderLine)>, place: str, rows: Vec<str>, prefix: str, width: u64) {
+    for at in 0..rows.len() {
+        if pictures.look.draws() && rows[at].contains("\x1b_G") && drawn_picture(rows[at]) is .Some(drawn) {
+            let id = pictures.keep("$place drawn $at", drawn.data, "image/png")
+            let column = cells(prefix) + cells(parse_render_line(drawn.before).text)
+            if pictures.index(id) is .Some(index) && !pictures.kept[index].is_broken && column < width {
+                // It covers the empty rows that the extension put below it.
+                let below: u64 = 1
+                while below < drawn.rows && at + below < rows.len() && parse_render_line(rows[at + below]).text.trim().is_empty() { below += 1 }
+                if below == drawn.rows && column + drawn.columns <= width {
+                    pictures.spots.push(PictureSpot { id, line: lines.len(), column, columns: drawn.columns, rows: drawn.rows })
+                }
+            }
+            append_rendered(mut lines, mut painted, ["${drawn.before}${drawn.after}"], prefix)
+            continue
+        }
+        append_rendered(mut lines, mut painted, [rows[at].clone()], prefix)
+    }
+}
+
+/// After the conversation is drawn: its lines from `first` up to `end` are in view, from the row `top` of the screen.
+fn Pictures.plan(mut pictures: Pictures, first: u64, end: u64, top: u64, left: u64) {
+    for spot in pictures.spots {
+        let last = spot.line + spot.rows
+        if last <= first || spot.line >= end || spot.rows == 0 { continue }
+        let .Some(index) = pictures.index(spot.id) else { continue }
+        let from = std.num.max<u64>(spot.line, first)
+        pictures.planned.push(PlacedPicture {
+            id: spot.id, columns: spot.columns, rows: spot.rows, height: pictures.kept[index].size.1,
+            hidden: from - spot.line, visible: std.num.min<u64>(last, end) - from, row: top + from - first, column: left + spot.column,
+        })
+    }
+    pictures.kept.retain { kept => kept.is_used }
+    for kept in mut pictures.kept { kept.is_used = false }
+}
+
+/// Whether the terminal has to be told something after this drawing. It's said once.
+fn Pictures.wants_update(mut pictures: Pictures) -> bool {
+    if pictures.is_asked || (pictures.planned.is_empty() && pictures.shown.is_empty() && !pictures.is_lost) { return false }
+    pictures.is_asked = pictures.is_lost || pictures.is_fresh || pictures.planned != pictures.shown
+    pictures.is_asked
+}
+
+/// What to send so that the terminal shows what was planned, and whether the conversation has to be drawn again.
+fn Pictures.update(mut pictures: Pictures) -> (str, bool) {
+    pictures.is_asked = false
+    let is_changed = pictures.is_lost || pictures.planned != pictures.shown
+    if !is_changed && !pictures.is_fresh { return ("", false) }
+    pictures.is_fresh = is_changed
+    let out: str = ""
+    if pictures.is_lost {
+        pictures.sent.clear()
+        out.push(FORGET_PICTURES)
+    } else if !pictures.shown.is_empty() { out.push(HIDE_PICTURES) }
+    pictures.is_lost = false
+    let has_broken = false
+    for picture in pictures.planned {
+        let .Some(index) = pictures.index(picture.id) else { continue }
+        if !pictures.make_png(index) { has_broken = true; continue }
+        out.push("\x1b[${picture.row + 1};${picture.column + 1}H")
+        let known: Option<u64> = .None
+        for at in 0..pictures.sent.len() { if pictures.sent[at].id == picture.id { known = .Some(at) } }
+        if known is .Some(at) {
+            out.push(picture.show_again())
+            if pictures.sent.try_remove(at) is .Some(old) { pictures.sent.push(old) }
+        } else {
+            let sent = picture.upload(pictures.kept[index].png)
+            let (width, height) = pictures.kept[index].size
+            pictures.sent.push(SentPicture { id: picture.id, sent: sent.len(), pixels: width * height * 4 })
+            out.push(sent)
+        }
+    }
+    out.push(pictures.free())
+    pictures.shown = pictures.planned.clone()
+    // The renderer put the cursor where it is.
+    (if out.is_empty() { "" } else { "\x1b[?2026h\x1b7$out\x1b8\x1b[?2026l" }, has_broken)
+}
+
+/// Makes the PNG of a picture when it's needed first. `false` when that can't be done.
+fn Pictures.make_png(mut pictures: Pictures, index: u64) -> bool {
+    if !pictures.kept[index].png.is_empty() { return true }
+    if pictures.kept[index].is_broken { return false }
+    let source = std.mem.take(mut pictures.kept[index].source)
+    if serum.tools.terminal_picture(serum.mcp.bytes_of(source)) is .Some(png) {
+        pictures.kept[index].png = png.data
+        return true
+    }
+    pictures.kept[index].is_broken = true
+    false
+}
+
+/// Frees what has been out of view the longest, when it's too much.
+fn Pictures.free(mut pictures: Pictures) -> str {
+    let (count, sent, pixels) = (0u64, 0u64, 0u64)
+    for one in pictures.sent {
+        if !pictures.planned.any({ picture => picture.id == one.id }) { count += 1; sent += one.sent; pixels += one.pixels }
+    }
+    let out: str = ""
+    let at: u64 = 0
+    while at < pictures.sent.len() && (count > MOST_HIDDEN || sent > MOST_HIDDEN_SENT || pixels > MOST_HIDDEN_PIXELS) {
+        let id = pictures.sent[at].id
+        if pictures.planned.any({ picture => picture.id == id }) { at += 1; continue }
+        if pictures.sent.try_remove(at) is .Some(old) { count -= 1; sent -= old.sent; pixels -= old.pixels }
+        out.push(forget_picture(id))
+    }
+    out
+}
+
+/// What the terminal says about itself. `true` when the conversation has to be drawn again.
+fn Pictures.hear(mut pictures: Pictures, event: terminal.Event, input: [u8]) -> bool {
+    let .Unknown { span } = event else { return false }
+    let (from, end) = (span.off.to_u64(), span.off.to_u64() + span.len.to_u64())
+    if end > input.len() { return false }
+    let cell = cell_answer(std.text.from_utf8_lossy(input[from..end])) ?? return false
+    if cell == pictures.cell { return false }
+    pictures.cell = cell
+    true
+}
+
+/// Asks how large a cell is, where that matters.
+fn Pictures.ask(mut pictures: Pictures) needs { std.sys.Stdio } {
+    if !pictures.asks || !pictures.look.draws() { return }
+    pictures.asks = false
+    send_to_terminal("\x1b[16t")
+}
+
+/// Brings the terminal up to date. `true` when the conversation has to be drawn again.
+fn Pictures.show(mut pictures: Pictures) -> bool needs { std.sys.Stdio } {
+    let (out, draws_again) = pictures.update()
+    if !out.is_empty() { send_to_terminal(out) }
+    draws_again
+}
+
+/// Takes the pictures off the screen when `action` ends the chat.
+fn Pictures.leave(mut pictures: Pictures, action: tui.Action) -> tui.Action needs { std.sys.Stdio } {
+    if action is .Quit && !pictures.sent.is_empty() {
+        pictures.sent.clear()
+        pictures.shown.clear()
+        send_to_terminal(FORGET_PICTURES)
+    }
+    action
+}
+
+/// The pictures for the conversation that's printed when the chat is left: each with the line it goes before. For iTerm2
+/// it comes with its empty rows, and `lines` says which lines stood for pictures.
+struct PrintedPictures { before: Vec<(u64, str)> = [], dropped: Vec<u64> = [] }
+
+fn Pictures.printed(mut pictures: Pictures, lines: Vec<str>) -> PrintedPictures {
+    let out = PrintedPictures {}
+    for spot in pictures.spots.clone() {
+        let .Some(index) = pictures.index(spot.id) else { continue }
+        if spot.rows > 0 {
+            if !pictures.make_png(index) { continue }
+            let picture = PlacedPicture { id: spot.id, columns: spot.columns, rows: spot.rows, height: pictures.kept[index].size.1, visible: spot.rows }
+            let sent = picture.upload(pictures.kept[index].png)
+            out.before.push((spot.line, if spot.column == 0 { sent } else { "\x1b[${spot.column + 1}G$sent\r" }))
+            continue
+        }
+        if pictures.kept[index].is_broken { continue }
+        let file = serum.mcp.bytes_of(pictures.kept[index].source)
+        let (columns, rows) = picture_cells(pictures.kept[index].size, spot.columns, square_rows(spot.columns, pictures.cell), pictures.cell, false)
+        // iTerm2 moves the cursor below the picture itself: it's drawn from the last of its rows.
+        let up = if rows > 1 { "${"\n".repeat(rows - 1)}\x1b[${rows - 1}A" } else { "" }
+        out.before.push((spot.line, "\n$up${iterm2_picture(std.enc.base64_str(file, std.enc.Base64.Standard), file.len(), columns)}\n"))
+        for at in spot.start..spot.line {
+            if lines[at].trim() == pictures.kept[index].label && !out.dropped.contains(at) { out.dropped.push(at); break }
+        }
+    }
+    out
+}
