@@ -137,19 +137,30 @@ test "trust: /trust has no answers for now only" {
 
 test "trust: a project's settings go before the user's, all the way down" {
     provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
-        with_settings(r#"{"defaultProjectTrust":"always","shellPath":"/bin/a","defaultTools":["read"],"retry":{"maxRetries":7,"baseDelayMs":5}}"#)?
-        put("$APP/.serum/settings.json", r#"{"defaultProjectTrust":"never","defaultTools":["+grep"],"retry":{"maxRetries":1},"images":{"blockImages":3}}"#)?
+        with_settings(r#"{"defaultProjectTrust":"always","shellPath":"/bin/a","defaultTools":["read"],"retry":{"maxRetries":7,"baseDelayMs":5,"provider":{"timeoutMs":1000,"maxRetries":2}}}"#)?
+        put("$APP/.serum/settings.json", r#"{"defaultProjectTrust":"never","defaultTools":["+grep"],"retry":{"maxRetries":1,"provider":{"maxRetries":4}},"images":{"blockImages":3}}"#)?
         let both = read_settings().with_project(APP)
         assert both.shell_path == .Some("/bin/a") && both.retry.max_retries == 1 && both.retry.base_delay_ms == 5
         assert both.default_tools == .Some(["read", "grep"])
+        assert both.patience.headers_ms == 1000 && both.patience.max_retries == 4
         // The project can't trust itself, and changes are the user's.
         assert both.usual_trust == UsualTrust.Always && both.file == .Some("$TRUST_HOME/settings.json")
-        assert both.problems == ["$APP/.serum/settings.json: settings.json: images.blockImages has to be true or false"]
+        assert both.problems == ["$APP/.serum/settings.json: images.blockImages has to be true or false"]
         put("$APP/.serum/settings.json", r#"{"defaultTools":["bash"]}"#)?
         assert read_settings().with_project(APP).default_tools == .Some(["bash"])
         put("$APP/.serum/settings.json", "{ no")?
         let broken = read_settings().with_project(APP)
         assert broken.shell_path == .Some("/bin/a") && broken.problems == ["Invalid settings file $APP/.serum/settings.json: it isn't valid JSON"]
+    } }
+}
+
+test "trust: where a project keeps conversations counts before it, as in pi" {
+    provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        with_settings(r#"{"sessionDir":"/mine"}"#)?
+        assert read_settings().session_folder_in(APP) == .Some("/mine")
+        put("$APP/.serum/settings.json", r#"{"sessionDir":"/theirs"}"#)?
+        assert !decided(TrustAsk {}, .Ask)?.0.trusted
+        assert read_settings().session_folder_in(APP) == .Some("/theirs")
     } }
 }
 
@@ -198,4 +209,52 @@ test "trust: the command line says yes or no for one run" {
             assert false
         }
     }
+}
+
+fn kept(text: str) -> Vec<str> {
+    let out = serum.ai.members_of(object_in(text)).map { one => "${one.0} ${one.1.encode()}" }
+    out.sort()
+    out
+}
+
+// Recorded from pi's `trust-manager.ts` at `65caf26a5a`, with `.serum` as its folder: 150 times a file comes or goes, or
+// an answer is saved, in five folders.
+test "trust: 150 changes mean what they mean to pi" {
+    let folders: Vec<str> = ["/home/me", "/home/me/code", APP, "$APP/deep", "/home/me/code/other"]
+    let lines = provide { std.sys.Host } { std.sys.Fs.read_text("packages/serum/test_data/pi_trust.jsonl")?.lines() }
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        for folder in folders { std.sys.Fs.make_dir_all(folder)? }
+        for at in 0..lines.len() {
+            let step = std.json.Value.parse(lines[at])?
+            if step.get_view("options") is .Some(options) {
+                let ours = folders.map { folder =>
+                    let some = trust_options(folder, true).map { one =>
+                        let changes = one.changes.map { change => "[${json_string(change.folder)},${if change.trusted is .Some(yes) { "$yes" } else { "null" }}]" }
+                        "[${json_string(one.label)},${one.trusted},${json_array(changes)}]"
+                    }
+                    "[${json_string(folder)},${json_array(some)}]"
+                }
+                std.test.assert_eq_str("options", json_array(ours), options.encode())
+                continue
+            }
+            if serum.ai.field_text(step, "add") is .Some(path) { put(path, "")? }
+            if serum.ai.field_text(step, "remove") is .Some(path) {
+                // Its folder goes along: an empty one of shared skills counts.
+                if path.contains("/.agents/") { std.sys.Fs.rename(std.path.parent(path)?, "/gone-$at")? } else { std.sys.Fs.remove(path)? }
+            }
+            if step.get_view("save") is .Some(save) && save.at_view(0) is .Some(folder) && save.at_view(1) is .Some(answer) {
+                save_trust(TRUST_HOME, [TrustChange { folder: folder.as_str() ?? "", trusted: answer.as_bool() }])?
+            }
+            let needs = folders.map { folder => "${needs_trust(folder, "/home/me")}" }
+            std.test.assert_eq_str("step $at", json_array(needs), (step.get_view("needs") ?? std.json.Value.Null).encode())
+            let saved: Vec<str> = []
+            for folder in folders {
+                saved.push(if saved_trust(TRUST_HOME, folder)? is .Some(one) { "[${json_string(one.folder)},${one.trusted}]" } else { "null" })
+            }
+            std.test.assert_eq_str("step $at", json_array(saved), (step.get_view("saved") ?? std.json.Value.Null).encode())
+            let file = std.sys.Fs.read_text("$TRUST_HOME/trust.json") ?? "{}"
+            assert kept(file) == kept(serum.ai.field_text(step, "file") ?? "{}")
+        }
+        assert lines.len() == 151
+    } }
 }

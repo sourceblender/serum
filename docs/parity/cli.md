@@ -135,8 +135,8 @@ See [README.md](README.md) for how to read and update a row.
 | C105 | matched | `--append-system-prompt <text or path>` appends text or a file to the system prompt and can repeat. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
 | C106 | todo | `--tui-mode <mode>` selects fullscreen (default) or regular and rejects other values. | cli.md:225, usage.md:84 | ca/args, ca/interactive-tui | - |
 | C107 | todo | `--verbose` shows full startup information, overriding quietStartup. | cli.md:225 | ca/args, ca/interactive-mode-status | - |
-| C108 | todo | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | - |
-| C109 | todo | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | - |
+| C108 | matched | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "a conversation has the project's files only with it", "the command line says yes or no for one run" |
+| C109 | matched | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
 | C110 | todo | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | Test covers parsing only |
 | C111 | todo | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | - |
 | C112 | todo | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | - |
@@ -453,8 +453,8 @@ See [README.md](README.md) for how to read and update a row.
 | C343 | todo | `externalEditor` sets the editor command, falling back to VISUAL, EDITOR and a platform default. | settings.md:30 | ca/settings-manager | - |
 | C344 | todo | `doubleEscapeAction` makes double Escape in an empty editor open tree (default), fork or nothing. | settings.md:30 | - | - |
 | C345 | matched | `treeFilterMode` sets the initial /tree filter: default, no-tools, user-only, labeled-only or all. | settings.md:30 | - | "the tree opens with the filter of the file", "every file about waiting messages, the tree and skills means what it means to pi" |
-| C346 | todo | `defaultProjectTrust` is ask (default), always or never, and is read from user settings only. | settings.md:30, security.md:59 | ca/settings-manager, ca/package-command-paths | - |
-| C347 | todo | `defaultTools` replaces the startup tools by name or edits them with +name and -name, with project lists applied on top of the user's. | settings.md:41 | ca/settings-manager, ca/default-tools-setting | The user's list works: serum/settings_tests "defaultTools is what a run starts with". A project's isn't read yet |
+| C346 | matched | `defaultProjectTrust` is ask (default), always or never, and is read from user settings only. | settings.md:30, security.md:59 | ca/settings-manager, ca/package-command-paths | serum/trust_tests "a project's settings go before the user's, all the way down" |
+| C347 | matched | `defaultTools` replaces the startup tools by name or edits them with +name and -name, with project lists applied on top of the user's. | settings.md:41 | ca/settings-manager, ca/default-tools-setting | serum/trust_tests "a project's settings go before the user's, all the way down"; serum/settings_tests |
 | C348 | todo | `/reload` enables tools newly added to defaultTools without disabling removed ones or undoing --tools choices. | settings.md:41, cli.md:115 | ca/default-tools-setting | - |
 | C349 | matched | `codemode.mode` is on (default) or only, the latter hiding other tools so the model reaches them through codemode. | settings.md:41 | ca/suite/agent-session-codemode | Serum: `serum/codemode_only_tests.blood` |
 | C350 | matched | `codemode.inlineBudget` limits the estimated tokens spent on tool declarations in the prompt, default 0. | settings.md:41 | ca/suite/agent-session-codemode, ca/config-schemas | Serum: `serum/codemode_only_tests.blood` |
@@ -527,9 +527,9 @@ See [README.md](README.md) for how to read and update a row.
 | C412 | todo | `<agent-dir>/models.json` holds endpoints, models and overrides. | configuration.md:7 | ca/agent-dir-arg | - |
 | C413 | todo | `<agent-dir>/auth.json` holds saved API keys and OAuth credentials. | configuration.md:7 | ca/auth-login, ca/auth-logout | - |
 | C414 | todo | Key and header values in config files can be literals, environment references or `!command` output, with command results cached. | - | ca/resolve-config-value, ca/config-value-migration | Uppercase literals are not turned into variable names |
-| C415 | todo | SYSTEM.md in the agent directory or a trusted project's .pi replaces the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | - |
-| C416 | todo | APPEND_SYSTEM.md in the agent directory or a trusted project's .pi adds to the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | - |
-| C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | - |
+| C415 | matched | SYSTEM.md in the agent directory or a trusted project's .pi replaces the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | `.serum` and `~/.serum/agent`. serum/trust_tests "a conversation has the project's files only with it"; serum.resources/resources_tests |
+| C416 | matched | APPEND_SYSTEM.md in the agent directory or a trusted project's .pi adds to the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | `.serum` and `~/.serum/agent`. serum.resources/resources_tests |
+| C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | Skills and prompts are. Extensions and themes are not yet |
 | C418 | todo | `.pi/settings.json` holds project settings and is created only when something is written. | configuration.md:26 | ca/settings-manager | - |
 | C419 | todo | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | - |
 | C420 | matched | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
@@ -571,14 +571,14 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | C448 | todo | Pi can read, change and execute anything its user account can, with no built-in sandbox and no approval per tool call. | security.md:9 | - | A design fact the port must state too |
-| C449 | todo | Asks for a trust decision when it finds .pi settings, mcp.json, resource folders, SYSTEM.md or APPEND_SYSTEM.md, or project .agents/skills here or in a parent. | security.md:35, security.md:27 | ca/trust-manager, ca/trust-selector | A bare .pi folder does not count |
-| C450 | todo | Granting trust loads project settings, MCP servers, extensions, skills, templates, themes, prompt files and missing packages; declining skips them. | security.md:35, security.md:27 | ca/resource-loader, ca/settings-manager, ca/package-command-paths | - |
-| C451 | todo | Reads the project's sessionDir before trust is decided. | security.md:27, security.md:35 | - | - |
+| C449 | matched | Asks for a trust decision when it finds .pi settings, mcp.json, resource folders, SYSTEM.md or APPEND_SYSTEM.md, or project .agents/skills here or in a parent. | security.md:35, security.md:27 | ca/trust-manager, ca/trust-selector | A bare .pi folder does not count. serum/trust_tests "each of a project's own files needs it", "150 changes mean what they mean to pi" |
+| C450 | todo | Granting trust loads project settings, MCP servers, extensions, skills, templates, themes, prompt files and missing packages; declining skips them. | security.md:35, security.md:27 | ca/resource-loader, ca/settings-manager, ca/package-command-paths | Settings, MCP servers, skills, prompts and prompt files do. Extensions, themes and packages are not there yet |
+| C451 | matched | Reads the project's sessionDir before trust is decided. | security.md:27, security.md:35 | - | serum/trust_tests "where a project keeps conversations counts before it, as in pi" |
 | C452 | todo | User and command-line extensions can answer the project_trust event, and the first yes or no wins. | security.md:59 | ca/package-command-paths, ca/resource-loader | - |
-| C453 | todo | Saves decisions by canonical path in trust.json, with the closest parent's decision applying and beating defaultProjectTrust. | security.md:59 | ca/trust-manager, ca/trust-selector, ca/package-command-paths | Case-insensitive on Windows |
+| C453 | matched | Saves decisions by canonical path in trust.json, with the closest parent's decision applying and beating defaultProjectTrust. | security.md:59 | ca/trust-manager, ca/trust-selector, ca/package-command-paths | Case-insensitive on Windows. serum/trust_tests "150 changes mean what they mean to pi", "a folder behind a link has one answer" |
 | C454 | todo | `/trust` saves a decision for future runs, for the folder or its parent. | security.md:59 | ca/trust-selector | - |
-| C455 | todo | A project without protected resources is trusted automatically unless a saved Do not trust decision exists. | - | ca/project-trust-saved-decision | - |
-| C456 | todo | Print, JSON and RPC modes never prompt: always loads project resources, while ask and never skip them. | security.md:75 | - | - |
+| C455 | matched | A project without protected resources is trusted automatically unless a saved Do not trust decision exists. | - | ca/project-trust-saved-decision | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
+| C456 | matched | Print, JSON and RPC modes never prompt: always loads project resources, while ask and never skip them. | security.md:75 | - | Only the chat asks. serum/trust_tests "a conversation has the project's files only with it" |
 
 ## Isolation
 
