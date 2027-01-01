@@ -16,8 +16,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
   terminal UI adapter, and MCP adapter.
 - `serum run` streams one prompt through a LiteLLM / OpenAI-compatible gateway,
   including `--mode json` for Pi's JSONL event stream.
-- `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat don't load
-  them yet.
+- `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
+  skills and prompt files, and install what's missing. Their extensions and themes aren't loaded yet.
 - `serum chat` holds a conversation in the terminal, with `/model`, `/scoped-models`, `/resume`, `/tree`,
   `/compact`, `/settings` and `/quit`.
 - Cut words or parts of a line in chat. `Ctrl+Y` pastes the most recent cut, and `Alt+Y`

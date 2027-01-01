@@ -1417,4 +1417,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     don't read what's typed to Serum; git and ssh ask for passwords at the terminal itself. Serum doesn't tell Dropbox and iCloud to
     leave the npm folder alone. Names say `serum` where pi's say `pi`, such as `serum-extensions` in the npm folder's
     `package.json`.
-  - Not there yet: runs, the chat and RPC don't load packages, `serum update` doesn't update them, and there's no `serum config`.
+  - A package that can't be installed when a run starts is a warning, and the run goes on.
+  - Not there yet: extensions and themes of packages aren't loaded, `serum update` doesn't update packages, and there's no
+    `serum config`.
