@@ -287,3 +287,47 @@ test "mcp follow: a server of the newer protocol is asked to say it" {
         }
     }
 }
+
+test "mcp follow: a server on the web can be taken back while it doesn't take our answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Log.Nowhere, Web.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let site = Site { url: "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/mcp" }
+        let seen: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move seen)
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        // In the middle of a call it asks whether we're there, and then only listens.
+        let rules = [Rule { on: "\"result\":{},\"id\":7}", say: "HANG" }, Rule { on: "tools/call", say: events("data: ${r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#}\n\nHANG") }, news(), greeting()].to_vec()
+        rules.append_cloned(listing())
+        let (said, took) = scope {
+            let token = over.token()
+            let server = fork { serve(listener, rules, seen, token) }
+            let found = provide { Fleet.Live(Plan { servers: [Server { name: "site", ..server_at(site, 30_000) }], environment: [], fixed: 0, version: 1 }) } {
+                Fleet.connect(.None)
+                scope {
+                    let stopped = stop.token()
+                    let following = fork { Fleet.follow(stopped) }
+                    until_named("a")
+                    let calling = fork { outcome("site", "a", "{}") }
+                    // Our answer is on its way, and stays there.
+                    while seen.recv_timeout(4_000_000_000) is .Ok(request) && !request.contains("\"id\":7}") {}
+                    let since = std.sys.Clock.now()
+                    Fleet.change(2, [])
+                    let said = calling.join_ok()
+                    let took = std.sys.Clock.now() - since
+                    stop.cancel()
+                    following.join_ok()
+                    (said, took)
+                }
+            }
+            over.cancel()
+            server.join_ok()
+            found
+        }
+        std.test.assert_eq_str("call", said, "Broken: the extension that brought MCP server \"site\" took it back")
+        assert took < 2_000_000_000
+    }
+}

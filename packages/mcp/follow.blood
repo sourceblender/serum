@@ -10,16 +10,35 @@ const ARRIVAL_LOOK_NS: u64 = 10_000_000
 /// tools aren't followed until the next connection.
 const SUBSCRIBE_AGAIN_MS: [u64; 3] = [1_000, 5_000, 30_000]
 
-/// Keeps the tools of every server that is connected up to date until `stop` is cancelled.
-fn follow_all(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } {
+/// Keeps the tools of every server that is connected up to date until `stop` is cancelled. Of those that come later than
+/// the first `early`, it opens the connection too.
+fn follow_house(house: std.sync.Shared<std.sync.Mutex<House>>, early: u64, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } {
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for at in 0..plan.servers.len() {
-            if plan.servers[at].enabled {
-                tasks.push_linear(fork { follow_server(rooms, at, stop) })
+        let known: u64 = 0
+        loop {
+            let count = house.with_mutex { house => house.rooms.len() }
+            for at in known..count {
+                tasks.push_linear(fork { stay_in_room(house, at, at >= early, stop) })
+            }
+            known = count
+            if stop.wait_timeout(ARRIVAL_LOOK_NS) {
+                break
             }
         }
         Vec.drain_with(move tasks) { move task => task.join_ok() }
+    }
+}
+
+fn stay_in_room(house: std.sync.Shared<std.sync.Mutex<House>>, at: u64, opens: bool, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } {
+    let (rooms, plan) = rooms_of(house)
+    defer hand_back(move rooms)
+    if opens && plan.servers[at].enabled {
+        let _: Result<u64, Failed> = try ready(rooms, plan, at, .Some(stop))
+    }
+    // One without a name is given up already. What was open there gets closed.
+    if plan.servers[at].enabled || plan.servers[at].name.is_empty() {
+        follow_server(rooms, at, stop)
     }
 }
 
@@ -28,8 +47,11 @@ fn follow_all(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, sto
 fn follow_server(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, stop: std.tasks.CancelToken) needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } {
     let last: u64 = 0
     loop {
-        let (number, is_near) = std.sync.Shared.with_mutex(rooms[at]) { mut room =>
-            (if room.is_opening || !room.state.is_connected { last } else { room.current }, room.is_opening || !room.state.was_tried)
+        let (number, is_near, is_given_up) = std.sync.Shared.with_mutex(rooms[at]) { mut room =>
+            (if room.is_opening || !room.state.is_connected { last } else { room.current }, room.is_opening || !room.state.was_tried, room.is_given_up)
+        }
+        if is_given_up {
+            return close_room(rooms, at, .Some(stop))
         }
         if number != last {
             last = number
@@ -79,11 +101,11 @@ fn is_followed(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, numbe
     }
     if has_changed {
         let listed: Result<(), Failed> = try list_tools(rooms, at, number, .Some(stop))
-        if listed is .Err(failed) && failed.reason != Reason.Stopped {
+        if listed is .Err(failed) && failed.reason != Reason.Stopped && !is_given_up(rooms, at) {
             log_trouble(std.sync.Shared.with_mutex(rooms[at]) { mut room => room.state.server.clone() }, "Failed to refresh tools: ${failed.why}")
         }
     }
-    std.sync.Shared.with_mutex(rooms[at]) { mut room => room.current == number }
+    std.sync.Shared.with_mutex(rooms[at]) { mut room => room.current == number && !room.is_given_up }
 }
 
 /// Keeps a stream open on which the server can say something by itself. A program has its line for that, unless it
