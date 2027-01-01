@@ -1,0 +1,172 @@
+/// serum.ai — Anthropic's message threads (pi `api/anthropic-messages.ts`): the server keeps the conversation for a while, so a
+/// request can go on from the last reply and bring only what is new.
+///
+/// Whoever sends a request makes all of it, as without threads. [`Wire.Threaded`] compares it with the one before and
+/// sends the new part when nothing earlier changed.
+namespace serum.ai
+
+/// Where the next request of a session can go on. Whoever sends them keeps it in between.
+@derive(std.Eq)
+pub enum Thread {
+    /// Nowhere, so it starts a new one.
+    New,
+    /// After this reply. That works once.
+    After { place: ThreadPlace },
+    /// The service can't do threads, or not for these requests.
+    Refused,
+}
+
+@derive(std.Eq)
+pub struct ThreadPlace {
+    /// How many messages the server has, with the reply.
+    count: u64,
+    /// Of them, and of what has to stay the same.
+    hash: str,
+    /// Anthropic's id of the reply.
+    reply: str,
+}
+
+/// What a request said, for going on after its reply.
+pub struct ThreadSent {
+    fixed: str,
+    messages: Vec<str>,
+    refused: bool = false,
+    /// It went on after a reply, and that can't be done again.
+    used: bool = false,
+    /// Why a thread was given up, and what the service said.
+    given_up: Vec<(str, str)> = [],
+}
+
+/// What can't change within a thread. `system` and `tools` are only sent at its start, so nobody else would notice.
+const THREAD_FIXED: Vec<str> = ["model", "system", "tools", "thinking", "output_config", "tool_choice", "fallbacks"]
+
+/// A new thread helps with these.
+const THREAD_LOST: Vec<str> = ["thread_not_found", "thread_already_continued", "thread_continue_in_flight", "thread_fingerprint_mismatch"]
+
+const THREADS_BETA: str = "message-threads-2026-08-12"
+
+/// Whether `model`'s host keeps threads. A gateway that drops a field it doesn't know would send the model the new
+/// messages alone, so only Anthropic's own address counts unless the settings say so.
+fn keeps_threads(model: Model) -> bool {
+    model.messages_compat.threads ?? model.base_url.contains("api.anthropic.com")
+}
+
+/// Goes on with the request's thread, or starts one. It sits below the layer that lets extensions change a request, and above
+/// the one that sends a request again.
+pub layer Wire.Threaded: Wire needs { Wire, std.tasks.Tasks } {
+    fn send(request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        let .Some(thread) = request.thread else { return Wire.send(request, stop, on_head, on_event) }
+        let whole = std.json.Value.parse(request.body) catch { std.json.Bad { .. } => return Wire.send(request, stop, on_head, on_event) }
+        let sent = said_to_thread(request, whole)
+        if thread == Thread.Refused {
+            return WireOutcome { thread: Option.Some(ThreadSent { refused: true, ..sent }), ..Wire.send(request, stop, on_head, on_event) }
+        }
+        let anew = with_thread(whole, r#"{"type":"create"}"#, 0)
+        let body = if thread is .After { place } && sent.messages.len() > place.count && sent.hash(place.count) == place.hash {
+            sent.used = true
+            with_thread(whole, "{\"type\":\"continue\",\"previous_message_id\":${litellm_json_string(place.reply)}}", place.count)
+        } else {
+            anew.clone()
+        }
+        let outcome = Wire.send(WireRequest { body, ..request.clone() }, stop, on_head, on_event)
+        let stopped = if stop is .Some(token) { token.is_cancelled() } else { false }
+        let .Some((reason, is_lost)) = thread_trouble(outcome) else { return WireOutcome { thread: Option.Some(sent), ..outcome } }
+        if stopped {
+            return WireOutcome { thread: Option.Some(sent), ..outcome }
+        }
+        sent.given_up.push((reason, outcome.failure.clone() ?? ""))
+        // With the beta, a request without a thread is an ordinary one.
+        let again = WireRequest { body: if is_lost { anew } else { request.body.clone() }, ..request.clone() }
+        let second = Wire.send(again, stop, on_head, on_event)
+        sent.refused = !is_lost && second.status >= 200 && second.status < 300
+        WireOutcome { thread: Option.Some(sent), ..second }
+    }
+}
+
+/// Why the service refused a request for its thread, and whether a new one helps. Any other refusal isn't about the thread, and
+/// would only come again.
+fn thread_trouble(outcome: WireOutcome) -> Option<(str, bool)> {
+    if outcome.status < 400 {
+        return Option.None
+    }
+    let said = outcome.failure ?? ""
+    let code = ""
+    let at = said.find("{") catch { std.NotFound { .. } => said.len() }
+    if at < said.len() {
+        let answer = std.json.Value.parse(said[at..said.len()]) catch { std.json.Bad { .. } => std.json.Value.Null }
+        code = litellm_string_field(inside(inside(answer, "error"), "details"), "error_code")
+    }
+    if THREAD_LOST.contains(code) {
+        return Option.Some((code, true))
+    }
+    // One that doesn't know the field says so without a code.
+    if code == "thread_unsupported_request" || (code.is_empty() && outcome.status == 400 && said.contains("thread")) {
+        return Option.Some((if code.is_empty() { "400" } else { code }, false))
+    }
+    Option.None
+}
+
+/// The request `whole` in a thread, without its first `known` messages.
+fn with_thread(whole: std.json.Value, thread: str, known: u64) -> str {
+    let out: Vec<str> = []
+    for (name, value) in members_of(whole) {
+        if known > 0 && (name == "system" || name == "tools") {
+            continue
+        }
+        let sent = if name == "messages" {
+            let all = litellm_list_items(value)
+            litellm_json_array(all[known..all.len()].to_vec().map { message => message.encode() })
+        } else {
+            value.encode()
+        }
+        out.push(litellm_field(name, sent))
+    }
+    out.push(litellm_field("thread", thread))
+    litellm_json_object(out)
+}
+
+fn said_to_thread(request: WireRequest, whole: std.json.Value) -> ThreadSent {
+    let fixed: Vec<str> = [request.url.clone()]
+    for name in THREAD_FIXED {
+        fixed.push(inside(whole, name).encode())
+    }
+    for header in request.headers {
+        if std.text.lower(header.0) == "anthropic-beta" {
+            fixed.push(header.1.clone())
+        }
+    }
+    ThreadSent { fixed: std.text.join(fixed, "\n"), messages: litellm_list_items(inside(whole, "messages")).map { message => as_meant(message, "").encode() } }
+}
+
+/// `value` without what says the same in another way: the mark for the cache moves on with each request, and the message that had
+/// it is then sent as plain text again.
+fn as_meant(value: std.json.Value, name: str) -> std.json.Value {
+    match value {
+        .Object { .. } => object_of(members_of(value).filter({ member => member.0 != "cache_control" }).map({ member => (member.0.clone(), as_meant(member.1, member.0)) })),
+        .List { .. } => list_of(litellm_list_items(value).map({ item => as_meant(item, "") })),
+        .Str { value: text } if name == "content" => list_of([object_of([("type", std.json.Value.Str { value: "text" }), ("text", std.json.Value.Str { value: text.clone() })])]),
+        _ => value.clone(),
+    }
+}
+
+/// Of the first `count` messages and all that is fixed.
+fn ThreadSent.hash(sent: ThreadSent, count: u64) -> str {
+    short_hash("${sent.fixed}\n${std.text.join(sent.messages[0..count].to_vec(), "\n")}")
+}
+
+/// Where the next request can go on after `reply`. Nowhere if it broke off, and the server doesn't keep what another model said.
+fn ThreadSent.after(sent: ThreadSent, model: Model, reply: AssistantMessage) -> Option<Thread> {
+    let .Some(id) = reply.response_id else { return Option.None }
+    if reply.response_model.is_some() || reply.stop_reason == StopReason.Error || reply.stop_reason == StopReason.Aborted {
+        return Option.None
+    }
+    let all = ThreadSent { fixed: sent.fixed.clone(), messages: sent.messages.clone() }
+    for message in convert_to_messages(model, [Message.Assistant(reply.clone())], "", LaterChanges {}) {
+        // Calls without a result get one there, and the next request has the real ones.
+        let value = std.json.Value.parse(message) catch { std.json.Bad { .. } => return Option.None }
+        if litellm_string_field(value, "role") == "assistant" {
+            all.messages.push(as_meant(value, "").encode())
+        }
+    }
+    Option.Some(Thread.After { place: ThreadPlace { count: all.messages.len(), hash: all.hash(all.messages.len()), reply: id.clone() } })
+}
