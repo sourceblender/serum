@@ -1,0 +1,98 @@
+namespace serum
+
+/// Notes who asked for what, with which login.
+layer Web.Noted(seen: std.sync.Shared<std.sync.Mutex<Vec<str>>>): serum.mcp.Web {
+    fn ask(ask: serum.mcp.Ask, _heard: std.sync.Channel<serum.mcp.Heard>, _stop: std.tasks.CancelToken) {
+        seen.with_mutex { mut all => all.push("ask ${logins_of(ask)}") }
+    }
+
+    fn tell(ask: serum.mcp.Ask, _stop: std.tasks.CancelToken) -> serum.mcp.Told {
+        seen.with_mutex { mut all => all.push("tell ${logins_of(ask)}") }
+        serum.mcp.Told {}
+    }
+}
+
+fn logins_of(ask: serum.mcp.Ask) -> str {
+    std.text.join(ask.headers.filter({ header => std.text.lower(header.0) == "authorization" }).map({ header => header.1.clone() }), "+")
+}
+
+const OWN_PROVIDERS: str = r#"{"providers":{
+    "mycompany":{"baseUrl":"https://ai.example.com/v1","apiKey":"!cat \"$HOME/token\"","api":"openai-completions","models":[{"id":"m"}]},
+    "broken":{"baseUrl":"https://ai.example.com/v1","apiKey":"!exit 3","api":"openai-completions","models":[{"id":"m"}]}
+}}"#
+
+test "mcp provider key: the login of a model provider goes along, as it is at that moment" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-provider-key")?
+        defer { let _ = try home.close() }
+        let folder = std.path.join(home.path(), ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "models.json"), OWN_PROVIDERS)?
+        std.sys.write_text(std.path.join(folder, "auth.json"), "{\"groq\":{\"type\":\"api_key\",\"key\":\"saved\"}}")?
+        let token = std.path.join(home.path(), "token")
+        std.sys.write_text(token, "first\n")?
+        let vars = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin"), ("MISTRAL_API_KEY", "from-env"), ("LITELLM_API_BASE", "https://litellm.example.com"), ("LITELLM_API_KEY", "gateway")])?
+        let seen = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer std.sync.Shared.release_mutex(move seen)
+        let heard: std.sync.Channel<serum.mcp.Heard> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move heard)
+        let never = std.tasks.CancelSource.new()
+        defer never.close()
+        provide { Web.Noted(seen) } {
+            provide { Web.ProviderKeys(vars) } {
+                for (provider, want) in [
+                    ("groq", "Bearer saved"), ("mistral", "Bearer from-env"), ("litellm", "Bearer gateway"), ("mycompany", "Bearer first"),
+                    // The server will say that it wants one.
+                    ("broken", "mine"), ("cerebras", "mine"), ("nobody", "mine"),
+                    ("", "mine"),
+                ] {
+                    serum.mcp.Web.ask(serum.mcp.Ask { url: "https://mcp.example.com/mcp", headers: [("Authorization", "mine")], provider: provider.clone() }, heard, never.token())
+                    std.test.assert_eq_str(provider, std.text.join(seen.with_mutex({ mut all => std.mem.take(mut all) }), ","), "ask $want")
+                }
+                std.sys.write_text(token, "second\n")?
+                let _ = serum.mcp.Web.tell(serum.mcp.Ask { url: "https://mcp.example.com/mcp", headers: [], provider: "mycompany" }, never.token())
+                std.test.assert_eq_str("renewed", std.text.join(seen.with_mutex({ mut all => std.mem.take(mut all) }), ","), "tell Bearer second")
+            }
+        }
+    }
+}
+
+/// Takes nobody's key.
+layer Web.Refusing: serum.mcp.Web {
+    fn ask(ask: serum.mcp.Ask, heard: std.sync.Channel<serum.mcp.Heard>, _stop: std.tasks.CancelToken) {
+        let _ = heard.send(serum.mcp.Heard.Failed { failed: serum.mcp.Failed { reason: serum.mcp.Reason.SignIn, why: "no", provider: ask.provider.clone() } })
+    }
+
+    fn tell(_ask: serum.mcp.Ask, _stop: std.tasks.CancelToken) -> serum.mcp.Told {
+        serum.mcp.Told {}
+    }
+}
+
+test "mcp provider key: when it is turned down, the user hears whose login is meant" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Refusing } {
+        let home = std.r#test.TempDir.with_prefix("serum-provider-key")?
+        defer { let _ = try home.close() }
+        let file = std.path.join(home.path(), "mcp.json")
+        std.sys.write_text(file, r#"{"mcpServers":{"docs":{"url":"https://a.example.com/mcp","auth":{"provider":"groq"}},"own":{"url":"https://b.example.com/mcp"}}}"#)?
+        let found = users_servers(home.path())
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let interrupt = Interrupt.watch(StopOn.Token { token: source.token() })?
+        let listed = server_listing(ServerList { servers: try_servers(found.all, "/", mut interrupt), errors: [] }, file)
+        let _ = interrupt.close()?
+        std.test.assert_eq_str("list", listed.trim(), """
+docs: needs sign-in (codemode, global)
+  https://a.example.com/mcp
+  no: serum auth login groq
+own: needs sign-in (codemode, global)
+  https://b.example.com/mcp
+  no: serum mcp login own
+""".trim())
+        provide { serum.mcp.Fleet.Live(serum.mcp.Plan { servers: found.all.clone() }) } {
+            serum.mcp.Fleet.connect(.None)
+            let told = server_troubles(found.all, serum.mcp.Fleet.states(), [])
+            std.test.assert_eq_str("chat", std.text.join(told, "|"), "MCP server docs needs a sign-in: serum auth login groq|MCP server own needs a sign-in: serum mcp login own")
+        }
+        assert server_to_sign_in("docs", found, []) is .Err(why) && why.contains("serum auth login groq")
+    }
+}

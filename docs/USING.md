@@ -550,6 +550,10 @@ no browser on that machine? open the address on another one, and paste the addre
 `~/.serum/agent/mcp-auth.json`, readable by you only, and renewed by itself. if a provider gave you a client of your
 own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICKETS_SECRET", "scope": "read" }`.
 
+a server of your own may take the key you have for a model provider. name that provider instead:
+`"auth": { "provider": "litellm" }`. the key goes along with every message to the server's `url`, as it is at that moment.
+if the server doesn't take it, `serum auth login litellm` saves another one.
+
 the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
 nothing up: a script that calls a tool of theirs waits for them, a minute at most, and so does `tool_search`.

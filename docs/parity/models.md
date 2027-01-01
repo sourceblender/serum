@@ -518,9 +518,9 @@ See [README.md](README.md) for how to read and update a row.
 | M408 | different | oauth.clientRegistration auto, dcr or cimd chooses dynamic registration or the pi.dev client document | mcp.md:128 | mcp/sign-in, ca/mcp-oauth-refresh | the documents are hosted on pi.dev, so Serum refuses `cimd`. Serum: `mcp/config_tests.blood`, `mcp/sign_in_tests.blood` |
 | M409 | matched | oauth.authServerMetadataUrl uses a given metadata document instead of discovery; HTTPS except on loopback | mcp.md:128 | mcp/oauth, ca/mcp-oauth-refresh | Serum: `mcp/config_tests.blood` with the files of pi, `mcp/sign_in_service_tests.blood` |
 | M410 | matched | Sign-in rejects a response from another issuer or with another state | mcp.md:128 | mcp/oauth, mcp/sign-in, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_tests.blood` |
-| M411 | todo | auth.provider sends a Pi provider's current credential as a bearer token, looked up for each call | mcp.md:204 | ca/mcp-extension, ca/mcp-command | - |
-| M412 | todo | auth.provider is accepted only in the user mcp.json and with HTTPS except on loopback | mcp.md:204 | ca/mcp-extension | - |
-| M413 | todo | A 401 with auth.provider reports that /login <provider> is needed | mcp.md:204 | ca/mcp-extension | - |
+| M411 | matched | auth.provider sends a Pi provider's current credential as a bearer token, looked up for each call | mcp.md:204 | ca/mcp-extension, ca/mcp-command | Serum: `mcp provider key: the login of a model provider goes along, as it is at that moment` |
+| M412 | todo | auth.provider is accepted only in the user mcp.json and with HTTPS except on loopback | mcp.md:204 | ca/mcp-extension | HTTPS is asked for; no project file is read yet |
+| M413 | matched | A 401 with auth.provider reports that /login <provider> is needed | mcp.md:204 | ca/mcp-extension | Serum: `mcp provider key: when it is turned down, the user hears whose login is meant` |
 
 ## Mcp tools
 
