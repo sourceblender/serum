@@ -101,13 +101,27 @@ Start a prompt with `!` to run a shell command yourself, like `!git status`. The
 and its output with your next prompt. With `!!` it doesn't. Esc or Ctrl+C stops the command, and Ctrl+O shows
 all of a long output.
 
-Sessions are saved by default. When you leave, Serum prints the command that brings this one back.
+Sessions are saved by default. When you leave, the conversation stays in your terminal, with the command that brings it back.
+With `"fullscreenExitOutput": "resume-hint"` in your settings only the command is printed.
 Use `serum -c` to resume the latest session in this folder, `serum -r` to pick one from a list, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
 Send `/resume` to search this folder's saved conversations. Use the arrow keys
 to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
+
+In that list, and in the one of `serum -r`:
+
+| Key | What it does |
+|---|---|
+| `Tab` | switch between this folder's sessions and those of every folder |
+| `Ctrl+S` | sort by thread, by time, or by best match |
+| `Ctrl+N` | show only sessions with a name |
+| `Ctrl+P` | show where each session is saved |
+| `Ctrl+R` | rename the session (only in `/resume`) |
+| `Ctrl+D` | delete the session, after a yes. It goes to the trash if you have a `trash` command |
+
+Type words to search, `"a phrase"` for exactly that, or `re:` and a regular expression.
 
 `/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
 system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
@@ -941,6 +955,20 @@ it's long and a file with the rest, and the exit code. the model sees the comman
 
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
+
+these change to another session, in the same `serum rpc`:
+
+| `type` | where you are then |
+| --- | --- |
+| `new_session` | in an empty one. `"parentSession": "<file>"` notes where it came from |
+| `switch_session` | in the one that `"sessionPath": "<file>"` names, and in its folder. a file that isn't there yet begins one |
+| `fork` | in a copy up to just before something you said. `"entryId"` is from `get_fork_messages`, and the reply has the `text` |
+| `clone` | in a copy of all of it |
+
+what goes on is stopped first: the answer, what waits, and your shell commands. the reply says `"cancelled": true` when an extension
+keeps you where you are. settings are read again, and the model is the one you started with, or the session's own. requests that
+you send before the reply are for the session you come to. when it can't be opened, the reply is an error and you're back in the
+one before, where extensions begin again.
 
 `compact` sums up the conversation when you say so, with `customInstructions` if you like. the reply has the summary and how many
 tokens there were and are. what goes on is stopped first, what waits keeps waiting, and a `prompt` is refused until it's over.
