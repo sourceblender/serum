@@ -1,0 +1,187 @@
+/// serum — what the chat tells the terminal about itself (pi `coding-agent/test/program-status-reporter.test.ts`,
+/// `interactive-mode-extension-dialogs.test.ts`, `startup-ui-program-status.test.ts`, `tui/test/program-status.test.ts` and
+/// the progress and program status of `tui/test/terminal.test.ts`).
+namespace serum
+
+const AGENT_START: TalkEvent = .Agent { event: .AgentStart }
+const SETTLED: TalkEvent = .Settled { aborted: false }
+const STOPPED: TalkEvent = .Settled { aborted: true }
+const WORKING: str = "\x1b]7501;state=working:app=serum\x1b\\"
+const CLEARED: str = "\x1b]7501;state=clear\x1b\\"
+
+fn replied(stop: serum.ai.StopReason, error: Option<str> = .None) -> TalkEvent {
+    .Agent { event: .MessageEnd { message: .Assistant(serum.ai.AssistantMessage {
+        content: [serum.ai.AssistantContent.Text { text: "secret assistant output" }],
+        stop_reason: stop.clone(),
+        error_message: error.clone(),
+    }) } }
+}
+
+fn summed_up(reason: str, aborted: bool = false, error: Option<str> = .None) -> TalkEvent {
+    .ShorteningEnd { reason: reason.clone(), result: .None, aborted, will_retry: false, error: error.clone() }
+}
+
+fn told(mut reporter: StatusReporter, events: Vec<TalkEvent>) -> StatusReport {
+    for event in events { reporter.hear(event) }
+    reporter.report(.None)
+}
+
+fn is_state(state: terminal.ProgramStatus.State, message: str = "") -> StatusReport { StatusReport { state, message: message.clone() } }
+
+fn question_of(kind: str, title: str, id: str = "1") -> serum.extensions.Question {
+    serum.extensions.Question { id: id.clone(), extension: "asks", ask: .Choose { title: title.clone(), options: ["Yes"] }, kind: kind.clone() }
+}
+
+/// What the terminal reads of the message.
+fn message_in(line: str) -> str {
+    let parts = line.split(":msg=")
+    if parts.len() < 2 { return "" }
+    std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(parts[1].replace("\x1b\\", "")), std.enc.Base64.Standard) ?? [])
+}
+
+test "status: idle, working during a run, and done once it settles" {
+    let reporter = StatusReporter { session_name: "Fix login" }
+    assert reporter.report(.None) == is_state(.Idle)
+    assert told(mut reporter, [AGENT_START]) == is_state(.Working, "Fix login")
+    assert told(mut reporter, [replied(.ToolUse), replied(.Stop)]) == is_state(.Working, "Fix login")
+    assert told(mut reporter, [SETTLED]) == is_state(.Done, "Fix login")
+}
+
+test "status: only how the run ends counts" {
+    let reporter = StatusReporter {}
+    assert told(mut reporter, [AGENT_START, replied(.Error, .Some("overloaded")), replied(.Stop), SETTLED]) == is_state(.Done)
+    assert told(mut reporter, [AGENT_START, replied(.Error, .Some("Invalid API key\n{details}")), SETTLED]) == is_state(.Error, "Invalid API key")
+    assert told(mut reporter, [AGENT_START, replied(.Error), SETTLED]) == is_state(.Error, "Error")
+    assert told(mut reporter, [AGENT_START, replied(.Aborted), STOPPED]) == is_state(.Idle)
+    assert told(mut reporter, [AGENT_START, replied(.Stop), STOPPED]) == is_state(.Idle)
+    // An extension asked for more, so the run isn't over.
+    assert told(mut reporter, [AGENT_START, replied(.Stop), .Settled { aborted: false, goes_on: true }]) == is_state(.Working)
+}
+
+test "status: a failed summary is the run's error unless a later answer succeeds" {
+    let reporter = StatusReporter {}
+    assert told(mut reporter, [AGENT_START, replied(.Length), .ShorteningStart { reason: "overflow" }, summed_up("overflow", false, .Some("Compaction failed\nstack")), SETTLED]) == is_state(.Error, "Compaction failed")
+    assert told(mut reporter, [AGENT_START, .ShorteningStart { reason: "threshold" }, summed_up("threshold", false, .Some("Compaction failed")), replied(.Stop), SETTLED]) == is_state(.Done)
+}
+
+test "status: a summary within a run, and one the user asked for" {
+    let reporter = StatusReporter { session_name: "Session" }
+    let begun: TalkEvent = .ShorteningStart { reason: "manual" }
+    assert told(mut reporter, [AGENT_START, .ShorteningStart { reason: "threshold" }]) == is_state(.Working, "Compacting context")
+    assert told(mut reporter, [summed_up("threshold")]) == is_state(.Working, "Session")
+    assert told(mut reporter, [replied(.Stop), SETTLED]) == is_state(.Done, "Session")
+    assert told(mut reporter, [begun.clone(), summed_up("manual")]) == is_state(.Done, "Session")
+    assert told(mut reporter, [begun.clone(), summed_up("manual", false, .Some("No model"))]) == is_state(.Error, "No model")
+    // The command settles too, and that changes nothing.
+    assert told(mut reporter, [SETTLED]) == is_state(.Error, "No model")
+    assert told(mut reporter, [begun, summed_up("manual", true)]) == is_state(.Idle)
+}
+
+test "status: the question on the screen, and what is beneath once it's answered" {
+    let reporter = StatusReporter {}
+    let _ = told(mut reporter, [AGENT_START])
+    let login = reporter.report(.Some(question_of("question", "Log in to Anthropic", "serum:ask-1")))
+    assert login == StatusReport { state: .Blocked, kind: .Some(.Auth), message: "Log in to Anthropic" }
+    let _ = told(mut reporter, [replied(.Stop), SETTLED])
+    let allow = reporter.report(.Some(question_of("permission", "Allow bash?")))
+    assert allow == StatusReport { state: .Blocked, kind: .Some(.Permission), message: "Allow bash?" }
+    let folder = reporter.report(.Some(question_of("question", "Trust project folder?\n/work/project\n\nDetails")))
+    assert folder == StatusReport { state: .Blocked, kind: .Some(.Question), message: "Trust project folder?" }
+    assert reporter.report(.None) == is_state(.Done)
+}
+
+test "status: the line has the state, the app, the kind and the message" {
+    let line = status_line(StatusReport { state: .Blocked, kind: .Some(.Permission), message: "Allow bash?" })
+    std.test.assert_eq_str("blocked", line, "\x1b]7501;state=blocked:kind=permission:app=serum:msg=QWxsb3cgYmFzaD8=\x1b\\")
+    std.test.assert_eq_str("clear", status_line(is_state(.Clear)), CLEARED)
+    std.test.assert_eq_str("no kind", status_line(StatusReport { state: .Working, kind: .Some(.Auth), message: " \n " }), WORKING)
+    std.test.assert_eq_str("controls", message_in(status_line(is_state(.Error, "first\nsecond\x1b[31m\u{9b}third\t"))), "first second [31m third")
+    let long: str = ""
+    for _ in 0..2000 { long.push("é") }
+    let cut = status_line(is_state(.Working, long))
+    assert message_in(cut) == long[0..2048] && cut.len() <= 4096
+}
+
+test "status: what counts as the terminal's answer" {
+    for (text, yes) in [
+        ("\x1b]7501;?\x1b\\", true),
+        ("\x1b]7501;?\x07", true),
+        ("\x1b]7501;?version=2\x1b\\", true),
+        ("\x1b]7501;state=idle\x1b\\", false),
+        ("\x1b]11;rgb:0000/0000/0000\x07", false),
+        ("\x1b]7501;?", false),
+    ] {
+        let bytes = std.bytes.of_str(text)
+        assert is_status_reply(bytes.view_of()) == yes
+    }
+}
+
+fn heard_reply(mut signs: TerminalSigns) -> bool {
+    let input = std.bytes.of_str("\x1b]7501;?\x1b\\")
+    let decoder = terminal.Decoder.with_options(terminal.Decoder.Options {})
+    let event = terminal.next_event(input.view_of(), mut decoder, true)
+    signs.answered(event, input.view_of())
+}
+
+test "status: it's told once the terminal answers, each one once, and taken back at the end" {
+    let signs = TerminalSigns { folder: "app" }
+    std.test.assert_eq_str("first", signs.news(.None), "\x1b]0;Serum - app\x07\x1b]7501;?\x1b\\")
+    let _ = signs.hear(.Talk { event: AGENT_START, at_ns: 0 })
+    assert signs.news(.None).is_empty() && signs.farewell().is_empty()
+    assert heard_reply(mut signs)
+    std.test.assert_eq_str("working", signs.news(.None), WORKING)
+    let _ = signs.hear(.Talk { event: replied(.ToolUse), at_ns: 0 })
+    assert signs.news(.None).is_empty()
+    std.test.assert_eq_str("end", signs.farewell(), CLEARED)
+    // Keys and other answers go on to whoever wants them.
+    assert !signs.answered(.Key { code: 'a', mods: 0, kind: terminal.KEY_PRESS }, [])
+}
+
+test "status: a variable forces it or turns it off" {
+    let forced = TerminalSigns { hearing: .Yes, folder: "app" }
+    std.test.assert_eq_str("forced", forced.news(.None), "\x1b]0;Serum - app\x07\x1b]7501;state=idle:app=serum\x1b\\")
+    let off = TerminalSigns { hearing: .No, folder: "app" }
+    std.test.assert_eq_str("off", off.news(.None), "\x1b]0;Serum - app\x07")
+    assert heard_reply(mut off) && off.news(.None).is_empty() && off.farewell().is_empty()
+}
+
+test "title: the session's name and the folder, without control characters" {
+    let signs = TerminalSigns { hearing: .No, folder: "app" }
+    let _ = signs.news(.None)
+    let _ = signs.hear(.Talk { event: .Renamed { name: .Some("Fix\x1b]0;x\x07 login") }, at_ns: 0 })
+    std.test.assert_eq_str("named", signs.news(.None), "\x1b]0;Serum - Fix ]0;x  login - app\x07")
+    let _ = signs.hear(.Talk { event: .Renamed { name: .None }, at_ns: 0 })
+    std.test.assert_eq_str("no name", signs.news(.None), "\x1b]0;Serum - app\x07")
+    assert signs.news(.None).is_empty()
+}
+
+test "progress: shown while a turn or a summary runs, again each second, for who wants it" {
+    let signs = TerminalSigns { shows_progress: true }
+    let turn: TalkEvent = .Agent { event: .TurnStart }
+    let end: TalkEvent = .AgentEnd { messages: [], will_retry: false }
+    let (on, off) = ("\x1b]9;4;3\x07", "\x1b]9;4;0\x07")
+    std.test.assert_eq_str("turn", signs.hear(.Talk { event: turn.clone(), at_ns: 5 }), on)
+    assert signs.hear(.Tick(900_000_000)).is_empty()
+    std.test.assert_eq_str("again", signs.hear(.Tick(1_000_000_005)), on)
+    assert signs.hear(.Tick(1_500_000_000)).is_empty()
+    std.test.assert_eq_str("end", signs.hear(.Talk { event: end.clone(), at_ns: 0 }), off)
+    assert signs.hear(.Tick(9_000_000_000)).is_empty()
+    std.test.assert_eq_str("summary", signs.hear(.Talk { event: .ShorteningStart { reason: "manual" }, at_ns: 0 }), on)
+    std.test.assert_eq_str("summed up", signs.hear(.Talk { event: summed_up("manual"), at_ns: 0 }), off)
+    std.test.assert_eq_str("leaving", signs.farewell(), off)
+    let usual = TerminalSigns {}
+    assert usual.hear(.Talk { event: turn, at_ns: 0 }).is_empty() && usual.hear(.Talk { event: end, at_ns: 0 }).is_empty()
+}
+
+test "status: the question about trust is told to who forces it" {
+    for (wish, want) in [("1", "\x1b]7501;state=blocked:kind=permission:app=serum:msg=VHJ1c3QgcHJvamVjdCBmb2xkZXI/\x1b\\$CLEARED"), ("0", ""), ("", "")] {
+        provide { std.sys.Host } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("PI_PROGRAM_STATUS", wish.clone())])?), std.sys.MemFs, std.sys.Stdio.Capture } {
+            std.sys.Fs.make_dir_all("/app/.serum")?
+            std.sys.write_text("/app/.serum/mcp.json", "{}")?
+            std.sys.Stdio.Capture.feed_text("3\n")
+            let waiting = ""
+            assert decide_trust(TrustAsk { may_ask: true }, .Ask, "/app", mut waiting).trusted
+            std.test.assert_eq_str("told", std.sys.Stdio.Capture.stdout_text()?, want)
+        } }
+    }
+}

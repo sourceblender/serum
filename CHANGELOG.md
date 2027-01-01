@@ -19,6 +19,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
+- Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
 - Use `/thinking` to browse levels or `/thinking high` to change this session. Ctrl+S saves a default.
@@ -30,6 +31,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
 - Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
+- Serum tells terminals that show it whether it works, waits for you, is done or has failed. `PI_PROGRAM_STATUS` forces that or
+  turns it off. `terminal.showTerminalProgress` shows progress in the tab, and the window's title has the session and the folder.
+- Extensions can add to the conversation when a turn ends or before Serum goes idle, and ask for one more answer.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
@@ -85,6 +89,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- A broken `models.json` is reported once over RPC when no model can be used, not twice.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
@@ -168,7 +173,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   watch what happens, block or change tool calls, change their results and what the model is
   sent, run programs, add `/commands`, read the conversation, keep notes
   in it, and send messages of their own. In `serum chat` it can also ask you questions and draw its own rows.
-- MCP servers from `~/.serum/agent/mcp.json`, with `serum mcp add`, `remove`, `list`, `login` and `logout`.
+- MCP servers from `~/.serum/agent/mcp.json`, with `serum mcp add`, `remove`, `list`, `login` and `logout`. With `-l` they work
+  on the project's `.serum/mcp.json`.
 - `codemode` lets the model call tools from a script, and `tool_search` lets it find tools it wasn't offered.
 - Scripts and extensions can ask models that classify and models that draw.
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
