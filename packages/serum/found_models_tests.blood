@@ -8,7 +8,7 @@ const SHELF_ONLINE: str = "shelf online {\"by\":{\"type\":\"api_key\",\"key\":\"
 
 /// What `finds_models.ts` says when somebody types `prompts`, one part for what came before them and one for each. Then
 /// what the providers kept, and what was saved in `auth.json`. `vars` and `files` are there from the start.
-fn shelf_says(prompts: Vec<str>, vars: Vec<(str, str)> = [], files: Vec<(str, str)> = [], model: str = "shelf/old") -> (Vec<str>, str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.tasks.Tasks, serum.extensions.JsSys, std.sys.Host } fails { std.sys.IoError, std.Malformed, NoTalk } {
+fn shelf_says(prompts: Vec<str>, vars: Vec<(str, str)> = [], files: Vec<(str, str)> = [], model: str = "shelf/old", mode: str = "") -> (Vec<str>, str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.tasks.Tasks, serum.extensions.JsSys, std.sys.Host } fails { std.sys.IoError, std.Malformed, NoTalk } {
     let home = std.r#test.TempDir.with_prefix("serum-shelf")?
     defer { let _ = try home.close() }
     let folder = std.path.join(home.path(), ".serum/agent")
@@ -23,7 +23,7 @@ fn shelf_says(prompts: Vec<str>, vars: Vec<(str, str)> = [], files: Vec<(str, st
         std.sys.Env.Fixed(env.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None,
         serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards,
     } {
-        let talk = open_talk(RunOptions { overrides: LiteLLMConfig { model: model.clone() }, no_mcp: true, session: SessionAsk { unsaved: true }, extensions: [FINDS] })?
+        let talk = open_talk(RunOptions { overrides: LiteLLMConfig { model: model.clone() }, no_mcp: true, session: SessionAsk { unsaved: true }, extensions: [FINDS], mode: mode.clone() })?
         let (parts, seen) = ([std.sys.Stdio.Capture.stderr_text()?].to_vec(), 0u64)
         parts[0].push("model ${talk.model.id} online ${talk.looks_online}")
         seen = std.sys.Stdio.Capture.stderr_text()?.len()
@@ -35,6 +35,7 @@ fn shelf_says(prompts: Vec<str>, vars: Vec<(str, str)> = [], files: Vec<(str, st
             scope {
                 let gone = screen.token()
                 let judging = fork { answer_extensions(theirs, false, gone) }
+                if !mode.is_empty() { talk.begin(.None, mut interrupt) }
                 for prompt in prompts {
                     talk.submit(prompt, mut interrupt)
                     let now = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
@@ -49,9 +50,8 @@ fn shelf_says(prompts: Vec<str>, vars: Vec<(str, str)> = [], files: Vec<(str, st
         }
         parts
     }
-    let kept = std.sys.Fs.read_text(found_file(folder).path) catch { _ => "" }
-    let saved = std.sys.Fs.read_text(key_file(folder).path) catch { _ => "" }
-    (parts, kept, saved)
+    let (kept, saved) = (found_file(folder).path, key_file(folder).path)
+    (parts, if std.sys.Fs.exists(kept)? { std.sys.Fs.read_text(kept)? } else { "" }, if std.sys.Fs.exists(saved)? { std.sys.Fs.read_text(saved)? } else { "" })
 }
 
 test "before a session a provider only says which models it kept, and one of them can be chosen" {
@@ -90,6 +90,15 @@ test "without a key or when the user wants no requests, a search stays offline u
         let (said, _, _) = shelf_says(["/look {\"allowNetwork\":false}", "/look {\"stop\":true}"], [("SHELF_KEY", "k1")])?
         std.test.assert_msg(said[1].contains(SHELF_OFFLINE) && !said[1].contains("online {"), said[1])
         std.test.assert_eq_str("given up before", said[2].trim(), "done true [] old old")
+    }
+}
+
+test "the chat searches once its session has started, and a single prompt doesn't" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (said, _, _) = shelf_says(["/searched"], [("SHELF_KEY", "k1")], [], "shelf/old", "tui")?
+        std.test.assert_msg(said[1].contains(SHELF_ONLINE) && said[1].contains("searched shelf-found old"), said[1])
+        let (said, _, _) = shelf_says(["/look {\"allowNetwork\":false}"], [("SHELF_KEY", "k1")], [], "shelf/old", "print")?
+        std.test.assert_msg(!said[1].contains("online {") && times(said[1], "shelf offline") == 1, said[1])
     }
 }
 
@@ -140,8 +149,8 @@ fn saved_shelf(folder: str) -> std.sys.EnvMap needs { std.sys.Fs } fails { std.s
     std.sys.EnvMap.from([("HOME", folder.clone()), ("PATH", "/usr/bin:/bin")])?
 }
 
-test "RPC and the chat search by themselves once the session has started, and RPC lists what was found" {
-    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+test "RPC searches by itself once the session has started, and lists what was found" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         let home = std.r#test.TempDir.with_prefix("serum-searches")?
         defer { let _ = try home.close() }
         let env = saved_shelf(home.path())?
@@ -158,12 +167,6 @@ test "RPC and the chat search by themselves once the session has started, and RP
             }
         }
         std.test.assert_msg(told.contains("searched shelf-found old") && out.contains("\"id\":\"shelf-found\"") && !out.contains("\"id\":\"old\""), "$told $out")
-        let again = std.r#test.TempDir.with_prefix("serum-searches")?
-        defer { let _ = try again.close() }
-        let env = saved_shelf(again.path())?
-        let (shown, _) = provide { std.sys.Env.Fixed(env) } { served([.Begin, .Prompt("/searched")], .None, "finds_models.ts") }
-        let text = std.text.join(shown, "|")
-        std.test.assert_msg(text.contains("searched shelf-found old"), text)
     }
 }
 
