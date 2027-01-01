@@ -43,6 +43,10 @@ enum ChatEvent {
     MaySwitch(str),
     /// Why this session stays open.
     Stays(str),
+    /// An extension asks the user. The answer goes to the chat's `replies`, with the question's ID.
+    Asked(serum.extensions.Question),
+    /// Nobody waits any more for the answer to the question with this ID.
+    Withdrawn(str),
     /// Something was printed that isn't part of the conversation.
     Printed(str),
     ModelChosen { provider: str, id: str },
@@ -325,6 +329,8 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             finish_tree_command(mut screen, active)
             screen.notice = why
         },
+        // `dialogs` is off until there is a panel for them.
+        ChatEvent.Asked(_) | ChatEvent.Withdrawn(_) => (),
         ChatEvent.Printed(text) => screen.transcript.rows.push(TranscriptRow.Note(text)),
         ChatEvent.ModelChosen { provider, id } => {
             finish_tree_command(mut screen, active)
@@ -568,13 +574,59 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
 }
 
 /// The chat's side of the conversation, from the start of the extensions to their end.
-fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, hurry: std.tasks.CancelSource) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
-    let next = provide { Stdio.OnScreen(output, waker) } {
-        chat_prompts(mut talk, prompts, output, waker, active, came_from)
+fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, hurry: std.tasks.CancelSource, replies: std.sync.Channel<(str, serum.extensions.Reply)>) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+    let extensions = talk.extensions.clone()
+    let (gone, over) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
+    defer std.tasks.CancelSource.close(move gone)
+    defer std.tasks.CancelSource.close(move over)
+    scope {
+        let asking = fork { pass_on(extensions, output, waker, replies, gone.token(), over.token()) }
+        let next = provide { Stdio.OnScreen(output, waker) } {
+            chat_prompts(mut talk, prompts, output, waker, active, came_from)
+        }
+        // The terminal is the user's again.
+        gone.cancel()
+        provide { Show.Afterwards } {
+            say_goodbye(mut talk, next, hurry)
+        }
+        over.cancel()
+        std.tasks.Task.join_ok(move asking)
     }
-    // The terminal is the user's again.
-    provide { Show.Afterwards } {
-        say_goodbye(mut talk, next, hurry)
+}
+
+/// Takes what extensions want on the screen there, and the user's answers back, until `over`. When the screen is
+/// `gone`, nobody can answer, and every question counts as cancelled.
+fn pass_on(extensions: serum.extensions.Extensions, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, replies: std.sync.Channel<(str, serum.extensions.Reply)>, gone: std.tasks.CancelToken, over: std.tasks.CancelToken) needs { serum.extensions.Engine, std.tasks.Tasks, terminal.TermWakeSys } {
+    let open: Vec<str> = []
+    loop {
+        // Asked first, so nothing that came before the end is left behind.
+        let (last, dark) = (over.is_cancelled(), gone.is_cancelled())
+        for shown in extensions.shown() {
+            match shown {
+                .Asked(question) => {
+                    open.push(question.id.clone())
+                    if !dark { send_chat_event(.Asked(question.clone()), output, waker) }
+                },
+                .Withdrawn(id) => {
+                    open = open.filter { one => one != id }
+                    if !dark { send_chat_event(.Withdrawn(id.clone()), output, waker) }
+                },
+            }
+        }
+        while replies.try_recv() is .Ok((id, reply)) {
+            if open.contains(id) {
+                open = open.filter { one => one != id }
+                extensions.reply(id, reply)
+            }
+        }
+        if dark {
+            for id in open {
+                extensions.reply(id, .Cancelled)
+            }
+            open.clear()
+        }
+        if last { return }
+        std.tasks.fiber_sleep(LOOK_NS)
     }
 }
 
@@ -723,6 +775,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let inbox = std.sync.Channel.unbounded<ChatEvent>()
     let prompts = std.sync.Channel.unbounded<ChatCommand>()
     let prompt_sink = prompts.sink()
+    let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
     let environment = std.sync.Shared.new_mutex<std.sys.EnvMap>(std.sys.Env.snapshot())
     let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
     let ready = std.sync.Channel.unbounded<bool>()
@@ -763,7 +816,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     scope {
                         let token = leaving.token()
                         let connecting = fork { serum.mcp.Fleet.connect(.Some(token)) }
-                        serve_chat(mut conversation, prompts, output, waker, active, came_from, hurry)
+                        serve_chat(mut conversation, prompts, output, waker, active, came_from, hurry, replies)
                         leaving.cancel()
                         connecting.join_ok()
                         serum.mcp.Fleet.close(.Some(hurry.token()))
@@ -832,6 +885,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     std.sync.Channel.release(move inbox)
     std.sync.Sink.release(move prompt_sink)
     std.sync.Channel.release(move prompts)
+    std.sync.Channel.release(move replies)
     std.sync.Sink.release(move ready_sink)
     std.sync.Channel.release(move ready)
     ChatFinished { code: status, resume: state.next_session.clone(), previous, opened: true }
