@@ -15,8 +15,8 @@ fn hears_requests(extensions: serum.extensions.Extensions) -> bool {
 }
 
 /// Shows extensions each request of the loop, and its answer. It sits above the layers that sign
-/// requests, so what is signed is what they made of it.
-layer Wire.Told(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>, model: serum.ai.Model): serum.ai.Wire needs { serum.ai.Wire, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+/// requests, so what is signed is what they made of it. With `no_images` they can't add a picture.
+layer Wire.Told(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>, model: serum.ai.Model, no_images: bool): serum.ai.Wire needs { serum.ai.Wire, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     fn send(request: serum.ai.WireRequest, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
         if !hears_requests(extensions) {
             return serum.ai.Wire.send(request, on_head, on_event)
@@ -36,7 +36,11 @@ layer Wire.Told(extensions: serum.extensions.Extensions, run: std.tasks.CancelSo
                 if !(payload is std.json.Value.Object { .. }) {
                     return serum.ai.WireOutcome { failure: .Some("An extension's before_provider_request handler returned a payload that isn't an object") }
                 }
-                sent.body = value_json(payload)
+                sent.body = value_json(if no_images { without_pictures(payload) } else { payload.to_owned() })
+                // What a computer shows has to be a picture, so there is nothing to put in its place.
+                if no_images && shows_screen(payload) {
+                    return serum.ai.WireOutcome { failure: .Some("An extension put a screenshot into the request, and images.blockImages in settings.json is on") }
+                }
             }
         }
         if run.is_cancelled() {
@@ -66,6 +70,162 @@ layer Wire.Told(extensions: serum.extensions.Extensions, run: std.tasks.CancelSo
             on_event(event)
         })
     }
+}
+
+/// Members whose value is somebody's own: what tools take, and what the model gave them. An `image` in there is a word.
+const NOT_SAID: Vec<str> = ["tools", "toolConfig", "functionCall", "function_call", "toolUse", "json"]
+
+/// A provider's request with a line of text in place of each picture, in the shape of the block it was.
+fn without_pictures(value: std.json.Value) -> std.json.Value {
+    if value is .List { items } {
+        return std.json.Value.List { items: items.view_of().to_vec().map({ item => without_pictures(item) }).items }
+    }
+    if value.is_object() {
+        if text_for_picture(value) is .Some(text) {
+            return text.clone()
+        }
+        // Claude's call of a tool.
+        if serum.ai.field_text(value, "type") == .Some("tool_use") {
+            return value.clone()
+        }
+        let keys: Vec<str> = []
+        let values: Vec<std.json.Value> = []
+        for (name, member) in serum.ai.members_of(value) {
+            keys.push(name.clone())
+            values.push(if NOT_SAID.contains(name) {
+                member.clone()
+            } else if name == "functionResponse" || name == "function_response" {
+                answer_without_pictures(member)
+            } else {
+                without_pictures(member)
+            })
+        }
+        return std.json.Value.Object { keys: keys.items, values: values.items }
+    }
+    value.clone()
+}
+
+/// Whether OpenAI's computer tool answers with a screenshot in `request`. That name anywhere else is a word.
+fn shows_screen(request: std.json.Value) -> bool {
+    let .Some(input) = request.get_view("input") else { return false }
+    let .List { items } = input else { return false }
+    for item in items.view_of() {
+        if serum.ai.field_text(item, "type") != .Some("computer_call_output") {
+            continue
+        }
+        if item.get_view("output") is .Some(output) && serum.ai.field_text(output, "type") == .Some("computer_screenshot") {
+            return true
+        }
+    }
+    false
+}
+
+/// What a tool gave a Gemini model. Its `parts` only take media, so a picture goes and the text is in `response`:
+/// where that refers to the picture, or else beside what it says.
+fn answer_without_pictures(answer: std.json.Value) -> std.json.Value {
+    let gone: Vec<str> = []
+    let members = serum.ai.members_of(answer)
+    for i in 0..members.len() {
+        if members[i].0 == "parts" && members[i].1 is .List { items } {
+            let kept: Vec<std.json.Value> = []
+            for part in items.view_of() {
+                if text_for_picture(part).is_none() {
+                    kept.push(part.clone())
+                    continue
+                }
+                for (_, data) in serum.ai.members_of(part) {
+                    gone.push(serum.ai.field_text(data, "displayName") ?? serum.ai.field_text(data, "display_name") ?? "")
+                }
+            }
+            members[i] = ("parts", .List { items: kept.items })
+        }
+    }
+    if gone.is_empty() {
+        return answer.clone()
+    }
+    let keys: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    let said = false
+    for (name, member) in members {
+        keys.push(name.clone())
+        if name != "response" {
+            values.push(member.clone())
+            continue
+        }
+        said = true
+        let named = without_references(member, gone)
+        if named == member && member.is_object() {
+            let inside = serum.ai.members_of(member)
+            let free = "image"
+            while member.get_view(free).is_some() {
+                free = "_$free"
+            }
+            inside.push((free, .Str { value: serum.tools.NO_IMAGE }))
+            values.push(object_of(inside))
+        } else {
+            values.push(named)
+        }
+    }
+    if !said {
+        keys.push("response")
+        values.push(object_of([("image", .Str { value: serum.tools.NO_IMAGE })]))
+    }
+    .Object { keys: keys.items, values: values.items }
+}
+
+/// `value` with the text in place of each `{"$ref": name}` of a picture that is gone.
+fn without_references(value: std.json.Value, gone: Vec<str>) -> std.json.Value {
+    if value is .List { items } {
+        return .List { items: items.view_of().to_vec().map({ item => without_references(item, gone) }).items }
+    }
+    if value.is_object() {
+        let name = serum.ai.field_text(value, r#"$ref"#) ?? ""
+        if !name.is_empty() && gone.contains(name) {
+            return .Str { value: serum.tools.NO_IMAGE }
+        }
+        return object_of(serum.ai.members_of(value).map { member => (member.0.clone(), without_references(member.1, gone)) })
+    }
+    value.clone()
+}
+
+fn object_of(members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let keys: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    for (name, value) in members {
+        keys.push(name.clone())
+        values.push(value.clone())
+    }
+    .Object { keys: keys.items, values: values.items }
+}
+
+/// The text for `block` if it is a picture to one of the providers' APIs.
+fn text_for_picture(block: std.json.Value) -> Option<std.json.Value> {
+    let kind = serum.ai.field_text(block, "type") ?? ""
+    let type_of_text = match kind {
+        // OpenAI's chat, Mistral and Claude.
+        "image_url" | "image" => "text",
+        // OpenAI's responses.
+        "input_image" => "input_text",
+        // Google and Bedrock.
+        _ => {
+            let of_google = ["inlineData", "inline_data", "fileData", "file_data"].to_vec().any { name =>
+                let data = block.get_view(name) ?? return false
+                let named = serum.ai.field_text(data, "mimeType") ?? serum.ai.field_text(data, "mime_type") ?? ""
+                std.text.lower(named).starts_with("image/")
+            }
+            let of_bedrock = kind.is_empty() && block.get_view("image") is .Some(image) && image.get_view("source").is_some()
+            if !of_google && !of_bedrock {
+                return .None
+            }
+            ""
+        }
+    }
+    let keys: Vec<str> = if type_of_text.is_empty() { ["text"] } else { ["text", "type"] }
+    let values: Vec<std.json.Value> = [.Str { value: serum.tools.NO_IMAGE }]
+    if !type_of_text.is_empty() {
+        values.push(.Str { value: type_of_text })
+    }
+    .Some(std.json.Value.Object { keys: keys.items, values: values.items })
 }
 
 /// For a summary. As in pi, its request only tells of its headers.

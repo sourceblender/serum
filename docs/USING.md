@@ -138,6 +138,14 @@ to have another set in every conversation, put it in your settings, below. the f
 
 | Setting | What it does | Without it |
 |---|---|---|
+| `defaultProvider`, `defaultModel` | the model a new conversation starts with. both or neither. `--model` and `LITELLM_MODEL` go first | the first provider you have a key for |
+| `defaultThinkingLevel` | how hard a model thinks, if it's known to think | `medium` |
+| `modelThinkingLevels` | the same for one model, by `provider/id` | none |
+| `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
+| `shellPath` | the shell for commands | `/bin/bash` |
+| `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
+| `images.autoResize` | makes large pictures smaller before they're sent | `true` |
+| `images.blockImages` | sends no pictures to the model at all | `false` |
 | `defaultTools` | the tools that are on. names replace the list, `+name` and `-name` change it | `read`, `bash`, `edit`, `write` |
 | `compaction.enabled` | shortens a long conversation by itself. `/compact` works either way | `true` |
 | `compaction.reserveTokens` | shortens when less than this is free | `16384` |
