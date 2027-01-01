@@ -1,0 +1,83 @@
+/// The settings `codemode.mode` and `codemode.inlineBudget`, in whole conversations. What is expected here is what pi 1.12.0
+/// did.
+namespace serum
+
+const ONLY: str = "{\"codemode\":{\"mode\":\"only\"}}"
+
+/// A conversation with `codemode`, the extension that switches tools, and a server with these settings of its own.
+fn scripted_only(steps: Vec<str>, turns: Vec<Vec<str>>, settings: str = ONLY, more: str = "\"exposure\":\"codemode\"", argument: str = "a") -> Searched needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    searching(steps, turns, "0", more, ToolSelection { tools: .Some("+codemode") }, 5_000, [SWITCHES], argument, settings)?
+}
+
+fn script(code: str) -> Vec<str> {
+    calling([("codemode", "{\"code\":${json_string(code)}}")])
+}
+
+fn all_tools(r: Searched) -> str {
+    std.text.join(r.sent.map({ request => tools_of_request(request) }), "|")
+}
+
+/// What the prompt of a request says about scripts.
+fn about_scripts(request: serum.ai.WireRequest) -> str {
+    let prompt = prompt_of(request)
+    let from = prompt.find("<codemode>") catch { NotFound { .. } => return "" }
+    let to = prompt.find("</codemode>") catch { NotFound { .. } => return "" }
+    prompt[from..to].clone()
+}
+
+test "only scripts: the model has codemode alone, and a script reaches the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let look = "return ALL_TOOLS.map((tool) => tool.name).join()"
+        let r = scripted_only(["one", "resume", "two"], [script("await tools.pick({ spec: \"-write,+grep,+ls\" }); $look"), script(look), canned_text_turn(), script(look), canned_text_turn()])?
+        // The prompt doesn't list `ls` and `grep` until the next run begins, so until then the model has them itself.
+        std.test.assert_eq_str("offers", all_tools(r), "codemode|codemode grep ls|codemode grep ls|codemode|codemode")
+        assert r.told[1].contains("read,bash,edit,write,pick") && r.told[2].contains("read,bash,edit,grep,ls,pick,mcp__docs__add") && r.told[4].contains("read,bash,edit,grep,ls,pick")
+        let (first, last) = (about_scripts(r.sent[0]), about_scripts(r.sent[4]))
+        assert first.contains("\n### `write`\n") && !first.contains("### `ls`") && first.contains("\n- mcp__docs")
+        assert last.contains("\n### `ls`\n") && !last.contains("### `write`")
+        for request in r.sent {
+            // The rules of a tool are where its declaration is.
+            let prompt = prompt_of(request)
+            assert prompt.contains("\n- codemode: ") && !prompt.contains("\n- read: ")
+            assert about_scripts(request).contains("\n- Use read to examine files") && !prompt.replace(about_scripts(request), "").contains("Use read to examine files")
+        }
+    }
+}
+
+test "only scripts: without codemode the model has its tools itself" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let r = scripted_only(["edit"], [script("await tools.pick({ spec: \"+codemode\" })"), pick("+codemode"), canned_text_turn()])?
+        std.test.assert_eq_str("offers", all_tools(r), "read pick ls|read pick ls|ls codemode")
+        std.test.assert_eq_str("told", r.told[1], "Tool codemode not found")
+        assert prompt_of(r.sent[0]).contains("\n- read: ") && !prompt_of(r.sent[2]).contains("\n- read: ")
+        // It lists what was on before the event was edited.
+        assert about_scripts(r.sent[0]).contains("### `bash`") && about_scripts(r.sent[0]).contains("### `find`") && !about_scripts(r.sent[0]).contains("### `ls`")
+    }
+}
+
+test "only scripts: extensions know nothing of what the prompt says about scripts, and it comes after theirs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let seen = prompt_of(scripted_only(["seen"], [canned_text_turn()])?.sent[0])
+        assert seen.ends_with("\nThat is all") && seen.contains("\n- codemode: ") && !seen.contains("<codemode>") && !seen.contains("\n- read: ")
+        let prompt = prompt_of(scripted_only(["section"], [canned_text_turn()])?.sent[0])
+        assert prompt.find("<mine>")? < prompt.find("<codemode>")?
+    }
+}
+
+test "only scripts: direct tools of servers are declared with their server, others as far as the budget goes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let direct = "\"exposure\":\"direct\""
+        let r = scripted_only(["one"], [canned_text_turn()], ONLY, direct)?
+        std.test.assert_eq_str("offers", all_tools(r), "codemode")
+        let about = about_scripts(r.sent[0])
+        assert about.contains("### `mcp__docs__add`") && about.find("- mcp__docs")? < about.find("### `mcp__docs__add`")? && about.find("### `read`")? < about.find("- mcp__docs")?
+        // No provider takes an argument of this name, so only a script can call `add`.
+        for (budget, declared) in [("0", false), ("20", false), ("900.5", true), ("1e9", true)] {
+            let r = scripted_only(["one"], [canned_text_turn()], "{\"codemode\":{\"inlineBudget\":$budget}}", direct, "what now")?
+            let about = about_scripts(r.sent[0])
+            std.test.assert_eq_str("budget $budget ${r.shown}", "${about.contains("### `mcp__docs__add`")}", "$declared")
+            assert tools_of_request(r.sent[0]).contains("mcp__docs__hang") && !tools_of_request(r.sent[0]).contains("mcp__docs__add")
+            assert about.contains("\n- mcp__docs") && (about.contains("### `mcp__docs__add`") == declared) && !about.contains("### `mcp__docs__hang`")
+        }
+    }
+}

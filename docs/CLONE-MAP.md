@@ -578,7 +578,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a search takes each Chinese, Japanese, Thai, Lao or Khmer character as a word. pi splits them with the
     dictionaries of ICU. A query still finds the tools that have its characters, in another order at times.
   - Different: two tools whose types have the same name and the same text share one `type`. pi writes out the second.
-  - `codemode.mode` and `codemode.inlineBudget` aren't read yet, so they are at pi's defaults, `on` and 0.
+  - `codemode.mode` and `codemode.inlineBudget` (2027-01-01; pi `createCodemodeSection` and `prepareCodemodeLoadout` in
+    `extensions/codemode/tool.ts`, `_installHiddenDeclarationsProjection` in `core/agent-session.ts`): ten conversations
+    of three prompts with `only`, and four budgets, gave the same requests and answers as pi 1.12.0. As in pi the saved
+    conversation still has the tools that requests leave out. The budget only matters for tools of `direct` servers that
+    no provider takes, until extensions can say `exposure` for theirs.
   - `input` and `before_agent_start` (`packages/serum/prompt_events.blood`, `packages/extensions/prompt.blood`, ours; pi
     `agent-session.ts` `_runInputHandlers` and `_prepareRun`): 22 cases in pi 1.12.0 and Serum sent and saved the same.
     Four of pi's examples for them run unchanged and send the same. Handlers see a prompt that is made in JavaScript,
@@ -793,8 +797,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   branch. Thirteen conversations of three prompts, with and without a server, were compared with pi 1.12.0. Different:
   - As before, the prompt waits for a server with `direct` tools before extensions hear of it, and for servers whose
     tools were found when the conversation was left. So `getActiveTools` can have these a little earlier than in pi.
-  - When an extension turns `codemode` off just as a run starts, and a server brings it back, the prompt describes that
-    server in its `codemode` section. In pi it is in `mcp_servers` for that run.
   - `getAllTools` has no `powershell`, and with `--tools` that names no server tool it leaves out those of servers. pi
     lists them, but they can't be turned on there either.
   Not here yet: `defaultActive` and `exposure` of an extension's own tools, and `/reload`.
@@ -912,8 +914,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 
 - 2027-01-01 · `packages/serum/settings.blood`: **the user's `settings.json`**, from pi's `core/settings-manager.ts` and
   `core/settings-schema.ts`. So far `defaultTools`, `compaction`, `branchSummary` and `retry`, with pi's names and defaults.
-  `serum/test_data/pi_settings.jsonl` has what pi makes of 21 files. `codemode.mode` and `codemode.inlineBudget` are read
-  too, and nothing uses them yet. Different on purpose:
+  `serum/test_data/pi_settings.jsonl` has what pi makes of 21 files. `codemode.mode` and `codemode.inlineBudget` came the
+  same day. Different on purpose:
   - A setting that makes no sense is named when a conversation opens, and the usual value holds. pi doesn't check most of
     them, and a wrong token count makes its compaction fail each time. `"defaultTools": "read"` turns every tool off there.
   - pi says what JavaScript's parser says about a broken file. Ours only says that it isn't valid JSON.
