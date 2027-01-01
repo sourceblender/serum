@@ -102,6 +102,9 @@ curl -fsSL https://sourceblender.github.io/serum/install.sh | sh
 serum --help
 ```
 
+if the installer says its folder isn't on your `PATH`, add the line it prints to your shell's profile and open a new
+terminal before the second command.
+
 [the script](install.sh) checks what it downloads and asks for no password. the `grep` and `find` tools also want
 `ripgrep` and `fd` on your `PATH`. later, `serum update` gets the newest release.
 [more on that](docs/USING.md#keep-it-fresh), and on how to remove it.
