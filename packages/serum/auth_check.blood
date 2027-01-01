@@ -45,6 +45,25 @@ struct Standing {
     is_account: bool = false,
     /// The key itself, if there is one to show.
     key: str = "",
+    /// When it ends, in milliseconds, if it says so.
+    ends_at: Option<i64> = Option.None,
+}
+
+/// With the token that a mark stands for, good for `least_ms`. Without `renews` it is the saved one, even an old one.
+fn Standing.with_token(standing: Standing, renews: bool, stop: Option<std.tasks.CancelToken> = Option.None, least_ms: u64 = RENEW_BEFORE_MS) -> Standing needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    if standing.key != CHATGPT_MARK {
+        return standing.clone()
+    }
+    let folder = agent_dir() ?? ""
+    try {
+        if renews {
+            let _ = chatgpt_token(folder, stop, least_ms)?
+        }
+        let login = saved_login(key_file(folder))?
+        Standing { key: login.access.clone(), ends_at: .Some(login.ends_at.to_i64()), ..standing.clone() }
+    } catch {
+        NoToken { why } => Standing { key: "", reason: "invalid_state", why, ..standing.clone() },
+    }
 }
 
 fn Standing.status(standing: Standing) -> str {
@@ -66,7 +85,7 @@ enum KeyKind {
     Account,
 }
 
-pub fn check_auth(args: AuthCheckArgs) -> u8 needs { Config, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn check_auth(args: AuthCheckArgs) -> u8 needs { Config, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     if args.provider.trim().is_empty() && args.model.trim().is_empty() {
         std.sys.Stdio.eprintln("Error: Auth checks require --provider <provider> or --model <model>")
         return 2
@@ -75,7 +94,7 @@ pub fn check_auth(args: AuthCheckArgs) -> u8 needs { Config, serum.ai.Fetch, std
     let standing = try {
         let provider = provider_meant(args.provider, args.model, file, KeyKind.Any)?
         // A key that is asked for has to be found out, also when that takes a command.
-        standing_of(move provider, file, !args.no_refresh || args.credentials)
+        standing_of(move provider, file, !args.no_refresh || args.credentials).with_token(!args.no_refresh)
     } catch {
         // What can't be read may well be what would have named it.
         NoSuchModel { message } => {
@@ -124,11 +143,11 @@ fn Standing.as_json(standing: Standing, with_key: bool) -> str {
     "{${std.text.join(parts, ",")}}"
 }
 
-pub fn print_api_key(args: PrintKeyArgs) -> u8 needs { Config, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn print_api_key(args: PrintKeyArgs) -> u8 needs { Config, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     print_credential(args.provider, args.model, KeyKind.Key, 0)?
 }
 
-pub fn print_bearer_token(args: PrintTokenArgs) -> u8 needs { Config, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn print_bearer_token(args: PrintTokenArgs) -> u8 needs { Config, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let .Some(least) = milliseconds(args.min_expiry) else {
         std.sys.Stdio.eprintln("Error: --min-expiry must use a duration such as 30m or 1h")
         return 1
@@ -137,7 +156,7 @@ pub fn print_bearer_token(args: PrintTokenArgs) -> u8 needs { Config, serum.ai.F
 }
 
 /// Only the key goes to stdout, for the program that asked.
-fn print_credential(provider: str, model: str, wanted: KeyKind, least_ms: i64) -> u8 needs { Config, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn print_credential(provider: str, model: str, wanted: KeyKind, least_ms: i64) -> u8 needs { Config, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     if provider.trim().is_empty() && model.trim().is_empty() {
         std.sys.Stdio.eprintln("Error: Credential printing requires --provider <provider> or --model <model>")
         return 1
@@ -152,7 +171,7 @@ fn print_credential(provider: str, model: str, wanted: KeyKind, least_ms: i64) -
         if wanted is KeyKind.Account && !is_account {
             fail NoSuchModel { message: "Provider \"${named.id}\" is not configured with an OAuth bearer token" }
         }
-        standing_of(move named, file, true)
+        standing_of(move named, file, true).with_token(true, .None, std.num.max<u64>(RENEW_BEFORE_MS, std.num.max<i64>(least_ms, 0).to_u64()))
     } catch {
         NoSuchModel { message } => {
             std.sys.Stdio.eprintln("Error: $message")
@@ -163,10 +182,11 @@ fn print_credential(provider: str, model: str, wanted: KeyKind, least_ms: i64) -
         std.sys.Stdio.eprintln("Error: ${if standing.why.is_empty() { "${standing.provider.name} is used with a login that has no key to show." } else { standing.why.clone() }}")
         return 1
     }
-    let ends = file.stored.of(standing.provider.id).ends_at
-    if ends is .Some(at) {
+    if standing.ends_at is .Some(at) {
         if at - serum.agent.now_ms() < least_ms {
-            std.sys.Stdio.eprintln("Error: The login of ${standing.provider.name} doesn't stay good that long. Log in again with serum auth login ${standing.provider.id}.")
+            // One that was just renewed won't last longer after another login.
+            let way = if standing.provider.id == CHATGPT { "" } else { " Log in again with serum auth login ${standing.provider.id}." }
+            std.sys.Stdio.eprintln("Error: The login of ${standing.provider.name} doesn't stay good that long.$way")
             return 1
         }
     }
@@ -256,7 +276,7 @@ fn standing_of(move provider: LoginProvider, file: ModelsFile, runs_commands: bo
         let filled = serum.mcp.filled_setting(own, "the API key of ${provider.name}", environment, signal, most_ms) catch {
             serum.mcp.Unfilled { why } => return Standing { provider, reason: NOT_TO_BE_HAD, why: "$why." },
         }
-        return Standing { provider, key: filled, is_account: stored.is_account }
+        return Standing { provider, key: filled, is_account: stored.is_account, ends_at: stored.ends_at }
     }
     if serum.ai.is_claude_plan_token(usual.key) {
         return Standing { provider, reason: NOT_TO_BE_HAD, why: "This token is of a Claude plan, and Serum can't use those. It needs an API key." }

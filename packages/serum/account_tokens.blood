@@ -1,0 +1,183 @@
+/// Logins with an account that end and are renewed (pi `ai/src/auth/resolve.ts`). Everywhere but in the request itself,
+/// a mark stands in the place of such a token: it's looked up, and renewed if need be, just before it's sent. So a long
+/// conversation never goes on with an old one, and the token goes to no other place than its service.
+namespace serum
+
+/// Whose ChatGPT login it is, in `auth.json`.
+const CHATGPT: str = "openai"
+/// Where that login is good.
+const CHATGPT_ORIGIN: str = "https://api.openai.com"
+/// Stands where the key would be. None of OpenAI's own begins like that.
+const CHATGPT_MARK: str = "serum-login:openai"
+/// A token that ends sooner is renewed first.
+const RENEW_BEFORE_MS: u64 = 300_000
+/// How long the service may take for that.
+const RENEWAL_MS: u64 = 15_000
+/// How long another Serum may take for it.
+const OTHERS_RENEWAL_MS: u64 = 25_000
+/// What OpenAI says of a login that is over for good.
+const LOGIN_IS_OVER: [str; 6] = ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]
+
+struct NoToken {
+    why: str,
+}
+
+/// The ChatGPT login in `folder`, good for `least_ms` at least. `stop` only ends the wait for another Serum: once OpenAI
+/// has been asked, the old login is used up, and the new one has to be saved.
+fn chatgpt_token(folder: str, stop: Option<std.tasks.CancelToken>, least_ms: u64 = RENEW_BEFORE_MS) -> str needs { serum.ai.Fetch, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { NoToken } {
+    let file = key_file(folder)
+    let before = saved_login(file)?
+    if before.ends_at > wall_ms() + least_ms {
+        return before.access
+    }
+    let held = turn_to_renew(folder, stop)?
+    defer held.release()
+    let now = saved_login(file)?
+    if now.ends_at > wall_ms() + least_ms {
+        return now.access
+    }
+    let answer = serum.ai.Fetch.get(serum.ai.FetchRequest { url: serum.mcp.CHATGPT_TOKENS, form: serum.mcp.chatgpt_renewal(now), limit_ms: RENEWAL_MS }, .None)
+    if answer.failure is .Some(why) {
+        fail NoToken { why: "Your ChatGPT login couldn't be renewed: $why" }
+    }
+    let new = serum.mcp.chatgpt_tokens(answer.status, answer.body, wall_ms()) catch {
+        serum.mcp.NoTokens { code, why } => {
+            fail NoToken { why: if LOGIN_IS_OVER.to_vec().contains(code) { "Your ChatGPT login has ended. Log in again with serum auth login openai." } else { "Your ChatGPT login couldn't be renewed: $why" } }
+        }
+    }
+    let there = file.change(CHATGPT, { entry =>
+        // Someone may have logged out or in again meanwhile.
+        if entry is .Some(one) && login_in(one).refresh == now.refresh { .Some(renewed_entry(one, new)) } else { .None }
+    }) catch {
+        serum.mcp.LoginTrouble { why } => fail NoToken { why: "The renewed ChatGPT login couldn't be saved: $why. You may have to log in again with serum auth login openai." }
+    }
+    let kept = login_in(there ?? std.json.Value.Null)
+    if kept.access.is_empty() {
+        fail NoToken { why: "You have logged out of ChatGPT." }
+    }
+    kept.access
+}
+
+fn saved_login(file: serum.mcp.JsonFile) -> serum.mcp.AccountLogin needs { std.sys.Fs } fails { NoToken } {
+    let all = file.read() catch { serum.mcp.LoginTrouble { why } => fail NoToken { why: "auth.json error: $why" } }
+    let login = login_in(all.get(CHATGPT) ?? std.json.Value.Null)
+    if login.access.is_empty() || login.refresh.is_empty() {
+        fail NoToken { why: "There is no ChatGPT login any more. Log in with serum auth login openai." }
+    }
+    login
+}
+
+/// An entry of `auth.json` as a login. Empty when it is none.
+fn login_in(entry: std.json.Value) -> serum.mcp.AccountLogin {
+    if serum.ai.field_text(entry, "type") != .Some("oauth") {
+        return serum.mcp.AccountLogin {}
+    }
+    let ends = (entry.get("expires") ?? std.json.Value.Null).as_f64() ?? 0.0
+    serum.mcp.AccountLogin {
+        access: serum.ai.field_text(entry, "access") ?? "",
+        refresh: serum.ai.field_text(entry, "refresh") ?? "",
+        ends_at: if ends > 0.0 && ends < 9_007_199_254_740_992.0 { ends.to_u64() } else { 0 },
+        client_id: serum.ai.field_text(entry, "clientId") ?? "",
+        scopes: serum.mcp.texts_in(entry, "scopes"),
+        subject: serum.ai.field_text(entry, "subject") ?? "",
+    }
+}
+
+/// A login as pi writes it down. `origins` and `subject` are our own.
+fn account_entry(login: serum.mcp.AccountLogin, origins: Vec<str>) -> std.json.Value {
+    let out = renewed_entry(std.json.Value.Null, login)
+    for (name, text) in [("clientId", login.client_id.clone()), ("subject", login.subject.clone())] {
+        if !text.is_empty() {
+            out = serum.mcp.with_member(out, name, .Some(json_of(std.json.encode(text))))
+        }
+    }
+    serum.mcp.with_member(out, "origins", .Some(json_of(std.json.encode(origins))))
+}
+
+fn renewed_entry(entry: std.json.Value, login: serum.mcp.AccountLogin) -> std.json.Value {
+    let out = entry.clone()
+    let parts: Vec<(str, str)> = [("type", "\"oauth\""), ("access", std.json.encode(login.access)), ("refresh", std.json.encode(login.refresh)), ("expires", "${login.ends_at}")]
+    if !login.scopes.is_empty() {
+        parts.push(("scopes", std.json.encode(login.scopes)))
+    }
+    for (name, text) in parts {
+        out = serum.mcp.with_member(out, name, .Some(json_of(text)))
+    }
+    out
+}
+
+/// Many services take a refresh token once only, so two that renew at the same time lose the login.
+fn turn_to_renew(folder: str, stop: Option<std.tasks.CancelToken>) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { NoToken } {
+    let ends = std.sys.Clock.now() + OTHERS_RENEWAL_MS * 1_000_000
+    loop {
+        if stop is .Some(token) && token.is_cancelled() {
+            fail NoToken { why: "stopped" }
+        }
+        let turn = try serum.mcp.lock_within(std.path.join(folder, "auth-refresh-$CHATGPT"), 100, "the ChatGPT login")
+        match move turn {
+            .Ok(held) => return move held,
+            .Err(serum.mcp.LoginTrouble { why }) => {
+                if std.sys.Clock.now() >= ends {
+                    fail NoToken { why: "Your ChatGPT login couldn't be renewed: $why" }
+                }
+            }
+        }
+    }
+}
+
+fn wall_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max<i64>(serum.agent.now_ms(), 0).to_u64()
+}
+
+/// `text` with the login in the place of the mark.
+fn with_login(text: str, token: str) -> str {
+    text.replace(CHATGPT_MARK, token)
+}
+
+/// What to send in the place of the mark to `url`. `None` when there is no mark in `parts`.
+fn login_for(parts: Vec<str>, url: str, folder: str, stop: Option<std.tasks.CancelToken>) -> Option<str> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { NoToken } {
+    if !parts.any({ part => part.contains(CHATGPT_MARK) }) {
+        return .None
+    }
+    if origin_of(url) != CHATGPT_ORIGIN {
+        fail NoToken { why: "A ChatGPT login is only good at $CHATGPT_ORIGIN, and this request goes to ${origin_of(url)}." }
+    }
+    .Some(chatgpt_token(folder, stop)?)
+}
+
+fn header_values(headers: Vec<(str, str)>) -> Vec<str> {
+    headers.map { header => header.1.clone() }
+}
+
+fn headers_with_login(headers: Vec<(str, str)>, token: str) -> Vec<(str, str)> {
+    headers.map { header => (header.0.clone(), with_login(header.1, token)) }
+}
+
+/// Puts the login into requests to models. `folder` is where `auth.json` is.
+layer Wire.LoggedIn(folder: str): serum.ai.Wire needs { serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let parts = header_values(request.headers)
+        parts.push(request.api_key.clone())
+        match try login_for(parts, request.url, folder, stop) {
+            .Err(NoToken { why }) => serum.ai.WireOutcome { failure: .Some(why.clone()) },
+            .Ok(.None) => serum.ai.Wire.send(request, stop, on_head, on_event),
+            .Ok(.Some(token)) => {
+                let signed = serum.ai.WireRequest { api_key: with_login(request.api_key, token), headers: headers_with_login(request.headers, token), ..request.clone() }
+                serum.ai.Wire.send(signed, stop, on_head, on_event)
+            }
+        }
+    }
+}
+
+/// The same for pictures and lists.
+layer Fetch.LoggedIn(folder: str): serum.ai.Fetch needs { serum.ai.Fetch, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    fn get(request: serum.ai.FetchRequest, cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        let parts = header_values(request.headers)
+        parts.push(request.api_key.clone())
+        match try login_for(parts, request.url, folder, cancel) {
+            .Err(NoToken { why }) => serum.ai.Fetched { failure: .Some(why.clone()) },
+            .Ok(.None) => serum.ai.Fetch.get(request, cancel),
+            .Ok(.Some(token)) => serum.ai.Fetch.get(serum.ai.FetchRequest { api_key: with_login(request.api_key, token), headers: headers_with_login(request.headers, token), ..request.clone() }, cancel),
+        }
+    }
+}

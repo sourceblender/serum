@@ -23,13 +23,16 @@ export default async function (pi: ExtensionAPI) {
 	pi.on("agent_settled", async () => {
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		console.log("settled");
+		if (stop !== "tool_result") return;
+		stop = "";
+		pi.sendMessage({ customType: "more", content: "more", display: false }, { triggerTurn: true });
 	});
 	// Nothing goes on, so there's nothing to stop.
 	pi.registerCommand("free", {
 		handler: async (_args, ctx) => {
 			ctx.abort();
 			const { stdout, killed } = await pi.exec("echo", ["still there"]);
-			console.log(`${stdout.trim()} ${killed} ${ctx.isIdle()}`);
+			console.log(`${stdout.trim()} ${killed} ${ctx.isIdle()} ${await ctx.ui.confirm("Go on?", "")}`);
 		},
 	});
 	pi.on("message_end", ({ message }, ctx) => {

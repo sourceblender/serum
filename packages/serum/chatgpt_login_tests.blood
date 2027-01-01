@@ -1,0 +1,190 @@
+/// Tests for `serum auth` and everything else that meets a ChatGPT login. OpenAI is pretended, and so is the person at
+/// the browser.
+namespace serum
+
+const PLAN_MODELS: str = r#"{"providers":{"openai":{"models":[{"id":"talker"}]}}}"#
+
+fn in_page(url: str, name: str) -> str {
+    serum.mcp.field_in(serum.mcp.query_in(serum.mcp.address(url)), name)
+}
+
+/// Opens the page, and pastes the address that `client` would bring the browser to.
+layer Hands.AtPlanPage(client: str, page: std.sync.Shared<std.sync.Mutex<str>>): Hands {
+    let pasted: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
+    fn open_page(url: str) {
+        page.with_mutex { mut one => one = url.clone() }
+    }
+
+    fn take_keys() -> bool {
+        true
+    }
+
+    fn typed() -> Option<str> {
+        let is_done = pasted.with { mut done => std.mem.replace(mut done, true) }
+        if is_done {
+            return .Some("")
+        }
+        let url = page.with_mutex { one => one.clone() }
+        let whole = "${in_page(url, "redirect_uri")}?code=c&state=${in_page(url, "state")}"
+        .Some(if client.is_empty() { "$whole\r" } else { "$whole&client_id=$client\r" })
+    }
+
+    fn leave_keys() {}
+}
+
+/// Gives tokens for the page that was opened, in the name of `subject`.
+layer serum.mcp.Desk.Plan(subject: str, access: str, page: std.sync.Shared<std.sync.Mutex<str>>, seal: std.json.Value): serum.mcp.Desk needs { serum.signer.Signer } {
+    fn send(ask: serum.mcp.Ask, _stop: std.tasks.CancelToken) -> serum.mcp.Reply fails { serum.mcp.Failed } {
+        if ask.url.ends_with("/jwks.json") {
+            return serum.mcp.Reply { status: 200, body: serum.mcp.said_keys("k1", seal) }
+        }
+        let url = page.with_mutex { one => one.clone() }
+        let claims = "{\"iss\":\"https://auth.openai.com\",\"aud\":\"${serum.mcp.field_in(ask.body, "client_id")}\",\"nonce\":\"${in_page(url, "nonce")}\",\"exp\":9999999999,\"sub\":\"$subject\"}"
+        let paper = serum.mcp.sealed(claims, serum.mcp.SEALED, seal)
+        serum.mcp.Reply { status: 200, body: "{\"access_token\":\"$access\",\"refresh_token\":\"r1\",\"expires_in\":3600,\"id_token\":\"$paper\",\"scope\":\"openid chatgpt.tokens.use.direct\"}" }
+    }
+}
+
+/// What `serum auth login openai` says and exits with, and the page it opened.
+fn plan_says(client: str, subject: str, access: str) -> (str, str) needs { serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let page = std.sync.Shared.new_mutex<str>("")
+    defer std.sync.Shared.release_mutex(move page)
+    let seal = serum.mcp.seal_keys()
+    let said = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, Hands.AtPlanPage(client, page), serum.mcp.Log.Nowhere, serum.mcp.Web.Guarded, serum.mcp.Desk.Plan(subject, access, page, seal), Config.Env, serum.ai.Fetch.Offline } {
+        let code = run_auth(log_in("openai"))?
+        "$code ${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())}${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())}"
+    }
+    (said, page.with_mutex({ one => one.clone() }))
+}
+
+fn saved_plan(path: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    (std.json.Value.parse(std.sys.Fs.read_text(path)?) ?? std.json.Value.Null).get("openai") ?? std.json.Value.Null
+}
+
+test "OpenAI is signed in to with ChatGPT, and the same installation and client are used again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.signer.Sys, serum.signer.Signer.Live } {
+        let home = std.r#test.TempDir.with_prefix("serum-plan")?
+        defer { let _ = try home.close() }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path().clone())])?) } {
+            let folder = std.path.join(home.path(), ".serum/agent")
+            let path = std.path.join(folder, "auth.json")
+            let settings = std.path.join(folder, "settings.json")
+            // Without a client nothing is saved.
+            let (none, _) = plan_says("", "user-1", "at-1")?
+            assert none.starts_with("1 ") && none.contains("Failed to log in to OpenAI: OpenAI's answer names no client for this installation\n") && !std.sys.Fs.exists(path)?
+            let device = (std.json.Value.parse(std.sys.Fs.read_text(settings)?)?.get("deviceId") ?? std.json.Value.Null).as_str() ?? ""
+            assert device.len() == 36
+
+            let (said, url) = plan_says("oaiapp_1", "user-1", "at-1")?
+            assert said.starts_with("0 ") && said.contains("Sign in to ChatGPT in your browser:\nhttps://auth.openai.com/api/accounts/authorize?") && said.ends_with("Logged in to OpenAI. Credentials saved to $path\n")
+            assert !said.contains("at-1") && !said.contains("r1\"")
+            assert in_page(url, "ext_agent_host_id") == "urn:uuid:$device" && in_page(url, "client_id") == "dynamic_agent_client"
+            let entry = saved_plan(path)?
+            let ends = (entry.get("expires") ?? std.json.Value.Null).as_i64() ?? 0
+            std.test.assert_eq_str("entry", entry.encode(), "{\"type\":\"oauth\",\"access\":\"at-1\",\"refresh\":\"r1\",\"expires\":$ends,\"scopes\":[\"openid\",\"chatgpt.tokens.use.direct\"],\"clientId\":\"oaiapp_1\",\"subject\":\"user-1\",\"origins\":[\"https://api.openai.com\"]}")
+
+            // Another account is refused, and the login stays.
+            let (other, _) = plan_says("", "user-2", "at-2")?
+            assert other.starts_with("1 ") && other.contains("run serum auth logout openai first") && saved_plan(path)?.encode() == entry.encode()
+            let (again, later) = plan_says("", "user-1", "at-3")?
+            assert again.starts_with("0 ") && in_page(later, "client_id") == "oaiapp_1" && in_page(later, "ext_agent_host_id") == "urn:uuid:$device"
+            assert saved_plan(path)?.encode().contains("at-3")
+            std.test.assert_eq_str("out", auth_says(log_out("openai"), [])?, "0 Logged out of OpenAI.\n")
+            let (fresh, _) = plan_says("oaiapp_2", "user-2", "at-4")?
+            assert fresh.starts_with("0 ")
+
+            // A key still works, and a name that isn't one is made anew.
+            let by_key = AuthCommand.Login(AuthLoginArgs { provider: "openai", api_key: true, no_browser: false })
+            assert auth_says(by_key, ["sk-1\r"])?.starts_with("0 ") && read_stored_keys().of("openai").key == "sk-1"
+            std.sys.write_text(settings, "{\"theme\":\"x\",\"deviceId\":\"mine\"}")?
+            let (_, _) = plan_says("oaiapp_1", "user-1", "at-5")?
+            let kept = std.sys.Fs.read_text(settings)?
+            assert kept.contains("\"theme\"") && !kept.contains("\"mine\"")
+
+            // Elsewhere it would be of no use.
+            std.sys.write_text(std.path.join(folder, "models.json"), "{\"providers\":{\"openai\":{\"baseUrl\":\"https://else.example.com/v1\"}}}")?
+            let (astray, _) = plan_says("oaiapp_1", "user-1", "at-6")?
+            assert astray.starts_with("1 ") && astray.contains("A ChatGPT login is only good at https://api.openai.com. serum auth login openai --api-key saves a key for the other address.\n")
+        }
+    }
+}
+
+/// What `commands` say with `auth` saved, one after the other, and how often OpenAI was asked for new tokens.
+fn plan_checks(auth: str, commands: Vec<AuthCommand>, status: u16 = 200) -> (Vec<str>, u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-plan")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "auth.json"), auth)?
+    let vars = std.sys.EnvMap.from([("HOME", home.path().clone()), ("OPENAI_API_KEY", "sk-env")])?
+    let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+    let out = provide { std.sys.Env.Fixed(vars), serum.ai.Fetch.Renews(status, NEXT_TOKENS, "", "", asked) } { try plan_outputs(commands) }
+    let times = std.sync.Channel.into_vec(move asked).len()
+    (out?, times)
+}
+
+fn plan_outputs(commands: Vec<AuthCommand>) -> Vec<str> needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for command in commands {
+        provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.signer.Signer.None, Hands.Typing([]), serum.mcp.Log.Nowhere, serum.mcp.Web.Guarded, serum.mcp.Desk.Simple, Config.Env } {
+            let code = run_auth(command)?
+            out.push("$code ${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())}${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())}")
+        }
+    }
+    out
+}
+
+test "checking and printing a ChatGPT login renews it when it has to" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (fresh, none) = plan_checks(plan_login(3_000_000), [checked("openai"), token_of("openai"), key_of_provider("openai")])?
+        assert fresh[0].starts_with("0 ") && !fresh[0].contains("old") && fresh[1] == "0 old\n" && none == 0
+        std.test.assert_eq_str("no key", fresh[2], "1 Error: Provider \"openai\" is configured with OAuth, not an API key\n")
+        // Ten minutes are enough to use it, not for somebody who wants thirty.
+        let (short, one) = plan_checks(plan_login(600_000), [checked("openai"), token_of("openai", "5m"), token_of("openai")])?
+        assert short[0].starts_with("0 ") && short[1] == "0 old\n" && short[2] == "0 new\n" && one == 1
+        // It can't be made good for longer than it is.
+        let (long, _) = plan_checks(plan_login(600_000), [token_of("openai", "2h")])?
+        assert long[0].starts_with("1 Error: ")
+
+        // As in pi, nobody looks at the end of a login that isn't to be renewed.
+        let (left, never) = plan_checks(plan_login(0), [checked("openai", "", false, false, true)])?
+        assert left == ["0 ready\n"] && never == 0
+        let (over, once) = plan_checks(plan_login(0), [checked("openai"), token_of("openai")])?
+        assert over[0].starts_with("0 ") && over[1] == "0 new\n" && once == 1
+        let (bad, _) = plan_checks(plan_login(0), [checked("openai"), token_of("openai")], 500)?
+        assert bad[0].starts_with("2 ") && bad[0].ends_with("\ninvalid\n") && bad[1].starts_with("1 Error: ")
+        for said in bad {
+            assert said.contains("Your ChatGPT login couldn't be renewed: ") && !said.contains("sk-env")
+        }
+    }
+}
+
+test "a ChatGPT login is a mark until the request is sent, hides models that decide, and is real for extensions" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-plan")?
+        defer { let _ = try home.close() }
+        let folder = std.path.join(home.path(), ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "auth.json"), plan_login(3_000_000))?
+        std.sys.write_text(std.path.join(folder, "models.json"), PLAN_MODELS)?
+        let vars = std.sys.EnvMap.from([("HOME", home.path().clone()), ("OPENAI_API_KEY", "sk-env")])?
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let script = serum.ai.wire_script_turns([])
+        defer std.sync.Shared.release_mutex(move script)
+        provide { std.sys.Env.Fixed(vars.clone()), serum.ai.Fetch.Offline, serum.ai.Wire.Canned(script.share()) } {
+            let file = read_models_file()
+            assert file.stored.of("openai").key == CHATGPT_MARK
+            let judge = file.media().filter { one => one.provider == "openai" && one.kind == serum.ai.DECISIONS }
+            assert !judge.is_empty() && !file.is_ready_for(judge[0])
+            std.sys.write_text(std.path.join(folder, "auth.json"), "{}")?
+            assert read_models_file().is_ready_for(judge[0])
+            std.sys.write_text(std.path.join(folder, "auth.json"), plan_login(3_000_000))?
+            provide { Models.Live(LiteLLMConfig {}, vars) } {
+                let own = Models.key("openai", "talker", "chat", run.token()) ?? OwnKey {}
+                assert own.key == "old" && own.trouble.is_empty()
+            }
+        }
+    }
+}

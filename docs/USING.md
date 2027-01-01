@@ -440,6 +440,19 @@ pi.on("model_select", (event) => console.log(`now talking to ${event.model.id}`)
 pi.on("session_before_switch", () => ({ cancel: true }));
 ```
 
+the same goes for `/tree`. `session_before_tree` hears where you're going and what you leave behind, and can write the
+summary of that branch. `session_tree` comes after the move:
+
+```ts
+pi.on("session_before_tree", ({ preparation }) => {
+  const { entriesToSummarize, userWantsSummary } = preparation;
+  if (userWantsSummary) return { summary: { summary: mySummary(entriesToSummarize) }, label: "detour" };
+});
+pi.on("session_tree", ({ newLeafId, summaryEntry }) => console.log(`now at ${newLeafId}`));
+```
+
+`{ cancel: true }` stops the move. `customInstructions` and `replaceInstructions` change what the model is asked instead.
+
 there, it can also ask you something. the tool waits for your answer:
 
 ```ts
