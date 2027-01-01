@@ -1754,6 +1754,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the next start takes a file that nobody holds for a chat that crashed or was killed. So a power cut counts too, and there's
     no stack and no extension to name.
   - Different: the crash log is emptied once a report with it is saved.
+  - Different: without the transcript a report leaves out the words of errors, and the folder and session of a crash, since a
+    provider can quote the conversation in them. Pi includes them.
+  - Different: when a model wrote the summary, Serum says at the end too that the conversation was sent to it.
 - 2027-01-01 · `packages/serum/debug_log.blood`: **the debug log of `/debug`, and why everything is drawn again**, from pi's
   `handleDebugCommand` and `tui-main-screen.ts` at `65caf26a5a`.
   - Different: `/debug` writes `serum-debug.log`, which only its owner can read. Its rows are plain text, where pi's have their color
