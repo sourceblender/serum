@@ -1,0 +1,158 @@
+/// What extensions import from `@earendil-works/pi-ai` besides types: `__ai`. Written after pi's own
+/// (`packages/ai/src/utils/{event-stream,transcript,text,json-parse,overflow}.ts` and `models.ts`).
+namespace serum.extensions
+
+const PI_AI: str = r##"(function () {
+	"use strict";
+	// The events of one reply, and its result. Whoever reads waits for the next one.
+	class EventStream {
+		#events = []; #waiting = []; #settle; #isEnd; #resultOf;
+		// Whether anything can still come, and whether there is a result.
+		done = false; settled = false;
+		constructor(isComplete, extractResult) {
+			this.#isEnd = isComplete;
+			this.#resultOf = extractResult;
+			this.final = new Promise((resolve) => { this.#settle = (value) => { this.settled = true; resolve(value); }; });
+		}
+		push(event) {
+			if (this.done) return;
+			if (this.#isEnd(event)) {
+				this.done = true;
+				this.#settle(this.#resultOf(event));
+			}
+			const next = this.#waiting.shift();
+			if (next) next({ value: event, done: false }); else this.#events.push(event);
+		}
+		end(result) {
+			this.done = true;
+			if (result !== undefined) this.#settle(result);
+			for (const next of this.#waiting.splice(0)) next({ value: undefined, done: true });
+		}
+		async *[Symbol.asyncIterator]() {
+			for (;;) {
+				if (this.#events.length > 0) yield this.#events.shift();
+				else if (this.done) return;
+				else {
+					const next = await new Promise((resolve) => { this.#waiting.push(resolve); });
+					if (next.done) return;
+					yield next.value;
+				}
+			}
+		}
+		result() { return this.final; }
+	}
+	class AssistantMessageEventStream extends EventStream {
+		constructor() {
+			super(({ type }) => type === "done" || type === "error", (event) => event.type === "done" ? event.message : event.error);
+		}
+	}
+
+	// --- System prompts and tools, which are messages like the rest
+	const contentText = (content, separator = "\n") => typeof content === "string" ? content : content.filter(({ type }) => type === "text").map(({ text }) => text).join(separator);
+	const isSystem = ({ role }) => role === "system";
+	const getSystemMessageText = (message) => [contentText(message.content), ...Object.values(message.sections ?? {}).filter((text) => text !== null)].filter((part) => part.length > 0).join("\n\n");
+	const renderSystemMessageUpdate = (message) => [contentText(message.content), ...Object.entries(message.sections ?? {}).map(([name, value]) =>
+		value === null ? `Removed system prompt section "${name}".` : `Updated system prompt section "${name}":\n\n${value}`)].filter((part) => part.length > 0).join("\n\n");
+	const createInitialSystemMessage = (systemPrompt, tools) => !systemPrompt && !tools?.length ? undefined
+		: { role: "system", content: systemPrompt ?? "", ...(tools?.length ? { toolsAdded: tools } : {}), timestamp: 0 };
+	const normalizeContext = ({ systemPrompt, tools, messages }) => {
+		const first = createInitialSystemMessage(systemPrompt, tools);
+		return { messages: first ? [first, ...messages] : messages };
+	};
+	const getCurrentTools = (messages) => {
+		const tools = new Map();
+		for (const message of messages.filter(isSystem)) {
+			for (const { name } of message.toolsRemoved ?? []) tools.delete(name);
+			for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+		}
+		return [...tools.values()];
+	};
+	const getCurrentSystemMessage = (messages) => {
+		const said = messages.filter(isSystem), sections = new Map(), tools = getCurrentTools(messages);
+		if (said.length === 0) return undefined;
+		for (const message of said) for (const [name, value] of Object.entries(message.sections ?? {})) {
+			if (value === null) sections.delete(name); else sections.set(name, value);
+		}
+		return {
+			role: "system", content: said.map(({ content }) => contentText(content)).filter((text) => text.length > 0).join("\n\n"),
+			...(sections.size > 0 ? { sections: Object.fromEntries(sections) } : {}), ...(tools.length > 0 ? { toolsAdded: tools } : {}), timestamp: said[0].timestamp,
+		};
+	};
+	const getCurrentSystemPrompt = (messages) => {
+		const message = getCurrentSystemMessage(messages);
+		return message ? getSystemMessageText(message) : "";
+	};
+	const collapseSystemMessages = ({ messages }) => {
+		const first = getCurrentSystemMessage(messages), rest = messages.filter((message) => !isSystem(message));
+		return { messages: first ? [first, ...rest] : rest };
+	};
+
+	// --- The arguments of tool calls
+	const repairJson = (json) => {
+		let out = "", inside = false;
+		for (let at = 0; at < json.length; at++) {
+			const char = json[at], next = json[at + 1];
+			if (char === '"') { inside = !inside; out += char; }
+			else if (!inside) out += char;
+			else if (char !== "\\") out += char <= "\u001f" ? JSON.stringify(char).slice(1, -1) : char;
+			else if (next === "u" && /^[0-9a-fA-F]{4}$/.test(json.slice(at + 2, at + 6))) { out += json.slice(at, at + 6); at += 5; }
+			else if (next !== undefined && '"\\/bfnrt'.includes(next)) { out += char + next; at++; }
+			else out += "\\\\";
+		}
+		return out;
+	};
+	const parseJsonWithRepair = (json) => {
+		try { return JSON.parse(json); }
+		catch (error) {
+			const repaired = repairJson(json);
+			if (repaired === json) throw error;
+			return JSON.parse(repaired);
+		}
+	};
+	const parseToolCallArguments = (json) => {
+		if (!json?.trim()) return { arguments: {} };
+		try {
+			const parsed = parseJsonWithRepair(json);
+			if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("Tool arguments must be a JSON object");
+			return { arguments: parsed };
+		} catch (error) { return { arguments: {}, argumentsError: `${error.message}\n\nReceived arguments:\n${json}` }; }
+	};
+
+	// --- Models
+	const calculateCost = ({ cost }, usage) => {
+		const read = usage.input + usage.cacheRead + usage.cacheWrite, { imageOutput } = cost;
+		let rates = cost, above = -1;
+		for (const tier of cost.tiers ?? []) if (read > tier.inputTokensAbove && tier.inputTokensAbove > above) { rates = tier; above = tier.inputTokensAbove; }
+		const long = usage.cacheWrite1h ?? 0, images = imageOutput === undefined ? 0 : Math.min(usage.output, usage.imageOutput ?? usage.output);
+		usage.cost.input = (rates.input / 1000000) * usage.input;
+		usage.cost.output = (rates.output * (usage.output - images) + (imageOutput ?? 0) * images) / 1000000;
+		usage.cost.cacheRead = (rates.cacheRead / 1000000) * usage.cacheRead;
+		usage.cost.cacheWrite = (rates.cacheWrite * (usage.cacheWrite - long) + rates.input * 2 * long) / 1000000;
+		usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
+		usage.cost.totalFromProvider = false;
+		return usage.cost;
+	};
+	const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+	const getSupportedThinkingLevels = ({ reasoning, thinkingLevelMap }) => !reasoning ? ["off"] : LEVELS.filter((level) => {
+		const mapped = thinkingLevelMap?.[level];
+		return mapped !== null && (level !== "xhigh" && level !== "max" || mapped !== undefined);
+	});
+	const clampThinkingLevel = (model, level) => {
+		const there = getSupportedThinkingLevels(model), at = LEVELS.indexOf(level);
+		if (there.includes(level)) return level;
+		return (at < 0 ? undefined : LEVELS.slice(at).find((one) => there.includes(one)) ?? LEVELS.slice(0, at).findLast((one) => there.includes(one))) ?? there[0] ?? "off";
+	};
+	const getModelType = ({ type }) => type ?? "chat";
+	const models = {
+		calculateCost, getSupportedThinkingLevels, clampThinkingLevel, getModelType, isModelType: (model, type) => getModelType(model) === type,
+		hasApi: ({ api }, wanted) => api === wanted, modelsAreEqual: (a, b) => !!a && !!b && a.id === b.id && a.provider === b.provider && getModelType(a) === getModelType(b),
+	};
+	globalThis.__ai = {
+		models: { __esModule: true, ...models },
+		all: {
+			...models, EventStream, AssistantMessageEventStream, createAssistantMessageEventStream: () => new AssistantMessageEventStream(),
+			contentText, getSystemMessageText, renderSystemMessageUpdate, createInitialSystemMessage, normalizeContext, getCurrentTools, getCurrentSystemMessage, getCurrentSystemPrompt, collapseSystemMessages,
+			repairJson, parseJsonWithRepair, parseToolCallArguments,
+		},
+	};
+})()"##

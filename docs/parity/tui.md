@@ -19,7 +19,7 @@ See [README.md](README.md) for how to read and update a row.
 | T9 | todo | `/new` starts a new session. | slash-commands.md:19 | - | tests cover session replacement, not the command |
 | T10 | matched | `/resume` opens the session picker to resume another session. | slash-commands.md:19 | ca/session-selector-selection, ca/session-selector-rename, ca/interactive-mode-resume-missing-cwd | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: the picker opens without a model request, and the next prompt uses the selected history. |
 | T11 | todo | `/name [name]` sets the session display name, or shows the current one when omitted. | slash-commands.md:19 | ca/suite/regressions/5996-session-name-newlines | newlines are stripped from names |
-| T12 | todo | `/session` shows current session information and statistics (tokens, cost, context use). | slash-commands.md:19 | ca/agent-session-stats | test covers the statistics, not the screen |
+| T12 | matched | `/session` shows current session information and statistics (tokens, cost, context use). | slash-commands.md:19 | ca/agent-session-stats | test covers the statistics, not the screen. serum/footer_tests |
 | T13 | matched | `/tree` opens the session tree navigator. | slash-commands.md:19 | ca/tree-selector, ca/interactive-mode-tree-navigation | - |
 | T14 | todo | `/fork` lists earlier user messages and creates a new session from the chosen one. | slash-commands.md:19 | ca/agent-session-branching | test covers the fork, not the picker |
 | T15 | todo | `/clone` duplicates the current session at its current position; with nothing to clone it shows "Nothing to clone yet". | slash-commands.md:19 | ca/interactive-mode-clone-command | - |
@@ -335,14 +335,14 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T269 | todo | Replies render headings, emphasis, strikethrough (`~~` only), quotes, nested and task lists, code and dividers. | - | tui/markdown | - |
-| T270 | todo | Tables render with borders and alignment and wrap cells to fit the width. | - | tui/markdown | - |
-| T271 | todo | LaTeX math renders as Unicode, inline and display; unsupported or too-wide math stays as source. | - | tui/latex, tui/markdown | currency and shell `$` are not treated as math |
-| T272 | todo | Fenced code is syntax highlighted by language in theme colors, with common languages loaded at startup and the rest on demand. | - | ca/syntax-highlight, ca/code-highlighter, tui/markdown | relies on highlight.js |
+| T269 | todo | Replies render headings, emphasis, strikethrough (`~~` only), quotes, nested and task lists, code and dividers. | - | tui/markdown | `packages/markdown` does it; the chat doesn't use it yet |
+| T270 | todo | Tables render with borders and alignment and wrap cells to fit the width. | - | tui/markdown | `packages/markdown` does it; the chat doesn't use it yet |
+| T271 | todo | LaTeX math renders as Unicode, inline and display; unsupported or too-wide math stays as source. | - | tui/latex, tui/markdown | `packages/markdown` does it; the chat doesn't use it yet; currency and shell `$` are not treated as math |
+| T272 | todo | Fenced code is syntax highlighted by language in theme colors, with common languages loaded at startup and the rest on demand. | - | ca/syntax-highlight, ca/code-highlighter, tui/markdown | `packages/highlight` and `packages/markdown` do it; the chat doesn't use them yet |
 | T273 | todo | Mermaid blocks render as Unicode diagrams, also while streaming; unsupported or oversized ones stay as code with a warning. | - | ca/mermaid, ca/settings-manager | rendering mode is a setting, default streaming |
-| T274 | todo | Links are clickable where the terminal supports it, otherwise the URL is printed; `showLinkUrls` prints it always. | - | tui/markdown, ca/paths | existing file paths resolve against the working folder |
-| T275 | todo | HTML comments are hidden and other HTML tags show as text. | - | tui/markdown | - |
-| T276 | todo | Emphasis and bare URLs next to CJK punctuation render correctly. | - | tui/markdown | - |
+| T274 | todo | Links are clickable where the terminal supports it, otherwise the URL is printed; `showLinkUrls` prints it always. | - | tui/markdown, ca/paths | `packages/markdown` does it, except for file paths; the chat doesn't use it yet; existing file paths resolve against the working folder |
+| T275 | todo | HTML comments are hidden and other HTML tags show as text. | - | tui/markdown | `packages/markdown` does it; the chat doesn't use it yet |
+| T276 | todo | Emphasis and bare URLs next to CJK punctuation render correctly. | - | tui/markdown | `packages/markdown` does it; the chat doesn't use it yet |
 | T277 | todo | Streaming Markdown re-renders only changed blocks and matches a fresh render at every step. | - | tui/markdown, ca/assistant-message | - |
 | T278 | todo | Extensions can transform Markdown for user, assistant, custom, summary, skill and changelog text; a failing transformer is skipped. | - | ca/assistant-message, ca/user-message, ca/custom-message, ca/collapsible-message-components, ca/interactive-mode-extension-changelog | - |
 
@@ -384,9 +384,9 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T303 | todo | The footer shows the folder (home as `~`), git branch and session name, cut to the width. | - | ca/footer-width, ca/footer-data-provider | - |
+| T303 | matched | The footer shows the folder (home as `~`), git branch and session name, cut to the width. | - | ca/footer-width, ca/footer-data-provider | serum/footer_tests |
 | T304 | todo | The git branch updates live, including reftable repositories and worktrees, and survives watcher errors. | windows.md:60 | ca/footer-data-provider | WSL polls extra under /mnt/<drive>; polling not seen in tests |
-| T305 | todo | The footer shows token totals, cache hit rate, cost, context use, model and thinking level. | - | ca/footer-width | cost includes summaries and tool results |
+| T305 | matched | The footer shows token totals, cache hit rate, cost, context use, model and thinking level. | - | ca/footer-width | cost includes summaries and tool results. serum/footer_tests |
 | T306 | todo | The footer marks subscription, pay-as-you-go or estimated billing, and the physical model behind a virtual model. | - | ca/footer-width | - |
 | T307 | todo | Consecutive status messages replace each other instead of piling up. | - | ca/interactive-mode-status | - |
 | T308 | todo | Working, compaction, summary and retry indicators show in the editor border or on their own row without moving the layout. | - | ca/status-indicator, ca/interactive-tui, ca/interactive-mode-compaction | - |

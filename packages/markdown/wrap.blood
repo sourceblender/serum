@@ -1,0 +1,290 @@
+/// Wraps styled text to a width, as pi does (`packages/tui/src/utils.ts`). Adapted from pi-blood at `29ad5c4`.
+namespace serum.markdown
+
+fn escapes(s: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < s.len() {
+        let len = code_len(s, at)
+        if len > 0 {
+            out.push(s[at..at + len])
+            at += len
+        } else { at += 1 }
+    }
+    out
+}
+
+/// The SGR attributes and the OSC 8 hyperlink that are open at a point of a line.
+struct OpenStyles {
+    on: [bool; 8] = [false; 8],
+    fg: str = "",
+    bg: str = "",
+    link: str = "",
+    params: str = "",
+    st: str = "",
+}
+
+const ATTRS: [u64; 8] = [1, 2, 3, 4, 5, 7, 8, 9]
+
+/// The parameters of the first `ESC [ digits ; m` in `code`, which may sit behind an unfinished sequence.
+fn sgr_params(code: str) -> Option<str> {
+    let at: u64 = 0
+    while at + 2 < code.len() {
+        if code.byte(at) == 0x1b && code.byte(at + 1) == '[' {
+            let k = at + 2
+            while k < code.len() && (code.byte(k) == ';' || (code.byte(k) >= '0' && code.byte(k) <= '9')) { k += 1 }
+            if k < code.len() && code.byte(k) == 'm' { return .Some(code[at + 2..k].clone()) }
+        }
+        at += 1
+    }
+    .None
+}
+
+fn OpenStyles.apply(mut t: OpenStyles, code: str) {
+    if code.starts_with("\x1b]8;") {
+        let st = if code.ends_with("\x07") { "\x07" } else { "\x1b\\" }
+        let body = code[4..code.len() - st.len()].clone()
+        let sep = body.find(";") ?? return
+        t.params = body[0..sep].clone()
+        t.link = body[sep + 1..].clone()
+        t.st = st.clone()
+        return
+    }
+    if !code.ends_with("m") { return }
+    let body = sgr_params(code) ?? return
+    if body.is_empty() || body == "0" {
+        t.reset()
+        return
+    }
+    let parts = body.split(";")
+    let i: u64 = 0
+    while i < parts.len() {
+        let n = std.num.parse_u64(parts[i]) ?? 999
+        if (n == 38 || n == 48) && i + 2 < parts.len() && parts[i + 1] == "5" {
+            let color = "${parts[i]};5;${parts[i + 2]}"
+            if n == 38 { t.fg = color } else { t.bg = color }
+            i += 3
+            continue
+        }
+        if (n == 38 || n == 48) && i + 4 < parts.len() && parts[i + 1] == "2" {
+            let color = "${parts[i]};2;${parts[i + 2]};${parts[i + 3]};${parts[i + 4]}"
+            if n == 38 { t.fg = color } else { t.bg = color }
+            i += 5
+            continue
+        }
+        if n == 0 { t.reset() }
+        else if n >= 1 && n <= 5 { t.on[n - 1] = true }
+        else if n == 7 { t.on[5] = true }
+        else if n == 8 { t.on[6] = true }
+        else if n == 9 { t.on[7] = true }
+        else if n == 21 { t.on[0] = false }
+        else if n == 22 {
+            t.on[0] = false
+            t.on[1] = false
+        }
+        else if n == 23 { t.on[2] = false }
+        else if n == 24 { t.on[3] = false }
+        else if n == 25 { t.on[4] = false }
+        else if n == 27 { t.on[5] = false }
+        else if n == 28 { t.on[6] = false }
+        else if n == 29 { t.on[7] = false }
+        else if n == 39 { t.fg = "" }
+        else if n == 49 { t.bg = "" }
+        else if (n >= 30 && n <= 37) || (n >= 90 && n <= 97) { t.fg = "$n" }
+        else if (n >= 40 && n <= 47) || (n >= 100 && n <= 107) { t.bg = "$n" }
+        i += 1
+    }
+}
+
+fn OpenStyles.reset(mut t: OpenStyles) {
+    for i in 0..8 { t.on[i] = false }
+    t.fg = ""
+    t.bg = ""
+}
+
+fn OpenStyles.scan(mut t: OpenStyles, text: str) {
+    let at: u64 = 0
+    while at < text.len() {
+        let len = code_len(text, at)
+        if len > 0 {
+            t.apply(text[at..at + len].clone())
+            at += len
+        } else { at += 1 }
+    }
+}
+
+/// The codes that reopen the style on a new line.
+fn OpenStyles.codes(t: OpenStyles) -> str {
+    let list: Vec<str> = []
+    for i in 0..8 { if t.on[i] { list.push("${ATTRS[i]}") } }
+    if !t.fg.is_empty() { list.push(t.fg.clone()) }
+    if !t.bg.is_empty() { list.push(t.bg.clone()) }
+    let out = if list.len() > 0 { "\x1b[${std.text.join(list, ";")}m" } else { "" }
+    if !t.link.is_empty() { out.push("\x1b]8;${t.params};${t.link}${t.st}") }
+    out
+}
+
+/// Turns off what must not reach the padding of a line.
+fn OpenStyles.line_end(t: OpenStyles) -> str {
+    let out = ""
+    if t.on[3] { out.push("\x1b[24m") }
+    if t.on[7] { out.push("\x1b[29m") }
+    if !t.link.is_empty() { out.push("\x1b]8;;${t.st}") }
+    out
+}
+
+/// Words and space runs with their escape codes; every CJK cluster is a token of its own.
+fn wrap_tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let pending = ""
+    let space = false
+    let at: u64 = 0
+    while at < line.len() {
+        let len = code_len(line, at)
+        if len > 0 {
+            pending.push(line[at..at + len])
+            at += len
+            continue
+        }
+        let end = text_end(line, at)
+        while at < end {
+            let next = std.num.min<u64>(cluster_end(line, at), end)
+            let piece = line[at..next].clone()
+            let is_space = piece == " "
+            let cjk = false
+            if next > at + 1 { for c in scalars(line, at, next) { if has(c, CJK) { cjk = true } } }
+            at = next
+            if cjk {
+                if !cur.is_empty() {
+                    out.push(cur.clone())
+                    cur = ""
+                }
+                out.push("$pending$piece")
+                pending = ""
+                continue
+            }
+            if !cur.is_empty() && space != is_space {
+                out.push(cur.clone())
+                cur = ""
+            }
+            cur.push(pending)
+            pending = ""
+            space = is_space
+            cur.push(piece)
+        }
+    }
+    if !pending.is_empty() {
+        if !cur.is_empty() || out.len() == 0 { cur.push(pending) } else { out[out.len() - 1].push(pending) }
+    }
+    if !cur.is_empty() { out.push(cur) }
+    out
+}
+
+fn blank_token(token: str) -> bool {
+    let at: u64 = 0
+    while at < token.len() {
+        if token.byte(at) == 0x1b {
+            let len = code_len(token, at)
+            if len == 0 { return false }
+            at += len
+            continue
+        }
+        let d = std.text.decode_char(token, at)
+        if !is_space_scalar(d.c.to_u64()) { return false }
+        at += d.len
+    }
+    true
+}
+
+fn break_word(word: str, max: u64, mut style: OpenStyles, mut out: Vec<str>) -> str {
+    let cur = style.codes()
+    let cols: u64 = 0
+    let at: u64 = 0
+    while at < word.len() {
+        let len = code_len(word, at)
+        if len > 0 {
+            let code = word[at..at + len].clone()
+            cur.push(code)
+            style.apply(code)
+            at += len
+            continue
+        }
+        let next = std.num.min<u64>(cluster_end(word, at), text_end(word, at))
+        let w = cluster_width(word, at, next)
+        if cols + w > max {
+            cur.push(style.line_end())
+            out.push(cur.clone())
+            cur = style.codes()
+            cols = 0
+        }
+        cur.push(word[at..next])
+        cols += w
+        at = next
+    }
+    cur
+}
+
+fn wrap_one(line: str, max: u64, mut out: Vec<str>) {
+    if line.is_empty() || text_width(line) <= max {
+        out.push(line.clone())
+        return
+    }
+    let start = out.len()
+    let style = OpenStyles {}
+    let cur = ""
+    let cols: u64 = 0
+    for token in wrap_tokens(line) {
+        let w = text_width(token)
+        let space = blank_token(token)
+        if w > max && !space {
+            if !cur.is_empty() {
+                out.push("${trim_end(cur)}${style.line_end()}")
+                cur = ""
+            }
+            cur = break_word(token, max, mut style, mut out)
+            cols = text_width(cur)
+            continue
+        }
+        if cols + w > max && cols > 0 {
+            let done = trim_end(cur)
+            if space {
+                done.push(escapes(token))
+                style.scan(token)
+            }
+            done.push(style.line_end())
+            out.push(done)
+            cur = style.codes()
+            cols = 0
+            if space { continue }
+            cur.push(token)
+            cols = w
+        } else if space && cols + w > max && token.contains("\x1b") {
+            cur.push(escapes(token))
+        } else {
+            cur.push(token)
+            cols += w
+        }
+        style.scan(token)
+    }
+    if !cur.is_empty() { out.push(cur) }
+    for i in start..out.len() { out[i] = trim_end(out[i]) }
+    if out.len() == start { out.push("") }
+}
+
+/// pi-tui's `wrapTextWithAnsi`: word wrap to `max` columns; open styles carry to the next line.
+pub fn wrap_text(text: str, max: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.is_empty() {
+        out.push("")
+        return out
+    }
+    let style = OpenStyles {}
+    let normal = text.replace("\r\n", "\n").replace("\r", "\n")
+    for line in normal.split("\n") {
+        let prefixed = if out.len() > 0 { "${style.codes()}$line" } else { line.clone() }
+        wrap_one(prefixed, max, mut out)
+        style.scan(line)
+    }
+    out
+}

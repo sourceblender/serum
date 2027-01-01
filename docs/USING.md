@@ -81,6 +81,15 @@ to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
 
+`/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
+system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
+paths with spaces.
+`/export notes.jsonl` saves just the branch you're on, as a session that `--session` opens again. the folder's own
+session file is off limits.
+
+read it before you share it: the page has your prompts, the files serum read and what commands printed. pictures that
+a message links to on the web load when somebody opens it.
+
 The chat takes the same options as `serum run`, such as `--model`, `--thinking`, `--tools`, `--skill` or
 `--system-prompt`. They hold until you close it, also when you open another session. `serum rpc` takes them too.
 
@@ -96,6 +105,11 @@ and leaves an unchanged choice alone.
 Ctrl+S also saves it as `enabledModels` in your `settings.json` for new
 conversations. A search narrows the visible list; Ctrl+A and Ctrl+X then affect
 only matching models.
+
+The two lines at the bottom show the folder, its git branch and the session's name, and then what the session
+has used: tokens in (↑) and out (↓), from the cache (R) and into it (W), how much of the last prompt came from
+the cache (CH), the cost, and how full the context is. That turns yellow above 70% and red above 90%. Send
+`/session` between responses for the whole list, with the session's file.
 
 ### branch a conversation
 
@@ -184,7 +198,31 @@ to have another set in every conversation, put it in your settings, below. the f
 | `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
-only your own file counts. a `.serum/settings.json` in a project isn't read.
+a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
+
+## trust a project
+
+a project can bring its own `.serum` folder, with `settings.json`, `mcp.json`, `skills`, `prompts`, `SYSTEM.md` and
+`APPEND_SYSTEM.md`, and skills in `.agents/skills`. these can start programs and tell the model what to do. so `serum chat` asks before it
+uses them, and keeps your answer in `~/.serum/agent/trust.json`. an answer counts for the folders below it too.
+
+`serum run` and `serum rpc` never ask. without an answer they leave the project's files out. for one run, you decide:
+
+```sh
+serum run --approve "what does this repo do?"
+serum run --no-approve "what does this repo do?"
+```
+
+`defaultProjectTrust` in your own `settings.json` is for projects without an answer: `"ask"`, `"always"` or `"never"`.
+
+two things don't wait for your answer, as in pi, and `--no-approve` doesn't stop them either:
+
+- `AGENTS.md` and its kin.
+- the `sessionDir` of the project's settings. so a project you don't trust can still choose the folder your conversations
+  are written to, and that can be a folder others can read. to choose it yourself, use `--session-dir` or set
+  `SERUM_CODING_AGENT_SESSION_DIR`: both go before the project's.
+
+and trust isn't a sandbox: the model's tools can do what you can, trusted or not.
 
 ## tell it how you work
 
@@ -756,6 +794,16 @@ the prompt has to be an argument. serum doesn't read one from stdin.
 | `130` | you pressed Ctrl-C. other signals give 128 plus their number |
 
 `0` means the model stopped talking. it doesn't mean the model was right. check the work.
+
+### a page of it
+
+`serum rpc` takes `export_html`, and `outputPath` if you care where it goes:
+
+```json
+{"id":1,"type":"export_html","outputPath":"talk.html"}
+```
+
+the reply has the path. during a run it waits for the run to end.
 
 ### every event, as JSON
 

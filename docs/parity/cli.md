@@ -58,20 +58,20 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C36 | todo | `/export` saves the session as HTML or JSONL. | usage.md:78 | - | - |
+| C36 | different | `/export` saves the session as HTML or JSONL. | usage.md:78 | - | serum/export_page_tests "export: where it goes", "/export in a chat says where the page is, and isn't sent to the model"; both kinds from the built chat next to pi. It won't write over the open session's own file, which pi does |
 | C37 | todo | `/share` uploads the session and returns a viewer link, to Radius for the organisation when authenticated and otherwise to a private GitHub gist. | usage.md:78 | ca/session-share, ca/export-jsonl-share | Needs the GitHub CLI or a Radius account |
 | C38 | todo | `/import <path>` loads a JSONL session, accepts quoted paths and shows a non-fatal error when the file is missing. | - | ca/interactive-mode-import-command, ca/suite/agent-session-runtime | Imports never overwrite an existing session with the same file name |
-| C39 | todo | HTML export renders skill invocations as separate blocks showing the skill name and user message. | - | ca/export-html-skill-block | - |
-| C40 | todo | HTML export converts OSC 8 terminal links to anchors and drops links with unsafe schemes. | - | ca/export-html-ansi-links | - |
-| C41 | todo | HTML export sanitises Markdown links and images by scheme and escapes session, model and image metadata against script injection. | - | ca/export-html-xss | - |
-| C42 | todo | HTML export renders CJK emphasis correctly next to CJK punctuation. | - | ca/export-html-cjk | - |
-| C43 | todo | HTML export shows total cost including tool and summary usage, matching /session. | - | ca/export-html-cost | - |
-| C44 | todo | HTML export handles session trees deeper than the call stack. | - | ca/export-html-deep-tree | - |
-| C45 | todo | HTML export is a self-contained page with its scripts embedded unchanged. | - | ca/export-html-embedded-scripts | - |
-| C46 | todo | HTML export shows the system prompt and later system updates the way the model received them. | - | ca/export-html-system-messages | - |
-| C47 | todo | HTML export preserves whitespace in plain-text tool output. | - | ca/export-html-whitespace | - |
-| C48 | todo | HTML export uses the active fallback theme when the configured theme is missing, and resolves theme export colours to CSS. | - | ca/suite/regressions/5596-missing-theme-export, ca/theme-export | - |
-| C49 | todo | HTML export renders calls to MCP tools that are not registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
+| C39 | matched | HTML export renders skill invocations as separate blocks showing the skill name and user message. | - | ca/export-html-skill-block | serum/export_page_tests "export page: what pi's tests look for in its script and styles"; the same page elements as pi in a browser |
+| C40 | matched | HTML export converts OSC 8 terminal links to anchors and drops links with unsafe schemes. | - | ca/export-html-ansi-links | serum/export_ansi_tests "export: links of the terminal become links of the page", "export: unsafe links and other codes of the terminal are left out" |
+| C41 | matched | HTML export sanitises Markdown links and images by scheme and escapes session, model and image metadata against script injection. | - | ca/export-html-xss | serum/export_page_tests "export page: nothing that was said becomes part of the page", "export page: only links with schemes that are fine stay links"; also in a browser. |
+| C42 | matched | HTML export renders CJK emphasis correctly next to CJK punctuation. | - | ca/export-html-cjk | serum/export_page_tests "export page: emphasis next to Chinese and Japanese punctuation" |
+| C43 | matched | HTML export shows total cost including tool and summary usage, matching /session. | - | ca/export-html-cost | serum/export_page_tests "export page: the cost is what the provider said, and everything that cost counts" |
+| C44 | matched | HTML export handles session trees deeper than the call stack. | - | ca/export-html-deep-tree | serum/export_page_tests "export page: a conversation deeper than the call stack" |
+| C45 | different | HTML export is a self-contained page with its scripts embedded unchanged. | - | ca/export-html-embedded-scripts | serum/export_page_tests "export page: everything is in it once, unchanged"; Serum escapes a few more values than pi's script does, so the script isn't embedded unchanged |
+| C46 | matched | HTML export shows the system prompt and later system updates the way the model received them. | - | ca/export-html-system-messages | serum/export_page_tests "export page: what the system said is shown the way the model got it" |
+| C47 | matched | HTML export preserves whitespace in plain-text tool output. | - | ca/export-html-whitespace | serum/export_ansi_tests; serum/export_page_tests "export page: what pi's tests look for in its script and styles" |
+| C48 | todo | HTML export uses the active fallback theme when the configured theme is missing, and resolves theme export colours to CSS. | - | ca/suite/regressions/5596-missing-theme-export, ca/theme-export | Serum has no themes yet. Until then the page has pi's dark and light colors and follows the system |
+| C49 | matched | HTML export renders calls to MCP tools that are not registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | serum/export_page_tests "export page: calls of MCP tools have the names of their servers" |
 
 ## Command line
 
@@ -135,8 +135,8 @@ See [README.md](README.md) for how to read and update a row.
 | C105 | matched | `--append-system-prompt <text or path>` appends text or a file to the system prompt and can repeat. | cli.md:225 | ca/args, ca/resource-loader | Serum: `the prompt and what's added to it come from flags, or else from files`, and 600 random folder trees against pi's loader |
 | C106 | todo | `--tui-mode <mode>` selects fullscreen (default) or regular and rejects other values. | cli.md:225, usage.md:84 | ca/args, ca/interactive-tui | - |
 | C107 | todo | `--verbose` shows full startup information, overriding quietStartup. | cli.md:225 | ca/args, ca/interactive-mode-status | - |
-| C108 | todo | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | - |
-| C109 | todo | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | - |
+| C108 | matched | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "a conversation has the project's files only with it", "the command line says yes or no for one run" |
+| C109 | matched | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
 | C110 | todo | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | Test covers parsing only |
 | C111 | todo | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | - |
 | C112 | todo | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | - |
@@ -372,7 +372,7 @@ See [README.md](README.md) for how to read and update a row.
 | C277 | todo | `abort_bash` stops running bash commands. | rpc-commands.md:511 | ca/suite/agent-session-bash-persistence | Tested at session level only |
 | C278 | todo | `get_session_stats` returns message counts, tokens and cost for the whole session, including tools and summaries. | rpc-commands.md:526 | ca/rpc, ca/agent-session-stats | - |
 | C279 | todo | `get_session_stats` gives contextUsage, with null tokens and percent right after compaction. | rpc-commands.md:526 | ca/agent-session-stats | - |
-| C280 | todo | `export_html` writes the session to HTML at an optional outputPath and returns the path. | rpc-commands.md:569 | ca/rpc | rpc.test.ts needs an Anthropic key |
+| C280 | matched | `export_html` writes the session to HTML at an optional outputPath and returns the path. | rpc-commands.md:569 | ca/rpc | serum/export_page_tests "RPC export_html writes the page and says where"; rpc.test.ts needs an Anthropic key |
 | C281 | todo | `switch_session` loads another session file and reports cancelled when an extension blocks it. | rpc-commands.md:592 | ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/model-fallback-diagnostic, ca/suite/agent-session-runtime | - |
 | C282 | todo | `fork` branches from a user message, returns its text and reports cancelled when blocked. | rpc-commands.md:610 | ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
 | C283 | todo | `clone` copies the active branch into a new session. | rpc-commands.md:638 | ca/rpc-client-clone, ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
@@ -453,8 +453,8 @@ See [README.md](README.md) for how to read and update a row.
 | C343 | todo | `externalEditor` sets the editor command, falling back to VISUAL, EDITOR and a platform default. | settings.md:30 | ca/settings-manager | - |
 | C344 | todo | `doubleEscapeAction` makes double Escape in an empty editor open tree (default), fork or nothing. | settings.md:30 | - | - |
 | C345 | matched | `treeFilterMode` sets the initial /tree filter: default, no-tools, user-only, labeled-only or all. | settings.md:30 | - | "the tree opens with the filter of the file", "every file about waiting messages, the tree and skills means what it means to pi" |
-| C346 | todo | `defaultProjectTrust` is ask (default), always or never, and is read from user settings only. | settings.md:30, security.md:59 | ca/settings-manager, ca/package-command-paths | - |
-| C347 | todo | `defaultTools` replaces the startup tools by name or edits them with +name and -name, with project lists applied on top of the user's. | settings.md:41 | ca/settings-manager, ca/default-tools-setting | The user's list works: serum/settings_tests "defaultTools is what a run starts with". A project's isn't read yet |
+| C346 | matched | `defaultProjectTrust` is ask (default), always or never, and is read from user settings only. | settings.md:30, security.md:59 | ca/settings-manager, ca/package-command-paths | serum/trust_tests "a project's settings go before the user's, all the way down" |
+| C347 | matched | `defaultTools` replaces the startup tools by name or edits them with +name and -name, with project lists applied on top of the user's. | settings.md:41 | ca/settings-manager, ca/default-tools-setting | serum/trust_tests "a project's settings go before the user's, all the way down"; serum/settings_tests |
 | C348 | todo | `/reload` enables tools newly added to defaultTools without disabling removed ones or undoing --tools choices. | settings.md:41, cli.md:115 | ca/default-tools-setting | - |
 | C349 | matched | `codemode.mode` is on (default) or only, the latter hiding other tools so the model reaches them through codemode. | settings.md:41 | ca/suite/agent-session-codemode | Serum: `serum/codemode_only_tests.blood` |
 | C350 | matched | `codemode.inlineBudget` limits the estimated tokens spent on tool declarations in the prompt, default 0. | settings.md:41 | ca/suite/agent-session-codemode, ca/config-schemas | Serum: `serum/codemode_only_tests.blood` |
@@ -486,9 +486,9 @@ See [README.md](README.md) for how to read and update a row.
 | C376 | todo | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | - |
 | C377 | matched | `images.autoResize` shrinks images to at most 2000 by 2000 pixels before sending, default true. | settings.md:94 | ca/image-resize-callers, ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
 | C378 | different | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all"; serum/tools image_tests "without images", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
-| C379 | todo | `markdown.codeBlockIndent` sets the code block prefix, default two spaces. | settings.md:94 | - | - |
+| C379 | todo | `markdown.codeBlockIndent` sets the code block prefix, default two spaces. | settings.md:94 | - | `packages/markdown` takes it as an option; no setting yet |
 | C380 | todo | `markdown.mermaid` renders diagrams off, final or streaming (default). | settings.md:94 | ca/settings-manager, ca/mermaid | - |
-| C381 | todo | `markdown.showLinkUrls` prints link targets after link text, default false. | settings.md:94 | tui/markdown | The test covers the renderer option, not the setting |
+| C381 | todo | `markdown.showLinkUrls` prints link targets after link text, default false. | settings.md:94 | tui/markdown | `packages/markdown` takes it as an option; no setting yet |
 | C382 | todo | `transport` prefers auto (default), sse, websocket or websocket-cached for providers with several transports. | settings.md:124 | ai/openai-codex-stream | The test covers the provider option, not the setting |
 | C383 | todo | `httpProxy` sets HTTP_PROXY and HTTPS_PROXY for Pi's HTTP clients without replacing existing values, from user settings only. | settings.md:124 | ca/http-dispatcher | - |
 | C384 | matched | `httpIdleTimeoutMs` sets the HTTP idle timeout, default 300000, with 0 or `disabled` turning it off. | settings.md:124 | ca/settings-manager, ca/sdk-stream-options, ca/config-schemas | "every file about slow and busy providers means what it means to pi" in serum/settings_patience_tests; a 65 s silence and a limit of 1 s in the built program, next to pi 1.12.0 |
@@ -527,9 +527,9 @@ See [README.md](README.md) for how to read and update a row.
 | C412 | todo | `<agent-dir>/models.json` holds endpoints, models and overrides. | configuration.md:7 | ca/agent-dir-arg | - |
 | C413 | todo | `<agent-dir>/auth.json` holds saved API keys and OAuth credentials. | configuration.md:7 | ca/auth-login, ca/auth-logout | - |
 | C414 | todo | Key and header values in config files can be literals, environment references or `!command` output, with command results cached. | - | ca/resolve-config-value, ca/config-value-migration | Uppercase literals are not turned into variable names |
-| C415 | todo | SYSTEM.md in the agent directory or a trusted project's .pi replaces the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | - |
-| C416 | todo | APPEND_SYSTEM.md in the agent directory or a trusted project's .pi adds to the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | - |
-| C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | - |
+| C415 | matched | SYSTEM.md in the agent directory or a trusted project's .pi replaces the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | `.serum` and `~/.serum/agent`. serum/trust_tests "a conversation has the project's files only with it"; serum.resources/resources_tests |
+| C416 | matched | APPEND_SYSTEM.md in the agent directory or a trusted project's .pi adds to the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | `.serum` and `~/.serum/agent`. serum.resources/resources_tests |
+| C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | Skills and prompts are. Extensions and themes are not yet |
 | C418 | todo | `.pi/settings.json` holds project settings and is created only when something is written. | configuration.md:26 | ca/settings-manager | - |
 | C419 | todo | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | - |
 | C420 | matched | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
@@ -571,14 +571,14 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | C448 | todo | Pi can read, change and execute anything its user account can, with no built-in sandbox and no approval per tool call. | security.md:9 | - | A design fact the port must state too |
-| C449 | todo | Asks for a trust decision when it finds .pi settings, mcp.json, resource folders, SYSTEM.md or APPEND_SYSTEM.md, or project .agents/skills here or in a parent. | security.md:35, security.md:27 | ca/trust-manager, ca/trust-selector | A bare .pi folder does not count |
-| C450 | todo | Granting trust loads project settings, MCP servers, extensions, skills, templates, themes, prompt files and missing packages; declining skips them. | security.md:35, security.md:27 | ca/resource-loader, ca/settings-manager, ca/package-command-paths | - |
-| C451 | todo | Reads the project's sessionDir before trust is decided. | security.md:27, security.md:35 | - | - |
+| C449 | matched | Asks for a trust decision when it finds .pi settings, mcp.json, resource folders, SYSTEM.md or APPEND_SYSTEM.md, or project .agents/skills here or in a parent. | security.md:35, security.md:27 | ca/trust-manager, ca/trust-selector | A bare .pi folder does not count. serum/trust_tests "each of a project's own files needs it", "150 changes mean what they mean to pi" |
+| C450 | todo | Granting trust loads project settings, MCP servers, extensions, skills, templates, themes, prompt files and missing packages; declining skips them. | security.md:35, security.md:27 | ca/resource-loader, ca/settings-manager, ca/package-command-paths | Settings, MCP servers, skills, prompts and prompt files do. Extensions, themes and packages are not there yet |
+| C451 | matched | Reads the project's sessionDir before trust is decided. | security.md:27, security.md:35 | - | serum/trust_tests "where a project keeps conversations counts before it, as in pi" |
 | C452 | todo | User and command-line extensions can answer the project_trust event, and the first yes or no wins. | security.md:59 | ca/package-command-paths, ca/resource-loader | - |
-| C453 | todo | Saves decisions by canonical path in trust.json, with the closest parent's decision applying and beating defaultProjectTrust. | security.md:59 | ca/trust-manager, ca/trust-selector, ca/package-command-paths | Case-insensitive on Windows |
+| C453 | matched | Saves decisions by canonical path in trust.json, with the closest parent's decision applying and beating defaultProjectTrust. | security.md:59 | ca/trust-manager, ca/trust-selector, ca/package-command-paths | Case-insensitive on Windows. serum/trust_tests "150 changes mean what they mean to pi", "a folder behind a link has one answer" |
 | C454 | todo | `/trust` saves a decision for future runs, for the folder or its parent. | security.md:59 | ca/trust-selector | - |
-| C455 | todo | A project without protected resources is trusted automatically unless a saved Do not trust decision exists. | - | ca/project-trust-saved-decision | - |
-| C456 | todo | Print, JSON and RPC modes never prompt: always loads project resources, while ask and never skip them. | security.md:75 | - | - |
+| C455 | matched | A project without protected resources is trusted automatically unless a saved Do not trust decision exists. | - | ca/project-trust-saved-decision | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
+| C456 | matched | Print, JSON and RPC modes never prompt: always loads project resources, while ask and never skip them. | security.md:75 | - | Only the chat asks. serum/trust_tests "a conversation has the project's files only with it" |
 
 ## Isolation
 

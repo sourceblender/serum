@@ -35,7 +35,7 @@ fn run_rpc(args: TalkArgs) -> u8 needs { RpcInput, serum.extensions.Engine, seru
     let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
     let settings = read_settings()
     let options = RunOptions { settings: .Some(settings.clone()), ..args.options() }
-    let wanted = SessionAsk { usual_folder: settings.session_folder.clone(), ..options.session.clone() }
+    let wanted = SessionAsk { usual_folder: settings.session_folder_in(place.cwd), ..options.session.clone() }
     let loaded = extensions_of(options.extensions, place) catch {
         NoTalk { message, code } => {
             std.sys.Stdio.eprintln(message)
@@ -49,6 +49,9 @@ fn run_rpc(args: TalkArgs) -> u8 needs { RpcInput, serum.extensions.Engine, seru
         },
         error => fail error,
     }
+    let trust = decide_trust(options.trust, settings.usual_trust, session.cwd)
+    // Each conversation decides again, and says what's wrong with the user's answers.
+    if trust.trusted { options.settings = .Some(settings.with_project(session.cwd)) }
     let interrupt = Interrupt.watch()?
     let result = try rpc_turns(session, options, loaded, mut interrupt)
     let stopped = interrupt.close()?
@@ -57,7 +60,8 @@ fn run_rpc(args: TalkArgs) -> u8 needs { RpcInput, serum.extensions.Engine, seru
 }
 
 fn rpc_turns(session: serum.sessions.Session, options: RunOptions, loaded: serum.extensions.Loaded, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
-    let input = RpcLines {}
+    let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
+    let input = RpcLines { drawers: loaded.extensions.clone(), place }
     let settings = options.settings.clone() ?? read_settings()
     let without_model = false
     let again: Option<RpcRequest> = .None
@@ -136,6 +140,9 @@ struct RpcLines {
     /// They can end the program while nothing is asked of it.
     extensions: Option<serum.extensions.Extensions> = .None,
     wants_quit: bool = false,
+    /// What an export needs besides the session: who draws the calls of their tools, and where paths start.
+    drawers: serum.extensions.Extensions,
+    place: serum.tools.Place,
     /// Commands read while an answer is running, to be handled after it settles.
     pending: Vec<str> = [],
     /// Prompts already acknowledged as queued, so starting one does not answer twice.
@@ -202,6 +209,10 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             write_out("${rpc_response(request.id, "abort", true).text()}\n")?
             continue
         }
+        if request.command == "export_html" {
+            write_out("${rpc_export(request, session, input)}\n")?
+            continue
+        }
         if MODEL_COMMANDS.to_vec().contains(request.command) {
             return .Some(request)
         }
@@ -222,6 +233,20 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
         }
         return .Some(request)
     }
+}
+
+fn rpc_export(request: RpcRequest, session: serum.sessions.Session, input: RpcLines) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    // Before the first prompt nobody has told the extensions where they are, and drawing a call may take that.
+    if input.extensions.is_none() { input.drawers.session("{\"cwd\":${json_string(session.cwd)},\"mode\":\"rpc\"}") }
+    let wanted = serum.ai.field_text(request.value, "outputPath") ?? ""
+    let path = export_html(session, input.drawers, input.place, if wanted.is_empty() { .None } else { .Some(wanted) }) catch {
+        NoExport { message } => return rpc_error(request.id, request.command, message)
+    }
+    let data = Obj {}
+    data.set("path", json_string(path))
+    let reply = rpc_response(request.id, request.command, true)
+    reply.set("data", data.text())
+    reply.text()
 }
 
 fn rpc_prompt_problem(request: RpcRequest) -> Option<str> {
@@ -267,29 +292,29 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
     defer std.sync.Shared.release_mutex(move gate)
     provide { Show.Printed(true, lost, false), serum.mcp.Fleet.Live(plan), Models.Live(config, brought, std.sys.Env.snapshot()) } {
         provide { Show.RpcSerialized(gate) } {
-        scope {
-            let (token, servers, bringers) = (leaving.token(), talk.servers.clone(), talk.extensions.clone())
-            let connecting = fork { keep_servers(token, servers, bringers) }
-            let (extensions, gone) = (talk.extensions.clone(), leaving.token())
-            let going = fork { extensions.keep_going(gone) }
-            let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
-            let judging = fork { answer_extensions(theirs, no_images, gone) }
-            let outcome = try {
-                rpc_prompts(mut input, mut talk, first, lost, gate, mut interrupt) catch {
-                    RpcTooLong { .. } => {
-                        std.sys.Stdio.eprintln("serum: RPC record exceeds 16 MiB")
-                        1u8
-                    },
-                    error => fail error,
+            scope {
+                let (token, servers, bringers) = (leaving.token(), talk.servers.clone(), talk.extensions.clone())
+                let connecting = fork { keep_servers(token, servers, bringers) }
+                let (extensions, gone) = (talk.extensions.clone(), leaving.token())
+                let going = fork { extensions.keep_going(gone) }
+                let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
+                let judging = fork { answer_extensions(theirs, no_images, gone) }
+                let outcome = try {
+                    rpc_prompts(mut input, mut talk, first, lost, gate, mut interrupt) catch {
+                        RpcTooLong { .. } => {
+                            std.sys.Stdio.eprintln("serum: RPC record exceeds 16 MiB")
+                            1u8
+                        },
+                        error => fail error,
+                    }
                 }
+                leaving.cancel()
+                going.join_ok()
+                judging.join_ok()
+                connecting.join_ok()
+                leave_servers(mut interrupt)
+                outcome?
             }
-            leaving.cancel()
-            going.join_ok()
-            judging.join_ok()
-            connecting.join_ok()
-            leave_servers(mut interrupt)
-            outcome?
-        }
         }
     }
 }

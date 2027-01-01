@@ -68,7 +68,9 @@ const RUNTIME: str = r##"(function (send) {
 	});
 	const modules = {
 		"pi-coding-agent": __exports,
-		"pi-ai": { __esModule: true, Type: __typebox.Type, StringEnum },
+		"pi-ai": { __esModule: true, Type: __typebox.Type, StringEnum, ...__ai.all },
+		get "pi-ai/compat"() { return modules["pi-ai"]; },
+		"pi-ai/models": __ai.models,
 		get "pi-tui"() { return __tui().tui; },
 	};
 	for (const name of ["Theme", "initTheme", "highlightCode", "getLanguageFromPath", "getMarkdownTheme", "getSelectListTheme", "getSettingsListTheme", "DynamicBorder", "BorderedLoader", "keyHint", "keyText", "rawKeyHint"])
@@ -344,11 +346,14 @@ const RUNTIME: str = r##"(function (send) {
 		else if (type.startsWith("thinking_")) block.thinking = content ?? block.thinking + delta;
 	};
 	// As the model gets them (pi `normalizeContext`): the system prompt and the tools are a message too.
-	const transcriptOf = ({ systemPrompt, tools, messages }) => !systemPrompt && !tools?.length ? messages
-		: [{ role: "system", content: systemPrompt ?? "", ...(tools?.length ? { toolsAdded: tools } : {}), timestamp: 0 }, ...messages];
+	const transcriptOf = (context) => __ai.all.normalizeContext(context).messages;
 	const CHAT_OPTIONS = ["sessionId", "cacheRetention", "maxTokens", "temperature", "toolChoice", "samplingParams", "timeoutMs", "maxRetries", "maxRetryDelayMs"];
+	// What someone who sends a request by hand also says, and what they want to see of it, by the number of the request.
+	const BY_HAND = ["apiKey", "headers"], HOOKS = ["onPayload", "onResponse", "onProviderStreamEvent"], relays = new Map();
+	let lastRelay = 0;
 	// Never throws, as in pi: what goes wrong is the last event, and the result. `level` is what the option for the thinking level is called.
-	const chat = (level) => (model, context, { signal, ...options } = {}) => {
+	// With `api` the model needn't be one of Serum's: it says where to send the request, and the options have the key.
+	const chat = (level, api) => (model, context, { signal, ...options } = {}) => {
 		const events = [], started = Date.now();
 		let wake = () => {}, over = false, partial, settle;
 		const result = new Promise((resolve) => { settle = resolve; });
@@ -365,14 +370,16 @@ const RUNTIME: str = r##"(function (send) {
 		});
 		// What was meant for a virtual model's provider. Another one never gets to see it, and uses its own.
 		const meant = model?.api === VIRTUAL ? ["apiKey", "headers", "env"].filter((name) => options[name] !== undefined) : [];
+		if (api) meant.push(...BY_HAND, ...HOOKS);
 		const odd = Object.keys(options).find((name) => options[name] !== undefined && name !== level && !CHAT_OPTIONS.includes(name) && !meant.includes(name));
 		if ((model?.type ?? "chat") !== "chat") refuse(`Model ${model.provider}/${model.id} is not a chat model`);
 		else if (odd) refuse(`Serum doesn't have the option "${odd}" here yet`);
 		else {
 			const { [level]: reasoning, ...others } = options;
 			for (const name of meant) delete others[name];
+			const named = (message) => { if (api) message.api = model.api; return message; };
 			const heard = (event) => {
-				if (event.type === "start") partial = event.partial; else follow(partial, event);
+				if (event.type === "start") partial = named(event.partial); else follow(partial, event);
 				const { id, toolName, ...told } = event;
 				push({ ...told, partial });
 			};
@@ -383,8 +390,15 @@ const RUNTIME: str = r##"(function (send) {
 				if (meant.length > 0 && to.model.provider === model.provider) throw new Error(`Serum doesn't have the option "${meant[0]}" here yet`);
 				return ask(to.model, { reasoning: to.thinkingLevel === "off" ? undefined : to.thinkingLevel, maxTokens: others.maxTokens && most > 0 ? Math.min(others.maxTokens, most) : others.maxTokens });
 			};
-			(model?.api === VIRTUAL ? routed() : ask(model))
-				.then((got) => got?.role ? end(got) : refuse(got?.why ?? "Its result doesn't fit"), (error) => refuse(about(error)));
+			const byHand = () => {
+				const relay = ++lastRelay, hooks = HOOKS.filter((name) => options[name]);
+				relays.set(relay, { model, ...Object.fromEntries(hooks.map((name) => [name, options[name]])) });
+				const own = { ...model, api, headers: Object.fromEntries(Object.entries({ ...model.headers, ...options.headers }).filter(([, value]) => value != null)) };
+				return askSerum("chat", { provider: model.provider, id: model.id, context, options: { ...others, reasoning }, own: { model: own, key: options.apiKey ?? "", relay, hooks } }, [signal], heard)
+					.finally(() => relays.delete(relay));
+			};
+			(api ? byHand() : model?.api === VIRTUAL ? routed() : ask(model))
+				.then((got) => got?.role ? end(named(got)) : refuse(got?.why ?? "Its result doesn't fit"), (error) => refuse(about(error)));
 		}
 		return {
 			result: () => result,
@@ -398,6 +412,27 @@ const RUNTIME: str = r##"(function (send) {
 		};
 	};
 	const stream = chat("reasoningEffort"), streamSimple = chat("reasoning");
+	// Serum's own way to talk with each kind of server, for extensions that only change where a request goes or what lets it in.
+	const streamsOf = (api) => ({ stream: chat("reasoningEffort", api), streamSimple: chat("reasoning", api) });
+	const wired = {
+		anthropicMessagesApi: ["Anthropic", "anthropic-messages"], openAIResponsesApi: ["OpenAIResponses", "openai-responses"],
+		openAICompletionsApi: ["OpenAICompletions", "openai-completions"], azureOpenAIResponsesApi: ["AzureOpenAIResponses", "azure-openai-responses"],
+		googleGenerativeAIApi: ["Google", "google-generative-ai"], googleVertexApi: ["GoogleVertex", "google-vertex"],
+		mistralConversationsApi: ["Mistral", "mistral-conversations"], bedrockConverseStreamApi: [undefined, "bedrock-converse-stream"],
+	};
+	for (const [name, [old, api]] of Object.entries(wired)) {
+		const streams = streamsOf(api);
+		modules["pi-ai"][name] = (settings) => {
+			if (settings !== undefined) throw new Error(`Serum can't take settings in ${name}() yet`);
+			return streams;
+		};
+		if (old) Object.assign(modules["pi-ai"], { [`stream${old}`]: streams.stream, [`streamSimple${old}`]: streams.streamSimple });
+	}
+	const byModel = (how) => (model, ...rest) => streamsOf(model.api)[how](model, ...rest);
+	Object.assign(modules["pi-ai"], {
+		stream: byModel("stream"), streamSimple: byModel("streamSimple"),
+		complete: (...args) => byModel("stream")(...args).result(), completeSimple: (...args) => byModel("streamSimple")(...args).result(),
+	});
 	const modelRegistry = module("ctx.modelRegistry", {
 		stream, streamSimple, complete: (...args) => stream(...args).result(),
 		getAll: () => [...catalog().chat], getAvailable: () => catalog().chat.filter((model) => catalog().ready.includes(model.provider)),
@@ -440,8 +475,13 @@ const RUNTIME: str = r##"(function (send) {
 		const said = JSON.stringify({ ...options, model: undefined });
 		if (isNew || said !== basis.said) Object.assign(basis, { said, options });
 	};
+	// The model that is chosen. An extension may just have registered its virtual one anew.
+	const chosenModel = () => {
+		const { model } = facts.model?.api === VIRTUAL && virtuals.get(virtualKey(facts.model.provider, facts.model.id)) || facts;
+		return model;
+	};
 	const modelNow = (otherwise) => {
-		const { id, name, provider } = facts.model ?? otherwise;
+		const { id, name, provider } = chosenModel() ?? otherwise;
 		return { id, name, provider };
 	};
 	// The system prompt of the run that goes on, or else of the next one. It always names the model of the next request.
@@ -467,7 +507,7 @@ const RUNTIME: str = r##"(function (send) {
 	const FOR_COMMANDS = Object.fromEntries(["getSystemPromptOptions", "waitForIdle", "newSession", "fork", "navigateTree", "switchSession", "reload"].map((name) => [name, undefined]));
 	// `over` ends with the run. `signal` is the same, where pi has one.
 	const contextOf = (path, over, signal, others = FOR_COMMANDS) => module("ctx", { ...others, ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
-		get model() { return facts.model; }, get thinkingLevel() { return facts.level; }, get scopedModels() { return facts.scoped ?? []; }, getSystemPrompt: promptNow,
+		get model() { return chosenModel(); }, get thinkingLevel() { return facts.level; }, get scopedModels() { return facts.scoped ?? []; }, getSystemPrompt: promptNow,
 		isIdle: () => !active, hasPendingMessages: () => pending.length > 0,
 		abort: stopRun,
 		// Ends the run, and Serum sums up the conversation once that is settled.
@@ -504,12 +544,13 @@ const RUNTIME: str = r##"(function (send) {
 	// The model providers that extensions brought, by name (pi `ModelRuntime.registerProvider` and `provider-composer.ts`).
 	// Serum lays them over its own and those of `models.json`. What is registered while extensions load waits until all of
 	// them are there. `rules` then say which API is for which kind of model, and the kinds that each provider has already.
-	const providers = new Map(), NOT_YET = ["streamSimple", "images", "classifiers", "refreshModels", "getDefaultModelId", "oauth"];
+	const providers = new Map(), NOT_YET = ["images", "classifiers", "refreshModels", "getDefaultModelId", "oauth"];
 	let waitingProviders = [], rules;
 	const checkProvider = (name, config) => {
 		const bad = (why) => { throw new Error(`Provider ${name}: ${why}`); };
 		if (name.toLowerCase() === "litellm") bad("this is the gateway. What it offers is set up in LiteLLM, and its address with LITELLM_API_BASE.");
 		if (config.streamSimple && !config.api) bad('"api" is required when registering streamSimple.');
+		const before = providers.get(name), ownApi = config.streamSimple || before?.stream ? config.api ?? before?.config.api : undefined;
 		const missing = NOT_YET.filter((field) => config[field] !== undefined);
 		if (missing.length) bad(`Serum doesn't support ${missing.join(", ")} yet.`);
 		for (const model of config.models ?? []) {
@@ -518,7 +559,7 @@ const RUNTIME: str = r##"(function (send) {
 			if (!api && !has) wrong(`no "api" specified. Set it at model level${type === "chat" ? " or provider level" : ""}.`);
 			const real = api && Object.keys(rules.apis).find((kind) => rules.apis[kind].includes(api));
 			if (real && real !== type) wrong(`"${api}" is ${real === "image" ? "an image" : `a ${real}`} API. ${real === "chat" ? 'Remove "type" or set it to "chat"' : `Set "type": "${real}"`}.`);
-			if (api && !real && type === "chat") wrong(`Serum doesn't speak the API "${api}". It knows ${rules.apis.chat.join(", ")}.`);
+			if (api && !real && type === "chat" && api !== ownApi) wrong(`Serum doesn't speak the API "${api}". It knows ${rules.apis.chat.join(", ")}.`);
 			if (!(model.baseUrl ?? config.baseUrl) && !has) bad('"baseUrl" is required when defining custom models.');
 			// Serum would take any other answer for a broken one, and ask and pay for it again.
 			if ([model.samplingParams, ...Object.values(model.samplingParamsByThinkingLevel ?? {})].some((fields) => (fields?.stream ?? true) !== true)) wrong('samplingParams can\'t change "stream". Serum only reads streamed answers.');
@@ -611,11 +652,13 @@ const RUNTIME: str = r##"(function (send) {
 		if (!catalog().ready.includes(target.provider)) throw new Error(`${routed}, which has no credentials.`);
 		return { model: target, thinkingLevel: route.thinkingLevel, state: route.state };
 	};
-	const tellProviders = () => say("providers", JSON.stringify([...providers.values()]));
+	// `ownStream` is the API whose models the extension talks to by itself.
+	const tellProviders = () => say("providers", JSON.stringify([...providers.values()].map(({ stream, ...one }) => stream ? { ...one, config: { ...one.config, ownStream: one.config.api } } : one)));
 	// What it says goes over what the same provider was registered with before.
 	const addProvider = (name, config, path) => {
 		checkProvider(name, config);
-		providers.set(name, { name, path, config: { ...providers.get(name)?.config, ...JSON.parse(JSON.stringify(config)) } });
+		const before = providers.get(name), stream = config.streamSimple ? (...args) => config.streamSimple(...args) : before?.stream;
+		providers.set(name, { name, path, stream, config: { ...before?.config, ...JSON.parse(JSON.stringify(config)) } });
 		tellProviders();
 		showProvider(name, providers.get(name).config);
 	};
@@ -1118,6 +1161,18 @@ const RUNTIME: str = r##"(function (send) {
 		say("message", { role: "user", content: [{ type: "text", text: input.text }], timestamp: Date.now() }, { deliverAs, triggerTurn: true });
 	};
 	const events = {
+		// In pi the message is the run's own one, so a handler may also change it where it is.
+		async message_end(post, event) {
+			const { role } = event.message, before = JSON.stringify(event.message);
+			let { message } = event;
+			await each(post, event.type, async (ask) => {
+				const answer = await ask({ ...event, message });
+				if (!answer?.message) return;
+				if (answer.message.role !== role) throw new Error("message_end handlers must return a message with the same role");
+				message = answer.message;
+			});
+			return JSON.stringify(message) === before || message.role !== role ? null : { message };
+		},
 		// One that throws blocks the call, so it isn't caught here.
 		async tool_call(post, event) {
 			let result;
@@ -1256,7 +1311,7 @@ const RUNTIME: str = r##"(function (send) {
 		if (events[event.type]) return post("done", await events[event.type](post, event));
 		await each(post, event.type, async (ask) => {
 			const answer = await ask(event);
-			if (answer && (event.type === "message_end" || event.type === "turn_end")) throw new Error(`Serum can't use what a "${event.type}" handler returns yet`);
+			if (answer && event.type === "turn_end") throw new Error(`Serum can't use what a "${event.type}" handler returns yet`);
 		});
 		if (event.type === "agent_settled") settling = false;
 		post("done", null);
@@ -1275,6 +1330,71 @@ const RUNTIME: str = r##"(function (send) {
 		const routed = await routeOf({ provider, id }, messages, { reason, thinkingLevel, signal, failed: failed ?? undefined, state });
 		if (routed.state !== undefined && routed.state !== state) write("custom", { customType: VIRTUAL_STATE, data: { provider, modelId: id, state: routed.state } });
 		post("done", { provider: routed.model.provider, id: routed.model.id, level: routed.thinkingLevel });
+	};
+	// One reply of a model whose extension talks to it by itself (pi `streamSimple`). What comes of it is passed on at once.
+	// `{ why }` is the answer when there is no reply. With `isSeen` the handlers for requests see what the extension shows of its own.
+	const speak = async (post, { model, messages, isSeen, options }) => {
+		const { signal } = post, { stream: talk, config } = providers.get(model.provider) ?? {};
+		const show = (type, event) => each(post, type, (ask) => ask({ type, ...event }));
+		const hooks = isSeen ? {
+			async onPayload(payload) {
+				await each(post, "before_provider_request", async (ask) => {
+					const result = await ask({ type: "before_provider_request", payload });
+					if (result !== undefined) payload = result;
+				});
+				return payload;
+			},
+			onResponse: ({ status, headers }) => show("after_provider_response", { status, headers }),
+			onProviderStreamEvent: (data, { provider, api, id }) => show("provider_stream_event", { provider, api, model: id, data }),
+		} : {};
+		try {
+			if (!talk) throw new Error(`Provider is not configured: ${model.provider}`);
+			const { headers, ...known } = config.models?.find(({ id, type }) => id === model.id && (type ?? "chat") === "chat") ?? {};
+			const stream = await talk({ ...known, ...model }, { messages }, { ...options, ...hooks, signal });
+			if (typeof stream?.[Symbol.asyncIterator] !== "function" || typeof stream.result !== "function") throw new Error("The extension's streamSimple didn't return a stream");
+			const names = new Map(), begun = new Set();
+			let isOpen = false, isOver = false, sofar;
+			for await (const event of stream) {
+				const { type, contentIndex, delta, content, toolCall, partial } = event, block = partial?.content?.[contentIndex] ?? {};
+				if (type === "done" || type === "error") { isOver = true; break; }
+				if (type === "start") {
+					// By now there may be more in it, which the events tell.
+					if (!isOpen) post("update", { type, partial: { ...partial, content: [] } });
+					isOpen = true;
+				}
+				if (type === "start" || !isOpen) continue;
+				if (type.endsWith("_start")) begun.add(contentIndex);
+				if (!begun.has(contentIndex)) continue;
+				sofar = partial;
+				const told = { type, contentIndex };
+				if (type === "text_delta" || type === "thinking_delta" || type === "toolcall_delta") told.delta = delta;
+				if (type === "text_end" || type === "thinking_end") told.content = content;
+				if (type === "text_end") told.signature = block.textSignature;
+				if (type === "thinking_start" || type === "thinking_end") Object.assign(told, { signature: block.thinkingSignature, redacted: block.redacted });
+				if (type === "toolcall_end") told.toolCall = toolCall;
+				if (type === "toolcall_start" || type === "toolcall_delta" && names.get(contentIndex) !== `${block.id} ${block.name}`) {
+					names.set(contentIndex, `${block.id} ${block.name}`);
+					Object.assign(told, { id: block.id, toolName: block.name });
+				}
+				post("update", told);
+			}
+			// Whoever waited for the result would wait for ever.
+			if (!isOver && stream.settled === false) {
+				const errorMessage = "The extension closed its stream with neither `done` nor `error`";
+				if (!sofar) throw new Error(errorMessage);
+				return post("done", { message: { ...sofar, stopReason: "error", errorMessage } });
+			}
+			// Its result may still come. Serum says this if it never does.
+			if (!isOver) post("update", { type: "closed" });
+			const message = await stream.result();
+			if (message?.content === undefined) throw new Error("The result of the extension's stream isn't a message");
+			post("done", { message });
+		} catch (error) { post("done", { why: about(error) }); }
+	};
+	// What somebody who sent a request by hand makes of a part of it.
+	const relay = async (post, id, hook, value) => {
+		const one = relays.get(id), result = await one?.[hook]?.(value, one.model);
+		post("done", hook === "onPayload" && result !== undefined ? { payload: result } : null);
 	};
 	// Answers `null` when no command is called that.
 	const command = async (post, text) => {
@@ -1368,7 +1488,7 @@ const RUNTIME: str = r##"(function (send) {
 	};
 	const begin = (what, ...rest) => {
 		const id = ++lastCall, said = [], controller = new AbortController();
-		const names = { command: () => `/${command_of(rest[0]).name}`, execute: () => `the tool ${rest[0]}` };
+		const names = { command: () => `/${command_of(rest[0]).name}`, execute: () => `the tool ${rest[0]}`, speak: () => `the model ${rest[0].model.provider}/${rest[0].model.id}` };
 		// The call of a tool that it belongs to.
 		const tool = what === "execute" ? rest[1] : what === "emit" && ["tool_call", "tool_result"].includes(rest[0].type) ? rest[0].toolCallId : undefined;
 		// What goes wrong beside a tool isn't part of its result.
@@ -1380,7 +1500,7 @@ const RUNTIME: str = r##"(function (send) {
 		post.signal = controller.signal;
 		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session, command, shortened, moved, route })[what](post, ...rest).catch((error) => post("failed", about(error)))
+		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, relay })[what](post, ...rest).catch((error) => post("failed", about(error)))
 			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {

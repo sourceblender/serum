@@ -341,14 +341,14 @@ See [README.md](README.md) for how to read and update a row.
 | M271 | matched | A registration that fails leaves the existing provider unchanged | - | ca/model-registry | `extension_providers_tests.blood`, side by side with pi: eight kinds of failure |
 | M272 | todo | A provider can add its own OAuth login, refresh and token resolution, and then appears in /login | custom-provider.md:126, custom-provider.md:7 | ca/model-runtime-auth-options, ca/suite/regressions/5433-extension-oauth-prompt-input | - |
 | M273 | todo | A provider can discover models at runtime with refreshModels, with cancellation and optional persistence | custom-provider.md:145, custom-provider.md:7 | ai/models-runtime, ca/model-runtime-modify-models-compat | - |
-| M274 | todo | A provider can reuse a built-in streaming API and customise only auth, URLs, headers or filtering | custom-provider.md:168 | ca/provider-composer-routing | - |
-| M275 | todo | A provider can implement its own wire protocol with streamSimple | custom-provider.md:178, custom-provider.md:7 | ca/model-registry | relies on running TypeScript |
-| M276 | todo | A stream emits one start, balanced text, thinking and tool-call events, then exactly one done or error | custom-provider.md:178 | ai/faux-provider, ai/event-stream | - |
-| M277 | todo | Extensions can inspect or replace the payload, read response headers and observe provider events on every request | custom-provider.md:178 | ai/provider-error-response, ai/bedrock-response-headers, ai/openai-completions-provider-stream-event, ca/sdk-stream-options | - |
-| M278 | todo | Error and aborted replies carry an errorMessage, and successful ones carry usage and cost | custom-provider.md:206 | ai/faux-provider, ai/tokens | - |
-| M279 | todo | Extensions can replace a finished reply's cost in message_end | - | ca/suite/regressions/3982-message-end-cost-override | - |
+| M274 | matched | A provider can reuse a built-in streaming API and customise only auth, URLs, headers or filtering | custom-provider.md:168 | ca/provider-composer-routing | `own_streams_tests.blood`: an OpenAI and an Anthropic request with another key, address and headers, side by side with pi |
+| M275 | matched | A provider can implement its own wire protocol with streamSimple | custom-provider.md:178, custom-provider.md:7 | ca/model-registry | `own_streams_tests.blood`, side by side with pi |
+| M276 | matched | A stream emits one start, balanced text, thinking and tool-call events, then exactly one done or error | custom-provider.md:178 | ai/faux-provider, ai/event-stream | `own_streams_tests.blood`, side by side with pi. A stream that isn't like that ends with an error or loses the odd parts; pi waits for ever or shows a second start |
+| M277 | matched | Extensions can inspect or replace the payload, read response headers and observe provider events on every request | custom-provider.md:178 | ai/provider-error-response, ai/bedrock-response-headers, ai/openai-completions-provider-stream-event, ca/sdk-stream-options | `own_streams_tests.blood` for an extension's own streams and for built-in APIs it uses, side by side with pi; `extension_events_tests.blood` for Serum's requests |
+| M278 | matched | Error and aborted replies carry an errorMessage, and successful ones carry usage and cost | custom-provider.md:206 | ai/faux-provider, ai/tokens | `own_streams_tests.blood`, side by side with pi |
+| M279 | matched | Extensions can replace a finished reply's cost in message_end | - | ca/suite/regressions/3982-message-end-cost-override | `message_end_tests.blood`: pi's 0.123 in the event and the session, with text and with a tool call, recorded from pi 1.12.0 |
 | M280 | matched | Extension commands can call models through ctx.modelRegistry | models.md:243 | ca/suite/regressions/8964-extension-provider-streaming | `extension_models_tests.blood`: a command talks with a model |
-| M281 | todo | Extensions can import the pi-ai models entry point | - | ca/suite/regressions/11156-pi-ai-models-virtual-module | relies on running TypeScript |
+| M281 | matched | Extensions can import the pi-ai models entry point | - | ca/suite/regressions/11156-pi-ai-models-virtual-module | `own_streams_tests.blood`: the same module under both names, side by side with pi |
 
 ## Virtual models
 
@@ -362,8 +362,8 @@ See [README.md](README.md) for how to read and update a row.
 | M287 | matched | Registering the same provider and ID replaces the virtual model; pi.unregisterVirtualModel() removes it | virtual-models.md:31 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
 | M288 | matched | Replies record the physical model while the session keeps the virtual selection | virtual-models.md:7 | ca/suite/virtual-models, ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
 | M289 | matched | Resuming restores the virtual selection, or the last physical model if the virtual one is gone | virtual-models.md:7 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
-| M290 | todo | The footer shows the routed model next to the selection | virtual-models.md:7 | ca/footer-width | - |
-| M291 | todo | /session lists cost per physical model | virtual-models.md:7 | ca/agent-session-stats | - |
+| M290 | matched | The footer shows the routed model next to the selection | virtual-models.md:7 | ca/footer-width | serum/footer_tests |
+| M291 | matched | /session lists cost per physical model | virtual-models.md:7 | ca/agent-session-stats | serum/footer_tests; 40 sessions as in pi |
 | M292 | matched | Context limits come from the physical model that answered last, and Pi compacts before sending to a model with a smaller window | virtual-models.md:7 | ca/suite/virtual-models | `virtual_models_tests.blood`, side by side with pi |
 | M293 | matched | route() receives a reason: user, continuation, retry or direct | virtual-models.md:63 | ca/suite/virtual-models | `virtual_models_tests.blood`, side by side with pi |
 | M294 | matched | route() receives the previous model and, on retry, the failed request | virtual-models.md:63 | ca/virtual-models | `virtual_models_tests.blood`, side by side with pi |
@@ -442,7 +442,7 @@ See [README.md](README.md) for how to read and update a row.
 | M347 | todo | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | - |
 | M348 | matched | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M349 | matched | pi mcp list can print JSON | - | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
-| M350 | todo | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | - |
+| M350 | matched | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | `.serum` and `~/.serum/agent`. serum/trust_tests "a project's MCP servers are only there with it" |
 | M351 | todo | A project entry replaces the user entry of the same name | mcp.md:30 | ca/mcp-extension | - |
 | M352 | todo | A project entry without command, url or type overrides only enabled, exposure and toolExposure | mcp.md:30 | ca/mcp-extension, mcp/config, ca/config-schemas | - |
 | M353 | matched | A Claude Desktop, Claude Code or Cursor mcpServers entry works unchanged | mcp.md:117, mcp.md:30 | mcp/config | mcp/config_tests "files give the servers, settings and complaints" |
@@ -568,7 +568,7 @@ See [README.md](README.md) for how to read and update a row.
 | M448 | todo | Pi runs in interactive, print, JSON and RPC modes, and in process through the SDK, over the same sessions | how-pi-works.md:33 | ca/print-mode, ca/rpc | - |
 | M449 | todo | Extensions register tools, commands, shortcuts, providers, event handlers, renderers and UI | how-pi-works.md:41 | ca/extensions-discovery | relies on running TypeScript |
 | M450 | todo | Skills, prompt templates and themes are loaded as resources and can be shipped in packages through npm or git | how-pi-works.md:41 | ca/resource-loader | - |
-| M451 | todo | Project trust is resolved before project settings and resources load | how-pi-works.md:47 | ca/settings-manager | - |
+| M451 | matched | Project trust is resolved before project settings and resources load | how-pi-works.md:47 | ca/settings-manager | Except `sessionDir`, as in C451. serum/trust_tests "a conversation has the project's files only with it" |
 | M452 | todo | Enabled tools run with the operating-system permissions of the Pi process | how-pi-works.md:47 | - | - |
 
 ## System prompt
@@ -629,7 +629,7 @@ See [README.md](README.md) for how to read and update a row.
 | M489 | matched | Responses replay gives text blocks unique IDs and keeps tool-call status and namespaces | - | ai/openai-responses-message-id, ai/openai-responses-tool-call-replay, ai/openai-responses-namespace | `packages/ai/responses_tests.blood`: "requests, events and replies are pi's" (ids and status), "a call keeps the namespace it came with"; saved and read again in `packages/serum/jsonl_tests.blood` |
 | M490 | matched | Empty or whitespace-only messages are accepted | custom-provider.md:214 | ai/empty | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M491 | matched | Empty tool results are sent as "(no tool output)" | - | ai/openai-responses-empty-tool-result, ai/openai-completions-tool-result-images | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
-| M492 | matched | Missing or null message content is treated as empty | - | ai/lax-message-content, ca/suite/lax-message-content | `lax_content_tests.blood`: twelve broken sessions and twenty-one tool results, recorded from pi 1.12.0. What a `message_end` handler returns comes with W299 |
+| M492 | matched | Missing or null message content is treated as empty | - | ai/lax-message-content, ca/suite/lax-message-content | `lax_content_tests.blood`: twelve broken sessions and twenty-one tool results, recorded from pi 1.12.0. What a `message_end` handler returns: `message_end_tests.blood` |
 | M493 | matched | Unknown content blocks are skipped instead of failing the request | - | ai/bedrock-convert-messages | `lax_content_tests.blood`. pi sends an unknown block of a user message as a broken image to chat models; Serum leaves it out for all |
 | M494 | different | Emoji and unpaired surrogates do not break requests | custom-provider.md:214 | ai/unicode-surrogate | Half a character becomes U+FFFD, pi takes it out: serum/talk_tests "half a character". Emoji: "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M495 | matched | Tool results can carry images on vision models | custom-provider.md:214 | ai/image-tool-result, ai/openai-responses-tool-result-images, ai/google-shared-image-tool-result-routing | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |

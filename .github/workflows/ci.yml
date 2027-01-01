@@ -1,50 +1,113 @@
 name: CI
 
-# Every PR, docs too: `main` requires this check, and a PR where it never runs could never merge.
+# Every PR, docs too: `main` requires the `blood` check, and a PR where it never runs could never merge. One that only
+# changes docs or the look of the site skips the jobs that take long.
 # `main` as well, because a PR doesn't have to be up to date with it before merging.
 on:
   pull_request:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.ref }}
+  # On `main` each commit has a run of its own. Otherwise a docs commit could cancel the tests of the code before it.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
-  blood:
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tests: ${{ steps.needs.outputs.tests }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          # A PR is checked out as a merge, whose first parent is the branch it goes into.
+          fetch-depth: 2
 
-      - name: Check Clang
+      # A list of what needs no tests, so that anything new does.
+      # Tests read `docs/models.schema.json` and `parity/gateway.md`, so those two aren't on it.
+      - name: Does this need the tests?
+        id: needs
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          clang --version
-          clang_major=$(clang -dumpversion | cut -d. -f1)
-          if [ "$clang_major" -lt 16 ]; then
-            echo "Clang 16+ is required, found $clang_major" >&2
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            git fetch -q --depth=1 origin "$BEFORE" || BEFORE=
+          else
+            BEFORE=HEAD^1
+          fi
+          # Without something to compare with, the list stays empty and the tests run.
+          git -c core.quotePath=false diff --no-renames --name-only "${BEFORE:-HEAD}" HEAD > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          if [ -s "$RUNNER_TEMP/changed" ] && ! grep -qvE '^((docs|site)/.+\.(md|html|css|png|jpe?g|svg|gif|webp)|[^/]+\.md|\.github/[^/]+\.md)$' "$RUNNER_TEMP/changed"; then
+            echo "Only docs: skipping the tests." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "tests=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "tests=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install Blood
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh -s -- --version 0.0.28
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+  test:
+    name: test ${{ matrix.part }} of 5
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # Every failure is worth seeing, not only the first part's.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-blood
 
       # The grep and find tools run them. Debian's name for fd is fdfind.
       - name: Install ripgrep and fd
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq ripgrep fd-find
+          # The image's own package list is nearly always fresh enough, and getting a new one is most of the wait.
+          sudo apt-get install -yq ripgrep fd-find || { sudo apt-get update -q; sudo apt-get install -yq ripgrep fd-find; }
           rg --version
           fdfind --version
 
       - name: blood test
-        run: blood test
+        run: python3 .github/scripts/test_part.py ${{ matrix.part }} 5 --slowest 10
+
+  lint:
+    name: check and lint
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-blood
 
       - name: blood check
         run: blood check
 
       - name: blood lint
         run: blood lint
+
+  # The one check that `main` requires. It fails unless every job above passed, or was skipped for a docs-only change.
+  blood:
+    needs: [changes, test, lint]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Did everything pass?
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          TESTS: ${{ needs.changes.outputs.tests }}
+          TEST: ${{ needs.test.result }}
+          LINT: ${{ needs.lint.result }}
+        run: |
+          echo "changes: $CHANGES, test: $TEST, lint: $LINT, tests needed: $TESTS"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$TESTS" = false ] || { [ "$TEST" = success ] && [ "$LINT" = success ]; }

@@ -653,7 +653,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
     and Serum, apart from the names of the models. A changed thinking level comes before the model, as there.
   - Different: when an extension keeps the conversation open, Serum says so; pi says nothing.
   - Different: `ctx.model` leaves out `headers`, and `contextWindow` or `maxTokens` when nobody reported them.
-  - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
+  - 2027-01-01 · `message_end` (pi `agent-session.ts`, `extensions/runner.ts`): what a handler gives back, or changes in
+    the message it was given, takes the message's place in the events, the session, the next request and the tool calls
+    that run. `message_end_tests.blood` replays nineteen runs of `fixtures/enders.ts` recorded from pi 1.12.0.
+  - Different: a message changed during `message_start` or `message_update` stays as it was. In pi it is the run's own.
+  - Different: a reply that a handler builds without a `stopReason` ends with `stop`. Pi leaves it out. Keys that pi
+    doesn't know are dropped.
+  - Not here yet: the other events, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
     `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
@@ -1136,14 +1142,29 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
   `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
   before and after a change went to the same places with the same keys and headers.
-  - Not there yet: a complete `Provider`, `oauth`, `streamSimple`, `refreshModels`, `images` and `classifiers`. Serum says so and
-    changes nothing.
+  - Not there yet: a complete `Provider`, `oauth`, `refreshModels`, `images` and `classifiers`. Serum says so and changes nothing.
   - Different: `apiKey: ""` is no key, as in `models.json`. pi sends such requests without one.
   - Different: a provider that loses its key stops being available at once. pi offers its models until it next looks.
   - Different: `getAll()` leaves out the built-in providers without a key. Those of `models.json` and extensions are in it.
   - Different: `--model` with a provider whose key isn't set says "not found", where pi says "No API key found".
   - Different: `litellm` can't be registered, as in `models.json`. An unknown `api` is an error at once, where pi fails later.
   - Serum ties a saved key to an address. One that an extension gives counts as agreed to: its code can read the key anyway.
+- 2027-01-01 · `packages/serum/own_streams.blood`, `packages/extensions/pi_ai.blood`, and `streamSimple` and the built-in APIs in
+  `packages/extensions/runtime.blood`: **providers that talk to their models by themselves**, from pi's
+  `core/provider-composer.ts`, and `models.ts`, `utils/` and `api/` of its `packages/ai`. `own_streams.ts` ran in real pi 1.12.0
+  and here, 18 runs with the same events, results and requests (`test_data/pi_own_streams.txt`).
+  - Different: a stream that is closed with neither `done` nor `error` ends the reply with an error. pi waits for ever.
+  - Different: what came of a reply is kept when its last word doesn't come: the result never does, or fails, or the stream breaks.
+    It's an aborted reply after a stop, and one with an error otherwise. pi waits for ever, or ends with an empty reply.
+  - Different: only the first `start` counts, and nothing before it. pi shows a second one as another message.
+  - Different: the options are those that pi documents. In pi the loop's own ones (`afterToolCall`, `identity`, …) are in there, too.
+  - Different: a request that an extension makes through `ctx.modelRegistry` has a `signal`, `headers` and time limits as well.
+  - Different: `message_start` has no content yet. In pi it has all that came by the time it's written, as it's the same object.
+  - Different: with `systemPrompt` in the context, `openAICompletionsApi().streamSimple()` and the others send it. pi only does so in
+    `streamSimple()` of `pi-ai/compat`, and here leaves it out without a word.
+  - Different: an error from a built-in API has Serum's words ("HTTP 402 from the provider: …").
+  - Not there yet: `parseStreamingJson` and `ToolCallArgumentsStream`, `createProvider` and `createModels`, and settings for a
+    built-in API, such as `anthropicMessagesApi({ … })`. A login that Serum signs with (AWS, Google) isn't passed on.
 - 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
   `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
   `core/agent-session.ts`. `routers.ts` ran in real pi 1.12.0 and here, 20 runs with the same words, requests and saved state
@@ -1153,8 +1174,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when the user stops a route, the reply says "Request was aborted", where pi has the route's own error.
   - Different: `apiKey`, `headers` and `env` for `streamSimple()` on a virtual model never reach another provider, as in pi. For a
     route within the same provider they're an error, as they are for every other model here.
-  - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
+- 2027-01-01 · `packages/serum/footer.blood`: **the chat's footer and `/session`**, from pi's `components/footer.ts`,
+  `core/footer-data-provider.ts` and `handleSessionCommand()` of `modes/interactive/interactive-mode.ts`. 3,000 made-up sessions
+  gave the same two lines as the footer of real pi 1.12.0, and 40 the same `/session` (`test_data/pi_footer.jsonl` and
+  `pi_session_info.jsonl` have some of them).
+  - Different: a window of fewer than 12 rows has no footer. pi always shows it.
+  - Different: the branch is read again after each message and command, and not while nothing goes on. pi watches the files.
+  - Different: `/session` waits for a reply to end, as every command here does. In pi it works meanwhile.
+  - Not there yet: "Cache Warming" in `/session`, as Serum has no cache warming, the mark for pay-as-you-go accounts, which
+    only Radius has in pi, and `xp` for experimental features.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
+  - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
+  - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end. Different: in an
+    unattended `serum run` such a tool waits until Ctrl+C. `pi -p` ends at once, without an answer.
 - 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
   - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
@@ -1288,6 +1320,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
   - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
     the first event.
+- 2027-01-01 · `packages/serum/export_page.blood`, `export_ansi.blood`, `export_template.blood` and `packages/sessions/export.blood`, **a
+  conversation as a page or as JSONL** (`/export`, `export_html` in RPC), from pi's `core/export-html`, `core/session-export.ts` and
+  `createMcpToolRenderers` at `65caf26a5a`. The page is pi's own, put together by `packages/serum/vendor/export/bundle_export.mjs`. The paths after
+  `/export`, and some hostile cases of the tests, are adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `export.blood`. Its
+  page isn't: it has no script, so no tree to walk. Made from the same sessions, the page has the data and elements of pi's.
+  - Different: Serum escapes a few more values than pi's script does, so the script isn't embedded unchanged.
+  - Different: the page has pi's dark and light colors and follows the system. pi writes the colors of the active theme, and the chat has none yet.
+    What extensions draw stays dark, as its colors were made for that.
+  - Different: `/export` refuses the open session's own file as its target. pi writes the branch over it, and the other branches are gone.
+  - Different: results of MCP tools, and calls of built-in tools besides bash, read, write, edit and ls, are drawn by the page, not as in the chat.
+  - Not there yet: `--export`, `/share` and `/import`. During a run, `export_html` is answered when the run ends, as other commands are.
 - 2027-01-01 · Chat prompt deletion, kill ring and yank in `packages/serum/prompt_kills.blood` (T60–63, T66–67, T95, T229).
   Compared with Pi's `packages/tui/src/components/editor.ts` and `kill-ring.ts` at `65caf26a5a`.
   Checked the key mappings and empty-draft exit against pi-blood's `src/editor.blood`, `src/keybindings.blood`
@@ -1325,10 +1368,32 @@ What is left, row by row: [docs/parity/](parity/README.md).
   editor-history-keybindings tests at `65caf26a5a`. Serum maps decoded terminal events to the editor's actions.
   This slice loads user bindings when chat opens. Live reload, legacy migration, platform defaults and other
   application contexts remain open.
+- 2027-01-01 · `packages/serum/trust.blood`, **project trust**, from pi's `core/trust-manager.ts` and `core/project-trust.ts` at
+  `65caf26a5a`. Adapted from [pi-blood](https://github.com/arhen/pi-blood)'s `src/trust.blood` at `29ad5c4`.
+  A project's settings, MCP servers, skills, prompts and prompt files count once it's trusted. `trust_tests` replays 150
+  changes recorded from pi's own code.
+  - Different: the chat asks with a numbered list before its screen opens, where pi has a selector. `trust.json` keeps the
+    order of the answers, where pi sorts it. A `trust.json` that can't be read means no trust and a warning, where pi stops.
+  - Remembered while the chat runs: only an answer that isn't saved. Each conversation that opens looks at the project and
+    at `trust.json` again. pi remembers every decision it made about a project with files to trust.
+  - Not there yet: `/trust`, the `project_trust` event and `ctx.isProjectTrusted()`, and a project's extensions, themes and
+    packages.
 - 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
   (29ad5c4) as a reference. Other preferences and submenus remain open.
+- 2027-01-01 · `packages/markdown` and `packages/highlight`, **Markdown, formulas and code colors**, from pi's
+  `packages/tui/src/{components/markdown,latex,utils}.ts` and `packages/coding-agent/src/utils/syntax-highlight.ts` at
+  `65caf26a5a`. Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: the drawing, wrapping, widths,
+  formulas, and the reader and grammars of highlight.js 10.7.3. New here: the block and inline readers, which port
+  `marked` 18.0.11 and `marked-cjk-friendly` 0.1.2 rule by rule, since those decide what pi shows for unusual text.
+  `test_data/` has what pi's own code gives for every text of its tests, and for random pages, formulas and broken code.
+  Compared locally as well: 45,464 pages, 6,000 formulas and 18,000 pieces of code in the 21 languages that pi loads at its
+  start. All came out the same, but for one piece of code with HTML inside, which pi's bundle for extensions can't color.
+  The other languages are checked with highlight.js's own samples, 188 of them.
+  - Different: all languages are there from the start, where pi loads all but 21 a moment later.
+  - Not there yet: the chat doesn't use them, so no row in `docs/parity/tui.md` is `matched`. Also missing are Mermaid
+    diagrams (T273), links to files (T274), redrawing only what changed (T277) and what extensions change (T278).
 - 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
   pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
   and terminal height. The Blood text field still scrolls long lines horizontally.
