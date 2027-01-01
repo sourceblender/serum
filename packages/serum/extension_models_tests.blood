@@ -166,3 +166,49 @@ test "models for extensions: they can be asked in the chat" {
         std.test.assert_eq_str("shown", std.text.join(shown, ", "), "Provider is not configured: litellm; Serum doesn't know the model scorer/judge; error; aborted; no key, user: go, reply: Hi there!")
     }
 }
+
+/// `models.json` is another one each time someone reads it.
+layer Fs.Changing(reads: std.sync.Shared<std.sync.Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        if !path.ends_with("/models.json") {
+            return std.sys.Fs.read_text(path)?
+        }
+        let nth = reads.with_mutex { mut n =>
+            n += 1
+            n
+        }
+        "{\"providers\":{\"house\":{\"baseUrl\":\"https://h$nth.example.com/v1\",\"api\":\"openai-completions\",\"apiKey\":\"k$nth\",\"models\":[{\"id\":\"talker\"},{\"id\":\"judge\",\"type\":\"classifier\",\"api\":\"pi-decision\",\"contextWindow\":9}]}}}"
+    }
+
+    ..
+}
+
+test "models for extensions: a key and its address come from one look at models.json" {
+    let reads = std.sync.Shared.new_mutex(0u64)
+    defer std.sync.Shared.release_mutex(move reads)
+    let script = serum.ai.wire_script_turns([canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, serum.ai.Fetch.Offline, serum.ai.Wire.Canned(script.share()) } {
+    provide { Fs.Changing(reads) } {
+    provide { Models.Live(LiteLLMConfig {}, std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        for (model, kind) in [("judge", "classifier"), ("talker", "chat")] {
+            let own = Models.key("house", model, kind, run.token()) ?? OwnKey {}
+            assert own.key.starts_with("k")
+            std.test.assert_eq_str(model, own.address, "https://h${own.key[1..]}.example.com/v1")
+        }
+        let events: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move events)
+        let sink = events.sink()
+        let _ = Models.talk(ChatAsk { provider: "house", model: "talker", context: serum.ai.TranscriptContext { messages: [] } }, run, sink)
+        std.sync.Sink.release(move sink)
+        let sent = script.with_mutex { state => state.requests.clone() }
+        assert sent.len() == 1
+        std.test.assert_eq_str("sent", sent[0].url, "https://h${sent[0].api_key[1..]}.example.com/v1/chat/completions")
+    }
+    }
+    }
+    }
+}
