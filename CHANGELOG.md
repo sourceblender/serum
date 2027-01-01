@@ -18,6 +18,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
+- Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
   to cycle through matches. Escape returns to the draft.
 - Drag across the visible prompt to copy text without moving the cursor. Use Ctrl+X when automatic copying is off.
