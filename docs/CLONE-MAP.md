@@ -1058,6 +1058,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: chat models are listed only for providers with a key, as Serum asks nobody else for theirs.
   - Different: why a provider has no key is told in Serum's words, as it is for chat models.
   - Different: `SERUM_CODEMODE_MAX_WORKERS` instead of `PI_CODEMODE_MAX_WORKERS`.
+  - Different: with `images.blockImages` on, a call with pictures ends in an error. pi 1.12.0 sends them all the same.
 - 2027-01-01, tools that a server changes while a conversation is open: `packages/mcp/follow.blood`, from `watchToolChanges`
   in pi's `extensions/mcp/runtime.ts` and the GET stream of `mcp/src/transports/streamable-http.ts`. Eight kinds of server
   did the same with pi 1.12.0 and here: a program, a stream that stays, ends or isn't there, and a subscription that

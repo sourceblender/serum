@@ -213,3 +213,65 @@ test "media: who gives up doesn't wait for a command that gets the key" {
         assert std.sys.Clock.now() - began < 4_000_000_000
     }
 }
+
+test "media: a changed models.json never pairs the new key with the old address" {
+    let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, serum.ai.Fetch.Canned([serum.ai.Fetched { status: 200, body: "{\"answers\":{}}" }], asked.share()) } {
+    provide { Models.Live(LiteLLMConfig {}, std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        for name in ["old", "new"] {
+            std.sys.write_text("/home/me/.serum/agent/models.json", "{\"providers\":{\"house\":{\"baseUrl\":\"https://$name.example.com/v1\",\"apiKey\":\"$name-key\",\"models\":[{\"id\":\"judge\",\"type\":\"classifier\",\"api\":\"pi-decision\",\"contextWindow\":9}]}}}")?
+            if name == "old" {
+                let before = Models.media(true).filter { one => one.provider == "house" }
+                std.sys.write_text("/home/me/found", before[0].base_url)?
+            }
+        }
+        let stale = serum.ai.MediaModel { kind: serum.ai.DECISIONS, provider: "house", id: "judge", api: "pi-decision", base_url: std.sys.Fs.read_text("/home/me/found")? }
+        std.test.assert_eq_str("found before", stale.base_url, "https://old.example.com/v1")
+        let context = json("{\"state\":{},\"questions\":{}}")
+        assert Models.ask(stale, context, serum.ai.MediaOptions {}, run.token()).error.is_none()
+        let sent = asked.with_mutex { all => all.clone() }
+        assert sent.len() == 1 && sent[0].url.starts_with("https://new.example.com/v1/") && sent[0].api_key == "new-key"
+        std.sys.write_text("/home/me/.serum/agent/models.json", "{}")?
+        std.test.assert_eq_str("gone", Models.ask(stale, context, serum.ai.MediaOptions {}, run.token()).error ?? "", "house/judge isn't in models.json any more")
+        assert asked.with_mutex { all => all.len() } == 1
+    }
+    }
+    }
+}
+
+/// Answers nobody, until who asked gives up. Long enough to notice when nobody does.
+layer Fetch.Silent: serum.ai.Fetch needs { std.sys.Clock, std.tasks.Tasks } {
+    fn get(request: serum.ai.FetchRequest, cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        if cancel is .Some(token) { let _ = token.wait_timeout(8_000_000_000) } else { std.sys.Clock.sleep(std.time.millis(8000)) }
+        serum.ai.Fetched { failure: .Some("nobody answered") }
+    }
+}
+
+test "media: who gives up doesn't wait for a list of chat models" {
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    let token = run.token()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, Fetch.Silent } {
+    provide { Models.Live(LiteLLMConfig { api_base: "https://gateway.example.com/v1", api_key: "k" }, std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let began = std.sys.Clock.now()
+        scope {
+            let stopping = fork {
+                let _ = token.wait_timeout(200_000_000)
+                run.cancel()
+            }
+            let _ = Models.chat(token)
+            stopping.join_ok()
+        }
+        let took = std.sys.Clock.now() - began
+        // It was really asking when it was stopped.
+        assert took >= 150_000_000 && took < 4_000_000_000
+    }
+    }
+    }
+}

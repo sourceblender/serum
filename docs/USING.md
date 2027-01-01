@@ -161,7 +161,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `shellPath` | the shell for commands | `/bin/bash` |
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
-| `images.blockImages` | sends no pictures to the model at all | `false` |
+| `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
 | `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
 | `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
 | `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
