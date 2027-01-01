@@ -842,3 +842,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Something on the screen says that a key has arrived, and not how long it is.
   - An entry from a sign-in with an account isn't used, and then no other key is either.
   Not here yet: accounts, `/login`, Bedrock, Vertex AI, llama.cpp, and keeping what a `!command` said (M29).
+- 2027-01-01 · `packages/mcp/openrouter_sign_in.blood`, and `packages/serum/auth_login.blood`, `mcp_login.blood` and
+  `stored_keys.blood`: signing in to OpenRouter, from pi's `ai/src/auth/oauth/openrouter.ts` and `cli/auth-login.ts`. It
+  uses the browser sign-in that MCP servers have. The entry in `auth.json` is pi's, with our `origins`.
+  Different on purpose:
+  - A pasted address has to be the one of this sign-in. pi takes the code out of any.
+  - `auth.json` is read before the sign-in begins, since a key that can't be saved stays behind at OpenRouter.
+  - The browser always comes back to 127.0.0.1. There is no `PI_OAUTH_CALLBACK_HOST`.
+  - A second visit while the code is traded gets no page. pi sends one with a 409.
+  Not here yet: every other account, `/login`, and choosing between ways to sign in (C163).

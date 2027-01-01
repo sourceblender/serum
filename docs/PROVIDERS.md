@@ -49,14 +49,26 @@ serum run --model groq/gpt-oss "prompt"
 export GROQ_API_KEY="..."    # works too
 ```
 
+OpenRouter can also make the key for you. sign in with your account in the browser, and serum saves what comes back:
+
+```sh
+serum auth login openrouter               # opens the browser
+serum auth login openrouter --no-browser  # only shows the page, for a machine without one
+serum auth login openrouter --api-key     # asks for a key you already have
+```
+
+on another machine, paste the address the browser ends up at, or the code in it. `serum auth logout openrouter`
+forgets the key here, and it stays good until you delete it in your settings at OpenRouter. nobody has signed in with a
+real account this way yet: OpenRouter's page and its answer to a wrong code are as far as we got.
+
 - a saved key goes before the ones in `models.json` and the environment. `serum auth logout groq` forgets it.
 - it's in `~/.serum/agent/auth.json`, as plain text that only you can read. it's the format of Pi's file.
 - want it somewhere safer? type `$NAME` for a variable, or `!command` for a password manager, such as
   `!op read op://vault/groq/key`. the command runs for each request. it can't be used for LiteLLM's key yet.
 - a key stays with the address it was saved for. if `models.json` would send it somewhere else later, or back to the
   provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
-- saving doesn't try the key out. Bedrock, Vertex AI and llama.cpp can't be saved yet, and neither can a sign-in with
-  an account.
+- saving doesn't try the key out. Bedrock, Vertex AI and llama.cpp can't be saved yet, and no account but
+  OpenRouter's can be signed in to.
 
 | Provider | Id | Key |
 |---|---|---|
@@ -85,7 +97,7 @@ export GROQ_API_KEY="..."    # works too
 | OpenAI | `openai` | `OPENAI_API_KEY` |
 | OpenCode Go | `opencode-go` | `OPENCODE_API_KEY` |
 | OpenCode Zen | `opencode` | `OPENCODE_API_KEY` |
-| OpenRouter | `openrouter` | `OPENROUTER_API_KEY` |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, or a sign-in (above) |
 | Qwen Token Plan Team | `qwen-token-plan` | `QWEN_TOKEN_PLAN_TEAM_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan Team CN | `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Qwen Token Plan Individual | `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
