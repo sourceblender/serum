@@ -1325,6 +1325,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   editor-history-keybindings tests at `65caf26a5a`. Serum maps decoded terminal events to the editor's actions.
   This slice loads user bindings when chat opens. Live reload, legacy migration, platform defaults and other
   application contexts remain open.
+- 2027-01-01 · `packages/serum/trust.blood`, **project trust**, from pi's `core/trust-manager.ts` and `core/project-trust.ts` at
+  `65caf26a5a`. Adapted from [pi-blood](https://github.com/arhen/pi-blood)'s `src/trust.blood` at `29ad5c4`.
+  A project's settings, MCP servers, skills, prompts and prompt files count once it's trusted. `trust_tests` replays 150
+  changes recorded from pi's own code.
+  - Different: the chat asks with a numbered list before its screen opens, where pi has a selector. `trust.json` keeps the
+    order of the answers, where pi sorts it. A `trust.json` that can't be read means no trust and a warning, where pi stops.
+  - Remembered while the chat runs: only an answer that isn't saved. Each conversation that opens looks at the project and
+    at `trust.json` again. pi remembers every decision it made about a project with files to trust.
+  - Not there yet: `/trust`, the `project_trust` event and `ctx.isProjectTrusted()`, and a project's extensions, themes and
+    packages.
 - 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood

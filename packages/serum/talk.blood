@@ -39,6 +39,10 @@ struct Talk {
     /// The tools that are the extensions'.
     extension_tools: Vec<serum.agent.AgentTool>,
     place: serum.tools.Place,
+    /// Whether the project's own files are used.
+    trusted: bool,
+    /// The user's answer about that, when it only counts while this process runs.
+    trust_answer: Option<bool>,
     shell: serum.tools.ShellOptions,
     loop_config: serum.agent.LoopConfig,
     shortening: Shortening,
@@ -80,6 +84,14 @@ fn loadable_extensions(paths: Vec<str>, here: serum.tools.Place) -> serum.extens
     loaded
 }
 
+fn tools_to_start(options: RunOptions, settings: Settings, loaded: serum.extensions.Loaded) -> (ToolSelection, Vec<serum.agent.AgentTool>) fails { NoTalk } {
+    let selection = ToolSelection { usual: settings.default_tools.clone(), ..options.tool_selection.clone() }
+    let tools = selected_tools(selection, loaded.tools) catch {
+        ToolSelectionError { message } => fail NoTalk { message: "serum: --tools: ${message}", code: 2 },
+    }
+    (selection, tools)
+}
+
 /// Opens the session `options` means, with its model, tools, skills and prompt files. Nothing is sent yet.
 /// `ready` are the extensions when they're loaded already.
 fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None, ready: Option<serum.extensions.Loaded> = .None) -> Talk needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Process } fails { NoTalk, std.sys.IoError } {
@@ -89,19 +101,22 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
     }
     let loaded = if ready is .Some(them) { them.clone() } else { extensions_of(options.extensions, here)? }
     let settings = options.settings.clone() ?? read_settings()
-    let selection = ToolSelection { usual: settings.default_tools.clone(), ..options.tool_selection.clone() }
-    let tools = selected_tools(selection, loaded.tools) catch {
-        ToolSelectionError { message } => fail NoTalk { message: "serum: --tools: ${message}", code: 2 },
-    }
+    // A mistake in `--tools` comes before a session is made.
+    let _ = tools_to_start(options, settings, loaded)?
     let picked = if opened is .Some(session) {
         session.clone()
     } else {
-        pick_session(SessionAsk { usual_folder: settings.session_folder.clone(), ..options.session.clone() }, here) catch {
+        pick_session(SessionAsk { usual_folder: settings.session_folder_in(here.cwd), ..options.session.clone() }, here) catch {
             NoSession { message, code } => fail NoTalk { message: if code == 0 { message } else { "serum: ${message}" }, code },
             error => fail error,
         }
     }
     let record = Record { session: picked }
+    // A session keeps working where it was started.
+    let place = serum.tools.Place { cwd: record.session.cwd.clone(), home: here.home.clone() }
+    let trust = decide_trust(options.trust, settings.usual_trust, place.cwd)
+    if trust.trusted && options.settings.is_none() { settings = settings.with_project(place.cwd) }
+    let (selection, tools) = tools_to_start(options, settings, loaded)?
 
     let knows_level = options.thinking.is_empty() || serum.ai.THINKING_LEVELS.contains(options.thinking)
     let asked = ModelAsk {
@@ -126,6 +141,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         }
     }
     let warnings = settings.problems.clone()
+    if trust.problem is .Some(problem) { warnings.push(problem.clone()) }
     if !knows_level {
         warnings.push("Invalid thinking level \"${options.thinking}\". Valid values: ${std.text.join(serum.ai.THINKING_LEVELS, ", ")}")
     }
@@ -138,15 +154,13 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         warnings.push(problem.clone())
     }
 
-    // A session keeps working where it was started.
-    let place = serum.tools.Place { cwd: record.session.cwd.clone(), home: here.home.clone() }
     // A path someone typed is from where they are now.
-    let resources = serum.resources.load_resources(options.resources, place, here.cwd, agent_dir())
+    let resources = serum.resources.load_resources(serum.resources.ResourceAsk { trusted: trust.trusted, ..options.resources.clone() }, place, here.cwd, agent_dir())
     for warning in resources.warnings {
         warnings.push(warning.clone())
     }
 
-    let servers = if options.no_mcp { TalkServers { is_off: true } } else { talk_servers(place.cwd, selection) }
+    let servers = if options.no_mcp { TalkServers { is_off: true } } else { talk_servers(place.cwd, selection, trust.trusted) }
     // A name that an extension took is theirs.
     servers.plan.taken = loaded.tools.map { tool => tool.name.clone() }
     for name in [CODEMODE, TOOL_SEARCH] {
@@ -206,6 +220,8 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         providers_known: std.num.max<u64>(if loaded.extensions.providers(0) is .Some(brought) { brought.0 } else { 0 }, if loaded.extensions.virtuals(0) is .Some(brought) { brought.0 } else { 0 }),
         extension_tools: loaded.tools,
         place,
+        trusted: trust.trusted,
+        trust_answer: if trust.only_here { .Some(trust.trusted) } else { .None },
         shell,
         loop_config: serum.agent.LoopConfig {
             thinking_level: level,
