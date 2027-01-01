@@ -13,8 +13,7 @@ there are two ways in: a gateway that fronts many models, or a provider's own ke
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
-in the examples, `serum` is the binary that `blood build serum.main` writes to `./serum`.
-`blood run serum.main --` works in its place.
+if you run serum from source, `blood run serum.main --` works wherever it says `serum` here.
 
 ## through a gateway
 
@@ -77,6 +76,9 @@ serum auth logout openai               # forgets it. do this first to change acc
 - models that make decisions need a key.
 - OpenAI offers this for programs that run on your own machine. nobody has signed in with a real plan yet: OpenAI takes our sign-in page
   and turns down a made-up login as expected, and that's as far as we got.
+
+in `serum chat`, `/login` does the same: alone it asks how and who, and `/login groq` goes straight to the key. `/logout` shows
+what is saved and forgets the one you pick.
 
 - a saved key goes before the ones in `models.json` and the environment. `serum auth logout groq` forgets it.
 - it's in `~/.serum/agent/auth.json`, as plain text that only you can read. it's the format of Pi's file.

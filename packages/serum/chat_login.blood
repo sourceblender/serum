@@ -1,0 +1,213 @@
+/// serum — `/login` and `/logout` in the chat (pi `modes/interactive/interactive-mode.ts`). They ask with the panel that
+/// the questions of extensions use, and save like `serum auth`.
+namespace serum
+
+/// What the ID of a question starts with when Serum asks it, and no extension.
+const OWN_QUESTION: str = "serum:"
+
+const NO_LOGINS: str = "No stored credentials to remove. /logout only removes credentials saved by /login; environment variables and models.json config are unchanged."
+const LOGOUT_STOPPED: str = "Logout cancelled."
+const BY_ACCOUNT: str = "Sign in with an account"
+const BY_KEY: str = "Sign in with an API key"
+
+/// Asks the person at the chat.
+service Inquiry {
+    /// Waits for the answer. What is `hidden` isn't shown while it's typed.
+    fn ask(what: serum.extensions.Ask, hidden: bool, mut interrupt: Interrupt) -> serum.extensions.Reply;
+}
+
+layer Inquiry.InChat(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, answers: std.sync.Channel<(str, serum.extensions.Reply)>): Inquiry needs { std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys } {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn ask(what: serum.extensions.Ask, hidden: bool, mut interrupt: Interrupt) -> serum.extensions.Reply {
+        let id = count.with { mut n =>
+            n += 1
+            "${OWN_QUESTION}ask-$n"
+        }
+        send_chat_event(.Asked(serum.extensions.Question { id: id.clone(), extension: "", ask: what.clone(), hidden }), output, waker)
+        loop {
+            while answers.try_recv() is .Ok((known, reply)) {
+                if known == id { return reply }
+            }
+            if !interrupt.wait(20) {
+                send_chat_event(.Withdrawn(id), output, waker)
+                return .Cancelled
+            }
+        }
+    }
+}
+
+/// The keys come by way of the panel, a whole line at once. Giving up there is Ctrl+C.
+layer Hands.InChat(output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, answers: std.sync.Channel<(str, serum.extensions.Reply)>): Hands needs { Hands, terminal.TermWakeSys } {
+    /// The question on the screen. Each time it's shown counts as another one, so a late answer is for none.
+    let asked: std.sync.Mutex<PageQuestion> = std.sync.Mutex.new(PageQuestion {})
+
+    fn open_page(url: str) {
+        Hands.open_page(url)
+    }
+
+    fn take_keys(about: str) -> bool {
+        // One that came too late for the sign-in before this one.
+        while answers.try_recv() is .Ok(_) {}
+        let question = asked.with { mut page =>
+            page.about = about.trim().clone()
+            page.next()
+        }
+        send_chat_event(.Asked(question), output, waker)
+        true
+    }
+
+    fn typed() -> Option<str> {
+        let out = ""
+        while answers.try_recv() is .Ok((id, reply)) {
+            if id != asked.with({ page => page.id() }) { continue }
+            match reply {
+                .Line(text) => {
+                    out.push("$text\n")
+                    // It may not be the right address.
+                    let question = asked.with { mut page => page.next() }
+                    send_chat_event(.Asked(question), output, waker)
+                },
+                _ => out.push("\u{3}"),
+            }
+        }
+        .Some(out)
+    }
+
+    fn leave_keys() {
+        send_chat_event(.Withdrawn(asked.with { page => page.id() }), output, waker)
+    }
+}
+
+/// Where to sign in, and a line for the address one ends up at.
+struct PageQuestion {
+    about: str = "",
+    shown: u64 = 0,
+}
+
+fn PageQuestion.id(page: PageQuestion) -> str {
+    "${OWN_QUESTION}page-${page.shown}"
+}
+
+fn PageQuestion.next(mut page: PageQuestion) -> serum.extensions.Question {
+    page.shown += 1
+    serum.extensions.Question { id: page.id(), extension: "", ask: .Line { title: page.about.clone(), placeholder: "Waiting. Or paste the address you end up at" } }
+}
+
+/// The screen belongs to the chat, so nothing may be written around it. The panel has the address and the keys.
+layer Stdio.BehindChat: std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {}
+
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+
+    fn eprintln(_text: str) {}
+
+    ..
+}
+
+/// How one can get in to a provider.
+struct LoginWays {
+    provider: LoginProvider,
+    /// What signing in with an account there is called, or nothing when there is no such way.
+    account: str,
+    key: bool,
+}
+
+fn login_ways(file: ModelsFile) -> Vec<LoginWays> {
+    let out = login_providers(file).map { provider =>
+        let account = if provider.id == ACCOUNT_PROVIDER { "Sign in with OpenRouter" } else if provider.id == CHATGPT { "Sign in with ChatGPT" } else { "" }
+        LoginWays { provider: provider.clone(), account, key: true }
+    }
+    std.sort.sort_by_key(mut out, { one => std.text.lower(one.provider.name) })
+    out
+}
+
+/// What the list calls them. Two can have the same name.
+fn names_of(all: Vec<LoginProvider>) -> Vec<str> {
+    all.map { one => if all.filter({ other => other.name == one.name }).len() > 1 { "${one.name} (${one.id})" } else { one.name.clone() } }
+}
+
+/// Lets the user pick one of `options`. `None` when they don't.
+fn choose_one(title: str, options: Vec<str>, mut interrupt: Interrupt) -> Option<u64> needs { Inquiry } {
+    let .Chosen(chosen) = Inquiry.ask(.Choose { title: title.clone(), options: options.clone() }, false, mut interrupt) else { return .None }
+    for at in 0..options.len() {
+        if options[at] == chosen { return .Some(at) }
+    }
+    .None
+}
+
+/// Does what `/login` says, with `asked` after it. Gives whether someone is signed in now and with whom, and what to say.
+fn chat_login(asked: str, file: ModelsFile, folder: str, mut interrupt: Interrupt) -> (Option<str>, str) needs { Inquiry, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let asked = asked.trim().clone()
+    let all = login_ways(file)
+    let account: Option<bool> = .None
+    let found = all.filter { one => !asked.is_empty() && (std.text.lower(one.provider.id) == std.text.lower(asked) || std.text.lower(one.provider.name) == std.text.lower(asked)) }
+    if found.len() != 1 {
+        if asked.is_empty() {
+            let .Some(way) = choose_one("Select authentication method:", [BY_ACCOUNT, BY_KEY], mut interrupt) else { return (.None, LOGIN_STOPPED) }
+            account = .Some(way == 0)
+        } else {
+            // What was typed narrows the list, as in pi's search.
+            found = all.filter { one => std.text.lower("${one.provider.id} ${one.provider.name}").contains(std.text.lower(asked)) }
+            if found.is_empty() { return (.None, "Unknown provider \"${one_line(asked)}\". /login lists all of them.") }
+        }
+        let listed = (if asked.is_empty() { all } else { found }).filter { one => if account is .Some(by_account) { if by_account { !one.account.is_empty() } else { one.key } } else { true } }
+        let .Some(at) = choose_one("Select provider to configure:", names_of(listed.map { one => one.provider.clone() }), mut interrupt) else { return (.None, LOGIN_STOPPED) }
+        found = [listed[at].clone()]
+    }
+    let one = found[0].clone()
+    for (id, way) in SET_UP_ELSEWHERE {
+        if id == one.provider.id { return (.None, "${one.provider.name} is set up outside Serum, with $way.") }
+    }
+    if account.is_none() && !one.account.is_empty() && one.key {
+        let .Some(way) = choose_one("Select authentication method for ${one.provider.name}:", [one.account.clone(), BY_KEY], mut interrupt) else { return (.None, LOGIN_STOPPED) }
+        account = .Some(way == 0)
+    }
+    // The key is for these places. If it would go anywhere else later, it has to be saved again.
+    let origins = key_origins(one.provider.id, file.settings_of(one.provider.id))
+    let (good, text) = if account ?? !one.account.is_empty() {
+        if one.provider.id == CHATGPT && origins != [CHATGPT_ORIGIN].to_vec() {
+            return (.None, "A ChatGPT login is only good at $CHATGPT_ORIGIN. Choose the API key for the other address.")
+        }
+        account_login(one.provider, origins, folder, true, mut interrupt)
+    } else {
+        let elsewhere = origins != key_origins(one.provider.id, std.json.Value.Null) && !origins.is_empty()
+        let note = if elsewhere { "models.json sends this key to ${std.text.join(origins.filter { origin => !origin.is_empty() }, ", ")}.\n" } else { "" }
+        let answers: Vec<(Question, str)> = []
+        for question in questions_for(one.provider) {
+            let .Line(typed) = Inquiry.ask(.Line { title: "$note${question.text.trim()}", placeholder: "" }, question.setting.is_empty(), mut interrupt) else { return (.None, LOGIN_STOPPED) }
+            let answer = typed.trim().clone()
+            let trouble = wrong_answer(question, answer)
+            if !trouble.is_empty() { return (.None, trouble) }
+            answers.push((question.clone(), answer))
+        }
+        let (saved, said) = save_answers(one.provider, answers, origins, folder)
+        (saved, if saved && one.provider.id == GATEWAY { "$said. Serum uses it from its next start." } else { said })
+    }
+    (if good { .Some(one.provider.id.clone()) } else { .None }, text)
+}
+
+/// The same for `/logout`. It knows everyone with something saved, also those that no list has any more.
+fn chat_logout(file: ModelsFile, folder: str, mut interrupt: Interrupt) -> (Option<str>, str) needs { Inquiry, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let saved = key_file(folder)
+    let stored = saved.read() catch {
+        serum.mcp.LoginTrouble { why } => return (.None, "Could not read stored credentials: $why")
+    }
+    let known = login_providers(file)
+    let all = serum.ai.members_of(stored).map { entry => named_provider(known.filter { one => one.id == entry.0 }, entry.0) ?? LoginProvider { id: entry.0.clone(), name: entry.0.clone() } }
+    if all.is_empty() { return (.None, NO_LOGINS) }
+    std.sort.sort_by_key(mut all, { one => std.text.lower(one.name) })
+    let .Some(at) = choose_one("Select provider to logout:", names_of(all), mut interrupt) else { return (.None, LOGOUT_STOPPED) }
+    let was_account = serum.ai.field_text(stored.get(all[at].id) ?? std.json.Value.Null, "type") == .Some("oauth")
+    let _ = saved.set(all[at].id, .None) catch {
+        serum.mcp.LoginTrouble { why } => return (.None, "Logout failed: $why")
+    }
+    (.Some(all[at].id.clone()), if was_account { "Logged out of ${all[at].name}" } else { "Removed stored API key for ${all[at].name}. Environment variables and models.json config are unchanged." })
+}
+
+/// Goes on with the keys there are now. The file is read for each request anyway, but the model in use has its own.
+fn Talk.accounts_changed(mut t: Talk, provider: str) needs { Models, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    show_models(t.extensions)
+    // The gateway's address and key are settled when Serum starts.
+    if t.model.provider == provider && provider != GATEWAY { t.renew_model() }
+}
