@@ -28,7 +28,7 @@ See [README.md](README.md) for how to read and update a row.
 | M18 | matched | pi auth login <provider> signs in from the shell and requires an interactive terminal | - | ca/auth-login, ca/auth-terminal | `auth_login_tests`; command documented in cli.md (other lane) |
 | M19 | matched | pi auth login --no-browser uses a sign-in method that opens no browser; --api-key stores an API key instead | - | ca/auth-login | `auth_login_tests` |
 | M20 | matched | pi auth logout <provider> removes one stored credential and succeeds when nothing is stored | - | ca/auth-logout | `auth_login_tests` |
-| M21 | todo | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | - |
+| M21 | matched | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | `auth_check_tests`; nothing to refresh yet |
 | M22 | todo | Credential print commands output the resolved API key or bearer token, refreshing expired OAuth first | - | ca/credential-print | prints secrets by design |
 
 ## Credentials
