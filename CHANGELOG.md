@@ -47,6 +47,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Move over or delete a paste marker in one keystroke. Undo restores the full paste,
   even when deleting an earlier marker renumbers the rest.
 - Up and Down remember the prompt column across short lines and wrapped rows.
+- Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
+  `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
   Combining marks and joined emoji stay together.
 - Long prompts scroll with the cursor. The top and bottom borders show how many
