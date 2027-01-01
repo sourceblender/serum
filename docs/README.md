@@ -5,7 +5,7 @@
 # Serum docs
 
 new here? the [project README](../README.md) has the install steps and an honest list of what works.
-come back when you want to know why.
+come back when you want to know why. [the site](https://sourceblender.github.io/serum/) is the short version, with buttons.
 
 ## use it
 

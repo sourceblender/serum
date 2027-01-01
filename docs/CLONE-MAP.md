@@ -1280,6 +1280,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Checked the key mappings and empty-draft exit against pi-blood's `src/editor.blood`, `src/keybindings.blood`
   and `src/tui.blood` at `29ad5c4`. Serum uses Blood's text input for movement and range edits.
   The PTY comparison covers default shortcuts. Unicode word segmentation remains open under T231.
+- 2027-01-01 · `packages/themes`, **themes**, from pi's `modes/interactive/theme/{theme,theme-schema,theme-tokens,
+  system-theme}.ts`, `dark.json`, `light.json` and `packages/tui/src/{colors,oklab}.ts` at `65caf26a5a`. Adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: the color math, the `system` theme and the reading of theme
+  files. `test_data/` has what Pi's own code gives for its two themes, 150 terminals and 677 colors. All of 2,000 terminals and 4,289
+  colors, compared locally, came out the same.
+  - Different: a theme gives colors, not escape codes. Blood's `tui` writes those and picks the nearest of 256 itself.
+  - Different: what's wrong with a field of a theme file is said in the words of `serum.schema`, like everywhere in Serum.
+    The list of missing colors is Pi's.
+  - Different: pi-blood's own `blood` themes stay out, and its `thinkingMax` is red again, as in Pi.
+  - As in Pi, a red panel near middle gray can fall below 4.5:1 under text: 4.16 on `#767676`.
+  - Not there yet: the chat doesn't use themes, so no row in `docs/parity/tui.md` is `matched`. What's missing for that is
+    the `theme` setting, `--use-theme`, asking the terminal for its colors, and drawing the chat with them.
 - 2027-01-01 · Prompt history and cursor motion in `packages/serum/prompt_navigation.blood` (T46–47, T50–51, T224).
   Adapted the Up and Down decisions from pi-blood's `src/editor.blood` and `src/parity/editor_tests.blood`
   at `29ad5c4` to Serum's existing prompt history. Compared with Pi's `packages/tui/test/editor.test.ts`
