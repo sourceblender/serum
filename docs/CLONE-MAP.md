@@ -1131,6 +1131,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   pi's `openai-responses-shared.ts`, `openai-responses.ts` and `catalog/families/openai.ts`: later system messages,
   `additional_tools`, tools as if searched for, and `configuration_update` for the thinking level. The requests of 5400
   conversations are those of pi's own code. 300 of them are in `test_data/pi_later_changes.jsonl`.
+- 2027-01-01 · `pi.registerMcpServer()`, `unregisterMcpServer()` and `getMcpServers()` in `packages/extensions/runtime.blood`, and
+  `Fleet.change` in `packages/mcp/fleet.blood`, from pi's `core/mcp-servers.ts`, `core/extensions/loader.ts` and
+  `extensions/mcp/index.ts`. Two extensions that bring, swap and take back servers did the same in real pi 1.12.0 and
+  here, with the same words for 37 wrong entries.
+  - Different: what an extension registers counts at once, also while it loads. So it sees its own servers, and a clash
+    (`a-b` and `a_b`) in one extension is refused. pi takes them in when the extension has loaded, and has both then.
+  - Different: with `--no-mcp` the user hears about each server when the first prompt goes out. pi reports an error.
+  - Different: while a tool of an extension runs, `pi.getAllTools()` doesn't have the tools of a server that came meanwhile.
+    They're there when it's done. pi has them at once.
+  - Not there yet: `/mcp` in the chat, where pi shows which servers `mcp.json` overrides. `clientRegistration: "cimd"`.
 - 2027-01-01 · `packages/extensions/exports.blood`, what extensions import from pi's package without a screen or a session, from pi's
   `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
