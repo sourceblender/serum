@@ -5,6 +5,9 @@ struct QuestionPanel {
     waiting: Vec<serum.extensions.Question> = [],
     cursor: u64 = 0,
     per_page: u64 = 5,
+    scroll: u64 = 0,
+    total_lines: u64 = 0,
+    focus_choice: bool = false,
     line: tui.TextInputState = tui.TextInputState.multiline(),
 }
 
@@ -21,6 +24,9 @@ fn QuestionPanel.ask(mut panel: QuestionPanel, asked: serum.extensions.Question)
 
 fn QuestionPanel.reset(mut panel: QuestionPanel) {
     panel.cursor = 0
+    panel.scroll = 0
+    panel.total_lines = 0
+    panel.focus_choice = false
     panel.line = tui.TextInputState.multiline()
 }
 
@@ -45,22 +51,40 @@ fn question_key(mut panel: QuestionPanel, event: terminal.Event, input: [u8]) ->
         || tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
         return panel.answer(.Cancelled)
     }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_UP, 0), event) {
+        panel.scroll = if panel.scroll > panel.per_page { panel.scroll - panel.per_page } else { 0 }
+        panel.focus_choice = false
+        return .None
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_DOWN, 0), event) {
+        panel.scroll = std.num.min<u64>(panel.total_lines, panel.scroll + panel.per_page)
+        panel.focus_choice = false
+        return .None
+    }
     match asked.ask {
         .Choose { options, .. } => {
             if tui.matches_chord(tui.chord(terminal.KEY_UP, 0), event) {
                 if panel.cursor > 0 { panel.cursor -= 1 }
+                panel.focus_choice = true
             } else if tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), event) {
                 if panel.cursor + 1 < options.len() { panel.cursor += 1 }
-            } else if tui.matches_chord(tui.chord(terminal.KEY_PAGE_UP, 0), event) {
-                panel.cursor = if panel.cursor > panel.per_page { panel.cursor - panel.per_page } else { 0 }
-            } else if tui.matches_chord(tui.chord(terminal.KEY_PAGE_DOWN, 0), event) {
-                if !options.is_empty() { panel.cursor = std.num.min<u64>(options.len() - 1, panel.cursor + panel.per_page) }
+                panel.focus_choice = true
             } else if tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) && panel.cursor < options.len() {
                 return panel.answer(.Chosen(options[panel.cursor].clone()))
             }
         },
         .Confirm { .. } => {
-            if tui.matches_chord(tui.chord('y', 0), event) { return panel.answer(.Yes) }
+            let yes = tui.matches_chord(tui.chord('y', 0), event)
+                || (panel.cursor == 1 && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event))
+            if yes {
+                panel.cursor = 1
+                // A confirmation cannot accept Yes while the action's end is hidden.
+                if panel.scroll + panel.per_page < panel.total_lines {
+                    panel.scroll = std.num.min<u64>(panel.total_lines - panel.per_page, panel.scroll + panel.per_page)
+                    return .None
+                }
+                return panel.answer(.Yes)
+            }
             if tui.matches_chord(tui.chord('n', 0), event) { return panel.answer(.No) }
             if tui.matches_chord(tui.chord(terminal.KEY_LEFT, 0), event)
                 || tui.matches_chord(tui.chord(terminal.KEY_RIGHT, 0), event)
@@ -137,4 +161,61 @@ test "a narrow chat still shows who asked and which choice is selected" {
     assert app.contains("› second")
     assert !app.contains("Running · Esc or Ctrl+C")
     std.test.assert_eq_str("draft", screen.prompt.text(), "draft stays here")
+}
+
+test "a long confirmation shows its final action before Yes" {
+    let screen = ChatScreen { editing: true }
+    screen.questions.ask(serum.extensions.Question {
+        id: "guard", extension: "gate",
+        ask: .Confirm {
+            title: "Really?",
+            message: "echo start; echo step00; echo step01; echo step02; echo step03; echo step04; echo step05; echo step06; echo step07; echo step08; echo step09; rm -rf ~/THE-END",
+        },
+    })
+    let app = tui.TestApp.new<ChatEvent>(80, 24)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    std.test.assert_msg(app.contains("rm -rf") && app.contains("~/THE-END"), app.text())
+    assert app.contains("› No")
+}
+
+test "overflowed question text says more is hidden and can be read" {
+    let screen = ChatScreen { editing: true }
+    screen.questions.ask(serum.extensions.Question {
+        id: "guard", extension: "gate",
+        ask: .Confirm {
+            title: "Really?",
+            message: "first line and second line and third line and fourth line and fifth line and sixth line and seventh line and eighth line and ninth line and tenth line, then rm -rf ~/THE-END",
+        },
+    })
+    let app = tui.TestApp.new<ChatEvent>(24, 12)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("↓ more")
+    assert !app.contains("rm -rf ~/THE-END")
+    let yes = terminal.Event.Key { code: 'y', mods: 0, kind: terminal.KEY_PRESS }
+    assert question_key(mut screen.questions, yes, []).is_none()
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("↑ more")
+    assert app.contains("rm -rf")
+    assert question_key(mut screen.questions, yes, []) is .Some(("guard", .Yes))
+}
+
+test "long choices can be distinguished at their ends" {
+    let screen = ChatScreen { editing: true }
+    screen.questions.ask(serum.extensions.Question {
+        id: "deploy", extension: "release",
+        ask: .Choose {
+            title: "Deploy which of these to production after checking the release notes?",
+            options: [
+                "the version tested last week that ends in SAFE",
+                "the version tested last week that ends in DANGEROUS",
+            ],
+        },
+    })
+    let app = tui.TestApp.new<ChatEvent>(24, 12)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("↓ more")
+    let page_down = terminal.Event.Key { code: terminal.KEY_PAGE_DOWN, mods: 0, kind: terminal.KEY_PRESS }
+    let _ = question_key(mut screen.questions, page_down, [])
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("DANGEROUS")
 }

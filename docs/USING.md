@@ -295,7 +295,7 @@ pi.on("tool_call", async (event, ctx) => {
 something. without the chat nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
 
 the question shows which extension asked. use the arrow keys and Enter to choose; Esc or Ctrl+C cancels just that
-question. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
+question. long text wraps; PgUp and PgDn let you read anything that does not fit. a Yes waits until you've reached the end of a long confirmation. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
 disappears without taking an answer from you.
 
 `ctx.ui.setStatus("build", "3 of 12")` keeps a text at the bottom of the screen. call it again to change it, or with
@@ -368,6 +368,17 @@ serum run "find the ticket about the red build"
 serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum run --no-mcp "no servers at all"
 ```
+
+some servers want to know who you are. sign in once, in the browser:
+
+```sh
+serum mcp login tickets      # opens the page, and waits five minutes for you (--timeout 60 for one)
+serum mcp logout tickets
+```
+
+no browser on that machine? open the address on another one, and paste the address you end up at. the login is kept in
+`~/.serum/agent/mcp-auth.json`, readable by you only, and renewed by itself. if a provider gave you a client of your
+own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICKETS_SECRET", "scope": "read" }`.
 
 the first prompt waits up to ten seconds for a server to start. after that serum goes ahead without it and says so.
 a server runs as you, with your files. only add ones you trust.

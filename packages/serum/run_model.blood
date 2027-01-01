@@ -60,7 +60,7 @@ pub fn choose_run_model(config: LiteLLMConfig, ask: ModelAsk) -> RunModel needs 
     }
     if ask.model.is_empty() {
         let usual = usual_run_model(models) ?? fail NoSuchModel { message: "No model given. Use --model, or --list-models to see available models.${trouble}" }
-        return reach(usual, config, ask.thinking)
+        return reach(usual, config, ask.thinking, read_models_file())
     }
     // With nothing but a gateway, every name is the gateway's.
     let provider = if ask.provider.is_empty() && names == ["litellm"].to_vec() { "litellm" } else { ask.provider.clone() }
@@ -76,14 +76,14 @@ pub fn choose_run_model(config: LiteLLMConfig, ask: ModelAsk) -> RunModel needs 
         return unlisted_gateway_model(config, choice.model.id, thinking)
     }
     let warning = choice.warning.clone()
-    let named = !provider.is_empty() || std.text.lower(ask.model).starts_with("${choice.model.provider}/")
+    let named = !provider.is_empty() || std.text.lower(ask.model).starts_with("${std.text.lower(choice.model.provider)}/")
     if missing is .Some(why) {
         if !named {
             // The gateway may have the model too. That would have been a question, not a choice.
             warning = Option.Some("Using ${choice.model.provider}/${choice.model.id}. The gateway's models couldn't be listed (${why}).")
         }
     }
-    RunModel { warning, ..reach(choice.model, config, thinking) }
+    RunModel { warning, ..reach(choice.model, config, thinking, read_models_file()) }
 }
 
 /// An id the gateway doesn't list. Its other models say nothing about this one, so nothing is assumed.
@@ -127,7 +127,7 @@ fn saved_run_model(config: LiteLLMConfig, provider: str, id: str, thinking: str)
     for catalog in load_catalogs(config, Refresh.WhenOld) {
         for model in catalog.models {
             if model.provider == provider && model.id == id {
-                return Option.Some(reach(model, config, thinking))
+                return Option.Some(reach(model, config, thinking, read_models_file()))
             }
         }
     }
@@ -142,15 +142,53 @@ fn with_level(chosen: RunModel, level: str) -> RunModel {
     RunModel { thinking: level.clone(), restored_level: true, ..chosen.clone() }
 }
 
-/// `model` with the address and key of the provider it belongs to.
-fn reach(model: serum.ai.Model, config: LiteLLMConfig, thinking: str) -> RunModel needs { std.sys.Env, std.sys.Fs } {
-    let there = located(model)
+/// Every model the user has credentials for, ready to use.
+fn all_run_models(config: LiteLLMConfig) -> Vec<RunModel> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let file = read_models_file()
+    let out: Vec<RunModel> = []
+    for catalog in load_catalogs(config, Refresh.WhenOld) {
+        for model in catalog.models {
+            out.push(reach(model, config, "", file))
+        }
+    }
+    out
+}
+
+/// Whether `url` is `address` or something below it. `http://h:89` says nothing about `http://h:8983`.
+fn is_under(url: str, address: str) -> bool {
+    let end = address.len()
+    while end > 0 && address.byte(end - 1) == 47 {
+        end -= 1
+    }
+    if !url.starts_with(address[..end]) {
+        return false
+    }
+    // Azure's addresses end in a query.
+    let rest = url[end..]
+    rest.is_empty() || rest.starts_with("/") || rest.starts_with("?")
+}
+
+/// `model` with the address and key of the provider it belongs to. `file` may have its own of both.
+fn reach(model: serum.ai.Model, config: LiteLLMConfig, thinking: str, file: ModelsFile) -> RunModel needs { std.sys.Env, std.sys.Fs } {
+    let own_key = file.key_for(model.provider)
+    let there = located(model, !own_key.is_empty())
     let own = if model.provider == "litellm" {
         LiteLLMConfig { model: model.id.clone(), ..config.clone() }
     } else {
-        // The gateway's transport exceptions stay the gateway's.
-        let found = provider_key(model.provider)
-        LiteLLMConfig { api_base: there.base_url.clone(), api_key: found.key, key_is_token: found.is_token, model: model.id.clone() }
+        // The gateway's transport exceptions stay the gateway's. Someone who writes down an address on their own
+        // network, or one without TLS, means it.
+        let found = if own_key.is_empty() { provider_key(model.provider) } else { ProviderKey {} }
+        let address = file.address_for(model)
+        let is_own = !address.is_empty() && is_under(there.base_url, address)
+        LiteLLMConfig {
+            api_base: there.base_url.clone(),
+            api_key: found.key,
+            key_is_token: found.is_token,
+            model: model.id.clone(),
+            allow_http: is_own && std.text.lower(address).starts_with("http://"),
+            allow_private_ips: is_own,
+            own: file.settings_for(model, std.sys.Env.vars()),
+        }
     }
     RunModel { model: there, config: own, thinking: thinking.clone() }
 }

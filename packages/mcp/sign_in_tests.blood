@@ -1,0 +1,351 @@
+/// Tests for signing in through the browser (pi `mcp/test/oauth-sign-in.test.ts`, `loopback.test.ts` and
+/// `callback.test.ts`). The browser and the address it comes back to are real connections; the service is pretended.
+namespace serum.mcp
+
+const GUARD_SAYS: str = r#"Bearer resource_metadata="https://mcp.example.com/papers", scope="read""#
+const FULL_PAPERS: str = r#"{"issuer":"https://login.example.com/team","authorization_endpoint":"https://login.example.com/a?scope=old&kind=mcp","token_endpoint":"https://login.example.com/t","registration_endpoint":"https://login.example.com/reg","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}"#
+const YES: str = "/callback?code=c%2F1&state=STATE"
+
+struct Trial {
+    said: str = "",
+    before: Login = Login {},
+    login: Login = Login {},
+    asked: Vec<str> = [],
+    /// What the browser got for each visit.
+    pages: Vec<str> = [],
+    url: str = "",
+    /// Whether whoever has the terminal heard that the wait is over.
+    is_done: bool = false,
+    took_ms: u64 = 0,
+}
+
+fn param(url: str, name: str) -> str {
+    field_in(query_in(address(url)), name)
+}
+
+/// Goes to each of `visits` at the address in `url`. An empty one connects and says nothing,
+/// and one with `SLOWLY ` before it takes 600 ms to say it.
+fn browse(url: str, visits: Vec<str>) -> Vec<str> needs { std.sys.Clock, std.sys.Net } {
+    let pages: Vec<str> = []
+    let .Some(home) = address(param(url, "redirect_uri")) else { return ["no address"] }
+    let port = home.port ?? 0
+    let place = if home.host == "[::1]" { std.sys.SocketAddr.localhost_v6(port) } else { std.sys.SocketAddr.localhost(port) }
+    let quiet: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    for visit in visits {
+        let met = try std.sys.Net.connect(place, .None)
+        let .Ok(fd) = move met else {
+            pages.push("refused")
+            continue
+        }
+        if visit.is_empty() {
+            quiet.push_linear(move fd)
+            continue
+        }
+        let is_slow = visit.starts_with("SLOWLY ")
+        let target = visit.replace("SLOWLY ", "").replace("STATE", param(url, "state"))
+        let request = if target.starts_with("/") { "GET $target HTTP/1.1" } else { target }
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("$request\r\n").view_of())
+        if is_slow {
+            std.sys.Clock.sleep(std.time.millis(600))
+        }
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("host: x\r\n\r\n").view_of())
+        let bytes = std.bytes.Bytes.new()
+        while (std.sys.Net.recv_upto(fd, mut bytes, 65_536) ?? 0) > 0 {}
+        pages.push(std.text.from_utf8_lossy(bytes.view_of()))
+        std.sys.Net.close_quiet(move fd)
+    }
+    Vec.drain_with(move quiet) { move fd => std.sys.Net.close_quiet(move fd) }
+    pages
+}
+
+fn full(tokens_status: u16 = 200, tokens: str = NEW_TOKENS, papers: str = FULL_PAPERS) -> Vec<(str, u16, str)> {
+    [
+        ("/papers", 200, r#"{"resource":"https://mcp.example.com/v1","authorization_servers":["https://login.example.com/team"],"scopes_supported":["all"]}"#),
+        ("/oauth-authorization-server/team", 200, papers.clone()),
+        ("/reg", 201, r#"{"client_id":"serum-new","client_secret":"hush","token_endpoint_auth_method":"client_secret_post"}"#),
+        ("/t", tokens_status, tokens.clone()),
+    ]
+}
+
+struct How {
+    before: Login = Login {},
+    oauth: OAuth = OAuth {},
+    challenge: str = GUARD_SAYS,
+    /// What the person pastes. `-` is an empty line.
+    typed: str = "",
+    limit_ms: u64 = 4_000,
+    /// Ctrl+C after so long.
+    stop_ms: u64 = 0,
+}
+
+/// Signs in once.
+fn attempt(answers: Vec<(str, u16, str)>, visits: Vec<str>, how: How = How {}) -> Trial needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { LoginTrouble, std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("serum-login")?
+    defer dir.close_quiet()
+    let client = Client { logins: Logins { folder: dir.path() }, name: "docs", url: GUARDED.clone(), oauth: how.oauth.clone() }
+    client.logins.change("docs", GUARDED, { _ => how.before.clone() })?
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let shown: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    let keys: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let stop = std.tasks.CancelSource.new()
+    let trial = Trial { before: how.before.clone() }
+    scope {
+        let browser = fork {
+            match shown.recv_timeout(3_000_000_000) {
+                .Ok(Errand.Show { url }) => {
+                    if !how.typed.is_empty() {
+                        let _ = keys.send(if how.typed == "-" { "" } else { how.typed.replace("HOME", param(url, "redirect_uri")).replace("STATE", param(url, "state")) })
+                    }
+                    (url.clone(), browse(url, visits))
+                }
+                _ => ("", Vec.new<str>()),
+            }
+        }
+        let key = fork {
+            if how.stop_ms > 0 {
+                std.sys.Clock.sleep(std.time.millis(how.stop_ms.to_i64()))
+                stop.cancel()
+            }
+        }
+        let from = std.sys.Clock.now()
+        trial.said = provide { Desk.Pretend(answers, asked), Person.Elsewhere(shown, keys) } {
+            try {
+                client.sign_in(how.challenge, how.limit_ms, stop.token())?
+                "fine"
+            } catch {
+                GaveUp {} => "gave up",
+                Failed { reason, why, .. } => "$reason: $why".replace("Reason.", ""),
+            }
+        }
+        trial.took_ms = (std.sys.Clock.now() - from) / 1_000_000
+        std.sync.Channel.close(shown)
+        key.join_ok()
+        let (url, pages) = browser.join_ok()
+        trial.url = url
+        trial.pages = pages
+    }
+    stop.close()
+    trial.is_done = match shown.try_recv() {
+        .Ok(Errand.Done) => true,
+        _ => false,
+    }
+    std.sync.Channel.release(move shown)
+    std.sync.Channel.release(move keys)
+    trial.asked = std.sync.Channel.into_vec(move asked)
+    trial.login = client.logins.load("docs", GUARDED)?
+    trial
+}
+
+fn is_untouched(trial: Trial) -> bool {
+    login_json(trial.before, GUARDED).encode() == login_json(trial.login, GUARDED).encode()
+}
+
+test "a sign-in registers Serum, sends the browser off and saves what the code brings" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = attempt(full(), [YES.clone()])?
+        std.test.assert_eq_str("", t.said, "fine")
+        assert t.pages.len() == 1 && t.pages[0].starts_with("HTTP/1.1 200 OK") && t.pages[0].contains("You are signed in")
+        // What the browser is sent off with.
+        assert t.url.starts_with("https://login.example.com/a?kind=mcp&response_type=code&client_id=serum-new&")
+        let back = param(t.url, "redirect_uri")
+        assert back.starts_with("http://127.0.0.1:") && back.ends_with("/callback")
+        assert param(t.url, "scope") == "read" && param(t.url, "resource") == "https://mcp.example.com/v1" && param(t.url, "prompt").is_empty()
+        assert param(t.url, "state").len() == 64 && param(t.url, "code_challenge").len() == 43 && param(t.url, "code_challenge_method") == "S256"
+        // How it registered, and how it asked for the tokens.
+        let registered = json_in(t.asked[2].replace("https://login.example.com/reg ", ""))
+        assert texts_in(registered, "redirect_uris") == [back.clone()] && text_at(registered, "client_name") == "serum" && text_at(registered, "application_type") == "native"
+        assert texts_in(registered, "grant_types") == ["authorization_code", "refresh_token"] && text_at(registered, "token_endpoint_auth_method") == "none" && text_at(registered, "scope") == "read"
+        let wanted = t.asked[3].split("?")[0]
+        assert wanted.starts_with("https://login.example.com/t grant_type=authorization_code&code=c%2F1&code_verifier=") && wanted.ends_with("&client_id=serum-new&client_secret=hush")
+        let verifier = wanted.split("code_verifier=")[1].split("&")[0].clone()
+        assert std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier).view_of()), std.enc.Base64.UrlNoPad) == param(t.url, "code_challenge")
+        // What is kept. The rights are those asked for, as the answer names none.
+        assert t.login.access_token() == "new" && t.login.refresh_token() == "r-new" && text_at(t.login.tokens, "scope") == "read" && t.login.expires_at.is_some()
+        assert texts_in(t.login.client, "redirect_uris") == [back] && text_at(t.login.discovery, "authorizationServerUrl") == "https://login.example.com/team"
+        assert t.login.verifier.is_empty() && t.login.state.is_empty()
+    }
+}
+
+test "the next sign-in uses the client and the port that are registered" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let first = attempt(full(), [YES.clone()])?
+        let again = attempt(full(), [YES.clone()], before: first.login.clone())?
+        assert again.said == "fine" && again.asked.len() == 3
+        assert param(again.url, "redirect_uri") == param(first.url, "redirect_uri") && param(again.url, "state") != param(first.url, "state")
+        // The server has moved to another service, which doesn't know the client.
+        let elsewhere = Login { discovery: json_in(r#"{"authorizationServerUrl":"https://old.example.com"}"#), ..first.login.clone() }
+        let changed = attempt(full(), [YES.clone()], before: elsewhere.clone())?
+        assert changed.said == "fine" && changed.asked.len() == 4
+        // Somebody else has the port. Then it takes another one and has to register again.
+        let taken = std.sys.Net.listen(std.sys.SocketAddr.localhost(registered_port(first.login)), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move taken)
+        let moved = attempt(full(), [YES.clone()], before: first.login.clone())?
+        assert moved.said == "fine" && moved.asked.len() == 4 && param(moved.url, "redirect_uri") != param(first.url, "redirect_uri")
+        // Unless the settings ask for that port.
+        let bound = attempt(full(), [], before: first.login.clone(), oauth: OAuth { callback_port: registered_port(first.login) })?
+        assert bound.said.starts_with("Broken: can't listen for the browser on port") && bound.url.is_empty()
+    }
+}
+
+test "a sign-in that comes to nothing leaves the login as it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let old = signed_in()
+        let cases: Vec<(str, Trial)> = [
+            ("gave up", attempt(full(), [], before: old.clone(), limit_ms: 200)?),
+            ("gave up", attempt(full(), [], before: old.clone(), stop_ms: 200)?),
+            ("gave up", attempt(full(), [], before: old.clone(), typed: "-")?),
+            ("Broken: Not today", attempt(full(), ["/callback?error=access_denied&error_description=Not+today&state=STATE"], before: old.clone())?),
+            ("Broken: access_denied", attempt(full(), ["/callback?error=access_denied&state=STATE"], before: old.clone())?),
+            ("Broken: the sign-in service sent no authorization code", attempt(full(), ["/callback?state=STATE"], before: old.clone())?),
+            ("Broken: Code is old", attempt(full(400, r#"{"error":"invalid_grant","error_description":"Code is old"}"#), [YES.clone()], before: old.clone())?),
+            ("Broken: the sign-in service answered with status 503", attempt(full(503, "busy"), [YES.clone()], before: old.clone())?),
+            ("Broken: OAuth issuer mismatch: expected \"https://login.example.com/team\", received \"https://evil.example.com\"", attempt(full(), ["/callback?code=c&state=STATE&iss=https://evil.example.com"], before: old.clone())?),
+            ("Broken: OAuth issuer mismatch: expected \"https://login.example.com/team\", received \"\"", attempt(full(200, NEW_TOKENS, FULL_PAPERS.replace("{", r#"{"authorization_response_iss_parameter_supported":true,"#)), [YES.clone()], before: old.clone())?),
+        ]
+        for (want, t) in cases {
+            std.test.assert_eq_str("", t.said, want)
+            assert is_untouched(t) && t.is_done
+        }
+    }
+}
+
+test "the browser hears how it went only once that is known" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = attempt(full(400, r#"{"error":"invalid_grant","error_description":"<b>old</b> & gone"}"#), [YES.clone()])?
+        assert t.pages.len() == 1 && t.pages[0].starts_with("HTTP/1.1 502") && t.pages[0].contains("&lt;b&gt;old&lt;/b&gt; &amp; gone") && !t.pages[0].contains("<b>")
+        assert t.pages[0].contains("cache-control: no-store")
+    }
+}
+
+test "strangers at the door don't end the wait" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let visits = ["", "/favicon.ico", "/callback?code=x&state=wrong", "/callback?error=no&state=wrong", "POST /callback?code=x&state=STATE HTTP/1.1", "nonsense", "/callback/../other?code=x&state=STATE", YES.clone()]
+        let t = attempt(full(), visits.to_vec())?
+        assert t.said == "fine" && t.login.access_token() == "new"
+        for (at, status) in [(0u64, "404"), (1u64, "400"), (2u64, "400"), (3u64, "404"), (4u64, "400"), (5u64, "404"), (6u64, "200")].to_vec() {
+            assert t.pages[at].starts_with("HTTP/1.1 $status")
+        }
+        // Only the right code is ever sent on.
+        assert t.asked[3].contains("code=c%2F1")
+    }
+}
+
+test "a visitor can't keep the wait going after its end" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Each would still be heard within the second a visitor gets.
+        let visit = "SLOWLY $YES"
+        assert attempt(full(), [visit.clone()])?.said == "fine"
+        for t in [attempt(full(), [visit.clone()], limit_ms: 200)?, attempt(full(), [visit.clone()], stop_ms: 200)?] {
+            assert t.said == "gave up" && t.is_done && is_untouched(t)
+            // The code went nowhere.
+            assert t.asked.len() == 3
+            assert t.took_ms < 550
+            assert t.pages[0].contains("no longer waits")
+        }
+    }
+}
+
+test "port 0 in the settings is any free port" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = attempt(full(), ["/back?code=c&state=STATE"], oauth: OAuth { callback_url: "http://127.0.0.1:0/back" })?
+        assert t.said == "fine" && !param(t.url, "redirect_uri").contains(":0/") && param(t.url, "redirect_uri").ends_with("/back")
+    }
+}
+
+test "the address can be pasted when the browser is somewhere else" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let good = attempt(full(), [], typed: "  HOME?code=c1&state=STATE \n")?
+        assert good.said == "fine" && good.login.access_token() == "new"
+        let cases: Vec<(str, str)> = [
+            ("code=c1", "that isn't the whole address the browser was sent to"),
+            ("https://evil.example.com/callback?code=c1&state=STATE", "that address isn't the one this sign-in comes back to"),
+            ("HOME/more?code=c1&state=STATE", "that address isn't the one this sign-in comes back to"),
+            ("HOME?code=c1&state=other", "that address belongs to a different sign-in"),
+            ("HOME?error=denied&state=STATE", "denied"),
+        ]
+        for (typed, want) in cases {
+            let t = attempt(full(), [], typed: typed.clone())?
+            std.test.assert_eq_str(typed, t.said, "Broken: $want")
+            assert t.login.access_token().is_empty()
+        }
+    }
+}
+
+test "the settings choose the client, the address to come back to and the rights" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let mine = attempt(full(), [YES.clone()], oauth: OAuth { client_id: "mine", client_secret: "s3cret", scope: "write offline_access" })?
+        assert mine.said == "fine" && mine.asked.len() == 3 && param(mine.url, "client_id") == "mine" && mine.asked[2].ends_with(" basic")
+        assert param(mine.url, "scope") == "write offline_access read" && param(mine.url, "prompt") == "consent"
+        // The secret is in the settings already.
+        assert mine.login.client.kind() == std.json.Kind.Null
+        let named = attempt(full(), ["/back?code=c&state=STATE"], oauth: OAuth { callback_url: "http://localhost/back", client_name: "My tool" })?
+        assert named.said == "fine" && param(named.url, "redirect_uri").starts_with("http://localhost:") && named.asked[2].contains("\"client_name\":\"My tool\"")
+        let six = attempt(full(), [YES.clone()], oauth: OAuth { callback_url: "http://[::1]/callback" })?
+        assert six.said == "fine" && param(six.url, "redirect_uri").starts_with("http://[::1]:")
+        // A port that is asked for is the only one that will do.
+        let taken = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move taken)
+        let port = std.sys.Net.local_port(taken)?
+        let refused = attempt(full(), [], oauth: OAuth { callback_port: port })?
+        assert refused.said.starts_with("Broken: can't listen for the browser on port $port") && refused.url.is_empty() && refused.asked.is_empty()
+    }
+}
+
+test "a configured address with a port is sent as it is written" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let spare = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port = std.sys.Net.local_port(spare) ?? 0
+        std.sys.Net.close_quiet(move spare)
+        let t = attempt(full(), ["/?code=c&state=STATE"], oauth: OAuth { callback_url: "http://LocalHost:$port" })?
+        assert t.said == "fine" && param(t.url, "redirect_uri") == "http://LocalHost:$port"
+    }
+}
+
+test "a server that asks for more rights keeps those it gave" {
+    let none = Challenge {}
+    let more = Challenge { error: "insufficient_scope", scope: "write read" }
+    let offered = ["all", "most"].to_vec()
+    assert scope_to_ask("", "", none, offered) == "all most"
+    assert scope_to_ask("mine", "old", none, offered) == "mine"
+    assert scope_to_ask("mine", "old read", more, offered) == "mine old read write"
+    assert scope_to_ask("", "old", Challenge { scope: "read" }, offered) == "read"
+    assert scope_to_ask("", "old", Challenge { error: "insufficient_scope" }, offered) == "all most"
+}
+
+test "services that can't do it are told apart before the browser opens" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<(str, str, str)> = [
+            (r#""registration_endpoint":"https://login.example.com/reg","#, "", "doesn't let programs register themselves"),
+            ("https://login.example.com/reg", "http://login.example.com/reg", "Refusing to register at non-HTTPS endpoint http://login.example.com/reg"),
+            (r#"["code"]"#, r#"["token"]"#, "does not support authorization codes"),
+            (r#"["S256"]"#, r#"["plain"]"#, "does not support PKCE S256"),
+            (r#"["S256"]"#, "[]", "does not support PKCE S256"),
+            ("https://login.example.com/a?scope=old&kind=mcp", "file:///etc/passwd", "no usable authorization_endpoint"),
+        ]
+        for (old, new, want) in cases {
+            let t = attempt(full(200, NEW_TOKENS, FULL_PAPERS.replace(old, new)), [])?
+            assert t.said.contains(want) && t.url.is_empty()
+        }
+        let refusing = full()
+        refusing[2] = ("/reg", 403, "go away")
+        assert attempt(refusing, [])?.said == "Broken: the sign-in service didn't register Serum: status 403 go away"
+    }
+}
+
+test "a service that publishes nothing is asked at the usual places" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let answers: Vec<(str, u16, str)> = [("/register", 201, r#"{"client_id":"plain"}"#), ("/token", 200, NEW_TOKENS.clone())]
+        let t = attempt(answers, [YES.clone()], challenge: "Bearer")?
+        assert t.said == "fine" && t.url.starts_with("https://mcp.example.com/authorize?response_type=code&client_id=plain&") && param(t.url, "resource").is_empty() && param(t.url, "scope").is_empty()
+    }
+}
+
+test "a service that forgot the client gets a new one the next time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let first = attempt(full(), [YES.clone()])?
+        let forgot = attempt(full(401, r#"{"error":"invalid_client"}"#), [YES.clone()], before: first.login.clone())?
+        assert forgot.said == "Broken: invalid_client" && forgot.login.client.kind() == std.json.Kind.Null && forgot.login.access_token() == "new"
+        let next = attempt(full(), [YES.clone()], before: forgot.login.clone())?
+        assert next.said == "fine" && next.asked.len() == 4
+    }
+}
