@@ -1,0 +1,151 @@
+/// What the schemas of MCP tools need before models and scripts can use them (pi `mcp/src/input-schema.ts` and
+/// `result-schema.ts`). Adapted from pi-blood's `mcp_content.blood`, see docs/CLONE-MAP.md.
+namespace serum.mcp
+
+/// What stands under these is data. Something in there that looks like a schema isn't one.
+const DATA_WORDS: [str; 4] = ["const", "enum", "default", "examples"]
+/// Under these stand names, each with a schema of its own.
+const NAME_WORDS: [str; 6] = ["properties", "patternProperties", "dependentSchemas", "dependencies", "$$defs", "definitions"]
+
+/// What a script gets back from every MCP tool. Its own schema goes to `structuredContent`.
+const RESULT_SCHEMA: str = r#"{"type":"object","properties":{"content":{"type":"array","items":{"title":"McpContent","type":"object","properties":{"type":{"enum":["text","image","audio","resource_link","resource"]},"text":{"type":"string"},"data":{"type":"string"},"mimeType":{"type":"string"}},"required":["type"],"additionalProperties":true}},"structuredContent":OWN,"isError":{"type":"boolean"}},"required":["content"],"additionalProperties":true}"#
+
+/// The arguments of a tool as providers want them: an object with properties. Servers may leave both out.
+fn input_schema(schema: std.json.Value) -> std.json.Value {
+    let (names, parts): (Vec<str>, Vec<std.json.Value>) = if schema is .Object { keys, values } { (names_in(keys), parts_in(values)) } else { ([], []) }
+    let has_type = false
+    for at in 0..names.len() {
+        if names[at] == "type" {
+            has_type = true
+            if parts[at] is .Null {
+                parts[at] = std.json.Value.Str { value: "object" }
+            }
+        }
+    }
+    if !has_type {
+        names.push("type")
+        parts.push(std.json.Value.Str { value: "object" })
+    }
+    if !has(schema, "properties") {
+        names.push("properties")
+        parts.push(object_of([], []))
+    }
+    object_of(names, parts)
+}
+
+/// The schema of what a script gets back. `own` is the tool's own, when it has one.
+fn result_schema(own: Option<std.json.Value>) -> std.json.Value {
+    let inner = match own {
+        .Some(schema) => moved_schema(schema).encode(),
+        .None => "{}",
+    }
+    std.json.Value.parse(RESULT_SCHEMA.replace("OWN", inner)) catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+/// A schema that now stands under `structuredContent`, with its references to itself pointing there.
+fn moved_schema(schema: std.json.Value) -> std.json.Value {
+    if schema is .List { items } {
+        let moved: Vec<std.json.Value> = []
+        for at in 0..items.len() {
+            moved.push(moved_schema(items[at]))
+        }
+        return list_of(moved)
+    }
+    let .Object { keys, values } = schema else { return schema.clone() }
+    let parts: Vec<std.json.Value> = []
+    for at in 0..keys.len() {
+        let value = values[at].clone()
+        let moved = if DATA_WORDS.to_vec().contains(keys[at]) {
+            value
+        } else if keys[at] == "$$ref" {
+            moved_reference(value)
+        } else if NAME_WORDS.to_vec().contains(keys[at]) {
+            moved_names(value)
+        } else {
+            moved_schema(value)
+        }
+        parts.push(moved)
+    }
+    object_of(names_in(keys), parts)
+}
+
+fn moved_reference(value: std.json.Value) -> std.json.Value {
+    if value is .Str { value: target } && (target == "#" || target.starts_with("#/")) {
+        return std.json.Value.Str { value: "#/properties/structuredContent${target[1..]}" }
+    }
+    moved_schema(value)
+}
+
+fn moved_names(value: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = value else { return moved_schema(value) }
+    let parts: Vec<std.json.Value> = []
+    for at in 0..values.len() {
+        parts.push(moved_schema(values[at]))
+    }
+    object_of(names_in(keys), parts)
+}
+
+/// Whether every provider takes the names of the arguments. One with another name makes Anthropic refuse the whole
+/// request, so only scripts can call such a tool.
+pub fn is_declarable(schema: std.json.Value) -> bool {
+    if schema is .List { items } {
+        for at in 0..items.len() {
+            if !is_declarable(items[at]) {
+                return false
+            }
+        }
+        return true
+    }
+    let .Object { keys, values } = schema else { return true }
+    for at in 0..keys.len() {
+        if keys[at] == "properties" && values[at] is .Object { keys: names, values: parts } {
+            for i in 0..names.len() {
+                if !is_plain_name(names[i]) || !is_declarable(parts[i]) {
+                    return false
+                }
+            }
+        } else if !DATA_WORDS.to_vec().contains(keys[at]) && !is_declarable(values[at]) {
+            return false
+        }
+    }
+    true
+}
+
+fn is_plain_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if !(std.text.is_ascii_alnum(byte) || byte == '_' || byte == '.' || byte == '-') {
+            return false
+        }
+    }
+    !name.is_empty() && name.len() <= 64
+}
+
+fn object_of(keys: Vec<str>, values: Vec<std.json.Value>) -> std.json.Value {
+    let parts: Vec<str> = []
+    for at in 0..keys.len() {
+        parts.push("${std.json.encode(keys[at])}:${values[at].encode()}")
+    }
+    std.json.Value.parse("{${std.text.join(parts, ",")}}") catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+fn list_of(items: Vec<std.json.Value>) -> std.json.Value {
+    let parts = items.map { item => item.encode() }
+    std.json.Value.parse("[${std.text.join(parts, ",")}]") catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+fn names_in(keys: buf<str>) -> Vec<str> {
+    let names: Vec<str> = []
+    for at in 0..keys.len() {
+        names.push(keys[at].clone())
+    }
+    names
+}
+
+fn parts_in(values: buf<std.json.Value>) -> Vec<std.json.Value> {
+    let parts: Vec<std.json.Value> = []
+    for at in 0..values.len() {
+        parts.push(values[at].clone())
+    }
+    parts
+}

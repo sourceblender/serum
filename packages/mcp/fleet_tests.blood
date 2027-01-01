@@ -1,0 +1,185 @@
+/// All servers of a conversation at once. The programs are a few lines of shell, see `connection_tests.blood`.
+namespace serum.mcp
+
+/// Says each answer `$2` seconds after it was asked, and `die` ends it. Calls are answered in any order.
+const SIDE_BY_SIDE: str = r#"
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*) say '{"tools":[{"name":"wait","inputSchema":{}},{"name":"die","inputSchema":{}},{"name":"bye","inputSchema":{}},{"name":"step","inputSchema":{}}]}' ;;
+    *'"name":"die"'*) exit 0 ;;
+    *'"name":"bye"'*) say '{"content":[]}'; exec >&-; echo gone >>"$1"; read -r line; exit 0 ;;
+    *'"name":"step"'*)
+      for step in '"progress":1,"total":4' '"progress":2,"message":"half"'; do
+        printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%s,%s}}\n' "$(printf '%s' "$line" | sed 's/.*"progressToken":\([0-9]*\).*/\1/')" "$step"
+      done
+      say '{"content":[]}' ;;
+    *'"name":"wait"'*) (sleep "$(printf '%s' "$line" | sed 's/.*"s":\([0-9.]*\).*/\1/')"; say '{"content":[{"type":"text","text":"waited"}]}') & ;;
+  esac
+done
+"#
+
+fn program(name: str, script: str, log: str) -> Server {
+    Server {
+        name: name.clone(),
+        file: "mcp.json",
+        entry: std.json.Value.Null,
+        reach: Reach.Program { command: "/bin/sh", args: ["-c", "$SERVER\n$script", "server", log.clone()].to_vec(), env: [], cwd: "" },
+        timeout_ms: 5_000,
+    }
+}
+
+/// Calls a tool and gives back what came of it, in words.
+fn outcome(server: str, tool: str, args: str, signal: Option<std.tasks.CancelToken> = .None) -> str needs { Fleet } {
+    let steps: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let result: Result<mcp.client.ToolResult, Failed> = try Fleet.call(server, tool, args, steps, signal)
+    let said = std.text.join(std.sync.Channel.into_vec(move steps), ",")
+    match result {
+        .Ok(r) => "$said:${r.content.len()}",
+        .Err(Failed { reason, why, .. }) => "$reason: $why".replace("Reason.", ""),
+    }
+}
+
+fn until_heard(log: str, text: str) needs { std.sys.Clock, std.sys.Fs } {
+    let patience = std.sys.Clock.now() + 3_000_000_000
+    while !heard_by(log).contains(text) && std.sys.Clock.now() < patience {
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+test "mcp fleet: servers are listed and called side by side, and a lost one comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        let plan = Plan {
+            servers: [
+                program("slow", SIDE_BY_SIDE, log),
+                program("broken", "exit 3", "/dev/null"),
+                Server { enabled: false, ..program("off", SIDE_BY_SIDE, "/dev/null") },
+            ],
+            environment: [("PATH", "/usr/bin:/bin")],
+        }
+        provide { Fleet.Live(plan) } {
+            assert Fleet.tools().is_empty() && Fleet.states().filter({ s => s.is_connected }).is_empty()
+            Fleet.connect(.None)
+            std.test.assert_eq_str("", std.text.join(Fleet.tools().map { tool => tool.name.clone() }, " "), "mcp__slow__wait mcp__slow__die mcp__slow__bye mcp__slow__step")
+            let states = Fleet.states()
+            assert states[0].is_connected && states[0].has_resources
+            assert !states[1].is_connected && !states[1].error.is_empty() && !states[2].is_connected
+
+            // The short one is done long before the long one, on the same line.
+            let started = std.sys.Clock.now()
+            let (long, short, short_ms) = scope {
+                let long = fork { outcome("slow", "wait", "{\"s\":0.8}") }
+                let short = fork {
+                    let said = outcome("slow", "wait", "{\"s\":0.1}")
+                    (said, (std.sys.Clock.now() - started) / 1_000_000)
+                }
+                let (said, ms) = short.join_ok()
+                (long.join_ok(), said, ms)
+            }
+            std.test.assert_eq_str("", "$long $short", ":1 :1")
+            assert short_ms < 600
+            assert (std.sys.Clock.now() - started) / 1_000_000 < 1_400
+
+            std.test.assert_eq_str("", outcome("slow", "step", "{}"), "Progress 1/4,half:0")
+            // Nobody has to read them: what doesn't fit is dropped, and the call goes on.
+            let narrow: std.sync.Channel<str> = std.sync.Channel.new(1)
+            let unread: Result<mcp.client.ToolResult, Failed> = try Fleet.call("slow", "step", "{}", narrow, .None)
+            assert unread is .Ok(_)
+            std.test.assert_eq_str("", std.text.join(std.sync.Channel.into_vec(move narrow), ","), "Progress 1/4")
+
+            // What was lost isn't tried again by itself, as it may have been done. The next call starts a new one.
+            std.test.assert_eq_str("", outcome("slow", "die", "{}"), "Lost: the server ended")
+            std.test.assert_eq_str("", outcome("slow", "wait", "{\"s\":0}"), ":1")
+            assert heard_by(log).split("\"initialize\"").len() == 3
+
+            // One that went quiet for good between two calls is replaced before anything is sent.
+            std.test.assert_eq_str("", outcome("slow", "bye", "{}"), ":0")
+            until_heard(log, "gone")
+            std.test.assert_eq_str("", outcome("slow", "wait", "{\"s\":0}"), ":1")
+            assert heard_by(log).split("\"initialize\"").len() == 4
+
+            std.test.assert_eq_str("", outcome("nobody", "a", "{}"), "Broken: there is no MCP server \"nobody\"")
+            std.test.assert_eq_str("", outcome("off", "a", "{}"), "Broken: MCP server \"off\" is disabled")
+            std.test.assert_eq_str("", outcome("slow", "wait", "[]")[0..47], "Broken: the arguments of wait aren't a JSON obj")
+            std.test.assert_eq_str("", outcome("slow", "a", "{}"), "Broken: MCP tool \"slow/a\" is no longer available")
+            assert outcome("broken", "a", "{}").contains("MCP server \"broken\" failed to connect: ")
+
+            // Ctrl+C ends one call and leaves the server to the others.
+            let person = std.tasks.CancelSource.new()
+            defer person.close()
+            let (stopped, other) = scope {
+                let token = person.token()
+                let stopped = fork { outcome("slow", "wait", "{\"s\":5}", .Some(token)) }
+                let other = fork { outcome("slow", "wait", "{\"s\":0.5}") }
+                until_heard(log, "\"s\":5}")
+                person.cancel()
+                (stopped.join_ok(), other.join_ok())
+            }
+            std.test.assert_eq_str("", "$stopped $other", "Stopped: stopped :1")
+            assert heard_by(log).contains("notifications/cancelled")
+
+            Fleet.close(.None)
+            assert !Fleet.states()[0].is_connected
+        }
+    }
+}
+
+fn listed(tools: str) -> Vec<mcp.client.Tool> fails { mcp.Error } {
+    let all: Vec<mcp.client.Tool> = []
+    let given = std.json.Value.parse(tools) catch { std.json.Bad { .. } => std.json.Value.Null }
+    if given is .List { items } {
+        for at in 0..items.len() {
+            let raw = mcp.JsonObject.parse(items[at].encode())?
+            let part = if items[at].get_view("inputSchema") is .Some(schema) { schema.encode() } else { "{}" }
+            let input_schema = mcp.JsonObject.parse(part)?
+            let description = Option.Some(text_at(items[at], "description"))
+            let title = Option.Some(text_at(items[at], "title"))
+            all.push(mcp.client.Tool { name: text_at(items[at], "name"), title, description, input_schema, raw })
+        }
+    }
+    all
+}
+
+test "mcp fleet: how tools are offered" {
+    let server = Server {
+        name: "my-srv",
+        file: "mcp.json",
+        entry: std.json.Value.Null,
+        reach: Reach.Program { command: "x", args: [], env: [], cwd: "" },
+        exposure: Exposure.Direct,
+        tool_exposure: [("gone", Exposure.Hidden)],
+        description: "  About it:\nAll of it.",
+    }
+    let tools = listed(r#"[
+        {"name":"a.b","description":" Does B. ","annotations":{"readOnlyHint":true,"openWorldHint":false,"idempotentHint":"no"}},
+        {"name":"a_b","title":"T"},
+        {"name":"c","annotations":{"title":"Hinted"},"inputSchema":{"type":"object","properties":{"$odd":{}}}},
+        {"name":"d"},
+        {"name":"d"},
+        {"name":"gone"}
+    ]"#)?
+    let all: Vec<ServedTool> = []
+    let taken: Vec<str> = []
+    offer(server, tools, " All\nof them. ", mut taken, mut all)
+    let shown = all.map { t => "${t.name.replace(t.prefix, "")} ${t.tool} ${t.exposure.name()} ${t.description}" }
+    // Both that would be `a_b` get a hash, so the order doesn't matter.
+    assert shown[0].starts_with("__a_b_") && shown[0].ends_with(" a.b direct Does B.")
+    assert shown[1].starts_with("__a_b_") && shown[1].ends_with(" a_b direct T")
+    assert all[0].name != all[1].name
+    std.test.assert_eq_str("", std.text.join(shown[2..].to_vec(), "|"), "__c c codemode Hinted|__d d direct MCP tool d from server my-srv")
+    assert all[0].prefix == "mcp__my_srv" && all[0].about == "All of it."
+    assert all[0].instructions == "All\nof them."
+    // A tool that only scripts may call isn't the same as one that had to be left to them.
+    assert all.map { t => t.is_demoted } == [false, false, true, false].to_vec()
+    let scripts = Server { name: "scripts", exposure: Exposure.Codemode, ..server.clone() }
+    let others: Vec<ServedTool> = []
+    offer(scripts, listed(r#"[{"name":"c","inputSchema":{"type":"object","properties":{"$odd":{}}}}]"#)?, "", mut taken, mut others)
+    assert others[0].exposure == Exposure.Codemode && !others[0].is_demoted
+    assert all[0].hints == [("readOnlyHint", true), ("openWorldHint", false)].to_vec()
+    // Another server can't take a name that is given away.
+    offer(Server { name: "my_srv", ..server }, listed(r#"[{"name":"d"}]"#)?, "", mut taken, mut all)
+    assert all.len() == 5 && all[4].name.starts_with("mcp__my_srv__d_")
+}

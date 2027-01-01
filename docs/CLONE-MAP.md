@@ -683,3 +683,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Errors are written in words.
   Not here yet: signing in, sending the key of one of Serum's own logins (`auth`), `x-mcp-header`, a new session when
   the server forgot the old one, and listening for news between requests (pi's long-lived GET).
+- 2026-12-31 — `serum.mcp` (`fleet.blood`, `schemas.blood`, `connection.blood`): **all MCP servers of a conversation**,
+  the tools they offer and calling one, from pi's `extensions/mcp/index.ts`, `runtime.ts` and `tools.ts`,
+  `mcp/src/input-schema.ts` and `mcp/src/result-schema.ts`. The schema rules are adapted from
+  [pi-blood](https://github.com/arhen/pi-blood)'s `mcp_content.blood` at `29ad5c4`; 401 random schemas went through
+  pi's functions and ours with the same result. `Fleet` is the service for the rest of Serum: `tools()` gives each tool
+  with its server, full name, schemas and exposure, and `call()` calls one. Nothing in a conversation uses it yet.
+  Different on purpose:
+  - A tool that a server lists twice is offered once. pi offers it a second time with a hash in its name.
+  - When a server forgets the session, calls it is still answering are waited for on the old one.
+  - A lost reply to a server's ping doesn't throw away what arrived with it.
+  Not here yet: turning results into text and images for the model with their size limit, connecting in the background
+  while a conversation starts, following changed tools, and `x-mcp-header`.
+- 2026-12-31 — `serum.mcp` (`content.blood`): **what the model sees of an MCP tool's result**, from pi's
+  `mcp/src/model-content.ts`, `output-limit.ts`, `protocol/content.ts` and `convertMcpResult` in
+  `extensions/mcp/tools.ts`. Adapted from [pi-blood](https://github.com/arhen/pi-blood)'s `mcp_content.blood` at
+  `29ad5c4`, but for three things where it differs from pi: the ending of a saved file never comes from a host name,
+  base64 may have line breaks or lack its padding, and an error that holds only a picture still says that it is one.
+  1,000 random results, 230 of them too long, went through pi's functions and ours with the same outcome. Nothing in a
+  conversation uses it yet, and where the files go is up to whoever does.
