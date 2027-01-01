@@ -20,6 +20,7 @@ export default function (pi: ExtensionAPI) {
 		pi.setThinkingLevel("xhigh"); console.log(`xhigh ${now(ctx)}`);
 		try { pi.setThinkingLevel("odd" as any); console.log(`odd ${now(ctx)}`); } catch (error: any) { console.log(`odd threw ${error.message}`); }
 		pi.setThinkingLevel("low"); console.log(`end ${now(ctx)}`);
+		console.log(`same ${await pi.setModel(find("nose"))} ${now(ctx)}`);
 	};
 	pi.on("model_select", ({ model, previousModel, source }, ctx) => console.log(`heard ${previousModel?.id} > ${model.id} ${source} ${now(ctx)}`));
 	pi.on("thinking_level_select", ({ level, previousLevel }, ctx) => console.log(`level ${previousLevel} > ${level} ${now(ctx)}`));
