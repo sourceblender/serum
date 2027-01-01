@@ -544,11 +544,11 @@ See [README.md](README.md) for how to read and update a row.
 | M429 | matched | Scripts receive the complete CallToolResult, including structuredContent and isError | mcp.md:218 | ca/mcp-extension, mcp/result-schema | Serum: `scripts find and call the tools of a server that the model isn't offered` |
 | M430 | matched | Text, images and structured results are converted for the model; other blocks become text | - | mcp/content, mcp/model-content | packages/mcp/README.md, Tools for an LLM. Serum: `mcp/content_tests.blood` |
 | M431 | todo | Calls to MCP tools that are no longer registered still render, also in HTML exports | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
-| M432 | todo | list_mcp_resources lists resources, one page for one server or everything for all | mcp.md:265 | ca/suite/agent-session-mcp | - |
-| M433 | todo | list_mcp_resource_templates lists resource URI templates | mcp.md:265 | ca/suite/agent-session-mcp | - |
-| M434 | todo | read_mcp_resource returns text and images, and saves other binary resources to a temporary file | mcp.md:265 | ca/suite/agent-session-mcp, mcp/model-content | - |
-| M435 | todo | MCP Apps resources (ui://) and resource icons are left out | mcp.md:265 | ca/suite/agent-session-mcp | - |
-| M436 | todo | Resource reads are retried once after a transient HTTP error; tool calls are not | mcp.md:265 | ca/mcp-extension | - |
+| M432 | matched | list_mcp_resources lists resources, one page for one server or everything for all | mcp.md:265 | ca/suite/agent-session-mcp | Serum: `mcp/resources_tests.blood`, `serum/mcp_resources_tests.blood` |
+| M433 | matched | list_mcp_resource_templates lists resource URI templates | mcp.md:265 | ca/suite/agent-session-mcp | Serum: `mcp/resources_tests.blood` |
+| M434 | matched | read_mcp_resource returns text and images, and saves other binary resources to a temporary file | mcp.md:265 | ca/suite/agent-session-mcp, mcp/model-content | Serum: `mcp resources: what is read comes as text, pictures and files` |
+| M435 | matched | MCP Apps resources (ui://) and resource icons are left out | mcp.md:265 | ca/suite/agent-session-mcp | Serum: `mcp resources: lists and templates of one server and of all` |
+| M436 | different | Resource reads are retried once after a transient HTTP error; tool calls are not | mcp.md:265 | ca/mcp-extension | Serum: `mcp resources: a busy server is asked once more, and so is one that forgot the session`. Also after a lost connection |
 | M437 | todo | MCP calls pass through extension tool_call and tool_result handlers, so permission gates apply | mcp.md:279 | ca/suite/agent-session-codemode | test covers nested calls in general |
 | M438 | todo | pi.getAllTools() reports each server's read-only, destructive, idempotent and open-world hints | mcp.md:279 | ca/suite/agent-session-mcp | - |
 

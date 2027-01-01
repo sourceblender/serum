@@ -1,0 +1,277 @@
+/// What servers share besides tools, such as files and database schemas: three tools that list and read them (pi
+/// `extensions/mcp/resources.ts`). Codex and opencode have the same three, so models know them. The schemas are from
+/// pi-blood's `mcp_resources.blood`.
+namespace serum.mcp
+
+const LIST_RESOURCES: str = "list_mcp_resources"
+const LIST_TEMPLATES: str = "list_mcp_resource_templates"
+/// The tool that reads a server's resources. Links to resources name it.
+pub const READ_RESOURCE: str = "read_mcp_resource"
+pub const RESOURCE_TOOLS: [str; 3] = [LIST_RESOURCES, LIST_TEMPLATES, READ_RESOURCE]
+
+/// How long these tools wait for servers that are still starting, and how often they look.
+const SHARING_WAIT_NS: u64 = 60_000_000_000
+const SHARING_LOOK_NS: u64 = 10_000_000
+/// A server that goes on and on with its list is stopped here.
+const MOST_PAGES: u64 = 1_000
+/// What a server answers that doesn't know a method.
+const NO_SUCH_METHOD: i64 = -32601
+
+const LIST_PARAMETERS: str = r#"{"type":"object","properties":{"server":{"type":"string","description":"MCP server name. Omit to list every server with resources."},"cursor":{"type":"string","description":"Opaque cursor from a previous call with the same server; omit for the first page."}},"additionalProperties":false}"#
+const READ_PARAMETERS: str = r#"{"type":"object","properties":{"server":{"type":"string","description":"MCP server name exactly as configured. Must match the 'server' field returned by list_mcp_resources."},"uri":{"type":"string","description":"Resource URI to read. Must be one of the URIs returned by list_mcp_resources."}},"required":["server","uri"],"additionalProperties":false}"#
+const LIST_OUTPUT: str = r#"{"type":"object","properties":{"server":{"type":"string"},"resources":{"type":"array","items":{"type":"object","properties":{"server":{"type":"string"},"uri":{"type":"string"},"name":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"mimeType":{"type":"string"},"size":{"type":"number"}},"required":["server","uri","name"]}},"nextCursor":{"type":"string"},"errors":{"type":"array","description":"Servers that could not be listed","items":{"type":"object","properties":{"server":{"type":"string"},"error":{"type":"string"}},"required":["server","error"]}}},"required":["resources"]}"#
+const TEMPLATES_OUTPUT: str = r#"{"type":"object","properties":{"server":{"type":"string"},"resourceTemplates":{"type":"array","items":{"type":"object","properties":{"server":{"type":"string"},"uriTemplate":{"type":"string","description":"RFC 6570 URI template"},"name":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"mimeType":{"type":"string"}},"required":["server","uriTemplate","name"]}},"nextCursor":{"type":"string"},"errors":{"type":"array","description":"Servers that could not be listed","items":{"type":"object","properties":{"server":{"type":"string"},"error":{"type":"string"}},"required":["server","error"]}}},"required":["resourceTemplates"]}"#
+const READ_OUTPUT: str = r#"{"type":"object","properties":{"server":{"type":"string"},"uri":{"type":"string"},"contents":{"type":"array","items":{"anyOf":[{"type":"object","properties":{"uri":{"type":"string"},"mimeType":{"type":"string"},"text":{"type":"string"}},"required":["uri","text"]},{"type":"object","properties":{"uri":{"type":"string"},"mimeType":{"type":"string"},"blob":{"type":"string","description":"base64"}},"required":["uri","blob"]}]}}},"required":["server","uri","contents"]}"#
+
+/// Something that servers list.
+struct Kind {
+    method: str,
+    /// Where the list stands in the answer.
+    key: str,
+    /// What tells one entry from another.
+    id: str,
+}
+
+/// Whether `name` is a tool of an MCP server, or one of the three that reach their resources.
+pub fn is_mcp_tool(name: str) -> bool {
+    name.starts_with("mcp__") || is_resource_tool(name)
+}
+
+pub fn is_resource_tool(name: str) -> bool {
+    RESOURCE_TOOLS.to_vec().contains(name)
+}
+
+/// The three tools. They belong to no server.
+fn resource_tools(exposure: Exposure) -> Vec<ServedTool> {
+    let rows: Vec<(str, str, str, str)> = [
+        (LIST_RESOURCES, "Lists resources provided by MCP servers. Resources allow servers to share data that provides context to language models, such as files, database schemas, or application-specific information. Prefer resources over web search when possible.", LIST_PARAMETERS, LIST_OUTPUT),
+        (LIST_TEMPLATES, "Lists resource templates provided by MCP servers. Parameterized resource templates allow servers to share data that takes parameters and provides context to language models, such as files, database schemas, or application-specific information. Prefer resource templates over web search when possible.", LIST_PARAMETERS, TEMPLATES_OUTPUT),
+        (READ_RESOURCE, "Read a specific resource from an MCP server given the server name and resource URI.", READ_PARAMETERS, READ_OUTPUT),
+    ]
+    rows.map { row =>
+        let (name, description, parameters, output) = row
+        ServedTool {
+            server: "",
+            tool: name.clone(),
+            name: name.clone(),
+            description: description.clone(),
+            parameters: std.json.Value.parse(parameters) ?? std.json.Value.Null,
+            output_schema: std.json.Value.parse(output) ?? std.json.Value.Null,
+            exposure,
+            prefix: "",
+            about: "",
+            hints: [("readOnlyHint", true)],
+        }
+    }
+}
+
+/// The one that gives the most of what the servers with resources have, or `Hidden` when there is no such server.
+fn widest(exposures: Vec<Exposure>) -> Exposure {
+    for one in [Exposure.Direct, Exposure.Codemode, Exposure.Deferred] {
+        if exposures.contains(one) {
+            return one
+        }
+    }
+    Exposure.Hidden
+}
+
+/// Runs one of the three tools. `args` are what the model or a script gave it.
+pub fn use_resources(tool: str, args: std.json.Value, signal: Option<std.tasks.CancelToken>) -> Converted needs { Fleet, OutputFiles, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    let server = given(args, "server")?
+    if tool != READ_RESOURCE {
+        let cursor = given(args, "cursor")?
+        let kind = if tool == LIST_TEMPLATES { Kind { method: "resources/templates/list", key: "resourceTemplates", id: "uriTemplate" } } else { Kind { method: "resources/list", key: "resources", id: "uri" } }
+        let listing = if server.is_empty() { list_all(kind, cursor, signal)? } else { list_page_of(kind, server, cursor, signal)? }
+        let (blocks, full_output_path) = limited([Block.Text { text: listing.clone() }])
+        return Converted { blocks, full_output_path, whole: std.json.Value.parse(listing) ?? std.json.Value.Null }
+    }
+    let uri = given(args, "uri")?
+    for (name, value) in [("server", server.clone()), ("uri", uri.clone())] {
+        if value.is_empty() {
+            fail wrong("$name must be provided")
+        }
+    }
+    read_resource(server, uri, signal)?
+}
+
+fn wrong(why: str) -> Failed {
+    Failed { reason: Reason.Broken, why: why.clone() }
+}
+
+/// The argument `key`, or empty when it wasn't given.
+fn given(args: std.json.Value, key: str) -> str fails { Failed } {
+    match args.get_view(key) {
+        .None | .Some(.Null) => "",
+        .Some(.Str { value }) => value.trim(),
+        _ => fail wrong("$key must be a string"),
+    }
+}
+
+/// The servers that share something, by name. One that is still starting is waited for, unless `wanted` is there.
+fn sharing(wanted: str, signal: Option<std.tasks.CancelToken>) -> Vec<str> needs { Fleet, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    let end = std.sys.Clock.now() + SHARING_WAIT_NS
+    loop {
+        let states = Fleet.states()
+        let names = states.filter({ state => state.has_resources }).map { state => state.server.clone() }
+        if names.contains(wanted) || states.all({ state => state.was_tried }) || std.sys.Clock.now() >= end {
+            names.sort_by { (a: str, b: str) -> Ordering => std.text.lower(a).cmp(std.text.lower(b)) }
+            return names
+        }
+        if is_stopped(signal) {
+            fail Failed { reason: Reason.Stopped, why: "stopped" }
+        }
+        std.sys.Clock.sleep(std.time.nanos(SHARING_LOOK_NS))
+    }
+}
+
+/// Makes sure that `server` shares something.
+fn check_shares(server: str, signal: Option<std.tasks.CancelToken>) needs { Fleet, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    let names = sharing(server, signal)?
+    if !names.contains(server) {
+        let others = if names.is_empty() { "" } else { ". Servers with resources: ${std.text.join(names, ", ")}" }
+        fail wrong("MCP server \"$server\" has no resources$others")
+    }
+}
+
+fn list_page_of(kind: Kind, server: str, cursor: str, signal: Option<std.tasks.CancelToken>) -> str needs { Fleet, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    check_shares(server, signal)?
+    let (entries, next) = list_page(kind, server, cursor, signal)?
+    let more = if next.is_empty() { "" } else { ",\"nextCursor\":${std.json.encode(next)}" }
+    "{\"server\":${std.json.encode(server)},\"${kind.key}\":[${std.text.join(entries, ",")}]$more}"
+}
+
+/// Everything of every server, and why some have nothing to show.
+fn list_all(kind: Kind, cursor: str, signal: Option<std.tasks.CancelToken>) -> str needs { Fleet, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    if !cursor.is_empty() {
+        fail wrong("cursor can only be used when a server is specified")
+    }
+    let names = sharing("", signal)?
+    let entries: Vec<str> = []
+    let errors: Vec<str> = []
+    scope {
+        let tasks: Vec<std.tasks.Task<Result<Vec<str>, Failed>, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<Result<Vec<str>, Failed>, std.tasks.NoError>>()
+        for at in 0..names.len() {
+            tasks.push_linear(fork { try every_page(kind, names[at], signal) })
+        }
+        let at: u64 = 0
+        Vec.drain_with(move tasks) { move task =>
+            match task.join_ok() {
+                .Ok(found) => entries.append_cloned(found),
+                .Err(failed) => errors.push("{\"server\":${std.json.encode(names[at])},\"error\":${std.json.encode(failed.why)}}"),
+            }
+            at += 1
+        }
+    }
+    if is_stopped(signal) {
+        fail Failed { reason: Reason.Stopped, why: "stopped" }
+    }
+    let more = if errors.is_empty() { "" } else { ",\"errors\":[${std.text.join(errors, ",")}]" }
+    "{\"${kind.key}\":[${std.text.join(entries, ",")}]$more}"
+}
+
+fn every_page(kind: Kind, server: str, signal: Option<std.tasks.CancelToken>) -> Vec<str> needs { Fleet } fails { Failed } {
+    let all: Vec<str> = []
+    let seen: Vec<str> = []
+    let cursor = ""
+    for _ in 0..MOST_PAGES {
+        let (entries, next) = list_page(kind, server, cursor, signal)?
+        all.append_cloned(entries)
+        if next.is_empty() {
+            return all
+        }
+        if seen.contains(next) {
+            fail wrong("MCP ${kind.method} returned duplicate cursor: $next")
+        }
+        seen.push(next.clone())
+        cursor = next
+    }
+    fail wrong("MCP ${kind.method} exceeded $MOST_PAGES pages")
+}
+
+/// One page, each entry as JSON, and the cursor of the next one or empty.
+fn list_page(kind: Kind, server: str, cursor: str, signal: Option<std.tasks.CancelToken>) -> (Vec<str>, str) needs { Fleet } fails { Failed } {
+    let params = if cursor.is_empty() { "{}" } else { "{\"cursor\":${std.json.encode(cursor)}}" }
+    let asked: Result<std.json.Value, Failed> = try Fleet.ask(server, Question { method: kind.method.clone(), params }, signal)
+    let page = match asked {
+        .Ok(page) => page.clone(),
+        .Err(failed) => {
+            // Many servers have no templates, and some of them don't know the question.
+            if failed.code == NO_SUCH_METHOD && kind.id == "uriTemplate" {
+                return ([], "")
+            }
+            fail failed.clone()
+        }
+    }
+    let .Some(.List { items }) = page.get_view(kind.key) else { fail wrong("Invalid MCP ${kind.method} result") }
+    let entries: Vec<str> = []
+    for at in 0..items.len() {
+        let .Some(.Str { value: id }) = items[at].get_view(kind.id) else { fail wrong("Invalid entry in MCP ${kind.method} result") }
+        if !(items[at].get_view("name") is .None | .Some(.Str { .. })) {
+            fail wrong("Invalid entry in MCP ${kind.method} result")
+        }
+        if !is_app(id, text_at(items[at], "mimeType")) {
+            entries.push(entry_of(server, items[at], id))
+        }
+    }
+    let next = match page.get_view("nextCursor") {
+        // Some servers end the list with one of these.
+        .None | .Some(.Null) => "",
+        .Some(.Str { value }) => value.clone(),
+        _ => fail wrong("Invalid MCP ${kind.method} cursor"),
+    }
+    (entries, next)
+}
+
+/// Whether it is a user interface, which only programs that show such can use.
+fn is_app(id: str, mime_type: str) -> bool {
+    let plain = ""
+    for c in std.text.lower(mime_type).chars() {
+        if c != ' ' && c != '\t' && c != '"' {
+            std.text.push_char(mut plain, c)
+        }
+    }
+    id.starts_with("ui://") || plain.contains(";profile=mcp-app")
+}
+
+/// An entry with the name of its server, whatever the entry says about that. Icons are of no use to a model.
+fn entry_of(server: str, item: std.json.Value, id: str) -> str {
+    let parts: Vec<str> = ["\"server\":${std.json.encode(server)}"]
+    if item is .Object { keys, values } {
+        for at in 0..values.len() {
+            if !["_meta", "icons", "server"].to_vec().contains(keys[at]) {
+                parts.push("${std.json.encode(keys[at])}:${values[at].encode()}")
+            }
+        }
+    }
+    if item.get_view("name").is_none() {
+        parts.push("\"name\":${std.json.encode(id)}")
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+fn read_resource(server: str, uri: str, signal: Option<std.tasks.CancelToken>) -> Converted needs { Fleet, OutputFiles, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    check_shares(server, signal)?
+    let answer = Fleet.ask(server, Question { method: "resources/read", params: "{\"uri\":${std.json.encode(uri)}}", about: uri.clone() }, signal)?
+    let .Some(.List { items }) = answer.get_view("contents") else { fail wrong("Invalid MCP resources/read result") }
+    let blocks: Vec<Block> = []
+    let contents: Vec<str> = []
+    for at in 0..items.len() {
+        let has_content = items[at].get_view("text") is .Some(.Str { .. }) || items[at].get_view("blob") is .Some(.Str { .. })
+        let .Some(.Str { value: place }) = items[at].get_view("uri") else { fail wrong("Invalid contents in MCP resources/read result") }
+        if !has_content {
+            fail wrong("Invalid contents in MCP resources/read result")
+        }
+        // A folder, for example, comes as several.
+        if items.len() > 1 {
+            blocks.push(Block.Text { text: "$place:" })
+        }
+        blocks.push(resource_block(items[at]))
+        contents.push(without_meta(items[at]).encode())
+    }
+    if blocks.is_empty() {
+        blocks.push(Block.Text { text: "Resource $uri is empty." })
+    }
+    let (shown, full_output_path) = limited(blocks)
+    let whole = "{\"server\":${std.json.encode(server)},\"uri\":${std.json.encode(uri)},\"contents\":[${std.text.join(contents, ",")}]}"
+    Converted { blocks: shown, full_output_path, whole: std.json.Value.parse(whole) ?? std.json.Value.Null }
+}
