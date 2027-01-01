@@ -1,30 +1,17 @@
 /// Pi's stdio RPC transport. Protocol replies are the only output on stdout.
 namespace serum
 
-@derive(cli.Command)
-pub struct RpcArgs {
-    @cli.Command(long: "continue", short: "c", help: "Go on with the latest session of this folder")
-    pub continue_last: bool,
-    @cli.Command(long: "session", help: "Open a session by its path, ID or the start of its ID")
-    pub session: Option<str>,
-    @cli.Command(long: "session-dir", help: "Folder where sessions are kept")
-    pub session_dir: Option<str>,
-    @cli.Command(long: "no-session", help: "Don't open or save a session file")
-    pub no_session: bool,
-    @cli.Command(long: "allow-http", help: "Allow plain HTTP provider connections")
-    pub allow_http: bool = false,
-    @cli.Command(long: "allow-private", help: "Allow provider connections to private addresses")
-    pub allow_private: bool = false,
-    @cli.Command(long: "models", last_wins: true, help: "The models to choose between, with commas: names, or patterns such as groq/*, each with :high or the like if need be. Empty for all")
-    pub models: Option<str> = .None,
-    @cli.Command(long: "no-mcp", help: "Leave out the MCP servers of mcp.json")
-    pub no_mcp: bool = false,
-}
-
-fn run_rpc(args: RpcArgs) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+fn run_rpc(args: TalkArgs) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
     let settings = read_settings()
-    let wanted = SessionAsk { continue_last: args.continue_last, open: args.session.clone(), folder: args.session_dir.clone(), unsaved: args.no_session, usual_folder: settings.session_folder.clone() }
+    let options = RunOptions { settings: .Some(settings.clone()), ..args.options() }
+    let wanted = SessionAsk { usual_folder: settings.session_folder.clone(), ..options.session.clone() }
+    let loaded = extensions_of(options, place) catch {
+        NoTalk { message, code } => {
+            std.sys.Stdio.eprintln(message)
+            return code
+        }
+    }
     let session = pick_session(wanted, place, false) catch {
         NoSession { message, code } => {
             std.sys.Stdio.eprintln("serum: ${message}")
@@ -32,20 +19,14 @@ fn run_rpc(args: RpcArgs) -> u8 needs { RpcInput, serum.extensions.Engine, serum
         },
         error => fail error,
     }
-    let options = RunOptions {
-        no_mcp: args.no_mcp,
-        models: args.models.clone(),
-        settings: .Some(settings),
-        overrides: LiteLLMConfig { allow_http: args.allow_http, allow_private_ips: args.allow_private },
-    }
     let interrupt = Interrupt.watch()?
-    let result = try rpc_turns(session, options, mut interrupt)
+    let result = try rpc_turns(session, options, loaded, mut interrupt)
     let stopped = interrupt.close()?
     let code = result?
     stopped ?? code
 }
 
-fn rpc_turns(session: serum.sessions.Session, options: RunOptions, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+fn rpc_turns(session: serum.sessions.Session, options: RunOptions, loaded: serum.extensions.Loaded, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let input = RpcLines {}
     let settings = options.settings.clone() ?? read_settings()
     let without_model = false
@@ -59,22 +40,29 @@ fn rpc_turns(session: serum.sessions.Session, options: RunOptions, mut interrupt
             now.settings = .Some(settings.clone())
             // Without a model there's no conversation yet, and this is how a program chooses one.
             if without_model {
+                let ask = ModelAsk { model: options.overrides.model.clone(), provider: options.provider.clone() }
+                let config = run_config(options.overrides, ask, false) catch {
+                    NoSuchModel { message } => {
+                        write_out("${rpc_error(first.id, first.command, message)}\n")?
+                        continue
+                    }
+                }
                 if first.command == "get_available_models" {
-                    write_out("${rpc_models(first, gateway_config(options.overrides))}\n")?
+                    write_out("${rpc_models(first, config)}\n")?
                     continue
                 }
                 if first.command == "set_model" {
-                    let wanted = rpc_named_model(first, gateway_config(options.overrides)) catch {
+                    let wanted = rpc_named_model(first, config) catch {
                         BadRpc { reply } => {
                             write_out("$reply\n")?
                             continue
                         }
                     }
                     now.provider = wanted.model.provider.clone()
-                    now.overrides.model = wanted.model.id.clone()
+                    now.overrides = LiteLLMConfig { model: wanted.model.id.clone(), ..with_owner(options.overrides, config) }
                 }
             }
-            let talk = open_talk(now, .Some(session.clone())) catch {
+            let talk = open_talk(now, .Some(session.clone()), .Some(loaded.clone())) catch {
                 NoTalk { message, .. } => {
                     if !without_model && (first.command == "get_available_models" || first.command == "set_model") {
                         without_model = true
