@@ -79,38 +79,6 @@ struct NoTalk {
 
 const WITHOUT_EXTENSIONS: str = "Hint: Start without extensions using --no-extensions."
 
-/// What starts with a conversation in `place`: the extensions of `--extension`, then those of packages, settings and folders.
-/// Packages that aren't there yet are installed first. Gives warnings as well. Each time, the extensions' code runs again.
-fn extensions_for(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, place: serum.tools.Place, trusted: bool) -> (serum.extensions.Loaded, Vec<str>) needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
-    let (loaded, warnings) = loadable_extensions(options, npm, typed, place, trusted)?
-    if !loaded.problems.is_empty() {
-        fail NoTalk { message: "serum: ${std.text.join(loaded.problems, "\nserum: ")}\n$WITHOUT_EXTENSIONS", code: 1 }
-    }
-    (loaded, warnings)
-}
-
-/// The same, with those that work when others don't.
-fn loadable_extensions(options: RunOptions, npm: Vec<str>, typed: serum.tools.Place, place: serum.tools.Place, trusted: bool) -> (serum.extensions.Loaded, Vec<str>) needs { std.sys.Random, serum.ai.Fetch, serum.extensions.Engine, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoTalk } {
-    let search = serum.resources.search_here(place, agent_dir(), trusted)
-    let warnings = serum.resources.open_store(search, npm, false).install_missing()
-    let files = serum.resources.files_for_run(named_extensions(options.extensions, typed)?, typed, serum.resources.Kind.Extensions)
-    if !options.no_extensions {
-        for file in search.find().paths(serum.resources.Kind.Extensions) {
-            if !files.contains(file) { files.push(file.clone()) }
-        }
-    }
-    let loaded = serum.extensions.load_extensions(files, if files.is_empty() { "" } else { provider_rules() })
-    if can_look(loaded.extensions) {
-        let (keys, never) = (std.sync.Shared.new_mutex(SaidKeys {}), std.tasks.CancelSource.new())
-        defer forget_keys(move keys)
-        defer never.close()
-        // What goes wrong is said when they're asked with the network, or by `ctx.modelRegistry.refresh`.
-        let _ = find_models(LiteLLMConfig {}, loaded.extensions, ModelSearch { online: .Some(false) }, keys, never.token())
-    }
-    loaded.problems.append_cloned(clashing_virtuals(with_providers(LiteLLMConfig {}, loaded.extensions)))
-    (loaded, warnings)
-}
-
 /// The full paths of `--extension`.
 fn named_extensions(named: Vec<str>, typed: serum.tools.Place) -> Vec<str> needs { std.sys.Fs } fails { NoTalk } {
     let out: Vec<str> = []
@@ -143,9 +111,14 @@ fn why_no_model(message: str, extensions: serum.extensions.Extensions) -> str ne
     "serum: ${std.text.join(lines, "\nserum: ")}"
 }
 
+/// What extensions hear as `ctx.mode`.
+fn RunOptions.talk_mode(options: RunOptions) -> str {
+    if options.mode == "json" || options.mode == "tui" { options.mode.clone() } else { "print" }
+}
+
 /// Opens the session `options` means, with its model, tools, skills and prompt files. Nothing is sent yet.
-/// `ready` are the extensions when they're loaded already.
-fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None, ready: Option<serum.extensions.Loaded> = .None) -> Talk needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Process } fails { NoTalk, std.sys.IoError } {
+/// `ready` is what it starts with, when that's there already.
+fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None, ready: Option<Opening> = .None) -> Talk needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Process } fails { NoTalk, std.sys.IoError } {
     let here = serum.tools.Place {
         cwd: std.sys.Fs.resolve(".")?,
         home: std.sys.Env.var("HOME") ?? "/",
@@ -162,9 +135,10 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
     let record = Record { session: picked }
     // A session keeps working where it was started.
     let place = serum.tools.Place { cwd: record.session.cwd.clone(), home: here.home.clone() }
-    let trust = decide_trust(options.trust, settings.usual_trust, place.cwd)
-    if trust.trusted && options.settings.is_none() { settings = settings.with_project(place.cwd) }
-    let (loaded, start_warnings) = if ready is .Some(them) { (them.clone(), Vec.new<str>()) } else { extensions_for(options, settings.npm_command, here, place, trust.trusted)? }
+    // Whoever has it ready says its warnings.
+    let opening = if ready is .Some(before) { Opening { warnings: [], ..before.clone() } } else { opening_for(options, options.talk_mode(), here, place)? }
+    let (trust, loaded) = (opening.trust.clone(), opening.loaded.clone())
+    if options.settings.is_none() { settings = opening.settings.clone() }
     let (selection, tools) = tools_to_start(options, settings, loaded)?
 
     let knows_level = options.thinking.is_empty() || serum.ai.THINKING_LEVELS.contains(options.thinking)
@@ -207,7 +181,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         warnings.push(problem.clone())
     }
 
-    warnings.append_cloned(start_warnings)
+    warnings.append_cloned(opening.warnings)
     warnings.append_cloned(loaded.warnings)
     // A path someone typed is from where they are now.
     let resources = serum.resources.load_resources(serum.resources.ResourceAsk { trusted: trust.trusted, run_sources: named_extensions(options.extensions, here)?, ..options.resources.clone() }, place, here.cwd, agent_dir())
@@ -295,7 +269,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         record,
         agent: agent_dir() ?? "",
         resources,
-        mode: if options.mode == "json" || options.mode == "tui" { options.mode.clone() } else { "print" },
+        mode: options.talk_mode(),
         dialogs: options.dialogs,
         level_asked: !chosen.thinking.is_empty() && !chosen.restored_level,
         warnings,
@@ -337,7 +311,7 @@ fn own_levels(levels: LevelSettings) -> str {
 
 /// Tells the extensions where they are, what can be typed and which model answers.
 fn Talk.introduce(t: Talk) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    t.extensions.session("{\"cwd\":${json_string(t.place.cwd)},\"mode\":${json_string(t.mode)},\"model\":${model_for_extensions(t.model)},\"level\":${json_string(t.level_name())},\"levels\":${levels_json(t.model)},${own_levels(t.shortening.settings.levels)}\"scoped\":${json_array(t.scope.map { one => scoped_json(one) })},\"dialogs\":${t.dialogs},\"commands\":${other_commands(t.resources)}}")
+    t.extensions.session("{\"cwd\":${json_string(t.place.cwd)},\"mode\":${json_string(t.mode)},\"model\":${model_for_extensions(t.model)},\"level\":${json_string(t.level_name())},\"levels\":${levels_json(t.model)},${own_levels(t.shortening.settings.levels)}\"scoped\":${json_array(t.scope.map { one => scoped_json(one) })},\"dialogs\":${t.dialogs},\"trusted\":${t.trusted},\"commands\":${other_commands(t.resources)}}")
 }
 
 /// Tells the extensions that something happened, outside of the loop.
