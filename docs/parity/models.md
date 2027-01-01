@@ -549,8 +549,8 @@ See [README.md](README.md) for how to read and update a row.
 | M434 | matched | read_mcp_resource returns text and images, and saves other binary resources to a temporary file | mcp.md:265 | ca/suite/agent-session-mcp, mcp/model-content | Serum: `mcp resources: what is read comes as text, pictures and files` |
 | M435 | matched | MCP Apps resources (ui://) and resource icons are left out | mcp.md:265 | ca/suite/agent-session-mcp | Serum: `mcp resources: lists and templates of one server and of all` |
 | M436 | different | Resource reads are retried once after a transient HTTP error; tool calls are not | mcp.md:265 | ca/mcp-extension | Serum: `mcp resources: a busy server is asked once more, and so is one that forgot the session`. Also after a lost connection |
-| M437 | todo | MCP calls pass through extension tool_call and tool_result handlers, so permission gates apply | mcp.md:279 | ca/suite/agent-session-codemode | test covers nested calls in general |
-| M438 | todo | pi.getAllTools() reports each server's read-only, destructive, idempotent and open-world hints | mcp.md:279 | ca/suite/agent-session-mcp | - |
+| M437 | matched | MCP calls pass through extension tool_call and tool_result handlers, so permission gates apply | mcp.md:279 | ca/suite/agent-session-codemode | `serum/mcp_talk_tests` "an extension decides about each call by what the server says of the tool, and sees the answer first", side by side with pi 1.12.0 |
+| M438 | matched | pi.getAllTools() reports each server's read-only, destructive, idempotent and open-world hints | mcp.md:279 | ca/suite/agent-session-mcp | the same |
 
 ## How pi works
 
