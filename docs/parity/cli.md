@@ -170,10 +170,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C133 | todo | Records an uncaught crash in crashes.json in the agent directory and tells the user once at the next start, separating a lost terminal from a crash. | - | ca/crash-log, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
-| C134 | todo | Names the extensions whose files appear in a crash stack. | - | ca/crash-log, ca/interactive-mode-bug-report-hint | - |
-| C135 | todo | Suggests a bug report for unexpected errors but not for retryable provider failures or cancellations. | - | ca/interactive-mode-bug-report-hint | - |
-| C136 | todo | `/bug` reports keep pasted line breaks and redact URL credentials, secret query parameters and nested secret values. | - | ca/bug-report | Uploads go to the Radius gateway; see PI_RADIUS_GATEWAY |
+| C133 | matched | Records an uncaught crash in crashes.json in the agent directory and tells the user once at the next start, separating a lost terminal from a crash. | - | ca/crash-log, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | serum/crash_log_tests. Blood can't catch its own crash, so the next start finds the chat that ended without a word |
+| C134 | different | Names the extensions whose files appear in a crash stack. | - | ca/crash-log, ca/interactive-mode-bug-report-hint | A crash in Blood leaves no stack. Errors of an extension are caught, and name it |
+| C135 | matched | Suggests a bug report for unexpected errors but not for retryable provider failures or cancellations. | - | ca/interactive-mode-bug-report-hint | serum/bug_report_tests |
+| C136 | different | `/bug` reports keep pasted line breaks and redact URL credentials, secret query parameters and nested secret values. | - | ca/bug-report | serum/bug_report_tests, serum/redaction_tests. Saved as a zip file, and sent nowhere |
 
 ## Diagnostics
 

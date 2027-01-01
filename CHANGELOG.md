@@ -12,6 +12,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/bug` makes a zip file with what helps to find a fault in Serum, without your keys. You choose whether the conversation
+  goes in, or a summary of it, and who gets the file: Serum sends it to nobody.
+- When the chat crashed, was killed or lost its terminal, the next start says so.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or

@@ -1682,3 +1682,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/startup_notes.blood`: **warnings at the start of the chat are rows of the conversation**, each once
   until Serum ends, from pi's `showRuntimeDiagnostics` and `core/settings-diagnostics.ts` at `65caf26a5a`.
   - Different: outside the chat a warning starts with `serum:` on stderr, where pi writes `Warning:`.
+- 2027-01-01 · `packages/serum/bug_report.blood`, `redaction.blood` and `crash_log.blood`: **`/bug` and the crash log**, adapted
+  from `bug.blood` and `crash.blood` of pi-blood at `29ad5c4`, and from pi's `core/bug-report.ts`, `core/crash-log.ts` and
+  `modes/interactive/bug-report.ts` at `65caf26a5a`.
+  - Different: pi can upload a report to its developers. Serum saves a zip file, which only its owner can read, and sends nothing.
+  - Different: a Blood program can't catch its own crash. Each chat holds the lock of a file in `open/` of the agent folder, and
+    the next start takes a file that nobody holds for a chat that crashed or was killed. So a power cut counts too, and there's
+    no stack and no extension to name.
+  - Different: the crash log is emptied once a report with it is saved.
