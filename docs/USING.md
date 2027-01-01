@@ -123,6 +123,7 @@ tree without moving the conversation.
 | `ls` | lists a folder | no |
 | `codemode` | runs a script that looks up and calls the other tools | with an MCP server |
 | `tool_search` | finds tools the model wasn't offered, and offers them from then on | with a `deferred` MCP server |
+| `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` | find and read what MCP servers share | with a `direct` MCP server that shares something |
 
 | Flag | What's left |
 |---|---|
@@ -527,6 +528,10 @@ serum run "find the ticket about the red build"
 serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum run --no-mcp "no servers at all"
 ```
+
+some servers also share things to read: pages, files, pictures. three tools find and read them, `list_mcp_resources`,
+`list_mcp_resource_templates` and `read_mcp_resource`. they're there as soon as one server shares something, and the
+model gets them the way it gets that server's tools: itself when it's `direct`, otherwise from scripts or `tool_search`.
 
 some servers want to know who you are. sign in once, in the browser:
 

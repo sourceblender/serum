@@ -39,7 +39,12 @@ fn takes_servers(selection: ToolSelection) -> bool {
     let reaches = [CODEMODE, TOOL_SEARCH].to_vec().any { tool =>
         names.any({ name => tool_name_matches(tool, name) }) && !excludes.any({ pattern => tool_name_matches(tool, pattern) })
     }
-    reaches || names.any({ name => name.starts_with("mcp__") || name.contains("*") && "mcp__".starts_with(name.split("*")[0]) })
+    reaches || names.any({ name => is_about_servers(name) })
+}
+
+/// Whether `name`, which may be a pattern, can stand for an MCP tool.
+fn is_about_servers(name: str) -> bool {
+    serum.mcp.is_mcp_tool(name) || name.contains("*") && ("mcp__".starts_with(name.split("*")[0]) || serum.mcp.RESOURCE_TOOLS.to_vec().any({ tool => tool_name_matches(tool, name) }))
 }
 
 /// The servers for a conversation in `folder`. None when its tools leave theirs out.
@@ -78,8 +83,9 @@ fn Talk.take_tools(mut t: Talk, chosen: Option<Vec<str>>, mut interrupt: Interru
     if !t.servers.has_waited {
         t.servers.has_waited = true
         let end = std.sys.Clock.now() + t.servers.wait_ms * 1_000_000
+        let shares = loaded.any { name => serum.mcp.is_resource_tool(name) }
         let needed = t.servers.plan.servers.filter { server =>
-            serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) || loaded.any({ name => name.starts_with("${serum.mcp.namespace_of(server.name)}__") })
+            shares || serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) || loaded.any({ name => name.starts_with("${serum.mcp.namespace_of(server.name)}__") })
         }
         let names = needed.map { server => server.name.clone() }
         while serum.mcp.Fleet.states().any({ state => !state.was_tried && names.contains(state.server) }) && std.sys.Clock.now() < end {
@@ -107,7 +113,7 @@ fn Talk.take_tools(mut t: Talk, chosen: Option<Vec<str>>, mut interrupt: Interru
             if added.filter({ one => one.name == tool.name }).get_cloned(0) is .Some(latest) {
                 now.push(latest)
             }
-        } else if !tool.name.starts_with("mcp__") || t.extension_tools.any({ one => one.name == tool.name }) {
+        } else if !serum.mcp.is_mcp_tool(tool.name) || t.extension_tools.any({ one => one.name == tool.name }) {
             now.push(tool.clone())
         }
     }
@@ -162,7 +168,7 @@ fn Talk.turn_on_discovery(mut t: Talk, has_demoted: bool) needs { Show } {
 
 /// The server tools that the model has on this branch of the conversation.
 fn Talk.loaded_tools(t: Talk) -> Vec<str> {
-    serum.ai.current_tools(model_messages(t.record.session.context().messages)).map({ tool => tool.name.clone() }).filter { name => name.starts_with("mcp__") }
+    serum.ai.current_tools(model_messages(t.record.session.context().messages)).map({ tool => tool.name.clone() }).filter { name => serum.mcp.is_mcp_tool(name) }
 }
 
 /// Says what is wrong with the servers, each thing once.
@@ -286,7 +292,7 @@ fn server_troubles(servers: Vec<serum.mcp.Server>, states: Vec<serum.mcp.ServerS
 fn served_tool(tool: serum.mcp.ServedTool) -> serum.agent.AgentTool {
     serum.agent.AgentTool {
         name: tool.name.clone(),
-        label: "${tool.server}/${tool.tool}",
+        label: if tool.server.is_empty() { tool.name.clone() } else { "${tool.server}/${tool.tool}" },
         description: tool.description.clone(),
         parameters: tool.parameters.clone(),
         output_schema: .Some(tool.output_schema.clone()),
@@ -296,18 +302,22 @@ fn served_tool(tool: serum.mcp.ServedTool) -> serum.agent.AgentTool {
             serum.mcp.Exposure.Hidden => serum.agent.Exposure.Hidden,
             _ => if tool.is_demoted { serum.agent.Exposure.Codemode } else { serum.agent.Exposure.Deferred },
         },
-        space: .Some(serum.agent.Namespace {
-            name: tool.prefix.clone(),
-            aliases: [tool.server.clone()],
-            description: tool.about.clone(),
-            instructions: tool.instructions.clone(),
-        }),
+        space: if tool.prefix.is_empty() {
+            .None
+        } else {
+            .Some(serum.agent.Namespace {
+                name: tool.prefix.clone(),
+                aliases: [tool.server.clone()],
+                description: tool.about.clone(),
+                instructions: tool.instructions.clone(),
+            })
+        },
         hints: tool.hints.clone(),
     }
 }
 
 /// Runs the calls to `tools` on their servers, and those of scripts to tools that came later. Hands on the others.
-layer Tools.Served(tools: Vec<serum.mcp.ServedTool>): serum.agent.Tools needs { serum.agent.Tools, serum.mcp.Fleet, serum.mcp.OutputFiles, std.tasks.Tasks } {
+layer Tools.Served(tools: Vec<serum.mcp.ServedTool>): serum.agent.Tools needs { serum.agent.Tools, serum.mcp.Fleet, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
         if tools.any({ tool => tool.name == tool_name }) { args.clone() } else { serum.agent.Tools.prepare_arguments(tool_name, args) }
     }
@@ -323,18 +333,23 @@ layer Tools.Served(tools: Vec<serum.mcp.ServedTool>): serum.agent.Tools needs { 
         updates: serum.agent.ToolUpdates,
     ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
         let found = tools.filter { tool => tool.name == call.name }
-        if found.is_empty() && call.name.starts_with("mcp__") {
+        if found.is_empty() && serum.mcp.is_mcp_tool(call.name) {
             found = serum.mcp.Fleet.tools().filter { tool => tool.name == call.name }
         }
         if found.is_empty() {
             return serum.agent.Tools.execute(call, args, signal, updates)?
         }
         let (server, tool) = (found[0].server.clone(), found[0].tool.clone())
+        if server.is_empty() {
+            let of = if args.get_view("server") is .Some(.Str { value }) { value.trim() } else { "" }
+            let answer: Result<serum.mcp.Converted, serum.mcp.Failed> = try serum.mcp.use_resources(tool, args, signal)
+            return agent_result(of, tool, answer)?
+        }
         let steps: std.sync.Channel<str> = std.sync.Channel.unbounded()
         let answer: Result<serum.mcp.Converted, serum.mcp.Failed> = scope {
             let asking = fork {
                 let answer: Result<serum.mcp.Converted, serum.mcp.Failed> = match (try serum.mcp.Fleet.call(server, tool, args.encode(), steps, signal)) {
-                    .Ok(result) => .Ok(serum.mcp.convert(server, tool, result, false)),
+                    .Ok(result) => .Ok(serum.mcp.convert(server, tool, result, serum.mcp.Fleet.states().any({ state => state.server == server && state.has_resources }))),
                     .Err(failed) => .Err(failed),
                 }
                 // Ends the loop below.
@@ -348,11 +363,15 @@ layer Tools.Served(tools: Vec<serum.mcp.ServedTool>): serum.agent.Tools needs { 
             asking.join_ok()
         }
         std.sync.Channel.release(move steps)
-        match answer {
-            .Ok(result) => serum.tools.mcp_tool_result(server, tool, result),
-            .Err(failed) => fail serum.agent.ToolError {
-                message: if failed.reason == serum.mcp.Reason.Stopped { "Operation aborted" } else { failed.why.clone() },
-            },
-        }
+        agent_result(server, tool, answer)?
+    }
+}
+
+fn agent_result(server: str, tool: str, answer: Result<serum.mcp.Converted, serum.mcp.Failed>) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
+    match answer {
+        .Ok(result) => serum.tools.mcp_tool_result(server, tool, result),
+        .Err(failed) => fail serum.agent.ToolError {
+            message: if failed.reason == serum.mcp.Reason.Stopped { "Operation aborted" } else { failed.why.clone() },
+        },
     }
 }
