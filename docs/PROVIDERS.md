@@ -281,6 +281,10 @@ for a model on Vercel's gateway it's `"vercelGatewayRouting": { "only": ["bedroc
 your own vLLM can let some requests go first: `"vllmPriority": -1` goes before the usual `0`. start it with
 `--scheduling-policy priority`.
 
+when Claude Fable 5 or 5.2 refuses, Anthropic may let Opus answer instead, and you pay Opus's price. don't want that? set
+`"allowedFallbackModels": []` under `compat`. for a Claude model of your own, list who may answer, each with `provider`,
+`model` and `cost`.
+
 serum reads `promptCache` and a few switches of `compat`, and does nothing with them yet. it tells you which when it starts.
 
 ### tools that keep to their schema

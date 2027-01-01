@@ -309,7 +309,7 @@ See [README.md](README.md) for how to read and update a row.
 | M249 | matched | supportsMidConvoSystemMessages sends later system messages in place | models-configuration.md:274 | ai/transcript-tool-changes | the same |
 | M250 | matched | supportsMidConvoToolChanges sends tool additions and removals as native blocks | models-configuration.md:274 | ai/transcript-tool-changes | the same |
 | M251 | todo | supportsMessageThreads continues from the previous reply on the server and sends only new messages (default on api.anthropic.com only) | models-configuration.md:274 | ai/anthropic-message-threads | tests cover the URL default, not the flag |
-| M252 | todo | allowedFallbackModels lets Anthropic answer a refusal with a listed fallback model, priced as that model | models-configuration.md:274 | ai/anthropic-sse-parsing, ai/anthropic-mid-conversation-effort, ca/model-registry | - |
+| M252 | matched | allowedFallbackModels lets Anthropic answer a refusal with a listed fallback model, priced as that model | models-configuration.md:274 | ai/anthropic-sse-parsing, ai/anthropic-mid-conversation-effort, ca/model-registry | 180 requests and replies of pi's and its own list, `packages/ai/claude_fallback_tests.blood` |
 
 ## Compat other apis
 
