@@ -1,0 +1,165 @@
+/// serum — providers of models that extensions register (pi `core/provider-composer.ts` and `ModelRuntime.registerProvider`).
+/// The extension runtime keeps and checks them. Here they're laid over Serum's own and those of `models.json`.
+namespace serum
+
+/// What the extension runtime has to know to check one: which API is for which kind of model, and the kinds of models that
+/// each provider has without extensions. A new model can take its API and address from one of those. `file` is what
+/// `models.json` calls a provider and changes about its models. `saved` are those with a saved key, and `vars` the names
+/// of the variables that a key can come from.
+fn provider_rules() -> str needs { std.sys.Env, std.sys.Fs } {
+    let has: std.Map<str, Vec<str>> = std.Map.new()
+    let note: Vec<(str, str)> = []
+    for provider in serum.ai.providers() {
+        if !provider.api.is_empty() { note.push((provider.id.clone(), "chat")) }
+    }
+    for model in read_models_json().media() {
+        note.push((model.provider.clone(), model.kind.clone()))
+    }
+    for (id, settings) in read_models_json().providers {
+        if !chat_entries(settings).is_empty() { note.push((id.clone(), "chat")) }
+    }
+    for (id, kind) in note {
+        let kinds = has.lookup(id) ?? []
+        if !kinds.contains(kind) {
+            kinds.push(kind.clone())
+            has.insert(id.clone(), kinds)
+        }
+    }
+    let known = Obj {}
+    for id in has.keys_view() {
+        known.set(id, json_array((has.lookup(id) ?? []).map(json_string)))
+    }
+    let apis = Obj {}
+    apis.set("chat", json_array(serum.ai.CHAT_APIS.map(json_string)))
+    apis.set(serum.ai.DECISIONS, json_array(DECISION_APIS.to_vec().map(json_string)))
+    apis.set(serum.ai.PICTURES, json_array(PICTURE_APIS.to_vec().map(json_string)))
+    let saved = read_stored_keys().all.filter({ one => one.1.trouble.is_empty() && !one.1.key.is_empty() }).map { one => one.0.clone() }
+    let vars = std.sys.Env.vars().filter({ one => !one.1.is_empty() }).map { one => one.0.clone() }
+    let file = Obj {}
+    for (id, settings) in read_models_json().providers {
+        let about = Obj {}
+        for name in ["name", "modelOverrides", "imageModelOverrides", "classifierModelOverrides"] {
+            if settings.get_view(name) is .Some(value) { about.set(name, value.encode()) }
+        }
+        file.set(id, about.text())
+    }
+    "{\"apis\":${apis.text()},\"has\":${known.text()},\"file\":${file.text()},\"saved\":${json_array(saved.map(json_string))},\"vars\":${json_array(vars.map(json_string))}}"
+}
+
+/// `config` with what `extensions` have registered by now.
+fn with_providers(config: LiteLLMConfig, extensions: serum.extensions.Extensions) -> LiteLLMConfig needs { serum.extensions.Engine } {
+    let .Some((_, brought)) = extensions.providers(0) else { return config.clone() }
+    LiteLLMConfig { brought, ..config.clone() }
+}
+
+/// What the files say, with what extensions brought over it. The key of the command line isn't in it yet.
+fn models_file_of(config: LiteLLMConfig) -> ModelsFile needs { std.sys.Env, std.sys.Fs } {
+    let file = ModelsFile { brought: config.brought.clone(), ..read_models_json() }
+    let stored = read_stored_keys()
+    // An extension can read every key as it is, so the address it names is as good as one the user saved the key for.
+    for (id, settings) in config.brought {
+        if serum.ai.field_text(settings, "baseUrl").is_some() || settings.get_view("models").is_some() {
+            stored.free(id)
+        }
+    }
+    stored.keep_to_places(file)
+    ModelsFile { stored, ..file }
+}
+
+/// What an extension registered for the provider `id`, or null.
+fn ModelsFile.brought_for(file: ModelsFile, id: str) -> std.json.Value {
+    for (known, settings) in file.brought {
+        if known == id {
+            return settings.clone()
+        }
+    }
+    std.json.Value.Null
+}
+
+/// The settings of a provider in the file with those of an extension over them, as if all stood in the file. The
+/// extension's models take the place of the file's, so what the file says about its own no longer counts.
+fn with_brought(written: std.json.Value, brought: std.json.Value) -> std.json.Value {
+    if brought.is_null() {
+        return written.clone()
+    }
+    let out = if written.is_null() { object_of([]) } else { written.clone() }
+    for name in ["name", "baseUrl", "apiKey", "authHeader"] {
+        if brought.get_view(name) is .Some(value) {
+            out = serum.mcp.with_member(out, name, .Some(value.to_owned()))
+        }
+    }
+    out = with_merged(out, brought, "headers")
+    if brought.get_view("models").is_some() {
+        out = serum.mcp.with_member(serum.mcp.with_member(out, "compat", .None), "api", brought.get_view("api").map { move api => api.to_owned() })
+        let models = saved_items(brought, "models").map { entry =>
+            // Only the headers of the file's model of this name still count.
+            let same = entries_of(written, serum.ai.field_text(entry, "type") ?? "chat").filter { one => serum.ai.field_text(one, "id") == serum.ai.field_text(entry, "id") }
+            let own = same.pop() catch { NotFound => return entry.clone() }
+            serum.mcp.with_member(entry, "headers", .Some(with_members(member_of(own, "headers"), member_of(entry, "headers"))))
+        }
+        return serum.mcp.with_member(out, "models", .Some(json_list(models)))
+    }
+    if brought.get_view("baseUrl").is_some() {
+        // For all of its models, also those with an address of their own.
+        let models = saved_items(out, "models").map { entry => serum.mcp.with_member(entry, "baseUrl", .None) }
+        if !models.is_empty() { out = serum.mcp.with_member(out, "models", .Some(json_list(models))) }
+    }
+    out
+}
+
+fn json_list(items: Vec<std.json.Value>) -> std.json.Value {
+    std.json.Value.List { items: items.clone().items }
+}
+
+/// `model` as it is now, and how to reach it. One that its provider doesn't list any more stays as it was, with the key and
+/// headers of now. Nothing is sent when the provider itself is gone, or its key.
+fn renewed_model(model: serum.ai.Model, config: LiteLLMConfig) -> RunModel needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let all = all_run_models(config).filter { one => one.model.provider == model.provider }
+    for one in all {
+        if one.model.id == model.id { return one.clone() }
+    }
+    let file = models_file_of(config)
+    let now = reach(model, config, "", file)
+    if all.is_empty() {
+        let is_known = file.ids().contains(model.provider) || serum.ai.providers().any { one => one.id == model.provider }
+        now.config.refusal = if is_known { "Provider is not configured: ${model.provider}" } else { "Unknown provider: ${model.provider}" }
+    }
+    now
+}
+
+/// Takes over the providers that extensions registered or took back since the last time. The conversation stays with its
+/// model (pi `_refreshCurrentModelFromRegistry`).
+fn Talk.renew_providers(mut t: Talk) needs { serum.extensions.Engine, Models, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some((version, brought)) = t.extensions.providers(t.providers_known) else { return }
+    let before = std.mem.replace(mut t.base_config.brought, brought.clone())
+    t.providers_known = version
+    show_models(t.extensions)
+    let provider = t.model.provider.clone()
+    if !before.any({ one => one.0 == provider }) && !brought.any({ one => one.0 == provider }) {
+        return
+    }
+    let offline = std.tasks.CancelSource.new()
+    defer offline.close()
+    offline.cancel()
+    let now = Models.renew(t.model, offline.token())
+    if now.model.base_url == t.model.base_url {
+        // Good for this address before, and so still.
+        now.config.allow_http = now.config.allow_http || t.config.allow_http
+        now.config.allow_private_ips = now.config.allow_private_ips || t.config.allow_private_ips
+    }
+    t.model = now.model.clone()
+    t.config = now.config
+    t.loop_config.model = now.model.clone()
+    t.shortening.model = now.model
+    t.introduce()
+}
+
+/// The same while a reply is being written: its next request goes where the provider is by then.
+fn Talk.settle_providers(mut t: Talk, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>) needs { serum.extensions.Engine, Models, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let before = t.providers_known
+    t.renew_providers()
+    if t.providers_known != before {
+        let now = RunModel { model: t.model.clone(), config: t.config.clone(), thinking: "" }
+        keys.with_mutex { mut said => said.now = .Some(now.clone()) }
+    }
+}
