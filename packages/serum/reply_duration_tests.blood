@@ -1,0 +1,41 @@
+/// How long a reply took, as pi 1.12.0 says it.
+namespace serum
+
+test "a reply says how long it took, unless it says so itself or began before anybody asked" {
+    provide { std.sys.Clock.Test } {
+        let timer = ReplyTimer.start()
+        std.sys.Clock.Test.advance(std.time.millis(20))
+        let now = timer.timed(serum.ai.AssistantMessage { timestamp: timer.began })
+        assert now.duration_ms == .Some(20)
+        assert timer.timed(serum.ai.AssistantMessage { timestamp: timer.began, duration_ms: .Some(7) }).duration_ms == .Some(7)
+        assert timer.timed(serum.ai.AssistantMessage { timestamp: timer.began - 1 }).duration_ms == .None
+        let json = std.json.Value.parse(message_json(.Assistant(now.clone())))?
+        assert saved_count(json, "durationMs") == now.duration_ms
+        assert saved_assistant(json, 1).duration_ms == now.duration_ms
+        assert !message_json(.Assistant(serum.ai.AssistantMessage {})).contains("durationMs")
+    }
+}
+
+test "a client hears how long a reply took, and also how long one that it stopped" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move asked)
+        let shown = provide { std.sys.Stdio.Capture, RpcInput.Once([sends(1, "prompt", "a", ""), sends(2, "prompt", "hold", "{\"type\":\"agent_settled\""), sends(3, "abort", "", replied_to(2)), wants(4, "get_messages", replied_to(3))].to_vec(), true), std.sys.Signals.Test, serum.ai.Wire.Held(asked), serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+            assert run_rpc(TalkArgs { no_session: true, no_mcp: true })? == 0
+            std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        }
+        let (ended, kept): (Vec<str>, Vec<str>) = ([], [])
+        for line in shown.lines() {
+            let row = std.json.Value.parse(line)?
+            let messages = saved_items((row.get_view("data") ?? std.json.Value.Null).to_owned(), "messages")
+            if saved_text(row, "type") == "message_end" { messages = [(row.get_view("message") ?? std.json.Value.Null).to_owned()] }
+            for one in messages {
+                if saved_text(one, "role") != "assistant" { continue }
+                let took = "${saved_text(one, "stopReason")} ${(one.get_view("durationMs") ?? std.json.Value.Null).encode()}"
+                if saved_text(row, "type") == "message_end" { ended.push(took) } else { kept.push(took) }
+            }
+        }
+        assert ended.len() == 2 && ended[0].starts_with("stop ") && ended[1].starts_with("aborted ") && !std.text.join(ended, "").contains("null")
+        assert kept.len() > 0 && kept[0] == ended[0]
+    }
+}

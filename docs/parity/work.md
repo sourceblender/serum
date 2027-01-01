@@ -68,8 +68,8 @@ See [README.md](README.md) for how to read and update a row.
 | W43 | todo | Commands started by the packaged Bun binary get the user's original environment back | - | ca/restore-sandbox-env | only for the Bun binary under a sandbox |
 | W44 | different | Bash commands receive PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL | extensions.md:2387 | ca/tools | `exposeSessionEnvironment: false` turns this off. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
 | W45 | todo | Bash output is wrapped to the display width and shortened in the collapsed view | - | ca/bash-execution-width, ca/truncate-to-width | terminal rendering |
-| W46 | todo | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | - |
-| W47 | todo | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | `!!` results are excluded from the model context |
+| W46 | matched | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | Pi 1.12.0 and Serum side by side. serum/tools/user_shell_tests, serum/rpc_bash_tests |
+| W47 | matched | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | Pi 1.12.0 and Serum side by side: over RPC in 29 conversations, also during an answer, and with `!` and `!!` in a real terminal. serum/rpc_bash_tests, serum/chat_shell_tests |
 
 ## Tool powershell
 
@@ -159,7 +159,7 @@ See [README.md](README.md) for how to read and update a row.
 | W104 | todo | The agent sends session and client identity headers with requests when configured | - | agent/agent, ca/sdk-stream-options | packages/agent/README.md |
 | W105 | matched | Changes to the active tools or system prompt mid-session are sent as system message updates instead of rewriting the start of the conversation | session-format.md:78 | ca/system-prompt-updates, ca/agent-session-dynamic-tools, agent/agent-loop | side by side with pi; `run_session_tests`, `tool_switch_tests` |
 | W106 | todo | Closing a session while a tool runs saves the aborted turn before disconnecting | - | ca/suite/regressions/9124-runtime-dispose-tool-settlement | - |
-| W107 | todo | The first prompt combines piped stdin, `@file` contents and the first command-line message | - | ca/initial-message | CLI lane owns the flags |
+| W107 | matched | The first prompt combines piped stdin, `@file` contents and the first command-line message | - | ca/initial-message | As C52: serum/command_line_tests |
 | W108 | todo | Print mode exits with an error code when the model fails or its answer was cut off | - | ca/print-mode | - |
 | W109 | todo | Warnings are reported once, not again after each session replacement | - | ca/agent-session-runtime-diagnostics | - |
 | W110 | todo | Text typed before startup finishes is kept and sent as the first prompt | - | ca/interactive-mode-startup-input | interactive mode only |
@@ -201,7 +201,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | W127 | matched | Every conversation is saved automatically unless Pi runs with `--no-session` | sessions.md:5 | ca/session-manager/file-operations, ca/sdk-session-manager | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: automatic save and an ephemeral --no-session run. |
 | W128 | matched | `--continue` reopens the most recent session of the current folder | sessions.md:5 | ca/session-manager/file-operations | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: most recent session in same folder, with an older local session and a newer one in another folder. |
-| W129 | todo | `--resume` and `/resume` open a picker of saved sessions | sessions.md:5 | ca/session-selector-search | - |
+| W129 | matched | `--resume` and `/resume` open a picker of saved sessions | sessions.md:5 | ca/session-selector-search | serum/picker_mouse_tests "a resume search press inserts inside the query and activates the filtered session" and serum/session_picker_tests |
 | W130 | todo | `/new` starts a fresh session | sessions.md:5 | ca/suite/agent-session-runtime | - |
 | W131 | matched | `--session` opens a session by file path or ID, and `--fork` copies one into a new session in the current folder | sessions.md:5 | ca/session-manager/custom-session-id | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: path and ID resume, and fork preserves the source file. |
 | W132 | todo | A session keeps the folder it was started in; resuming or importing it works in that folder | sessions.md:5 | ca/session-cwd, ca/suite/agent-session-runtime | Resuming by path: `run_session_tests "a session opened by its path works in its own folder, and not at all when that is gone"`. There is no `/import` yet |
@@ -210,11 +210,11 @@ See [README.md](README.md) for how to read and update a row.
 | W135 | matched | Starting Pi in a folder that has been deleted prints a clear error and exits with code 1 | - | ca/deleted-cwd | `main "a deleted working folder is noticed, and another error isn't taken for one"`, `main "in a deleted folder nothing starts but auth, and help and version don't either"`, and every command tried in one, `--help` and `--version` too |
 | W136 | todo | `/name` and `--name` set the session's display name, with line breaks turned into spaces | sessions.md:5 | ca/startup-session-name, ca/session-manager/session-name, ca/suite/regressions/5996-session-name-newlines | - |
 | W137 | matched | `/session` shows the file, ID, message counts, tokens and cost | sessions.md:5 | ca/agent-session-stats | serum/footer_tests; 40 sessions as in pi |
-| W138 | todo | The session picker searches by words, quoted phrases and regular expressions | sessions.md:5 | ca/session-selector-search | - |
-| W139 | todo | The session picker can sort, show paths and show only named sessions | sessions.md:5 | ca/session-selector-search, ca/session-selector-path-delete | sessions sort by recent activity or relevance, or thread under their parent |
-| W140 | todo | Sessions can be renamed in the picker | sessions.md:5 | ca/session-selector-rename | - |
-| W141 | todo | Sessions can be deleted in the picker after confirmation, using the `trash` command when available | sessions.md:5, session-format.md:16 | ca/session-selector-path-delete | the active session cannot be deleted |
-| W142 | todo | The picker keeps its selection as sessions load | - | ca/session-selector-selection | - |
+| W138 | matched | The session picker searches by words, quoted phrases and regular expressions | sessions.md:5 | ca/session-selector-search | serum/session_picker_tests "the session search takes words, phrases and patterns" |
+| W139 | matched | The session picker can sort, show paths and show only named sessions | sessions.md:5 | ca/session-selector-search, ca/session-selector-path-delete | serum/session_picker_tests "the session list threads forks and sorts threads by their latest activity" and "the session list shows ages, folders, paths and only named sessions" |
+| W140 | matched | Sessions can be renamed in the picker | sessions.md:5 | ca/session-selector-rename | serum/session_picker_tests "the session list goes to every folder, renames and deletes" |
+| W141 | matched | Sessions can be deleted in the picker after confirmation, using the `trash` command when available | sessions.md:5, session-format.md:16 | ca/session-selector-path-delete | serum/session_picker_tests "the session list goes to every folder, renames and deletes" |
+| W142 | todo | The picker keeps its selection as sessions load | - | ca/session-selector-selection | Sessions are read in one go, so the list waits for them |
 | W143 | todo | The picker orders sessions by the last user or assistant message, not file modification time | - | ca/session-info-modified-timestamp | - |
 | W144 | todo | On exit Pi prints the command that resumes the session | - | ca/format-resume-command | repeats restriction flags |
 | W145 | different | `/export` writes the session as HTML or JSONL | sessions.md:72 | ca/export-jsonl-share, ca/export-html-system-messages | As C36: `serum/export_page_tests.blood`. It won't write over the open session's own file, which pi does |
@@ -435,8 +435,8 @@ See [README.md](README.md) for how to read and update a row.
 | W310 | matched | `tool_call` can change a tool's arguments, block it with a reason, or end the run | extensions.md:971 | ca/suite/agent-session-model-extension, ca/suite/regressions/5998-blocked-tool-terminate, ca/suite/regressions/1717-2113-agent-session-event-settlement | Serum: `every event comes in pi's order, and changes reach the tool and the model`, and side by side with pi 1.12.0. Serum: `pi's permission-gate.ts keeps the model's sudo from running` |
 | W311 | matched | If a `tool_call` handler throws, the tool is blocked | extensions.md:971, extensions.md:3293 | - | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W312 | matched | `tool_result` can change a tool's content, details or error state, field by field | extensions.md:971 | ca/extensions-runner, ca/suite/agent-session-model-extension, ca/suite/agent-session-codemode | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
-| W313 | todo | `user_bash` can run a user's `!` command elsewhere or supply its result | extensions.md:1076 | ca/extensions-runner, ca/suite/regressions/9068-user-bash-fail-closed | - |
-| W314 | todo | If a `user_bash` handler throws or returns an invalid result, the command does not run | extensions.md:1076 | ca/suite/regressions/9068-user-bash-fail-closed, ca/extensions-runner | - |
+| W313 | matched | `user_bash` can run a user's `!` command elsewhere or supply its result | extensions.md:1076 | ca/extensions-runner, ca/suite/regressions/9068-user-bash-fail-closed | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests. Over RPC; `!` in the chat is T234 |
+| W314 | matched | If a `user_bash` handler throws or returns an invalid result, the command does not run | extensions.md:1076 | ca/suite/regressions/9068-user-bash-fail-closed, ca/extensions-runner | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests. Over RPC; `!` in the chat is T234 |
 | W315 | matched | `input` can pass on, rewrite or fully handle user input before commands and templates expand | extensions.md:1110 | ca/extensions-input-event, ca/suite/agent-session-model-extension, ca/input-transform-streaming-example | Side by side with pi 1.12.0, also with images. Serum: `extensions: what the user typed can be changed or dealt with before the model sees it`, `RPC: a prompt can have images` |
 
 ## Extension context

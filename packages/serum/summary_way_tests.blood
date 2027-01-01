@@ -1,0 +1,70 @@
+/// Tests for where summaries go: to the model in use, with its provider's key, address and headers, and with the settings for
+/// that model (pi `test/suite/agent-session-compaction-model-overrides.test.ts` and its `regressions/` 11520 and 6324).
+namespace serum
+
+const SUM_MODELS: str = r#"{"providers":{
+"a":{"baseUrl":"https://a.test/v1","api":"openai-completions","apiKey":"$A_KEY","headers":{"X-Team":"red"},"models":[{"id":"one","contextWindow":10000,"maxTokens":900}]},
+"b":{"baseUrl":"https://b.test/v1","api":"openai-completions","apiKey":"kb","models":[{"id":"two","contextWindow":20000,"maxTokens":800}]}}}"#
+
+/// `b/two` is full at 8000 tokens, and `a/one` at 9900.
+const SUM_SETTINGS: str = r#"{"compaction":{"reserveTokens":100,"keepRecentTokens":1,"modelOverrides":{"b/two":{"reserveTokens":12000}}}}"#
+
+/// What `lines` over RPC ask for when the first reply says that 9000 tokens are used, and the others 100: the host, the key, the team and the most
+/// tokens that may come back, and `sum` for a summary.
+fn sums_up(model: str, lines: Vec<str>, login: str = "{}") -> str needs { serum.extensions.JsSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let home = std.r#test.TempDir.with_prefix("serum-sums")?
+    defer { let _ = try home.close() }
+    let folder = "${home.path()}/.serum/agent"
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text("$folder/settings.json", SUM_SETTINGS)?
+    std.sys.write_text("$folder/models.json", SUM_MODELS)?
+    std.sys.write_text("$folder/auth.json", login)?
+    let env = std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin"), ("A_KEY", "ka")])?
+    let turns = Vec.filled(6, reply_turn("well", 100))
+    turns[0] = reply_turn("well", 9000)
+    let script = serum.ai.wire_script_turns(turns)
+    defer std.sync.Shared.release_mutex(move script)
+    provide { std.sys.Stdio.Capture } { provide { std.sys.Env.Fixed(env), std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}), RpcInput.InTurn } {
+        std.sys.Stdio.Capture.feed_text("${std.text.join(lines, "\n")}\n")
+        let _ = run_rpc(TalkArgs { no_session: true, no_mcp: true, model: model.clone(), extension: ["packages/extensions/fixtures/signs_in.ts", "packages/extensions/fixtures/goes_back.ts"] })?
+    } }
+    let asked = script.with_mutex({ state => state.requests.clone() }).map { request =>
+        let team = request.headers.filter({ one => std.text.lower(one.0) == "x-team" }).map { one => one.1.clone() }
+        let body = std.json.Value.parse(request.body) catch { std.json.Bad { .. } => std.json.Value.Null }
+        let most = (body.get("max_completion_tokens") ?? body.get("max_tokens") ?? std.json.Value.Null).encode()
+        let kind = if request.body.contains("context summarization assistant") { "sum " } else { "" }
+        "$kind${request.url.replace("https://", "").replace(".test/v1/chat/completions", "")} ${request.api_key} ${std.text.join(team, "")} $most"
+    }
+    std.text.join(asked, " | ")
+}
+
+fn sum_prompt(text: str) -> str { "{\"type\":\"prompt\",\"message\":\"$text\"}" }
+
+const SUM_COMPACT: str = r#"{"type":"compact"}"#
+const SUM_TWO: str = r#"{"type":"set_model","provider":"b","modelId":"two"}"#
+
+test "a summary goes to the model in use, with its key, address, headers and limit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for (name, lines, wanted) in [
+            ("asked for", [sum_prompt("first"), SUM_COMPACT].to_vec(), "a ka red 900 | sum a ka red 900"),
+            ("after a switch", [sum_prompt("first"), SUM_TWO, SUM_COMPACT].to_vec(), "a ka red 900 | sum b kb  800"),
+            ("of a branch", [sum_prompt("first"), sum_prompt("/back")].to_vec(), "a ka red 900 | sum a ka red 900"),
+            ("of a branch, after a switch", [sum_prompt("first"), SUM_TWO, sum_prompt("/back")].to_vec(), "a ka red 900 | sum b kb  800"),
+            // Little fits after 9000 tokens, as in pi. They are too many for `b/two` alone, by its own setting.
+            ("not full", [sum_prompt("first"), sum_prompt("second")].to_vec(), "a ka red 900 | a ka red 1"),
+            ("full for the new model", [sum_prompt("first"), SUM_TWO, sum_prompt("second")].to_vec(), "a ka red 900 | sum b kb  800 | b kb  800"),
+        ] {
+            std.test.assert_eq_str(name, sums_up("a/one", lines)?, wanted)
+        }
+    }
+}
+
+test "a summary is asked for with the login of the provider's extension, renewed when it has to be" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for (expires, key) in [("4102444800000", "t1:a"), ("1", "t1:new1")] {
+            let login = "{\"corp\":{\"type\":\"oauth\",\"access\":\"a\",\"refresh\":\"r\",\"team\":\"t1\",\"expires\":$expires}}"
+            let sent = "corp $key  4096"
+            std.test.assert_eq_str(expires, sums_up("corp/m", [sum_prompt("first"), SUM_COMPACT, sum_prompt("second"), sum_prompt("/back")], login)?, "$sent | sum $sent | $sent | sum $sent")
+        }
+    }
+}

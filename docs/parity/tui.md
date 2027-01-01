@@ -88,7 +88,7 @@ See [README.md](README.md) for how to read and update a row.
 | T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | Ctrl+- and undo after paste verified in paired PTYs. WSL and Windows bindings still need verification. |
 | T69 | matched | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
 | T70 | matched | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
-| T71 | todo | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | in the session picker it switches between current folder and all sessions |
+| T71 | todo | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | In the session list it switches between this folder and all sessions: serum/session_picker_tests "the session list goes to every folder, renames and deletes". Autocomplete is open |
 | T72 | todo | `tui.input.copy` (`ctrl+c`) is the copy-selection key. | keybindings.md:47 | - | in source the editor only passes this key on to the app (clear or exit); no copy was found behind it |
 | T73 | todo | `tui.select.up` (`up`) moves a list selection up. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | - |
 | T74 | todo | `tui.select.down` (`down`) moves a list selection down. | keybindings.md:47 | ca/config-selector-keybindings, ca/model-selector | - |
@@ -121,16 +121,16 @@ See [README.md](README.md) for how to read and update a row.
 | T101 | todo | `app.session.tree` (unbound) opens the session tree. | keybindings.md:133 | - | - |
 | T102 | todo | `app.session.fork` (unbound) opens the fork picker. | keybindings.md:133 | - | - |
 | T103 | todo | `app.session.resume` (unbound) opens the resume picker. | keybindings.md:133 | - | - |
-| T104 | todo | `app.session.togglePath` (`ctrl+p`) toggles path display in the session picker. | keybindings.md:133 | - | - |
-| T105 | todo | `app.session.toggleSort` (`ctrl+s`) switches the sort mode in the session picker. | keybindings.md:133 | ca/session-selector-search | test covers the sort modes, not the key |
-| T106 | todo | `app.session.toggleNamedFilter` (`ctrl+n`) shows only named sessions in the picker. | keybindings.md:133 | ca/session-selector-search | test covers the filter, not the key |
-| T107 | todo | `app.session.rename` (`ctrl+r`) renames the selected session. | keybindings.md:133 | ca/session-selector-rename | hint is hidden in the `pi --resume` picker |
-| T108 | todo | `app.session.delete` (`ctrl+d`) asks for confirmation, then deletes the selected session. | keybindings.md:133 | ca/session-selector-path-delete | - |
-| T109 | todo | `app.session.deleteNoninvasive` (`ctrl+backspace`) deletes the selected session only when the search box is empty. | keybindings.md:133 | ca/session-selector-path-delete | - |
+| T104 | matched | `app.session.togglePath` (`ctrl+p`) toggles path display in the session picker. | keybindings.md:133 | - | serum/session_picker_tests "the session list shows ages, folders, paths and only named sessions" |
+| T105 | matched | `app.session.toggleSort` (`ctrl+s`) switches the sort mode in the session picker. | keybindings.md:133 | ca/session-selector-search | serum/session_picker_tests "the session list threads forks and sorts threads by their latest activity" |
+| T106 | matched | `app.session.toggleNamedFilter` (`ctrl+n`) shows only named sessions in the picker. | keybindings.md:133 | ca/session-selector-search | serum/session_picker_tests "the session list shows ages, folders, paths and only named sessions" |
+| T107 | matched | `app.session.rename` (`ctrl+r`) renames the selected session. | keybindings.md:133 | ca/session-selector-rename | serum/session_picker_tests "the session list goes to every folder, renames and deletes". The hint is hidden in the `serum --resume` list, and the key does nothing there |
+| T108 | matched | `app.session.delete` (`ctrl+d`) asks for confirmation, then deletes the selected session. | keybindings.md:133 | ca/session-selector-path-delete | serum/session_picker_tests "the session list goes to every folder, renames and deletes" |
+| T109 | matched | `app.session.deleteNoninvasive` (`ctrl+backspace`) deletes the selected session only when the search box is empty. | keybindings.md:133 | ca/session-selector-path-delete | serum/session_picker_tests "the session list goes to every folder, renames and deletes" |
 | T110 | todo | `app.model.select` (`ctrl+l`) opens the model selector. | keybindings.md:148 | - | - |
 | T111 | matched | `app.model.cycleForward` (`ctrl+p`) switches to the next model, within the scoped models when set. | keybindings.md:148 | ca/suite/agent-session-model-extension | serum/model_switch_tests and serum/terminal_chat model key test; session-only; Serum accepts the key between replies, while Pi also accepts it during a reply |
 | T112 | todo | `app.model.cycleBackward` (`shift+ctrl+p`; `alt+p` on Windows and WSL) switches to the previous model. | keybindings.md:148 | ca/suite/agent-session-model-extension, ca/keybindings | session-only |
-| T113 | todo | `app.models.save` (`ctrl+s`) saves the selected default model or the scoped-model set to settings. | keybindings.md:148 | ca/model-selector, ca/suite/regressions/6949-unavailable-scoped-model | - |
+| T113 | todo | `app.models.save` (`ctrl+s`) saves the selected default model or the scoped-model set to settings. | keybindings.md:148 | ca/model-selector, ca/suite/regressions/6949-unavailable-scoped-model | `scope_keys_tests.blood`. Scoped models save with a remapped key in paired Pi and Serum PTYs. Default model selection remains under T3. |
 | T114 | matched | `app.thinking.cycle` (`shift+tab`) cycles the thinking levels the model supports. | keybindings.md:148 | ca/suite/agent-session-model-extension | serum/model_switch_tests and serum/terminal_chat model key test; session-only; Serum accepts the key between replies, while Pi also accepts it during a reply |
 | T115 | todo | `app.thinking.save` (`ctrl+s`) saves the chosen thinking level to settings. | keybindings.md:148 | ca/thinking-selector | - |
 | T116 | todo | `app.thinking.toggle` (`ctrl+t`) collapses or expands thinking blocks without losing running tool output. | keybindings.md:148 | ca/suite/regressions/8611-thinking-toggle-pending-bash-output, ca/suite/regressions/4167-thinking-toggle-pending-tool-render | - |
@@ -152,11 +152,11 @@ See [README.md](README.md) for how to read and update a row.
 | T132 | matched | `app.tree.filter.all` (`ctrl+a`) toggles showing all entries, including context edits. | keybindings.md:169 | ca/tree-selector | test covers the view, not the key |
 | T133 | matched | `app.tree.filter.cycleForward` (`ctrl+o`) cycles the tree filters forward. | keybindings.md:169 | - | - |
 | T134 | matched | `app.tree.filter.cycleBackward` (`shift+ctrl+o`) cycles the tree filters backward. | keybindings.md:169 | - | - |
-| T135 | todo | `app.models.enableAll` (`ctrl+a`) enables all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | - |
-| T136 | todo | `app.models.clearAll` (`ctrl+x`) clears all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | - |
-| T137 | todo | `app.models.toggleProvider` (`ctrl+p`) toggles every model of the current provider. | keybindings.md:185 | - | - |
-| T138 | todo | `app.models.reorderUp` (`alt+up`) moves the selected model up in the cycle order. | keybindings.md:185 | - | - |
-| T139 | todo | `app.models.reorderDown` (`alt+down`) moves the selected model down in the cycle order. | keybindings.md:185 | ca/suite/regressions/3217-scoped-model-order, ca/suite/regressions/6949-unavailable-scoped-model | - |
+| T135 | matched | `app.models.enableAll` (`ctrl+a`) enables all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | `scope_keys_tests.blood`. Filtered enable, all-enabled markers and re-enabling the final model. |
+| T136 | matched | `app.models.clearAll` (`ctrl+x`) clears all models, or all matching the search. | keybindings.md:185 | ca/scoped-models-selector | `scope_keys_tests.blood`. Clear matching rows or all rows, then enable just one. Empty bindings disable the action. |
+| T137 | matched | `app.models.toggleProvider` (`ctrl+p`) toggles every model of the current provider. | keybindings.md:185 | - | `scope_keys_tests.blood`. Provider toggle includes hidden siblings and leaves the other provider untouched. |
+| T138 | matched | `app.models.reorderUp` (`alt+up`) moves the selected model up in the cycle order. | keybindings.md:185 | - | `scope_keys_tests.blood`. Moves step one visible row even across hidden siblings. Invalid moves leave the scope unchanged. |
+| T139 | matched | `app.models.reorderDown` (`alt+down`) moves the selected model down in the cycle order. | keybindings.md:185 | ca/suite/regressions/3217-scoped-model-order, ca/suite/regressions/6949-unavailable-scoped-model | `scope_keys_tests.blood`. Paired PTYs saved the same reordered list using remapped keys. |
 
 ## Fullscreen
 
@@ -178,7 +178,7 @@ See [README.md](README.md) for how to read and update a row.
 | T153 | matched | While scrolled up, a clickable "Jump to latest message" label shows with its shortcut. | - | tui/tui-alt-screen, ca/interactive-tui | `transcript_bar_tests.blood` covers track clicks, dragging, auto-hide, narrow widths, shortcut labels and returning to live output. Paired Pi PTY click and Ctrl+End resize checks. See also `transcript_anchor_tests.blood`. |
 | T154 | matched | Transcript search finds text across wrapped rows, shows a match count, highlights matches and has clickable arrows. | - | tui/tui-alt-screen | `transcript_search_tests.blood` covers wrapped Unicode, links, navigation, clicks and focus. Paired Pi PTYs matched 45 hits and draft restoration. Platform defaults tracked in T42. |
 | T155 | matched | Resizing keeps the message at the top of the view in place. | - | tui/layout | `transcript_anchor_tests.blood` mirrors Pi layout reflow and temporary fit. `terminal_chat.blood` tests manual scroll and following output. |
-| T156 | todo | Leaving fullscreen prints the full transcript to the normal screen, or only a resume hint, by setting. | - | tui/tui-alt-screen, ca/interactive-tui | - |
+| T156 | matched | Leaving fullscreen prints the full transcript to the normal screen, or only a resume hint, by setting. | - | tui/tui-alt-screen, ca/interactive-tui | serum/chat_goodbye "goodbye: the whole conversation is printed, in its colors, and nothing in it controls the terminal" |
 | T157 | todo | Right-click pastes clipboard text on Windows, except in terminals that already paste on right-click. | - | tui/tui-alt-screen, ca/interactive-tui | Windows only; VS Code and Tabby excluded |
 
 ## Themes
@@ -275,7 +275,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | T231 | matched | Editing, wrapping and word movement treat emoji, combining marks and CJK as whole characters and stop at CJK punctuation. | - | tui/editor, tui/input, tui/word-navigation | Mirrored Pi mixed-script word steps and grapheme wrap tests in `prompt_navigation_tests.blood`. Six paired PTYs cover arrows, deletion, word movement and wrapping. No dictionary splits inside a script run. |
 | T232 | matched | Long prompts scroll inside the editor with indicators in the border. | - | tui/editor | `prompt_scroll_tests.blood` mirrors Pi centered and truncated borders, scrolling and shrinking. `parity/reconcile_terminal.py` checks both counts and the submitted draft in paired terminals. |
 | T233 | matched | Bracketed paste arrives as one paste, even split across reads, without triggering autocomplete. | - | tui/stdin-buffer, tui/editor | `prompt_paste_tests.blood` exercises every chunk size. Paired Pi and Serum PTYs in `parity/reconcile_terminal.py` verify empty pastes, split terminators, no @ completion, one undo, paths and CSI-u. |
-| T234 | todo | A prompt starting with `!` runs a bash command and `!!` runs it without adding it to the context. | windows.md:35 | ca/suite/regressions/9068-user-bash-fail-closed | another lane owns bash details |
+| T234 | matched | A prompt starting with `!` runs a bash command and `!!` runs it without adding it to the context. | windows.md:35 | ca/suite/regressions/9068-user-bash-fail-closed | Typed into Pi 1.12.0 and Serum in a real terminal; the model got the same. serum/chat_shell_tests. While an answer runs the chat has no prompt yet |
 | T235 | todo | A prompt submitted during startup is kept: restored to the editor with a notice, or queued. | - | ca/interactive-mode-startup-input | - |
 | T236 | todo | Double Escape in an empty editor opens `/tree`, `/fork` or nothing, by the `doubleEscapeAction` setting. | - | - | documented in settings.md; within 500 ms per source |
 
@@ -294,13 +294,13 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T243 | todo | Every searchable picker selects the best match when the query changes and keeps the selection when only the cursor moves. | - | ca/model-selector, ca/scoped-models-selector, ca/session-selector-selection, ca/oauth-selector, ca/config-selector, ca/settings-submenu, ca/suite/regressions/7209-model-selector-filter-resets-selection | - |
+| T243 | todo | Every searchable picker selects the best match when the query changes and keeps the selection when only the cursor moves. | - | ca/model-selector, ca/scoped-models-selector, ca/session-selector-selection, ca/oauth-selector, ca/config-selector, ca/settings-submenu, ca/suite/regressions/7209-model-selector-filter-resets-selection | The session list does: serum/session_picker_tests "the session list keeps the selection when the cursor moves and takes the best match when the search changes" |
 | T244 | todo | Selectors keep a check mark on the current value while another row is highlighted. | - | ca/model-selector, ca/thinking-selector, ca/settings-selector, ca/trust-selector | - |
 | T245 | todo | The model selector shows labels and differing names, ranks results, and has All and Scoped tabs. | - | ca/model-selector, ca/model-search, ca/suite/regressions/7209-model-selector-filter-resets-selection, ca/suite/regressions/3217-scoped-model-order | - |
 | T246 | todo | The model selector shows cached models at once, keeps the selection when the refresh lands, and lists catalogs that failed. | - | ca/model-selector, ca/model-catalog-refresh | - |
 | T247 | todo | The scoped-models screen shows unavailable enabled models so they can be removed. | - | ca/suite/regressions/6949-unavailable-scoped-model, ca/scoped-models-selector | - |
-| T248 | todo | Session search supports plain fuzzy words, `"exact phrase"` and `re:<regex>`; an invalid regex returns nothing. | - | ca/session-selector-search | - |
-| T249 | todo | The session picker threads forked sessions under their parents and sorts threads by latest activity. | - | ca/session-selector-path-delete | - |
+| T248 | matched | Session search supports plain fuzzy words, `"exact phrase"` and `re:<regex>`; an invalid regex returns nothing. | - | ca/session-selector-search | serum/session_picker_tests "the session search takes words, phrases and patterns" and "letters found in order score as in Pi" |
+| T249 | matched | The session picker threads forked sessions under their parents and sorts threads by latest activity. | - | ca/session-selector-path-delete | serum/session_picker_tests "the session list threads forks and sorts threads by their latest activity" |
 | T250 | todo | Resuming a session whose folder is gone offers to fork it into, or continue it from, the current folder. | - | ca/interactive-mode-resume-missing-cwd | - |
 | T251 | matched | The tree screen starts at the nearest visible ancestor of the current point, searches by typing, and resets folds on search or filter change. | - | ca/tree-selector | - |
 | T252 | todo | Navigating the tree to a user message puts its text back in the editor; navigation is refused during compaction and aborts an active response first. | - | ca/interactive-mode-tree-navigation, ca/agent-session-tree-navigation, ca/suite/regressions/9178-tree-during-compaction | Prompt restoration works. The picker is available between responses. |

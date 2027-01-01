@@ -33,10 +33,11 @@ fn check_kind(name: str, kind: str, api: str) fails { NoSuchModel } {
 
 /// The entries of one provider for decision and image models. They need an API and an address of their own, unless they
 /// stand in for a model that has them.
-fn check_media(id: str, settings: std.json.Value) fails { NoSuchModel } {
+fn check_media(id: str, settings: std.json.Value, whole: std.json.Value = std.json.Value.Null) fails { NoSuchModel } {
     for kind in [serum.ai.DECISIONS, serum.ai.PICTURES] {
         // The id and the API of each model so far. Those of this file count as well.
         let known = serum.ai.media_models().filter({ model => model.provider == id && model.kind == kind }).map { model => (model.id.clone(), model.api.clone()) }
+        if !whole.is_null() { known = entries_of(whole, kind).map { entry => (serum.ai.field_text(entry, "id") ?? "", serum.ai.field_text(entry, "api") ?? "") } }
         for entry in entries_of(settings, kind) {
             let name = serum.ai.field_text(entry, "id") ?? ""
             let before = known.filter { one => one.0 == name }
@@ -169,8 +170,9 @@ fn ModelsFile.media(file: ModelsFile, found: Vec<serum.ai.MediaModel> = []) -> V
     for id in ids {
         let (settings, brought) = (file.written_for(id), file.brought_for(id))
         let own: Vec<std.json.Value> = []
+        if is_whole(brought) { own = brought_media(id, with_plain_headers(brought), []).map { entry => media_at(entry, settings) } }
         for model in listed {
-            if model.provider == id { own.push(if id == LLAMA { with_decision_compat(model.entry, settings) } else { media_at(model.entry, settings) }) }
+            if model.provider == id && !is_whole(brought) { own.push(if id == LLAMA { with_decision_compat(model.entry, settings) } else { media_at(model.entry, settings) }) }
         }
         for kind in [serum.ai.DECISIONS, serum.ai.PICTURES] {
             for entry in entries_of(settings, kind) {
@@ -179,7 +181,9 @@ fn ModelsFile.media(file: ModelsFile, found: Vec<serum.ai.MediaModel> = []) -> V
                 if at < own.len() { own[at] = made } else { own.push(made) }
             }
         }
-        if brought.get_view("models").is_some() {
+        if is_whole(brought) {
+            // The file's own went over it.
+        } else if brought.get_view("models").is_some() {
             own = brought_media(id, brought, own)
         } else if !brought.is_null() {
             own = own.map { entry => media_at(entry, serum.mcp.with_member(brought, "compat", .None)) }
@@ -239,6 +243,7 @@ fn ModelsFile.is_ready_for(file: ModelsFile, model: serum.ai.MediaModel) -> bool
         return !file.llama_address_of(model).is_empty()
     }
     let stored = file.stored.of(model.provider)
+    if stored.is_settled { return true }
     // A ChatGPT plan has no models that decide.
     if !stored.trouble.is_empty() || stored.is_account && model.provider == CHATGPT && model.kind == serum.ai.DECISIONS {
         return false
@@ -288,11 +293,70 @@ fn ModelsFile.way_to(file: ModelsFile, model: serum.ai.MediaModel, for_all: bool
             fail NoWay { why: "The saved key of ${model.provider} was not meant for ${there.base_url}. Log in again with serum auth login ${model.provider}." }
         }
         let own = file.settings_for_id(model.provider, if for_all { "" } else { model.id }, model.kind, std.sys.Env.vars())
-        let usual = if !own.key.is_empty() { "" } else if model.provider == LLAMA { llama_key(there.base_url).key } else { provider_key(model.provider).key }
+        if !stored.told_address.is_empty() { there.base_url = stored.told_address.clone() }
+        for (name, value) in stored.told_headers {
+            if !own.headers.any({ one => std.text.eq_ignore_ascii_case(one.0, name) }) { own.headers.push((name.clone(), as_written(value))) }
+        }
+        let usual = if !own.key.is_empty() || stored.is_settled { "" } else if model.provider == LLAMA { llama_key(there.base_url).key } else { provider_key(model.provider).key }
         let filled = own.filled(usual, if for_all { [] } else { model.headers }, .Some(run)) catch {
             serum.mcp.Unfilled { why } => fail NoWay { why, stop: if run.is_cancelled() { serum.ai.StopReason.Aborted } else { serum.ai.StopReason.Error } },
         }
         WayTo { model: there, filled, given }
+    }
+}
+
+/// Whether the extension that registered the model's provider asks it, and not Serum (pi `images` and `classifiers`).
+fn ModelsFile.has_own_maker(file: ModelsFile, model: serum.ai.MediaModel) -> bool {
+    let own = member_of(member_of(file.brought_for(model.provider), "ownMedia"), model.kind)
+    serum.ai.litellm_list_items(own).any { api => api.as_str() == .Some(model.api.clone()) }
+}
+
+/// Has that extension ask `model`, with the key and headers that Serum would send.
+fn ModelsFile.make_media(file: ModelsFile, extensions: serum.extensions.Extensions, model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult needs { serum.extensions.Engine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    if model.kind == serum.ai.DECISIONS && !model.reads_images && (context.get("images") ?? std.json.Value.Null).len() > 0 {
+        return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("Model ${model.provider}/${model.id} does not accept image input") }
+    }
+    let way = file.way_to(model, false, run) catch {
+        NoWay { why, stop } => return serum.ai.MediaResult { stop, error: .Some(why) },
+    }
+    let (told, there) = (Obj {}, way.model)
+    if !way.filled.key.is_empty() { told.set("apiKey", json_string(way.filled.key)) }
+    if !way.filled.headers.is_empty() { told.set("headers", headers_json(way.filled.headers)) }
+    let settings = file.stored.of(model.provider).settings
+    if is_whole(file.brought_for(model.provider)) && !settings.is_empty() { told.set("env", headers_json(settings)) }
+    if options.session_id is .Some(id) { told.set("sessionId", json_string(id)) }
+    if options.temperature is .Some(heat) { told.set("temperature", json_float(heat)) }
+    if options.aspect_ratio is .Some(ratio) { told.set("aspectRatio", json_string(ratio)) }
+    if options.size is .Some(size) { told.set("size", json_string(size)) }
+    if options.max_retries is .Some(often) { told.set("maxRetries", json_number(often)) }
+    told.set("maxRetryDelayMs", json_number(options.max_retry_delay_ms))
+    let ask = Obj {}
+    ask.set("model", serum.mcp.with_member(serum.mcp.with_member(there.entry, "baseUrl", .Some(std.json.Value.Str { value: there.base_url.clone() })), "headers", .None).encode())
+    ask.set("context", context.encode())
+    ask.set("options", told.text())
+    ask.set("registration", file.registration_of(model.provider))
+    let heard = extensions.make(ask.text(), .Some(run))
+    let result = heard.value.get("result") ?? std.json.Value.Null
+    if heard.failed.is_some() || result.is_null() {
+        let why = heard.failed ?? saved_text(heard.value, "why")
+        return serum.ai.MediaResult { stop: if run.is_cancelled() { serum.ai.StopReason.Aborted } else { serum.ai.StopReason.Error }, error: .Some(why) }
+    }
+    made_result(result)
+}
+
+/// The extension's own result, as JSON.
+fn made_result(result: std.json.Value) -> serum.ai.MediaResult {
+    serum.ai.MediaResult {
+        stop: match saved_text(result, "stopReason") {
+            "stop" => serum.ai.StopReason.Stop,
+            "aborted" => serum.ai.StopReason.Aborted,
+            _ => serum.ai.StopReason.Error,
+        },
+        error: serum.ai.field_text(result, "errorMessage"),
+        answers: result.get("answers") ?? serum.ai.litellm_empty_object(),
+        output: saved_items(result, "output"),
+        usage: saved_field(result, "usage").map { move usage => saved_usage(usage) },
+        response_id: serum.ai.field_text(result, "responseId"),
     }
 }
 

@@ -20,29 +20,54 @@ it acts. There is no built-in sandbox.
 - To let it look and not touch, take away the tools that change things:
 
 ```sh
-serum run --tools read,grep,find,ls "how does the login flow work?"
+serum -p --tools read,grep,find,ls "how does the login flow work?"
 ```
 
 [SECURITY.md](../SECURITY.md) has the full trust model.
 
-## ask for something
+## just type it
 
 ```sh
-serum run "find the failing test and fix it"
+cd your-project
+serum
 ```
 
-the reply streams to your terminal. if the model reaches for a tool, serum runs it, hands back the result
-and lets it carry on until it's done talking.
+that's the chat, in the folder you're in. if you already know what you want, say it right away:
+
+```sh
+serum "find the failing test and fix it"
+serum @notes.md @screenshot.png "make the page look like this"
+serum "find the failing test" "now fix it"
+```
+
+`@` puts a file or picture in front of the first message. every further message waits for the answer to the one before.
+a message that starts with a dash goes after `--`.
+
+0.1.0 doesn't know this yet. there it's `serum chat` and `serum run "..."`, and both still work.
+
+## ask for something and get out
+
+```sh
+serum -p "find the failing test and fix it"
+```
+
+the reply streams to your terminal and you get your prompt back. if the model reaches for a tool, serum -ps it, hands
+back the result and lets it carry on until it's done talking. in a pipe you don't need the `-p`, and what comes in goes
+in front of your message:
+
+```sh
+git diff | serum "anything here I'll regret?"
+```
 
 two things that surprise people:
 
 - **the tools work quietly.** plain text mode shows what the model says, not what it runs. use
-  `serum chat` or `--mode json` when you want to see its hands.
-- **a run doesn't know about the last one unless you ask.** each is saved, but a plain `serum run` starts
+  the chat or `--mode json` when you want to see its hands.
+- **a run doesn't know about the last one unless you ask.** each is saved, but a plain `serum -p` starts
   fresh. add `-c` to go on where you left off in this folder:
 
 ```sh
-serum run -c "now do the same for the other file"
+serum -p -c "now do the same for the other file"
 ```
 
 a conversation can go on for as long as you like. when it's nearly too long for the model, serum sums up the
@@ -55,9 +80,9 @@ it's finished. "fix the bug" is a wish.
 ## watch it work
 
 ```sh
-serum chat
+serum
 # Or send a prompt immediately:
-serum chat "find the failing test and fix it"
+serum "find the failing test and fix it"
 ```
 
 Enter sends the prompt. Alt+Enter, or Enter after a trailing backslash, adds a line.
@@ -72,13 +97,31 @@ the draft. Press Ctrl+C twice within half a second to close.
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 
-Sessions are saved by default. Use `serum chat -c` to resume the latest session in
-this folder, `--session` to open a saved session by path or ID, or `--no-session` to
+Start a prompt with `!` to run a shell command yourself, like `!git status`. The model sees the command
+and its output with your next prompt. With `!!` it doesn't. Esc or Ctrl+C stops the command, and Ctrl+O shows
+all of a long output.
+
+Sessions are saved by default. When you leave, the conversation stays in your terminal, with the command that brings it back.
+With `"fullscreenExitOutput": "resume-hint"` in your settings only the command is printed.
+Use `serum -c` to resume the latest session in this folder, `serum -r` to pick one from a list, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
 Send `/resume` to search this folder's saved conversations. Use the arrow keys
 to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
+
+In that list, and in the one of `serum -r`:
+
+| Key | What it does |
+|---|---|
+| `Tab` | switch between this folder's sessions and those of every folder |
+| `Ctrl+S` | sort by thread, by time, or by best match |
+| `Ctrl+N` | show only sessions with a name |
+| `Ctrl+P` | show where each session is saved |
+| `Ctrl+R` | rename the session (only in `/resume`) |
+| `Ctrl+D` | delete the session, after a yes. It goes to the trash if you have a `trash` command |
+
+Type words to search, `"a phrase"` for exactly that, or `re:` and a regular expression.
 
 `/export` turns the conversation into one HTML page you can open anywhere, offline too, in the colors of
 [the chat's theme](#pick-its-colors). it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
@@ -86,11 +129,13 @@ paths with spaces.
 `/export notes.jsonl` saves just the branch you're on, as a session that `--session` opens again. the folder's own
 session file is off limits.
 
+`serum --export talk.jsonl` does the same for a saved session without opening it. put a path after it to say where.
+
 read it before you share it: the page has your prompts, the files serum read and what commands printed. pictures that
 a message links to on the web load when somebody opens it.
 
-The chat takes the same options as `serum run`, such as `--model`, `--thinking`, `--tools`, `--skill` or
-`--system-prompt`. They hold until you close it, also when you open another session. `serum rpc` takes them too.
+The chat takes the same options as `serum -p`, such as `--model`, `--thinking`, `--tools`, `--skill` or
+`--system-prompt`. They hold until you close it, also when you open another session. `serum --mode rpc` takes them too.
 
 The model comes from `--model`, `LITELLM_MODEL` or the provider default. Between answers,
 send `/model provider/id` to switch models in the same conversation. A thinking
@@ -220,19 +265,19 @@ your own is a JSON file in `~/.serum/agent/themes`, written like
 inside. a [trusted project](#trust-a-project) can bring some in `.serum/themes`, and they win over yours. a file that isn't a
 theme is named when the chat opens, and a theme that isn't there makes it `system`.
 
-`serum chat --use-theme light` is for one time, and nothing is saved.
+`serum --use-theme light` is for one time, and nothing is saved.
 
 ## trust a project
 
 a project can bring its own `.serum` folder, with `settings.json`, `mcp.json`, `skills`, `prompts`, `SYSTEM.md` and
-`APPEND_SYSTEM.md`, and skills in `.agents/skills`. these can start programs and tell the model what to do. so `serum chat` asks before it
+`APPEND_SYSTEM.md`, and skills in `.agents/skills`. these can start programs and tell the model what to do. so the chat asks before it
 uses them, and keeps your answer in `~/.serum/agent/trust.json`. an answer counts for the folders below it too.
 
-`serum run` and `serum rpc` never ask. without an answer they leave the project's files out. for one run, you decide:
+`serum -p` and `serum --mode rpc` never ask. without an answer they leave the project's files out. for one run, you decide:
 
 ```sh
-serum run --approve "what does this repo do?"
-serum run --no-approve "what does this repo do?"
+serum -p --approve "what does this repo do?"
+serum -p --no-approve "what does this repo do?"
 ```
 
 `defaultProjectTrust` in your own `settings.json` is for projects without an answer: `"ask"`, `"always"` or `"never"`.
@@ -258,8 +303,8 @@ instructions, and it has your `bash`. `--no-context-files` leaves them all out.
 you can change serum's own prompt too:
 
 ```sh
-serum run --append-system-prompt "Answer in French." "what does this repo do?"
-serum run --system-prompt reviewer.md "look at the last commit"
+serum -p --append-system-prompt "Answer in French." "what does this repo do?"
+serum -p --system-prompt reviewer.md "look at the last commit"
 ```
 
 both take text or a file. `~/.serum/agent/SYSTEM.md` and `~/.serum/agent/APPEND_SYSTEM.md` do the same for every
@@ -285,7 +330,7 @@ the model only sees the name and the description, and reads the rest when a task
 description does the work. say when to use it. to skip the guessing, name it:
 
 ```sh
-serum run "/skill:house-style write one for the last change"
+serum -p "/skill:house-style write one for the last change"
 ```
 
 skills in `~/.agents/skills`, which other agents use too, work as well.
@@ -297,7 +342,7 @@ Read $1 and answer with only the number of words in it.
 ```
 
 ```sh
-serum run "/words notes.txt"
+serum -p "/words notes.txt"
 ```
 
 `$1` is the first word after the name, `$@` is all of them, and `${2:-something}` has a fallback.
@@ -328,10 +373,10 @@ export default function (pi) {
 ```
 
 ```sh
-serum run -e dice.ts "roll a d20 for me"
+serum -p -e dice.ts "roll a d20 for me"
 ```
 
-`serum chat -e dice.ts` has it too. to have it every time, put it in `~/.serum/agent/extensions`, or in a project's
+`serum -e dice.ts` has it too. to have it every time, put it in `~/.serum/agent/extensions`, or in a project's
 `.serum/extensions` once you trust that project. there, what an extension prints with `console.log` shows up in the conversation,
 and the model doesn't see it. if one gets stuck, Ctrl+C cancels it, and a second Ctrl+C leaves the chat.
 
@@ -365,6 +410,19 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
+
+`user_bash` gets the shell commands that you run yourself, with `!` in the chat or over RPC. Say what came of it, run it somewhere else, or return nothing
+and it runs here:
+
+```ts
+pi.on("user_bash", ({ command }) => {
+  if (command === "deploy") return { result: { output: "not on a friday", exitCode: 1, cancelled: false, truncated: false } };
+  return { operations: { exec: (line, cwd, { onData, signal }) => onTheServer(line, { onData, signal }) } };
+});
+```
+
+`exec` passes output on with `onData` and returns `{ exitCode }`. if the handler breaks, or returns something else, the command
+doesn't run.
 
 you can also switch tools at any other time, even from inside a tool:
 
@@ -518,7 +576,7 @@ pi.on("resources_discover", () => ({
 }));
 ```
 
-in `serum chat` it hears of a new model, and can keep you from leaving a conversation:
+in the chat it hears of a new model, and can keep you from leaving a conversation:
 
 ```ts
 pi.on("model_select", (event) => console.log(`now talking to ${event.model.id}`));
@@ -577,7 +635,7 @@ to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `c
 const { stdout } = await pi.exec("git", ["status", "--short"], { timeout: 5000 });
 ```
 
-and this gives you a command. type `serum run "/review main" -e review.ts`:
+and this gives you a command. type `serum -p "/review main" -e review.ts`:
 
 ```ts
 pi.registerCommand("review", {
@@ -621,7 +679,7 @@ pi.registerCommand("fix", {
 ```
 
 `ctx.isIdle()` says whether anything is being answered or summed up. `ctx.abort()` stops that, and `ctx.shutdown()` ends the
-chat or `serum rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message
+chat or `serum --mode rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message
 before the next request, and `"followUp"` after the last answer. `ctx.hasPendingMessages()` says whether one still waits.
 `await pi.setModel(ctx.modelRegistry.find("provider", "id"))` goes on with another model, or gives `false` when it has no key.
 `pi.setThinkingLevel("high")` picks how hard it thinks, or the nearest the model can. both count from the next request, also
@@ -643,7 +701,7 @@ count in the session's totals.
 see. add `{ triggerTurn: true }` to have it answered.
 
 `setTimeout`, `setInterval`, `AbortController` and `console.log` work too. timers also go on while the model answers and while the
-chat waits for you. with `serum run`, what you log goes to stderr, so it never
+chat waits for you. with `serum -p`, what you log goes to stderr, so it never
 ends up in the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
 its other modules.
 
@@ -695,9 +753,9 @@ what that finds itself. what it found stays in the conversation, also when you c
 
 ```sh
 serum mcp list                                  # what each server offers, and what's wrong with it
-serum run "find the ticket about the red build"
-serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
-serum run --no-mcp "no servers at all"
+serum -p "find the ticket about the red build"
+serum -p --exclude-tools 'mcp__tickets__*' "no tickets today"
+serum -p --no-mcp "no servers at all"
 ```
 
 a server may change its tools while you talk. the model has the new ones from its next request on.
@@ -821,7 +879,7 @@ says where. don't print its `data`, nobody can read that.
 ## choose how hard it thinks
 
 ```sh
-serum run --thinking high "why does this deadlock?"
+serum -p --thinking high "why does this deadlock?"
 ```
 
 the levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. what it was thinking goes to
@@ -833,7 +891,7 @@ model itself.
 the reply is on stdout. thinking, warnings and errors are on stderr. so this does what you'd hope:
 
 ```sh
-serum run --tools read "write release notes from CHANGELOG.md" > notes.md
+serum -p --tools read "write release notes from CHANGELOG.md" > notes.md
 ```
 
 the prompt has to be an argument. serum doesn't read one from stdin.
@@ -849,7 +907,7 @@ the prompt has to be an argument. serum doesn't read one from stdin.
 
 ### a page of it
 
-`serum rpc` takes `export_html`, and `outputPath` if you care where it goes:
+`serum --mode rpc` takes `export_html`, and `outputPath` if you care where it goes:
 
 ```json
 {"id":1,"type":"export_html","outputPath":"talk.html"}
@@ -885,6 +943,16 @@ look at the conversation whenever you like. these are answered at once, also whi
 | `get_last_assistant_text` | the last reply |
 | `get_commands` | what can be typed after a slash: commands of extensions, prompt files and skills, and where each is from |
 
+`bash` runs a shell command for you, at once, whatever else goes on:
+
+```json
+{"id":4,"type":"bash","command":"git status --short"}
+```
+
+what it prints arrives as `bash_execution_update` events, with the `id` of your request. the reply has all of it, or the end when
+it's long and a file with the rest, and the exit code. the model sees the command with your next prompt, unless you say
+`"excludeFromContext": true`. `abort_bash` stops every command that is running. `abort` leaves them alone.
+
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
 
@@ -907,7 +975,7 @@ when something goes wrong in an extension, that's an event of its own, and the c
 ### every event, as JSON
 
 ```sh
-serum run --mode json "how many files are here?"
+serum --mode json "how many files are here?"
 ```
 
 one JSON object per line, in Pi's format, so tools written for Pi's stream have a head start. here's the
@@ -920,7 +988,7 @@ part text mode doesn't show you:
 with [`jq`](https://jqlang.org), that's a log of every tool it used:
 
 ```sh
-serum run --mode json "tidy up the imports" |
+serum --mode json "tidy up the imports" |
   jq -c 'select(.type == "tool_execution_start") | [.toolName, .args]'
 ```
 
@@ -933,7 +1001,7 @@ serum update
 gets the newest [release](https://github.com/sourceblender/serum/releases), checks it, runs it once, and then switches. if any of
 that fails you keep the one you have. a chat that's open carries on with the old one until you leave it.
 
-`serum chat` asks GitHub for the newest version when it opens, and says so when you're behind. `SERUM_SKIP_VERSION_CHECK=1`
+the chat asks GitHub for the newest version when it opens, and says so when you're behind. `SERUM_SKIP_VERSION_CHECK=1`
 stops that, and `SERUM_OFFLINE=1` stops `serum update` too. a serum you built from source never looks: pull and build again.
 
 releases live in `~/.serum/agent/install`, with a link to `serum` in a folder on your `PATH`. to get a certain version, or to
