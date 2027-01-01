@@ -102,8 +102,8 @@ See [README.md](README.md) for how to read and update a row.
 | T82 | todo | `tui.altScreen.halfPageDown` (unbound) scrolls the transcript down half a page. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
 | T83 | todo | `tui.altScreen.lineUp` (unbound) scrolls the transcript up one line. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
 | T84 | todo | `tui.altScreen.lineDown` (unbound) scrolls the transcript down one line. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
-| T85 | todo | `tui.altScreen.previousPrompt` (`ctrl+shift+up`, `ctrl+up`; only `ctrl+up` on Windows and WSL) jumps to the previous marked message. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/keybindings | messages are marked with OSC 133 zones |
-| T86 | todo | `tui.altScreen.nextPrompt` (`ctrl+shift+down`, `ctrl+down`; only `ctrl+down` on Windows and WSL) jumps to the next marked message. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/keybindings | messages are marked with OSC 133 zones |
+| T85 | matched | `tui.altScreen.previousPrompt` (`ctrl+shift+up`, `ctrl+up`; only `ctrl+up` on Windows and WSL) jumps to the previous marked message. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/keybindings | `transcript_prompts_tests.blood` mirrors Pi OSC 133 jumps. Internal row offsets mark visible user messages and replies without tool calls. |
+| T86 | matched | `tui.altScreen.nextPrompt` (`ctrl+shift+down`, `ctrl+down`; only `ctrl+down` on Windows and WSL) jumps to the next marked message. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/keybindings | `transcript_prompts_tests.blood` mirrors Pi OSC 133 jumps. Internal row offsets mark visible user messages and replies without tool calls. |
 | T87 | todo | `tui.altScreen.search` (`ctrl+shift+f`; `ctrl+f` on Windows and WSL) opens or closes search over the rendered transcript. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings, ca/keybindings | fullscreen only |
 | T88 | todo | `tui.altScreen.searchNext` (`enter`, `ctrl+g`) selects the next match while searching. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
 | T89 | todo | `tui.altScreen.searchPrevious` (`shift+enter`, `ctrl+shift+g`) selects the previous match while searching. | keybindings.md:47 | tui/tui-alt-screen, tui/keybindings | fullscreen only |
@@ -162,7 +162,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T140 | todo | While an overlay, open autocomplete or a scrollable list has focus, scroll and prompt-jump keys go to it instead of the transcript; search keys keep working. | keybindings.md:47 | tui/tui-alt-screen, ca/mcp-manager-view | - |
+| T140 | todo | While an overlay, open autocomplete or a scrollable list has focus, scroll and prompt-jump keys go to it instead of the transcript; search keys keep working. | keybindings.md:47 | tui/tui-alt-screen, ca/mcp-manager-view | Autocomplete takes page keys and defers transcript jumps in `transcript_prompts_tests.blood`. Search routing still pending. |
 | T141 | todo | Fullscreen is the default screen mode; `tuiMode` "regular" (or `--tui-mode regular`) uses the terminal's own scrollback. | windows.md:100 | ca/settings-manager, ca/interactive-tui, ca/args | unsupported values fall back to fullscreen |
 | T142 | todo | The screen mode can be switched while Pi runs without losing content or focus. | - | ca/interactive-tui | - |
 | T143 | todo | The transcript scrolls while the editor and footer stay fixed; it follows new output only while at the end. | - | tui/tui-alt-screen, tui/layout | README: packages/tui/README.md Rendering modes |
@@ -351,7 +351,7 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T279 | todo | Thinking shows inline or as one hidden label, and single runs can be collapsed. | - | ca/assistant-message | - |
-| T280 | todo | User messages and assistant replies without tool calls carry OSC 133 zone markers for prompt jumping. | - | ca/assistant-message, ca/user-message, tui/tui-render, tui/tui-alt-screen | markers are not written to the terminal itself by the renderer |
+| T280 | matched | User messages and assistant replies without tool calls carry OSC 133 zone markers for prompt jumping. | - | ca/assistant-message, ca/user-message, tui/tui-render, tui/tui-alt-screen | `transcript_prompts_tests.blood` mirrors Pi OSC 133 jumps. Internal row offsets mark visible user messages and replies without tool calls. |
 | T281 | todo | `outputPad` sets 0 or 1 column of horizontal padding on all transcript blocks. | - | ca/output-pad, ca/assistant-message, ca/settings-manager | default 1 |
 | T282 | todo | A reply cut off by the output limit shows a neutral truncation note. | - | ca/assistant-message | - |
 | T283 | todo | Tool results are collapsed to a preview until expanded; tools without a renderer show arguments and text. | tui.md:180 | ca/tool-execution-component | Bash command and read, write, and edit paths appear on live and restored tool rows. Collapsing and other argument displays are pending. |
