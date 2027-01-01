@@ -190,7 +190,8 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
     }
 
     for problem in models_file_of(with_providers(LiteLLMConfig {}, loaded.extensions)).troubles() {
-        warnings.push(problem.clone())
+        // Why there is no model may have said it already.
+        if !warnings.any({ said => said.contains(problem) }) { warnings.push(problem.clone()) }
     }
 
     warnings.append_cloned(opening.warnings)
@@ -776,7 +777,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
         let answers: std.sync.Channel<Option<Vec<serum.ai.Message>>> = std.sync.Channel.unbounded()
         // After a turn the loop asks for the conversation before it goes on, and extensions make it ask more.
         // Messages of extensions that the loop doesn't know of, because they wait for no reply.
-        let quiet = false
+        let (quiet, edited) = (false, false)
         // Something may come in beside the answer.
         let listens = extensions.are_there() || interrupt.typed.is_some()
         let between_turns = false
@@ -866,6 +867,16 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                             }
                             let _ = answers.try_send(if quiet { .Some(said.clone()) } else { shorter })
                             quiet = false
+                        }
+                        LoopAsk.Ended { event } => {
+                            let end = t.boundary("turn_end", event, mut interrupt)
+                            if end.is_changed {
+                                said = model_messages(t.record.session.context().messages)
+                                quiet = true
+                                edited = true
+                                t.count()
+                            }
+                            let _ = answers.try_send(if end.goes_on { .Some([]) } else { .None })
                         }
                         LoopAsk.CaughtUp => {
                             t.record.share(t.extensions, mut interrupt)
@@ -991,10 +1002,25 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                 if prompts.is_empty() {
                     prompts = t.next_queued(true)
                 }
-                if prompts.is_empty() {
-                    break
-                }
                 started = false
+                if prompts.is_empty() {
+                    if !t.extensions.hears("agent_before_settle") { break }
+                    let end = t.boundary("agent_before_settle", "{\"type\":\"agent_before_settle\"}", mut interrupt)
+                    let _ = t.record.put_waiting()
+                    if interrupt.stopped || !end.can_go_on { break }
+                    let messages = model_messages(t.record.session.context().messages)
+                    if !messages.is_empty() && messages[messages.len() - 1] is serum.ai.Message.Assistant(_) {
+                        // What waits begins the next run.
+                        prompts = t.next_queued(false)
+                        began_by_steering = !prompts.is_empty()
+                        if prompts.is_empty() { prompts = t.next_queued(true) }
+                        if prompts.is_empty() { break }
+                    } else {
+                        // Something else is there to answer, and what waits comes into that run.
+                        if !end.goes_on && t.record.waiting.steering.is_empty() && t.record.waiting.follow_ups.is_empty() { break }
+                        started = true
+                    }
+                }
             }
             if ask_again && last_finished(finished) is .Some(failed) {
                 chosen.with_mutex { mut choices => choices.failed = .Some(failed.clone()) }
@@ -1004,13 +1030,14 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
             continue
         }
         // The model isn't shown the failed reply. A message of an extension may have come after it.
-        let .Some(failed) = take_last_reply(mut transcript) else { break }
+        let .Some(failed) = last_finished(finished) else { break }
         chosen.with_mutex { mut choices => choices.failed = .Some(failed.clone()) }
         finished.clear()
         Show.show(TalkEvent.RetryStart { retry: again.clone(), spoke: failed is serum.ai.Message.Assistant(reply) && says_something(reply) })
-        if t.record.hide_reply() is .Some(entry) {
-            Show.show(TalkEvent.EntryAdded { entry })
-        }
+        if t.record.hide_reply() is .Some(entry) { Show.show(TalkEvent.EntryAdded { entry }) }
+        // An extension may have changed what came before it, or taken the reply out already. Otherwise the session isn't asked:
+        // it lacks what couldn't be saved.
+        if edited { transcript = model_messages(t.record.session.context().messages) } else { let _ = take_last_reply(mut transcript) }
         t.lend(mut interrupt)
         let waited = t.record.waited(again.delay_ms, false, t.extensions, mut interrupt)
         t.reclaim(mut interrupt)
