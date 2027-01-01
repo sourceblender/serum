@@ -170,7 +170,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | W111 | matched | Messages sent while the agent works can be queued as steering (delivered after the current tool calls) or follow-up (delivered when the agent would stop) | extensions.md:1651 | ca/suite/agent-session-queue, agent/agent, ca/agent-session-concurrent | Pi 1.12.0 and Serum side by side in 27 conversations: the model is asked the same in each. serum/queued_tests. Over RPC; the keys for it in the chat are C18 and C19 |
 | W112 | matched | Steering and follow-up queues each deliver one message at a time by default, or all at once | - | agent/agent, ca/suite/agent-session-queue | "messages that wait go one by one, or all at once"; by `steeringMode` and `followUpMode` |
-| W113 | todo | Queued messages can be listed and cleared, and clearing returns their text | - | ca/suite/agent-session-queue, agent/agent | - |
+| W113 | matched | Queued messages can be listed and cleared, and clearing returns their text | - | ca/suite/agent-session-queue, agent/agent | As C206 and C257: serum/queued_tests "what waits in the queue goes into the run that is going on, and can be taken back" |
 | W114 | matched | Queued messages keep their attached images | - | ca/agent-session-queued-images | Pi 1.12.0 and Serum side by side, also for the same text twice: serum/queued_tests, `RPC: a prompt can have images` |
 | W115 | matched | A prompt template or skill command queued during a run is expanded; an extension command cannot be queued | - | ca/suite/agent-session-queue, ca/suite/agent-session-prompt | Pi 1.12.0 and Serum side by side over RPC. serum/rpc_beside_tests 'templates and skills are filled in, also in the queue', serum/queued_tests 'handled by an extension, and a command' |
 | W116 | matched | A slash command that an extension queues as a follow-up is sent as plain text, not run | - | ca/suite/regressions/2023-queued-slash-command-followup | Pi 1.12.0 and Serum side by side over RPC: a command, a template and an unknown one. serum/queued_tests 'a command from an extension' |
@@ -192,7 +192,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W125 | todo | Session statistics count messages, tool calls, tokens and cost, including compaction and extension usage | sessions.md:5, session-format.md:113 | ca/agent-session-stats, ca/usage-totals, ca/suite/agent-session-extension-usage | - |
+| W125 | matched | Session statistics count messages, tool calls, tokens and cost, including compaction and extension usage | sessions.md:5, session-format.md:113 | ca/agent-session-stats, ca/usage-totals, ca/suite/agent-session-extension-usage | As W137: sessions/session_tests "totals: sessions are counted as pi counts them", serum/usage_tests, serum/footer_tests |
 | W126 | todo | Pi can keep the provider prompt cache warm while idle with small paid requests, recorded as usage | session-format.md:113 | ca/cache-warmer | provider-dependent; `cacheWarming` defaults to `idle` |
 
 ## Sessions
@@ -216,7 +216,7 @@ See [README.md](README.md) for how to read and update a row.
 | W141 | matched | Sessions can be deleted in the picker after confirmation, using the `trash` command when available | sessions.md:5, session-format.md:16 | ca/session-selector-path-delete | serum/session_picker_tests "the session list goes to every folder, renames and deletes" |
 | W142 | todo | The picker keeps its selection as sessions load | - | ca/session-selector-selection | Sessions are read in one go, so the list waits for them |
 | W143 | todo | The picker orders sessions by the last user or assistant message, not file modification time | - | ca/session-info-modified-timestamp | - |
-| W144 | todo | On exit Pi prints the command that resumes the session | - | ca/format-resume-command | repeats restriction flags |
+| W144 | matched | On exit Pi prints the command that resumes the session | - | ca/format-resume-command | As C117: serum/terminal_resume. Flags are left out there, as in pi (T354) |
 | W145 | different | `/export` writes the session as HTML or JSONL | sessions.md:72 | ca/export-jsonl-share, ca/export-html-system-messages | As C36: `serum/export_page_tests.blood`. It won't write over the open session's own file, which pi does |
 | W146 | matched | HTML exports show system messages, skills, tool output with colours and links, and total cost | sessions.md:72 | ca/export-html-system-messages, ca/export-html-skill-block, ca/export-html-ansi-links, ca/export-html-whitespace, ca/export-html-cost, ca/export-html-cjk, ca/suite/regressions/10285-mcp-tool-renderers | `serum/export_page_tests.blood`, `serum/export_ansi_tests.blood`, as in C39 to C47 |
 | W147 | matched | HTML exports escape session text and allow only safe link and image schemes | - | ca/export-html-xss, ca/export-html-embedded-scripts | `serum/export_page_tests.blood` "nothing that was said becomes part of the page", "only links with schemes that are fine stay links" |
@@ -248,15 +248,15 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W166 | todo | `/tree` shows the session as a tree and moves to any earlier entry in the same file | sessions.md:36, session-format.md:209 | ca/tree-selector, ca/agent-session-tree-navigation, ca/session-manager/tree-traversal | - |
+| W166 | matched | `/tree` shows the session as a tree and moves to any earlier entry in the same file | sessions.md:36, session-format.md:209 | ca/tree-selector, ca/agent-session-tree-navigation, ca/session-manager/tree-traversal | As T13 and T251: sessions/session_tests "the tree has the current branch first, and each branch under where it starts", "going back starts a branch" |
 | W167 | todo | Selecting a user message in `/tree` puts its text back in the editor; selecting anything else continues after it with an empty editor | sessions.md:36 | ca/agent-session-tree-navigation, ca/interactive-mode-tree-navigation | - |
-| W168 | todo | Leaving a branch through `/tree` can add a summary of it, with optional custom instructions | sessions.md:36, compaction.md:169 | ca/agent-session-tree-navigation, ca/suite/regressions/12576-tree-summary-selected-user-message | - |
+| W168 | matched | Leaving a branch through `/tree` can add a summary of it, with optional custom instructions | sessions.md:36, compaction.md:169 | ca/agent-session-tree-navigation, ca/suite/regressions/12576-tree-summary-selected-user-message | serum/leaving_tests "a branch is summed up when the user goes back", "the user can say what a branch summary is about" |
 | W169 | todo | `/fork` starts a new session from before an earlier user message | sessions.md:36 | ca/agent-session-branching, ca/suite/agent-session-runtime | works in memory with `--no-session` |
 | W170 | todo | `/clone` copies the current branch into a new session | sessions.md:36 | ca/interactive-mode-clone-command, ca/suite/agent-session-runtime | reports when there is nothing to clone |
 | W171 | matched | A forked or cloned session holds only the entries on its branch, keeps their labels and usage, and records its parent session | session-format.md:64, session-format.md:209 | ca/session-manager/tree-traversal, ca/session-manager/labels, ca/session-manager/custom-session-id | `splitting off a branch`, `a fork copies the whole history into the new folder` |
 | W172 | todo | Forking during a tool call in an in-memory session does not carry the aborted turn over | - | ca/suite/regressions/8724-in-memory-fork-active-tool | - |
 | W173 | matched | Forking keeps the compacted context intact when the first kept entry was a label that the fork drops | - | ca/suite/regressions/8989-fork-compaction-label-boundary | `splitting off a branch` |
-| W174 | todo | The tree view filters entries, searches, folds branches and shows labels with optional times | sessions.md:36, session-format.md:189 | ca/tree-selector | keys are in the keybindings lane |
+| W174 | matched | The tree view filters entries, searches, folds branches and shows labels with optional times | sessions.md:36, session-format.md:189 | ca/tree-selector | As T124 to T134: sessions/session_tests "the tree folds a branch and finds entries by their words", "labels" |
 | W175 | todo | In interactive mode, choosing a tree entry while a response is streaming stops the response, then moves | - | ca/interactive-mode-tree-navigation | - |
 | W176 | todo | The SDK call that moves in the tree is refused while a response is streaming | - | ca/suite/regressions/tree-during-streaming | - |
 | W177 | todo | Tree navigation is refused while compaction runs, and prompts are refused while a branch summary runs | - | ca/suite/regressions/9178-tree-during-compaction, ca/suite/regressions/9154-prompt-during-tree-navigation | - |
@@ -285,7 +285,7 @@ See [README.md](README.md) for how to read and update a row.
 | W195 | matched | `session_info` entries store the display name; the latest one wins | session-format.md:199 | ca/session-manager/session-name | `the name is the last one given` |
 | W196 | matched | The model's context is built from the current leaf to the root, using only the latest compaction plus the entries it kept | session-format.md:224 | ca/session-manager/build-context, ca/compaction, ca/session-context-edit | `a summary replaces what came before the entries that were kept`, `each branch has its own context` |
 | W197 | matched | Session files can be read line by line by outside tools, switching on the `type` field | session-format.md:250 | ca/session-manager/file-operations | `the file appears with the first message and only grows` |
-| W198 | todo | Messages with missing or null content from old files or extensions are repaired on load | - | ca/suite/lax-message-content | - |
+| W198 | matched | Messages with missing or null content from old files or extensions are repaired on load | - | ca/suite/lax-message-content | serum/lax_content_tests "lax content: a session with broken messages goes on as in pi" |
 | W199 | todo | Custom messages sent during tool calls are stored after the turn's tool results, never between a call and its result | - | ca/suite/regressions/8537-custom-message-tool-result-ordering | required by providers |
 
 ## Compaction
@@ -323,7 +323,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W226 | todo | Pi offers a branch summary when `/tree` moves to another branch | compaction.md:171 | ca/agent-session-tree-navigation | `branchSummary.skipPrompt` turns the question off |
+| W226 | matched | Pi offers a branch summary when `/tree` moves to another branch | compaction.md:171 | ca/agent-session-tree-navigation | `branchSummary.skipPrompt` turns the question off. serum/terminal_tree "the tree asks about a summary, unless the settings say not to" |
 | W227 | matched | The summary covers entries from the old position back to the common ancestor, newest first within the token budget | compaction.md:175 | ca/suite/regressions/12576-tree-summary-selected-user-message, ca/branch-summarization | `the latest part of a branch is summed up when not all of it fits`, and 5,960 random trees against pi |
 | W228 | matched | A summarized branch also includes the selected user message, since it leaves the context | - | ca/suite/regressions/12576-tree-summary-selected-user-message | `the user's own message is left too, and can be written again`, and 5,960 random trees against pi |
 | W229 | matched | Extensions can supply the branch summary and its usage | compaction.md:385 | ca/branch-summary-extensions | `extensions: they hear of every move, can stop it, and can write the summary`, compared with pi 1.12.0 |
@@ -366,7 +366,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W254 | todo | Project resources override user resources of the same name | - | ca/resource-loader | Skills and prompt files do: `resources_tests "what a trusted project brings goes before the user's of the same name"`. Themes don't come from a project yet |
+| W254 | matched | Project resources override user resources of the same name | - | ca/resource-loader | serum.resources/resources_tests "what a trusted project brings goes before the user's of the same name"; themes: serum/chat_theme_tests "theme files of a project count only when it's trusted, and win over the user's" |
 | W255 | matched | Project skills, prompts, extensions and settings load only when the project is trusted | skills.md:57, prompt-templates.md:53, extensions.md:123 | ca/resource-loader, ca/project-trust-saved-decision | `trust_tests "a conversation has the project's files only with it"`; `talk_args_tests "extensions come from packages, settings and folders, and a project's only once it's trusted"` |
 | W256 | todo | `/reload` rereads settings, skills, prompts, themes, extensions and context files | extensions.md:1514 | ca/suite/regressions/2753-reload-stale-resource-settings, ca/resource-loader, ca/suite/regressions/3616-settings-inmemory-reload | in-memory SDK settings survive |
 | W257 | todo | Each resource records where it came from: user, project, package or temporary | extensions.md:1789 | ca/source-info, ca/resource-loader | - |
@@ -546,7 +546,7 @@ See [README.md](README.md) for how to read and update a row.
 | W396 | matched | `ctx.ui.editor()` asks for multi-line text | extensions.md:2852 | ca/extension-editor | Serum: `several lines are edited from what the extension gave, and the next question starts fresh` |
 | W397 | different | `ctx.ui.notify()` shows a message without waiting | extensions.md:2852 | ca/suite/regressions/5943-session-start-notify | levels: info, warning, error. Serum: `questions: without a screen nobody is asked, and notices are shown in a chat`. Each notice stays; in pi an `info` one takes the place of the last |
 | W398 | todo | Dialogs can time out with a visible countdown or be closed by a signal, returning no answer or false | extensions.md:2852 | ca/interactive-mode-extension-dialogs | tests cover the signal only. Serum: both work, the countdown is missing |
-| W399 | todo | Dialogs report Pi as blocked on a question, permission or login to the terminal | extensions.md:2852 | ca/interactive-mode-extension-dialogs, ca/startup-ui-program-status | terminal escape OSC 7501 |
+| W399 | matched | Dialogs report Pi as blocked on a question, permission or login to the terminal | extensions.md:2852 | ca/interactive-mode-extension-dialogs, ca/startup-ui-program-status | As T347: serum/program_status_tests "status: the question on the screen, and what is beneath once it's answered", "status: the line has the state, the app, the kind and the message" |
 | W400 | todo | Several dialogs opened at once are stacked and all get answered | - | ca/interactive-mode-extension-dialogs | - |
 | W401 | matched | `ctx.ui.setStatus()` shows a keyed text in the footer | extensions.md:2932 | - | Serum: `status: extensions keep texts at the bottom, by key, until they take them away` |
 | W402 | matched | `ctx.ui.setWorkingMessage()` changes the text shown while the agent works | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
