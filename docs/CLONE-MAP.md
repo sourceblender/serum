@@ -1261,3 +1261,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Compared with Pi's editor and undo-stack tests at `65caf26a5a` and pi-blood's `src/words.blood` and
   `src/editor.blood` at `29ad5c4`. Serum steps by grapheme and splits punctuation from words.
   Dictionary-based segmentation remains open under T231. Windows and WSL shortcuts remain under T68.
+- 2027-01-01 · Chat completion (T1, T30, T71, T228, T237–240). Adapted pi-blood's
+  `src/autocomplete.blood` and `src/words.blood` at `29ad5c4` (MIT) in `packages/serum/completion.blood`.
+  Compared Pi's `autocomplete.test.ts` and `autocomplete-skill-slash.test.ts` at `65caf26a5a`.
+  Serum uses Blood's fuzzy matcher and walk package. The synchronous file search visits at most 4,096
+  entries per query and follows at most 31 additional symlink targets. Deep search parity is still open
+  in T237. The menu uses the commands registered when extensions load. Live registration changes,
+  extension argument providers and the session picker's Tab action remain separate work.

@@ -1,0 +1,295 @@
+/// Adapted from pi-blood src/autocomplete.blood and src/words.blood, 29ad5c4 (MIT).
+namespace serum.completion
+
+const COLLECTED: u64 = 100
+const SHOWN: u64 = 20
+const VISITED: u64 = 4096
+
+pub struct Provider {
+    pub base: str = ".",
+    pub home: str = "",
+    pub commands: Vec<str> = [],
+}
+
+pub struct Item {
+    pub label: str,
+    pub value: str,
+    pub about: str = "",
+    pub trigger: str = "",
+}
+
+pub struct Menu {
+    pub items: Vec<Item> = [],
+    pub prefix: str = "",
+    pub selected: u64 = 0,
+    pub slash: bool = false,
+}
+
+pub fn Provider.suggest(p: Provider, text: str, force: bool) -> Menu needs { std.sys.Fs } {
+    if at_prefix(text) is .Some(prefix) { return Menu { prefix: prefix.clone(), items: p.search(prefix) } }
+    let command = text.trim_start()
+    if command.starts_with("/") && !command.contains(" ") && !command[1..].contains("/") {
+        let matches = p.named(command[1..])
+        if !matches.is_empty() || !force { return Menu { prefix: command.clone(), items: matches, slash: true } }
+    }
+    let prefix = path_prefix(text, force) ?? return Menu {}
+    if !force && prefix.is_empty() { return Menu {} }
+    Menu { prefix: prefix.clone(), items: p.list(prefix) }
+}
+
+fn Provider.named(p: Provider, query: str) -> Vec<Item> {
+    let matcher = fuzzy.Matcher.new(.Insensitive)
+    let needle = std.bytes.of_str(query)
+    let ranked: Vec<(i64, str)> = []
+    for name in p.commands {
+        let bare = if name.starts_with("skill:") { name[6..].clone() } else { name.clone() }
+        let score: i64 = if query.is_empty() { 0 } else {
+            matcher.score_only(needle.view_of(), std.bytes.of_str(bare).view_of()) ??
+                matcher.score_only(needle.view_of(), std.bytes.of_str(name).view_of()) ?? continue
+        }
+        ranked.push((score, name.clone()))
+    }
+    ranked.sort_by({ a, b => b.0.cmp(a.0) })
+    ranked.map { pair => Item { value: pair.1.clone(), label: "/${pair.1}" } }
+}
+fn cjk_punctuation(c: u32) -> bool {
+    (c >= 0x3001 && c <= 0x3003) || (c >= 0x3008 && c <= 0x3011) || (c >= 0x3014 && c <= 0x301f) || c == 0x3030 || c == 0x303d
+        || c == 0x30a0 || c == 0x30fb || (c >= 0xff61 && c <= 0xff65)
+        || c == 0xff0c || c == 0xff0e || c == 0xff1a || c == 0xff1b || c == 0xff01 || c == 0xff1f || c == 0xff08 || c == 0xff09
+        || c == 0xff3b || c == 0xff3d || c == 0xff5b || c == 0xff5d || c == 0x201c || c == 0x201d || c == 0x2018 || c == 0x2019
+        || c == 0x2026 || c == 0x2014
+}
+
+pub fn char_at(s: str, at: u64) -> (u32, u64) {
+    let d = std.text.decode_char(s, at)
+    let c: u32 = d.c
+    (c, d.len)
+}
+
+/// Where the character before `at` starts.
+pub fn before(s: str, at: u64) -> u64 { s.floor_char_boundary(at - 1) }
+
+fn scalar(c: u32) -> std.text.Char { std.text.decode_char(std.text.from_scalar(c), 0).c }
+
+pub fn space(c: u32) -> bool { std.text.is_whitespace(scalar(c)) }
+
+/// What ends a token that completion replaces: white space or CJK punctuation.
+pub fn separator(c: u32) -> bool { space(c) || cjk_punctuation(c) }
+
+fn lower(s: str) -> str {
+    let out = ""
+    for c in std.text.chars(s) { std.text.push_char(mut out, std.text.lower_char(c)) }
+    out
+}
+
+fn last_slash(s: str) -> Option<u64> {
+    let at = s.rfind("/") ?? return .None
+    .Some(at)
+}
+
+// ---- finding the prefix ----
+
+fn delimiter(c: u32) -> bool { c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '=' || separator(c) }
+
+fn closer(c: u8) -> str { if c == '(' { ")" } else if c == '[' { "]" } else if c == '{' { "}" } else if c == '<' { ">" } else if c == '`' { "`" } else { "" } }
+
+/// The text after the last delimiter, without opening brackets that do not close inside it.
+fn last_token(text: str) -> str {
+    let at: u64 = 0
+    let start: u64 = 0
+    while at < text.len() {
+        let (c, len) = char_at(text, at)
+        at += len
+        if delimiter(c) { start = at }
+    }
+    let token = text[start..].clone()
+    while !token.is_empty() {
+        let end = closer(token.byte(0))
+        if end.is_empty() || token[1..].contains(end) { break }
+        token = token[1..].clone()
+    }
+    token
+}
+
+fn token_start(text: str, at: u64) -> bool {
+    let i = at
+    while i > 0 && !closer(text.byte(i - 1)).is_empty() { i -= 1 }
+    if i == 0 { return true }
+    delimiter(char_at(text, before(text, i)).0)
+}
+
+/// The open quoted path that ends the text, from its quote or `@"`.
+fn quoted_prefix(text: str) -> Option<str> {
+    let open: Option<u64> = Option.None
+    for i in 0..text.len() { if text.byte(i) == '"' { open = if open is .None { .Some(i) } else { .None } } }
+    let quote = open ?? return .None
+    let start = if quote > 0 && text.byte(quote - 1) == '@' { quote - 1 } else { quote }
+    if token_start(text, start) { .Some(text[start..].clone()) } else { .None }
+}
+
+fn at_prefix(text: str) -> Option<str> {
+    if quoted_prefix(text) is .Some(q) && q.starts_with("@\"") { return .Some(q.clone()) }
+    let token = last_token(text)
+    if token.starts_with("@") { .Some(token) } else { .None }
+}
+
+fn path_prefix(text: str, force: bool) -> Option<str> {
+    if quoted_prefix(text) is .Some(q) { return .Some(q.clone()) }
+    let token = last_token(text)
+    if force || token.contains("/") || token.starts_with(".") { return .Some(token) }
+    if token.is_empty() && !text.is_empty() && separator(char_at(text, before(text, text.len())).0) { return .Some(token) }
+    .None
+}
+
+fn has_separator(s: str) -> bool {
+    let at: u64 = 0
+    while at < s.len() {
+        let (c, len) = char_at(s, at)
+        if separator(c) { return true }
+        at += len
+    }
+    false
+}
+
+/// The text to insert for `path`.
+fn completion(path: str, at: bool, quoted: bool) -> str {
+
+    // Without its `@` a path that starts a prompt must not read as `!` or `/` command.
+    let text = if at && path.starts_with("!") { "./$path" } else { path.clone() }
+    let under_root = at && text.len() > 1 && text.starts_with("/") && !text[1..].contains("/")
+    if quoted || has_separator(text) || under_root { "\"$text\"" } else { "$text" }
+}
+
+// ---- listing one directory ----
+
+fn is_dir(path: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } {
+    if kind is .Dir { return true }
+    if !(kind is .Symlink) { return false }
+    let target = std.sys.Fs.resolve(path) ?? return false
+    let stat = std.sys.Fs.stat(target) ?? return false
+    stat.kind is .Dir
+}
+
+fn Provider.place(p: Provider, path: str) -> str { serum.tools.resolve_path(path, serum.tools.Place { cwd: p.base.clone(), home: p.home.clone() }) ?? p.base.clone() }
+
+fn parts(prefix: str) -> (str, bool, bool) {
+    if prefix.starts_with("@\"") { (prefix[2..].clone(), true, true) }
+    else if prefix.starts_with("\"") { (prefix[1..].clone(), false, true) }
+    else if prefix.starts_with("@") { (prefix[1..].clone(), true, false) }
+    else { (prefix.clone(), false, false) }
+}
+
+struct Listed { label: str, value: str, dir: bool }
+
+fn Provider.list(p: Provider, prefix: str) -> Vec<Item> needs { std.sys.Fs } {
+    let (raw, at, quoted) = parts(prefix)
+    let slash = last_slash(raw)
+    let root = raw == "" || raw == "~" || raw == ".."
+    let shown = if root && raw == "~" { "~/" } else if slash is .Some(i) { raw[0..i + 1].clone() } else { "" }
+    let search = if root || raw.ends_with("/") { "" } else if slash is .Some(i) { raw[i + 1..].clone() } else { raw.clone() }
+    let dir = p.place(if raw == "~" || raw == ".." { raw.clone() } else { shown.clone() })
+    let entries = std.sys.Fs.list(dir) ?? return []
+    let want = lower(search)
+    let found: Vec<Listed> = []
+    for e in entries {
+        if !lower(e.name).starts_with(want) { continue }
+        let folder = is_dir(std.path.join(dir, e.name), e.kind)
+        let tail = if folder { "/" } else { "" }
+        let path = if raw == ".." { "../${e.name}$tail" } else { "$shown${e.name}$tail" }
+        found.push(Listed { label: "${e.name}$tail", value: completion(path, at, quoted), dir: folder })
+    }
+    found.sort_by({ (a: Listed, b: Listed) -> std.Ordering =>
+        if a.dir != b.dir { if a.dir { std.Ordering.Less } else { std.Ordering.Greater } }
+        else { lower(a.label).cmp(lower(b.label)) } })
+    let out: Vec<Item> = []
+    for f in found { out.push(Item { value: f.value.clone(), label: f.label.clone(), trigger: if at { "@" } else { "" } }) }
+    out
+}
+
+// ---- searching a tree ----
+
+struct Hit { path: str, dir: bool, score: u64 = 0 }
+
+/// Whether `path` matches as `fd` would: a plain substring of the name, or of the whole path when the query has a slash.
+/// A query without capitals ignores case.
+fn hit(path: str, query: str) -> bool {
+    if query.is_empty() { return true }
+    let text = if query.contains("/") { path.clone() } else { name_of(path) }
+    if lower(query) == query { lower(text).contains(query) } else { text.contains(query) }
+}
+
+fn name_of(path: str) -> str { if last_slash(path) is .Some(i) { path[i + 1..].clone() } else { path.clone() } }
+
+/// Files and directories under `root` that match, symbolic links followed.
+fn tree(root: str, under: str, query: str, depth: u64, mut seen: Vec<str>, mut visited: u64, mut out: Vec<Hit>) needs { std.sys.Fs } {
+    let roots: Vec<str> = [root.clone()]
+    let o = walk.Options.from_strs(roots.view_of())
+    o.hidden = true
+    if depth > 0 { o.max_depth = .Some(depth) }
+    let w = walk.Walk.new(move o)
+
+    while out.len() < COLLECTED && visited < VISITED {
+        visited += 1
+        let .Some(e) = w.next() else { break }
+        if e.rel.is_empty() || e.name.to_str_lossy() == ".git" { continue }
+        let name = e.rel.to_str() ?? continue
+        let rel = "$under$name"
+        let folder = is_dir(e.path.to_str_lossy(), e.kind)
+        if hit(rel, query) { out.push(Hit { path: rel.clone(), dir: folder }) }
+        if folder && e.kind is .Symlink && depth != 1 {
+            let target = std.sys.Fs.resolve(e.path.to_str_lossy()) ?? continue
+            if seen.len() < 32 && !seen.contains(target) { seen.push(target.clone()); tree(target, "$rel/", query, depth, mut seen, mut visited, mut out) }
+        }
+    }
+}
+
+fn score(path: str, query: str, dir: bool) -> u64 {
+    if query.is_empty() { return 1 }
+    let q = lower(query)
+    let name = lower(name_of(path))
+    let n: u64 = if name == q { 100 } else if name.starts_with(q) { 80 } else if name.contains(q) { 50 }
+    else if lower(path).contains(q) { 30 } else { 0 }
+    if dir && n > 0 { n + 10 } else { n }
+}
+
+fn depth_of(path: str) -> u64 { path.split("/").len() }
+
+/// The `@` search: everything under the base directory, or under the directory the query names.
+fn Provider.search(p: Provider, prefix: str) -> Vec<Item> needs { std.sys.Fs } {
+    let (raw, _, quoted) = parts(prefix)
+    let root = p.base.clone()
+    let shown = ""
+    let query = raw.clone()
+    if last_slash(raw) is .Some(i) {
+        let dir = p.place(raw[0..i + 1].clone())
+        if (try std.sys.Fs.list(dir)) is .Ok(_) { root = dir; shown = raw[0..i + 1].clone(); query = raw[i + 1..].clone() }
+    }
+    let found: Vec<Hit> = []
+    let seen: Vec<str> = [std.sys.Fs.resolve(root) ?? root.clone()]
+    let visited: u64 = 0
+    // Direct children first: a deep tree must not use up the limit before them.
+    tree(root, "", query, 1, mut seen, mut visited, mut found)
+    let near: Set<str> = Set.new()
+    for h in found { let _ = near.insert(h.path.clone()) }
+    let deep: Vec<Hit> = []
+    tree(root, "", query, 0, mut seen, mut visited, mut deep)
+    for h in deep { if !near.contains(h.path) { found.push(Hit { path: h.path.clone(), dir: h.dir }) } }
+    let ranked: Vec<Hit> = []
+    for h in found {
+        let n = score(h.path, query, h.dir)
+        if n > 0 { ranked.push(Hit { path: h.path.clone(), dir: h.dir, score: n }) }
+    }
+    ranked.sort_by({ (a: Hit, b: Hit) -> std.Ordering =>
+        if a.score != b.score { b.score.cmp(a.score) }
+        else if depth_of(a.path) != depth_of(b.path) { depth_of(a.path).cmp(depth_of(b.path)) }
+        else if a.path.len() != b.path.len() { a.path.len().cmp(b.path.len()) }
+        else { a.path.cmp(b.path) } })
+    let out: Vec<Item> = []
+    for h in ranked {
+        if out.len() == SHOWN { break }
+        let path = "$shown${h.path}"
+        let tail = if h.dir { "/" } else { "" }
+        out.push(Item { value: completion("$path$tail", true, quoted), label: "${name_of(h.path)}$tail", about: path, trigger: "@" })
+    }
+    out
+}

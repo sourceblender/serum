@@ -47,6 +47,9 @@ KEYS = {
     "alt+left": (b"one two\x1b[1;3Dx\r", "one xtwo"),
     "alt+right": (b"one two\x01\x1b[1;3Cx\r", "onex two"),
     "backslash enter": (b"one\\\rtwo\r", "one\ntwo"),
+    "tab file": ((b"read ./sample-no", b"\t\r"), "read ./sample-note.txt"),
+    "at file": ((b"read @two", b"\t\r"), 'read "two words.txt"'),
+    "undo completion": ((b"read ./sample-no", b"\t\x1b[45;5u\r"), "read ./sample-no"),
     "multiline home": (b"older\x0abcd\x1b[Ha\r", "older\nabcd"),
     "multiline end": (b"older\x0aabc\x01\x1b[Fd\r", "older\nabcd"),
     "multiline ctrl+a": (b"older\x0abcd\x01a\r", "older\nabcd"),
@@ -93,6 +96,8 @@ def exercise(kind, binary, output):
 
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, tempfile.TemporaryDirectory() as path:
         root = Path(path)
+        (root / "two words.txt").write_text("fixture")
+        (root / "sample-note.txt").write_text("fixture")
         agent = root / "agent"
         agent.mkdir()
         (agent / "prompts").mkdir()
@@ -106,7 +111,7 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
+        matched = {"tab file", "at file", "undo completion", "undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
                    "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
                    "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
                    "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "boundary kill", "consecutive kills", "ctrl+y",
@@ -155,6 +160,10 @@ def exercise(kind, binary, output):
             assert alive, trace
             for name, (data, expected) in KEYS.items():
                 count = len(requests)
+                if isinstance(data, tuple):
+                    send(fd, data[0], trace, 0.5)
+                    send(fd, data[1][:1], trace, 0.5)
+                    data = data[1][1:]
                 alive = send(fd, data, trace)
                 actual = None if len(requests) == count else [
                     m["content"] for m in requests[-1]["messages"] if m["role"] == "user"
@@ -179,7 +188,12 @@ def exercise(kind, binary, output):
                 assert alive, trace
                 if alive:
                     count = len(requests)
-                    alive = send(fd, (command+"\r").encode(), trace, 0.8)
+                    if command == "/hello-template":
+                        send(fd, b"/hello-tem", trace, 0.5)
+                        send(fd, b"\t", trace, 0.5)
+                        alive = send(fd, b"\r", trace, 0.8)
+                    else:
+                        alive = send(fd, (command+"\r").encode(), trace, 0.8)
                     print(kind, command, "live" if alive else "exit", "requests", len(requests) - count)
                     if command == "/resume":
                         picker = b"Resume Session" if kind == "pi" else b"Resume a conversation"
