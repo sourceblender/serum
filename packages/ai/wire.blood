@@ -56,7 +56,7 @@ pub struct WireHead {
 /// `send` then streams every dispatched SSE event to `on_event`; returning
 /// `false` stops the stream early (pi's `signal` / the provider's own parse failure).
 pub service Wire {
-    fn send(request: WireRequest, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome;
+    fn send(request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome;
 }
 
 // ---------------------------------------------------------------------------
@@ -89,10 +89,10 @@ const ERROR_BODY_SHOWN: u64 = 4000
 
 /// What the provider says about a refusal, shortened as in pi. A transport failure while reading it propagates;
 /// the caller reports it.
-fn read_error_body(mut stream: http.HttpStream) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+fn read_error_body(mut stream: http.HttpStream, stop: Option<std.tasks.CancelToken>) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { http.ClientError } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
-        let .Some(chunk) = stream.next_chunk()? else { break () }
+        let .Some(chunk) = next_piece(mut stream, stop)? else { break () }
         out.push_bytes(chunk.view_of())
         if out.len() >= ERROR_BODY_READ {
             break ()
@@ -148,12 +148,19 @@ fn is_lost(kind: http.RequestError) -> bool {
     }
 }
 
+fn next_piece(mut stream: http.HttpStream, stop: Option<std.tasks.CancelToken>) -> Option<Vec<u8>> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { http.ClientError } {
+    match stop {
+        .Some(token) => stream.next_chunk_with_cancel(token)?,
+        .None => stream.next_chunk()?,
+    }
+}
+
 /// Hands on the events in Amazon's binary frames. The answer is what went wrong, if anything.
-fn read_frames(mut stream: http.HttpStream, on_event: |http.SseEvent| -> bool) -> Option<str> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+fn read_frames(mut stream: http.HttpStream, stop: Option<std.tasks.CancelToken>, on_event: |http.SseEvent| -> bool) -> Option<str> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     let frames = AwsFrames {}
     try {
         loop {
-            let .Some(piece) = stream.next_chunk()? else { break () }
+            let .Some(piece) = next_piece(mut stream, stop)? else { break () }
             frames.push(piece.view_of())
             loop {
                 let .Some(event) = frames.next()? else { break () }
@@ -173,8 +180,8 @@ fn read_frames(mut stream: http.HttpStream, on_event: |http.SseEvent| -> bool) -
 ///
 /// A non-2xx response is reported as `status` plus a `failure` carrying the body; transport and
 /// protocol errors (DNS, TLS, timeouts, malformed SSE) come back as `failure` with status 0.
-pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
-    fn send(request: WireRequest, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
+pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
+    fn send(request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
         let config = http.StreamConfig {
             allow_http: request.allow_http,
             allow_private_ips: request.allow_private_ips,
@@ -190,7 +197,10 @@ pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.C
             }
         }
         let opened = try {
-            http.HttpStream.open(built, config)?
+            match stop {
+                .Some(stop) => http.HttpStream.open_with_cancel(built, config, stop)?,
+                .None => http.HttpStream.open(built, config)?,
+            }
         } catch {
             err => {
                 return WireOutcome { failure: Option.Some(network_failure(err)), unreached: may_pass(err) }
@@ -205,7 +215,7 @@ pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.C
         on_head(WireHead { status: head.status, headers })
         if head.status < 200u16 || head.status >= 300u16 {
             let body = try {
-                read_error_body(mut opened)?
+                read_error_body(mut opened, stop)?
             } catch {
                 err => {
                     return WireOutcome {
@@ -220,12 +230,15 @@ pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.C
             }
         }
         if (opened.header("content-type") ?? "").starts_with("application/vnd.amazon.eventstream") {
-            return WireOutcome { status: head.status, failure: read_frames(mut opened, on_event) }
+            return WireOutcome { status: head.status, failure: read_frames(mut opened, stop, on_event) }
         }
         let parser: http.SseParser = http.SseParser.new()
         loop {
             let next: Option<http.SseEvent> = try {
-                opened.next_sse(mut parser)?
+                match stop {
+                    .Some(stop) => opened.next_sse_with_cancel(mut parser, stop)?,
+                    .None => opened.next_sse(mut parser)?,
+                }
             } catch {
                 err => {
                     return WireOutcome {
@@ -272,6 +285,8 @@ pub struct WireScript {
     pub failure: Option<str> = Option.None,
     /// Every request the fake received, in order.
     pub requests: Vec<WireRequest> = [],
+    /// How many of them nobody could have stopped.
+    pub unstoppable: u64 = 0,
 }
 
 pub fn wire_script(move chunks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<WireScript>> {
@@ -315,8 +330,9 @@ pub fn wire_script_turns(move turns: Vec<Vec<str>>) -> std.sync.Shared<std.sync.
 
 /// Replays `script` through the real SSE parser, so tests cover framing as well as the provider.
 pub layer Wire.Canned(move script: std.sync.Shared<std.sync.Mutex<WireScript>>): Wire {
-    fn send(request: WireRequest, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
+    fn send(request: WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
         script.with_mutex { state => state.record(request.clone()) }
+        if stop.is_none() { script.with_mutex { mut state => state.unstoppable += 1 } }
         let failure = script.with_mutex { state => state.failure.clone() }
         match failure {
             .Some(text) => return WireOutcome { status: 0, failure: Option.Some(text) },
