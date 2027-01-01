@@ -499,7 +499,7 @@ See [README.md](README.md) for how to read and update a row.
 | W359 | matched | `pi.registerPendingNamespace()` announces tools that are still connecting, and `getPendingNamespaces()` lists them | extensions.md:1957 | ca/suite/agent-session-codemode, ca/suite/agent-session-mcp | scripts wait up to a minute |
 | W360 | todo | `pi.setModel()` switches the session's model and returns false without a login | extensions.md:1971 | ca/suite/agent-session-model-extension, ca/suite/agent-session-prompt | does not change the saved default |
 | W361 | todo | `pi.getThinkingLevel()` and `pi.setThinkingLevel()` read and set the level, limited to what the model supports | extensions.md:1985 | ca/suite/agent-session-model-extension | tests use the session, not the extension call |
-| W362 | todo | `pi.events` lets extensions send each other events; listeners go away on reload | extensions.md:1996 | ca/suite/regressions/7193-event-bus-lifecycle, ca/suite/regressions/11264-pi-events-handler-errors | - |
+| W362 | matched | `pi.events` lets extensions send each other events; listeners go away on reload | extensions.md:1996 | ca/suite/regressions/7193-event-bus-lifecycle, ca/suite/regressions/11264-pi-events-handler-errors | `event_bus_tests.blood`. There is no reload yet |
 | W363 | todo | `pi.registerProvider()` adds or overrides a model provider, including its login and streaming code | extensions.md:2005 | ca/agent-session-dynamic-provider, ca/extensions-runner, ca/suite/regressions/8964-extension-provider-streaming | keys can come from `$ENV` or `!command` |
 | W364 | todo | Extension provider logins can ask for input and show links in the login dialog | extensions.md:2005 | ca/suite/regressions/5433-extension-oauth-prompt-input | - |
 | W365 | todo | `pi.unregisterProvider()` removes a provider and restores overridden built-in models | extensions.md:2131 | ca/extensions-runner | - |
@@ -507,7 +507,7 @@ See [README.md](README.md) for how to read and update a row.
 | W367 | todo | A virtual model stays selected across resume, and its router can keep state on the branch | extensions.md:2146 | ca/virtual-models, ca/suite/virtual-models | - |
 | W368 | todo | `pi.registerMcpServer()`, `unregisterMcpServer()` and `getMcpServers()` manage MCP servers for the session only | extensions.md:2150, extensions.md:2831 | ca/suite/agent-session-mcp | a server of the same name in `mcp.json` wins |
 | W369 | todo | `pi.registerToolRenderer()` draws tools that have no renderer of their own, each able to pass to the next | extensions.md:2154 | ca/extensions-runner, ca/suite/regressions/10285-mcp-tool-renderers | terminal and HTML export |
-| W370 | todo | `pi.getSettings()` returns a copy of the merged settings | extensions.md:2165 | - | - |
+| W370 | matched | `pi.getSettings()` returns a copy of the merged settings | extensions.md:2165 | - | `event_bus_tests.blood`. As the file is written |
 | W371 | todo | Extension state kept in tool result details follows the branch when rebuilt from the session | extensions.md:2171 | - | pattern, not a function |
 
 ## Extension tools
@@ -518,9 +518,9 @@ See [README.md](README.md) for how to read and update a row.
 | W373 | todo | Tool parameters use TypeBox or JSON Schema; near-miss values such as `"5"` for 5 are converted | extensions.md:172 | agent/agent-loop, agent/agent-tool-typebox | no Refine, BigInt, Codec or custom formats |
 | W374 | matched | A tool reports failure by throwing or returning `isError` | extensions.md:2251, extensions.md:3293 | agent/agent-loop | Serum: `a tool's updates, errors and endless recursion stay with that call` |
 | W375 | matched | A tool can declare an output schema and return structured content for scripts | extensions.md:2251 | ca/suite/agent-session-codemode, agent/agent-loop | Serum: `serum/tool_exposure_tests.blood`; refused and failed results in `codemode_tests.blood` |
-| W376 | todo | A tool can adjust raw arguments before validation, for example to accept an old format | extensions.md:2251 | agent/agent-loop, ca/edit-tool-legacy-input | `prepareArguments` |
+| W376 | matched | A tool can adjust raw arguments before validation, for example to accept an old format | extensions.md:2251 | agent/agent-loop, ca/edit-tool-legacy-input | `event_bus_tests.blood`: a tool takes its old form |
 | W377 | matched | A tool can stream progress updates, which are ignored after it settles | extensions.md:2251 | agent/agent | `partial results arrive while tools run, and a cancelled call ends once with nothing after it` |
-| W378 | todo | One extension can register several tools that share state | extensions.md:2534 | ca/extensions-discovery | - |
+| W378 | matched | One extension can register several tools that share state | extensions.md:2534 | ca/extensions-discovery | `event_bus_tests.blood`: two tools share a count |
 | W379 | todo | Registering a tool with a built-in's name replaces it, keeping the built-in drawing where none is given | extensions.md:2387 | ca/tool-execution-component | prompt text is not inherited |
 | W380 | todo | Built-in tools accept replacement file and process operations, so they can work over SSH or in containers | extensions.md:2420 | ca/tools, ca/grep-operations, ca/suite/agent-session-bash-persistence | SDK and extension option |
 | W381 | todo | A bash spawn hook can change the command, folder or environment before it runs | extensions.md:2420 | - | - |
