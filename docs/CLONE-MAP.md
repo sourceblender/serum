@@ -787,7 +787,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - After leaving a conversation and coming back, the first prompt also waits for a server whose tools `tool_search` had
     found there. pi's documentation says they stay. In pi 1.12.0 they were gone in each of five tries with `-c -p`,
     because the prompt is sent before the server is back.
-  Not here yet: `--mode rpc`, the tools for resources, following changed tools, `/mcp`, signing in, and the servers of a
+  Not here yet: `--mode rpc`, following changed tools, `/mcp`, signing in, and the servers of a
   project.
 - 2027-01-01 — **extensions switch tools** (`packages/serum/tool_switch.blood`; pi `_applyToolLoadout`,
   `_restoreToolsFromTranscript`, `_recordThinkingLevel` and `_installAgentNextTurnRefresh` in `core/agent-session.ts`):
@@ -1020,3 +1020,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `resolve-config-value.ts`. One in `models.json` still runs for every request, as in pi. Two things are different on
   purpose: pi keeps the key as long as the program runs, and Serum as long as the conversation is open. And pi also
   remembers that a command failed, so a locked password manager stays locked until pi is started again. Serum tries again.
+- 2027-01-01, the tools for resources of MCP servers: `packages/mcp/resources.blood` and `fleet.blood`, from pi's
+  `extensions/mcp/resources.ts` and `runtime.ts`. Adapted from pi-blood's `mcp_resources.blood` at `29ad5c4`. In pi 1.12.0
+  and here, 17 calls to the same server answered with the same text, and the three tools have the same definitions.
+  - Different: what only reads is asked once more after a lost connection too. In pi that's after HTTP 408, 429 and 5xx
+    except 501. Here an entry of a list can't name another server than the one that sent it.
