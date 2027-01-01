@@ -340,6 +340,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Entries without an ID, or that aren't objects, are left out of the tree. Parents that form a circle end
     the branch, where pi never returns.
   - A line nested deeper than 256 levels counts as damaged.
+- 2027-01-01 · `packages/extensions/components_tests.blood`, **pi's own tests of its components, run as extensions**: 320 cases of
+  `packages/tui/test` at `65caf26a5a` with other imports, in `fixtures/pi_tui/`. Each file says which cases it leaves out.
+  - Different: T202. Ctrl+W and Alt+D in `Input` take one character of a Chinese, Japanese or Thai word, for want of a dictionary.
+  - Different: pi's screens don't listen for the end of the program in the VM. Serum puts the terminal back in order.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
@@ -1653,8 +1657,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/resource-loader.ts` at `65caf26a5a`. The ones of `-e` come first, then the project's, the user's and those of packages.
   They load after the question whether the project is trusted, so nothing of an untrusted one runs.
   - Different: extensions aren't asked whether a project is trusted (pi's `project_trust` event).
-  - Not there yet: `-e npm:` and `-e git:`, `-e builtin:` and `builtin:` names in settings. `-ne` turns MCP off as in pi,
-    but not `codemode` and `tool_search`, which are off unless asked for.
+  - Not there yet: `-e npm:` and `-e git:`.
+- 2027-01-01 · `packages/serum/built_ins.blood`, **Serum's own parts by name** (`-builtin:mcp`, `-e builtin:mcp`), from pi's
+  `core/package-manager.ts`, `omitReplacedExtensions` in `core/resource-loader.ts` and `extensions/index.ts` at `65caf26a5a`. In pi
+  they are extensions, in Serum they are switches. `packages/serum/test_data/pi_built_ins.jsonl` has what pi's own package manager
+  says for 357 pairs of user and project settings.
+  - Different: the word about a part that made room for an extension doesn't mention `pi config`, which Serum doesn't have yet.
+    For a tool it doesn't name the extension's file.
+  - Different: `serum auth` still knows `llama.cpp` when it's off.
+  - Different: `serum update --models` asks the llama.cpp server too, unless the part is off. Pi's command loads no extensions
+    and so never asks it.
 - 2027-01-01 · `packages/serum/update.blood` and `resources/store.blood`, **`serum update` for packages**, from pi's
   `package-manager-cli.ts` and `core/package-manager.ts` at `65caf26a5a`, the store's part adapted from pi-blood at `29ad5c4`.
   A project's packages are updated only after a saved yes or with `--approve`, and nobody is asked.
