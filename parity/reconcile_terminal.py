@@ -40,6 +40,9 @@ KEYS = {
     "underscore kill": (b"keep-_\x17\r", "keep"),
     "undo": (b"hello world\x1b[45;5u\r", "hello"),
     "undo paste": (b"hello\x1b[200~ world\x1b[201~\x1b[45;5u\r", "hello"),
+    "jump DEL": (b"ab\x1d\x7fX\r", "abX"),
+    "jump Kitty Backspace": (b"ab\x1d\x1b[127uX\r", "aX"),
+    "jump mixed Backspace": (b"abc\x7f\x1d\x1b[127u\x1d\x7fX\r", "aX"),
     "jump forward": (b"hello world\x01\x1do\x1doX\r", "hello wXorld"),
     "jump backward": (b"abc\ndef\x1b\x1dbX\r", "aXbc\ndef"),
     "jump miss": (b"abc\x01\x1dBX\r", "Xabc"),
@@ -127,7 +130,8 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"jump forward", "jump backward", "jump miss", "jump cancel", "jump kitty",
+        matched = {"jump DEL", "jump Kitty Backspace", "jump mixed Backspace",
+                   "jump forward", "jump backward", "jump miss", "jump cancel", "jump kitty",
                    "typed folder", "typed dot", "tab folder", "exact command", "backspace command", "later slash",
                    "tab file", "at file", "undo completion", "undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
                    "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
