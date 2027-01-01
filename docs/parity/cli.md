@@ -122,7 +122,7 @@ See [README.md](README.md) for how to read and update a row.
 | C92 | todo | `tool_search` is off by default and, when enabled, finds undeclared tools and declares the matches for the next model call. | cli.md:184 | - | Loaded tools stay declared on that session branch |
 | C93 | todo | `-e`, `--extension <path>` loads an extension file, directory, package source or `builtin:<name>`, and can repeat. | cli.md:190, packages.md:7 | ca/args, ca/resource-loader, ca/package-manager | Extensions are TypeScript or JavaScript |
 | C94 | todo | `-ne`, `--no-extensions` disables discovered, configured and built-in extensions while explicit -e paths still load. | cli.md:190 | ca/args, ca/resource-loader | - |
-| C95 | todo | `--no-mcp` turns off built-in MCP for the run: no servers, tools or /mcp. | cli.md:190 | ca/args, ca/resource-loader | - |
+| C95 | matched | `--no-mcp` turns off built-in MCP for the run: no servers, tools or /mcp. | cli.md:190 | ca/args, ca/resource-loader | Serum: `serum/mcp_talk_tests.blood` |
 | C96 | matched | `--skill <path>` loads a skill file or directory and can repeat. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
 | C97 | matched | `-ns`, `--no-skills` disables discovered and configured skills while --skill paths still load. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
 | C98 | todo | `--prompt-template <path>` loads a template file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |

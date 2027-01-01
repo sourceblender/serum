@@ -703,3 +703,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   base64 may have line breaks or lack its padding, and an error that holds only a picture still says that it is one.
   1,000 random results, 230 of them too long, went through pi's functions and ours with the same outcome. Nothing in a
   conversation uses it yet, and where the files go is up to whoever does.
+- 2026-12-31 — `serum.mcp_talk` (`packages/serum/mcp_talk.blood`): **the model uses MCP tools in a conversation**, from
+  pi's `extensions/mcp/index.ts` and `tools.ts`. `serum run` and `serum chat` connect to the servers in the background,
+  and the first prompt waits up to ten seconds for those with tools set to `direct`. A tool is turned on when it first
+  comes, and then stays as an extension may have left it. Calls show their progress, and `--no-mcp` leaves all of it out.
+  Different on purpose:
+  - A server without any `direct` tool isn't started, and the user is told. There are no scripts and no tool search yet
+    that could reach its tools. pi starts every server.
+  - Servers aren't started when `--tools` or `--no-tools` leaves out all their tools.
+  - The tools of a server that took longer than that come with the next prompt. pi adds them in the middle of a reply.
+  Not here yet: `--mode rpc`, the list of servers in the system prompt, the tools for resources, following changed
+  tools, `/mcp`, signing in, and the servers of a project.
