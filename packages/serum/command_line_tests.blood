@@ -128,6 +128,12 @@ layer std.sys.Random.Counted(move drawn: std.sync.Shared<std.sync.Mutex<u64>>): 
 
 /// Runs `options` with `piped` at stdin, in a folder with `a.md`. What it sent, what it said on stderr, and the exit code.
 fn piped_run(options: RunOptions, piped: str, replies: Vec<Vec<str>>) -> (Vec<str>, str, u8) needs { std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let (sent, _, told, code) = printed_run(options, piped, replies)?
+    (sent, told, code)
+}
+
+/// What was sent, stdout, stderr and the exit status.
+fn printed_run(options: RunOptions, piped: str, replies: Vec<Vec<str>>) -> (Vec<str>, str, str, u8) needs { std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
     let script = serum.ai.wire_script_turns(replies.clone())
     defer std.sync.Shared.release_mutex(move script)
@@ -141,7 +147,66 @@ fn piped_run(options: RunOptions, piped: str, replies: Vec<Vec<str>>) -> (Vec<st
             run(RunOptions { overrides: config, ..options.clone() })?
         }
         let sent = script.with_mutex { state => state.requests.map { one => one.body.clone() } }
-        (sent, std.sys.Stdio.Capture.stderr_text()?, code)
+        (sent, std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?, code)
+    }
+}
+
+fn first_words(args: Vec<str>) -> str {
+    let first = take_first(args) catch { told => return told.message }
+    "${std.text.join(first.rest, " ")} [${first.agent_dir ?? "-"}] ${first.offline}"
+}
+
+test "command line: the folder for settings and being offline count for every command, wherever they stand" {
+    std.test.assert_eq_str("before", first_words(["--agent-dir", "one", "update", "--offline"]), "update [one] true")
+    std.test.assert_eq_str("the last", first_words(["--agent-dir", "one", "-p", "hi", "--agent-dir", "two"]), "-p hi [two] false")
+    std.test.assert_eq_str("prompts", first_words(["-p", "--", "--offline", "--agent-dir"]), "-p -- --offline --agent-dir [-] false")
+    std.test.assert_msg(first_words(["-p", "--agent-dir"]).contains("Error: --agent-dir requires a directory"), "missing")
+    std.test.assert_eq_str("joined", first_words(["--agent-dir=one", "-p", "hi"]), "-p hi [one] false")
+    std.test.assert_msg(first_words(["--agent-dir=", "hi"]).contains("Error: --agent-dir requires a directory"), "nothing joined")
+    std.test.assert_msg(first_words(["--offline=no"]).contains("Error: --offline takes no value"), "offline")
+}
+
+test "command line: of several answers only the last is printed, and as JSON all of them" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let asked = RunOptions { prompt: "about kiwis", later: ["about mangos", "about figs"] }
+        let (sent, text, _, _) = printed_run(asked, "", [canned_text_turn(), canned_text_turn(), canned_text_turn()])?
+        assert sent.len() == 3
+        std.test.assert_eq_str("text", text, "Hi there!\n")
+        let (_, lines, _, _) = printed_run(RunOptions { mode: "json", ..asked }, "", [canned_text_turn(), canned_text_turn(), canned_text_turn()])?
+        assert lines.split("agent_settled").len() == 4
+    }
+}
+
+test "command line: when a command deals with the last prompt, the reply before it is printed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-quiet")?
+        defer { let _ = try home.close() }
+        let folder = home.path()
+        std.sys.write_text("$folder/x.ts", r#"export default (pi: any) => {
+            pi.registerCommand("quiet", { handler: async () => {} });
+            pi.registerCommand("note", { handler: async () => { pi.sendMessage({ customType: "note", content: "noted", display: true }); } });
+        }"#)?
+        // The third goes on with the session of the second.
+        for (file, prompts, asked, wanted) in [
+            ("a", ["hi", "/quiet"].to_vec(), 1u64, "Hi there!\n"),
+            ("b", ["hi", "ho", "/quiet"].to_vec(), 2, "Hi there!\n"),
+            ("b", ["/quiet"].to_vec(), 0, "Hi there!\n"),
+            ("c", ["/quiet", "hi"].to_vec(), 1, "Hi there!\n"),
+            ("d", ["/quiet"].to_vec(), 0, ""),
+            ("e", ["hi", "/note"].to_vec(), 1, ""),
+        ] {
+            let script = serum.ai.wire_script_turns([canned_text_turn(), canned_text_turn()])
+            defer std.sync.Shared.release_mutex(move script)
+            let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+            let env = std.sys.EnvMap.from([("HOME", folder.clone()), ("PATH", "/usr/bin:/bin")])?
+            let (out, code) = provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config) } {
+                let code = run(RunOptions { prompt: prompts[0].clone(), later: prompts[1..].to_vec(), no_mcp: true, session: SessionAsk { open: .Some("$folder/$file.jsonl") }, extensions: ["$folder/x.ts"] })?
+                (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), code)
+            }
+            let what = "$file ${std.text.join(prompts, " ")}"
+            std.test.assert_eq_str(what, out, wanted)
+            std.test.assert_msg(code == 0 && script.with_mutex({ state => state.requests.len() }) == asked, what)
+        }
     }
 }
 

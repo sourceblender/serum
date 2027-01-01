@@ -1,0 +1,173 @@
+namespace serum
+
+test "model selector shortcut is configurable and leaves a draft intact" {
+    let screen = ChatScreen { editing: true, bindings: EditorBindings.parse("", r#"{"app.model.select":"f2"}"#) }
+    screen.prompt.set_text("keep this")
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    defer std.sync.Sink.release(move sink)
+    defer std.sync.Channel.release(move prompts)
+    assert !model_cycle_key(mut screen, pressed('l', terminal.MOD_CTRL), sink, active)
+    assert model_cycle_key(mut screen, pressed(terminal.KEY_F1 + 1), sink, active)
+    assert screen.prompt.text() == "keep this" && !screen.editing
+    assert prompts.recv()? is .SelectModel("")
+}
+
+// Pi coding-agent/test/model-selector.test.ts
+test "model selector ranks close matches and keeps the better word match" {
+    let p = ModelPicker {}
+    p.query.set_text("27b")
+    p.refresh([
+        ModelEntry { provider: "p", id: "z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M", rank: 3 },
+        ModelEntry { provider: "p", id: "unsloth/Qwen3.8-27B-GGUF:Q4_K_M", rank: 2 },
+        ModelEntry { provider: "p", id: "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M", rank: 1 },
+        ModelEntry { provider: "p", id: "qwen3.8-27b" },
+        ModelEntry { provider: "p", id: "gemma-3-12b" },
+    ], "")
+    assert p.visible == [3u64, 1, 0].to_vec()
+    p.query.set_text("3b")
+    p.filter()
+    assert p.visible[0] == 2
+}
+
+test "model browsing keeps current and default markers and finds labels and distinct names" {
+    let p = ModelPicker { current: "z/a", saved: "x/b" }
+    let keys = EditorBindings.parse("", "{}")
+    p.refresh([ModelEntry { provider: "x", id: "b", name: "Renamed B", label: "draft" },
+        ModelEntry { provider: "z", id: "a", name: "A" }, ModelEntry { provider: "a", id: "def" }], "")
+    let _ = p.edit(keys, pressed(terminal.KEY_DOWN), [])
+    let app = tui.TestApp.new<ChatEvent>(80, 16)
+    app.draw { mut view => p.draw(keys, mut view) }
+    assert app.contains("✓ a [z]") && app.contains("b (Renamed B) · draft [x] · default")
+    for term in ["draft", "renamed", "def"] {
+        p.query.set_text(term.clone())
+        p.filter()
+        assert p.selected() is .Some(row) && row.id == "b"
+    }
+}
+
+test "model query continues from the command and cursor movement preserves selection" {
+    let keys = EditorBindings.parse("", r#"{"tui.select.pageDown":"f2","app.models.save":"f3"}"#)
+    let p = ModelPicker { size: 2 }
+    p.query.set_text("hel")
+    p.refresh([ModelEntry { provider: "p", id: "hello1" }, ModelEntry { provider: "p", id: "hello2" }, ModelEntry { provider: "p", id: "hello3" }], "")
+    let _ = p.edit(keys, pressed('l'), [])
+    assert p.query.text() == "hell"
+    let _ = p.edit(keys, pressed(terminal.KEY_F1 + 1), [])
+    let _ = p.edit(keys, pressed(terminal.KEY_LEFT), [])
+    assert p.cursor == 2
+    assert p.edit(keys, pressed(terminal.KEY_F1 + 2), []) is .Pick { entry, save } && save && entry.id == "hello3"
+    assert p.edit(keys, pressed(terminal.KEY_ENTER), []) is .Pick { save: false, .. }
+}
+
+test "model scope keeps configured order and tab switches to all" {
+    let keys = EditorBindings.parse("", "{}")
+    let p = ModelPicker { scope: ["p/c", "p/b"], scoped: true, current: "p/b" }
+    p.refresh([ModelEntry { provider: "p", id: "a" }, ModelEntry { provider: "p", id: "b" }, ModelEntry { provider: "p", id: "c" }], "")
+    assert p.visible.len() == 2 && p.cursor == 1
+    let _ = p.edit(keys, pressed(terminal.KEY_TAB), [])
+    assert !p.scoped && p.visible.len() == 3 && p.cursor == 0
+    assert p.edit(keys, pressed(terminal.KEY_ESCAPE), []) is .Close
+}
+
+test "refresh follows the browsed model through inserts and falls back to current when removed" {
+    let a = ModelEntry { provider: "p", id: "test-a" }
+    let b = ModelEntry { provider: "p", id: "test-b" }
+    let c = ModelEntry { provider: "p", id: "test-c" }
+    let p = ModelPicker { current: "p/test-a" }
+    p.query.set_text("test")
+    p.refresh([a.clone(), b.clone()], "")
+    p.cursor = 1
+    p.mouse.pressed = .Some((1, 5, 1))
+    p.refresh([a.clone(), c.clone(), b.clone()], "fresh")
+    assert p.mouse.pressed.is_none()
+    assert p.cursor == 2 && p.selected() is .Some(row) && row.id == "test-b"
+    let report = ModelSnapshot { failures: ["p", "q"] }
+    p.refresh([a, c], report.note())
+    assert p.cursor == 0 && p.status.contains("p, q")
+}
+
+test "model defaults change as a pair and preserve other settings" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        std.sys.write_text("/settings.json", r#"{"theme":"dark","defaultProvider":"old","defaultModel":"before"}"#)?
+        let settings = Settings { file: .Some("/settings.json") }
+        let scope: Vec<ScopedModel> = []
+        let model = serum.ai.Model { provider: "p", id: "org/name" }
+        assert settings.save_default(mut scope, model).is_none()
+        assert scope.is_empty() && settings_at("/settings.json").model_patterns.is_empty()
+        assert settings_at("/settings.json").start_model is .Some(saved) && saved.provider == "p" && saved.id == "org/name"
+        assert std.sys.Fs.read_text("/settings.json")?.contains("dark")
+        std.sys.write_text("/settings.json", "{broken")?
+        assert settings.save_default(mut scope, model).is_some()
+        assert std.sys.Fs.read_text("/settings.json")? == "{broken"
+    } }
+}
+
+test "exact lookup prefers the named provider and respects the active scope" {
+    let a = serum.ai.Model { provider: "p", id: "one" }
+    let b = serum.ai.Model { provider: "q", id: "one" }
+    let s = ModelSnapshot { models: [a, b.clone(), serum.ai.Model { provider: "proxy", id: "p/one" }] }
+    assert s.exact([], "P/ONE") is .Some(choice) && choice.model.provider == "p"
+    assert s.exact([], "one").is_none()
+    assert s.exact([ScopedModel { model: b, thinking: .None }], "one") is .Some(scoped) && scoped.model.provider == "q"
+    assert s.exact([], "on").is_none()
+}
+
+test "picker refresh reserves a later turn than the startup extension lookup" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
+        let loaded = serum.extensions.load_extensions([FINDS], provider_rules())
+        loaded.extensions.look_for_models()
+        let (questions, _) = loaded.extensions.model_questions()
+        assert !questions.is_empty()
+        let turn = loaded.extensions.model_turn()
+        assert turn > questions[0].id
+        let _ = loaded.extensions.find_models("shelf", search_of(loaded.extensions, turn).text(), .None, { _ => () })
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("shelf online")
+    } }
+}
+
+test "a persisted default joins a nonempty scope once and keeps unavailable patterns" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        std.sys.write_text("/settings.json", r#"{"enabledModels":["p/first","missing/*"]}"#)?
+        let settings = Settings { file: .Some("/settings.json") }
+        let scope: Vec<ScopedModel> = [ScopedModel { model: serum.ai.Model { provider: "p", id: "first" } }]
+        let model = serum.ai.Model { provider: "p", id: "second" }
+        assert settings.save_default(mut scope, model).is_none()
+        assert settings.save_default(mut scope, model).is_none()
+        assert scope.len() == 2 && scope[1].model.id == "second"
+        let names = settings_at("/settings.json").model_patterns
+        assert names.len() == 3 && names[1] == "missing/*" && names[2] == "p/second"
+    } }
+}
+
+test "saving a cached picker row after its provider loses auth keeps the session and default" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test } { provide { serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+        let settings = r#"{"defaultProvider":"own","defaultModel":"thinker"}"#
+        with_settings(settings)?
+        let file = "/home/me/.serum/agent/models.json"
+        let auth = "/home/me/.serum/agent/auth.json"
+        std.sys.write_text(file, ASKED_MODELS.replace(r#""apiKey":"k""#, r#""apiKey":"$UNSET_KEY""#))?
+        std.sys.write_text(auth, r#"{"own":{"type":"api_key","key":"fixture-only"}}"#)?
+        let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true } })?
+        assert talk.model.id == "thinker"
+        let snapshot = model_snapshot(talk.base_config, .Never)
+        let picker = ModelPicker { current: "own/thinker" }
+        picker.query.set_text("plain")
+        picker.refresh(snapshot.entries([]), "")
+        std.sys.write_text(auth, "{}")?
+        let keys = EditorBindings.parse("", "{}")
+        let .Pick { entry, save } = picker.edit(keys, pressed('s', terminal.MOD_CTRL), []) else { fail std.Malformed { at: 0 } }
+        assert save && entry.id == "plain"
+        let .Some(choice) = snapshot.exact([], entry.key()) else { fail std.Malformed { at: 0 } }
+        let interrupt = Interrupt.watch()?
+        let result = talk.choose_entry(choice.model, "", save, mut interrupt)
+        let _ = interrupt.close()?
+        assert result is .ModelFailed(why) && why == "No API key for own/plain"
+        assert talk.model.id == "thinker" && talk.loop_config.model.id == "thinker"
+        assert std.sys.Fs.read_text("/home/me/.serum/agent/settings.json")? == settings
+    } } }
+}

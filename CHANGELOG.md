@@ -28,6 +28,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Leaving the chat prints the command that brings the session back.
 - The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
   that off.
+- `--agent-dir <folder>` keeps settings, keys and sessions somewhere else for one run, and `--offline` starts without looking
+  for new versions, packages and model lists.
+- `-p` with several prompts prints only the answer to the last.
 - The list of saved sessions (`serum -r` and `/resume`) threads forks under their parents and shows how old each session is.
   Tab adds the other folders. It can sort, show paths, keep to named sessions, rename and delete, and search by
   words, `"phrases"` and `re:patterns`.
@@ -40,6 +43,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `-e` takes folders too, and `-ne` leaves the others out.
 - An extension of yours can decide whether a project is trusted (`project_trust`), and ask which way it went (`ctx.isProjectTrusted()`).
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Open the model picker with `/model` or Ctrl+L. An exact name switches immediately and a partial name starts a search.
+  Browse cached models while catalogs refresh. Tab switches between Scoped and All. Enter selects for this session,
+  and Ctrl+S saves the default and adds it to an existing scope. If the provider loses its key while the picker
+  is open, the current model and default stay unchanged.
 - Remap or disable `/scoped-models` shortcuts in `keybindings.json`. The picker shows active shortcuts,
   supports page navigation and keeps the cursor on the same row after a keyboard toggle.
 - Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.

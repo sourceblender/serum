@@ -85,3 +85,34 @@ test "wire: a stop ends a request at once, before the answer begins and in the m
         }
     }
 }
+
+/// A host that takes `took_ms` for every answer, unless that is more than it may.
+layer Fetch.Slow(took_ms: u64, move asked: std.sync.Shared<std.sync.Mutex<Vec<u64>>>, answer: Fetched): Fetch needs { std.sys.Clock.TestControl } {
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
+        let _ = cancel
+        asked.with_mutex { seen => seen.push(request.limit_ms) }
+        std.sys.Clock.Test.advance(std.time.millis(std.num.min<u64>(took_ms, request.limit_ms).to_i64()))
+        if took_ms > request.limit_ms { Fetched { failure: .Some("timed out"), timed_out: true } } else { answer.clone() }
+    }
+}
+
+test "fetch: the attempts share one time budget (pi management-http)" {
+    let cases: Vec<(u64, u16, Vec<u64>)> = [
+        // A good answer, and one that asking again doesn't change.
+        (3_000, 200, [10_000]), (3_000, 404, [10_000]),
+        // Two more attempts at most, each in what the ones before it left.
+        (1_000, 503, [10_000, 9_000, 8_000]), (4_000, 503, [10_000, 6_000, 2_000]),
+        (10_000, 503, [10_000]), (20_000, 200, [10_000]),
+    ]
+    for (took, status, want) in cases {
+        let asked = std.sync.Shared.new_mutex<Vec<u64>>([])
+        defer std.sync.Shared.release_mutex(move asked)
+        provide { std.sys.Clock.Test } { provide { Fetch.Slow(took, asked.share(), Fetched { status }) } {
+            let began = std.sys.Clock.now()
+            let answer = fetch_within(FetchRequest { url: "https://example.test" }, 10_000)
+            assert asked.with_mutex { seen => seen.clone() } == want
+            assert std.sys.Clock.now() - began <= 10_000_000_000
+            assert answer.timed_out == (took == 20_000 || took == 4_000)
+        } }
+    }
+}
