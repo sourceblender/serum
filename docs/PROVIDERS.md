@@ -30,7 +30,7 @@ serum run "prompt"
 - `/v1` is added to the address when it's missing. `LITELLM_BASE_URL` also works for the address.
 - `--api-base`, `--api-key` and `--model` override them for one run.
 - `--allow-private` permits a gateway on a private network. `--allow-http` permits a cleartext
-  `http://` one. Neither applies to direct providers.
+  `http://` one. Neither applies to direct providers, and an address in `models.json` needs neither.
 
 ## with a provider's own key
 
@@ -127,6 +127,49 @@ serum run --provider google-vertex --model gemini-4-argon "hi"
 
 for a service account, put the path of its key file in `GOOGLE_APPLICATION_CREDENTIALS`. serum gets a
 token from Google that lasts an hour, gets another when it's about to run out, and never writes one down.
+
+## your own server, or your own numbers
+
+vLLM, Ollama, LM Studio, SGLang, a proxy: if it speaks a protocol serum speaks, write it into
+`~/.serum/agent/models.json`.
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/sourceblender/serum/main/docs/models.schema.json",
+  "providers": {
+    "house": {
+      "baseUrl": "http://localhost:8000/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "models": [{ "id": "Qwen/Qwen3.6-35B", "reasoning": true, "contextWindow": 131072 }]
+    }
+  }
+}
+```
+
+then `serum run --model house/Qwen/Qwen3.6-35B "hi"`.
+
+- it's the format of Pi's `models.json`, so yours works here. `//` comments and a comma too many are fine.
+- a server that wants no key still gets an `apiKey`. any word will do.
+- `apiKey` and the values of `headers` may be a plain value, `$NAME` or `${NAME}` from the environment, or
+  `!command`, which runs for every request: `"!op read op://vault/house/key"`. `$$` is a dollar and `$!` is a `!`.
+- `authHeader: true` sends the key as `Authorization: Bearer` too, for protocols that have another place for it.
+- an address you write here may be private and may be plain `http://`. you wrote it, so you meant it.
+- a model that says nothing gets text only, no thinking, 128,000 tokens of context and 16,384 of answer.
+- `compat` is for a server with habits. on a provider it goes for all its models, on a model it wins.
+- the key here goes before the provider's own variable.
+
+the name of a provider from the table above changes that provider. only a `baseUrl` sends it through a proxy,
+`models` adds to its list or replaces a model of the same id, and `modelOverrides` changes single facts:
+
+```json
+{ "providers": { "groq": { "modelOverrides": { "openai/gpt-oss-120b": { "contextWindow": 64000 } } } } }
+```
+
+your gateway's models aren't set up here. that's LiteLLM's job, and serum believes what it says.
+
+serum reads `inputLimits`, `promptCache`, `samplingParams`, image and classifier models and a few
+switches of `compat`, and does nothing with them yet. it tells you which when it starts.
 
 ## naming a model
 
