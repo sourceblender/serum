@@ -1,0 +1,135 @@
+namespace serum
+
+layer RpcInput.Captured: RpcInput needs { std.sys.Stdio } {
+    fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.Stdio.read_in(mut bytes)?
+    }
+}
+
+test "RPC keeps line boundaries and correlates responses across parse errors" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, RpcInput.Captured, std.sys.MemFs, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } {
+        let unknown_type = "unknown\u{2028}\u{2029}kind"
+        std.sys.Stdio.Capture.feed_text("{\"id\":\"a\",\"type\":\"${unknown_type}\"}\r\n")
+        std.sys.Stdio.Capture.feed_text("{\n")
+        std.sys.Stdio.Capture.feed_text("{\"type\":\"extension_ui_response\",\"id\":\"unsolicited\"}\n")
+        std.sys.Stdio.Capture.feed_text("{\"id\":\"b\",\"type\":\"get_messages\"}")
+        assert run_rpc(RpcArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let rows = out.split("\n")
+        assert rows.len() == 4
+        let unknown = std.json.Value.parse(rows[0])?
+        assert unknown.get("id")?.as_str() == .Some("a")
+        assert unknown.get("success")?.as_bool() == .Some(false)
+        assert unknown.get("error")?.as_str() == .Some("Unknown command: ${unknown_type}")
+        assert unknown.get("command")?.as_str() == .Some(unknown_type)
+        let malformed = std.json.Value.parse(rows[1])?
+        assert malformed.get("command")?.as_str() == .Some("parse")
+        assert malformed.get_view("id").is_none()
+        assert malformed.get("success")?.as_bool() == .Some(false)
+        let messages = std.json.Value.parse(rows[2])?
+        assert messages.get("id")?.as_str() == .Some("b")
+        assert messages.get("success")?.as_bool() == .Some(true)
+        assert messages.get("data")?.get("messages")?.is_array()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    } }
+}
+
+test "RPC echoes request IDs on both success and error" {
+    for id in ["7", "null", "false", r#"[1,"a"]"#, r#"{"key":"value"}"#, r#""""#] {
+        let wanted = std.json.Value.parse(id)?
+        for (command, success) in [("get_messages", true), ("foobar", false)] {
+            let line = rpc_reply(rpc_request("{\"id\":${id},\"type\":${json_string(command)}}")?) ?? ""
+            let response = std.json.Value.parse(line)?
+            assert response.get("id")?.encode() == wanted.encode()
+            assert response.get("command")?.as_str() == .Some(command.clone())
+            assert response.get("success")?.as_bool() == .Some(success)
+        }
+    }
+}
+
+
+test "RPC resumes the active branch without sending a model request" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), std.sys.MemFs } {
+        let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: "/home/me" }
+        let session = pick_session(SessionAsk {}, place)?
+        let message = std.json.Value.parse(r#"{"role":"user","content":[{"type":"text","text":"saved question"}],"timestamp":42}"#)?
+        let _ = session.add_message(message.clone())?
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, Wire.HeldAfterFirstWord } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"get_messages\"}\n")
+            assert run_rpc(RpcArgs { continue_last: true, session: .None, session_dir: .None, no_session: false })? == 0
+            let response = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+            assert response.get("data")?.get("messages")?.encode() == json_array([message.encode()])
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+    } }
+}
+
+test "RPC acknowledges a prompt before live deltas and retains the settled transcript" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"hello\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"get_messages\"}\n")
+            assert run_rpc(RpcArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let rows = std.sys.Stdio.Capture.stdout_text()?.lines()
+            let response = std.json.Value.parse(rows[0])?
+            assert response.get("id")?.encode() == "1"
+            assert response.get("data")?.get("disposition")?.as_str() == .Some("started")
+            let delta = false
+            let settled = false
+            for row in rows {
+                let event = std.json.Value.parse(row)?
+                if event.get("type")?.as_str() == .Some("message_update") && row.contains("Hi ") {
+                    assert !settled
+                    delta = true
+                }
+                if event.get("type")?.as_str() == .Some("agent_settled") {
+                    assert delta
+                    settled = true
+                }
+                if event.get_view("id") is .Some(id) && id.encode() == "2" {
+                    assert settled
+                    let messages = event.get("data")?.get("messages")?.encode()
+                    assert messages.contains("hello")
+                    assert messages.contains("Hi there!")
+                    return
+                }
+            }
+            assert false
+        }
+    }
+}
+
+test "RPC opens one MCP fleet on the first prompt and reuses it across turns" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-rpc-mcp")?
+        defer { let _ = try home.close() }
+        let log = std.path.join(home.path(), "server.log")
+        let folder = std.path.join(home.path(), ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "mcp.json"), "{\"mcpServers\":{\"docs\":${docs_entry(log)}}}")?
+        let turns = tool_turns("mcp__docs__add")
+        turns.push(canned_text_turn())
+        let script = serum.ai.wire_script_turns(turns)
+        defer std.sync.Shared.release_mutex(move script)
+        let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }
+        let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+        provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, RpcInput.Captured, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Web.Offline, Config.Fixed(config) } {
+            let args = RpcArgs { continue_last: false, session: .None, session_dir: .None, no_session: true }
+            std.sys.Stdio.Capture.feed_text("{\"id\":0,\"type\":\"get_messages\"}\n")
+            assert run_rpc(args)? == 0
+            assert !std.sys.Fs.exists(log)?
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"add\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"prompt\",\"message\":\"again\"}\n")
+            assert run_rpc(args)? == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("forty-two")
+        }
+        let sent = script.with_mutex { state => state.requests.clone() }
+        assert sent.len() == 3
+        assert tools_sent(sent[0]).contains("mcp__docs__add")
+        assert tools_sent(sent[2]).contains("mcp__docs__add")
+        let heard = heard_in(log)
+        assert heard.lines().filter({ line => line.contains("\"method\":\"initialize\"") }).len() == 1
+        assert heard.contains("\"arguments\":{\"a\":40}")
+    }
+}
