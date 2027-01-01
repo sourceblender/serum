@@ -61,6 +61,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- pi's components see the environment variables that an extension changes, and its screen classes can start.
 - Starting in a folder that was deleted says so, where it ended without a word.
 
 ## [0.1.0] - 2027-01-01
