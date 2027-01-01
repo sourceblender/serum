@@ -1366,6 +1366,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
   (29ad5c4) as a reference. Other preferences and submenus remain open.
+- 2027-01-01 · `packages/markdown` and `packages/highlight`, **Markdown, formulas and code colors**, from pi's
+  `packages/tui/src/{components/markdown,latex,utils}.ts` and `packages/coding-agent/src/utils/syntax-highlight.ts` at
+  `65caf26a5a`. Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: the drawing, wrapping, widths,
+  formulas, and the reader and grammars of highlight.js 10.7.3. New here: the block and inline readers, which port
+  `marked` 18.0.11 and `marked-cjk-friendly` 0.1.2 rule by rule, since those decide what pi shows for unusual text.
+  `test_data/` has what pi's own code gives for every text of its tests, and for random pages, formulas and broken code.
+  Compared locally as well: 45,464 pages, 6,000 formulas and 18,000 pieces of code in the 21 languages that pi loads at its
+  start. All came out the same, but for one piece of code with HTML inside, which pi's bundle for extensions can't color.
+  The other languages are checked with highlight.js's own samples, 188 of them.
+  - Different: all languages are there from the start, where pi loads all but 21 a moment later.
+  - Not there yet: the chat doesn't use them, so no row in `docs/parity/tui.md` is `matched`. Also missing are Mermaid
+    diagrams (T273), links to files (T274), redrawing only what changed (T277) and what extensions change (T278).
 - 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
   pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
   and terminal height. The Blood text field still scrolls long lines horizontally.
