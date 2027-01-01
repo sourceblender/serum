@@ -1082,8 +1082,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `/login`.
 - 2027-01-01 · `/login` and `/logout` in the chat: `packages/serum/chat_login.blood`, from pi's
   `modes/interactive/interactive-mode.ts` and `core/provider-matching.ts`. They ask with the panel that extensions ask with, and
-  save with the code of `serum auth`. In a real terminal the same answers left the same key in `auth.json` as in pi 1.12.0, next
-  to our own `origins`.
+  save with the code of `serum auth`. In a real terminal five runs (by name, by way, out again, cancelled, nothing to
+  forget) left the same keys in `auth.json` as in pi 1.12.0, next to our own `origins`.
   - Different: a key isn't shown while it's typed, only how many characters there are. Pi shows it.
   - Different: pi opens its list with what was typed as the search, and one can go on typing. Here it narrows the list.
   - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
