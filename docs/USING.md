@@ -794,8 +794,8 @@ serum -p --no-mcp "no servers at all"
 ```
 
 never want them? `"extensions": ["-builtin:mcp"]` in your settings turns servers off for good, and `-e builtin:mcp` brings them
-back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way. a trusted project's
-settings go over yours.
+back for one run. `-builtin:codemode`, `-builtin:tool-search` and `-builtin:llama.cpp` work the same way, and
+`serum config` has all four to switch. a trusted project's settings go over yours.
 
 a server may change its tools while you talk. the model has the new ones from its next request on.
 

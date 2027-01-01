@@ -1661,8 +1661,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/package-manager.ts`, `omitReplacedExtensions` in `core/resource-loader.ts` and `extensions/index.ts` at `65caf26a5a`. In pi
   they are extensions, in Serum they are switches. `packages/serum/test_data/pi_built_ins.jsonl` has what pi's own package manager
   says for 357 pairs of user and project settings.
-  - Different: the word about a part that made room for an extension doesn't mention `pi config`, which Serum doesn't have yet.
-    For a tool it doesn't name the extension's file.
+  - Different: the word about a part that made room for an extension is shorter than pi's. For a tool it doesn't name the
+    extension's file.
   - Different: `serum auth` still knows `llama.cpp` when it's off.
   - Different: `serum update --models` asks the llama.cpp server too, unless the part is off. Pi's command loads no extensions
     and so never asks it.
@@ -1738,13 +1738,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   The model picker also supports the same mouse gestures as Serum's other pickers.
 - 2027-01-01 · `packages/serum/config_screen.blood` and `packages/serum/resources/switches.blood`: **`serum config`**, from pi's
   `cli/config-selector.ts` and `components/config-selector.ts` in the npm package of 1.12.0. `pi_config.json` is what pi shows and
-  writes when each file of eight lists is changed three times.
+  writes when each file of fourteen lists is changed three times.
   - Different: a change for the user shows at once in the project's list. pi shows it there when it's opened again.
   - Different: another program's changes to the same settings in the meantime stay. A file of settings that isn't JSON is left alone.
   - Different: in a package whose list is empty (`"extensions": []`, so none is on), turning one file on leaves the others off.
     pi writes only that file, which turns the others on too. Serum writes `"!**"` before it.
   - Different: clicks and the wheel work, without a terminal it's refused, and there are no lines above and below.
-  - Not there yet: built-in extensions in the list. What pi has as those (MCP, code mode, tool search and llama.cpp) is part of Serum.
 - 2027-01-01 · `packages/serum/extension_options.blood` and `registerFlag` in `packages/extensions/runtime.blood`: **options that
   extensions add to the command line**, from pi's `cli/args.ts`, `core/agent-session-services.ts` and `core/extensions/loader.ts`
   in the npm package of 1.12.0. The tests want what pi answers to the same extension and words.
