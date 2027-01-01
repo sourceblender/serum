@@ -1129,6 +1129,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `images.blockImages` on, pictures stay out of these calls. pi 1.12.0 sends them.
   - Different: `partial` of a stream has no `thinkingSignature`. The finished message does.
   - 2027-01-01 · `cacheRetention` counts here, and without it the user's `SERUM_CACHE_RETENTION`, as pi's `PI_CACHE_RETENTION`.
+    A stream of an extension's own gets the word as it was said, and nothing of the user's setting.
     `caching.ts` asked nineteen kinds of model at the six APIs with each choice: 228 requests came out as pi 1.12.0's.
   - Different: `getProviderAuth` has no `source`, and gives nothing for a provider without a key, where pi throws.
     `getApiKeyAndHeaders` always names the address as well.
