@@ -522,6 +522,10 @@ too, like `serializeConversation` and `getAgentDir`. whatever isn't there yet sa
 `ctx.isIdle()` says whether anything is being answered or summed up. `ctx.abort()` stops that, and `ctx.shutdown()` ends the
 chat or `serum rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message
 before the next request, and `"followUp"` after the last answer. `ctx.hasPendingMessages()` says whether one still waits.
+`await pi.setModel(ctx.modelRegistry.find("provider", "id"))` goes on with another model, or gives `false` when it has no key.
+`pi.setThinkingLevel("high")` picks how hard it thinks, or the nearest the model can. both count from the next request, also
+during a run. the conversation remembers them, and your settings stay as they are.
+
 `ctx.scopedModels` are the models of `--models`, and `pi.on()` returns a function that takes the handler off again.
 
 `ctx.getSystemPrompt()` is what the model is told right now. In a command, `ctx.getSystemPromptOptions()` has the parts
