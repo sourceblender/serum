@@ -992,3 +992,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `resolveModelScopeFromModels`. `packages/serum/glob.blood` does what pi has `minimatch` for, with `nocase`. Out of 114,433
   random pairs, 43 came out differently: broken patterns such as `*(`, texts that are only a slash, and a few like `***/x`. Serum has
   one rule more: `LITELLM_MODEL` counts as the saved model. So with `enabledModels` it's used if it is one of them.
+- 2027-01-01 · `packages/serum/model_switch.blood`: **another model or level for an open conversation**, from pi's
+  `setModel`, `cycleModel`, `setThinkingLevel` and `cycleThinkingLevel`, and the six RPC commands on top of them. The
+  answers are pi's, word for word, but for prices (`1.0` where pi writes `1`). Different on purpose: a level that doesn't
+  exist is an error, where pi takes any text and turns thinking off. A command without `modelId` says so, where pi looks for
+  a model called `undefined`. With a gateway and no model, pi opens a conversation without one. Here `get_available_models`
+  and `set_model` work before there is a conversation, and `cycle_model` says that no model was given.

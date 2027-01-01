@@ -48,19 +48,45 @@ fn run_rpc(args: RpcArgs) -> u8 needs { RpcInput, serum.extensions.Engine, serum
 fn rpc_turns(session: serum.sessions.Session, options: RunOptions, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let input = RpcLines {}
     let settings = options.settings.clone() ?? read_settings()
+    let without_model = false
+    let again: Option<RpcRequest> = .None
     try {
         loop {
-            let .Some(prompt) = next_rpc_prompt(mut input, session, mut settings, mut interrupt)? else { break 0u8 }
+            let waiting = std.mem.replace(mut again, .None)
+            let next = if waiting.is_some() { waiting } else { next_rpc_work(mut input, session, mut settings, mut interrupt)? }
+            let .Some(first) = next else { break 0u8 }
             let now = options.clone()
             now.settings = .Some(settings.clone())
+            // Without a model there's no conversation yet, and this is how a program chooses one.
+            if without_model {
+                if first.command == "get_available_models" {
+                    write_out("${rpc_models(first, gateway_config(options.overrides))}\n")?
+                    continue
+                }
+                if first.command == "set_model" {
+                    let wanted = rpc_named_model(first, gateway_config(options.overrides)) catch {
+                        BadRpc { reply } => {
+                            write_out("$reply\n")?
+                            continue
+                        }
+                    }
+                    now.provider = wanted.model.provider.clone()
+                    now.overrides.model = wanted.model.id.clone()
+                }
+            }
             let talk = open_talk(now, .Some(session.clone())) catch {
                 NoTalk { message, .. } => {
-                    write_out("${rpc_error(prompt.id, "prompt", message)}\n")?
+                    if !without_model && (first.command == "get_available_models" || first.command == "set_model") {
+                        without_model = true
+                        again = .Some(first)
+                        continue
+                    }
+                    write_out("${rpc_error(first.id, first.command, message)}\n")?
                     continue
                 }
                 error => fail error,
             }
-            break rpc_conversation(mut input, mut talk, prompt, mut interrupt)?
+            break rpc_conversation(mut input, mut talk, first, mut interrupt)?
         }
     } catch {
         RpcTooLong { .. } => {
@@ -121,13 +147,8 @@ fn RpcLines.next(mut r: RpcLines, mut interrupt: Interrupt) -> Option<str> needs
     }
 }
 
-struct RpcPrompt {
-    id: Option<str>,
-    text: str,
-}
-
-/// Serve idle commands until a prompt is ready. Reading history never opens a model or MCP server.
-fn next_rpc_prompt(mut input: RpcLines, session: serum.sessions.Session, mut settings: Settings, mut interrupt: Interrupt) -> Option<RpcPrompt> needs { RpcInput, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+/// Serve idle commands until there's one for an open conversation: a prompt that can be sent, or one of `MODEL_COMMANDS`. Reading history never opens a model or MCP server.
+fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut settings: Settings, mut interrupt: Interrupt) -> Option<RpcRequest> needs { RpcInput, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
     loop {
         let .Some(line) = input.next(mut interrupt)? else { return .None }
         let request = rpc_request(line) catch {
@@ -140,6 +161,9 @@ fn next_rpc_prompt(mut input: RpcLines, session: serum.sessions.Session, mut set
             write_out("${set_queue_mode(request, mut settings)}\n")?
             continue
         }
+        if MODEL_COMMANDS.to_vec().contains(request.command) {
+            return .Some(request)
+        }
         if request.command != "prompt" {
             let messages = if request.command == "get_messages" { session.context().messages } else { [] }
             if rpc_reply(request, messages) is .Some(reply) {
@@ -147,8 +171,7 @@ fn next_rpc_prompt(mut input: RpcLines, session: serum.sessions.Session, mut set
             }
             continue
         }
-        let text: Option<str> = if request.value.get_view("message") is .Some(value) { value.as_str() } else { .None }
-        let .Some(message) = text else {
+        if serum.ai.field_text(request.value, "message").is_none() {
             write_out("${rpc_error(request.id, request.command, "Expected prompt message to be a string")}\n")?
             continue
         }
@@ -156,7 +179,7 @@ fn next_rpc_prompt(mut input: RpcLines, session: serum.sessions.Session, mut set
             write_out("${rpc_error(request.id, request.command, "RPC prompts currently accept text only")}\n")?
             continue
         }
-        return .Some(RpcPrompt { id: request.id.clone(), text: message })
+        return .Some(request)
     }
 }
 
@@ -179,7 +202,7 @@ fn set_queue_mode(request: RpcRequest, mut settings: Settings) -> str needs { st
     rpc_response(request.id, request.command, true).text()
 }
 
-fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcPrompt, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Fs, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     talk.mode = "rpc"
     for warning in talk.warnings {
         std.sys.Stdio.eprintln("serum: ${warning}")
@@ -209,27 +232,35 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcPrompt, mut i
     }
 }
 
-fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcPrompt, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Show, std.sys.Stdio, std.sys.Fs, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
-    let prompt = first.clone()
+fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Show, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+    let work = first.clone()
     let starting = true
     loop {
-        let reply = rpc_response(prompt.id, "prompt", true)
-        reply.set("data", r#"{"disposition":"started"}"#)
-        write_out("${reply.text()}\n")?
+        let is_prompt = work.command == "prompt"
+        if is_prompt {
+            let reply = rpc_response(work.id, "prompt", true)
+            reply.set("data", r#"{"disposition":"started"}"#)
+            write_out("${reply.text()}\n")?
+        }
         if starting {
             talk.start()
             talk.begin(.None, mut interrupt)
             starting = false
         }
-        let _ = talk.say(prompt.text, mut interrupt, false, "rpc")
+        if is_prompt {
+            let _ = talk.say(serum.ai.field_text(work.value, "message") ?? "", mut interrupt, false, "rpc")
+        } else {
+            let reply = rpc_model_command(mut talk, work, mut interrupt)
+            write_out("$reply\n")?
+        }
         if lost.with_mutex({ first_error => first_error.clone() }) is .Some(error) {
             fail error
         }
-        let .Some(next) = next_rpc_prompt(mut input, talk.record.session, mut talk.shortening.settings, mut interrupt)? else {
+        let .Some(next) = next_rpc_work(mut input, talk.record.session, mut talk.shortening.settings, mut interrupt)? else {
             talk.end(.None, mut interrupt)
             return 0
         }
-        prompt = next
+        work = next
     }
 }
 
