@@ -1146,6 +1146,20 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
   - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
   - Not there yet: `withFileMutationQueue`, `parseFrontmatter`, everything that makes tools, and everything for the screen.
+- 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
+  `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The
+  sign-in page has the same parameters in both programs, but for the name of the program.
+  - Different: a later sign-in uses the client that OpenAI made for the first one, and another account is refused until the old login is
+    forgotten. The ID token is checked: its signature, by the keys that OpenAI publishes, who it's from and for, its end and its
+    nonce. OpenAI's documentation asks for both, pi does neither.
+  - Different: what a plan doesn't take is left out of a request at the very end. pi leaves out some of it, and then a model's
+    `samplingParams` can put it back. `store` and `stream` stay as OpenAI wants them, the prompt is always from the `developer`, and
+    later tools never come by way of a search. Tools are in `additional_tools`, or else in one namespace, `serum`. OpenAI's
+    documentation asks for that, and pi sends them bare.
+  - Different: when port 1455 is taken, another one is used.
+  - Different: the login is read, and renewed if need be, just before each request is sent. Until then there is only a mark in
+    its place, and the login never goes anywhere but to `https://api.openai.com`. An extension that looks at the headers sees the mark. One
+    that asks for the key gets the real one.
 - 2027-01-01 · the same file, **what the model sees of a conversation and how many tokens that is**, from pi's
   `buildContextEntries`, `buildSessionProjection` and `buildSessionContext` in `core/session-manager.ts` and `getContextUsage`
   in `core/agent-session.ts` at `65caf26a5a`. `packages/sessions/test_data/pi_contexts.jsonl` has 60 sessions put together at

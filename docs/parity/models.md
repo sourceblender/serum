@@ -20,16 +20,16 @@ See [README.md](README.md) for how to read and update a row.
 | M10 | todo | Pressing Enter in the device-code dialog opens the login URL and copies the code; a provider can disable either action | custom-provider.md:126 | ca/login-dialog-device-code | - |
 | M11 | todo | A key in the login dialog copies the sign-in URL to the clipboard | - | ca/auth-url-copy | - |
 | M12 | matched | Sign-in only opens http(s) URLs and strips control characters from displayed URLs | - | ca/login-dialog-device-code, ai/github-copilot-oauth, ai/xai-oauth | `mcp_login_tests` |
-| M13 | todo | OAuth credentials are refreshed automatically before they expire, and concurrent refreshes are serialised so a rotated token is used once | subscriptions.md:12 | ai/models-runtime, ai/oauth-auth, ca/auth-storage | - |
-| M14 | todo | A failed OAuth refresh keeps the stored credential and reports an error instead of falling back to an environment key | - | ai/models-runtime, ca/auth-storage | packages/ai/README.md, Credential Store |
-| M15 | todo | Shutting down or replacing a session waits until an OAuth refresh in flight has been saved | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | - |
+| M13 | matched | OAuth credentials are refreshed automatically before they expire, and concurrent refreshes are serialised so a rotated token is used once | subscriptions.md:12 | ai/models-runtime, ai/oauth-auth, ca/auth-storage | `packages/serum/account_tokens_tests.blood`, three at a time |
+| M14 | matched | A failed OAuth refresh keeps the stored credential and reports an error instead of falling back to an environment key | - | ai/models-runtime, ca/auth-storage | `packages/serum/account_tokens_tests.blood`; both programs with a made-up login |
+| M15 | matched | Shutting down or replacing a session waits until an OAuth refresh in flight has been saved | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | `packages/serum/account_tokens_tests.blood`: a stop during a renewal |
 | M16 | todo | After login Pi refreshes the catalog (at most 15 seconds) and selects a suitable model, preferring a saved choice | - | ca/suite/regressions/7027-credential-refresh-hang | - |
 | M17 | todo | /logout removes the stored credential only; environment variables, models.json auth and provider-side access stay | providers.md:12, models.md:17, subscriptions.md:12 | ca/auth-logout, ai/models-runtime | - |
 | M18 | matched | pi auth login <provider> signs in from the shell and requires an interactive terminal | - | ca/auth-login, ca/auth-terminal | `auth_login_tests`; command documented in cli.md (other lane) |
 | M19 | matched | pi auth login --no-browser uses a sign-in method that opens no browser; --api-key stores an API key instead | - | ca/auth-login | `auth_login_tests` |
 | M20 | matched | pi auth logout <provider> removes one stored credential and succeeds when nothing is stored | - | ca/auth-logout | `auth_login_tests` |
-| M21 | matched | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | `auth_check_tests`; nothing to refresh yet |
-| M22 | todo | Credential print commands output the resolved API key or bearer token, refreshing expired OAuth first | - | ca/credential-print | prints secrets by design |
+| M21 | matched | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | `auth_check_tests`, `chatgpt_login_tests` |
+| M22 | matched | Credential print commands output the resolved API key or bearer token, refreshing expired OAuth first | - | ca/credential-print | `auth_check_tests`, `chatgpt_login_tests`; prints secrets by design |
 
 ## Credentials
 
@@ -58,7 +58,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M39 | different | Provider anthropic: API key (ANTHROPIC_API_KEY), or browser sign-in with a Claude Pro/Max plan | providers.md:22 | ai/env-api-keys, ai/anthropic-oauth, ai/oauth-auth, ai/stream | needs an account; plan sign-in is absent from subscriptions.md (packages/ai/README.md, OAuth Providers); API keys work. Serum refuses a Claude plan's tokens and says to set an API key: they only work for an app posing as Claude Code |
 | M40 | matched | Provider ant-ling: API key (ANT_LING_API_KEY) | providers.md:22 | ai/stream, ai/openai-completions-tool-choice | ai/providers_tests "lists, prices, levels and host settings" and "every key" |
-| M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | the key works; the sign-in is missing |
+| M41 | todo | Provider openai: API key (OPENAI_API_KEY), or Sign in with ChatGPT (Go, Plus, Pro, Business) | providers.md:22, subscriptions.md:45, subscriptions.md:28 | ai/stream, ai/oauth-auth, ai/openai-chatgpt-oauth | built; the browser request and a pretended answer are checked, but nobody with a ChatGPT plan has signed in and asked a model yet |
 | M42 | todo | Provider openai-codex: ChatGPT sign-in only, by browser or device code, no API key | subscriptions.md:45, subscriptions.md:28 | ai/openai-codex-oauth, ai/openai-codex-stream, ai/stream | needs a ChatGPT plan |
 | M43 | matched | Provider azure: API key (AZURE_OPENAI_API_KEY) plus AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME | providers.md:142 | ai/azure-openai-base-url, ai/azure-openai-completions | needs an account; formerly azure-openai-responses; Serum: `ai/azure_tests.blood` |
 | M44 | matched | Provider amazon-bedrock: bearer token, AWS profile, IAM keys or the ambient AWS credential chain | providers.md:182 | ai/bedrock-credentials, ai/bedrock-models, ai/providers | needs an AWS account |
@@ -142,7 +142,7 @@ See [README.md](README.md) for how to read and update a row.
 | M117 | todo | Cloudflare: requests can go through a Workers AI binding's fetch instead of the network | - | ai/cloudflare-ai-binding | Workers runtime only |
 | M118 | matched | Vertex: ADC needs GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT) and GOOGLE_CLOUD_LOCATION | providers.md:231 | ai/providers, ai/google-vertex-api-key-resolution | Serum: `serum/run_model_tests.blood` |
 | M119 | matched | Vertex: GOOGLE_APPLICATION_CREDENTIALS selects a service-account key file | providers.md:231 | - | Serum: `ai/vertex_tests.blood`; no real account tried |
-| M120 | todo | OpenAI: a ChatGPT sign-in hides decision models and links to ChatGPT usage when a plan limit is hit | subscriptions.md:45, models.md:158 | ai/classifier-models, ai/openai-responses-usage-limit | - |
+| M120 | matched | OpenAI: a ChatGPT sign-in hides decision models and links to ChatGPT usage when a plan limit is hit | subscriptions.md:45, models.md:158 | ai/classifier-models, ai/openai-responses-usage-limit | `packages/serum/chatgpt_login_tests.blood`; the link: `packages/ai/retry_tests.blood` |
 | M121 | matched | OpenAI: request fields the ChatGPT sign-in rejects are left out | - | ai/openai-responses-chatgpt-sign-in | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M122 | todo | GitHub Copilot: sign-in asks for an optional GitHub Enterprise domain | subscriptions.md:54 | ai/oauth-auth | test covers the domain's use, not the prompt |
 | M123 | todo | GitHub Copilot: the model list follows the models the account's plan enables | subscriptions.md:54, models.md:158 | ai/github-copilot-oauth, ca/model-registry | - |
