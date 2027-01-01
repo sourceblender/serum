@@ -7,16 +7,38 @@ const CLAIMS: str = r#"{"iss":"https://auth.openai.com","aud":"oaiapp_1","nonce"
 const PLAN_TOKENS: str = r#"{"access_token":"at","refresh_token":"rt","expires_in":3600,"id_token":"ID","scope":"openid resource.invoke chatgpt.tokens.use.direct"}"#
 const BACK: str = "PATH?code=c%2F1&state=STATE&client_id=oaiapp_1"
 
+const SEALED: str = r#"{"alg":"RS256","typ":"JWT","kid":"k1"}"#
+
+/// A key that was made for tests, used nowhere else.
+fn seal_keys() -> std.json.Value needs { std.sys.Fs } {
+    json_in(std.sys.Fs.read_text("packages/signer/test_data/keys.json") ?? "")
+}
+
+/// `claims` as OpenAI would sign them.
+fn sealed(claims: str, head: str, keys: std.json.Value) -> str needs { serum.signer.Signer } {
+    let front = "${std.enc.base64_str(std.bytes.of_str(head).view_of(), std.enc.Base64.UrlNoPad)}.${std.enc.base64_str(std.bytes.of_str(claims).view_of(), std.enc.Base64.UrlNoPad)}"
+    let pem = "-----BEGIN PRIVATE KEY-----\n${text_at(member(keys, "pkcs8"), "body")}\n-----END PRIVATE KEY-----\n"
+    let signature = serum.signer.Signer.rs256(pem, front) ?? []
+    "$front.${std.enc.base64_str(signature.view_of(), std.enc.Base64.UrlNoPad)}"
+}
+
+/// What OpenAI says its keys are.
+fn said_keys(name: str, keys: std.json.Value) -> str {
+    "{\"keys\":[{\"kty\":\"EC\",\"kid\":\"k0\"},{\"kty\":\"RSA\",\"use\":\"sig\",\"alg\":\"RS256\",\"kid\":\"$name\",\"n\":\"${text_at(keys, "n")}\",\"e\":\"AQAB\"}]}"
+}
+
 /// Gives `body`, with an ID token made of `claims` in it. The page that was shown has the nonce.
-layer Desk.OpenAi(status: u16, body: str, claims: str, page: std.sync.Channel<str>, asked: std.sync.Channel<str>): Desk {
+layer Desk.OpenAi(status: u16, body: str, claims: str, keys: Reply, page: std.sync.Channel<str>, asked: std.sync.Channel<str>, seal: std.json.Value): Desk needs { serum.signer.Signer } {
     fn send(ask: Ask, _stop: std.tasks.CancelToken) -> Reply fails { Failed } {
         let _ = asked.send("${ask.url} ${ask.body}")
+        if ask.url == "https://auth.openai.com/.well-known/jwks.json" {
+            return keys.clone()
+        }
         let nonce = match page.recv_timeout(3_000_000_000) {
             .Ok(url) => param(url, "nonce"),
             .Err(_) => "",
         }
-        let inside = std.enc.base64_str(std.bytes.of_str(claims.replace("NONCE", nonce)).view_of(), std.enc.Base64.UrlNoPad)
-        Reply { status, body: body.replace("ID", "h.$inside.s") }
+        Reply { status, body: body.replace("ID", sealed(claims.replace("NONCE", nonce), SEALED, seal)) }
     }
 }
 
@@ -28,13 +50,15 @@ struct PlanTrial {
     pages: Vec<str> = [],
 }
 
-fn plan_trial(visits: Vec<str>, known: AccountLogin = AccountLogin {}, status: u16 = 200, body: str = PLAN_TOKENS, claims: str = CLAIMS, port: u16 = 0) -> PlanTrial needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+fn plan_trial(visits: Vec<str>, known: AccountLogin = AccountLogin {}, status: u16 = 200, body: str = PLAN_TOKENS, claims: str = CLAIMS, port: u16 = 0, key_name: str = "k1", keys_status: u16 = 200) -> PlanTrial needs { serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
     let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
     let page: std.sync.Channel<str> = std.sync.Channel.unbounded()
     let shown: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
     let keys: std.sync.Channel<str> = std.sync.Channel.unbounded()
     let stop = std.tasks.CancelSource.new()
     let trial = PlanTrial {}
+    let seal = seal_keys()
+    let said = Reply { status: keys_status, body: said_keys(key_name, seal) }
     scope {
         let browser = fork {
             match shown.recv_timeout(3_000_000_000) {
@@ -45,7 +69,7 @@ fn plan_trial(visits: Vec<str>, known: AccountLogin = AccountLogin {}, status: u
                 _ => ("", Vec.new<str>()),
             }
         }
-        trial.said = provide { Desk.OpenAi(status, body, claims, page, asked), Person.Elsewhere(shown, keys) } {
+        trial.said = provide { Desk.OpenAi(status, body, claims, said, page, asked, seal), Person.Elsewhere(shown, keys) } {
             try {
                 trial.login = chatgpt_login(DEVICE, known, 4_000, stop.token(), port)?
                 "in"
@@ -68,7 +92,7 @@ fn plan_trial(visits: Vec<str>, known: AccountLogin = AccountLogin {}, status: u
 }
 
 test "the first sign-in with ChatGPT makes a client, and a later one uses it again" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { serum.signer.Sys, serum.signer.Signer.Live } {
         // An old page doesn't end the wait.
         let first = plan_trial(["PATH?code=x&state=old&client_id=oaiapp_9", BACK])
         assert first.said == "in" && first.pages[0].contains(" 400 ") && first.pages[1].contains(" 200 OK")
@@ -80,7 +104,7 @@ test "the first sign-in with ChatGPT makes a client, and a later one uses it aga
         let back = param(url, "redirect_uri")
         assert back.starts_with("http://127.0.0.1:") && back.ends_with("/auth/callback") && param(url, "state").len() == 43 && param(url, "nonce").len() == 43 && param(url, "state") != param(url, "nonce")
 
-        assert first.asked.len() == 1 && first.asked[0].starts_with("https://auth.openai.com/api/accounts/oauth/token ")
+        assert first.asked.len() == 2 && first.asked[1] == "https://auth.openai.com/.well-known/jwks.json " && first.asked[0].starts_with("https://auth.openai.com/api/accounts/oauth/token ")
         let form = first.asked[0]["https://auth.openai.com/api/accounts/oauth/token ".len()..].clone()
         for (name, want) in [("grant_type", "authorization_code"), ("client_id", "oaiapp_1"), ("code", "c/1"), ("redirect_uri", back), ("resource", "https://api.openai.com/v1")].to_vec() {
             std.test.assert_eq_str(name, field_in(form, name), want)
@@ -97,11 +121,11 @@ test "the first sign-in with ChatGPT makes a client, and a later one uses it aga
         let later = plan_trial(["PATH?code=c&state=STATE"], login)
         assert later.said == "in" && param(later.url, "client_id") == "oaiapp_1" && param(later.url, "agent_name_hint").is_empty() && param(later.url, "ext_agent_host_id") == "urn:uuid:$DEVICE"
         assert later.login.client_id == "oaiapp_1" && later.asked[0].contains("client_id=oaiapp_1")
-    }
+    } }
 }
 
 test "an answer to a ChatGPT sign-in that isn't for it gives no login" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { serum.signer.Sys, serum.signer.Signer.Live } {
         let known = AccountLogin { client_id: "oaiapp_1", subject: "user-1" }
         // What the browser brings. Nobody is asked for tokens then.
         for (visit, before, want) in [
@@ -143,18 +167,46 @@ test "an answer to a ChatGPT sign-in that isn't for it gives no login" {
             std.test.assert_eq_str(to, trial.said, "failed: OpenAI's answer can't be trusted: $want")
         }
         assert plan_trial([BACK], AccountLogin {}, 200, PLAN_TOKENS, CLAIMS.replace("\"oaiapp_1\"", "[\"x\",\"oaiapp_1\"]")).said == "in"
+        // Who signed it.
+        std.test.assert_eq_str("other key", plan_trial([BACK], AccountLogin {}, 200, PLAN_TOKENS, CLAIMS, 0, "k2").said, "failed: OpenAI's answer can't be trusted: its ID token isn't signed by OpenAI")
+        std.test.assert_eq_str("no keys", plan_trial([BACK], AccountLogin {}, 200, PLAN_TOKENS, CLAIMS, 0, "k1", 503).said, "failed: OpenAI's keys couldn't be read: status 503")
         // Someone else signed in.
         let other = plan_trial([BACK], known, 200, PLAN_TOKENS, CLAIMS.replace("user-1", "user-2"))
         std.test.assert_eq_str("other", other.said, "failed: this is another ChatGPT account than the saved one. To change accounts, run serum auth logout openai first")
-    }
+    } }
 }
 
 test "another login may have the usual port" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { serum.signer.Sys, serum.signer.Signer.Live } {
         let taken = open_door(OAuth {}, 0)?
         defer taken.close()
         let port = (loopback_address(taken.redirect) ?? fail Failed { reason: Reason.Broken, why: "no address" }).port ?? 0
         let trial = plan_trial([BACK], AccountLogin {}, 200, PLAN_TOKENS, CLAIMS, port)
         assert trial.said == "in" && !param(trial.url, "redirect_uri").contains(":$port/")
-    }
+    } }
+}
+
+test "only a signature by a key of OpenAI's that the token names is good" {
+    provide { std.sys.Host } { provide { serum.signer.Sys, serum.signer.Signer.Live } {
+        let seal = seal_keys()
+        let good = said_keys("k1", seal)
+        let token = sealed(CLAIMS, SEALED, seal)
+        assert is_signed_by(token, json_in(good)) && is_signed_by(token, json_in(good.replace("\"use\":\"sig\",\"alg\":\"RS256\",", "")))
+        for (from, to) in [
+            ("k1", "k2"), ("\"RSA\"", "\"EC\""), ("\"sig\"", "\"enc\""), ("\"RS256\"", "\"RS512\""), ("AQAB", "Aw"), ("AQAB", ""), ("\"n\":\"", "\"n\":\"AAAA"), ("\"n\":", "\"m\":"), ("\"keys\"", "\"key\""),
+        ].to_vec() {
+            assert good.contains(from)
+            let other = good.replace(from, to)
+            // Zeros in front are the same number.
+            std.test.assert_eq_str("$from $to", "${is_signed_by(token, json_in(other))}", "${to.ends_with("AAAA")}")
+        }
+        for head in ["{\"alg\":\"none\",\"kid\":\"k1\"}", "{\"alg\":\"HS256\",\"kid\":\"k1\"}", "{\"alg\":\"RS256\"}", "{}", ""].to_vec() {
+            assert !is_signed_by(sealed(CLAIMS, head, seal), json_in(good))
+        }
+        let parts = token.split(".")
+        let other = sealed(CLAIMS.replace("user-1", "user-2"), SEALED, seal).split(".")
+        for bad in ["${parts[0]}.${other[1]}.${parts[2]}", "${parts[0]}.${parts[1]}.${other[2]}", "${parts[0]}.${parts[1]}.", "${parts[0]}.${parts[1]}", "$token.x", ""].to_vec() {
+            assert !is_signed_by(bad, json_in(good))
+        }
+    } }
 }

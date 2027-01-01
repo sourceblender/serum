@@ -5,6 +5,8 @@ namespace serum.mcp
 
 const CHATGPT_PAGE: str = "https://auth.openai.com/api/accounts/authorize"
 pub const CHATGPT_TOKENS: str = "https://auth.openai.com/api/accounts/oauth/token"
+/// The keys that OpenAI signs its ID tokens with.
+const CHATGPT_KEYS: str = "https://auth.openai.com/.well-known/jwks.json"
 const CHATGPT_ISSUER: str = "https://auth.openai.com"
 /// Stands for the client that is still to be made.
 const NEW_CLIENT: str = "dynamic_agent_client"
@@ -40,7 +42,7 @@ pub struct NoTokens {
 
 /// Waits for the person to allow it in the browser. Nothing is saved here. `device` names this installation, and
 /// `known` is the login from before, or an empty one.
-pub fn chatgpt_login(device: str, known: AccountLogin, limit_ms: u64, stop: std.tasks.CancelToken, port: u16 = CHATGPT_PORT) -> AccountLogin needs { Desk, Person, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { Failed, GaveUp } {
+pub fn chatgpt_login(device: str, known: AccountLogin, limit_ms: u64, stop: std.tasks.CancelToken, port: u16 = CHATGPT_PORT) -> AccountLogin needs { Desk, Person, serum.signer.Signer, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { Failed, GaveUp } {
     let ends = std.sys.Clock.now() + limit_ms * 1_000_000
     if is_over(ends, stop) {
         fail GaveUp {}
@@ -90,7 +92,7 @@ fn chatgpt_page(device: str, client_id: str, redirect: str, proofs: Vec<(str, st
 }
 
 /// Trades the code for tokens. `came` is the client that the browser brought.
-fn chatgpt_finish(code: str, came: str, known: AccountLogin, verifier: str, redirect: str, nonce: str, stop: std.tasks.CancelToken) -> AccountLogin needs { Desk, std.sys.Clock } fails { Failed } {
+fn chatgpt_finish(code: str, came: str, known: AccountLogin, verifier: str, redirect: str, nonce: str, stop: std.tasks.CancelToken) -> AccountLogin needs { Desk, serum.signer.Signer, std.sys.Clock } fails { Failed } {
     if known.client_id.is_empty() && (came.is_empty() || came == NEW_CLIENT) {
         fail Failed { reason: Reason.Broken, why: "OpenAI's answer names no client for this installation" }
     }
@@ -104,7 +106,18 @@ fn chatgpt_finish(code: str, came: str, known: AccountLogin, verifier: str, redi
     let login = chatgpt_tokens(reply.status, reply.body, unix_ms()) catch {
         NoTokens { why, .. } => fail Failed { reason: Reason.Broken, why }
     }
-    let subject = signed_in_as(text_at(json_in(reply.body), "id_token"), client_id, nonce, unix_ms())?
+    let paper = text_at(json_in(reply.body), "id_token")
+    if paper.split(".").len() != 3 {
+        fail not_trusted("it has no ID token")
+    }
+    let keys = Desk.send(Ask { url: CHATGPT_KEYS, headers: [("accept", "application/json")], limit_ms: DESK_MS }, stop)?
+    if keys.status != 200 {
+        fail Failed { reason: Reason.Broken, why: "OpenAI's keys couldn't be read: status ${keys.status}" }
+    }
+    if !is_signed_by(paper, json_in(keys.body)) {
+        fail not_trusted("its ID token isn't signed by OpenAI")
+    }
+    let subject = signed_in_as(paper, client_id, nonce, unix_ms())?
     if !known.subject.is_empty() && subject != known.subject {
         fail Failed { reason: Reason.Broken, why: "this is another ChatGPT account than the saved one. To change accounts, run serum auth logout openai first" }
     }
@@ -148,16 +161,46 @@ pub fn chatgpt_tokens(status: u16, body: str, now_ms: u64) -> AccountLogin fails
     }
 }
 
-/// Who an ID token is about, if it was made for this sign-in. It comes straight from OpenAI over TLS, and that may stand
-/// in for its signature (OpenID Connect Core 3.1.3.7).
-fn signed_in_as(token: str, client_id: str, nonce: str, now_ms: u64) -> str fails { Failed } {
+fn not_trusted(why: str) -> Failed {
+    Failed { reason: Reason.Broken, why: "OpenAI's answer can't be trusted: $why" }
+}
+
+/// The bytes of one part of a token. None when they aren't any.
+fn unpacked(part: str) -> Vec<u8> {
+    std.enc.base64_decode_vec(std.bytes.of_str(part).view_of(), std.enc.Base64.UrlNoPad) catch { std.Malformed { .. } => [] }
+}
+
+/// Whether one of `keys` (RFC 7517) signed `token`, the one it names. Only RS256 counts, whatever the token says, and
+/// nothing in it says where keys are. pi doesn't look at the signature; OpenAI asks for it.
+fn is_signed_by(token: str, keys: std.json.Value) -> bool needs { serum.signer.Signer } {
     let parts = token.split(".")
-    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(parts.get_cloned(1) ?? "").view_of(), std.enc.Base64.UrlNoPad) catch { std.Malformed { .. } => [] }
-    let claims = json_in(std.text.from_utf8_lossy(bytes.view_of()))
+    if parts.len() != 3 {
+        return false
+    }
+    let head = json_in(std.text.from_utf8_lossy(unpacked(parts[0]).view_of()))
+    let name = text_at(head, "kid")
+    if text_at(head, "alg") != "RS256" || name.is_empty() {
+        return false
+    }
+    let signature = unpacked(parts[2])
+    let .List { items } = member(keys, "keys") else { return false }
+    for at in 0..items.len() {
+        let key = items[at]
+        let is_fit = text_at(key, "kid") == name && text_at(key, "kty") == "RSA" && ["", "sig"].to_vec().contains(text_at(key, "use")) && ["", "RS256"].to_vec().contains(text_at(key, "alg"))
+        if is_fit && serum.signer.Signer.is_rs256(unpacked(text_at(key, "n")).view_of(), unpacked(text_at(key, "e")).view_of(), "${parts[0]}.${parts[1]}", signature.view_of()) {
+            return true
+        }
+    }
+    false
+}
+
+/// Who an ID token is about, if it was made for this sign-in. Its signature is good already.
+fn signed_in_as(token: str, client_id: str, nonce: str, now_ms: u64) -> str fails { Failed } {
+    let claims = json_in(std.text.from_utf8_lossy(unpacked(token.split(".").get_cloned(1) ?? "").view_of()))
     let audience = member(claims, "aud")
     let is_for_us = audience.as_str() == .Some(client_id.clone()) || texts_in(claims, "aud").contains(client_id)
     let ends = member(claims, "exp").as_f64() ?? 0.0
-    let wrong = if parts.len() != 3 || !claims.is_object() {
+    let wrong = if !claims.is_object() {
         "it has no ID token"
     } else if text_at(claims, "iss") != CHATGPT_ISSUER {
         "its ID token is from someone else"
@@ -173,7 +216,7 @@ fn signed_in_as(token: str, client_id: str, nonce: str, now_ms: u64) -> str fail
         ""
     }
     if !wrong.is_empty() {
-        fail Failed { reason: Reason.Broken, why: "OpenAI's answer can't be trusted: $wrong" }
+        fail not_trusted(wrong)
     }
     text_at(claims, "sub")
 }

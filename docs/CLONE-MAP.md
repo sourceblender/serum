@@ -1150,7 +1150,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The
   sign-in page has the same parameters in both programs, but for the name of the program.
   - Different: a later sign-in uses the client that OpenAI made for the first one, and another account is refused until the old login is
-    forgotten. The ID token is checked: who it's from and for, its end and its nonce. OpenAI's documentation asks for both, pi does neither.
+    forgotten. The ID token is checked: its signature, by the keys that OpenAI publishes, who it's from and for, its end and its
+    nonce. OpenAI's documentation asks for both, pi does neither.
+  - Different: what a plan doesn't take is left out of a request at the very end. pi leaves out some of it, and then a model's
+    `samplingParams` can put it back. `store` and `stream` stay as OpenAI wants them, the prompt is always from the `developer`, and
+    later tools never come by way of a search.
   - Different: when port 1455 is taken, another one is used.
   - Different: the login is read, and renewed if need be, just before each request is sent. Until then there is only a mark in
     its place, and the login never goes anywhere but to `https://api.openai.com`. An extension that looks at the headers sees the mark. One

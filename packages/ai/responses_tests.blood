@@ -73,10 +73,15 @@ fn replies_as_pi(file: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.C
                 }
             }
         }
+        // With a ChatGPT plan OpenAI refuses `system`, which pi sends for a model that doesn't think.
+        let body = case_text(pi, "body")
+        if is_chatgpt_token(model, case_text(asked, "key")) {
+            body = body.replace("{\"role\":\"system\"", "{\"role\":\"developer\"")
+        }
         for found in [
             differs("url", request.url, case_text(pi, "url")),
             differs("headers", headers.text(), inside(pi, "headers").encode()),
-            differs("body", request.body, case_text(pi, "body")),
+            differs("body", request.body, body),
             differs("events", case_events(run.events), inside(pi, "events").encode()),
             differs("effort", run.message.sent_effort ?? "", case_text(pi, "effort")),
             differs("reply", case_reply(details_in_order(run.message)), inside(pi, "reply").encode()),
@@ -208,4 +213,43 @@ test "estimate: the provider's count, then a guess for what came after it" {
     assert estimate_context_tokens([said_at("x", 1), counted_reply(500, 2), said_at("1234567", 3)]) == ContextEstimate { tokens: 502, counted: 500, guessed: 2, counted_at: Option.Some(1) }
     // A summary written after the reply stands before it: the count is of the longer prompt.
     assert estimate_context_tokens([said_at("1234567", 9), counted_reply(500, 2)]) == ContextEstimate { tokens: 2, guessed: 2 }
+}
+
+test "responses: what a ChatGPT plan pays for has only what OpenAI takes then, whatever the settings say" {
+    let plain = Tool { name: "look", description: "d", parameters: std.json.Value.parse("{\"type\":\"object\",\"properties\":{}}")? }
+    let context = TranscriptContext { messages: [
+        Message.System(SystemMessage { content: "Be brief.", tools_added: [plain.clone()] }), said_at("hi", 1),
+        Message.System(SystemMessage { content: "Be kind.", tools_added: [Tool { name: "late", ..plain.clone() }] }), said_at("and now?", 2),
+    ] }
+    let wishes: Vec<(str, std.json.Value)> = NOT_ON_A_PLAN.to_vec().map { name => (name.clone(), std.json.Value.Bool { value: true }) }
+    wishes.append_cloned([("store", std.json.Value.Bool { value: true }), ("stream", std.json.Value.Bool { value: false }), ("top_k", std.json.Value.Bool { value: true })])
+    for thinks in [true, false] {
+        for search in [true, false] {
+            let model = Model {
+                abilities: Abilities { reasoning: .Some(thinks) },
+                max_tokens: .Some(5_000),
+                sampling: wishes.clone(),
+                level_sampling: [("high", [("top_p", std.json.Value.Bool { value: false })])],
+                responses_compat: ResponsesCompat { tool_search: search, developer_role: thinks, later_messages: true },
+                ..plain_responses_model()
+            }
+            for key in ["serum-login:openai", "eyJ.a.b"] {
+                let body = std.json.Value.parse(build_responses_body(model, context, RequestOptions { api_key: key.clone(), temperature: .Some(0.5), reasoning_effort: if thinks { .Some("high") } else { .None }, long_cache: true, max_tokens: 99, sampling: [("user", std.json.Value.Bool { value: true })] }))?
+                for name in NOT_ON_A_PLAN {
+                    assert body.get_view(name).is_none()
+                }
+                let text = body.encode()
+                assert body.get("store")?.encode() == "false" && body.get("stream")?.encode() == "true" && body.get("top_k")?.encode() == "true"
+                assert !text.contains("\"system\"") && !text.contains("tool_search") && !text.contains("defer_loading")
+                assert text.contains("\"role\":\"developer\"") && text.contains("\"late\"") && text.contains("Be kind.")
+            }
+            // A key pays for everything.
+            let paid = std.json.Value.parse(build_responses_body(model, context, RequestOptions { api_key: "sk-1" }))?
+            for name in NOT_ON_A_PLAN {
+                assert paid.get_view(name).is_some()
+            }
+            let text = paid.encode()
+            std.test.assert_eq_str(text, "${paid.get("store")?.encode()} ${text.contains("tool_search_call")} ${text.contains("\"role\":\"system\"")}", "true $search ${!thinks}")
+        }
+    }
 }
