@@ -145,6 +145,9 @@ def exercise(kind, binary, output):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             deltas = [({"content": "fixture answer"}, None), ({}, "stop")]
+            if "wheel fixture" in str(body["messages"][-1]):
+                answer = "\n".join(f"wheel-row-{i:02}" for i in range(1, 46))
+                deltas = [({"content": answer}, None), ({}, "stop")]
             if not release.is_set():
                 if body["messages"][-1]["role"] == "user":
                     call = {"index": 0, "id": "call_123", "type": "function",
@@ -408,6 +411,19 @@ export default function (pi: any) {
                 wait_screen(fd, 0.5)
                 finish(pid, fd)
                 traces["expand" if value else "disabled"] = trace
+            pid, fd, trace, alive = start()
+            assert alive
+            send(fd, b"wheel fixture\r", trace, 1)
+            assert b"wheel-row-45" in trace, (kind, "missing wheel fixture")
+            # SGR mouse coordinates are one-based. Unhandled wheel input over
+            # the title and footer falls through to the primary transcript.
+            for row in (2, 27):
+                start_at = len(trace)
+                send(fd, f"\x1b[<64;4;{row}M".encode(), trace)
+                assert b"wheel-row-" in trace[start_at:], (kind, "wheel fallback", row)
+            print(kind, "title and footer wheel fallback pass")
+            finish(pid, fd)
+            traces["wheel"] = trace
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)
