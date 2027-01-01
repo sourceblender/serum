@@ -462,11 +462,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M365 | todo | /mcp lists servers with state, tool count, exposure and source, those needing attention first | mcp.md:89, mcp.md:5 | ca/mcp-manager-view | test covers only the menu and cancel keys |
-| M366 | todo | /mcp can reconnect, sign in or out, change exposure, and enable or disable a server | mcp.md:89 | - | - |
+| M365 | matched | /mcp lists servers with state, tool count, exposure and source, those needing attention first | mcp.md:89, mcp.md:5 | ca/mcp-manager-view | Serum: `serum/mcp_chat_tests.blood`. A printed list, where pi opens a menu |
+| M366 | todo | /mcp can reconnect, sign in or out, change exposure, and enable or disable a server | mcp.md:89 | - | Signing in and out and reconnecting: `serum/mcp_chat_tests.blood`. Changing exposure and turning servers on and off are missing |
 | M367 | todo | /mcp saves changes to the defining file without replacing other content | mcp.md:89 | ca/config-schemas | - |
 | M368 | todo | /mcp can enable or disable a user server for one trusted project | mcp.md:89 | - | - |
-| M369 | todo | Outside the TUI /mcp prints status, and /mcp login, logout and reconnect act directly | mcp.md:89 | ca/suite/agent-session-mcp-oauth | - |
+| M369 | todo | Outside the TUI /mcp prints status, and /mcp login, logout and reconnect act directly | mcp.md:89 | ca/suite/agent-session-mcp-oauth | The commands are there in the chat (M366), not over RPC yet |
 | M370 | matched | Servers connect in the background at session start; only direct-tool servers hold the first prompt, up to 10 seconds | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `only the first prompt waits for a server`, `a script waits for a server that is still starting` |
 | M371 | matched | A script's call to a tool of a connecting server waits for it, and a call to a failed server says why | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `mcp talk: a script waits for a server that is still starting` and `a script hears why a server doesn't come` |
 | M372 | matched | Startup reports configuration errors, failed connections and needed sign-ins once | mcp.md:97 | - | Serum: `mcp talk: servers that can't be used aren't started, and the user is told why` |
@@ -504,7 +504,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M397 | matched | A server that rejects an anonymous connection is shown as needing sign-in, through /mcp or pi mcp login | mcp.md:128 | ca/suite/agent-session-mcp-oauth, mcp/oauth | Serum: `mcp/web_tests.blood`, `serum/mcp_login_tests.blood`; no `/mcp` yet |
+| M397 | matched | A server that rejects an anonymous connection is shown as needing sign-in, through /mcp or pi mcp login | mcp.md:128 | ca/suite/agent-session-mcp-oauth, mcp/oauth | Serum: `mcp/web_tests.blood`, `serum/mcp_login_tests.blood`, `serum/mcp_chat_tests.blood` |
 | M398 | matched | Sign-in uses PKCE with a loopback callback, or a pasted redirect URL | mcp.md:128 | mcp/loopback, mcp/oauth, ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood` |
 | M399 | matched | Tokens are stored in ~/.pi/agent/mcp-auth.json per server name and URL | mcp.md:128 | ca/mcp-oauth-store | Serum: `mcp/logins_tests.blood`, in `~/.serum/agent/mcp-auth.json` |
 | M400 | matched | Access tokens are refreshed when expired or rejected, once across processes | mcp.md:128 | mcp/auth-provider, mcp/oauth, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_service_tests.blood`, `mcp/web_tests.blood` |
@@ -543,7 +543,7 @@ See [README.md](README.md) for how to read and update a row.
 | M428 | matched | Text results over 20 KB lose their middle for the model and are saved whole to a temporary file | mcp.md:218 | mcp/output-limit, ca/mcp-extension | Serum: `serum/mcp_talk_tests.blood`, `mcp/content_tests.blood` |
 | M429 | matched | Scripts receive the complete CallToolResult, including structuredContent and isError | mcp.md:218 | ca/mcp-extension, mcp/result-schema | Serum: `scripts find and call the tools of a server that the model isn't offered` |
 | M430 | matched | Text, images and structured results are converted for the model; other blocks become text | - | mcp/content, mcp/model-content | packages/mcp/README.md, Tools for an LLM. Serum: `mcp/content_tests.blood` |
-| M431 | todo | Calls to MCP tools that are no longer registered still render, also in HTML exports | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
+| M431 | matched | Calls to MCP tools that are no longer registered still render, also in HTML exports | - | ca/suite/regressions/10285-mcp-tool-renderers | serum/mcp_rows_tests "mcp rows: a saved call has its server's name and its arguments, without the server"; serum/export_page_tests for the page; the same session in pi 1.12.0 and Serum in a terminal |
 | M432 | matched | list_mcp_resources lists resources, one page for one server or everything for all | mcp.md:265 | ca/suite/agent-session-mcp | Serum: `mcp/resources_tests.blood`, `serum/mcp_resources_tests.blood` |
 | M433 | matched | list_mcp_resource_templates lists resource URI templates | mcp.md:265 | ca/suite/agent-session-mcp | Serum: `mcp/resources_tests.blood` |
 | M434 | matched | read_mcp_resource returns text and images, and saves other binary resources to a temporary file | mcp.md:265 | ca/suite/agent-session-mcp, mcp/model-content | Serum: `mcp resources: what is read comes as text, pictures and files` |
@@ -661,7 +661,7 @@ See [README.md](README.md) for how to read and update a row.
 | M511 | matched | Replies record the response ID and the model that actually served them | - | ai/responseid, ai/openai-completions-response-model | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`, replies: the response ID from all three APIs; the served model from Chat Completions and Messages, which the script asserts. From Responses neither program records it |
 | M512 | matched | Output limits are clamped so input plus output fits the context window | - | ai/clamp-max-tokens | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M513 | matched | Branch and compaction summaries use the same auth and base URL as the session | - | ca/suite/regressions/11520-sdk-summary-oauth-auth, ca/suite/regressions/6324-branch-summary-ambient-auth, ca/suite/regressions/6768-copilot-compaction-base-url | `serum/summary_way_tests.blood`; an address from a Copilot login comes with M122 |
-| M514 | todo | Catalog and management HTTP requests retry a transient failure once within one timeout budget | - | ca/management-http | - |
+| M514 | matched | Catalog and management HTTP requests retry a transient failure once within one timeout budget | - | ca/management-http | ai/fetch_tests "fetch: the attempts share one time budget (pi management-http)"; the version check has the budget, catalogs 4 s for each attempt, as in Pi |
 | M515 | matched | Compaction uses the settings of the model selected at that moment, including per-model token settings | - | ca/suite/agent-session-compaction-model-overrides | serum/summary_way_tests "a summary goes to the model in use, with its key, address, headers and limit"; `settings_tests` |
 
 ## Cache and cost

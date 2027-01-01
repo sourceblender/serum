@@ -123,6 +123,9 @@ In that list, and in the one of `serum -r`:
 
 Type words to search, `"a phrase"` for exactly that, or `re:` and a regular expression.
 
+Settings, keys and sessions are in `~/.serum/agent`. `serum --agent-dir <folder>` uses another folder for one run, and so does
+`SERUM_CODING_AGENT_DIR` for every run. It goes for commands such as `serum auth login` too.
+
 `/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
 system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
 paths with spaces.
@@ -269,7 +272,7 @@ theme is named when the chat opens, and a theme that isn't there makes it `syste
 
 ## trust a project
 
-a project can bring its own `.serum` folder, with `settings.json`, `mcp.json`, `skills`, `prompts`, `SYSTEM.md` and
+a project can bring its own `.serum` folder, with `settings.json`, `mcp.json`, `extensions`, `skills`, `prompts`, `SYSTEM.md` and
 `APPEND_SYSTEM.md`, and skills in `.agents/skills`. these can start programs and tell the model what to do. so the chat asks before it
 uses them, and keeps your answer in `~/.serum/agent/trust.json`. an answer counts for the folders below it too.
 
@@ -281,6 +284,20 @@ serum -p --no-approve "what does this repo do?"
 ```
 
 `defaultProjectTrust` in your own `settings.json` is for projects without an answer: `"ask"`, `"always"` or `"never"`.
+
+or let an extension of yours decide, so nobody has to ask you. this one trusts what's in your work folder:
+
+```ts
+export default function (pi) {
+  pi.on("project_trust", (event) => ({
+    trusted: event.cwd.startsWith("/home/me/work/") ? "yes" : "undecided",
+  }));
+}
+```
+
+the first `"yes"` or `"no"` counts, also over an answer you gave before. `"undecided"` leaves it to the next one, and in the
+end to you. with `remember: true` it's saved like your own. only extensions of yours and those you name with `-e` are asked,
+never the project's. later, `ctx.isProjectTrusted()` says how it went.
 
 two things don't wait for your answer, as in pi, and `--no-approve` doesn't stop them either:
 
@@ -1017,6 +1034,9 @@ that fails you keep the one you have. a chat that's open carries on with the old
 
 the chat asks GitHub for the newest version when it opens, and says so when you're behind. `SERUM_SKIP_VERSION_CHECK=1`
 stops that, and `SERUM_OFFLINE=1` stops `serum update` too. a serum you built from source never looks: pull and build again.
+
+`serum --offline` does the same for one run: no looking for new versions, missing packages or model lists. the model itself is
+still asked.
 
 releases live in `~/.serum/agent/install`, with a link to `serum` in a folder on your `PATH`. to get a certain version, or to
 remove it:
