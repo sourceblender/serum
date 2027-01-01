@@ -181,6 +181,7 @@ life. (the small helpers are in [`test_support.blood`](packages/agent/test_suppo
 | [`packages/ai`](packages/ai) | Providers, auth, and token/cost tracking |
 | [`packages/signer`](packages/signer) | RS256 signatures for sign-ins, by AWS-LC |
 | [`packages/schema`](packages/schema) | JSON Schema validation used by tools and providers |
+| [`packages/telemetry`](packages/telemetry) | Spans and measurements for programs that build on Serum |
 | [`packages/tui`](packages/tui) | Terminal UI adapter over Blood `tui` / `terminal` |
 | [`packages/packages`](packages/packages) | Where a package comes from, and version ranges |
 | [`packages/mcp`](packages/mcp) | MCP adapter over Blood's `mcp` packages |
