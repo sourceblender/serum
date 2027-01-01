@@ -36,6 +36,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
+- An extension of yours can decide whether a project is trusted (`project_trust`), and ask which way it went (`ctx.isProjectTrusted()`).
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
 - Open the model picker with `/model` or Ctrl+L. An exact name switches immediately and a partial name starts a search.
   Browse cached models while catalogs refresh. Tab switches between Scoped and All. Enter selects for this session,
