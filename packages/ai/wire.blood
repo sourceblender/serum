@@ -32,6 +32,9 @@ pub struct WireRequest {
     pub google_login: bool = false,
     /// Sign for Amazon in this region, or in the login's own when it's empty. [`Wire.Signed`] does that.
     pub aws_region: Option<str> = Option.None,
+    /// How long until an answer begins, and how long it may be silent after that. 0 is without end.
+    pub headers_ms: u64 = ANSWER_MS,
+    pub idle_ms: u64 = ANSWER_MS,
 }
 
 /// What the wire saw. `failure` is a transport/protocol error; a non-2xx status is reported in
@@ -39,6 +42,8 @@ pub struct WireRequest {
 pub struct WireOutcome {
     pub status: u16 = 0,
     pub failure: Option<str> = Option.None,
+    /// No answer began, and it may if asked again.
+    pub unreached: bool = false,
 }
 
 /// The start of an answer, before any of its body.
@@ -59,11 +64,11 @@ pub service Wire {
 // ---------------------------------------------------------------------------
 
 /// The request the live wire sends: POST + JSON body + bearer + `Accept: text/event-stream` and
-/// streaming phase timeouts (no total ceiling, so a long completion is not cut off).
+/// the request's own time limits (none for the whole, so a long completion is not cut off).
 fn build_client_request(request: WireRequest) -> http.ClientRequest fails { http.InvalidHeader } {
     let req = http.ClientRequest.post(request.url.clone())
     let req = req.with_json_body(request.body.clone())
-    let req = req.with_timeout(http.ClientTimeout.streaming())
+    let req = req.with_timeout(http.ClientTimeout { headers_ms: request.headers_ms, idle_ms: request.idle_ms, ..http.ClientTimeout.streaming() })
     let req = if has_header(request.headers, "accept") { req } else { req.with_header("accept", "text/event-stream")? }
     // A header of the user's own takes the key's place.
     let req = if request.api_key.len() > 0 && !has_header(request.headers, "authorization") {
@@ -78,23 +83,43 @@ fn build_client_request(request: WireRequest) -> http.ClientRequest fails { http
     out
 }
 
-/// The most error-body bytes kept for a failure message.
-const ERROR_BODY_MAX: u64 = 8192u64
+/// The most that is read of a refusal, and the most characters of it that are shown.
+const ERROR_BODY_READ: u64 = 1_048_576
+const ERROR_BODY_SHOWN: u64 = 4000
 
-/// Read a non-2xx response body (bounded) so a provider error message carries the gateway's JSON.
-/// A transport failure while reading the error body propagates; the caller reports it.
+/// What the provider says about a refusal, shortened as in pi. A transport failure while reading it propagates;
+/// the caller reports it.
 fn read_error_body(mut stream: http.HttpStream) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
         let .Some(chunk) = stream.next_chunk()? else { break () }
         out.push_bytes(chunk.view_of())
-        if out.len() >= ERROR_BODY_MAX {
+        if out.len() >= ERROR_BODY_READ {
             break ()
         }
     }
-    out.to_str() catch {
-        std.Malformed { at } => "(the error body is not valid UTF-8 at byte ${at})",
+    shortened(std.text.from_utf8_lossy(out.view_of()).trim(), ERROR_BODY_SHOWN)
+}
+
+/// The first `most` characters of `text`, and how many are left out.
+fn shortened(text: str, most: u64) -> str {
+    let (count, end) = (0u64, text.len())
+    for i in 0..text.len() {
+        // Every byte of a character but its first starts with the bits 10.
+        if text.byte(i) >= 0x80 && text.byte(i) < 0xc0 {
+            continue
+        }
+        if count == most {
+            end = i
+        }
+        count += 1
     }
+    if count <= most { text.clone() } else { "${text[0..end]}... [truncated ${count - most} chars]" }
+}
+
+/// What a refusal comes to. One without a word is only its status.
+fn refusal(status: u16, body: str) -> str {
+    if body.is_empty() { "HTTP $status from the provider" } else { "HTTP $status from the provider: $body" }
 }
 
 /// What went wrong on the way to the provider or back. A lost connection says so in the words pi's SDKs
@@ -102,14 +127,24 @@ fn read_error_body(mut stream: http.HttpStream) -> str needs { http.Tls, std.sys
 fn network_failure(err: http.ClientError) -> str {
     let text = http.ClientError.describe(err)
     let http.ClientError.Request { kind, .. } = err else { return text }
+    if is_lost(kind) { "Connection error: $text" } else { text }
+}
+
+/// Whether the provider may be there the next time.
+fn may_pass(err: http.ClientError) -> bool {
+    let http.ClientError.Request { kind, .. } = err else { return false }
+    is_lost(kind) || kind is http.RequestError.Timeout { .. }
+}
+
+fn is_lost(kind: http.RequestError) -> bool {
     match kind {
         http.RequestError.Connect { .. }
             | http.RequestError.Dns { .. }
             | http.RequestError.Transport { .. }
             | http.RequestError.BodyRead { .. }
             | http.RequestError.Tls { kind: http.TlsErrorKind.Handshake, .. }
-            | http.RequestError.Tls { kind: http.TlsErrorKind.Closed, .. } => "Connection error: $text",
-        _ => text,
+            | http.RequestError.Tls { kind: http.TlsErrorKind.Closed, .. } => true,
+        _ => false,
     }
 }
 
@@ -158,7 +193,7 @@ pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.C
             http.HttpStream.open(built, config)?
         } catch {
             err => {
-                return WireOutcome { failure: Option.Some(network_failure(err)) }
+                return WireOutcome { failure: Option.Some(network_failure(err)), unreached: may_pass(err) }
             }
         }
         defer http.HttpStream.close(move opened)
@@ -181,7 +216,7 @@ pub layer Wire.Live: Wire needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.C
             }
             return WireOutcome {
                 status: head.status,
-                failure: Option.Some("HTTP ${head.status} from the provider: ${body}"),
+                failure: Option.Some(refusal(head.status, body)),
             }
         }
         if (opened.header("content-type") ?? "").starts_with("application/vnd.amazon.eventstream") {
