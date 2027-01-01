@@ -225,21 +225,21 @@ See [README.md](README.md) for how to read and update a row.
 | T190 | todo | Extensions can replace the header, footer or editor and restore the default later. | tui.md:7, tui.md:46, tui.md:188 | ca/interactive-mode-paste, ca/interactive-mode-extension-dialogs | tests cover the editor only |
 | T191 | todo | Extensions can render their own tool calls, tool results, messages and session entries. | tui.md:7, tui.md:180 | ca/tool-execution-component, ca/extension-keybinding-hints, ca/custom-message, ca/tool-renderer-examples | - |
 | T192 | todo | Several open extension dialogs stack: answering the newest shows the earlier one again, and an aborted dialog is removed. | - | ca/interactive-mode-extension-dialogs | - |
-| T193 | todo | A component renders an array of lines for a width, and unchanged arrays are reused without re-rendering. | tui.md:20, tui.md:180 | tui/container, tui/text, tui/tui-render, ca/themed-text | - |
+| T193 | matched | A component renders an array of lines for a width, and unchanged arrays are reused without re-rendering. | tui.md:20, tui.md:180 | tui/container, tui/text, tui/tui-render, ca/themed-text | `components_tests "components: containers keep their lines until something in them changes"`, and the cases for text and drawing next to it, which are pi's own |
 | T194 | todo | A rendered line wider than the terminal is an error; Pi writes a crash dump and names the width problem. | tui.md:20 | tui/tui-render | - |
 | T195 | todo | Styles and hyperlinks are reset after every rendered line. | tui.md:20 | tui/tui-render | - |
 | T196 | todo | Render requests are coalesced, keyboard input renders at once, and expensive frames are spaced out. | tui.md:20 | tui/tui-render | - |
-| T197 | todo | `Text` shows wrapped multi-line text with padding and an optional background. | tui.md:32 | tui/text, tui/wrap-ansi | - |
-| T198 | todo | `TruncatedText` shows only the first line, cut and padded to the width. | tui.md:32 | tui/truncated-text | - |
-| T199 | todo | `Container`, `Box` and `Spacer` group, pad and space child components. | tui.md:32 | tui/container | - |
+| T197 | matched | `Text` shows wrapped multi-line text with padding and an optional background. | tui.md:32 | tui/text, tui/wrap-ansi | `components_tests "components: text wraps, and is cut to one line"`, and padding and background in `what pi's own tests leave out` |
+| T198 | matched | `TruncatedText` shows only the first line, cut and padded to the width. | tui.md:32 | tui/truncated-text | `components_tests "components: text wraps, and is cut to one line"` |
+| T199 | matched | `Container`, `Box` and `Spacer` group, pad and space child components. | tui.md:32 | tui/container | `components_tests "components: containers keep their lines until something in them changes"`, and `Box` and `Spacer` in `what pi's own tests leave out` |
 | T200 | todo | `VStack` and `HStack` split a fixed-height screen using basis, grow, shrink, minimum and maximum sizes, gaps and visibility. | tui.md:32 | tui/layout | fullscreen only |
 | T201 | todo | `ScrollView` gives a bounded scrollable area that can follow the end and passes unused scroll to its parent. | tui.md:32 | tui/layout, tui/tui-alt-screen | fullscreen only |
-| T202 | todo | `Input` is a single-line field with horizontal scrolling, placeholder, kill ring and undo. | tui.md:32 | tui/input | - |
-| T203 | todo | `SelectList` is a filterable list with aligned descriptions and paging. | tui.md:32 | tui/select-list, ca/extension-selector | - |
-| T204 | todo | `SettingsList` cycles values or opens submenus with Enter or Space, and filters by typing. | tui.md:32 | tui/settings-list | Space edits the query once a search is active |
-| T205 | todo | `Loader` shows an animated spinner; `CancellableLoader` adds Escape and an abort signal. | tui.md:32, tui.md:188 | - | - |
+| T202 | different | `Input` is a single-line field with horizontal scrolling, placeholder, kill ring and undo. | tui.md:32 | tui/input | `components_tests "components: the input edits one line"`. Chinese, Japanese and Thai words need a dictionary, so Ctrl+W and Alt+D take one character of them at a time |
+| T203 | matched | `SelectList` is a filterable list with aligned descriptions and paging. | tui.md:32 | tui/select-list, ca/extension-selector | `components_tests "components: lists of choices and of settings"`, and filtering in `what pi's own tests leave out` |
+| T204 | matched | `SettingsList` cycles values or opens submenus with Enter or Space, and filters by typing. | tui.md:32 | tui/settings-list | `components_tests "components: lists of choices and of settings"`, and submenus in `what pi's own tests leave out`. Space edits the query once a search is active |
+| T205 | matched | `Loader` shows an animated spinner; `CancellableLoader` adds Escape and an abort signal. | tui.md:32, tui.md:188 | - | `components_tests "components: what pi's own tests leave out"`, on pi's own component. Pi has no test for it |
 | T206 | todo | `MouseRegion` adds click behaviour to any component. | tui.md:32 | tui/tui-alt-screen | - |
-| T207 | todo | `matchesKey()` and `Key` recognise legacy, xterm modifyOtherKeys and Kitty key sequences. | tui.md:46 | tui/keys | - |
+| T207 | matched | `matchesKey()` and `Key` recognise legacy, xterm modifyOtherKeys and Kitty key sequences. | tui.md:46 | tui/keys | `components_tests "components: keys are told apart in every way terminals send them"` |
 | T208 | todo | A focused component marks its text cursor so the terminal cursor and IME window land there; `renderFakeCursor()` draws it in reverse video. | tui.md:46 | tui/tui-render, ca/tree-selector | containers must pass focus to nested inputs |
 | T209 | todo | A custom editor extends `CustomEditor` and keeps application shortcuts and agent controls. | tui.md:46, tui.md:188 | ca/custom-editor-keybindings | - |
 | T210 | todo | Mouse handlers can mark an event handled, capture a drag, take focus or request a render. | tui.md:58 | tui/tui-alt-screen, tui/mouse-components, tui/container | fullscreen only |

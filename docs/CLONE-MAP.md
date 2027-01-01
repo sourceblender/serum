@@ -340,6 +340,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Entries without an ID, or that aren't objects, are left out of the tree. Parents that form a circle end
     the branch, where pi never returns.
   - A line nested deeper than 256 levels counts as damaged.
+- 2027-01-01 · `packages/extensions/components_tests.blood`, **pi's own tests of its components, run as extensions**: 320 cases of
+  `packages/tui/test` at `65caf26a5a` with other imports, in `fixtures/pi_tui/`. Each file says which cases it leaves out.
+  - Different: T202. Ctrl+W and Alt+D in `Input` take one character of a Chinese, Japanese or Thai word, for want of a dictionary.
+  - Different: pi's screens don't listen for the end of the program in the VM. Serum puts the terminal back in order.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
