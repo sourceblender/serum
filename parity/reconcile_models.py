@@ -98,7 +98,7 @@ class Seat:
     def run(self, *args, **env):
         """Exit code, what it said, requests and final assistant messages of one prompt."""
         before = len(self.server.asked)
-        done = subprocess.run([self.binary] + ([] if self.kind == "pi" else ["run"]) + ["--mode", "json", *args], cwd=self.root, env={**self.env, **env},
+        done = subprocess.run([self.binary, "--mode", "json", *args], cwd=self.root, env={**self.env, **env},
                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         replies = []
         for line in done.stdout.splitlines():
