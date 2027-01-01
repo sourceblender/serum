@@ -1064,3 +1064,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   stays, ends, is declined or can't be had.
   - Different: when listing the tools again fails, pi shows it with the server's state. Serum keeps the old tools, and
     the reason goes to the server's log, which nobody can read yet.
+- 2027-01-01, the login of a model provider for an MCP server (`auth.provider`): `packages/serum/mcp_provider_key.blood`,
+  from `runtime.ts` and `cli.ts` in pi's `extensions/mcp`. Nine ways to have a key, or not to have one, sent the same
+  headers with pi 1.12.0 and here, also when the key changed between two calls.
+  - Different: when the server turns the key down, serum names `serum auth login <provider>`. Pi names `/login`, which
+    the chat here doesn't have yet.
