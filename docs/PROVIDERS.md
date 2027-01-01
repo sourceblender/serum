@@ -177,7 +177,8 @@ a model that runs best with certain settings can have them always. `samplingPara
 ```
 
 that works with `openai-completions`, `openai-responses` and `azure-openai-responses`. the other APIs ignore them. a field
-serum sends itself is replaced by yours, `model` and `stream` too, so name only what you mean.
+serum sends itself is replaced by yours, `model` too, so name only what you mean. only `stream` has to stay on, as serum
+can't read an answer that comes in one piece.
 
 serum reads `inputLimits`, `promptCache`, image and classifier models and a few switches of `compat`, and does nothing
 with them yet. it tells you which when it starts.
