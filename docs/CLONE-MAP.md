@@ -644,6 +644,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - What a server started and left behind gets SIGTERM, and is killed when it is still there after two seconds. pi
     sends it SIGTERM and moves on.
   - Ctrl+C during `serum mcp list` ends the servers, and kills those that won't go. pi leaves that to the servers.
+  - A `!command` in the settings ends with Ctrl+C too. It can't ask questions in the terminal.
   - A server that ended, or couldn't be started, is reported in words instead of "MCP connection closed" and
     "spawn x EACCES".
   - Serum calls itself `serum`.

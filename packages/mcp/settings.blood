@@ -14,7 +14,7 @@ pub struct Unfilled {
 
 /// The program to start for a server, with every setting filled in. `folder` is the session's. The server gets
 /// our whole `environment` and what its entry adds.
-pub fn launch_of(server: Server, folder: str, environment: Vec<(str, str)>) -> Launch needs { std.sys.Process } fails { Unfilled } {
+pub fn launch_of(server: Server, folder: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> Launch needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Unfilled } {
     let Reach.Program { command, args, env, cwd } = server.reach else {
         fail Unfilled { why: "MCP server \"${server.name}\" isn't a program" }
     }
@@ -24,7 +24,7 @@ pub fn launch_of(server: Server, folder: str, environment: Vec<(str, str)>) -> L
         whole.insert(name.clone(), value.clone())
     }
     for (name, value) in env {
-        let filled = filled_setting(value, "MCP server \"${server.name}\" env \"$name\"", environment)?
+        let filled = filled_setting(value, "MCP server \"${server.name}\" env \"$name\"", environment, signal)?
         whole.insert(name.clone(), filled)
     }
     let entries: Vec<str> = []
@@ -52,10 +52,10 @@ fn at_home(text: str, home: str) -> str {
 /// The value of a setting: `!command` is what the command prints. Otherwise a dollar and a name, with or without
 /// braces, is a variable, a doubled dollar is one dollar, and `$!` is an exclamation mark. `what` names the setting
 /// when that fails.
-pub fn filled_setting(text: str, what: str, environment: Vec<(str, str)>) -> str needs { std.sys.Process } fails { Unfilled } {
+pub fn filled_setting(text: str, what: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> str needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Unfilled } {
     if text.starts_with("!") {
         let command = text[1..]
-        let .Some(said) = output_of(command, environment) else {
+        let .Some(said) = output_of(command.clone(), environment, signal) else {
             fail Unfilled { why: "Failed to resolve $what from shell command: $command" }
         }
         return said
@@ -136,8 +136,12 @@ fn value_of(name: str, environment: Vec<(str, str)>) -> str {
     ""
 }
 
-/// What a command prints, trimmed. `None` when it fails, takes too long or prints nothing.
-fn output_of(command: str, environment: Vec<(str, str)>) -> Option<str> needs { std.sys.Process } {
+/// What a command prints, trimmed. `None` when it fails, takes too long or prints nothing, and when `signal` is
+/// cancelled. Then, and when it takes too long, everything it started ends with it.
+fn output_of(command: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> Option<str> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    if is_stopped(signal) {
+        return .None
+    }
     let entries: Vec<str> = []
     for (name, value) in environment {
         entries.push("$name=$value")
@@ -145,13 +149,37 @@ fn output_of(command: str, environment: Vec<(str, str)>) -> Option<str> needs { 
     let shell = std.sys.Command {
         args: ["-c", command.clone()].to_vec(),
         env: .Some(entries),
-        timeout_ns: COMMAND_NS,
         ..std.sys.command("/bin/sh")
     }
-    let out = std.sys.run_bytes(shell, MOST_COMMAND_OUTPUT) catch { std.sys.IoError { .. } => return .None }
-    if out.timed_out || out.truncated || !(out.status is .Code { code: 0 }) {
-        return .None
+    let options = std.sys.SpawnOptions {
+        own_group: true,
+        stdin: std.sys.StdinMode.Null,
+        stderr: std.sys.Stream.Null,
+        ..std.sys.SpawnOptions.piped()
     }
-    let said = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
-    if said.is_empty() { .None } else { .Some(said) }
+    let child = std.sys.spawn_io(shell, options) catch { std.sys.IoError { .. } => return .None }
+    let end = std.sys.Clock.now() + COMMAND_NS
+    let said = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if is_stopped(signal) || now >= end || said.len() > MOST_COMMAND_OUTPUT {
+            break
+        }
+        let read: Result<u64, std.sys.IoError> = try child.read_stdout_within(mut said, std.num.min<u64>(LOOK_NS, end - now))
+        let is_done = match read {
+            .Ok(count) => count == 0,
+            .Err(e) => e.kind != std.sys.IoKind.TimedOut,
+        }
+        if is_done {
+            // It may close its output before it ends.
+            if !ends_within(mut child, end - std.num.min<u64>(end, std.sys.Clock.now()), signal) {
+                break
+            }
+            let exit: Result<std.sys.Exit, std.sys.IoError> = try child.close_exit()
+            let text = std.text.from_utf8_lossy(said.view_of()).trim()
+            return if exit is .Ok(.Code { code: 0 }) && !text.is_empty() { .Some(text) } else { .None }
+        }
+    }
+    child.abort()
+    .None
 }
