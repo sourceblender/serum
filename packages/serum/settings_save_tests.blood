@@ -1,0 +1,147 @@
+/// serum — what changes in the user's `settings.json` when Serum saves one setting.
+namespace serum
+
+const SETTINGS_FILE: str = "/home/me/.serum/agent/settings.json"
+
+/// Sends `commands` to `serum rpc`. Gives back whether each worked or why not, and what else the user is told.
+fn rpc_says(commands: Vec<str>) -> (str, str) needs { RpcInput, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { std.sys.Signals.Test, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } {
+        for command in commands {
+            std.sys.Stdio.Capture.feed_text("$command\n")
+        }
+        let _ = run_rpc(RpcArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })?
+        let out: Vec<str> = []
+        for line in std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).trim().lines() {
+            let reply = json(line)
+            out.push("${field_str(reply, "command")}: ${serum.ai.field_text(reply, "error") ?? field_value(reply, "success").encode()}")
+        }
+        (std.text.join(out, "\n"), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+}
+
+test "settings: RPC saves how messages wait, and keeps the rest of the file" {
+    let steer_all = r#"{"id":1,"type":"set_steering_mode","mode":"all"}"#
+    let follow_all = r#"{"id":2,"type":"set_follow_up_mode","mode":"all"}"#
+    let follow_one = r#"{"type":"set_follow_up_mode","mode":"one-at-a-time"}"#
+    let cases: Vec<(str, Vec<str>, str)> = [
+        // What Serum doesn't know stays as it was written, and so does the order.
+        (r#"{"mine":{"a":[],"n":1e3,"big":12345678901234567890},"followUpMode":"one-at-a-time","theme":"dark"}"#, [follow_all.clone()], r#"{"mine":{"a":[],"n":1e3,"big":12345678901234567890},"followUpMode":"all","theme":"dark"}"#),
+        (r#"{"theme":"dark"}"#, [steer_all.clone(), follow_all.clone(), follow_one], r#"{"theme":"dark","steeringMode":"all","followUpMode":"one-at-a-time"}"#),
+        ("\u{feff}{\"theme\":\"dark\"}", [steer_all.clone()], r#"{"theme":"dark","steeringMode":"all"}"#),
+        // pi's old name doesn't count beside the new one.
+        (r#"{"queueMode":"one-at-a-time"}"#, [steer_all.clone()], r#"{"queueMode":"one-at-a-time","steeringMode":"all"}"#),
+        ("", [steer_all.clone()], r#"{"steeringMode":"all"}"#),
+        ("no file", [steer_all.clone()], r#"{"steeringMode":"all"}"#),
+    ]
+    for (before, commands, after) in cases {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+            if before != "no file" {
+                with_settings(before)?
+            }
+            let (said, told) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { rpc_says(commands)? }
+            assert said.lines().len() == commands.len() && said.lines().filter({ line => line.ends_with(": true") }).len() == commands.len()
+            std.test.assert_eq_str(before, told, "")
+            let text = std.sys.Fs.read_text(SETTINGS_FILE)?
+            std.test.assert_eq_str(before, json(text).encode(), json(after).encode())
+            std.test.assert_eq_str(before, text, "${std.json.format_pretty(after)?}\n")
+            let found = read_settings()
+            assert found.problems.is_empty() && found.queues.all_steering == commands.contains(steer_all)
+        } }
+    }
+}
+
+test "settings: RPC names a mode that doesn't exist, and a file it can't save to" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let (said, told) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { rpc_says([r#"{"type":"set_steering_mode","mode":"some"}"#, r#"{"type":"set_follow_up_mode"}"#, r#"{"type":"set_steering_mode","mode":true}"#])? }
+        std.test.assert_eq_str("said", said, "set_steering_mode: mode has to be one of one-at-a-time, all\nset_follow_up_mode: mode has to be one of one-at-a-time, all\nset_steering_mode: mode has to be one of one-at-a-time, all")
+        std.test.assert_eq_str("told", told, "")
+        assert !std.sys.Fs.exists(SETTINGS_FILE)?
+        // Writing would lose what the user has in there.
+        for broken in ["{\"theme\":", "[1]"] {
+            with_settings(broken)?
+            let (said, told) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { rpc_says([r#"{"type":"set_steering_mode","mode":"all"}"#])? }
+            std.test.assert_eq_str("said", said, "set_steering_mode: true")
+            assert told.contains("serum: steeringMode only holds until Serum ends, because $SETTINGS_FILE ")
+            std.test.assert_eq_str("file", std.sys.Fs.read_text(SETTINGS_FILE)?, broken)
+        }
+    } }
+}
+
+test "settings: what RPC sets holds from the next prompt on, before the first one and between two" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for (queue, command, name) in [("steer", "set_steering_mode", "steeringMode"), ("follow", "set_follow_up_mode", "followUpMode")] { for (before, between) in [("one-at-a-time", "one-at-a-time"), ("all", "one-at-a-time"), ("one-at-a-time", "all")] {
+            let script = serum.ai.wire_script_turns([canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn()])
+            defer std.sync.Shared.release_mutex(move script)
+            let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+            provide { std.sys.Stdio.Capture, RpcInput.Captured, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Web.Offline, Config.Fixed(config) } {
+                for mode in [before.clone(), between.clone()] {
+                    std.sys.Stdio.Capture.feed_text("{\"type\":\"$command\",\"mode\":\"$mode\"}\n{\"type\":\"prompt\",\"message\":\"$queue\"}\n")
+                }
+                let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: "/home/me" }
+                let session = pick_session(SessionAsk { unsaved: true }, place)?
+                let interrupt = Interrupt.watch()?
+                // Without a file, so this is only about what Serum remembers.
+                let options = RunOptions { settings: .Some(Settings {}), extensions: ["packages/extensions/fixtures/late.ts"], no_mcp: true }
+                let result = try rpc_turns(session, options, mut interrupt)
+                let _ = interrupt.close()?
+                assert result? == 0
+                std.test.assert_eq_str("told", std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), "serum: $name only holds until Serum ends, because there is no home folder\nserum: $name only holds until Serum ends, because there is no home folder\n")
+            }
+            let heard = [before.clone(), between.clone()].to_vec().map { mode => "$queue | late-a ${if mode == "all" { "" } else { "| " }}late-b" }
+            std.test.assert_eq_str("$command $before $between", steps_of(script.with_mutex { state => state.requests.clone() }), std.text.join(heard, " | "))
+        } }
+    }
+}
+
+test "settings: a saved file stays as open as it was, and a link stays a link" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-settings-save")?
+        defer { let _ = try home.close() }
+        let path = std.path.join(home.path(), "settings.json")
+        let real = std.path.join(home.path(), "real.json")
+        let settings = Settings { file: .Some(path.clone()) }
+        let all = std.json.Value.Str { value: "all" }
+        assert settings.save("steeringMode", all).is_none()
+        assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o644
+        for mode in [0o600u32, 0o664u32] {
+            std.sys.write_text(real, "{}")?
+            let fd = std.sys.Fs.open(real, std.sys.OpenHow.Append)?
+            let changed = try std.sys.set_file_mode(fd, mode)
+            std.sys.Fs.close_quiet(move fd)
+            changed?
+            std.sys.Fs.remove(path)?
+            std.sys.Fs.symlink(real, path)?
+            assert settings.save("followUpMode", all).is_none()
+            assert std.sys.Fs.lstat(path)?.kind == std.sys.FileKind.Symlink
+            assert std.sys.Fs.stat(real)?.mode.to_u32() & 0o777 == mode
+            std.test.assert_eq_str("real", json(std.sys.Fs.read_text(real)?).encode(), r#"{"followUpMode":"all"}"#)
+        }
+    }
+}
+
+/// Saves `name` over and over, as a second Serum would.
+fn save_often(settings: Settings, name: str) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let refused: u64 = 0
+    for i in 0..20 {
+        if settings.save(name, std.json.Value.Str { value: "$i" }).is_some() {
+            refused += 1
+        }
+    }
+    refused
+}
+
+test "settings: two that save at once lose nothing of each other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-settings-both")?
+        defer { let _ = try home.close() }
+        let path = std.path.join(home.path(), "settings.json")
+        let settings = Settings { file: .Some(path.clone()) }
+        scope {
+            let one = fork { save_often(settings, "one") }
+            let two = fork { save_often(settings, "two") }
+            assert one.join_ok() + two.join_ok() == 0
+        }
+        let found = json(std.sys.Fs.read_text(path)?)
+        assert field_str(found, "one") == "19" && field_str(found, "two") == "19"
+    }
+}

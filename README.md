@@ -69,7 +69,7 @@ the tube redraws itself when the checklist changes on `main`. [read the rows](do
   has its tools. [how](docs/USING.md#give-it-an-mcp-server). `serum mcp list` shows what each one offers,
   and `serum mcp login` signs in to the ones that want a browser.
 
-- **RPC.** `--mode rpc` streams text prompts as JSONL and returns the conversation with `get_messages`. Wait for `agent_settled` before the next command.
+- **RPC.** `--mode rpc` streams text prompts as JSONL and returns the conversation with `get_messages`. `set_steering_mode` and `set_follow_up_mode` say how messages wait, and save that in your settings. Wait for `agent_settled` before the next command.
 
 ## what doesn't, yet
 
