@@ -147,6 +147,9 @@ fn chatted(file: str, turns: Vec<Vec<str>>, prompts: Vec<str>, tools: serum.Tool
                     stop.cancel()
                 }
                 let interrupt = Interrupt.watch(StopOn.Token { token: stop.token() })?
+                let (extensions, gone) = (talk.extensions.clone(), std.tasks.CancelSource.new())
+                defer { std.tasks.CancelSource.close(move gone) }
+                let over = gone.token()
                 scope {
                     let stopping = fork {
                         if prompt.starts_with("stop") {
@@ -154,7 +157,11 @@ fn chatted(file: str, turns: Vec<Vec<str>>, prompts: Vec<str>, tools: serum.Tool
                             stop.cancel()
                         }
                     }
+                    // Their timers go on, as in the program.
+                    let going = fork { extensions.keep_going(over) }
                     talk.submit(prompt, mut interrupt)
+                    gone.cancel()
+                    going.join_ok()
                     stopping.join_ok()
                 }
                 let _ = interrupt.close()?
@@ -230,9 +237,11 @@ test "extensions: one can write the summary, refuse it, or hear how it went" {
         let bash = canned_bash_turns("echo asked")
         for (words, asks, want) in [
             // The model isn't asked, and sees what the extension wrote.
-            ("mine", false, "after manual true true true MY SUMMARY {\"by\":\"me\"}"),
-            ("cancel", false, "failed manual true undefined false false"),
+            ("mine", false, "after manual true true true MY SUMMARY {\"by\":\"me\"} idle false"),
+            ("cancel", false, "failed manual true undefined false false idle true"),
+            ("stop", false, "failed manual true undefined false false idle true"),
             ("odd", false, "failed manual false Compaction failed: the extension's `compaction` has no `summary` true false"),
+            ("headers", false, "failed manual true undefined false false idle true"),
             ("broken", true, "no summary today"),
             ("plain", true, "after manual false false true "),
         ] {
@@ -244,13 +253,17 @@ test "extensions: one can write the summary, refuse it, or hear how it went" {
             }
             let (err, sent) = chatted("summaries.ts", turns, ["first", "second", "/compact $words", "third"], ToolSelection {}, 1)
             assert sent.len() == turns.len()
-            assert err.contains("before manual false user,assistant,toolResult,assistant 1 true") && err.contains("keep 1 false")
+            assert err.contains("before manual false user,assistant,toolResult,assistant 1 true") && err.contains("keep 1 false idle false")
             assert err.contains(want)
             // Nobody is asked after one that cancels.
             assert err.contains("second $words") == (words != "cancel")
             let last = sent[sent.len() - 1].body
-            assert last.contains("MY SUMMARY") == (words == "mine") && last.contains("echo asked") == (words == "cancel" || words == "odd")
+            assert last.contains("MY SUMMARY") == (words == "mine") && last.contains("echo asked") == (words == "cancel" || words == "odd" || words == "stop" || words == "headers")
         }
+        // While it waits to ask for the summary again.
+        let turns = [bash[0].clone(), bash[1].clone(), canned_text_turn(), ["fail: overloaded"].to_vec(), canned_text_turn()].to_vec()
+        let (late, sent) = chatted("summaries.ts", turns, ["first", "second", "/compact timer", "third"], ToolSelection {}, 1)
+        assert late.contains("failed manual true undefined false false idle true") && sent.len() == 5
         let (err, _) = chatted("summaries.ts", [canned_text_turn()], ["first", "/compact"])
         assert err.contains("failed manual false Compaction failed: Nothing to compact (session too small) false false")
     }
@@ -294,7 +307,7 @@ test "extensions: no key is shown, and it goes with the request all the same" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
         let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/requests.ts"])
         for name in ["Authorization", "x-api-key", "api-key", "X-Goog-Api-Key", "cf-aig-authorization"] {
-            let (sent, _) = with_their_headers(loaded.extensions, serum.ai.WireRequest { headers: [(name.clone(), "sk-secret")] }, .None)
+            let (sent, _, _) = with_their_headers(loaded.extensions, serum.ai.WireRequest { headers: [(name.clone(), "sk-secret")] }, .None)
             assert header_sent(sent, std.text.lower(name)) == "sk-secret"
         }
         let seen = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
@@ -335,7 +348,7 @@ test "extensions: a header they set replaces ours, one they set to null goes, an
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
         let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/requests.ts"])
         let ours = serum.ai.WireRequest { headers: [("X-Model", "yes"), ("x-two", "a"), ("x-api-key", "sk-secret"), ("x-three", "c")] }
-        let (sent, wrong) = with_their_headers(loaded.extensions, ours, .None)
+        let (sent, wrong, _) = with_their_headers(loaded.extensions, ours, .None)
         assert wrong.is_empty() && !std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()).contains("sk-secret")
         assert sent.headers.len() == 3 && header_sent(sent, "x-two") == "b" && header_sent(sent, "x-api-key") == "theirs" && header_sent(sent, "x-three") == "c"
     } }

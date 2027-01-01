@@ -326,7 +326,7 @@ See [README.md](README.md) for how to read and update a row.
 | C241 | todo | Failures after a prompt is accepted arrive as events and never as a second response. | rpc.md:73, rpc.md:58 | ca/rpc-prompt-response-semantics | - |
 | C242 | todo | Closing stdin shuts down in order, disposing the runtime and killing tracked shells before exit. | rpc.md:91 | ca/rpc-prompt-response-semantics | - |
 | C243 | todo | SIGTERM and SIGHUP start the same shutdown, one signal plus stdin EOF is safe, and a second signal exits at once. | rpc.md:91 | ca/rpc-prompt-response-semantics | SIGHUP is not tested in RPC mode |
-| C244 | todo | An extension can call ctx.shutdown(), which acts at once when idle and otherwise after the current command or run, with the response written first. | rpc.md:91 | ca/rpc-prompt-response-semantics | - |
+| C244 | matched | An extension can call ctx.shutdown(), which acts at once when idle and otherwise after the current command or run, with the response written first. | rpc.md:91 | ca/rpc-prompt-response-semantics | Pi 1.12.0 and Serum with stdin left open: `/bye`, a later timer and during a run, the same; "RPC ends when an extension wants it" in serum/rpc_tests |
 | C245 | matched | A plain client in any language can drive Pi by writing JSON lines and reading until agent_settled. | rpc.md:99, rpc.md:58 | - | Serum RPC text prompt test verifies a live delta before settlement. |
 | C246 | todo | Replacing the session over RPC emits session_start to extensions exactly once. | - | ca/suite/regressions/10470-rpc-session-replacement-start-once | - |
 
