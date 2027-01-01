@@ -36,7 +36,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum update --extensions`, `serum update <package>` and `serum update --all` update packages.
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
+- An extension of yours can decide whether a project is trusted (`project_trust`), and ask which way it went (`ctx.isProjectTrusted()`).
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Open the model picker with `/model` or Ctrl+L. An exact name switches immediately and a partial name starts a search.
+  Browse cached models while catalogs refresh. Tab switches between Scoped and All. Enter selects for this session,
+  and Ctrl+S saves the default and adds it to an existing scope. If the provider loses its key while the picker
+  is open, the current model and default stay unchanged.
 - Remap or disable `/scoped-models` shortcuts in `keybindings.json`. The picker shows active shortcuts,
   supports page navigation and keeps the cursor on the same row after a keyboard toggle.
 - Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.

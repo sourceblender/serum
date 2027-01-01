@@ -36,6 +36,7 @@ enum ChatCommand {
     /// A command that the user runs. With `hidden` the model hears nothing of it.
     Shell { command: str, hidden: bool },
     SelectModel(str),
+    PickModel { provider: str, id: str, save: bool },
     CycleModel(bool),
     CycleLevel,
     OpenScope,
@@ -78,7 +79,9 @@ enum ChatEvent {
     Rendered { version: u64, ids: Vec<str>, rows: Vec<serum.extensions.Drawn> },
     /// Something was printed that isn't part of the conversation.
     Printed(str),
-    ModelChosen { provider: str, id: str },
+    ModelChosen { provider: str, id: str, notice: str },
+    ModelList { entries: Vec<ModelEntry>, scope: Vec<str>, current: str, saved: str, query: str, refreshing: bool, status: str },
+    ModelsUpdated { entries: Vec<ModelEntry>, status: str },
     ModelCycled { provider: str, id: str, level: str },
     LevelCycled(str),
     ScopeReady { names: Vec<str>, enabled: Option<Vec<str>> },
@@ -144,6 +147,7 @@ struct ChatScreen {
     model_name: str = "",
     tree: Option<TreeScreen> = .None,
     resume: Option<ResumeScreen> = .None,
+    model_panel: Option<ModelPicker> = .None,
     /// The file the conversation is kept in. Empty when it isn't.
     session_file: str = "",
     scope_panel: Option<ScopeScreen> = .None,
@@ -389,11 +393,11 @@ priv fn append_codemode_lines(mut lines: Vec<str>, tool: TranscriptTool, width: 
 
 fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let _ = view.swap_theme(screen.look.screen_colors(view.color_depth()))
-    if screen.preferences.open || screen.tree.is_some() || screen.resume.is_some() || screen.scope_panel.is_some() {
+    if screen.preferences.open || screen.tree.is_some() || screen.resume.is_some() || screen.model_panel.is_some() || screen.scope_panel.is_some() {
         screen.selection = TranscriptSelection {}
     }
     let question: Option<serum.extensions.Question> = if screen.finder.open { .None } else { screen.questions.current() }
-    if !screen.editing || screen.finder.open || question.is_some() || screen.preferences.open || screen.tree.is_some() || screen.resume.is_some() || screen.scope_panel.is_some() {
+    if !screen.editing || screen.finder.open || question.is_some() || screen.preferences.open || screen.tree.is_some() || screen.resume.is_some() || screen.model_panel.is_some() || screen.scope_panel.is_some() {
         screen.clear_prompt_selection()
         screen.prompt_press = .None
     }
@@ -411,6 +415,14 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         if move panel is .Some(tree) {
             draw_tree(mut tree, screen.notice, mut view)
             screen.tree = .Some(move tree)
+        }
+        return
+    }
+    if !screen.finder.open && question.is_none() && screen.editing && screen.model_panel.is_some() {
+        let panel = std.mem.replace(mut screen.model_panel, .None)
+        if move panel is .Some(picker) {
+            picker.draw(screen.bindings, mut view)
+            screen.model_panel = .Some(move picker)
         }
         return
     }
@@ -692,19 +704,15 @@ fn start_chat_command(command: ChatCommand, prompts: std.sync.Sink<ChatCommand>,
 
 fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, typed: bool = true) {
     if text == "/settings" { screen.open_preferences(); return }
-    if text == "/model" {
-        screen.notice = "Use /model provider/id to switch. serum --list-models shows available models."
-        return
-    }
     let tree = text == "/tree"
     let about = text == "/session"
     let scope = text == "/scoped-models"
-    let model = text.starts_with("/model ")
+    let model = text == "/model" || text.starts_with("/model ")
     let account = text == "/login" || text.starts_with("/login ") || text == "/logout"
     let servers = !screen.has_own_mcp && (text == "/mcp" || text.starts_with("/mcp "))
     // What the chat was started with goes to the model, as in pi.
     let shell: Option<(str, bool)> = if typed { typed_command(text) } else { .None }
-    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[7..text.len()].trim().clone()) } else { ChatCommand.Prompt(text.clone()) }
+    let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         if !tree && !scope {
             screen.stop_edit()
@@ -917,10 +925,29 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         ChatEvent.Extras(.Redraw(_)) => screen.render_dirty = true,
         ChatEvent.Extras(shown) => screen.extras.keep(shown),
         ChatEvent.Printed(text) => screen.transcript.rows.push(TranscriptRow.Note(text)),
-        ChatEvent.ModelChosen { provider, id } => {
+        ChatEvent.ModelList { entries, scope, current, saved, query, refreshing, status } => {
+            if refreshing {
+                screen.editing = true
+                screen.notice = ""
+            } else { finish_tree_command(mut screen, active) }
+            let picker = ModelPicker { scoped: !scope.is_empty(), scope, current, saved }
+            picker.query.set_text(query)
+            picker.refresh(entries, status)
+            screen.model_panel = .Some(move picker)
+        },
+        ChatEvent.ModelsUpdated { entries, status } => {
+            // A cancelled picker may already have queued a new command.
+            let panel = std.mem.replace(mut screen.model_panel, .None)
+            if move panel is .Some(picker) {
+                finish_tree_command(mut screen, active)
+                picker.refresh(entries, status)
+                screen.model_panel = .Some(move picker)
+            }
+        },
+        ChatEvent.ModelChosen { provider, id, notice } => {
             finish_tree_command(mut screen, active)
             screen.model_name = "${provider}/${id}"
-            screen.notice = "Model: ${screen.model_name}"
+            screen.notice = notice
         },
         ChatEvent.ModelCycled { provider, id, level } => {
             finish_tree_command(mut screen, active)
@@ -1141,7 +1168,9 @@ fn chat_key(mut screen: ChatScreen, event: terminal.Event) -> tui.Action {
 /// Route model keys through the worker; catalog loading and extension hooks may take time.
 /// The draft stays in the editor while the command runs.
 fn model_cycle_key(mut screen: ChatScreen, event: terminal.Event, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> bool {
-    let command = if tui.matches_chord(tui.chord('p', terminal.MOD_CTRL | terminal.MOD_SHIFT), event) {
+    let command = if screen.bindings.matches("app.model.select", event) {
+        ChatCommand.SelectModel("")
+    } else if tui.matches_chord(tui.chord('p', terminal.MOD_CTRL | terminal.MOD_SHIFT), event) {
         ChatCommand.CycleModel(true)
     } else if tui.matches_chord(tui.chord('p', terminal.MOD_CTRL), event) {
         ChatCommand.CycleModel(false)
@@ -1358,6 +1387,7 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
     talk.start()
     talk.watch()
     // The picker and its answer use the same catalog snapshot. A gateway may go away meanwhile.
+    let model_choices = ModelSnapshot {}
     let scope_choices: Option<Vec<serum.ai.Model>> = .None
     loop {
         let next = try { Option.Some(prompts.recv()?) } catch { std.sync.ChannelClosed => .None }
@@ -1391,19 +1421,15 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
         } else if prompt is .Shell { command, hidden } {
             talk.run_typed(command, hidden, mut interrupt)
         } else if prompt is .SelectModel(name) {
-            let available = provide { serum.ai.Fetch.Until(interrupt.token()) } { all_run_models(talk.base_config) }
-            interrupt.look()
-            let event = if interrupt.stopped {
-                ChatEvent.ModelFailed("Model selection cancelled")
-            } else {
-                try {
-                    talk.change_model(model_from_choices(available, name)?, mut interrupt)?
-                    ChatEvent.ModelChosen { provider: talk.model.provider.clone(), id: talk.model.id.clone() }
-                } catch {
-                    NoSuchModel { message } => ChatEvent.ModelFailed(message),
-                    serum.sessions.SessionError { message } => ChatEvent.ModelFailed(message),
-                }
-            }
+            let event = talk.open_models(name, mut model_choices, mut interrupt, cancel, output, waker)
+            reopen_prompt(event, talk.extensions, open, output, waker)
+        } else if prompt is .PickModel { provider, id, save } {
+            let target = model_choices.models.find_index({ m => m.provider == provider && m.id == id })
+            let event = if target is .Some(i) { talk.choose_entry(model_choices.models[i], "", save, mut interrupt) }
+            else if talk.scope.find_index({ s => s.model.provider == provider && s.model.id == id }) is .Some(i) {
+                let model = talk.scope[i].model.clone()
+                talk.choose_entry(model, "", save, mut interrupt)
+            } else { ChatEvent.ModelFailed("Model is no longer available. Open /model to refresh.") }
             reopen_prompt(event, talk.extensions, open, output, waker)
         } else if prompt is .CycleModel(back) {
             let event = try {
@@ -1479,7 +1505,8 @@ fn model_from_choices(choices: Vec<RunModel>, name: str) -> RunModel fails { NoS
     let exact: Vec<RunModel> = []
     for choice in choices {
         let full = "${choice.model.provider}/${choice.model.id}"
-        if std.text.lower(name) == std.text.lower(choice.model.id) || std.text.lower(name) == std.text.lower(full) {
+        if std.text.lower(name) == std.text.lower(full) { return choice.clone() }
+        if std.text.lower(name) == std.text.lower(choice.model.id) {
             exact.push(choice.clone())
         }
     }
@@ -1716,6 +1743,9 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 if screen.editing && screen.tree.is_some() {
                     return tree_chat_key(mut screen, event, input, prompt_sink, active)
                 }
+                if screen.editing && screen.model_panel.is_some() {
+                    return model_chat_key(mut screen, event, input, prompt_sink, active)
+                }
                 if screen.editing && screen.scope_panel.is_some() {
                     return scope_chat_key(mut screen, event, input, prompt_sink, active)
                 }
@@ -1748,6 +1778,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     }
                 }
                 if screen.editing && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
+                    if screen.bindings.matches("app.model.select", event) && model_cycle_key(mut screen, event, prompt_sink, active) { return tui.Action.Redraw }
                     if screen.jump_key(event, legacy_del) { screen.preferred_column = .None; return tui.Action.Redraw }
                     if screen.page_key(event) { return tui.Action.Redraw }
                     if !screen.menu.items.is_empty() && screen.bindings.matches("tui.select.confirm", event) {
@@ -1975,7 +2006,10 @@ test "model command is handled by chat and never sent as a user prompt" {
     defer std.sync.Sink.release(move sink)
     defer std.sync.Channel.release(move prompts)
     submit_chat(mut screen, "/model", sink, active)
-    assert screen.editing && screen.notice.contains("/model provider/id")
+    assert !screen.editing && !screen.transcript.running
+    let .SelectModel(empty) = prompts.recv()? else { fail std.Malformed { at: 0 } }
+    assert empty.is_empty()
+    finish_tree_command(mut screen, active)
     assert screen.prompt.text().is_empty()
     submit_chat(mut screen, "/model litellm/test-model:high", sink, active)
     assert !screen.editing && !screen.transcript.running
