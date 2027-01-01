@@ -296,6 +296,10 @@ your own is a JSON file in `~/.serum/agent/themes`, written like
 inside. a [trusted project](#trust-a-project) can bring some in `.serum/themes`, and they win over yours. a file that isn't a
 theme is named when the chat opens, and a theme that isn't there makes it `system`.
 
+themes also come from [packages](#install-a-package), from the files and folders under `"themes"` in settings, and from
+extensions. `serum --theme ~/sea.json --use-theme sea` tries one you've only just downloaded, and `--no-themes` leaves out all
+but pi's two, `system` and what `--theme` names.
+
 `serum --use-theme light` is for one time, and nothing is saved.
 
 ## trust a project
@@ -905,7 +909,7 @@ a package in your settings that isn't there yet is installed when a run or chat 
 and off one by one. Space changes the one you're on, and typing searches. `Tab`, or `serum config -l` from the start, is for
 this project alone: there each file goes from what you have everywhere (dimmed) to its own on `[+]` or off `[-]`, and back.
 
-serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet.
+a package's themes are in `/settings` with the others.
 `serum update --all` updates serum as well. an update leaves a project's packages alone unless you've trusted the project.
 `-ne` starts without extensions, for when one of them breaks.
 
