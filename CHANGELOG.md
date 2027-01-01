@@ -18,7 +18,6 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
-- Pages from `/export` and `export_html` have the colors of the theme, and a theme file can name their backgrounds under `export`.
 - Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
@@ -26,6 +25,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
+- Pages from `/export` and `export_html` have the colors of the theme, and a theme file can name their backgrounds under `export`.
 - Leaving the chat prints the command that brings the session back.
 - The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
   that off.
