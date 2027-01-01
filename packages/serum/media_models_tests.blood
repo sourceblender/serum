@@ -1,0 +1,88 @@
+/// Decision and image models in `models.json`. `test_data/pi_media_files.jsonl` has files put together at random, the
+/// models that real pi makes of them, and what a call to each sends.
+namespace serum
+
+fn member_in(value: std.json.Value, name: str) -> str {
+    serum.ai.field_text(value, name) ?? ""
+}
+
+fn file_text(case: std.json.Value) -> str {
+    member_in(case, "text")
+}
+
+fn same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    let (ours, theirs) = (serum.ai.members_of(a), serum.ai.members_of(b))
+    if ours.is_empty() && theirs.is_empty() {
+        return a == b || a.as_f64().is_some() && a.as_f64() == b.as_f64()
+    }
+    ours.len() == theirs.len() && ours.all { one => b.get_view(one.0) is .Some(other) && same_json(one.1, other) }
+}
+
+fn list_in(value: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let list = value.get(name) ?? std.json.Value.Null
+    let out: Vec<std.json.Value> = []
+    for at in 0..list.len() {
+        out.push(list.at(at) ?? std.json.Value.Null)
+    }
+    out
+}
+
+test "media: models.json makes the decision and image models that pi makes of it, and calls send the same" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("packages/serum/test_data/pi_media_files.jsonl")? }
+    let place = [("HOME", "/home/me"), ("MEDIA_VAR", "from-env"), ("CLOUDFLARE_ACCOUNT_ID", "acc"), ("CLOUDFLARE_API_KEY", "cf-key"), ("TYPESAFE_API_KEY", "ts-key"), ("OPENCODE_API_KEY", "oc-key")]
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from(place)?), std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let wrong: Vec<str> = []
+        for line in text.trim().split("\n") {
+            let case = std.json.Value.parse(line)?
+            let file = file_of(file_text(case))
+            let said = member_in(case, "error")
+            let why = if file.problems.is_empty() { "" } else { file.problems[0].replace("Provider \"${member_in(case, "provider")}\": ", "") }
+            // With a mistake in each of two models, pi names the first one in the file.
+            let has_one = !file_text(case).contains("},{\"type\"") && !file_text(case).contains("},{\"id\"")
+            if said.is_empty() != why.is_empty() || has_one && !said.contains(why) {
+                wrong.push("${file_text(case)}\n  ours $why\n  pi's $said")
+            }
+            let all = file.media()
+            for theirs in list_in(case, "models") {
+                let found = all.filter { model => model.provider == member_in(case, "provider") && model.kind == member_in(theirs, "type") && model.id == member_in(theirs, "id") }
+                if found.len() != 1 || !same_json(found[0].entry, theirs) {
+                    wrong.push("${file_text(case)}\n  ours ${if found.is_empty() { "nothing" } else { found[0].entry.encode() }}\n  pi's ${theirs.encode()}")
+                }
+            }
+            // Serum leaves a provider with a mistake out. pi still sends its headers and key.
+            if !said.is_empty() { continue }
+            for call in list_in(case, "calls") {
+                let found = all.filter { model => model.provider == member_in(case, "provider") && model.kind == member_in(call, "kind") && model.id == member_in(call, "id") }
+                if found.len() != 1 { continue }
+                let model = found[0].clone()
+                let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+                defer std.sync.Shared.release_mutex(move asked)
+                let result = provide { serum.ai.Fetch.Canned([serum.ai.Fetched { status: 400, body: "{}" }], asked.share()) } {
+                    file.ask_media(model, std.json.Value.parse("{\"state\":{\"n\":1},\"questions\":{},\"input\":[{\"type\":\"text\",\"text\":\"x\"}]}")?, serum.ai.MediaOptions {}, run.token())
+                }
+                let sent = asked.with_mutex { all => all.clone() }
+                let wanted = list_in(call, "sent")
+                let seen = ["${file.is_ready_for(model)} ${result.error ?? ""}"].to_vec()
+                let want = ["${serum.ai.field_flag(call, "ready") ?? false} ${member_in(call, "error")}"].to_vec()
+                for one in sent {
+                    let headers = one.headers.filter({ header => ["x-own", "x-other", "x-more"].to_vec().contains(std.text.lower(header.0)) }).map { header => "${std.text.lower(header.0)}=${header.1}" }
+                    headers.sort()
+                    seen.push("${one.url} ${std.text.join(headers, " ")} ${one.api_key}")
+                }
+                for one in wanted {
+                    let given = one.get("headers") ?? std.json.Value.Null
+                    let headers = serum.ai.members_of(given).filter({ header => header.0 != "authorization" }).map { header => "${header.0}=${header.1.as_str() ?? ""}" }
+                    headers.sort()
+                    // pi only fills the account in for the API it expects there.
+                    want.push("${member_in(one, "url").replace("%7BCLOUDFLARE_ACCOUNT_ID%7D", "acc")} ${std.text.join(headers, " ")} ${member_in(given, "authorization").replace("Bearer ", "")}")
+                }
+                if seen != want {
+                    wrong.push("${file_text(case)}\n  ${model.id}\n  ours ${std.text.join(seen, " | ")}\n  pi's ${std.text.join(want, " | ")}")
+                }
+            }
+        }
+        std.test.assert_eq_str("first of ${wrong.len()}", std.text.join(if wrong.len() > 4 { wrong.slice(0, 4) } else { wrong.clone() }, "\n"), "")
+    } }
+}
