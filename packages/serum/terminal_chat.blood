@@ -634,7 +634,9 @@ fn watch_chat(
             let _ = output.try_send(.Close)
             let _ = waker.wake()
         }
-        std.tasks.fiber_sleep(LOOK_NS)
+        std.tasks.sleep(std.time.Duration { ns: LOOK_NS.to_i64() }) catch {
+            std.tasks.Cancelled => break,
+        }
     }
     interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) } ?? 0
 }
@@ -670,15 +672,17 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
 }
 
 /// The chat's side of the conversation, from the start of the extensions to their end.
-fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, hurry: std.tasks.CancelSource, replies: std.sync.Channel<(str, serum.extensions.Reply)>) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, hurry: std.tasks.CancelSource, replies: std.sync.Channel<(str, serum.extensions.Reply)>, look_ns: u64 = LOOK_NS) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
     let extensions = talk.extensions.clone()
     let (gone, over) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
     defer std.tasks.CancelSource.close(move gone)
     defer std.tasks.CancelSource.close(move over)
+    let open = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move open)
     scope {
-        let asking = fork { pass_on(extensions, output, waker, replies, gone.token(), over.token()) }
-        let next = provide { Stdio.OnScreen(output, waker) } {
-            chat_prompts(mut talk, prompts, output, waker, active, came_from)
+        let asking = fork { pass_on(extensions, open, output, waker, replies, gone.token(), over.token(), look_ns) }
+        let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker) } {
+            chat_prompts(mut talk, prompts, output, waker, active, came_from, open)
         }
         // The terminal is the user's again.
         gone.cancel()
@@ -690,13 +694,10 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
     }
 }
 
-/// Takes what extensions want on the screen there, and the user's answers back, until `over`. When the screen is
-/// `gone`, nobody can answer, and every question counts as cancelled.
-fn pass_on(extensions: serum.extensions.Extensions, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, replies: std.sync.Channel<(str, serum.extensions.Reply)>, gone: std.tasks.CancelToken, over: std.tasks.CancelToken) needs { serum.extensions.Engine, std.tasks.Tasks, terminal.TermWakeSys } {
-    let open: Vec<str> = []
-    loop {
-        // Asked first, so nothing that came before the end is left behind.
-        let (last, dark) = (over.is_cancelled(), gone.is_cancelled())
+/// Takes what extensions want on the screen there. `open` has the questions that wait for an answer. Two can call this
+/// at the same time: what extensions said stays in its order, and all of it is on its way when this returns.
+fn bring(extensions: serum.extensions.Extensions, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, dark: bool = false) needs { serum.extensions.Engine, terminal.TermWakeSys } {
+    open.with_mutex { open =>
         for shown in extensions.shown() {
             match shown {
                 .Asked(question) => {
@@ -711,25 +712,54 @@ fn pass_on(extensions: serum.extensions.Extensions, output: std.sync.Sink<ChatEv
                 _ => send_chat_event(.Extras(shown.clone()), output, waker),
             }
         }
+    }
+}
+
+/// An event after which the user types again. What extensions said before it must not come later, or it would
+/// replace what the user has typed by then.
+fn reopen_prompt(event: ChatEvent, extensions: serum.extensions.Extensions, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker) needs { serum.extensions.Engine, terminal.TermWakeSys } {
+    bring(extensions, open, output, waker)
+    send_chat_event(event, output, waker)
+}
+
+/// The end of a prompt is such an event.
+layer Show.InOrder(extensions: serum.extensions.Extensions, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker): Show needs { Show, serum.extensions.Engine, terminal.TermWakeSys } {
+    fn show(event: TalkEvent) {
+        if event is .Settled { .. } { bring(extensions, open, output, waker) }
+        Show.show(event)
+    }
+}
+
+/// Takes what extensions want on the screen there, and the user's answers back, until `over`. When the screen is
+/// `gone`, nobody can answer, and every question counts as cancelled.
+fn pass_on(extensions: serum.extensions.Extensions, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, replies: std.sync.Channel<(str, serum.extensions.Reply)>, gone: std.tasks.CancelToken, over: std.tasks.CancelToken, look_ns: u64) needs { serum.extensions.Engine, std.tasks.Tasks, terminal.TermWakeSys } {
+    loop {
+        // Asked first, so nothing that came before the end is left behind.
+        let (last, dark) = (over.is_cancelled(), gone.is_cancelled())
+        bring(extensions, open, output, waker, dark)
         while replies.try_recv() is .Ok((id, reply)) {
-            if open.contains(id) {
+            let waited = open.with_mutex { open =>
+                let found = open.contains(id)
                 open = open.filter { one => one != id }
-                extensions.reply(id, reply)
+                found
             }
+            if waited { extensions.reply(id, reply) }
         }
         if dark {
-            for id in open {
+            let left = open.with_mutex { open => std.mem.take(mut open) }
+            for id in left {
                 extensions.reply(id, .Cancelled)
             }
-            open.clear()
         }
         if last { return }
-        std.tasks.fiber_sleep(LOOK_NS)
+        std.tasks.sleep(std.time.Duration { ns: look_ns.to_i64() }) catch {
+            std.tasks.Cancelled => return,
+        }
     }
 }
 
 /// Does what is asked for until the chat is left. Returns the file of the session it goes on with, if any.
-fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>) -> Option<str> needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Option<str> needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
     talk.start()
     loop {
         let next = try { Option.Some(prompts.recv()?) } catch { std.sync.ChannelClosed => .None }
@@ -751,11 +781,11 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
         }
         if prompt is .Begin {
             talk.begin(came_from, mut interrupt)
-            send_chat_event(.Begun, output, waker)
+            reopen_prompt(.Begun, talk.extensions, open, output, waker)
         } else if prompt is .Switch(file) {
             let free = talk.may_switch(file, mut interrupt)
             let event = if interrupt.stopped { ChatEvent.Stays("Cancelled") } else if free { ChatEvent.MaySwitch(file.clone()) } else { ChatEvent.Stays("An extension keeps this conversation open") }
-            send_chat_event(event, output, waker)
+            reopen_prompt(event, talk.extensions, open, output, waker)
         } else if prompt is .Prompt(text) {
             talk.submit(text, mut interrupt)
         } else if prompt is .SelectModel(name) {
@@ -772,9 +802,10 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
                     serum.sessions.SessionError { message } => ChatEvent.ModelFailed(message),
                 }
             }
-            send_chat_event(event, output, waker)
+            reopen_prompt(event, talk.extensions, open, output, waker)
         } else {
-            send_chat_event(talk_tree(mut talk, prompt, mut interrupt), output, waker)
+            let event = talk_tree(mut talk, prompt, mut interrupt)
+            reopen_prompt(event, talk.extensions, open, output, waker)
         }
         let _ = interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) }
     }

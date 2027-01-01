@@ -171,6 +171,25 @@ your gateway's models aren't set up here. that's LiteLLM's job, and serum believ
 serum reads `inputLimits`, `promptCache`, `samplingParams`, image and classifier models and a few
 switches of `compat`, and does nothing with them yet. it tells you which when it starts.
 
+### llama.cpp
+
+a [llama.cpp](https://github.com/ggml-org/llama.cpp) server in router mode knows its own models, so there's nothing
+to write down. say where it is:
+
+```sh
+export LLAMA_BASE_URL=http://127.0.0.1:9931
+export LLAMA_API_KEY=...        # only if yours wants one
+serum --list-models llama.cpp
+```
+
+serum asks it each time, since what runs there changes all day. models that are loaded or asleep are listed,
+and unloaded ones too when the router loads them by itself. the context, the thinking levels and whether it
+takes images come from the server. when it's off you get the last list and the reason.
+
+loading, unloading and downloading models (Pi's `/llama`) isn't here yet, and neither is classifying with them.
+to change a fact of one of its models, use `llama.cpp` as the provider in `models.json`. a `baseUrl` there goes
+before `LLAMA_BASE_URL`, and `LLAMA_API_KEY` is never sent to it unless it's the same server.
+
 ## naming a model
 
 you don't have to type the whole thing. nobody remembers the whole thing.
