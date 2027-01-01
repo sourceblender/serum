@@ -10,6 +10,7 @@ export default function (pi: any) {
 	pi.on("before_agent_start", (event: any) => {
 		const options = event.systemPromptOptions;
 		if (event.prompt === "live") change("+grep,-write");
+		if (event.prompt === "off") change("-codemode,-write");
 		if (event.prompt === "edit") {
 			change("+find");
 			options.selectedTools = ["read", "pick", "ls"];
