@@ -844,6 +844,9 @@ say more while it works: `steer` reaches the model with its next request, `follo
 {"id":3,"type":"follow_up","message":"then write the changelog"}
 ```
 
+these two and `prompt` also take pictures: `"images": [{"type": "image", "data": "<base64>", "mimeType": "image/png"}]`. large ones are
+made smaller first, and the text then says so.
+
 `queue_update` lists what waits, each time that changes. `clear_queue` takes it all back and gives you the texts. `abort`
 doesn't: what waits goes out with your next prompt.
 

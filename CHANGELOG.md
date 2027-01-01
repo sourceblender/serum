@@ -37,6 +37,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   to your draft restores the text and cursor position. [#180](https://github.com/sourceblender/serum/pull/180)
 - Move by word with `Alt+B` and `Alt+F`, undo edits with `Ctrl+-`, and start a new line
   with a backslash followed by Enter. [#183](https://github.com/sourceblender/serum/pull/183)
+- Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
+  to cycle through matches. Escape returns to the draft.
 - Type `/` to find commands, templates and skills. Type `@` to search for files or press Tab
   to complete a path. [#185](https://github.com/sourceblender/serum/pull/185)
 - Jump between prompts with `Ctrl+Up` and `Ctrl+Down`. Page keys move through
@@ -55,6 +57,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Move over or delete a paste marker in one keystroke. Undo restores the full paste,
   even when deleting an earlier marker renumbers the rest.
 - Up and Down remember the prompt column across short lines and wrapped rows.
+- Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
+  `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
 - Word movement and deletion stop between Latin text, Han characters and katakana.
   Combining marks and joined emoji stay together.
 - Long prompts scroll with the cursor. The top and bottom borders show how many
