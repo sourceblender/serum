@@ -153,7 +153,7 @@ fn was_stopped(signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.
 
 /// Runs scripts, which can call the tools in `room`. What they call goes through the hooks like a call of the model, so
 /// this layer comes after them.
-layer Tools.Scripted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>, extensions: serum.extensions.Extensions): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
+layer Tools.Scripted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>, extensions: serum.extensions.Extensions, loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
         serum.agent.Tools.prepare_arguments(tool_name, args)
     }
@@ -181,7 +181,7 @@ layer Tools.Scripted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: st
         let source = serum.extensions.Source.read(saved_text(args, "code")) catch {
             serum.extensions.BadSource { message } => fail serum.agent.ToolError { message },
         }
-        run_script(call.id, source, others, late, room, asks, extensions, signal, updates)
+        run_script(call.id, source, others, late, room, asks, loop_answers, extensions, signal, updates)
     }
 }
 
@@ -239,6 +239,7 @@ fn run_script(
     late: LateServers,
     room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
     asks: std.sync.Sink<LoopAsk>,
+    loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>,
     extensions: serum.extensions.Extensions,
     signal: Option<std.tasks.CancelToken>,
     updates: serum.agent.ToolUpdates,
@@ -274,14 +275,21 @@ fn run_script(
     for (key, json) in kept {
         store.set(key, json_string(json))
     }
-    let within = in_reach(tools, late)
+    // First what is still coming, then what is there, so a tool that comes in between isn't missed.
+    let coming = coming_spaces(extensions)
+    let there = tools.clone()
+    if extensions.are_there() {
+        catch_up(asks, loop_answers)
+        there = room.with_mutex { shared => shared.reached.clone() }
+    }
+    let within = in_reach(there, late, coming)
     let reach = serum.extensions.Reach {
         tools: within.catalog.tools.map { tool => serum.extensions.ScriptTool { name: tool.name.clone(), description: serum.discovery.sample(tool) } },
         globals: LOOKUPS.split(" ").map { name => serum.extensions.ScriptGlobal { name: name.clone(), spread: true } },
         store: store.text(),
         pending: within.starting.map { one => one.space.name.clone() },
     }
-    let (said, end) = drive_script(call_id, timed, reach, mut within, late, room, extensions, signal, updates, mut calls)
+    let (said, end) = drive_script(call_id, timed, reach, mut within, late, room, asks, loop_answers, extensions, signal, updates, mut calls)
     room.with_mutex { mut all => all.running -= 1 }
 
     for call in mut calls {
@@ -329,6 +337,8 @@ fn drive_script(
     mut within: InReach,
     late: LateServers,
     room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
+    asks: std.sync.Sink<LoopAsk>,
+    loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>,
     extensions: serum.extensions.Extensions,
     signal: Option<std.tasks.CancelToken>,
     updates: serum.agent.ToolUpdates,
@@ -353,6 +363,8 @@ fn drive_script(
         while ended.is_none() {
             let given: Vec<serum.extensions.ScriptAnswer> = []
             let has_new = false
+            // A row is over. An answered lookup has none.
+            let has_news = false
             let step = steps.recv_timeout(SCRIPT_LOOK_NS).ok()
             while step is .Some(said) {
                 match said {
@@ -370,8 +382,8 @@ fn drive_script(
                             calls.push(NestedCall { id: "$call_id/?", name: call.name.clone(), args: shortened(call.args ?? "", ARGS_PREVIEW) })
                             let space: Vec<str> = if within.starting_server(call.name) is .Some(server) { [server.space.name.clone()].to_vec() } else { [] }
                             waiting.push(HeldCall { call: call.clone(), row: .Some(calls.len() - 1), spaces: space, since, until })
+                            has_new = true
                         }
-                        has_new = true
                     }
                 }
                 step = steps.try_recv().ok()
@@ -382,6 +394,10 @@ fn drive_script(
             }
             // What waits for no server, or for none any more, goes on.
             within.look(late)
+            if within.look_at_extensions(extensions) {
+                catch_up(asks, loop_answers)
+                within.take_named(room.with_mutex { shared => shared.reached.clone() })
+            }
             let still: Vec<HeldCall> = []
             for one in waiting {
                 if within.waits_for(one.spaces) && std.sys.Clock.now() < one.until {
@@ -401,6 +417,7 @@ fn drive_script(
                             calls[at].error = .Some(shortened(why, ERROR_PREVIEW))
                             calls[at].duration_ms = .Some((std.sys.Clock.now() - one.since) / 1_000_000)
                             given.push(serum.extensions.ScriptAnswer { id: one.call.id, value: .Err(why.clone()) })
+                            has_news = true
                             continue
                         }
                     }
@@ -426,10 +443,11 @@ fn drive_script(
                 open = open.filter { one => one.at != made.at }
                 calls[made.at].id = made.outcome.tool_call.id.clone()
                 end_call(mut calls[made.at], made)
+                has_news = true
                 given.push(serum.extensions.ScriptAnswer { id: made.id, value: script_value(within.tools, made.outcome) })
             }
             if !given.is_empty() {
-                show_calls(updates, calls)
+                if has_news { show_calls(updates, calls) }
                 let _ = answers.try_send(given)
             }
             let later: Vec<Wanted> = []

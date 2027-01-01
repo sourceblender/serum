@@ -1,0 +1,18 @@
+// Announces a namespace whose tools come later. The argument of `bring` says how that ends.
+export default function (pi: any) {
+	const text = (said: string) => ({ content: [{ type: "text", text: said }], details: {} });
+	const later = (ms: number) => new Promise((done) => setTimeout(done, ms));
+	const lab = { name: "lab", description: "Lab tools" };
+	const add = (name: string, exposure = "codemode") => pi.registerTool({ name: `lab__${name}`, description: `Does ${name}`, exposure, namespace: lab, parameters: { type: "object", properties: {} },
+		async execute() { return text(`${name} ran`); } });
+	const listed = () => pi.getPendingNamespaces().map(({ namespace, ready }: any) => `${namespace.name}:${namespace.description}:${typeof ready.then}`).join() || "none";
+	const ways: Record<string, () => void> = {
+		comes: () => pi.registerPendingNamespace(lab, later(300).then(() => { add("run"); add("look_at"); })),
+		fails: () => pi.registerPendingNamespace(lab, later(300).then(() => { throw new Error("no power"); })),
+		empty: () => pi.registerPendingNamespace(lab, later(300)),
+		// The first one fails, and only the second counts.
+		twice: () => { pi.registerPendingNamespace({ name: "lab" }, later(50).then(() => { throw new Error("the first"); })); ways.comes(); },
+	};
+	pi.registerCommand("soon", { description: "Brings them", handler: async () => ways.comes() });
+	pi.registerTool({ name: "bring", description: "Brings them", parameters: { type: "object", properties: {} }, async execute(_id: string, input: any) { ways[input.how]?.(); return text(listed()); } });
+}

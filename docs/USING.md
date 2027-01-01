@@ -339,6 +339,16 @@ a tool with the name of a server's tool, or of `codemode` or `tool_search`, take
 many tools? give those that belong together the same `namespace: { name, description, instructions, aliases }`. the
 prompt then has one line for all of them, and a script reads the rest with `api("name")`.
 
+do such tools take a while to get ready? announce them, and load them meanwhile:
+
+```ts
+const lab = { name: "lab", description: "the lab's machines" };
+pi.registerPendingNamespace(lab, connect().then((tools) => tools.forEach(pi.registerTool)));
+```
+
+name the tools `lab__…`. a script that calls one before it's there waits for it, up to a minute. if the promise fails,
+the script gets the reason. `pi.getPendingNamespaces()` lists those still on their way.
+
 a tool can call other tools. `execute` gets a `ctx` as its last argument:
 
 ```ts
