@@ -1,0 +1,209 @@
+/// serum — replies of models that an extension talks to by itself (pi `streamSimple` in `core/provider-composer.ts`), and
+/// requests that an extension sends by hand through one of Serum's own APIs (pi `packages/ai/src/api/*.lazy.ts`).
+namespace serum
+
+/// What the handlers of extensions hear of a request to such a model. In pi only those of a run are seen whole.
+@derive(std.Eq)
+enum OwnSeen {
+    Nothing,
+    Headers,
+    All,
+}
+
+struct OwnReply {
+    message: serum.ai.AssistantMessage,
+    /// What went wrong in handlers, one line each.
+    troubles: Vec<str> = [],
+    /// One of them stopped the run.
+    stopped: bool = false,
+}
+
+/// Whether the extension that registered the model's provider talks to it, and not Serum.
+fn ModelsFile.has_own_stream(file: ModelsFile, model: serum.ai.Model) -> bool {
+    (serum.ai.field_text(file.brought_for(model.provider), "ownStream") ?? "") == model.api && !model.api.is_empty()
+}
+
+/// Has Serum or the extension of its provider ask `model`.
+fn ask_model(extensions: serum.extensions.Extensions, seen: OwnSeen, patience: serum.ai.Patience, config: LiteLLMConfig, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, model: serum.ai.Model, context: serum.ai.TranscriptContext, request: serum.ai.RequestOptions, events: std.sync.Sink<serum.ai.AssistantEvent>) -> OwnReply needs { serum.ai.Wire, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    if !config.own_stream {
+        return OwnReply { message: ask_chat_model(config, keys, model, context, request, events) }
+    }
+    let is_stopped = if request.signal is .Some(token) { token.is_cancelled() } else { false }
+    if !config.refusal.is_empty() {
+        return OwnReply { message: serum.ai.refuse_reply(model, config.refusal, is_stopped, events) }
+    }
+    let filled = key_to_send(config, keys, model.headers, request.signal) catch {
+        serum.mcp.Unfilled { why } => return OwnReply { message: serum.ai.refuse_reply(model, why, is_stopped, events) },
+    }
+    let (troubles, headers): (Vec<str>, Vec<(str, str)>) = ([], filled.headers.clone())
+    if seen != OwnSeen.Nothing {
+        let (sent, wrong, stopped) = with_their_headers(extensions, serum.ai.WireRequest { headers: filled.headers }, request.signal)
+        if stopped {
+            return OwnReply { message: serum.ai.refuse_reply(model, "Request was aborted", true, events), troubles: wrong, stopped: true }
+        }
+        troubles = wrong
+        headers = sent.headers
+    }
+    let ask = Obj {}
+    ask.set("model", model_for_extensions(model))
+    ask.set("messages", routed_messages(context.messages))
+    ask.set("isSeen", if seen == OwnSeen.All { "true" } else { "false" })
+    ask.set("options", own_options(filled.key, headers, patience, LiteLLMConfig { long_cache: config.long_cache && !request.one_off, ..config.clone() }, request))
+    let heard = extensions.answer(ask.text(), request.signal) { part =>
+        if own_event(part, model) is .Some(event) { let _ = events.try_send(event.clone()) }
+    }
+    troubles.append_cloned(heard.troubles)
+    let stopped = if request.signal is .Some(token) { token.is_cancelled() } else { false }
+    if heard.failed is .Some(why) {
+        return OwnReply { message: serum.ai.refuse_reply(model, why, stopped, events), troubles }
+    }
+    let said = heard.value.get("message") ?? std.json.Value.Null
+    if said.is_null() {
+        return OwnReply { message: serum.ai.refuse_reply(model, saved_text(heard.value, "why"), stopped, events), troubles }
+    }
+    let message = own_message(said, model)
+    let _ = events.try_send(if message.stop_reason == serum.ai.StopReason.Error || message.stop_reason == serum.ai.StopReason.Aborted {
+        serum.ai.AssistantEvent.Error { reason: message.stop_reason.clone(), error: message.clone() }
+    } else {
+        serum.ai.AssistantEvent.Done { reason: message.stop_reason.clone(), message: message.clone() }
+    })
+    OwnReply { message, troubles }
+}
+
+/// pi's `SimpleStreamOptions`, as far as they can be said in JSON.
+fn own_options(key: str, headers: Vec<(str, str)>, patience: serum.ai.Patience, config: LiteLLMConfig, request: serum.ai.RequestOptions) -> str {
+    let out = Obj {}
+    // Those two stand for a login that Serum signs with. The extension has to find its own.
+    if !key.is_empty() && key != serum.ai.AWS_LOGIN && key != serum.ai.GOOGLE_LOGIN { out.set("apiKey", json_string(key)) }
+    out.set("headers", headers_json(headers))
+    if request.reasoning_effort is .Some(level) { out.set("reasoning", json_string(level)) }
+    if request.session_id is .Some(id) { out.set("sessionId", json_string(id)) }
+    if request.one_off { out.set("cacheRetention", "\"none\"") } else if config.long_cache { out.set("cacheRetention", "\"long\"") }
+    if request.max_tokens > 0 { out.set("maxTokens", json_number(request.max_tokens)) }
+    if request.temperature is .Some(heat) { out.set("temperature", json_float(heat)) }
+    if !request.sampling.is_empty() { out.set("samplingParams", value_json(object_of(request.sampling))) }
+    if request.tool_choice is .Some(choice) { out.set("toolChoice", value_json(choice)) }
+    out.set("timeoutMs", json_number(patience.headers_ms))
+    if patience.max_retries > 0 { out.set("maxRetries", json_number(patience.max_retries)) }
+    out.set("maxRetryDelayMs", json_number(patience.max_retry_delay_ms))
+    out.text()
+}
+
+/// The extension's message. It's from `model` unless it says otherwise.
+fn own_message(value: std.json.Value, model: serum.ai.Model) -> serum.ai.AssistantMessage {
+    let message = saved_assistant(value, if value.get_view("timestamp") is .Some(at) { at.as_i64() ?? 0 } else { 0 })
+    if message.api.is_empty() { message.api = model.api.clone() }
+    if message.provider.is_empty() { message.provider = model.provider.clone() }
+    if message.model.is_empty() { message.model = model.id.clone() }
+    message
+}
+
+/// What the runtime tells of an event of the extension's stream. `None` for one that makes no sense.
+fn own_event(part: std.json.Value, model: serum.ai.Model) -> Option<serum.ai.AssistantEvent> {
+    let kind = saved_text(part, "type")
+    if kind == "start" {
+        return .Some(serum.ai.AssistantEvent.Start { partial: own_message(part.get("partial") ?? std.json.Value.Null, model) })
+    }
+    let .Some(content_index) = saved_count(part, "contentIndex") else { return .None }
+    let (delta, content, signature) = (saved_text(part, "delta"), saved_text(part, "content"), saved_word(part, "signature"))
+    match kind {
+        "text_start" => .Some(serum.ai.AssistantEvent.TextStart { content_index }),
+        "text_delta" => .Some(serum.ai.AssistantEvent.TextDelta { content_index, delta }),
+        "text_end" => .Some(serum.ai.AssistantEvent.TextEnd { content_index, content, signature }),
+        "thinking_start" => .Some(serum.ai.AssistantEvent.ThinkingStart { content_index, signature, redacted: saved_flag(part, "redacted") }),
+        "thinking_delta" => .Some(serum.ai.AssistantEvent.ThinkingDelta { content_index, delta }),
+        "thinking_end" => .Some(serum.ai.AssistantEvent.ThinkingEnd { content_index, content, signature }),
+        "toolcall_start" => .Some(serum.ai.AssistantEvent.ToolcallStart { content_index, id: saved_text(part, "id"), name: saved_text(part, "toolName") }),
+        "toolcall_delta" => {
+            let identity: Option<serum.ai.ToolCallIdentity> = if saved_word(part, "id") is .Some(id) { .Some(serum.ai.ToolCallIdentity { id, name: saved_text(part, "toolName") }) } else { .None }
+            .Some(serum.ai.AssistantEvent.ToolcallDelta { content_index, delta, identity })
+        }
+        "toolcall_end" => {
+            let call = own_message(object_of([("content", json_list([part.get("toolCall") ?? std.json.Value.Null]))]), model)
+            let .Some(tool_call) = call.content.get_cloned(0) else { return .None }
+            .Some(serum.ai.AssistantEvent.ToolcallEnd { content_index, tool_call })
+        }
+        _ => .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Requests by hand
+// ---------------------------------------------------------------------------
+
+/// A model that an extension says itself, with the key for it. It needn't be one of Serum's.
+struct ByHand {
+    /// pi's `Model`, with the API to speak and the headers to send.
+    model: std.json.Value,
+    key: str,
+    /// Names the request in the runtime, and what the extension wants to see of it.
+    relay: u64,
+    hooks: Vec<str>,
+}
+
+fn ByHand.from(own: std.json.Value) -> ByHand {
+    ByHand { model: own.get("model") ?? std.json.Value.Null, key: saved_text(own, "key"), relay: saved_count(own, "relay") ?? 0, hooks: saved_items(own, "hooks").map { name => name.as_str() ?? "" } }
+}
+
+/// The model, and the way to it. An extension that names an address means it, also on its own network.
+fn ByHand.reached(own: ByHand) -> RunModel {
+    let provider = serum.ai.Provider { id: saved_text(own.model, "provider"), name: "", base_url: "", key_vars: [], listed_as: "", api: "" }
+    let model = with_entries([], provider, object_of([("models", json_list([own.model.clone()]))]))[0].clone()
+    model.headers = serum.ai.members_of(own.model.get("headers") ?? std.json.Value.Null).map { header => (header.0.clone(), header.1.as_str() ?? "") }
+    let config = LiteLLMConfig { api_base: model.base_url.clone(), api_key: own.key.clone(), model: model.id.clone(), allow_http: std.text.lower(model.base_url).starts_with("http://"), allow_private_ips: true }
+    if !serum.ai.CHAT_APIS.contains(model.api) {
+        config.refusal = "Serum doesn't speak the API \"${model.api}\". It knows ${std.text.join(serum.ai.CHAT_APIS, ", ")}."
+    } else if model.base_url.is_empty() {
+        config.refusal = "Model ${model.provider}/${model.id} has no \"baseUrl\""
+    }
+    RunModel { model, config, thinking: "" }
+}
+
+/// Shows whoever sends by hand what goes out and what comes back (pi `onPayload`, `onResponse`, `onProviderStreamEvent`).
+layer Wire.Relayed(extensions: serum.extensions.Extensions, own: ByHand, run: std.tasks.CancelSource): serum.ai.Wire needs { serum.ai.Wire, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let sent = request.clone()
+        // What one of them throws ends the request.
+        let wrong: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+        defer std.sync.Shared.release_mutex(move wrong)
+        if own.hooks.contains("onPayload") {
+            let heard = extensions.relay(own.relay, "onPayload", sent.body, .Some(run.token()))
+            if heard.failed is .Some(why) {
+                return serum.ai.WireOutcome { failure: .Some(why) }
+            }
+            if heard.value.get_view("payload") is .Some(payload) {
+                if !payload.is_object() {
+                    return serum.ai.WireOutcome { failure: .Some("onPayload returned a payload that isn't an object") }
+                }
+                sent.body = value_json(payload)
+            }
+            if run.is_cancelled() {
+                return serum.ai.WireOutcome {}
+            }
+        }
+        let api = saved_text(own.model, "api")
+        let outcome = serum.ai.Wire.send(sent, stop, |head: serum.ai.WireHead| {
+            if own.hooks.contains("onResponse") {
+                let response = "{\"status\":${head.status},\"headers\":${headers_json(head.headers.map { header => (std.text.lower(header.0), header.1.clone()) })}}"
+                let heard = extensions.relay(own.relay, "onResponse", response, .Some(run.token()))
+                if heard.failed is .Some(why) {
+                    wrong.with_mutex { mut all => all.push(why.clone()) }
+                    return
+                }
+            }
+            on_head(head)
+        }, |event: http.SseEvent| -> bool {
+            if wrong.with_mutex({ all => !all.is_empty() }) { return false }
+            if own.hooks.contains("onProviderStreamEvent") && is_told(api, event) {
+                let heard = extensions.relay(own.relay, "onProviderStreamEvent", event.data, .Some(run.token()))
+                if heard.failed is .Some(why) {
+                    wrong.with_mutex { mut all => all.push(why.clone()) }
+                    return false
+                }
+            }
+            on_event(event)
+        })
+        let said = wrong.with_mutex { all => all.clone() }
+        if said.get_cloned(0) is .Some(why) { serum.ai.WireOutcome { failure: .Some(why), ..outcome } } else { outcome }
+    }
+}
