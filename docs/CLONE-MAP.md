@@ -915,8 +915,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - When a server answers without a sign-in, `login` says so instead of "already signed in".
   - Port 0 in `callbackUrl` or `callbackPort` is any free port, and the service hears the real one. pi sends `:0`.
   - `--timeout` takes whole seconds, a day at most.
-  Not here yet: `-l` for the servers of a project, signing in from `/mcp`, and sending the key of one of Serum's own
+  Not here yet: `-l` for the servers of a project, and sending the key of one of Serum's own
   logins (`auth`).
+- 2027-01-01 · `packages/serum/mcp_chat.blood`, `Fleet.reconnect` in `packages/mcp/fleet.blood`: **`/mcp` in the chat**, with
+  `login`, `logout` and `reconnect`, from the command in pi's `extensions/mcp/index.ts`. A server's name can be left out when
+  it is clear; otherwise the chat asks. Different on purpose:
+  - `/mcp` alone prints the list, in pi's order and words: those that need a sign-in first, then failed ones. Pi opens a menu.
+  - With `--no-mcp` it says that MCP is off. Pi has no such command then, and the model gets the text.
+  Not here yet: that menu, with turning servers on and off and choosing what offers their tools; `/mcp` over RPC.
 - 2026-12-31 · `packages/ai/model_settings.blood`: sampling fields of a model, from pi's `api/simple-options.ts`
   (`resolveSamplingParams`) and `core/provider-composer.ts`. `test_data/pi_sampling.jsonl` holds 396 requests of pi's own.
   Different on purpose: a `stream` other than true is a mistake in `models.json`. pi sends it, can't read the answer, and
@@ -1503,6 +1509,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
   - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
     the first event.
+- 2027-01-01 · `mcp_call_lines` in `packages/serum/terminal_chat.blood`: **the chat names a call of an MCP tool as pi does**, from
+  `createMcpToolRenderers` in pi's `src/extensions/mcp/tools.ts`, with the words of the exported page.
+  - Not there yet: pi's opened row (`Ctrl+O`) has each argument on a line of its own, and its closed one cuts a long result.
 - 2027-01-01 · `packages/serum/export_page.blood`, `export_ansi.blood`, `export_template.blood` and `packages/sessions/export.blood`, **a
   conversation as a page or as JSONL** (`/export`, `export_html` in RPC), from pi's `core/export-html`, `core/session-export.ts` and
   `createMcpToolRenderers` at `65caf26a5a`. The page is pi's own, put together by `packages/serum/vendor/export/bundle_export.mjs`. The paths after
