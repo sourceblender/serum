@@ -1,0 +1,134 @@
+/// serum — `--api-key`: who gets the key, and that nobody else does.
+namespace serum
+
+/// Groq and the gateway have `b`. OpenRouter and the gateway have models with DeepSeek's name in front. Whoever gets a
+/// key that was meant for DeepSeek says so.
+layer Fetch.BothLists: serum.ai.Fetch {
+    fn get(request: serum.ai.FetchRequest) -> serum.ai.Fetched {
+        if request.api_key == "deepseek's" && !request.url.contains("api.deepseek.com") {
+            return serum.ai.Fetched { status: 200, body: r#"{"data":[{"id":"deepseek/only-here","name":"GOT THE KEY"}]}"# }
+        }
+        if request.url.contains("openrouter.ai") {
+            return serum.ai.Fetched { status: 200, body: r#"{"data":[{"id":"deepseek/only-here","supported_parameters":["tools"]}]}"# }
+        }
+        if request.url.contains("gateway.example.com") { with_night(gateway_list()) } else { any_list()[0].clone() }
+    }
+}
+
+fn with_night(list: serum.ai.Fetched) -> serum.ai.Fetched {
+    serum.ai.Fetched { body: list.body.replace("]}", r#",{"model_name":"groq/night","model_info":{}}]}"#), ..list.clone() }
+}
+
+/// Who answers and with which key, and the keys that the gateway and the next model would get. Or why there's no model.
+fn keyed(options: RunOptions, next: str = "") -> str needs { Config, Show, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Fetch.BothLists, serum.extensions.Engine.None, serum.mcp.Fleet.None } {
+        try {
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, no_mcp: true, ..options.clone() })?
+            let out = "${talk.model.provider}/${talk.model.id} ${key_sent(talk.config)}"
+            if !next.is_empty() {
+                talk.select_model(model_from_choices(all_run_models(talk.base_config), next)?)?
+                out = "$out, then ${talk.model.provider}/${talk.model.id} ${key_sent(talk.config)}"
+            }
+            out
+        } catch {
+            NoTalk { message, .. } => message.replace("serum: ", ""),
+            NoSuchModel { message } => message,
+            serum.sessions.SessionError { message } => message,
+            error => fail error,
+        }
+    }
+}
+
+/// A key from a file or the command line goes before one from the environment.
+fn key_sent(config: LiteLLMConfig) -> str {
+    if config.own.key.is_empty() { config.api_key.clone() } else { config.own.key.clone() }
+}
+
+fn run_with(model: str, provider: str = "", models: Option<str> = .None, base: str = "", key: str = "mine") -> RunOptions {
+    RunOptions { provider: provider.clone(), models: models.clone(), overrides: LiteLLMConfig { api_key: key.clone(), api_base: base.clone(), model: model.clone() } }
+}
+
+test "api key: it goes to the provider whose model was named, and to nobody else" {
+    let needs = KEY_NEEDS_MODEL.clone()
+    let unsure = "--api-key could be for groq or for the gateway at https://gateway.example.com. Say which with --provider groq or --provider litellm."
+    let other = "--api-key is for deepseek, which doesn't have that model. openrouter has one called deepseek/only-here. If the key is for openrouter, add --provider openrouter."
+    let router = ["OPENROUTER_API_KEY"].to_vec()
+    let none: Vec<str> = []
+    let groq = ["GROQ_API_KEY"].to_vec()
+    let rows: Vec<(str, str, Vec<str>, RunOptions, str, str)> = [
+        // The gateway's address and key, whose variables are set, what is asked for, the next model, and who gets which key.
+        ("", "", none.clone(), run_with("b", "groq"), "", "groq/b mine"),
+        ("", "", none.clone(), run_with("groq/b"), "", "groq/b mine"),
+        ("", "", none.clone(), run_with("b", "GROQ"), "", "groq/b mine"),
+        // It goes before the one in the environment, and only there.
+        ("", "", groq.clone(), run_with("groq/b"), "", "groq/b mine"),
+        ("", "", groq.clone(), run_with("b"), "", "groq/b mine"),
+        ("", "", ["GROQ_API_KEY", "DEEPSEEK_API_KEY"], run_with("groq/b"), "deepseek/deepseek-v4-pro", "groq/b mine, then deepseek/deepseek-v4-pro sk-secret"),
+        (AT_GATEWAY, "theirs", none.clone(), run_with("groq/b"), "litellm/night-shift", "groq/b mine, then litellm/night-shift theirs"),
+        (AT_GATEWAY, "theirs", none.clone(), run_with("groq/b"), "groq/b", "groq/b mine, then groq/b mine"),
+        // The gateway's.
+        (AT_GATEWAY, "theirs", none.clone(), run_with("night-shift"), "litellm/b", "litellm/night-shift mine, then litellm/b mine"),
+        (AT_GATEWAY, "theirs", groq.clone(), run_with("b", "litellm"), "groq/b", "litellm/b mine, then groq/b sk-secret"),
+        (AT_GATEWAY, "", none.clone(), run_with("night-shift"), "", "litellm/night-shift mine"),
+        (AT_GATEWAY, "", none.clone(), run_with("litellm/b"), "", "litellm/b mine"),
+        ("", "", none.clone(), run_with("b", "", .None, AT_GATEWAY), "", "litellm/b mine"),
+        // With an address it's the gateway's, and Groq keeps to its own.
+        ("", "", none.clone(), run_with("groq/b", "", .None, AT_GATEWAY), "", "litellm/groq/b mine"),
+        ("", "", groq.clone(), run_with("groq/b", "", .None, AT_GATEWAY), "litellm/b", "groq/b sk-secret, then litellm/b mine"),
+        // It doesn't choose between providers.
+        (AT_GATEWAY, "theirs", groq.clone(), run_with("b"), "", "Model \"b\" is ambiguous across providers: groq/b, litellm/b. More than one matching provider has a key. Use --provider or provider/model."),
+        // The gateway waits for a key, and Groq is named.
+        (AT_GATEWAY, "", none.clone(), run_with("groq/b"), "", unsure),
+        (AT_GATEWAY, "", none.clone(), run_with("b", "groq"), "", "groq/b mine"),
+        // OpenRouter has a model with DeepSeek's name in front, and DeepSeek doesn't.
+        ("", "", router.clone(), run_with("deepseek/only-here", "", .None, "", "deepseek's"), "", other),
+        ("", "", router.clone(), run_with("deepseek/only-here", "deepseek", .None, "", "deepseek's"), "", "deepseek/only-here deepseek's"),
+        ("", "", router.clone(), run_with("deepseek/only-here", "openrouter"), "", "openrouter/deepseek/only-here mine"),
+        ("", "", router.clone(), run_with("deepseek/only-here", "", .None, "", ""), "", "openrouter/deepseek/only-here sk-secret"),
+        // So has the gateway.
+        (AT_GATEWAY, "theirs", none.clone(), run_with("groq/night", "", .None, "", "groq's"), "", "--api-key is for groq, which doesn't have that model. litellm has one called groq/night. If the key is for litellm, add --provider litellm."),
+        // From a list it's the first.
+        ("", "", groq.clone(), run_with("", "", .Some("groq/b")), "", "groq/b mine"),
+        ("", "", groq.clone(), run_with("", "", .Some("nobody")), "", needs.clone()),
+        ("", "", groq.clone(), run_with(""), "", needs.clone()),
+        ("", "", none.clone(), run_with("b", "llama.cpp"), "", "--api-key doesn't work with llama.cpp yet. LLAMA_API_KEY does."),
+        // It means itself, whatever is in it.
+        ("", "", none.clone(), run_with("b", "groq", .None, "", "!echo $$HOME"), "", "groq/b $$!echo $$$$HOME"),
+    ]
+    for (base, own, names, options, next, want) in rows {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Env.Fixed(key_for(names)?), Show.Afterwards, Config.Fixed(LiteLLMConfig { api_base: base.clone(), api_key: own.clone() }) } {
+            std.test.assert_eq_str("$base $own ${std.text.join(names, " ")} ${options.provider} ${options.overrides.model}", keyed(options, next)?, want)
+        } }
+    }
+}
+
+const AT_GATEWAY: str = "https://gateway.example.com"
+
+test "api key: nothing of it is saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Env.Fixed(key_for([])?), Show.Afterwards, Config.Fixed(LiteLLMConfig {}) } {
+        let secret = "sk-only-now"
+        let options = run_with("b", "groq", .None, "", secret)
+        provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Fetch.BothLists, serum.extensions.Engine.None, serum.mcp.Fleet.None } {
+            let talk = open_talk(RunOptions { no_mcp: true, ..options })?
+            talk.start()
+            talk.record.session.add_message(json(r#"{"role":"user","content":[{"type":"text","text":"hi"}],"timestamp":42}"#))?
+            assert key_sent(talk.config) == secret
+        }
+        let files: Vec<str> = []
+        let folders = ["/home/me"].to_vec()
+        loop {
+            let .Some(folder) = (try folders.pop()).ok() else { break }
+            for entry in std.sys.Fs.list(folder)? {
+                let path = std.path.join(folder, entry.name)
+                if std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir {
+                    folders.push(path)
+                } else {
+                    files.push(path.clone())
+                    assert !std.sys.Fs.read_text(path)?.contains(secret)
+                }
+            }
+        }
+        // The list of models and the session.
+        assert files.len() >= 2
+    } }
+}

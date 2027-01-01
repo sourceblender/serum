@@ -15,6 +15,8 @@ pub struct Extensions {
     pub tools: bool = false,
     /// One of them may call other tools from its own.
     pub calls_tools: bool = false,
+    /// One of them may change what the model sees of the tools.
+    pub shapes_tools: bool = false,
 }
 
 /// What the handlers of an event made of it. `null` when they changed nothing.
@@ -179,6 +181,75 @@ pub fn Extensions.show_tools(extensions: Extensions, all: str, active: Vec<str>)
     let _ = Engine.exchange(vm, "[\"tools\",$all,[${std.text.join(active.map { name => text_json(name) }, ",")}]]")?
 }
 
+/// How extensions change what the model sees of the tools.
+pub struct Loadout {
+    /// Other descriptions, each with the name of its tool.
+    pub descriptions: Vec<(str, str)> = [],
+    /// Tools that requests leave out. They stay on.
+    pub hidden: Vec<str> = [],
+    /// What went wrong, one line each.
+    pub troubles: Vec<str> = [],
+}
+
+/// Asks the tools that are on (pi `prepareLoadout`), after [[Extensions.show_tools]] showed them.
+pub fn Extensions.prepare_loadout(extensions: Extensions) -> Loadout needs { Engine } {
+    let out = Loadout {}
+    let .Some(vm) = extensions.vm else { return out }
+    let all = Engine.exchange(vm, "[\"prepare_loadout\"]") catch {
+        Threw { text, .. } => return Loadout { troubles: ["Extensions can't change what the model sees of the tools: $text"] },
+    }
+    for text in all {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        if said.len() == 2 && said[0].as_str() == .Some("trouble") {
+            out.troubles.push(said[1].as_str() ?? "")
+        } else if said.len() == 3 && said[1] is .Object { keys, values } {
+            for at in 0..keys.len() {
+                if values[at].as_str() is .Some(description) { out.descriptions.push((keys[at].clone(), description)) }
+            }
+            out.hidden = elements(said[2]).map { name => name.as_str() ?? "" }
+        }
+    }
+    out
+}
+
+/// What a model hears that calls the tool `name`, which it doesn't have (pi `directCallError`), and what went wrong in
+/// extensions that were asked. `ours` is what Serum's own `codemode` says to it.
+pub fn Extensions.missing_tool(extensions: Extensions, name: str, ours: Option<str>) -> (Option<str>, Vec<str>) needs { Engine } {
+    let .Some(vm) = extensions.vm else { return (ours.clone(), []) }
+    let theirs = if ours is .Some(text) { text_json(text) } else { "null" }
+    let all = Engine.exchange(vm, "[\"missing\",${text_json(name)},$theirs]") catch { Threw { text, .. } => return (ours.clone(), [text]) }
+    let troubles: Vec<str> = []
+    let answer = ours.clone()
+    for text in all {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        if said.len() != 2 { continue }
+        if said[0].as_str() == .Some("trouble") { troubles.push(said[1].as_str() ?? "") } else { answer = said[1].as_str() }
+    }
+    (answer, troubles)
+}
+
+/// Which tools a call may reach (pi `reachesTools`).
+pub enum ToolReach {
+    All,
+    /// Those of a tool or namespace whose name is in one of these words.
+    Named(Vec<str>),
+}
+
+/// Asks the tool `name` of an extension which tools a call with `args` may reach.
+pub fn Extensions.reach(extensions: Extensions, name: str, args: std.json.Value) -> ToolReach needs { Engine } fails { Threw } {
+    let .Some(vm) = extensions.vm else { return ToolReach.Named([]) }
+    for text in Engine.exchange(vm, "[\"reach\",${text_json(name)},${args.encode()}]")? {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        if said.len() == 2 && said[0].as_str() == .Some("refused") {
+            fail Threw { text: said[1].as_str() ?? "" }
+        }
+        if said.len() == 2 && said[0].as_str() == .Some("reach") {
+            return if said[1].as_str() == .Some("all") { ToolReach.All } else { ToolReach.Named(elements(said[1]).map { word => word.as_str() ?? "" }) }
+        }
+    }
+    ToolReach.Named([])
+}
+
 fn texts_json(texts: Vec<str>) -> str {
     "[${std.text.join(texts.map { text => text_json(text) }, ",")}]"
 }
@@ -290,10 +361,13 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Clock,
     let history = false
     let uses_tools = false
     let calls_tools = false
+    let shapes_tools = false
     for path in files {
         let why = try {
             let code = std.sys.Fs.read_text(path)?
-            uses_tools = uses_tools || ["ActiveTools", "getAllTools", "ctx.tools", "executeTool"].any({ word => code.contains(word) })
+            let shapes = code.contains("prepareLoadout") || code.contains("directCallError")
+            shapes_tools = shapes_tools || shapes
+            uses_tools = uses_tools || shapes || ["ActiveTools", "getAllTools", "ctx.tools", "executeTool"].any({ word => code.contains(word) })
             calls_tools = calls_tools || code.contains("executeTool") || code.contains("ctx.tools")
             history = history || ["sessionManager", "appendEntry", "setLabel", "SessionName", "sendMessage"].any({ word => code.contains(word) })
             let added = vm.ask("load", [text_json(path), text_json(code)], .None)?.value
@@ -319,7 +393,7 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Clock,
             events.push(event.clone())
         }
     }
-    Loaded { extensions: Extensions { vm: .Some(vm), events, history, tools: uses_tools, calls_tools }, tools, problems }
+    Loaded { extensions: Extensions { vm: .Some(vm), events, history, tools: uses_tools, calls_tools, shapes_tools }, tools, problems }
 }
 
 /// Runs the tools in `names` in their extension, and every other as before. A built-in one with the same
@@ -511,6 +585,7 @@ fn tool_from(tool: std.json.Value) -> serum.agent.AgentTool {
         snippet: field(tool, "promptSnippet").as_str(),
         guidelines,
         exposure: exposure_from(field(tool, "exposure")),
+        says_reach: field(tool, "reaches").as_bool() ?? false,
         starts_off: field(tool, "defaultActive").as_bool() is .Some(on) && !on,
         space: namespace_from(field(tool, "namespace")),
         hints: hints_from(field(tool, "annotations")),

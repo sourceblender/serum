@@ -35,8 +35,8 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M23 | todo | Credential precedence is runtime --api-key, then auth.json, then models.json apiKey, then environment or ambient cloud credentials | models.md:17 | ca/runtime-credentials, ai/models-runtime, ca/model-registry | - |
-| M24 | todo | --api-key is used for the run without being written to auth.json | models.md:17 | ca/runtime-credentials | - |
+| M23 | matched | Credential precedence is runtime --api-key, then auth.json, then models.json apiKey, then environment or ambient cloud credentials | models.md:17 | ca/runtime-credentials, ai/models-runtime, ca/model-registry | serum/run_key_tests "it goes to the provider whose model was named, and to nobody else" and serum/auth_login_tests. Cloud logins: serum/run_model_tests "Google Cloud takes an API key, or a login with a project and a location" |
+| M24 | matched | --api-key is used for the run without being written to auth.json | models.md:17 | ca/runtime-credentials | serum/run_key_tests "nothing of it is saved" |
 | M25 | different | auth.json is created readable by its owner only, and an existing file's mode is kept | providers.md:12 | ca/auth-storage | `auth_login_tests`. Serum always makes the file readable by its owner only, also one that was open to others |
 | M26 | matched | auth.json writes are locked across processes, keep unrelated external edits and never overwrite a malformed file | - | ca/auth-storage | `auth_login_tests` |
 | M27 | matched | An API key can come from the provider's environment variable, which must be set in the process that starts Pi | providers.md:22, models.md:17, models.md:274 | ai/env-api-keys, ai/providers | serum/run_model_tests "each provider gets the prompt at its own address, with its own key" |
@@ -172,8 +172,8 @@ See [README.md](README.md) for how to read and update a row.
 | M142 | matched | /scoped-models picks which models the cycle uses and in what order, and saves it | models.md:27 | ca/scoped-models-selector, ca/suite/regressions/3217-scoped-model-order | serum/terminal_scope "scope picker reorders enabled models and saves only on Ctrl+S"; built PTY saved enabledModels |
 | M143 | todo | Scoped models that are unavailable are shown and can be removed | - | ca/suite/regressions/6949-unavailable-scoped-model, ca/interactive-mode-model-scope, ca/model-scope-session-replacement | - |
 | M144 | todo | /scoped-models shows cached models at once and updates after a background refresh | - | ca/suite/regressions/7153-scoped-models-refresh | - |
-| M145 | todo | Model and thinking changes are recorded in the session and restored on resume without changing defaults | models.md:27 | ca/session-manager/build-context, ca/suite/agent-session-model-extension, ca/suite/regressions/11451-thinking-level-after-tree-navigation | - |
-| M146 | todo | If the session's model is gone, Pi falls back to another and says so | - | ca/model-fallback-diagnostic | - |
+| M145 | matched | Model and thinking changes are recorded in the session and restored on resume without changing defaults | models.md:27 | ca/session-manager/build-context, ca/suite/agent-session-model-extension, ca/suite/regressions/11451-thinking-level-after-tree-navigation | serum/model_switch_tests "the next prompt goes to the model that was set, and the session remembers it" |
+| M146 | matched | If the session's model is gone, Pi falls back to another and says so | - | ca/model-fallback-diagnostic | serum/model_scope_tests "when a conversation's model is gone, another one goes on with it, and says so" |
 | M147 | matched | --model accepts provider/id, fuzzy patterns and a :thinking suffix, and reports ambiguous matches | - | ca/model-resolver | serum/model_choice_tests |
 | M148 | matched | --model and --provider accept a custom model ID the catalog does not list | - | ca/model-resolver | serum/run_model_tests |
 | M149 | todo | /model search shows name and label next to the ID and ranks better matches first | custom-provider.md:145 | ca/model-search, ca/model-selector, ca/suite/regressions/7209-model-selector-filter-resets-selection | - |
@@ -479,7 +479,7 @@ See [README.md](README.md) for how to read and update a row.
 | M379 | todo | Extensions add servers for the session with pi.registerMcpServer(); a mcp.json server of the same name wins | mcp.md:287 | ca/suite/agent-session-mcp | relies on running TypeScript |
 | M380 | todo | An extension that registers /mcp replaces the built-in MCP support in sessions | mcp.md:293 | ca/resource-loader | - |
 | M381 | todo | Built-in MCP can be disabled in pi config or with "-builtin:mcp" | mcp.md:293 | ca/resource-loader, ca/package-manager | - |
-| M382 | todo | An extension's own codemode or tool_search replaces the built-in and is used for MCP when it declares reachesTools | mcp.md:293 | ca/suite/agent-session-mcp | - |
+| M382 | matched | An extension's own codemode or tool_search replaces the built-in and is used for MCP when it declares reachesTools | mcp.md:293 | ca/suite/agent-session-mcp | one that does not declare it is just a tool, and MCP tools are out of reach then |
 | M383 | todo | SDK sessions get MCP only when the MCP, codemode and tool-search extensions are added | mcp.md:299 | - | in-process TypeScript SDK |
 
 ## Mcp protocol
