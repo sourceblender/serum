@@ -1,0 +1,167 @@
+/// The colors of the chat: the theme from the settings, and what the terminal says its own colors are
+/// (pi `modes/interactive/theme/theme-controller.ts`, and `getMarkdownTheme` in its `theme.ts`).
+namespace serum
+
+const PALETTE_SIZE: u64 = 16
+
+/// Which tokens color which pieces of code.
+const CODE_TOKENS: [(serum.highlight.Tone, serum.themes.Token); 11] = [
+    (.Keyword, .SyntaxKeyword), (.Type, .SyntaxType), (.Number, .SyntaxNumber), (.String, .SyntaxString),
+    (.Comment, .SyntaxComment), (.Function, .SyntaxFunction), (.Punctuation, .SyntaxPunctuation),
+    (.Variable, .SyntaxVariable), (.Operator, .SyntaxOperator), (.Added, .ToolDiffAdded),
+    (.Removed, .ToolDiffRemoved),
+]
+
+struct ChatTheme {
+    choice: serum.themes.ThemeChoice = .One(serum.themes.SYSTEM),
+    library: serum.themes.ThemeLibrary = serum.themes.ThemeLibrary {},
+    terminal: serum.themes.TerminalColors = serum.themes.TerminalColors {},
+    /// The terminal's 16 colors as far as it told them. They count once all are there.
+    told: Vec<Option<serum.themes.Rgb>> = nothing_told(),
+    /// What the terminal says about itself without naming a color.
+    reported: Option<serum.themes.Appearance> = .None,
+    colorfgbg: str = "",
+    theme: serum.themes.Theme = plain_theme(),
+    markdown: serum.markdown.Look = serum.markdown.Look {},
+    hyperlinks: bool = false,
+    /// Counts the changes, so that what was drawn before is drawn again.
+    version: u64 = 0,
+    /// The terminal still has to be asked for its colors.
+    asks: bool = true,
+}
+
+fn nothing_told() -> Vec<Option<serum.themes.Rgb>> { Vec.filled<Option<serum.themes.Rgb>>(PALETTE_SIZE, .None) }
+
+/// For a terminal that hasn't told its colors.
+fn plain_theme() -> serum.themes.Theme { serum.themes.system_theme(serum.themes.TerminalColors {}) }
+
+/// The theme that `asked` or else the settings name, with the files of the user and of a trusted project.
+fn ChatTheme.from_talk(talk: Talk, asked: Option<str>, hyperlinks: bool) -> ChatTheme needs { std.sys.Env, std.sys.Fs } {
+    let look = ChatTheme { hyperlinks, colorfgbg: std.sys.Env.var("COLORFGBG") ?? "" }
+    if talk.trusted { look.library.add_folder(std.path.join(talk.place.cwd, ".serum/themes")) }
+    if agent_dir() is .Some(folder) { look.library.add_folder(std.path.join(folder, "themes")) }
+    let setting = asked.clone() ?? talk.shortening.settings.theme.clone() ?? ""
+    look.choice = serum.themes.ThemeChoice.parse(setting) ?? .One(serum.themes.SYSTEM)
+    look.settle()
+    look
+}
+
+/// What the user should know: files that aren't themes, and a theme that isn't there.
+fn ChatTheme.problems(look: ChatTheme) -> Vec<str> {
+    let out = look.library.problems.map { problem => "Theme ${problem.path}: ${problem.message}" }
+    let name = look.choice.name(look.appearance())
+    if look.library.find(name, look.terminal, look.appearance()).is_none() {
+        out.push("Failed to load theme \"$name\": Theme not found: $name. Fell back to the system theme.")
+    }
+    out
+}
+
+fn ChatTheme.appearance(look: ChatTheme) -> serum.themes.Appearance {
+    serum.themes.terminal_appearance(look.terminal, look.reported, look.colorfgbg)
+}
+
+/// Takes the theme that fits what is known by now.
+fn ChatTheme.settle(mut look: ChatTheme) {
+    let appearance = look.appearance()
+    look.theme = look.library.find_or_system(look.choice.name(appearance), look.terminal, appearance)
+    look.markdown = markdown_look(look.theme)
+    look.version += 1
+}
+
+/// Takes in what the terminal says about its colors. Gives back whether the chat looks different now.
+fn ChatTheme.hear(mut look: ChatTheme, event: terminal.Event) -> bool {
+    let (terminal, reported) = (look.terminal.clone(), look.reported)
+    match event {
+        .Background { light, rgb } => {
+            if rgb is .Some(color) {
+                look.terminal.background = .Some(serum.themes.Rgb.from_hex(color))
+            } else {
+                // It turned light or dark, so all of its colors may be new.
+                look.reported = .Some(if light { .Light } else { .Dark })
+                look.asks = true
+            }
+        },
+        .Foreground { rgb } => look.terminal.foreground = .Some(serum.themes.Rgb.from_hex(rgb)),
+        .Palette { slot, rgb } => {
+            if slot.to_u64() >= PALETTE_SIZE { return false }
+            look.told[slot.to_u64()] = .Some(serum.themes.Rgb.from_hex(rgb))
+            let all: Vec<serum.themes.Rgb> = []
+            for color in look.told { if color is .Some(known) { all.push(known) } }
+            if all.len() == PALETTE_SIZE { look.terminal.palette = all }
+        },
+        _ => return false,
+    }
+    if look.terminal == terminal && look.reported == reported || !look.choice.follows_terminal() { return false }
+    look.settle()
+    true
+}
+
+/// Asks for the text color, the background and the 16 colors. The answers come as events, if they come.
+fn ChatTheme.ask(mut look: ChatTheme) needs { std.sys.Stdio } {
+    if !look.asks { return }
+    look.asks = false
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(color_questions())) catch { std.sys.IoError { .. } => false }
+}
+
+fn color_questions() -> str {
+    let out = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\"
+    for slot in 0..PALETTE_SIZE { out.push("\x1b]4;$slot;?\x1b\\") }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The theme's colors as codes, and as styles of the terminal
+// ---------------------------------------------------------------------------
+
+/// What text in the color of `token` stands between.
+fn ink(theme: serum.themes.Theme, token: serum.themes.Token) -> serum.markdown.Style {
+    let on_back = token.is_background()
+    let end = if on_back { "49" } else { "39" }
+    let code = match theme.color(token) {
+        .None => end,
+        .Some(.Indexed(index)) => "${if on_back { "48" } else { "38" }};5;$index",
+        .Some(color) => {
+            let hex = color.to_rgb().to_hex()
+            "${if on_back { "48" } else { "38" }};2;${hex >> 16 & 255};${hex >> 8 & 255};${hex & 255}"
+        },
+    }
+    let faint = theme.is_faint(token)
+    serum.markdown.Style { open: "\x1b[${code}m${if faint { "\x1b[2m" } else { "" }}", close: if faint { "\x1b[22;39m" } else { "\x1b[${end}m" } }
+}
+
+fn markdown_look(theme: serum.themes.Theme) -> serum.markdown.Look {
+    let tones = Map.new<serum.highlight.Tone, serum.markdown.Style>()
+    for (tone, token) in CODE_TOKENS { tones.insert(tone, ink(theme, token)) }
+    tones.insert(.Emphasis, serum.markdown.Style { open: "\x1b[3m", close: "\x1b[23m" })
+    tones.insert(.Strong, serum.markdown.Style { open: "\x1b[1m", close: "\x1b[22m" })
+    tones.insert(.Link, serum.markdown.Style { open: "\x1b[4m", close: "\x1b[24m" })
+    serum.markdown.Look {
+        heading: ink(theme, .MdHeading),
+        link: ink(theme, .MdLink),
+        link_url: ink(theme, .MdLinkUrl),
+        code: ink(theme, .MdCode),
+        code_block: ink(theme, .MdCodeBlock),
+        tones,
+        code_border: ink(theme, .MdCodeBlockBorder),
+        quote: ink(theme, .MdQuote),
+        quote_border: ink(theme, .MdQuoteBorder),
+        rule: ink(theme, .MdHr),
+        bullet: ink(theme, .MdListBullet),
+    }
+}
+
+/// The color of `token` for a cell of the screen.
+fn ChatTheme.cell_color(look: ChatTheme, token: serum.themes.Token) -> ui.tokens.PackedColor {
+    match look.theme.color(token) {
+        .None => ui.tokens.PackedColor.default(),
+        .Some(.Indexed(index)) => ui.tokens.PackedColor.ansi(index),
+        .Some(color) => {
+            let hex = color.to_rgb().to_hex()
+            ui.tokens.PackedColor.rgb((hex >> 16 & 255).to_u8(), (hex >> 8 & 255).to_u8(), (hex & 255).to_u8())
+        },
+    }
+}
+
+fn ChatTheme.style(look: ChatTheme, token: serum.themes.Token) -> tui.Style {
+    tui.Style { foreground: look.cell_color(token), dim: look.theme.is_faint(token) }
+}

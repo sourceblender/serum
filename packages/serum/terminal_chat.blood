@@ -5,6 +5,8 @@ namespace serum
 pub struct ChatArgs {
     @cli.Command(positional: true, default: "", help: "Prompt to run immediately. Omit to open the editor")
     pub prompt: str,
+    @cli.Command(long: "use-theme", last_wins: true, help: "The theme for this run, or light/dark names for one that follows the terminal. Not saved")
+    pub use_theme: Option<str> = .None,
     pub talk: TalkArgs = TalkArgs {},
 }
 
@@ -14,7 +16,7 @@ fn ChatArgs.options(args: ChatArgs) -> RunOptions {
 
 /// For going on with the session in `path`. What isn't about a session holds for all of them, as in pi.
 fn ChatArgs.for_session(args: ChatArgs, path: str) -> ChatArgs {
-    ChatArgs { prompt: "", talk: TalkArgs { continue_last: false, session: .Some(path.clone()), session_id: .None, fork: .None, no_session: false, name: .None, ..args.talk.clone() } }
+    ChatArgs { prompt: "", use_theme: args.use_theme.clone(), talk: TalkArgs { continue_last: false, session: .Some(path.clone()), session_id: .None, fork: .None, no_session: false, name: .None, ..args.talk.clone() } }
 }
 
 enum ChatCommand {
@@ -148,6 +150,8 @@ struct ChatScreen {
     completion_rows: u64 = 0,
     page_rows: u64 = 1,
     finder: TranscriptSearch = TranscriptSearch {},
+    look: ChatTheme = ChatTheme {},
+    drawn: DrawnRows = DrawnRows {},
     prompt_scroll: u64 = 0,
     editor_page: u64 = 5,
     editor_width: u64 = 80,
@@ -379,6 +383,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     screen.questions.per_page = question_rows
     let lines: Vec<str> = []
     screen.prompt_zones.clear()
+    screen.drawn.starts.clear()
     let painted: Vec<(u64, RenderLine)> = []
     let starts: Vec<u64> = []
     for row in screen.transcript.rows {
@@ -386,20 +391,20 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         match row {
             TranscriptRow.Message(serum.ai.Message.User(user)) if is_hidden(user) => (),
             TranscriptRow.Message(serum.ai.Message.User(user)) => {
-                let start = lines.len()
                 match user.content {
-                    .Plain { text } => append_chat_lines(mut lines, text, width),
-                    .Blocks { blocks } => append_chat_lines(mut lines, serum.ai.user_block_text(blocks), width),
+                    .Plain { text } => screen.append_prompt(mut lines, text, width),
+                    .Blocks { blocks } => screen.append_prompt(mut lines, serum.ai.user_block_text(blocks), width),
                 }
-                if lines.len() > start { screen.prompt_zones.push(start) }
             },
             TranscriptRow.Message(serum.ai.Message.Assistant(assistant)) => {
-                screen.append_reply(mut lines, assistant, width)
+                screen.append_reply(mut lines, mut painted, assistant, width)
             },
             TranscriptRow.Message(serum.ai.Message.ToolResult(result)) => {
                 append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
             },
             TranscriptRow.Tool(tool) => {
+                append_gap(mut lines)
+                let first = lines.len()
                 match rendered_tool(screen, tool.id) {
                     .Tool { own_shell, call, result } => {
                         if tool.name == "codemode" && call.is_none() && result.is_none() {
@@ -415,11 +420,15 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                     },
                     .Lines(rows) => append_rendered(mut lines, mut painted, rows, ""),
                     .Nothing => {
-                        if tool.name == "codemode" { append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns) }
-                        else {
+                        if tool.name == "codemode" {
+                            append_codemode_lines(mut lines, tool, width, screen.expand_scripts, screen.now_ns)
+                            screen.look.paint_tool(lines, mut painted, first, first + 1, tool, width)
+                        } else {
                             let title = if tool.target.is_empty() { tool.name.clone() } else { "${tool.name} · ${tool.target}" }
                             append_chat_lines(mut lines, title, width)
+                            let title_end = lines.len()
                             if tool.result is .Some(result) { append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width) }
+                            screen.look.paint_tool(lines, mut painted, first, title_end, tool, width)
                         }
                     },
                 }
@@ -430,8 +439,9 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     }
     starts.push(lines.len())
     if screen.transcript.preview() is .Some(assistant) {
-        screen.append_reply(mut lines, assistant, width)
+        screen.append_reply(mut lines, mut painted, assistant, width)
     }
+    screen.drawn.kept.truncate(screen.drawn.starts.len())
 
     let question_lines: Vec<str> = []
     let selected_line: u64 = 0
@@ -492,10 +502,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         else { body.text_untrusted(if screen.model_name.is_empty() { "Serum" } else { "Serum · ${screen.model_name}" }) }
         if question.is_none() {
             for at in first..end {
-                let styled: Option<RenderLine> = .None
-                for (index, line) in painted {
-                    if index == at { styled = .Some(line.clone()); break }
-                }
+                let styled = screen.styled_line(painted, at)
                 if screen.finder.open { styled = screen.finder.highlight(at, lines[at], styled) }
                 if styled is .Some(line) {
                     body.rich(.{}) { mut row =>
@@ -1398,6 +1405,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let inbox_sink = inbox.sink()
     let waker = wake.waker()
     let state = ChatScreen { preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
+    state.look = ChatTheme.from_talk(talk, args.use_theme, runtime.caps.osc8)
+    for problem in state.look.problems() { state.notice = if state.notice.is_empty() { problem.clone() } else { "${state.notice} · $problem" } }
     state.bindings = EditorBindings.load(folders.agent)
     if !state.bindings.warning.is_empty() { state.notice = state.bindings.warning.clone() }
     let saved = talk.record.session.context().messages
@@ -1461,6 +1470,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         let extended = !args.talk.extension.is_empty()
         let result = tui.run(mut runtime, mut state, display, wake, inbox,
             { mut screen, mut view =>
+                screen.look.ask()
                 draw_chat(mut screen, mut view)
                 let pending = std.mem.replace(mut screen.render_job, .None)
                 if pending is .Some(job) { let _ = draw_sink.try_send(job) }
@@ -1473,6 +1483,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 action
             },
             { mut screen, event, input =>
+                if screen.look.hear(event) { return tui.Action.Redraw }
                 let legacy_del = screen.legacy_del(event, input)
                 if screen.search_event(event, input) { return tui.Action.Redraw }
                 if screen.questions.current().is_some() {
