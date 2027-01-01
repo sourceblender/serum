@@ -37,7 +37,7 @@ test "an extension's sign-in asks in the chat, and what it showed stays with eac
         assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
         // One that takes both is asked which.
         let both = brought_talk(home.path(), [.LogIn("both")], [.Some(.Cancelled)])?
-        std.test.assert_msg(both.any({ line => line.contains("Both Plan") && line.contains(BY_KEY) }), std.text.join(both, "|"))
+        std.test.assert_msg(both.any({ line => line.ends_with("for Both Ways: $BY_ACCOUNT/$BY_KEY") }), std.text.join(both, "|"))
     }
 }
 
@@ -57,6 +57,8 @@ fn corp_sends(saved: str, prompts: Vec<str>) -> (str, str, str) needs { std.sys.
         serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards,
     } {
         let talk = open_talk(RunOptions { overrides: LiteLLMConfig { model: "corp/m" }, no_mcp: true, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$SIGNS_IN"] })?
+        // The login counts as the extension's own, so there's nothing to warn of.
+        for warning in talk.warnings { std.sys.Stdio.eprintln("warned: $warning") }
         provide { Models.Live(talk.base_config.clone(), talk.extensions.clone(), env) } {
             let interrupt = Interrupt.watch()?
             show_models(talk.extensions)
@@ -70,6 +72,9 @@ fn corp_sends(saved: str, prompts: Vec<str>) -> (str, str, str) needs { std.sys.
                 judging.join_ok()
             }
             screen.close()
+            for message in model_messages(talk.record.session.context().messages) {
+                if message is .Assistant(reply) && reply.error_message is .Some(why) { std.sys.Stdio.eprintln("refused: $why") }
+            }
             let _ = interrupt.close()?
         }
         std.sys.Stdio.Capture.stderr_text()?
@@ -86,15 +91,55 @@ test "the extension makes the key of its login, which is renewed before it ends 
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         let (keys, said, _) = corp_sends(corp_login("a", "r", 3_600_000), ["one", "/corp-key", "two"])?
         std.test.assert_eq_str("good", keys, "t1:a t1:a")
-        std.test.assert_msg(said.contains("key t1:a") && !said.contains(THEIR_MARK), said)
+        std.test.assert_msg(said.contains("key t1:a") && !said.contains(THEIR_MARK) && !said.contains("warned"), said)
         // Within five minutes of its end it's renewed, once.
         for left in [200_000i64, -1] {
             let (keys, said, file) = corp_sends(corp_login("a", "r", left), ["one", "/corp-key", "two"])?
             std.test.assert_eq_str("renewed", keys, "t1:new1 t1:new1")
-            std.test.assert_msg(said.contains("key t1:new1") && file.contains("\"refresh\":\"r1\"") && file.contains("\"team\":\"t1\""), "$said $file")
+            std.test.assert_msg(said.contains("key t1:new1") && file.contains("\"refresh\": \"r1\"") && file.contains("\"team\": \"t1\""), "$said $file")
         }
         // One that can't be renewed sends nothing, says why, and stays.
         let (none, why, file) = corp_sends(corp_login("a", "spent", -1), ["one", "/corp-key"])?
         std.test.assert_msg(none.is_empty() && times(why, "Corp forgot you") == 2 && file.contains("spent"), "$none $why $file")
+    }
+}
+
+test "a login of an extension that isn't loaded is kept, and named as one" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(key_for([])?) } {
+        let file = with_keys(r#"{"corp":{"type":"oauth","access":"a","refresh":"r","expires":1}}"#, r#"{"providers":{}}"#)?
+        let without = file.stored.of("corp")
+        assert without.key.is_empty() && without.trouble.contains("the extension that brought this login")
+        file.stored.leave_to_extension("corp")
+        assert file.stored.of("corp").trouble.is_empty() && file.stored.of("corp").is_account
+        // What isn't a login with an account stays as it was.
+        let other = with_keys(r#"{"corp":{"type":"api_key","key":"k"}}"#, r#"{"providers":{}}"#)?
+        other.stored.leave_to_extension("corp")
+        assert other.stored.of("corp").key == "k"
+    }
+}
+
+test "someone who logs out while the login is renewed stays logged out" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
+        let home = std.r#test.TempDir.with_prefix("serum-corp-out")?
+        defer { let _ = try home.close() }
+        let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/$SIGNS_IN"], provider_rules())
+        let before = std.json.Value.parse(corp_login("a", "r", -1))?.get("corp") ?? std.json.Value.Null
+        let file = key_file(home.path())
+        // Logged out, and then in again as someone else.
+        for now in ["{}", corp_login("b", "other", 3_600_000)] {
+            std.sys.write_text(file.path, now)?
+            let key = (their_word(loaded.extensions, "corp", before, true, file) catch { NoToken { why } => why })
+            std.test.assert_msg(key.starts_with("t1:new"), key)
+            std.test.assert_eq_str("kept", std.sys.Fs.read_text(file.path)?, now)
+        }
+    } }
+}
+
+test "the mark of a login is never sent, where nobody can make a key of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline } {
+        for parts in [["${THEIR_MARK}corp"].to_vec(), ["x", "Bearer ${THEIR_MARK}corp"].to_vec()] {
+            let said = login_for(parts, "https://corp.test/mcp", "/nowhere", .None) catch { NoToken { why } => .Some(why) }
+            std.test.assert_eq_str("why", said ?? "sent", "A login that an extension brought only works for chat models yet.")
+        }
     }
 }

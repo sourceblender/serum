@@ -1166,9 +1166,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/brought_logins.blood`, and `signIn` and `tokenOf` in `packages/extensions/runtime.blood`:
   **sign-ins that extensions bring** with `registerProvider({ oauth })`, from `adaptOAuth` in pi's `core/provider-composer.ts`
   and the renewal in `ai/src/auth/resolve.ts`. `/login` offers them. A login is renewed five minutes before it ends, by one
-  Serum at a time, and saved before its key is used.
+  Serum at a time, and saved before its key is used. With `signs_in.ts` and five logins (good, six and four minutes left,
+  over, and one that can't be renewed) pi 1.12.0 and Serum sent the same key and left the same login. Typed into the chat of
+  both, the same keys led to the same page and questions, and out again.
   - Until a request goes out, a mark stands in for the key inside Serum.
   - Different: pi has a dialog that keeps the page and the instructions on top. Here they stay above each question.
+  - Different: a saved API key for a provider that only has its own sign-in is used. pi ignores it and finds no key.
   - Different: cancelling says "Login cancelled.", whichever question it was at.
   - Not there yet: `oauth.modifyModels`, which Serum refuses by name; `serum auth login` with these providers, because it
     loads no extensions; and their keys for models that decide or draw, and for MCP servers.
