@@ -428,7 +428,7 @@ See [README.md](README.md) for how to read and update a row.
 | M338 | matched | A temperature option softens classification probabilities without changing the answer | llama-cpp.md:128 | ai/llama-cpp-classify | side by side with pi; `ai/llama_decisions_tests`; an extension sets it in `extension_models_tests` |
 | M339 | matched | All questions of a request share one prompt prefix so the server's cache is reused | llama-cpp.md:128 | ai/llama-cpp-classify | `ai/llama_decisions_tests`: the prompts are pi's |
 | M340 | matched | An unreachable router is reported with the server address and the cause | llama-cpp.md:137 | ca/llama-extension | `llama_tests` |
-| M341 | different | The llama.cpp provider and /llama can be disabled in pi config or with "-builtin:llama.cpp" | llama-cpp.md:137 | ca/package-manager, ca/resource-loader | built in; without `LLAMA_BASE_URL` it does nothing |
+| M341 | todo | The llama.cpp provider and /llama can be disabled in pi config or with "-builtin:llama.cpp" | llama-cpp.md:137 | ca/package-manager, ca/resource-loader | `-builtin:llama.cpp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; the `pi config` screen (C145) and `/llama` aren't there yet |
 | M342 | matched | A router preset's section name is the model ID in /model, for example from an NVIDIA RTX recipe | nvidia-rtx-llama-cpp.md:92, nvidia-rtx-llama-cpp.md:14, nvidia-rtx-llama-cpp.md:80 | - | `llama_tests` |
 
 ## Mcp config
@@ -462,10 +462,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M365 | matched | /mcp lists servers with state, tool count, exposure and source, those needing attention first | mcp.md:89, mcp.md:5 | ca/mcp-manager-view | Serum: `serum/mcp_chat_tests.blood`. A printed list, where pi opens a menu |
-| M366 | todo | /mcp can reconnect, sign in or out, change exposure, and enable or disable a server | mcp.md:89 | - | Signing in and out and reconnecting: `serum/mcp_chat_tests.blood`. Changing exposure and turning servers on and off are missing |
-| M367 | todo | /mcp saves changes to the defining file without replacing other content | mcp.md:89 | ca/config-schemas | - |
-| M368 | todo | /mcp can enable or disable a user server for one trusted project | mcp.md:89 | - | - |
+| M365 | matched | /mcp lists servers with state, tool count, exposure and source, those needing attention first | mcp.md:89, mcp.md:5 | ca/mcp-manager-view | Serum: `serum/mcp_chat_tests.blood`. `serum/mcp_menu_tests.blood` for the menu |
+| M366 | matched | /mcp can reconnect, sign in or out, change exposure, and enable or disable a server | mcp.md:89 | - | `serum/mcp_menu_tests.blood`, `serum/mcp_chat_tests.blood`; side by side with Pi 1.12.0 in a terminal: turning off |
+| M367 | matched | /mcp saves changes to the defining file without replacing other content | mcp.md:89 | ca/config-schemas | `serum/mcp_menu_tests.blood`, "what /mcp saves is what pi saves, and the rest of the file stays": 188 changes by Pi's own function |
+| M368 | matched | /mcp can enable or disable a user server for one trusted project | mcp.md:89 | - | `serum/mcp_menu_tests.blood`, "the menu of /mcp turns a server off for one project, if that's trusted" |
 | M369 | todo | Outside the TUI /mcp prints status, and /mcp login, logout and reconnect act directly | mcp.md:89 | ca/suite/agent-session-mcp-oauth | The commands are there in the chat (M366), not over RPC yet |
 | M370 | matched | Servers connect in the background at session start; only direct-tool servers hold the first prompt, up to 10 seconds | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `only the first prompt waits for a server`, `a script waits for a server that is still starting` |
 | M371 | matched | A script's call to a tool of a connecting server waits for it, and a call to a failed server says why | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `mcp talk: a script waits for a server that is still starting` and `a script hears why a server doesn't come` |
@@ -477,8 +477,8 @@ See [README.md](README.md) for how to read and update a row.
 | M377 | matched | Stopping a stdio server closes stdin, then sends SIGTERM, then SIGKILL to its process group | mcp.md:97 | mcp/stdio | process groups are POSIX; Serum: `mcp/program_tests.blood` |
 | M378 | matched | --no-mcp disables MCP for one run | mcp.md:218, mcp.md:293 | ca/args | Serum: `serum/mcp_talk_tests.blood` |
 | M379 | todo | Extensions add servers for the session with pi.registerMcpServer(); a mcp.json server of the same name wins | mcp.md:287 | ca/suite/agent-session-mcp | relies on running TypeScript |
-| M380 | todo | An extension that registers /mcp replaces the built-in MCP support in sessions | mcp.md:293 | ca/resource-loader | - |
-| M381 | todo | Built-in MCP can be disabled in pi config or with "-builtin:mcp" | mcp.md:293 | ca/resource-loader, ca/package-manager | - |
+| M380 | matched | An extension that registers /mcp replaces the built-in MCP support in sessions | mcp.md:293 | ca/resource-loader | `built_ins_tests "a conversation has those that are on, and makes room for an extension's"` |
+| M381 | todo | Built-in MCP can be disabled in pi config or with "-builtin:mcp" | mcp.md:293 | ca/resource-loader, ca/package-manager | `-builtin:mcp`: `built_ins_tests "a conversation has those that are on, and makes room for an extension's"`; the `pi config` screen is C145 |
 | M382 | matched | An extension's own codemode or tool_search replaces the built-in and is used for MCP when it declares reachesTools | mcp.md:293 | ca/suite/agent-session-mcp | one that does not declare it is just a tool, and MCP tools are out of reach then |
 | M383 | todo | SDK sessions get MCP only when the MCP, codemode and tool-search extensions are added | mcp.md:299 | - | in-process TypeScript SDK |
 
@@ -661,7 +661,7 @@ See [README.md](README.md) for how to read and update a row.
 | M511 | matched | Replies record the response ID and the model that actually served them | - | ai/responseid, ai/openai-completions-response-model | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`, replies: the response ID from all three APIs; the served model from Chat Completions and Messages, which the script asserts. From Responses neither program records it |
 | M512 | matched | Output limits are clamped so input plus output fits the context window | - | ai/clamp-max-tokens | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M513 | matched | Branch and compaction summaries use the same auth and base URL as the session | - | ca/suite/regressions/11520-sdk-summary-oauth-auth, ca/suite/regressions/6324-branch-summary-ambient-auth, ca/suite/regressions/6768-copilot-compaction-base-url | `serum/summary_way_tests.blood`; an address from a Copilot login comes with M122 |
-| M514 | matched | Catalog and management HTTP requests retry a transient failure once within one timeout budget | - | ca/management-http | ai/fetch_tests "fetch: the attempts share one time budget (pi management-http)"; the version check has the budget, catalogs 4 s for each attempt, as in Pi |
+| M514 | matched | Catalog and management HTTP requests retry a transient failure once within one timeout budget | - | ca/management-http | ai/fetch_tests "fetch: the attempts share one time budget (pi management-http)"; the version check has one budget of 10 s for the first attempt and two retries; catalogs have 4 s for each attempt and no shared budget, both as in Pi |
 | M515 | matched | Compaction uses the settings of the model selected at that moment, including per-model token settings | - | ca/suite/agent-session-compaction-model-overrides | serum/summary_way_tests "a summary goes to the model in use, with its key, address, headers and limit"; `settings_tests` |
 
 ## Cache and cost
