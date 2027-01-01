@@ -1,0 +1,310 @@
+/// serum — the two lines under the prompt, and what `/session` says (pi `components/footer.ts` and
+/// `handleSessionCommand` in `interactive-mode.ts`). The worker that has the conversation counts, the screen only draws.
+namespace serum
+
+/// What the footer shows, as it was after the last message.
+struct Footing {
+    /// The folder, with the home as `~`.
+    folder: str = "",
+    branch: Option<str> = .None,
+    /// The session's name.
+    name: Option<str> = .None,
+    totals: serum.sessions.SessionTotals = serum.sessions.SessionTotals {},
+    /// None after a compaction, until the model answers.
+    context: Option<u64> = .None,
+    /// Of the model that answers.
+    window: u64 = 0,
+    /// A long conversation is summed up without being asked to.
+    shortens: bool = true,
+    provider: str = "",
+    model: str = "",
+    /// None for a model that doesn't think.
+    level: Option<str> = .None,
+    /// Where a virtual model sent the last request, and the level there.
+    routed: Option<(str, str)> = .None,
+    /// How many providers there are to choose a model from.
+    providers: u64 = 1,
+    /// A plan pays for the model. The cost is what it would have been.
+    has_plan: bool = false,
+}
+
+/// How full the context is.
+@derive(std.Eq, std.Show, Copy)
+enum Fullness {
+    Fine,
+    High,
+    Critical,
+}
+
+/// The second line, in three parts for their colors.
+struct FootLine {
+    before: str,
+    context: str = "",
+    fullness: Fullness = Fullness.Fine,
+    after: str = "",
+}
+
+/// `value` with so many digits after the point, three at most. It rounds as JavaScript's `toFixed`: 9.95 is a little less
+/// than it looks, so it's 9.9.
+fn fixed(value: f64, places: u64) -> str requires places <= 3 {
+    let scale: u64 = 1
+    for _ in 0..places { scale *= 10 }
+    // No amount here comes near this. A number too big for an integer would end the program.
+    let bits = std.f64.to_bits(std.num.clamp<f64>(value, 0.0, 1_000_000_000_000.0))
+    let (power, rest) = ((bits >> 52) & 2047, bits & ((1u64 << 52) - 1))
+    // The number is `whole / 2^below`.
+    let whole = (rest | (1u64 << 52)) * scale
+    let below = if power < 1075 { 1075 - power } else { 0u64 }
+    let all = if power == 0 || below > 63 { 0u64 } else if below == 0 { whole } else { (whole >> below) + ((whole >> (below - 1)) & 1) }
+    if places == 0 { return "$all" }
+    let digits = "${all % scale}"
+    "${all / scale}.${"0".repeat(places - digits.len())}$digits"
+}
+
+/// pi `formatTokens`.
+fn short_count(count: u64) -> str {
+    if count < 1000 { return "$count" }
+    if count < 10_000 { return "${fixed(count.to_f64() / 1000.0, 1)}k" }
+    if count < 1_000_000 { return "${fixed(count.to_f64() / 1000.0, 0)}k" }
+    if count < 10_000_000 { return "${fixed(count.to_f64() / 1_000_000.0, 1)}M" }
+    "${fixed(count.to_f64() / 1_000_000.0, 0)}M"
+}
+
+/// `12,345`.
+fn long_count(count: u64) -> str {
+    let digits = "$count"
+    let out = ""
+    for at in 0..digits.len() {
+        if at > 0 && (digits.len() - at) % 3 == 0 { out.push(",") }
+        out.push(digits[at..at + 1])
+    }
+    out
+}
+
+/// pi `formatCwdForFooter`.
+fn short_folder(folder: str, home: str) -> str {
+    let end = home.len()
+    while end > 0 && home.byte(end - 1) == 47 { end -= 1 }
+    if end == 0 { return folder.clone() }
+    let root = home[..end].clone()
+    if folder == root { return "~" }
+    if folder.starts_with("$root/") { "~${folder[end..]}" } else { folder.clone() }
+}
+
+/// The branch of the repository that `folder` is in, or `detached` (pi `findGitPaths` and `resolveGitBranchSync`).
+fn git_branch(folder: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let here = folder.clone()
+    loop {
+        let mark = std.path.join(here, ".git")
+        let is_there = std.sys.Fs.exists(mark) catch { std.sys.IoError { .. } => false }
+        if is_there {
+            // It's a file in a worktree, and a folder otherwise.
+            let pointer = std.sys.Fs.read_text(mark) catch { std.sys.IoError { .. } | std.Malformed { .. } => return branch_at(mark, here) }
+            if pointer.starts_with("gitdir: ") {
+                let target = pointer["gitdir: ".len()..].trim().clone()
+                return branch_at(if target.starts_with("/") { target } else { std.path.join(here, target) }, here)
+            }
+        }
+        let parent = std.path.parent(here) catch { NotFound { .. } => return .None }
+        if parent == here || parent.is_empty() { return .None }
+        here = parent
+    }
+}
+
+fn branch_at(git: str, folder: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let head = std.sys.Fs.read_text(std.path.join(git, "HEAD")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let head = head.trim().clone()
+    if !head.starts_with("ref: refs/heads/") { return .Some("detached") }
+    let branch = head["ref: refs/heads/".len()..].clone()
+    // So it says when the references are kept in tables. Then only git knows.
+    if branch != ".invalid" { return .Some(branch) }
+    let asked = std.sys.Command {
+        args: ["--no-optional-locks", "symbolic-ref", "--quiet", "--short", "HEAD"],
+        cwd: folder.clone(),
+        timeout_ns: 5_000_000_000,
+        ..std.sys.command("git")
+    }
+    let said = std.sys.Process.run(asked) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return .Some("detached") }
+    let name = std.text.from_utf8_lossy(said.stdout).trim().clone()
+    .Some(if name.is_empty() { "detached" } else { name })
+}
+
+fn Footing.place(f: Footing) -> str {
+    let out = f.folder.clone()
+    if f.branch is .Some(branch) { out.push(" ($branch)") }
+    if f.name is .Some(name) { out.push(" • $name") }
+    terminal.sanitize(out)
+}
+
+/// What the session took: `↑12k ↓1.2k R5.0k CH40.0% $$0.012 (sub)`.
+fn Footing.used(f: Footing) -> Vec<str> {
+    let parts: Vec<str> = []
+    let t = f.totals
+    if t.input > 0 { parts.push("↑${short_count(t.input)}") }
+    if t.output > 0 { parts.push("↓${short_count(t.output)}") }
+    if t.cache_read > 0 { parts.push("R${short_count(t.cache_read)}") }
+    if t.cache_write > 0 { parts.push("W${short_count(t.cache_write)}") }
+    if t.cache_read + t.cache_write > 0 && t.last_cache_hit is .Some(rate) { parts.push("CH${fixed(rate, 1)}%") }
+    if t.cost > 0.0 || f.has_plan { parts.push("$$${fixed(t.cost, 3)}") }
+    if f.has_plan { parts.push("(sub)") }
+    parts
+}
+
+fn cells(text: str) -> u64 {
+    ui.tokens.str_width_with(text, ui.tokens.WidthMethod.Unicode)
+}
+
+/// As much of `text` as goes into `width` cells, with `mark` at the end when that isn't all (pi `truncateToWidth`).
+fn cut_to(text: str, width: u64, mark: str) -> str {
+    if cells(text) <= width { return text.clone() }
+    if cells(mark) >= width { return cut_to(mark, width, "") }
+    let room = width - cells(mark)
+    let end: u64 = 0
+    for at in 1..=text.len() {
+        if !text.is_char_boundary(at) { continue }
+        if cells(text[..at]) > room { break }
+        end = at
+    }
+    "${text[..end]}$mark"
+}
+
+/// The numbers on the left and the model on the right, in `width` cells.
+fn Footing.line(f: Footing, width: u64) -> FootLine {
+    let percent: Option<f64> = if f.window == 0 { .Some(0.0) } else { f.context.map { move tokens => tokens.to_f64() / f.window.to_f64() * 100.0 } }
+    let share = if percent is .Some(number) { "${fixed(number, 1)}%" } else { "?" }
+    let context = "$share/${short_count(f.window)}${if f.shortens { " (auto)" } else { "" }}"
+    let number = percent ?? 0.0
+    let fullness = if number > 90.0 { Fullness.Critical } else if number > 70.0 { Fullness.High } else { Fullness.Fine }
+    let used = std.text.join(f.used(), " ")
+    let before = if used.is_empty() { "" } else { "$used " }
+    let left = cells(before) + cells(context)
+    if left > width {
+        return FootLine { before: cut_to("$before$context", width, "...") }
+    }
+    let model = if f.model.is_empty() { "no-model" } else { f.model.clone() }
+    if f.level is .Some(level) { model.push(if level == "off" { " • thinking off" } else { " • $level" }) }
+    if f.routed is .Some((id, level)) {
+        model.push(" → $id")
+        if !level.is_empty() { model.push(" • $level") }
+    }
+    let model = terminal.sanitize(model)
+    let named = terminal.sanitize("(${f.provider}) $model")
+    let model = if f.providers > 1 && !f.model.is_empty() && left + 2 + cells(named) <= width { named } else { model }
+    // Two cells between the two at least.
+    if left + 2 >= width { return FootLine { before, context, fullness } }
+    let model = cut_to(model, width - left - 2, "")
+    FootLine { before, context, fullness, after: "${" ".repeat(width - left - cells(model))}$model" }
+}
+
+/// Counts for a footer from now on. Without it nobody pays for the counting. What providers there are is read again,
+/// without asking any of them.
+fn Talk.watch(mut t: Talk) needs { Show, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let names: Vec<str> = []
+    if t.scope.is_empty() {
+        for catalog in load_catalogs(t.base_config, Refresh.Never, .Some(models_file_of(t.base_config))) {
+            for model in catalog.models { if !names.contains(model.provider) { names.push(model.provider.clone()) } }
+        }
+    } else {
+        for one in t.scope { if !names.contains(one.model.provider) { names.push(one.model.provider.clone()) } }
+    }
+    t.watched = .Some(names.len())
+    t.count()
+}
+
+/// Tells the screen what there is now, when one is there.
+fn Talk.count(t: Talk) needs { Show, std.sys.Fs, std.sys.Process } {
+    if t.watched is .Some(providers) {
+        Show.show(TalkEvent.Counted { footing: t.footing(providers) })
+    }
+}
+
+/// The real model and level of the last good reply under a virtual model (pi `routedModel`).
+fn Talk.routed_to(t: Talk) -> Option<(serum.ai.Model, str)> {
+    if !is_virtual(t.model) { return .None }
+    let messages = model_messages(t.record.session.context().messages)
+    let at = messages.len()
+    while at > 0 {
+        at -= 1
+        if messages[at] is serum.ai.Message.Assistant(reply) && reply.stop_reason != serum.ai.StopReason.Error && reply.stop_reason != serum.ai.StopReason.Aborted {
+            let .Some(model) = t.shortening.model_behind(reply.provider, reply.model) else { return .None }
+            return .Some((model, (reply.thinking_level ?? "").clone()))
+        }
+    }
+    .None
+}
+
+fn Talk.footing(t: Talk, providers: u64) -> Footing needs { std.sys.Fs, std.sys.Process } {
+    let routed = t.routed_to()
+    let limits = if routed is .Some((model, _)) { model.clone() } else { t.model.clone() }
+    Footing {
+        folder: short_folder(t.place.cwd, if t.place.home == "/" { "" } else { t.place.home.clone() }),
+        branch: git_branch(t.place.cwd),
+        name: t.record.session.name.clone(),
+        totals: t.record.session.totals(),
+        context: t.record.session.context_tokens(),
+        window: limits.context_window ?? 0,
+        shortens: t.shortening.settings.compaction.automatic,
+        provider: t.model.provider.clone(),
+        model: t.model.id.clone(),
+        level: if t.model.abilities.reasoning == .Some(true) { .Some(t.level_name()) } else { .None },
+        routed: routed.map { move one => (one.0.id.clone(), one.1.clone()) },
+        providers,
+        // Kimi's coding plan has keys, but it's a plan.
+        has_plan: t.config.api_key == CHATGPT_MARK || t.model.provider == "kimi-coding",
+    }
+}
+
+/// What `/session` says.
+fn Talk.about_session(t: Talk) -> str needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let s = t.record.session
+    let totals = s.totals()
+    let out: Vec<str> = ["Session Info", ""]
+    if s.name is .Some(name) { out.push("Name: $name") }
+    out.push("File: ${s.file ?? "In-memory"}")
+    out.push("ID: ${s.id}")
+    out.append_move(["", "Messages", "Total: ${totals.messages}", "User: ${totals.user_messages}", "Assistant: ${totals.assistant_messages}", "Tools: ${totals.tool_calls} calls, ${totals.tool_results} results"])
+    let prompt = totals.input + totals.cache_read + totals.cache_write
+    out.append_move(["", "Tokens", "Input: ${long_count(prompt)}"])
+    if totals.cache_read + totals.cache_write > 0 {
+        let rate = fixed(totals.cache_read.to_f64() / prompt.to_f64() * 100.0, 1)
+        out.push("  Cached: ${long_count(totals.cache_read)} ($rate%)")
+        let written = if totals.cache_write > 0 { " (${long_count(totals.cache_write)} written to cache)" } else { "" }
+        out.push("  Uncached: ${long_count(totals.input + totals.cache_write)}$written")
+    }
+    out.push("Output: ${long_count(totals.output)}")
+    out.push("Total: ${long_count(totals.tokens())}")
+    let catalogs = load_catalogs(t.base_config, Refresh.Never, .Some(models_file_of(t.base_config)))
+    let misses = s.cache_misses({ provider, model =>
+        for catalog in catalogs {
+            for one in catalog.models { if is_model(one, provider, model) { return (one.cost.cache_read ?? 0.0) / 1_000_000.0 } }
+        }
+        0.0
+    })
+    if totals.cost > 0.0 || misses.tokens > 0 {
+        out.append_move(["", "Cost", "Total: $$${fixed(totals.cost, 3)}"])
+        // One line would say the same again, unless it's about another model than the chosen one.
+        if totals.by_model.len() != 1 || totals.by_model[0].name != "${t.model.provider}/${t.model.id}" {
+            for one in totals.by_model { out.push("  ${one.name}: $$${fixed(one.cost, 3)} (${short_count(one.tokens)} tokens)") }
+        }
+        if misses.tokens > 0 {
+            let detail = "${long_count(misses.tokens)} tokens, ${if misses.count == 1 { "1 miss" } else { "${misses.count} misses" }}"
+            out.push(if misses.cost >= 0.0001 { "Cache Re-billed: $$${fixed(misses.cost, 3)} ($detail)" } else { "Cache Re-billed: $detail" })
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+fn Footing.draw(f: Footing, width: u64, mut body: tui.View<ChatEvent>) {
+    body.text(cut_to(f.place(), width, "..."), .{ dim: true })
+    let line = f.line(width)
+    let style = match line.fullness {
+        .Fine => tui.Style { dim: true },
+        .High => tui.Style { foreground: ui.tokens.PackedColor.ansi(3) },
+        .Critical => tui.Style { foreground: ui.tokens.PackedColor.ansi(1) },
+    }
+    body.rich(.{}) { mut row =>
+        row.span(line.before, .{ dim: true })
+        row.span(line.context, style)
+        row.span(line.after, .{ dim: true })
+    }
+}
