@@ -1,0 +1,257 @@
+/// serum.ai — a model request as a span with measurements (pi `packages/ai/src/telemetry.ts`).
+///
+/// What was asked and what was answered is never recorded, only how much of it there was. The one text from outside is the
+/// start of a provider's error message. Serum's own program has nowhere to send this, as pi's hasn't: it's for programs
+/// that build on `serum.ai`.
+namespace serum.ai
+
+/// What's known as a request starts.
+struct RequestFacts {
+    provider: str,
+    model: str,
+    api: str,
+    reasoning: Option<str> = Option.None,
+}
+
+/// And when it's over.
+struct ReplyFacts {
+    stop: StopReason,
+    usage: Usage,
+    response_id: Option<str> = Option.None,
+}
+
+@derive(Copy)
+enum BlockKind {
+    Text,
+    Thinking,
+    ToolCall,
+}
+
+/// A piece of the reply that is complete.
+struct BlockFacts {
+    kind: BlockKind,
+    index: u64,
+    /// As JavaScript counts them.
+    chars: u64,
+    tool: Option<str> = Option.None,
+}
+
+struct ModelFacts {
+    provider: str,
+    model: str,
+}
+
+struct DurationFacts {
+    of: ModelFacts,
+    stop: StopReason,
+}
+
+@derive(Copy)
+enum TokenKind {
+    Input,
+    Output,
+    CacheRead,
+    CacheWrite,
+}
+
+struct TokenFacts {
+    of: ModelFacts,
+    kind: TokenKind,
+}
+
+fn fact(name: str, value: str) -> serum.telemetry.Attribute { serum.telemetry.Attribute { name: name.clone(), value: .Text(value.clone()) } }
+fn amount(name: str, value: f64) -> serum.telemetry.Attribute { serum.telemetry.Attribute { name: name.clone(), value: .Number(value) } }
+
+/// pi's word for it
+fn StopReason.word(reason: StopReason) -> str {
+    match reason {
+        .Pending => "pending",
+        .Stop => "stop",
+        .Length => "length",
+        .ToolUse => "toolUse",
+        .Error => "error",
+        .Aborted => "aborted",
+        .Deferred => "deferred",
+    }
+}
+
+impl serum.telemetry.Facts for RequestFacts {
+    fn attributes(facts: RequestFacts) -> Vec<serum.telemetry.Attribute> {
+        let out = [fact("provider", facts.provider), fact("model", facts.model), fact("api", facts.api)].to_vec()
+        if facts.reasoning is .Some(level) { out.push(fact("reasoning", level)) }
+        out
+    }
+}
+
+impl serum.telemetry.Facts for ReplyFacts {
+    fn attributes(facts: ReplyFacts) -> Vec<serum.telemetry.Attribute> {
+        let usage = facts.usage.clone()
+        let out = [
+            fact("stop", facts.stop.word()),
+            amount("usage.input", usage.input.to_f64()),
+            amount("usage.output", usage.output.to_f64()),
+            amount("usage.cache_read", usage.cache_read.to_f64()),
+            amount("usage.cache_write", usage.cache_write.to_f64()),
+            amount("cost.total", usage.cost.total),
+        ].to_vec()
+        if facts.response_id is .Some(id) { out.push(fact("response.id", id)) }
+        out
+    }
+}
+
+impl serum.telemetry.Facts for BlockFacts {
+    fn attributes(facts: BlockFacts) -> Vec<serum.telemetry.Attribute> {
+        let kind = match facts.kind {
+            .Text => "text",
+            .Thinking => "thinking",
+            .ToolCall => "tool_call",
+        }
+        let out = [fact("type", kind), amount("index", facts.index.to_f64()), amount("chars", facts.chars.to_f64())].to_vec()
+        if facts.tool is .Some(name) { out.push(fact("tool", name)) }
+        out
+    }
+}
+
+impl serum.telemetry.Facts for ModelFacts {
+    fn attributes(facts: ModelFacts) -> Vec<serum.telemetry.Attribute> { [fact("provider", facts.provider), fact("model", facts.model)].to_vec() }
+}
+
+impl serum.telemetry.Facts for DurationFacts {
+    fn attributes(facts: DurationFacts) -> Vec<serum.telemetry.Attribute> {
+        let out = facts.of.attributes()
+        out.push(fact("stop", facts.stop.word()))
+        out
+    }
+}
+
+impl serum.telemetry.Facts for TokenFacts {
+    fn attributes(facts: TokenFacts) -> Vec<serum.telemetry.Attribute> {
+        let out = facts.of.attributes()
+        out.push(fact("kind", match facts.kind {
+            .Input => "input",
+            .Output => "output",
+            .CacheRead => "cache_read",
+            .CacheWrite => "cache_write",
+        }))
+        out
+    }
+}
+
+fn request_duration() -> serum.telemetry.Histogram<DurationFacts> {
+    serum.telemetry.histogram("pi.ai.request.duration", "Logical request or poll duration.", "ms")
+}
+fn first_chunk_duration() -> serum.telemetry.Histogram<ModelFacts> {
+    serum.telemetry.histogram("pi.ai.first_chunk.duration", "Time to the first normalized stream event.", "ms")
+}
+fn token_count() -> serum.telemetry.Counter<TokenFacts> {
+    serum.telemetry.counter("pi.ai.tokens", "Reported model token usage; pending and deferred polls are excluded.", "token")
+}
+fn cost_count() -> serum.telemetry.Counter<ModelFacts> {
+    serum.telemetry.counter("pi.ai.cost", "Reported model cost; pending and deferred polls are excluded.", "USD")
+}
+
+/// Watches one request.
+struct RequestWatch {
+    spot: serum.telemetry.Spot,
+    of: ModelFacts,
+    began_ns: u64,
+    heard_any: bool = false,
+    /// How much of each tool call came so far, by its place in the reply.
+    call_chars: Map<u64, u64> = Map.new(),
+}
+
+/// pi cuts an error message here.
+const ERROR_CHARS: u64 = 500
+
+fn RequestWatch.elapsed_ms(watch: RequestWatch) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - watch.began_ns).to_f64() / 1_000_000.0 }
+
+fn RequestWatch.hear(mut watch: RequestWatch, event: AssistantEvent) needs { serum.telemetry.Telemetry, std.sys.Clock } {
+    if !watch.heard_any {
+        watch.heard_any = true
+        serum.telemetry.Telemetry.add_event(watch.spot, "pi.ai.first_chunk", [])
+        first_chunk_duration().record(watch.elapsed_ms(), watch.of, watch.spot)
+    }
+    match event {
+        AssistantEvent.ToolcallDelta { content_index, delta, .. } => {
+            watch.call_chars.insert(content_index, (watch.call_chars.lookup(content_index) ?? 0) + utf16_length(delta))
+        },
+        AssistantEvent.TextEnd { content_index, content, .. } => watch.finish_block(BlockFacts { kind: .Text, index: content_index, chars: utf16_length(content) }),
+        AssistantEvent.ThinkingEnd { content_index, content, .. } => watch.finish_block(BlockFacts { kind: .Thinking, index: content_index, chars: utf16_length(content) }),
+        AssistantEvent.ToolcallEnd { content_index, tool_call } => {
+            let chars = watch.call_chars.remove(content_index) ?? 0
+            let tool = if tool_call is AssistantContent.ToolCall { name, .. } { Option.Some(name.clone()) } else { Option.None<str> }
+            watch.finish_block(BlockFacts { kind: .ToolCall, index: content_index, chars, tool })
+        },
+        _ => (),
+    }
+}
+
+fn RequestWatch.finish_block(watch: RequestWatch, facts: BlockFacts) needs { serum.telemetry.Telemetry } {
+    serum.telemetry.Telemetry.add_event(watch.spot, "pi.ai.block", facts.attributes())
+}
+
+fn RequestWatch.finish(watch: RequestWatch, reply: AssistantMessage) needs { serum.telemetry.Telemetry, std.sys.Clock } {
+    let facts = ReplyFacts { stop: reply.stop_reason.clone(), usage: reply.usage.clone(), response_id: reply.response_id.clone() }
+    serum.telemetry.Telemetry.set_attributes(watch.spot, facts.attributes())
+    if reply.stop_reason == StopReason.Error {
+        let message = js_start(reply.error_message ?? "", ERROR_CHARS)
+        serum.telemetry.Telemetry.set_status(watch.spot, .Error(.Some(serum.telemetry.Problem { name: "provider_error", message })))
+    }
+    request_duration().record(watch.elapsed_ms(), DurationFacts { of: watch.of.clone(), stop: reply.stop_reason.clone() }, watch.spot)
+    let (tokens, usage) = (token_count(), reply.usage.clone())
+    tokens.add(usage.input.to_f64(), TokenFacts { of: watch.of.clone(), kind: .Input })
+    tokens.add(usage.output.to_f64(), TokenFacts { of: watch.of.clone(), kind: .Output })
+    tokens.add(usage.cache_read.to_f64(), TokenFacts { of: watch.of.clone(), kind: .CacheRead })
+    tokens.add(usage.cache_write.to_f64(), TokenFacts { of: watch.of.clone(), kind: .CacheWrite })
+    cost_count().add(usage.cost.total, watch.of)
+}
+
+/// At most `most` characters from the start, as JavaScript counts them, and no half of one.
+fn js_start(text: str, most: u64) -> str {
+    let (out, used): (str, u64) = ("", 0)
+    for char in text.chars() {
+        let code: u32 = char
+        used += if code > 0xffff { 2 } else { 1 }
+        if used > most { break }
+        std.text.push_char(mut out, char)
+    }
+    out
+}
+
+/// [`stream_reply`] in a span below `parent` (pi's `telemetry` option of a request).
+pub fn stream_reply_within(
+    parent: serum.telemetry.Spot,
+    model: Model,
+    context: TranscriptContext,
+    options: RequestOptions,
+    events: std.sync.Sink<AssistantEvent>,
+) -> AssistantMessage needs { serum.telemetry.Telemetry, Wire, std.sys.Clock, std.tasks.Tasks } {
+    let facts = RequestFacts { provider: model.provider.clone(), model: model.id.clone(), api: model.api.clone(), reasoning: options.reasoning_effort.clone() }
+    let start = serum.telemetry.SpanStart { name: "pi.ai.request", attributes: facts.attributes() }
+    serum.telemetry.in_span(parent, start) { spot =>
+        let watch = RequestWatch { spot: spot.clone(), of: ModelFacts { provider: model.provider.clone(), model: model.id.clone() }, began_ns: std.sys.Clock.now() }
+        let incoming: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
+        let sink = incoming.sink()
+        let reply = scope {
+            let asking: std.tasks.Task<AssistantMessage, std.tasks.NoError> = fork {
+                let out = sink.share()
+                let message = stream_reply(model, context, options, out)
+                // Ends the loop below.
+                std.sync.Sink.close(out)
+                std.sync.Sink.release(move out)
+                message
+            }
+            loop {
+                let event = incoming.recv() catch { std.sync.ChannelClosed => break }
+                // First to whoever waits for it.
+                let _ = events.try_send(event.clone())
+                watch.hear(event)
+            }
+            std.tasks.Task.join_ok(move asking)
+        }
+        std.sync.Sink.release(move sink)
+        std.sync.Channel.release(move incoming)
+        watch.finish(reply)
+        reply
+    }
+}

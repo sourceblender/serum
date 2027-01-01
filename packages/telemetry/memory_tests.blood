@@ -1,0 +1,156 @@
+namespace serum.telemetry
+
+fn nap(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+fn names_of(page: TracePage) -> Vec<str> { page.traces.map { trace => trace.spans[0].name.clone() } }
+
+test "only spans that ended are stored, with their times, and what comes back is a copy" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Telemetry.InMemory } {
+        nap(20_000)
+        in_span(Spot.Root, SpanStart { name: "root", attributes: [Attribute { name: "tags", value: .Texts(["original"]) }] }) { spot =>
+            nap(2)
+            Telemetry.add_event(spot, "event", [])
+            assert TelemetryStore.find_traces(TraceQuery {}).traces.is_empty()
+            in_span(spot, named("child")) { _spot => std.sys.Clock.sleep(std.time.Duration { ns: 1_500 }) }
+            // The child is there before its parent.
+            assert names_of(TelemetryStore.find_traces(TraceQuery {})) == ["child"].to_vec()
+        }
+        assert TelemetryStore.trace("missing").is_none()
+        let trace = TelemetryStore.find_traces(TraceQuery {}).traces[0].clone()
+        let (root, child) = (trace.spans[0].clone(), trace.spans[1].clone())
+        assert root.id == trace.trace_id && root.id.ends_with(":1") && child.parent_id == .Some(root.id.clone()) && child.trace_id == root.id
+        assert root.started_us == 20_000_000 && root.ended_us == 20_002_001 && root.events[0].time_us == 2_000
+        assert child.started_us == 20_002_000 && child.ended_us == 20_002_001
+        trace.spans[0].attributes[0].value = .Flag(false)
+        assert TelemetryStore.trace(root.id) != .Some(trace.clone()) && TelemetryStore.trace(root.id).is_some()
+    }
+}
+
+test "traces are found by their first span, by an error, and by attributes that are all on one span" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Telemetry.InMemory } {
+        nap(10_000)
+        in_span(Spot.Root, named("old")) { spot =>
+            in_span(spot, SpanStart { name: "one half", attributes: [number("left", 1.0)] }) { _spot => nap(10_000) }
+            in_span(spot, SpanStart { name: "other half", attributes: [number("right", 2.0)] }) { _spot => () }
+        }
+        in_span(Spot.Root, named("wanted")) { spot =>
+            nap(1)
+            let start = SpanStart { name: "failure", attributes: [number("left", 1.0), number("right", 2.0), Attribute { name: "valid", value: .Flag(true) }, text("odd.\"key", "value")] }
+            in_span(spot, start) { inner => Telemetry.set_status(inner, .Error(.None)) }
+        }
+        nap(20_000)
+        in_span(Spot.Root, SpanStart { name: "new", attributes: [number("valid", 1.0)] }) { _spot => () }
+
+        let both: Vec<Attribute> = [number("left", 1.0), number("right", 2.0)]
+        assert names_of(TelemetryStore.find_traces(TraceQuery {})) == ["new", "wanted", "old"].to_vec()
+        assert names_of(TelemetryStore.find_traces(TraceQuery { attributes: both.clone() })) == ["wanted"].to_vec()
+        assert names_of(TelemetryStore.find_traces(TraceQuery { attributes: [Attribute { name: "valid", value: .Flag(true) }, text("odd.\"key", "value")] })) == ["wanted"].to_vec()
+        assert names_of(TelemetryStore.find_traces(TraceQuery { attributes: [number("valid", 1.0)] })) == ["new"].to_vec()
+        assert names_of(TelemetryStore.find_traces(TraceQuery { errors: true })) == ["wanted"].to_vec()
+        assert names_of(TelemetryStore.find_traces(TraceQuery { name: .Some("failure") })).is_empty()
+        assert names_of(TelemetryStore.find_traces(TraceQuery { start_min_us: .Some(20_000_000) })) == ["new", "wanted"].to_vec()
+        assert names_of(TelemetryStore.find_traces(TraceQuery { start_max_us: .Some(10_000_000) })) == ["old"].to_vec()
+        let exact = TraceQuery { name: .Some("wanted"), attributes: both, errors: true, start_min_us: .Some(20_000_000), start_max_us: .Some(20_000_000) }
+        assert names_of(TelemetryStore.find_traces(exact)) == ["wanted"].to_vec()
+        assert names_of(TelemetryStore.find_traces(TraceQuery { start_min_us: .Some(20_000_001), ..exact })).is_empty()
+    }
+}
+
+test "pages of traces that began at once neither repeat nor skip one" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, Telemetry.InMemory } {
+        for _ in 0..25 { in_span(Spot.Root, named("root")) { spot => in_span(spot, named("child")) { _spot => () } } }
+        let all = TelemetryStore.find_traces(TraceQuery { limit: 100 })
+        assert all.traces.len() == 25 && all.cursor == .None && all.traces.all { trace => trace.spans.len() == 2 }
+        let first = TelemetryStore.find_traces(TraceQuery {})
+        assert first.traces.len() == 20 && first.cursor.is_some()
+        let rest = TelemetryStore.find_traces(TraceQuery { cursor: first.cursor.clone() })
+        assert rest.traces.len() == 5 && rest.cursor == .None
+        // 25 isn't a multiple of 3, but it is of 5: then the last page is full, and still the last.
+        for limit in [3u64, 5].to_vec() {
+            let (seen, cursor, pages): (Vec<str>, Option<TraceCursor>, u64) = ([], .None, 0)
+            loop {
+                let page = TelemetryStore.find_traces(TraceQuery { limit, cursor: cursor.clone() })
+                for trace in page.traces { seen.push(trace.trace_id.clone()) }
+                pages += 1
+                if page.cursor.is_none() { break }
+                cursor = page.cursor.clone()
+            }
+            assert seen == all.traces.map({ trace => trace.trace_id.clone() }) && pages == (25 + limit - 1) / limit
+        }
+        assert TelemetryStore.find_traces(TraceQuery { limit: 0 }).traces.len() == 1
+    }
+}
+
+test "span times keep to the steady clock until the wall clock is set" {
+    let held = Recorder { scope: "s" }
+    // The wall clock reads whole milliseconds here, the steady one goes on between them.
+    assert held.time(5_000_000, 1_000_000) == 1_000_000
+    assert held.time(5_250_000, 1_000_000) == 1_000_250
+    assert held.time(5_999_000, 1_000_000) == 1_000_999
+    // Off by exactly ten milliseconds is still let be, in both directions.
+    assert held.time(15_000_000, 1_000_000) == 1_010_000
+    assert held.time(15_000_000, 1_020_000) == 1_010_000
+    // More isn't: somebody set the clock, or the computer slept.
+    assert held.time(15_001_000, 9_000_000) == 9_000_000
+    assert held.time(15_501_000, 9_000_000) == 9_000_500
+    assert held.time(15_501_000, 2_000_000) == 2_000_000
+}
+
+struct Calls { method: str, valid: Option<bool> = Option.None }
+
+impl Facts for Calls {
+    fn attributes(facts: Calls) -> Vec<Attribute> {
+        let out = [text("method", facts.method)].to_vec()
+        if facts.valid is .Some(valid) { out.push(Attribute { name: "valid", value: .Flag(valid) }) }
+        out
+    }
+}
+
+test "instruments carry their kind, unit and attributes, and a histogram the span it was measured in" {
+    provide { std.sys.Host, Telemetry.InMemory } {
+        let bytes: Counter<Calls> = counter("bytes", "Encoded bytes", "By")
+        bytes.add(12.0, Calls { method: "read", valid: .Some(true) })
+        let active: UpDownCounter<Calls> = up_down_counter("active")
+        active.add(1.0, Calls { method: "read" })
+        active.add(-1.0, Calls { method: "read" })
+        let duration: Histogram<Calls> = histogram("duration", "", "ms", [1.0, 10.0])
+        in_span(Spot.Root, named("measured")) { spot => duration.record(5.0, Calls { method: "read" }, spot) }
+        duration.record(-1.0, Calls { method: "write" })
+
+        let all = Recording.measurements()
+        assert all.map({ one => one.instrument.name.clone() }) == ["bytes", "active", "active", "duration", "duration"].to_vec()
+        assert all.map({ one => one.value }) == [12.0f64, 1.0, -1.0, 5.0, -1.0].to_vec()
+        assert all.map({ one => one.instrument.kind }) == [InstrumentKind.Counter, .UpDownCounter, .UpDownCounter, .Histogram, .Histogram].to_vec()
+        assert all[0].instrument.description == "Encoded bytes" && all[0].instrument.unit == "By"
+        assert all[0].attributes == [text("method", "read"), Attribute { name: "valid", value: .Flag(true) }].to_vec()
+        assert all[1].attributes == [text("method", "read")].to_vec()
+        assert all[3].instrument.boundaries == [1.0f64, 10.0].to_vec()
+        assert all[3].within == .Some(Recording.spans()[0].carrier.clone())
+        assert all[0].within == .None && all[4].within == .None
+    }
+}
+
+test "measurements are found by name, by interval and by attributes of the same kind" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Telemetry.InMemory } {
+        let hits: Counter<Calls> = counter("hits", "", "By")
+        let (read, yes) = (Calls { method: "read", valid: .Some(true) }, Attribute { name: "valid", value: .Flag(true) })
+        nap(20_001)
+        hits.add(2.0, read)
+        nap(9_998)
+        hits.add(3.0, read)
+        hits.add(11.0, Calls { method: "write", valid: .Some(true) })
+        let other: Counter<Calls> = counter("other")
+        other.add(100.0, read)
+        nap(1)
+        hits.add(7.0, read)
+
+        let query = MetricQuery { name: "hits", start_min_ms: .Some(20_000), start_max_ms: .Some(20_000), attributes: [yes.clone(), text("method", "read")] }
+        let rows = TelemetryStore.find_metrics(query)
+        assert rows.map({ row => row.sum }) == [2.0f64, 3.0].to_vec()
+        for row in rows { assert row.count == 1 && row.min == row.sum && row.max == row.sum && row.interval_ms == 20_000 && row.unit == "By" && row.kind == InstrumentKind.Counter }
+        assert TelemetryStore.find_metrics(MetricQuery { name: "hits", start_min_ms: .Some(30_000) }).map({ row => row.sum }) == [7.0f64].to_vec()
+        assert TelemetryStore.find_metrics(MetricQuery { name: "hits", start_max_ms: .Some(29_999) }).len() == 3
+        assert TelemetryStore.find_metrics(MetricQuery { name: "hits", attributes: [number("valid", 1.0)] }).is_empty()
+        assert TelemetryStore.find_metrics(MetricQuery { name: "missing" }).is_empty()
+    }
+}

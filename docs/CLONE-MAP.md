@@ -21,7 +21,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 | `tui` | ~21k | `packages/tui` | **Decided 2026-12-31: adapter, not port.** Blood `tui`+`terminal` cover pi's renderer half (diffing, raw mode, Kitty input, `VList` scrollback, headless `TestApp`); port only editor semantics + markdown-transcript widget behavior (~3–5k LOC). See docs/tui-evaluation.md. |
 | `mcp` | ~5.9k | `packages/mcp` | **Decided 2026-12-31: use Blood's `mcp` family as-is + thin adapter (~400–700 LOC).** Protocol layer fully covered (`mcp.client`/`.stdio`/`.http`/`.oauth`); port 5 small helpers when tools register MCP servers; defer ~5k agent bridge to the coding-agent slice. See docs/mcp-evaluation.md. |
 | `schema` | ~4.9k | `serum.schema` | Ported. `blood pkg search` has no JSON Schema validator. |
-| `telemetry` | ~1.6k | — | Maps to `std.Log` + Blood `otel`/`metrics` packages. Add `packages/telemetry` only when wiring spans. |
+| `telemetry` | ~1.6k | `packages/telemetry` | Ported. Pi's contract, its in-memory adapter and its text tree. Blood's `otel` can stand behind it as an adapter. |
 | `durable` | ~38k | — | Deferred. If wanted later, maps to Blood `sql`/`bsqlite` + a commit log; big divergence candidate. |
 | `env` | ~3.9k | — | Deferred; remote-exec is a harness decision we haven't made. |
 | `chord` | ~87k | — | **Not implementing.** Distributed-object framework; our harness needs are served by `std.tasks` + channels. Revisit only if multi-process UI appears. |
@@ -203,6 +203,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Two calls that share no file still wait for each other when a third shares a file with both.
   - pi's queue covers every session in the process; this order covers the calls of one message. It
     matters once one process runs several sessions.
+- 2027-01-01 · `serum.telemetry`: **spans and measurements** (pi `packages/telemetry`), and a model request as one
+  (`stream_reply_within`, pi `packages/ai/src/telemetry.ts`). Like pi's, Serum's own program sends nothing anywhere: this is
+  for programs that build on these packages. What differs:
+  - An adapter is a layer of the service `Telemetry`. A place in the tree is a value, `Spot`, that you pass along.
+  - Work that fails marks its span as wrong without a name or message, unless it set a status itself. Pi copies them from
+    JavaScript's `Error`.
+  - Instead of a schema written as data, attributes are a struct with `Facts`. The compiler checks them; there's no schema to
+    read at run time.
+  - Times of spans are whole microseconds where pi has milliseconds with a fraction. The text tree looks the same, except that
+    it also writes out DEL and C1 control characters inside attribute values. Pi lets those through to the terminal.
+  - Pi's list of checks for other people's adapters (`/testing`) isn't a library here. They are the tests of this package.
+  - Serum has no deferred replies, so there is no `pi.ai.poll`. Extensions can't hand in a place for their requests yet.
 - 2026-12-31 — `serum.schema`: **JSON Schema (drafts 2020-12 and 7) with pi's messages and argument
   repair** (pi `packages/schema`). `packages/schema/fixtures/` holds pi's answers to the JSON Schema
   project's test suite and to every call pi's own schema tests make. Divergences:
@@ -1616,6 +1628,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: over RPC every new session loads the extensions afresh, where pi keeps what it loaded. Both ask about a folder once.
   - Different: until the chat has its screen, `ctx.ui.select`, `confirm` and `input` ask with plain lines.
   - Different: inside `project_trust`, a part of `ctx.ui` that isn't there is refused in Serum's own words.
+- 2027-01-01 · `packages/serum/startup_notes.blood`: **warnings at the start of the chat are rows of the conversation**, each once
+  until Serum ends, from pi's `showRuntimeDiagnostics` and `core/settings-diagnostics.ts` at `65caf26a5a`.
+  - Different: outside the chat a warning starts with `serum:` on stderr, where pi writes `Warning:`.
+  - Different: settings that broke since the last conversation opened stay as they were for the next one, in the chat and over RPC,
+    with what was saved from Serum in the meantime.
+    pi keeps them only when it reads them again within a session, and starts the next one without them.
 - 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
   settings panel covers skill commands, padding and completion menu height. It follows
   Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood

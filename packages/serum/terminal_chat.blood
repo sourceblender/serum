@@ -42,6 +42,8 @@ enum ChatCommand {
     CycleModel(bool),
     CycleLevel,
     Thinking { level: str, save: bool },
+    ConfigureLevels,
+    SetOverride { key: str, level: Option<str> },
     OpenTrust,
     SaveTrust(u64),
     OpenScope,
@@ -91,6 +93,8 @@ enum ChatEvent {
     ModelsUpdated { entries: Vec<ModelEntry>, status: str },
     ModelCycled { provider: str, id: str, level: str },
     LevelCycled(str),
+    LevelOptions { choices: Vec<LevelChoice>, usual: str, count: u64 },
+    LevelProblem(str),
     ThinkingReady { levels: Vec<str>, current: str, usual: str },
     TrustReady { options: Vec<TrustOption>, saved: Option<SavedTrust>, trusted: bool },
     ScopeReady { entries: Vec<ModelEntry>, enabled: Option<Vec<str>> },
@@ -1009,6 +1013,18 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             finish_tree_command(mut screen, active)
             screen.notice = "Thinking level: $level"
         },
+        ChatEvent.LevelOptions { choices, usual, count } => {
+            finish_tree_command(mut screen, active)
+            screen.preferences.choices = choices
+            screen.preferences.usual = usual
+            screen.preferences.overrides = count
+            screen.open_level_models()
+        },
+        ChatEvent.LevelProblem(message) => {
+            finish_tree_command(mut screen, active)
+            screen.preferences.open = true
+            screen.preferences.error = message
+        },
         ChatEvent.ThinkingReady { levels, current, usual } => {
             finish_tree_command(mut screen, active)
             screen.checked = .Some(thinking_menu(levels, current, usual))
@@ -1524,6 +1540,12 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             }
             if who is .Some(provider) { talk.accounts_changed(provider) }
             reopen_prompt(if text == LOGIN_STOPPED || text == LOGOUT_STOPPED { .Stays(text) } else { .Told(text) }, talk.extensions, open, output, waker)
+        } else if prompt is .ConfigureLevels {
+            let event = talk.level_options()
+            reopen_prompt(event, talk.extensions, open, output, waker)
+        } else if prompt is .SetOverride { key, level } {
+            let event = talk.set_override(key, level, mut interrupt)
+            reopen_prompt(event, talk.extensions, open, output, waker)
         } else if prompt is .Thinking { level, save } {
             let event = talk.thinking_command(level, save, mut interrupt)
             reopen_prompt(event, talk.extensions, open, output, waker)
@@ -1544,7 +1566,7 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             interrupt.look()
             let event = if interrupt.stopped { ChatEvent.ModelFailed("Model scope cancelled") } else {
                 scope_choices = .Some(available.clone())
-                let user = read_settings()
+                let user = read_settings(talk.shortening.settings.known)
                 let settings = if talk.trusted { user.with_project(talk.place.cwd) } else { user.clone() }
                 let enabled = scope_ids(talk.scope, settings.model_patterns, available)
                 ChatEvent.ScopeReady { entries: available.map { one => model_entry(one) }, enabled }
@@ -1562,8 +1584,11 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
                     else { "Model scope saved" }
                 } else { "Model scope changed for this session" }
             }
-            let now = read_settings()
-            talk.extensions.show_settings(if talk.trusted { now.with_project(talk.place.cwd).written } else { now.written })
+            let now = read_settings(talk.shortening.settings.known)
+            if talk.trusted { now = now.with_project(talk.place.cwd) }
+            talk.shortening.settings.written = now.written.clone()
+            talk.shortening.settings.known = now.known.clone()
+            talk.extensions.show_settings(talk.shortening.settings.written)
             talk.introduce()
             scope_choices = .None
             reopen_prompt(.ScopeChanged(message), talk.extensions, open, output, waker)
@@ -1649,8 +1674,10 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
     // For the extensions: the file of the session before this one, when the user changed sessions.
     let came_from: Option<str> = .None
     let trust_answers: Vec<(str, bool)> = []
+    let told: Vec<str> = []
+    let known: Vec<KnownFile> = []
     loop {
-        let finished = chat_once(next, opened, came_from, mut trust_answers, given)?
+        let finished = chat_once(next, opened, came_from, mut trust_answers, mut told, mut known, given)?
         given = serum.tools.GivenFiles {}
         if finished.code != 0 && !finished.opened && restore is .Some(earlier) {
             next = earlier.0.clone()
@@ -1676,10 +1703,11 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
     }
 }
 
-fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, mut trust_answers: Vec<(str, bool)>, given: serum.tools.GivenFiles) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
+fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, mut trust_answers: Vec<(str, bool)>, mut told: Vec<str>, mut known: Vec<KnownFile>, given: serum.tools.GivenFiles) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
     let options = args.options()
     options.trust.may_ask = true
     options.trust.known = trust_answers.clone()
+    options.known_settings = known.clone()
     if came_from.is_some() { options.extension_options = options.extension_options.for_another() }
     let talk = open_talk(options, opened) catch {
         NoTalk { message, code } => {
@@ -1688,6 +1716,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         },
         error => fail error,
     }
+    known = talk.shortening.settings.known.clone()
     let extended = talk.extensions.are_there()
     if talk.trust_answer is .Some(answer) { trust_answers.push((talk.place.cwd.clone(), answer)) }
     let folders = chat_folders(talk.record.session, talk.place.cwd)
@@ -1716,7 +1745,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let ready_sink = ready.sink()
     let inbox_sink = inbox.sink()
     let waker = wake.waker()
-    let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), has_own_mcp: talk.extensions.command_names.contains("mcp"), editing: true, model_name: "${talk.model.provider}/${talk.model.id}", notice: std.text.join(talk.warnings, " · ") }
+    let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), has_own_mcp: talk.extensions.command_names.contains("mcp"), editing: true, model_name: "${talk.model.provider}/${talk.model.id}" }
     state.bindings = EditorBindings.load(folders.agent)
     state.session_file = (talk.record.session.file ?? "").clone()
     state.copy_on_select = talk.shortening.settings.copy_on_select
@@ -1725,15 +1754,17 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         "hidden" => .Hidden,
         _ => .Auto,
     }
-    if !state.bindings.warning.is_empty() { state.notice = state.bindings.warning.clone() }
     state.signs = signs.clone()
     state.look = ChatTheme.from_talk(talk, args.use_theme, abilities, wishes)
     // Empty cells and plain text are the terminal's, whichever theme is on.
     runtime.set_theme(tui.Theme { depth: runtime.caps.color })
-    for problem in state.look.problems() { state.notice = if state.notice.is_empty() { problem.clone() } else { "${state.notice} · $problem" } }
     let saved = talk.record.session.context().messages
     state.load_prompts(saved)
     reset_transcript(mut state, shown_messages(saved))
+    let warnings = talk.warnings.clone()
+    if !state.bindings.warning.is_empty() { warnings.push(state.bindings.warning.clone()) }
+    warnings.append_cloned(state.look.problems())
+    for row in warning_rows(warnings, mut told) { state.transcript.rows.push(row.clone()) }
     let hurry = std.tasks.CancelSource.new()
     defer hurry.close()
     let reading = std.tasks.CancelSource.new()
@@ -1755,7 +1786,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         if watched {
             if extended && start_chat_command(.Begin, prompt_sink, active) {
                 state.editing = false
-                state.notice = if state.notice.is_empty() { STARTING } else { state.notice.clone() }
+                state.notice = STARTING
             } else {
                 send_first(mut state, folders, prompt_sink, active)
             }
@@ -1790,13 +1821,13 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                         connecting.join_ok()
                         checking.join_ok()
                         serum.mcp.Fleet.close(.Some(hurry.token()))
-                        conversation.record.session.clone()
+                        (conversation.record.session.clone(), conversation.shortening.settings.known.clone())
                     }
                 }
                 std.sync.Sink.release(move output)
                 Option.Some(previous)
             } else {
-                Option<serum.sessions.Session>.None
+                Option<(serum.sessions.Session, Vec<KnownFile>)>.None
             }
         }
         let result = tui.run(mut runtime, mut state, display, wake, inbox,
@@ -1837,7 +1868,13 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     }
                     return tui.Action.Redraw
                 }
-                if screen.preferences.open { screen.preferences_key(event); return tui.Action.Redraw }
+                if screen.preferences.open {
+                    screen.preferences_key(event)
+                    if std.mem.replace(mut screen.preferences.load_levels, false) {
+                        screen.start_levels(.ConfigureLevels, prompt_sink, active)
+                    }
+                    return tui.Action.Redraw
+                }
                 if screen.editing && screen.resume.is_some() {
                     let action = resume_chat_key(mut screen, event, input, folders, prompt_sink, active)
                     return if extended { ask_to_switch(mut screen, action, prompt_sink, active) } else { action }
@@ -1955,7 +1992,10 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         reading.cancel()
         std.sync.Channel.close(clipboard)
         std.tasks.Task.join_ok(move paster)
-        let previous = std.tasks.Task.join_ok(move worker)
+        let ended = std.tasks.Task.join_ok(move worker)
+        // What was saved here counts for the next one, whoever saved it.
+        if ended is .Some(last) { known = latest_files(last.1, state.preferences.known) }
+        let previous = ended.map { move last => last.0 }
         std.sync.Channel.close(drawings)
         release_chat(active)
         std.sync.Channel.close(inbox)

@@ -41,7 +41,7 @@ See [README.md](README.md) for how to read and update a row.
 | C21 | todo | Escape stops the current task and puts queued messages back in the editor. | usage.md:29 | - | - |
 | C22 | todo | Typing `/` searches available commands, including those added by prompt templates, skills and extensions. | usage.md:44 | - | - |
 | C23 | matched | `/model` or Ctrl+L opens the model selector. | usage.md:44, quickstart.md:56 | - | As T3 and T110: serum/model_selector_tests |
-| C24 | todo | `/thinking` picks a reasoning level and Shift+Tab cycles the supported ones. | usage.md:44 | - | - |
+| C24 | matched | `/thinking` picks a reasoning level and Shift+Tab cycles the supported ones. | usage.md:44 | - | As T4 and T114: serum/checked_picker_tests "thinking accepts a level by name, persists only on save and rejects unknown levels", serum/model_switch_tests |
 | C25 | matched | `/login` connects a subscription or stores an API key, and `/logout` removes provider access. | usage.md:44, quickstart.md:56 | - | `serum/chat_login_tests.blood`, and both programs in a real terminal with the same answers. A real account is still to be tried (M41) |
 | C26 | todo | `/settings` changes common preferences. | usage.md:44, configuration.md:7 | ca/settings-selector, ca/settings-submenu | Three editor preferences in the paired /settings PTY run. Other settings and submenus remain open. |
 | C27 | todo | `/reload` applies manual changes to settings, keybindings, instructions and resources. | configuration.md:7 | ca/settings-manager, ca/suite/regressions/2753-reload-stale-resource-settings | Stated in the configuration.md introduction, above its first heading |
@@ -179,9 +179,9 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C137 | todo | An invalid settings file produces a warning with its path, keeps the previous settings and does not stop Pi. | - | ca/settings-diagnostics, ca/settings-manager, ca/suite/regressions/7829-invalid-settings-warning | - |
-| C138 | todo | A broken models.json is reported on stderr once in print, JSON, RPC and --list-models runs. | - | ca/models-json-error-diagnostic | - |
-| C139 | todo | Unmatched enabledModels patterns are reported once at startup and not again on a new session. | - | ca/model-scope-session-replacement, ca/rpc-replacement-diagnostics, ca/agent-session-runtime-diagnostics | - |
+| C137 | matched | An invalid settings file produces a warning with its path, keeps the previous settings and does not stop Pi. | - | ca/settings-diagnostics, ca/settings-manager, ca/suite/regressions/7829-invalid-settings-warning | serum/startup_notes_tests "a warning is a row of the conversation once, and not again with the next session", "settings that can't be read any more leave the ones from before, the user's and the project's", "the next session opens with the settings from before when the file broke in between", "what the chat saved last counts for the next session, not what it started with" |
+| C138 | matched | A broken models.json is reported on stderr once in print, JSON, RPC and --list-models runs. | - | ca/models-json-error-diagnostic | serum/startup_notes_tests "a broken models.json is said once on stderr in every mode, and nothing stops" |
+| C139 | matched | Unmatched enabledModels patterns are reported once at startup and not again on a new session. | - | ca/model-scope-session-replacement, ca/rpc-replacement-diagnostics, ca/agent-session-runtime-diagnostics | serum/startup_notes_tests "a model pattern that fits nothing is said once over RPC, though the client begins new sessions"; in the chat "a warning is a row of the conversation once, and not again with the next session" |
 | C140 | todo | Shell output still returns its tail, with the reason, when the full-output temp file cannot be written. | rpc-commands.md:449 | ca/output-file-failures, ca/bash-executor-truncation | - |
 
 ## Package commands
@@ -576,7 +576,7 @@ See [README.md](README.md) for how to read and update a row.
 | C451 | matched | Reads the project's sessionDir before trust is decided. | security.md:27, security.md:35 | - | serum/trust_tests "where a project keeps conversations counts before it, as in pi" |
 | C452 | matched | User and command-line extensions can answer the project_trust event, and the first yes or no wins. | security.md:59 | ca/package-command-paths, ca/resource-loader | As W280: serum/opening_tests "trust: an extension decides about a project before its own extensions load" |
 | C453 | matched | Saves decisions by canonical path in trust.json, with the closest parent's decision applying and beating defaultProjectTrust. | security.md:59 | ca/trust-manager, ca/trust-selector, ca/package-command-paths | Case-insensitive on Windows. serum/trust_tests "150 changes mean what they mean to pi", "a folder behind a link has one answer" |
-| C454 | todo | `/trust` saves a decision for future runs, for the folder or its parent. | security.md:59 | ca/trust-selector | - |
+| C454 | matched | `/trust` saves a decision for future runs, for the folder or its parent. | security.md:59 | ca/trust-selector | As T22: serum/checked_picker_tests "trust confirmation uses the displayed parent path once and removes the child override" |
 | C455 | matched | A project without protected resources is trusted automatically unless a saved Do not trust decision exists. | - | ca/project-trust-saved-decision | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
 | C456 | matched | Print, JSON and RPC modes never prompt: always loads project resources, while ask and never skip them. | security.md:75 | - | Only the chat asks. serum/trust_tests "a conversation has the project's files only with it" |
 

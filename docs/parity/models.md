@@ -165,7 +165,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M136 | matched | /model searches the models whose providers have usable authentication | models.md:27, models.md:270 | ca/model-selector, ca/model-search, ca/model-registry | Pi 1.12.0 and Serum side by side, `parity/reconcile_basics.py`: a model whose key isn't set is left out, and is there once it is. serum/model_switch_tests "models: one whose key is gone is left out" |
 | M137 | matched | Ctrl+S in /model saves the highlighted model as the default for new sessions; a plain selection does not | models.md:27 | ca/model-selector, ca/suite/agent-session-model-extension | As T113: serum/model_selector_tests "model defaults change as a pair and preserve other settings" |
-| M138 | todo | /thinking selects the thinking level, limited to levels the model supports; Ctrl+S saves the startup level | models.md:27 | ca/thinking-selector, ca/suite/agent-session-model-extension | - |
+| M138 | matched | /thinking selects the thinking level, limited to levels the model supports; Ctrl+S saves the startup level | models.md:27 | ca/thinking-selector, ca/suite/agent-session-model-extension | As T4 and T115: serum/checked_picker_tests "thinking keeps the current check apart from selection and default", "thinking accepts a level by name, persists only on save and rejects unknown levels" |
 | M139 | matched | Unsupported thinking levels are clamped to a supported one | models.md:128 | ca/suite/agent-session-model-extension, ai/sampling-options | serum/catalog_tests "effort" |
 | M140 | matched | Thinking levels are off, minimal, low, medium, high, xhigh and max; xhigh and max are offered only by models that opt in | models.md:114 | ai/supports-xhigh, ai/max-thinking, ca/max-thinking | ai/compat_tests "compat: hosts, levels" |
 | M141 | matched | Ctrl+P cycles through available models | models.md:27 | ca/suite/agent-session-model-extension | serum/model_switch_tests "the next one and the one before"; serum/terminal_chat "model keys queue changes without consuming the draft"; built PTY |
@@ -696,13 +696,13 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M534 | todo | A model request records a span with provider, model, stop reason, usage and cost, and never prompts or replies | - | ai/telemetry, ai/telemetry-options | packages/ai/README.md, Telemetry |
-| M535 | todo | Request duration, time to first chunk, tokens and cost are recorded as metrics | - | ai/telemetry | packages/ai/README.md, Telemetry |
-| M536 | todo | Telemetry goes through an adapter; without one a no-op context is used | - | telemetry/telemetry, telemetry/conformance | no exporter included; packages/telemetry/README.md |
-| M537 | todo | Counters, up-down counters and histograms can be declared with typed schemas | - | telemetry/metrics, telemetry/telemetry | packages/telemetry/README.md, Metrics |
-| M538 | todo | Trace context can be carried to another process, and spans can link to each other | - | telemetry/propagation | packages/telemetry/README.md, Propagation and Span Links |
-| M539 | todo | The in-memory adapter stores finished traces and metrics for queries | - | telemetry/store | packages/telemetry/README.md, Stored Telemetry |
-| M540 | todo | A stored trace can be rendered as a text tree | - | telemetry/render | packages/telemetry/README.md, Stored Telemetry |
+| M534 | matched | A model request records a span with provider, model, stop reason, usage and cost, and never prompts or replies | - | ai/telemetry, ai/telemetry-options | packages/ai/README.md, Telemetry; Serum: `stream_reply_within`; "a model request is a span…" in `ai/telemetry_tests.blood`, the same record as pi for the same stream; polls of deferred replies aren't there, as Serum has none |
+| M535 | matched | Request duration, time to first chunk, tokens and cost are recorded as metrics | - | ai/telemetry | packages/ai/README.md, Telemetry; Serum: "a request is measured…" and "durations run from the request…" in `ai/telemetry_tests.blood` |
+| M536 | matched | Telemetry goes through an adapter; without one a no-op context is used | - | telemetry/telemetry, telemetry/conformance | no exporter included; packages/telemetry/README.md; Serum: the service `Telemetry` with the layers `Telemetry.None` and `Telemetry.InMemory`; `telemetry/telemetry_tests.blood` |
+| M537 | matched | Counters, up-down counters and histograms can be declared with typed schemas | - | telemetry/metrics, telemetry/telemetry | packages/telemetry/README.md, Metrics; Serum: the attributes are a struct, checked as you compile; "instruments carry their kind…" in `telemetry/memory_tests.blood` |
+| M538 | matched | Trace context can be carried to another process, and spans can link to each other | - | telemetry/propagation | packages/telemetry/README.md, Propagation and Span Links; Serum: "a trace goes on in another process…" and "links come in order…" in `telemetry/telemetry_tests.blood` |
+| M539 | matched | The in-memory adapter stores finished traces and metrics for queries | - | telemetry/store | packages/telemetry/README.md, Stored Telemetry; Serum: `telemetry/memory_tests.blood` |
+| M540 | matched | A stored trace can be rendered as a text tree | - | telemetry/render | packages/telemetry/README.md, Stored Telemetry; Serum: "traces are printed as pi prints them" in `telemetry/render_tests.blood`, 60 traces recorded from pi |
 
 ## Library helpers
 
