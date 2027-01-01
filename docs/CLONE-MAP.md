@@ -1064,7 +1064,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   did the same with pi 1.12.0 and here: a program, a stream that stays, ends or isn't there, and a subscription that
   stays, ends, is declined or can't be had.
   - Different: when listing the tools again fails, pi shows it with the server's state. Serum keeps the old tools, and
-    the reason goes to the server's log, which nobody can read yet.
+    the reason goes to the server's log.
 - 2027-01-01, the login of a model provider for an MCP server (`auth.provider`): `packages/serum/mcp_provider_key.blood`,
   from `runtime.ts` and `cli.ts` in pi's `extensions/mcp`. Nine ways to have a key, or not to have one, sent the same
   headers with pi 1.12.0 and here, also when the key changed between two calls.
@@ -1078,3 +1078,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An empty file counts as one without servers. Pi stops at it.
   - `--env` and `--header` without a name aren't shown again when they're wrong, as they may hold a key.
   - `-l` for the project's file isn't there yet: serum doesn't read that file.
+- 2027-01-01, the log of MCP servers: `packages/mcp/log.blood`, from `log.ts` in pi's `extensions/mcp`. The lines are the
+  same, apart from these differences:
+  - Serum adds lines of its own, from a logger called `serum`: why a server couldn't connect, a tool it had to leave out,
+    a list of tools it couldn't get again, a message that was too long.
+  - Control characters are spelled out (`\x1b`), so that looking at the log doesn't change the terminal.
+  - Only its owner can read the file.

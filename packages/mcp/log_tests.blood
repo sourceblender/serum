@@ -1,0 +1,123 @@
+namespace serum.mcp
+
+test "mcp log: what a server sends becomes a line" {
+    for (params, want) in [
+        (r#"{"level":"warning","logger":"db","data":"slow"}"#, "warning db: slow"),
+        (r#"{"data":{"b":1,"a":[true,null]}}"#, r#"info {"b":1,"a":[true,null]}"#),
+        (r#"{"level":"error","logger":"","data":"one\r\ntwo\nthree"}"#, "error one\n    two\n    three"),
+        (r#"{"level":3}"#, "info "),
+        ("\"just text\"", "info just text"),
+        ("[1]", "info [1]"),
+        ("not json", "info not json"),
+        // Nothing in it may change the terminal it is looked at in, or pass for a line of its own.
+        (r#"{"level":"a\nb","logger":"x\u001b[2J","data":"\u001b]0;hi\u0007\t\rü\u009b1m"}"#, "a\n    b x\\x1b[2J: \\x1b]0;hi\\x07\t\\x0dü\\x9b1m"),
+    ] {
+        std.test.assert_eq_str(params, log_line("docs", params, 1_798_763_400_007), "2027-01-01T00:30:00.007Z [docs] $want\n")
+    }
+}
+
+test "mcp log: the file moves aside when it's long, and only its owner can read it" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-log")?
+        defer { let _ = try home.close() }
+        let path = std.path.join(home.path(), "new/mcp.log")
+        provide { Log.File(path) } {
+            Log.write("a", "{\"data\":\"one\"}")
+            Log.write("b", "{\"data\":\"two\"}")
+            let text = std.sys.Fs.read_text(path)?
+            assert text.lines().len() == 2 && text.contains(" [a] info one\n") && text.ends_with(" [b] info two\n")
+            assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+
+            std.sys.Fs.write(path, Vec.filled(LONGEST_LOG, 'x'))?
+            Log.write("a", "{\"data\":\"still fits\"}")
+            assert !std.sys.Fs.exists("$path.1")?
+            Log.write("a", "{\"data\":\"starts anew\"}")
+            assert std.sys.Fs.read_text(path)?.ends_with("[a] info starts anew\n") && std.sys.Fs.stat(path)?.len < 100
+            assert std.sys.Fs.read_text("$path.1")?.ends_with("[a] info still fits\n")
+        }
+        // A log that can't be written stops nobody.
+        provide { Log.File(std.path.join(path, "file/mcp.log")) } { Log.write("a", "{}") }
+        provide { Log.File("") } { Log.write("a", "{}") }
+    }
+}
+
+/// What the log at `path` says, without the times.
+fn logged(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    std.text.join(text.lines().map { line => if line.starts_with("20") { line[25..].clone() } else { line.clone() } }, "|")
+}
+
+test "mcp log: a server that ends while it starts has still said why" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-log")?
+        defer { let _ = try home.close() }
+        let path = std.path.join(home.path(), "mcp.log")
+        let servers = Servers {}
+        read_servers(r#"{"mcpServers":{
+            "gone":{"command":"/bin/sh","args":["-c","read -r line; echo '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"level\":\"critical\",\"logger\":\"db\",\"data\":\"no database\"}}'"]},
+            "off":{"command":"/bin/sh","enabled":false}
+        }}"#, "mcp.json", false, mut servers)
+        provide { Log.File(path) } {
+            provide { Fleet.Live(Plan { servers: servers.all.clone() }) } { Fleet.connect(.None) }
+        }
+        std.test.assert_eq_str("", logged(path), "[gone] critical db: no database|[gone] error serum: MCP server \"gone\" failed to connect: the server ended")
+    }
+}
+
+/// Gives each line to `lines`, so that a test can read what was said.
+layer Log.Told(lines: std.sync.Channel<str>): Log {
+    fn write(server: str, params: str) {
+        let _ = lines.try_send("$server $params")
+    }
+}
+
+/// Says too much when it starts, and has its tools listed only once.
+const FAILING: str = r#"
+n=0
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) head -c 17000000 /dev/zero | tr '\0' x; echo; say "$hello" ;;
+    *'"tools/list"'*)
+      n=$((n+1))
+      if [ $n = 1 ]; then
+        say '{"tools":[{"name":"t","inputSchema":{}}]}'
+        echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
+      else
+        echo '{"jsonrpc":"2.0","id":'$id',"error":{"code":-32000,"message":"no more"}}'
+      fi ;;
+  esac
+done
+"#
+
+fn until_told(lines: std.sync.Channel<str>, mut told: Vec<str>, count: u64) needs { std.sys.Clock } {
+    let patience = std.sys.Clock.now() + 4_000_000_000
+    while told.len() < count && std.sys.Clock.now() < patience {
+        if lines.try_recv() is .Ok(line) { told.push(line) } else { std.sys.Clock.sleep(std.time.millis(5)) }
+    }
+}
+
+test "mcp log: what goes wrong later is there too, and a stop isn't trouble" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+        let lines: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        let told: Vec<str> = []
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let plan = Plan { servers: [program("s", FAILING, "/dev/null")], environment: [("PATH", "/usr/bin:/bin")] }
+        provide { Log.Told(lines) } {
+            provide { Fleet.Live(plan.clone()) } {
+                Fleet.connect(.None)
+                scope {
+                    let token = stop.token()
+                    let following = fork { Fleet.follow(token) }
+                    until_told(lines, mut told, 2)
+                    stop.cancel()
+                    following.join_ok()
+                }
+            }
+            provide { Fleet.Live(plan) } { Fleet.connect(.Some(stop.token())) }
+        }
+        for line in std.sync.Channel.into_vec(move lines) { told.push(line.clone()) }
+        std.test.assert_eq_str("", std.text.join(told, "\n"), r#"s {"level":"error","logger":"serum","data":"a message was too long and was dropped"}
+s {"level":"error","logger":"serum","data":"Failed to refresh tools: no more"}"#)
+    }
+}
