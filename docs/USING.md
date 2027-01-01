@@ -141,6 +141,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `defaultProvider`, `defaultModel` | the model a new conversation starts with. both or neither. `--model` and `LITELLM_MODEL` go first | the first provider you have a key for |
 | `defaultThinkingLevel` | how hard a model thinks, if it's known to think | `medium` |
 | `modelThinkingLevels` | the same for one model, by `provider/id` | none |
+| `thinkingBudgets.minimal`, `.low`, `.medium`, `.high` | how many tokens a model may think with at that level, if its API takes a number. `high` is also for the levels above it. at least 1024 tokens stay free for the answer | 1024, 2048, 8192 and 16384. Gemini 2.5 has its own |
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
 | `shellPath` | the shell for commands | `/bin/bash` |
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |

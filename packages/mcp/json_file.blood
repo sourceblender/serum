@@ -1,14 +1,16 @@
-/// A file of secrets: JSON that only its owner can read, and that one Serum at a time writes. The logins of MCP servers
-/// and the keys of model providers are in such files (pi `core/auth-storage.ts`).
+/// A file with one JSON object that one Serum at a time writes. The logins of MCP servers and the keys of model providers
+/// are in such files, which only their owner can read (pi `core/auth-storage.ts`), and so are the user's settings.
 namespace serum.mcp
 
 /// How long to wait for another Serum that writes the file.
 const WRITE_WAIT_MS: i64 = 5_000
 
-pub struct SecretFile {
+pub struct JsonFile {
     pub path: str,
     /// What is in it, for messages.
     pub what: str,
+    /// Only its owner may read it. Any other file stays as open as it is.
+    pub is_secret: bool = true,
 }
 
 /// The file can't be read or written.
@@ -17,7 +19,7 @@ pub struct LoginTrouble {
 }
 
 /// Sets what `key` stands for, or removes it. Nobody else writes in between. Gives back whether it was there.
-pub fn SecretFile.set(file: SecretFile, key: str, value: Option<std.json.Value>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
+pub fn JsonFile.set(file: JsonFile, key: str, value: Option<std.json.Value>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
     let held = file.hold()?
     defer held.release()
     let all = file.read()?
@@ -28,7 +30,7 @@ pub fn SecretFile.set(file: SecretFile, key: str, value: Option<std.json.Value>)
     was_there
 }
 
-fn SecretFile.hold(file: SecretFile) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs } fails { LoginTrouble } {
+fn JsonFile.hold(file: JsonFile) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs } fails { LoginTrouble } {
     lock_within(file.path, WRITE_WAIT_MS, file.what)?
 }
 
@@ -45,7 +47,7 @@ fn lock_within(path: str, wait_ms: i64, what: str) -> std.sys.Fs.Lock needs { st
 
 /// A file that is there but makes no sense is never taken for an empty one: writing would lose everything in it.
 /// `Null` stands for an empty file.
-pub fn SecretFile.read(file: SecretFile) -> std.json.Value needs { std.sys.Fs } fails { LoginTrouble } {
+pub fn JsonFile.read(file: JsonFile) -> std.json.Value needs { std.sys.Fs } fails { LoginTrouble } {
     let path = file.path
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { kind, .. } => {
@@ -56,27 +58,36 @@ pub fn SecretFile.read(file: SecretFile) -> std.json.Value needs { std.sys.Fs } 
         }
         std.Malformed { .. } => fail LoginTrouble { why: "$path isn't text" }
     }
-    if text.trim().is_empty() {
+    // Some editors put a mark before the text.
+    let plain = if text.starts_with("\u{feff}") { text[3..] } else { text[0..] }
+    if plain.trim().is_empty() {
         return std.json.Value.Null
     }
-    let all = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail LoginTrouble { why: "$path isn't valid JSON" } }
+    let all = std.json.Value.parse(plain) catch { std.json.Bad { .. } => fail LoginTrouble { why: "$path isn't valid JSON" } }
     if all.kind() != std.json.Kind.Object {
         fail LoginTrouble { why: "$path doesn't hold an object" }
     }
     all
 }
 
-/// Writes beside the file first, readable by nobody else from the start, so a crash leaves the old one whole.
-fn SecretFile.write(file: SecretFile, all: std.json.Value) needs { std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
+/// Writes beside the file first, so a crash leaves the old one whole. A secret is never readable by others, not even then.
+fn JsonFile.write(file: JsonFile, all: std.json.Value) needs { std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
     let path = file.path
     let text = std.json.format_pretty(all.encode()) catch { std.json.Bad { .. } => fail LoginTrouble { why: "can't write $path" } }
     let id = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => fail LoginTrouble { why: "can't write $path: there are no random numbers" } }
-    let beside = "$path.${std.enc.hex_str(id)}"
+    // A link stays one: what it leads to is replaced, or made.
+    let target = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => fail LoginTrouble { why: "can't write $path" } }
+    let beside = "$target.${std.enc.hex_str(id)}"
     try {
-        // A link stays one: what it leads to is replaced.
-        let target = if std.sys.Fs.exists(path)? { std.sys.Fs.resolve(path)? } else { path }
-        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(beside), std.sys.OpenHow.CreateNew, 0o600)?
-        let written: std.Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, std.bytes.of_str("$text\n"))
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(beside), std.sys.OpenHow.CreateNew, if file.is_secret { 0o600 } else { 0o644 })?
+        let written: std.Result<(), std.sys.IoError> = try {
+            // A mode of 0 is a file system that has none.
+            let mode: u16 = if !file.is_secret && std.sys.Fs.exists(target)? { std.sys.Fs.stat(target)?.mode } else { 0 }
+            if mode != 0 {
+                std.sys.set_file_mode(fd, mode.to_u32() & 0o777)?
+            }
+            std.sys.Fs.write_all(fd, std.bytes.of_str("$text\n"))?
+        }
         std.sys.Fs.close_quiet(move fd)
         written?
         std.sys.Fs.rename(beside, target)?
