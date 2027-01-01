@@ -2,6 +2,7 @@
 namespace serum
 
 struct ScopeScreen {
+    keys: EditorBindings,
     names: Vec<str>,
     enabled: Option<Vec<str>>,
     visible: Vec<u64> = [],
@@ -36,8 +37,9 @@ fn scope_after_picker(before: Vec<ScopedModel>, selected: Vec<str>, available: V
     chosen
 }
 
-fn scope_screen(names: Vec<str>, enabled: Option<Vec<str>>) -> ScopeScreen {
-    let screen = ScopeScreen { names: names.clone(), enabled: enabled.clone() }
+fn scope_screen(names: Vec<str>, enabled: Option<Vec<str>>, bindings: EditorBindings = EditorBindings {}) -> ScopeScreen {
+    let keys = if bindings.actions.is_empty() { EditorBindings.parse("", "{}") } else { bindings.clone() }
+    let screen = ScopeScreen { keys, names: names.clone(), enabled: enabled.clone() }
     screen.search()
     screen
 }
@@ -89,18 +91,19 @@ fn ScopeScreen.toggle_provider(mut screen: ScopeScreen, name: str) {
     }
 }
 
-fn ScopeScreen.reorder(mut screen: ScopeScreen, name: str, up: bool) {
-    let .Some(enabled) = screen.enabled.clone() else { return }
+fn ScopeScreen.reorder(mut screen: ScopeScreen, name: str, up: bool) -> bool {
+    let .Some(enabled) = screen.enabled.clone() else { return false }
     let at: Option<u64> = .None
     for i in 0..enabled.len() { if enabled[i] == name { at = .Some(i) } }
-    let .Some(i) = at else { return }
-    if up && i == 0 || !up && i + 1 >= enabled.len() { return }
+    let .Some(i) = at else { return false }
+    if up && i == 0 || !up && i + 1 >= enabled.len() { return false }
     let next = if up { i - 1 } else { i + 1 }
     let result = enabled.clone()
     let other = result[next].clone()
     result[next] = result[i].clone()
     result[i] = other
     screen.enabled = .Some(result)
+    true
 }
 
 fn ScopeScreen.enable_visible(mut screen: ScopeScreen) {
@@ -125,7 +128,8 @@ fn draw_scope(mut screen: ScopeScreen, notice: str, mut view: tui.View<ChatEvent
     let end = std.num.min<u64>(screen.visible.len(), first + screen.rows_per_page)
     view.col(tui.Box { padding: .all(1) }) { mut body =>
         body.text("Models for Ctrl+P", .{ bold: true })
-        body.text("Session only until Ctrl+S saves", .{ dim: true })
+        let status = if screen.enabled is .Some(ids) { "${ids.len()} enabled" } else { "all enabled" }
+        body.text("Session only · $status${if screen.dirty { " (unsaved)" } else { "" }}", .{ dim: true })
         screen.mouse.search(mut body, screen.query, "Search: ")
         if screen.visible.is_empty() { body.text("No matching models", .{ dim: true }) }
         for position in first..end {
@@ -133,8 +137,9 @@ fn draw_scope(mut screen: ScopeScreen, notice: str, mut view: tui.View<ChatEvent
             let mark = if screen.is_enabled(name) { "✓" } else { " " }
             body.text_untrusted("${if position == screen.cursor { "›" } else { " " }} $mark ${terminal.sanitize_visible(name)}")
         }
-        body.text("↑↓ move · Enter toggle · Ctrl+A all · Ctrl+X clear · Ctrl+P provider", .{ dim: true })
-        body.text("Alt+↑/↓ reorder · Esc apply · Ctrl+S save", .{ dim: true })
+        let keys = screen.keys
+        body.text("${keys.hint("tui.select.up")}/${keys.hint("tui.select.down")} move · ${keys.hint("tui.select.confirm")} toggle · ${keys.hint("app.models.enableAll")} all · ${keys.hint("app.models.clearAll")} clear · ${keys.hint("app.models.toggleProvider")} provider", .{ dim: true })
+        body.text("${keys.hint("app.models.reorderUp")}/${keys.hint("app.models.reorderDown")} reorder · Esc apply · ${keys.hint("app.models.save")} save", .{ dim: true })
         if !notice.is_empty() { body.text_untrusted(notice) }
     }
 }
@@ -144,35 +149,47 @@ fn edit_scope(mut screen: ScopeScreen, event: terminal.Event, input: [u8]) -> Sc
     let size = screen.rows_per_page
     let first = (screen.cursor / size) * size
     let clicked = screen.mouse.click(event, mut screen.cursor, PickerRows { top: 4, first, size, count: screen.visible.len() })
+    if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .Stay }
+    // Follow Pi scoped-models-selector and pi-blood model_picker action priority.
+    let keys = screen.keys
+    let count = screen.visible.len()
     let selected = screen.current()
-    let reordered = false
-    if tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) {
-        return if screen.dirty { ScopeAction.Apply { ids: screen.enabled.clone(), save: false } } else { .Close }
+    let up = keys.matches("tui.select.up", event)
+    if up || keys.matches("tui.select.down", event) {
+        if count > 0 { screen.cursor = (screen.cursor + if up { count - 1 } else { 1 }) % count }
+        return .Stay
     }
-    if tui.matches_chord(tui.chord('s', terminal.MOD_CTRL), event) {
+    if keys.matches("tui.select.pageUp", event) {
+        screen.cursor -= std.num.min(screen.cursor, size)
+        return .Stay
+    }
+    if keys.matches("tui.select.pageDown", event) {
+        if count > 0 { screen.cursor = std.num.min(count - 1, screen.cursor + size) }
+        return .Stay
+    }
+    let earlier = keys.matches("app.models.reorderUp", event)
+    if earlier || keys.matches("app.models.reorderDown", event) {
+        let .Some(name) = selected else { return .Stay }
+        if !screen.reorder(name, earlier) { return .Stay }
+        // Pi moves one visible row even when the model crossed a filtered sibling.
+        if earlier { screen.cursor -= std.num.min<u64>(1, screen.cursor) }
+        else { screen.cursor += 1 }
+    } else if clicked || keys.matches("tui.select.confirm", event) {
+        let .Some(name) = selected else { return .Stay }
+        screen.toggle(name)
+    } else if keys.matches("app.models.enableAll", event) { screen.enable_visible() }
+    else if keys.matches("app.models.clearAll", event) { screen.clear_visible() }
+    else if keys.matches("app.models.toggleProvider", event) {
+        let .Some(name) = selected else { return .Stay }
+        screen.toggle_provider(name)
+    } else if keys.matches("app.models.save", event) {
         return ScopeAction.Apply { ids: screen.enabled.clone(), save: true }
-    }
-    if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
-        if screen.query.text().is_empty() { return if screen.dirty { ScopeAction.Apply { ids: screen.enabled.clone(), save: false } } else { .Close } }
+    } else if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) && !screen.query.is_empty() {
         screen.query.clear()
         screen.search()
         return .Stay
-    }
-    if tui.matches_chord(tui.chord('a', terminal.MOD_CTRL), event) { screen.enable_visible(); reordered = true }
-    else if tui.matches_chord(tui.chord('x', terminal.MOD_CTRL), event) { screen.clear_visible(); reordered = true }
-    else if tui.matches_chord(tui.chord('p', terminal.MOD_CTRL), event) {
-        if screen.current() is .Some(name) { screen.toggle_provider(name); reordered = true }
-    } else if tui.matches_chord(tui.chord(terminal.KEY_UP, terminal.MOD_ALT), event) {
-        if screen.current() is .Some(name) { screen.reorder(name, true); reordered = true }
-    } else if tui.matches_chord(tui.chord(terminal.KEY_DOWN, terminal.MOD_ALT), event) {
-        if screen.current() is .Some(name) { screen.reorder(name, false); reordered = true }
-    }
-    else if tui.matches_chord(tui.chord(terminal.KEY_UP, 0), event) {
-        if screen.cursor > 0 { screen.cursor -= 1 }
-    } else if tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), event) {
-        if screen.cursor + 1 < screen.visible.len() { screen.cursor += 1 }
-    } else if clicked || tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
-        if screen.current() is .Some(name) { screen.toggle(name); reordered = true }
+    } else if tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) || tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
+        return if screen.dirty { ScopeAction.Apply { ids: screen.enabled.clone(), save: false } } else { .Close }
     } else {
         let before = screen.query.text()
         let _ = tree_input(mut screen.query, event, input)
@@ -180,15 +197,16 @@ fn edit_scope(mut screen: ScopeScreen, event: terminal.Event, input: [u8]) -> Sc
         let search = raw.replace("\n", " ")
         if search != raw { screen.query.set_text(search.clone()) }
         if search != before { screen.search() }
+        return .Stay
     }
-    // Toggling or moving a model can change the enabled-first order.
-    if reordered {
-        screen.dirty = true
-        screen.search()
-        if selected is .Some(name) {
-            for at in 0..screen.visible.len() {
-                if screen.names[screen.visible[at]] == name { screen.cursor = at }
-            }
+    // Keyboard actions keep the resulting row. Mouse clicks follow the model.
+    let row = screen.cursor
+    screen.dirty = true
+    screen.search()
+    if !screen.visible.is_empty() { screen.cursor = std.num.min(row, screen.visible.len() - 1) }
+    if clicked && selected is .Some(name) {
+        for at in 0..screen.visible.len() {
+            if screen.names[screen.visible[at]] == name { screen.cursor = at; break }
         }
     }
     .Stay

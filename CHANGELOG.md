@@ -14,6 +14,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
+- An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
@@ -27,6 +28,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions load from `~/.serum/agent/extensions`, a trusted project's `.serum/extensions`, and `extensions` in settings.
   `-e` takes folders too, and `-ne` leaves the others out.
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Remap or disable `/scoped-models` shortcuts in `keybindings.json`. The picker shows active shortcuts,
+  supports page navigation and keeps the cursor on the same row after a keyboard toggle.
 - Scroll and click rows in `/resume`, `/tree` and `/scoped-models`. Click in picker and transcript searches to edit the query.
 - Start a prompt in the chat with `!` to run a shell command yourself, or with `!!` when the model shouldn't hear of it.
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
@@ -44,6 +47,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   or press Ctrl+End to follow new output, even after resizing.
   The first click on an auto-hidden track reveals it without scrolling.
   Set `fullscreenScrollbar` to `auto`, `always` or `hidden`.
+- Every reply of a model says how long it took (`durationMs`), in `--mode json`, over RPC and in the session's file.
 - `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
   choosing the model and how hard it thinks, summing up, retries, and shell commands of your own. It opens without a model too.
 

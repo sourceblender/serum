@@ -397,6 +397,25 @@ pi.registerProvider("studio", {
 
 `options` has the key, the headers and a `signal`. scripts and `ctx.modelRegistry` use these models like any other.
 
+when finding the key takes code of its own, hand over a complete provider. `createProvider` makes one:
+
+```ts
+import { createProvider } from "@earendil-works/pi-ai";
+
+pi.registerProvider(createProvider({
+  id: "house", name: "House", baseUrl: "https://models.example.com", models: [/* as above, each with its `provider` */],
+  auth: { apiKey: { name: "House", async resolve({ ctx, credential }) {
+    const key = credential?.key ?? (await ctx.env("HOUSE_KEY"));
+    return key ? { auth: { apiKey: key, headers: { "X-Team": "blue" } } } : undefined;  // undefined: no key, not available
+  } } },
+  api: { "house-api": { stream, streamSimple } },
+}));
+```
+
+- `credential` is what you saved for it, or its `apiKey` in `models.json`. `envApiKeyAuth("House", ["HOUSE_KEY"])` does the usual.
+- `resolve` may also give a `baseUrl`, and an `env` for your code. `auth.oauth` is its own sign-in.
+- names, addresses, headers and models in `models.json` still go over it.
+
 ### llama.cpp
 
 a [llama.cpp](https://github.com/ggml-org/llama.cpp) server in router mode knows its own models, so there's nothing
