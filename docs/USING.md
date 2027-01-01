@@ -479,6 +479,10 @@ pi.registerCommand("review", {
 `ctx.sessionManager` reads the conversation, and `pi.appendEntry("my-notes", { any: "data" })` keeps something in it that
 the model doesn't see. it's still there when you go on with the conversation later.
 
+does a tool of yours ask a model? return what that took as `usage`, next to `content`. `pi.appendUsage({ kind: "subagent",
+provider, model, usage })` is for what isn't part of a tool's result, such as an agent with a session of its own. both
+count in the session's totals.
+
 `pi.sendMessage({ customType: "my-tool", content: "the build is red", display: true })` is for what the model should
 see. add `{ triggerTurn: true }` to have it answered.
 
