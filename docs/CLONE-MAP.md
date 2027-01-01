@@ -1401,6 +1401,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the reply to `abort_retry` comes before `auto_retry_end`, not after. The wait is over within 50 ms.
   - Not there yet: while Serum sums up the conversation, or waits before it asks again, a request is answered when that's over, so
     `isCompacting` is always `false`. In pi it's answered at once.
+  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
+    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
+- 2027-01-01 · `packages/serum/rpc_sessions.blood`, and `run_rpc` in `packages/serum/rpc.blood`, **changing to another session over RPC**
+  (`new_session`, `switch_session`, `fork` and `clone`, with the events `session_before_switch` and `session_before_fork`), from pi's
+  `core/agent-session-runtime.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 24 conversations: first
+  thing and later, twice, with a parent, while the model answers, during a tool, beside a command and a shell command, with messages
+  that wait, kept by an extension, with changed settings, to the same file, to broken and missing ones, with settings that
+  make no sense any more, back to the first message, and without saving. What the client and extensions hear, and what the files have, is the same but for what follows.
+  - Different: when the other session can't be opened, the client is back in the one before in both. Extensions begin anew there, with
+    `session_start` and its reason `resume`. In pi theirs is over by then, so their handlers fail from there on.
+  - Different: what a client asks before the reply to these is for the session it comes to. Pi takes it in the old one and then stops it.
+  - Different: `parentSession`, `sessionPath` and `entryId` have to be text, which is checked before extensions are asked. Pi asks
+    them first, and then takes any `parentSession` or fails with an error of JavaScript.
+  - Different: a file that can't be read, or isn't a session, is refused in our words.
+  - Different: without a file, `session_start` has no `previousSessionFile`. In pi it has one that is `undefined`.
+  - Not there yet: `/new`, `/fork` and `/clone` in `serum chat`, and the same for commands of extensions.
 - 2027-01-01 · `packages/serum/rpc_bash.blood`, `packages/serum/tools/user_shell.blood` and `user_bash` in
   `packages/extensions/runtime.blood`, **shell commands of the user** (`bash` and `abort_bash` over RPC, and the event `user_bash`), from
   pi's `core/bash-executor.ts`, `core/agent-session.ts`, `core/extensions/runner.ts`, `utils/ansi.ts`, `utils/shell.ts` and
@@ -1447,6 +1463,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: when the client hangs up, Serum still finishes the answer and the commands that can go on. One that nothing can wake
     is ended, with a message. pi leaves all of them.
   - In `serum run` and the chat, commands still run one at a time.
+- 2027-01-01 · **events and the queue, compared again**: 22 conversations over RPC with pi 1.12.0 about partial results, entries,
+  summaries that are retried, stopped or fail, request ids, messages that extensions queue, and a client that hangs up. They agree but
+  for what's listed elsewhere here, and these:
+  - Different: a provider's error reads `HTTP 503 from the provider: no`, and in pi `503 no`.
+  - Different: the cost of a summary has no `totalFromProvider` when it's false.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **an extension has the conversation summed up**
   (`ctx.compact`), from pi's `compact` in `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 over RPC in 14 cases: what the
   extension hears and in which order, the entries of the session and the number of requests. In a command that waits for it, one that

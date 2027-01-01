@@ -959,6 +959,20 @@ it's long and a file with the rest, and the exit code. the model sees the comman
 `set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
 chose it.
 
+these change to another session, in the same `serum rpc`:
+
+| `type` | where you are then |
+| --- | --- |
+| `new_session` | in an empty one. `"parentSession": "<file>"` notes where it came from |
+| `switch_session` | in the one that `"sessionPath": "<file>"` names, and in its folder. a file that isn't there yet begins one |
+| `fork` | in a copy up to just before something you said. `"entryId"` is from `get_fork_messages`, and the reply has the `text` |
+| `clone` | in a copy of all of it |
+
+what goes on is stopped first: the answer, what waits, and your shell commands. the reply says `"cancelled": true` when an extension
+keeps you where you are. settings are read again, and the model is the one you started with, or the session's own. requests that
+you send before the reply are for the session you come to. when it can't be opened, the reply is an error and you're back in the
+one before, where extensions begin again.
+
 `compact` sums up the conversation when you say so, with `customInstructions` if you like. the reply has the summary and how many
 tokens there were and are. what goes on is stopped first, what waits keeps waiting, and a `prompt` is refused until it's over.
 `abort` stops it.
