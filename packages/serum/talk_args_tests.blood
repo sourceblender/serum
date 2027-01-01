@@ -1,0 +1,89 @@
+/// serum — what the command line says means the same for a prompt, the chat and RPC.
+namespace serum
+
+const EVERY_OPTION: str = "--model m --provider p --api-base http://a --api-key k --thinking high -t +grep,-bash -xt ls -nt -nbt -c --session s --session-id i --fork f --session-dir d --no-session -n name -e one.ts -e two.ts --models x,y:low --no-mcp --skill sk -ns --prompt-template t -np --system-prompt sys --append-system-prompt more --append-system-prompt yet -nc --allow-http --allow-private"
+
+/// All that `options` says, in the order of `EVERY_OPTION`.
+fn all_of(options: RunOptions) -> str {
+    let (llm, tools, session, files) = (options.overrides.clone(), options.tool_selection.clone(), options.session.clone(), options.resources.clone())
+    let said = [
+        llm.model.clone(), options.provider.clone(), llm.api_base.clone(), llm.api_key.clone(), options.thinking.clone(),
+        (tools.tools.clone() ?? "-"), tools.exclude.clone(), "${tools.no_tools}", "${tools.no_builtin_tools}",
+        "${session.continue_last}", (session.open.clone() ?? "-"), (session.id.clone() ?? "-"), (session.fork.clone() ?? "-"), (session.folder.clone() ?? "-"), "${session.unsaved}", (session.name.clone() ?? "-"),
+        std.text.join(options.extensions, "+"), (options.models.clone() ?? "-"), "${options.no_mcp}",
+        std.text.join(files.skills, "+"), "${files.no_skills}", std.text.join(files.prompts, "+"), "${files.no_prompts}",
+        files.system_prompt.clone(), std.text.join(files.append_system_prompt, "+"), "${files.no_context_files}",
+        "${llm.allow_http}", "${llm.allow_private_ips}",
+    ].to_vec()
+    std.text.join(said, " ")
+}
+
+fn options_after(command: str, line: str) -> RunOptions fails { cli.Usage } {
+    let args = [command.clone()].to_vec()
+    args.append_cloned(line.split(" ").filter { one => !one.is_empty() })
+    match parse_command(args)? {
+        Command.Run(run) => run.options(),
+        Command.Chat(chat) => chat.options(),
+        Command.Rpc(rpc) => rpc.options(),
+        _ => RunOptions {},
+    }
+}
+
+test "options: a prompt, the chat and RPC take the same ones" {
+    for command in ["run", "chat", "rpc"] {
+        let prompt = if command == "run" { "hi " } else { "" }
+        let all = "m p http://a k high +grep,-bash ls true true true s i f d true name one.ts+two.ts x,y:low true sk true t true sys more+yet true true true"
+        std.test.assert_eq_str(command, all_of(options_after(command, "$prompt$EVERY_OPTION")?), all)
+        // Those that were not given change nothing.
+        let none = "     -  false false false - - - - false -  - false  false  false   false false false"
+        std.test.assert_eq_str("$command without any", all_of(options_after(command, prompt)?), none)
+    }
+}
+
+test "options: another session of the chat keeps them, but not the ones about the session" {
+    let args = ["chat", "first prompt"].to_vec()
+    args.append_cloned(EVERY_OPTION.split(" "))
+    let Command.Chat(chat) = parse_command(args)? else { assert false; return }
+    let next = chat.for_session("other.jsonl")
+    assert next.prompt.is_empty()
+    std.test.assert_eq_str("next", all_of(next.options()), "m p http://a k high +grep,-bash ls true true false other.jsonl - - d false - one.ts+two.ts x,y:low true sk true t true sys more+yet true true true")
+}
+
+/// What `serum rpc` answers, says besides and returns, with the extension `noisy.ts` at hand. It says when it's loaded.
+fn rpc_run(args: TalkArgs, lines: Vec<str>) -> (str, str, u8, Vec<serum.ai.WireRequest>) needs { RpcInput, serum.extensions.Engine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.write_text("noisy.ts", r#"export default function (pi) { console.error("loaded"); pi.on("session_start", () => console.error("started")); }"#)?
+    let script = serum.ai.wire_script_turns([canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    let (out, told, code) = provide { std.sys.Signals.Test } { provide { serum.ai.Wire.Canned(script.share()), Fetch.BothLists, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        std.sys.Stdio.Capture.feed_text("${std.text.join(lines, "\n")}\n")
+        let code = run_rpc(args)?
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), code)
+    } }
+    (out, told, code, script.with_mutex { state => state.requests.clone() })
+}
+
+const HI: str = r#"{"type":"prompt","message":"hi"}"#
+
+test "RPC: the command line chooses the model, its key, the tools and the system prompt" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test } {
+        let args = TalkArgs { model: "groq/b", api_key: "mine", tools: .Some("read"), system_prompt: "Only this.", extension: ["noisy.ts"], no_session: true, no_mcp: true }
+        let (out, told, code, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured, std.sys.Process.Test, serum.extensions.Engine.QuickJs } { rpc_run(args, [HI])? }
+        assert code == 0 && sent.len() == 1
+        std.test.assert_eq_str("told", told, "loaded\nstarted\n")
+        assert out.contains(r#""disposition":"started""#)
+        assert sent[0].api_key == "mine" && sent[0].url.contains("api.groq.com")
+        assert sent[0].body.contains("Only this.") && sent[0].body.contains(r#""name":"read""#) && !sent[0].body.contains(r#""name":"bash""#)
+    } }
+}
+
+test "RPC: extensions are loaded once, and one that can't be ends it before there is a session" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test } {
+        // Nobody has a key, so no conversation starts.
+        let (out, told, code, _) = provide { std.sys.Stdio.Capture, RpcInput.Captured, std.sys.Process.Test, serum.extensions.Engine.QuickJs } { rpc_run(TalkArgs { extension: ["noisy.ts"], no_mcp: true }, [HI, HI, HI])? }
+        assert code == 0 && out.lines().len() == 3 && !out.contains(r#""success":true"#)
+        std.test.assert_eq_str("told", told, "loaded\n")
+        let (nothing, why, failed, _) = provide { std.sys.Stdio.Capture, RpcInput.Captured, std.sys.Process.Test, serum.extensions.Engine.QuickJs } { rpc_run(TalkArgs { extension: ["gone.ts"], session_id: .Some("never"), no_mcp: true }, [HI])? }
+        assert failed == 1 && nothing.is_empty()
+        assert why.starts_with("serum: Failed to load extension") && why.ends_with("gone.ts\": can't read the file\n")
+    } }
+}

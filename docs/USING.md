@@ -78,11 +78,14 @@ Send `/resume` to search this folder's saved conversations. Use the arrow keys
 to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
-The model comes from `LITELLM_MODEL` or the provider default. Between answers,
+
+The chat takes the same options as `serum run`, such as `--model`, `--thinking`, `--tools`, `--skill` or
+`--system-prompt`. They hold until you close it, also when you open another session. `serum rpc` takes them too.
+
+The model comes from `--model`, `LITELLM_MODEL` or the provider default. Between answers,
 send `/model provider/id` to switch models in the same conversation. A thinking
 level can follow the ID, for example `/model groq/gpt-oss:high`. Run
-`serum --list-models` to see the models your configured providers list. The
-tool selection flags are available in `serum run`.
+`serum --list-models` to see the models your configured providers list.
 
 ### branch a conversation
 
