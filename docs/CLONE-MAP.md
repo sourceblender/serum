@@ -1155,3 +1155,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
   that changes, one that is replaced and one whose tools change, and after a command changed its parts.
   - Different: the parts don't list `powershell`, which Serum doesn't have, and they name `SERUM_*` variables.
+- 2027-01-01 · `packages/serum/leaving.blood`, **extensions hear of moves in the tree**: `session_before_tree` and `session_tree`, from pi's
+  `navigateTree` in `core/agent-session.ts` and `collectEntriesForBranchSummary` in `core/compaction/branch-summarization.ts` at
+  `65caf26a5a`. Twelve moves (without a summary, with the model's, with an extension's, to the first question, cancelled, with a
+  handler that throws, with other instructions, with labels) told an extension the same in pi 1.12.0 and Serum, left the same
+  conversation and asked the model the same.
+  - Not there yet: a reply that `session_tree` asks for starts with your next prompt, and `ctx.navigateTree()`.
