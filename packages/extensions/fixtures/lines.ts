@@ -1,5 +1,5 @@
 // Draws random texts with pi's components. `test_data/pi_tui.txt` is what pi 1.12.0 makes of them.
-import { Text, visibleWidth, Markdown, truncateToWidth, wrapTextWithAnsi, Input, SelectList } from "@earendil-works/pi-tui";
+import { Text, visibleWidth, Markdown, truncateToWidth, wrapTextWithAnsi, Input, SelectList, setCapabilities } from "@earendil-works/pi-tui";
 import { getMarkdownTheme, getSelectListTheme, highlightCode } from "@earendil-works/pi-coding-agent";
 export default function () {
 	const pool = ["a", "hello", "world", " ", "  ", "\t", "\n", "漢字", "かな", "한글", "é", "e\u0301", "👨‍👩‍👧", "👍🏽", "🇩🇪", "❤️", "❤", "\x1b[31m", "\x1b[0m", "\x1b[1m", "\x1b]8;;http://x.y\x07", "\x1b]8;;\x07", "**", "`", "- ", "# ", "|", "---", "> ", "1. ", "```\n", "ที่นี่", "किताब", "नमस्ते", "\u200b", "①", "…", "—", "[a](http://b.c)", "averyveryverylongwordindeed", "\ud800", "ﷺ"];
@@ -8,6 +8,8 @@ export default function () {
 	const lines: string[] = [], put = (...all: unknown[]) => lines.push(JSON.stringify(all));
 	const theme = getMarkdownTheme();
 	for (let i = 0; i < 90; i++) {
+		// Terminals with links that can be clicked, and those without, wherever this runs.
+		setCapabilities({ images: null, trueColor: true, hyperlinks: i % 2 === 0 });
 		const s = some(14), w = 2 + rnd(40);
 		put(s, w, visibleWidth(s), truncateToWidth(s, w), truncateToWidth(s, w, "…", true), wrapTextWithAnsi(s, w));
 		put(new Text(s, rnd(3), rnd(2)).render(w + 6), new Markdown(s, rnd(2), 0, theme).render(w + 10));
