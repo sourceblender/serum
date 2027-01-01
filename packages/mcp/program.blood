@@ -1,0 +1,175 @@
+/// A server that runs as a program of this machine: started, written to, read line by line and stopped
+/// (pi `mcp/src/transports/stdio.ts` and `lines.ts`). What the lines mean is the client's business.
+namespace serum.mcp
+
+/// How long a server has to end by itself once its input is closed.
+const GOODBYE_NS: u64 = 500_000_000
+/// How long it has after that, once it was told to stop.
+const STOP_NS: u64 = 2_000_000_000
+/// How much of what it writes to stderr is kept.
+const KEPT_ERRORS: u64 = 64 * 1024
+const CHUNK_ROUNDS: u64 = 64
+
+/// A running server. It and everything it starts are a group of their own, so a wrapper like `npx` doesn't
+/// leave the real server behind.
+pub linear struct Program {
+    child: std.sys.IoChild,
+    group: u64,
+    framer: mcp.LineFramer,
+    unread: std.bytes.Bytes,
+    read_to: u64 = 0,
+    line: std.bytes.Bytes,
+    errors: std.bytes.Bytes,
+    has_ended: bool = false,
+}
+
+pub struct NotStarted {
+    pub why: str,
+}
+
+/// What came of waiting for a line.
+pub enum Heard {
+    Line { bytes: std.bytes.Bytes },
+    /// A line longer than allowed. It was dropped, and the next ones still come.
+    TooLong,
+    Nothing,
+    /// The server closed its output. Nothing comes any more.
+    End,
+}
+
+/// Starts `command`. No shell reads it. `env` is the server's whole environment, as `NAME=value`.
+pub fn start_program(command: str, args: Vec<str>, env: Vec<str>, cwd: str, longest: u64) -> Program needs { std.sys.Process } fails { NotStarted } {
+    let framer = mcp.LineFramer.new(longest) catch { e => fail NotStarted { why: "$e" } }
+    let start = std.sys.Command {
+        args: args.clone(),
+        cwd: cwd.clone(),
+        env: .Some(env.clone()),
+        ..std.sys.command(command)
+    }
+    let options = std.sys.SpawnOptions { own_group: true, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(start, options) catch {
+        std.sys.IoError { kind, .. } => fail NotStarted { why: "could not start $command: ${kind.message()}" }
+    }
+    let group = child.pid().to_u64()
+    Program {
+        child: move child,
+        group,
+        framer,
+        unread: std.bytes.Bytes.new(),
+        line: std.bytes.Bytes.new(),
+        errors: std.bytes.Bytes.new(),
+    }
+}
+
+/// Writes one message. Gives back whether the server could still take it.
+pub fn Program.send(mut p: Program, message: [u8]) -> bool {
+    let whole = std.bytes.Bytes.with_capacity(message.len() + 1)
+    whole.push_bytes(message)
+    whole.push_byte('\n')
+    let sent: Result<(), std.sys.IoError> = try p.child.write_all(whole.view_of())
+    sent.is_ok()
+}
+
+/// The next line of the server, waiting for it at most `wait_ns`.
+pub fn Program.hear(mut p: Program, wait_ns: u64) -> Heard {
+    let waited = false
+    loop {
+        let rest = p.unread.view_of()[p.read_to..].to_vec()
+        match p.framer.feed(rest.view_of(), mut p.line) {
+            .Line { consumed } => {
+                p.read_to += consumed
+                return Heard.Line { bytes: std.mem.replace(mut p.line, std.bytes.Bytes.new()) }
+            }
+            .TooLong { consumed } => {
+                p.read_to += consumed
+                p.line.clear()
+                return Heard.TooLong
+            }
+            .NeedMore => {
+                p.unread.clear()
+                p.read_to = 0
+            }
+        }
+        if p.has_ended {
+            return Heard.End
+        }
+        if waited {
+            return Heard.Nothing
+        }
+        let read: Result<u64, std.sys.IoError> = try p.child.read_stdout_within(mut p.unread, wait_ns)
+        p.keep_errors()
+        match read {
+            .Ok(count) => p.has_ended = count == 0,
+            .Err(e) => {
+                waited = e.kind == std.sys.IoKind.TimedOut
+                p.has_ended = !waited
+            }
+        }
+    }
+}
+
+/// The end of what the server wrote to stderr, for a person to read.
+pub fn Program.last_errors(mut p: Program) -> str {
+    p.keep_errors()
+    std.text.from_utf8_lossy(p.errors.view_of()).trim()
+}
+
+/// Takes what is on stderr now, so a server that says a lot there doesn't get stuck.
+fn Program.keep_errors(mut p: Program) {
+    for _ in 0..CHUNK_ROUNDS {
+        let read: Result<u64, std.sys.IoError> = try p.child.read_stderr_within(mut p.errors, 0)
+        if (read.ok() ?? 0) == 0 {
+            break
+        }
+    }
+    if p.errors.len() > KEPT_ERRORS {
+        let kept = std.bytes.Bytes.new()
+        kept.push_bytes(p.errors.view_of()[p.errors.len() - KEPT_ERRORS..])
+        p.errors = kept
+    }
+}
+
+/// Ends the server the way the protocol asks for: its input is closed, then it is told to stop, and only
+/// then is it killed. What it started gets the same, also when the server itself is already gone.
+pub fn Program.stop(move p: Program) needs { std.sys.Process } {
+    let Program { child, group, .. } = move p
+    child.close_stdin()
+    if !has_exited(mut child, GOODBYE_NS) {
+        tell_group(group, TELL_TO_STOP)
+        if !has_exited(mut child, STOP_NS) {
+            // The others were told too, and had as long.
+            child.abort()
+            return
+        }
+    }
+    tell_group(group, SEE_THEM_STOP)
+    child.abort()
+}
+
+/// Shell lines about the group `$1`. Blood signals single processes only.
+const TELL_TO_STOP: str = r#"kill -TERM -"$1" 2>/dev/null"#
+/// Waits up to two seconds, and not at all when nobody is left.
+const SEE_THEM_STOP: str = r#"exec 2>/dev/null; kill -TERM -"$1" || exit 0; i=0; while [ $i -lt 40 ] && kill -0 -"$1"; do sleep 0.05; i=$((i+1)); done"#
+
+fn tell_group(group: u64, line: str) needs { std.sys.Process } {
+    // 0 and 1 would mean Serum's own group and everything this person runs.
+    if group <= 1 {
+        return
+    }
+    let shell = std.sys.Command {
+        args: ["-c", line.clone(), "sh", "$group"].to_vec(),
+        ..std.sys.command("/bin/sh")
+    }
+    let _ = std.sys.Process.run_status(shell) catch {
+        // Without a shell they are still killed, only not as politely.
+        std.sys.IoError { .. } => return
+    }
+}
+
+fn has_exited(mut child: std.sys.IoChild, wait_ns: u64) -> bool {
+    let exit: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(wait_ns)
+    match exit {
+        .Ok(how) => how.is_some(),
+        .Err(_) => true,
+    }
+}
