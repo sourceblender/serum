@@ -51,6 +51,8 @@ pub struct RunArgs {
     pub name: Option<str>,
     @cli.Command(long: "extension", short: "e", help: "Load an extension file (may repeat)")
     pub extension: Vec<str>,
+    @cli.Command(long: "no-mcp", help: "Leave out the MCP servers of mcp.json")
+    pub no_mcp: bool,
     @cli.Command(long: "skill", help: "Load a skill file or a folder of them (may repeat)")
     pub skill: Vec<str>,
     @cli.Command(long: "no-skills", alias: "-ns", help: "Leave out the skills in your folders; --skill still loads")
@@ -84,6 +86,8 @@ pub struct RunOptions {
     pub tool_selection: ToolSelection = ToolSelection {},
     /// Extension files, from where the user is.
     pub extensions: Vec<str> = [],
+    /// Leave out the MCP servers.
+    pub no_mcp: bool = false,
     /// How often a reply that failed is asked for again.
     pub retry: serum.ai.RetryPolicy = serum.ai.RetryPolicy {},
     pub session: SessionAsk = SessionAsk {},
@@ -108,6 +112,7 @@ pub fn RunArgs.options(args: RunArgs) -> RunOptions {
             no_builtin_tools: args.no_builtin_tools,
         },
         extensions: args.extension.clone(),
+        no_mcp: args.no_mcp,
         session: SessionAsk {
             continue_last: args.continue_last,
             open: args.session.clone(),
@@ -287,7 +292,7 @@ pub fn was_aborted(events: [serum.agent.AgentEvent]) -> bool {
 /// One prompt through the loop. Returns `1` on provider failure or truncated text output,
 /// `2` for usage or configuration errors, 128 and the signal's number when a signal ended it, and
 /// `0` otherwise.
-pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let json_mode = options.mode == "json"
     if !json_mode && options.mode != "text" {
         std.sys.Stdio.eprintln("serum: unknown --mode ${options.mode} (expected text or json)")
@@ -307,12 +312,21 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, std.sys.S
     let lost = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(.None)
     defer std.sync.Shared.release_mutex(move lost)
     let interrupt = Interrupt.watch()?
-    let answer = provide { Show.Printed(json_mode, lost) } {
-        talk.start()
-        talk.begin(mut interrupt)
-        let said = talk.say(options.prompt, mut interrupt)
-        talk.end(mut interrupt)
-        said
+    let answer = provide { Show.Printed(json_mode, lost), serum.mcp.Fleet.Live(talk.servers.plan) } {
+        let leaving = std.tasks.CancelSource.new()
+        defer leaving.close()
+        scope {
+            let token = leaving.token()
+            let connecting = fork { serum.mcp.Fleet.connect(.Some(token)) }
+            talk.start()
+            talk.begin(mut interrupt)
+            let said = talk.say(options.prompt, mut interrupt)
+            talk.end(mut interrupt)
+            leaving.cancel()
+            connecting.join_ok()
+            leave_servers(mut interrupt)
+            said
+        }
     }
     let stopped = interrupt.close()?
     if lost.with_mutex({ first => first.clone() }) is .Some(error) {
