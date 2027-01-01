@@ -68,6 +68,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   record. Serum bounds a record to 16 MiB and closes the connection with a stderr diagnostic if
   it exceeds that limit. Parse errors use the same response envelope and report Blood's byte
   offset and expected token.
+- 2026-12-31 — RPC streams text turns through the shared conversation loop. It reads the next command after settlement. Images, in-flight abort and queued prompts are pending.
 - 2026-12-31 — `rpc` and `--mode rpc` can open a saved conversation with `--session` or `--continue`.
   `get_messages` returns the active branch using the saved message schema, without requiring provider
   credentials. Different on purpose: an ID found in another project fails with a stderr diagnostic
@@ -602,7 +603,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different on purpose: it says "inside Serum", and where pi names the docs installed beside it, Serum gives the
     addresses of ours on GitHub. Serum is one file and brings no docs.
   - `SYSTEM.md` and `APPEND_SYSTEM.md` of a project are read once it's trusted, and nothing can trust one yet.
-  - Not here yet: tools hidden from the list, and the flags in `serum chat`, which has the prompt itself. `--mode rpc` doesn't run prompts yet.
+  - Not here yet: tools hidden from the list, and the flags in `serum chat`, which has the prompt itself. `--mode rpc` accepts text prompts.
 - 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
   pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
   The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`

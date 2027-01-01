@@ -327,7 +327,7 @@ See [README.md](README.md) for how to read and update a row.
 | C242 | todo | Closing stdin shuts down in order, disposing the runtime and killing tracked shells before exit. | rpc.md:91 | ca/rpc-prompt-response-semantics | - |
 | C243 | todo | SIGTERM and SIGHUP start the same shutdown, one signal plus stdin EOF is safe, and a second signal exits at once. | rpc.md:91 | ca/rpc-prompt-response-semantics | SIGHUP is not tested in RPC mode |
 | C244 | todo | An extension can call ctx.shutdown(), which acts at once when idle and otherwise after the current command or run, with the response written first. | rpc.md:91 | ca/rpc-prompt-response-semantics | - |
-| C245 | todo | A plain client in any language can drive Pi by writing JSON lines and reading until agent_settled. | rpc.md:99, rpc.md:58 | - | The docs give a Python example |
+| C245 | matched | A plain client in any language can drive Pi by writing JSON lines and reading until agent_settled. | rpc.md:99, rpc.md:58 | - | Serum RPC text prompt test verifies a live delta before settlement. |
 | C246 | todo | Replacing the session over RPC emits session_start to extensions exactly once. | - | ca/suite/regressions/10470-rpc-session-replacement-start-once | - |
 
 ## Rpc client
@@ -342,7 +342,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C250 | todo | `prompt` sends text with optional images and answers with disposition started, queued or handled. | rpc-commands.md:7, rpc.md:58 | ca/rpc-prompt-response-semantics | - |
+| C250 | different | `prompt` sends text with optional images and answers with disposition started, queued or handled. | rpc-commands.md:7, rpc.md:58 | ca/rpc-prompt-response-semantics | Text-only prompts get started; images and queued prompts remain pending. |
 | C251 | todo | `prompt` during a run needs streamingBehavior steer or followUp, and errors without it. | rpc-commands.md:7 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-prompt, ca/agent-session-concurrent | - |
 | C252 | todo | `prompt` runs extension commands at once, even during a run, and expands skill commands and prompt templates. | rpc-commands.md:7 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-prompt | - |
 | C253 | todo | `prompt` is rejected while manual compaction is running. | - | ca/suite/regressions/7150-rpc-prompt-during-compaction | - |
@@ -352,7 +352,7 @@ See [README.md](README.md) for how to read and update a row.
 | C257 | todo | `clear_queue` removes queued messages and returns their text as steering and followUp. | rpc-commands.md:107 | ca/rpc-client-clear-queue, ca/rpc-prompt-response-semantics | - |
 | C258 | todo | `new_session` starts a fresh session with an optional parentSession and reports cancelled when an extension blocks it. | rpc-commands.md:130 | ca/rpc, ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
 | C259 | todo | `get_state` returns model, thinking level, streaming and compacting flags, queue modes, session file, ID and name, and message counts. | rpc-commands.md:155 | ca/rpc | rpc.test.ts needs an Anthropic key |
-| C260 | todo | `get_messages` returns all messages of the conversation. | rpc-commands.md:188 | - | Idle RPC returns the active saved branch with `--session` or `--continue`, and an empty array for a new session. Live prompt wiring is pending. |
+| C260 | todo | `get_messages` returns all messages of the conversation. | rpc-commands.md:188 | - | Idle RPC returns the active saved branch with `--session` or `--continue`, and an empty array for a new session. After a prompt, returns the updated active branch. |
 | C261 | todo | `set_model` switches to provider and modelId and returns the full model, or an error when not found. | rpc-commands.md:210 | - | - |
 | C262 | todo | `cycle_model` moves to the next model and returns null data when only one is available. | rpc-commands.md:228 | ca/suite/agent-session-model-extension | Tested at session level only |
 | C263 | todo | `get_available_models` returns all configured models. | rpc-commands.md:252 | ca/rpc | rpc.test.ts needs an Anthropic key |

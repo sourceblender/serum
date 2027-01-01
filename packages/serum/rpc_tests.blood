@@ -1,0 +1,94 @@
+namespace serum
+
+test "RPC keeps line boundaries and correlates responses across parse errors" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, std.sys.MemFs, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } {
+        let unknown_type = "unknown\u{2028}\u{2029}kind"
+        std.sys.Stdio.Capture.feed_text("{\"id\":\"a\",\"type\":\"${unknown_type}\"}\r\n")
+        std.sys.Stdio.Capture.feed_text("{\n")
+        std.sys.Stdio.Capture.feed_text("{\"type\":\"extension_ui_response\",\"id\":\"unsolicited\"}\n")
+        std.sys.Stdio.Capture.feed_text("{\"id\":\"b\",\"type\":\"get_messages\"}")
+        assert run_rpc(RpcArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let rows = out.split("\n")
+        assert rows.len() == 4
+        let unknown = std.json.Value.parse(rows[0])?
+        assert unknown.get("id")?.as_str() == .Some("a")
+        assert unknown.get("success")?.as_bool() == .Some(false)
+        assert unknown.get("error")?.as_str() == .Some("Unknown command: ${unknown_type}")
+        assert unknown.get("command")?.as_str() == .Some(unknown_type)
+        let malformed = std.json.Value.parse(rows[1])?
+        assert malformed.get("command")?.as_str() == .Some("parse")
+        assert malformed.get_view("id").is_none()
+        assert malformed.get("success")?.as_bool() == .Some(false)
+        let messages = std.json.Value.parse(rows[2])?
+        assert messages.get("id")?.as_str() == .Some("b")
+        assert messages.get("success")?.as_bool() == .Some(true)
+        assert messages.get("data")?.get("messages")?.is_array()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    } }
+}
+
+test "RPC echoes request IDs on both success and error" {
+    for id in ["7", "null", "false", r#"[1,"a"]"#, r#"{"key":"value"}"#, r#""""#] {
+        let wanted = std.json.Value.parse(id)?
+        for (command, success) in [("get_messages", true), ("foobar", false)] {
+            let line = rpc_reply(rpc_request("{\"id\":${id},\"type\":${json_string(command)}}")?) ?? ""
+            let response = std.json.Value.parse(line)?
+            assert response.get("id")?.encode() == wanted.encode()
+            assert response.get("command")?.as_str() == .Some(command.clone())
+            assert response.get("success")?.as_bool() == .Some(success)
+        }
+    }
+}
+
+
+test "RPC resumes the active branch without sending a model request" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), std.sys.MemFs } {
+        let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: "/home/me" }
+        let session = pick_session(SessionAsk {}, place)?
+        let message = std.json.Value.parse(r#"{"role":"user","content":[{"type":"text","text":"saved question"}],"timestamp":42}"#)?
+        let _ = session.add_message(message.clone())?
+        provide { std.sys.Stdio.Capture, Wire.HeldAfterFirstWord } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"get_messages\"}\n")
+            assert run_rpc(RpcArgs { continue_last: true, session: .None, session_dir: .None, no_session: false })? == 0
+            let response = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+            assert response.get("data")?.get("messages")?.encode() == json_array([message.encode()])
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+    } }
+}
+
+test "RPC acknowledges a prompt before live deltas and retains the settled transcript" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"hello\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"get_messages\"}\n")
+            assert run_rpc(RpcArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let rows = std.sys.Stdio.Capture.stdout_text()?.lines()
+            let response = std.json.Value.parse(rows[0])?
+            assert response.get("id")?.encode() == "1"
+            assert response.get("data")?.get("disposition")?.as_str() == .Some("started")
+            let delta = false
+            let settled = false
+            for row in rows {
+                let event = std.json.Value.parse(row)?
+                if event.get("type")?.as_str() == .Some("message_update") && row.contains("Hi ") {
+                    assert !settled
+                    delta = true
+                }
+                if event.get("type")?.as_str() == .Some("agent_settled") {
+                    assert delta
+                    settled = true
+                }
+                if event.get_view("id") is .Some(id) && id.encode() == "2" {
+                    assert settled
+                    let messages = event.get("data")?.get("messages")?.encode()
+                    assert messages.contains("hello")
+                    assert messages.contains("Hi there!")
+                    return
+                }
+            }
+            assert false
+        }
+    }
+}
