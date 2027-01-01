@@ -28,6 +28,9 @@ enum ChatCommand {
     SetScope { ids: Option<Vec<str>>, save: bool },
     OpenTree,
     AboutSession,
+    /// With the provider that was typed after it, or an empty text.
+    LogIn(str),
+    LogOut,
     Navigate { id: str, leaving: Leaving },
     Label { id: str, text: Option<str> },
     /// Asks the extensions about going on with the session in that file.
@@ -61,7 +64,8 @@ enum ChatEvent {
     LevelCycled(str),
     ScopeReady { names: Vec<str>, enabled: Option<Vec<str>> },
     ScopeChanged(str),
-    SessionShown(str),
+    /// Goes into the conversation, for the user only.
+    Told(str),
     ModelFailed(str),
     TreeReady { view: serum.sessions.TreeView, skip_question: bool },
     TreeMoved { messages: Vec<serum.ai.Message>, draft: Option<str> },
@@ -99,6 +103,8 @@ layer Show.Afterwards: Show needs { std.sys.Stdio } {
     fn show(event: TalkEvent) {
         if event is TalkEvent.Trouble { message } {
             std.sys.Stdio.eprintln("serum: $message")
+        } else if event is TalkEvent.Failed { failure } {
+            std.sys.Stdio.eprintln("serum: ${failure.line()}")
         }
     }
 }
@@ -136,7 +142,10 @@ struct ChatScreen {
     undo: PromptUndo = PromptUndo {},
     kills: PromptKills = PromptKills {},
     last_editor_interrupt: Option<u64> = .None,
+    anchor: Option<TranscriptAnchor> = .None,
     lines_back: u64 = 0,
+    prompt_zones: Vec<u64> = [],
+    completion_rows: u64 = 0,
     page_rows: u64 = 1,
     prompt_scroll: u64 = 0,
     editor_page: u64 = 5,
@@ -352,6 +361,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let shown = std.num.min(prompt_starts.len(), capacity)
     let reserved = if screen.editing { 6u64 + shown } else { 4u64 }
     let menu_rows = if screen.editing && question.is_none() && rows > reserved { std.num.min<u64>(screen.preferences.menu_limit, std.num.min(rows - reserved, screen.menu.items.len())) } else { 0u64 }
+    screen.completion_rows = menu_rows
     let reserved = reserved + menu_rows
     let reserved = if screen.extras.statuses.is_empty() { reserved } else { reserved + 1 }
     // A very low window keeps its rows for the conversation.
@@ -367,17 +377,23 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let question_rows = if rows > 6 + answer_rows + foot_rows { rows - 6 - answer_rows - foot_rows } else { 1u64 }
     screen.questions.per_page = question_rows
     let lines: Vec<str> = []
+    screen.prompt_zones.clear()
     let painted: Vec<(u64, RenderLine)> = []
+    let starts: Vec<u64> = []
     for row in screen.transcript.rows {
+        starts.push(lines.len())
         match row {
             TranscriptRow.Message(serum.ai.Message.User(user)) if is_hidden(user) => (),
-            TranscriptRow.Message(serum.ai.Message.User(user)) => match user.content {
-                .Plain { text } => append_chat_lines(mut lines, text, width),
-                .Blocks { blocks } => append_chat_lines(mut lines, serum.ai.user_block_text(blocks), width),
+            TranscriptRow.Message(serum.ai.Message.User(user)) => {
+                let start = lines.len()
+                match user.content {
+                    .Plain { text } => append_chat_lines(mut lines, text, width),
+                    .Blocks { blocks } => append_chat_lines(mut lines, serum.ai.user_block_text(blocks), width),
+                }
+                if lines.len() > start { screen.prompt_zones.push(start) }
             },
             TranscriptRow.Message(serum.ai.Message.Assistant(assistant)) => {
-                append_chat_lines(mut lines, serum.ai.content_text(assistant.content), width)
-                if assistant.error_message is .Some(error) { append_chat_lines(mut lines, error, width) }
+                screen.append_reply(mut lines, assistant, width)
             },
             TranscriptRow.Message(serum.ai.Message.ToolResult(result)) => {
                 append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
@@ -411,15 +427,16 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             _ => (),
         }
     }
+    starts.push(lines.len())
     if screen.transcript.preview() is .Some(assistant) {
-        append_chat_lines(mut lines, serum.ai.content_text(assistant.content), width)
+        screen.append_reply(mut lines, assistant, width)
     }
 
     let question_lines: Vec<str> = []
     let selected_line: u64 = 0
     let selected_found = false
     if question is .Some(asked) {
-        append_chat_lines(mut question_lines, "Question from ${asked.extension}", width)
+        if !asked.extension.is_empty() { append_chat_lines(mut question_lines, "Question from ${asked.extension}", width) }
         match asked.ask {
             .Choose { title, options } => {
                 append_chat_lines(mut question_lines, title, width)
@@ -457,13 +474,8 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let below = screen.extras.widget_rows(true, width, room - above.len())
     let height = room - above.len() - below.len()
     screen.page_rows = std.num.max<u64>(1, height)
-    let available_back = if lines.len() > height { lines.len() - height } else { 0u64 }
-    if screen.lines_back > 0 && available_back > screen.available_back {
-        screen.lines_back += available_back - screen.available_back
-    }
-    screen.available_back = available_back
-    screen.lines_back = std.num.min<u64>(screen.lines_back, available_back)
-    let end = lines.len() - screen.lines_back
+    if question.is_none() { screen.position_transcript(lines, starts, width, height) }
+    let end = lines.len() - std.num.min(lines.len(), screen.lines_back)
     let first = if end > height { end - height } else { 0u64 }
     view.col(tui.Box { padding: tui.Insets { top: 1, bottom: 1 } }) { mut body =>
         let margins = tui.Box { padding: tui.Insets { left: 1, right: 1 } }
@@ -499,6 +511,13 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                 },
                 .Confirm { .. } => {
                     body.text("←→ choose · Enter answer · Y/N · Esc/Ctrl+C cancel", .{ dim: true })
+                },
+                .Line { .. } if asked.hidden => {
+                    // Long keys would leave the window. How much came is enough to see that a paste worked.
+                    let count: u64 = 0
+                    for _ in screen.questions.line.text().chars() { count += 1 }
+                    body.text(if count == 0 { "Type or paste it. It isn't shown" } else { "$count character${if count == 1 { "" } else { "s" }}, not shown" }, .{ dim: count == 0 })
+                    body.text("Enter answer · Esc/Ctrl+C cancel", .{ dim: true })
                 },
                 .Line { placeholder, .. } => {
                     tui.text_input_themed(mut body, "extension-answer", mut screen.questions.line, terminal.sanitize_visible(placeholder), tui.TextInputOptions { height: .Fixed(1) })
@@ -564,7 +583,8 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let about = text == "/session"
     let scope = text == "/scoped-models"
     let model = text.starts_with("/model ")
-    let command = if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[7..text.len()].trim().clone()) } else { ChatCommand.Prompt(text.clone()) }
+    let account = text == "/login" || text.starts_with("/login ") || text == "/logout"
+    let command = if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[7..text.len()].trim().clone()) } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         if !tree && !scope {
             screen.stop_edit()
@@ -572,14 +592,15 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
             screen.markers.clear()
             screen.pastes.clear()
             let built_in = ["/compact", "/export"].to_vec().any { name => text == name || text.starts_with("$name ") }
-            if !model && !about && !built_in { screen.history.record(text) }
+            if !model && !about && !account && !built_in { screen.history.record(text) }
             screen.prompt.clear()
         }
         screen.last_editor_interrupt = .None
+        screen.anchor = .None
         screen.lines_back = 0
         screen.notice = if tree { "Opening session tree…" } else if scope { "Loading model scope…" } else if model { "Choosing model…" } else { "" }
         screen.editing = false
-        screen.transcript.running = !tree && !scope && !model && !about
+        screen.transcript.running = !tree && !scope && !model && !about && !account
     }
 }
 
@@ -655,6 +676,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         TalkEvent.AgentEnd { messages, .. } => screen.transcript.apply(serum.agent.AgentEvent.AgentEnd { messages }),
         TalkEvent.RetryStart { retry, .. } | TalkEvent.SummaryRetry { retry } => screen.notice = retry_notice(retry),
         TalkEvent.ShorteningStart { .. } | TalkEvent.SummaryAgain { .. } => screen.notice = "Summing up the older conversation…",
+        TalkEvent.Failed { failure } => screen.notice = failure.line(),
         TalkEvent.Trouble { message } | TalkEvent.Note { message } => screen.notice = message.clone(),
         TalkEvent.Moved { messages, text } => show_moved(mut screen, messages, text),
         TalkEvent.ModelChanged { provider, id } => screen.model_name = "$provider/$id",
@@ -685,6 +707,7 @@ fn reset_transcript(mut screen: ChatScreen, messages: Vec<serum.ai.Message>) {
     screen.transcript = ChatTranscript.from_history(messages)
     screen.rendered = []
     screen.render_dirty = true
+    screen.anchor = .None
     screen.lines_back = 0
     screen.available_back = 0
 }
@@ -760,7 +783,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             if screen.prompt.text().trim() == "/scoped-models" { screen.prompt.clear() }
             screen.notice = message
         },
-        ChatEvent.SessionShown(text) => {
+        ChatEvent.Told(text) => {
             finish_tree_command(mut screen, active)
             screen.transcript.rows.push(TranscriptRow.Note(text))
         },
@@ -941,6 +964,7 @@ fn chat_key(mut screen: ChatScreen, event: terminal.Event) -> tui.Action {
         return .Redraw
     }
     if !screen.editing && tui.matches_chord(tui.chord(terminal.KEY_END, 0), event) {
+        screen.anchor = .None
         screen.lines_back = 0
         return .Redraw
     }
@@ -1037,21 +1061,23 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
 }
 
 /// The chat's side of the conversation, from the start of the extensions to their end.
-fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, hurry: std.tasks.CancelSource, replies: std.sync.Channel<(str, serum.extensions.Reply)>, drawings: std.sync.Channel<RenderJob>, look_ns: u64 = LOOK_NS) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, hurry: std.tasks.CancelSource, replies: std.sync.Channel<(str, serum.extensions.Reply)>, drawings: std.sync.Channel<RenderJob>, look_ns: u64 = LOOK_NS) needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Net } {
     let extensions = talk.extensions.clone()
     let (gone, over) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
     defer std.tasks.CancelSource.close(move gone)
     defer std.tasks.CancelSource.close(move over)
     let open = std.sync.Shared.new_mutex<Vec<str>>([])
     defer std.sync.Shared.release_mutex(move open)
+    let answers = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
+    defer std.sync.Channel.release(move answers)
     scope {
-        let asking = fork { pass_on(extensions, open, output, waker, replies, gone.token(), over.token(), look_ns) }
+        let asking = fork { pass_on(extensions, open, output, waker, replies, answers, gone.token(), over.token(), look_ns) }
         let drawing = fork { draw_for_chat(extensions, output, waker, drawings, gone.token(), over.token(), look_ns) }
         let screen_gone = gone.token()
         let going = fork { provide { Stdio.OnScreen(output, waker) } { extensions.keep_going(screen_gone) } }
         let no_images = talk.shortening.settings.images.block
         let judging = fork { answer_extensions(extensions, no_images, screen_gone) }
-        let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker) } {
+        let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker), Inquiry.InChat(output, waker, answers), Hands.InChat(output, waker, answers) } {
             chat_prompts(mut talk, prompts, output, waker, active, came_from, open)
         }
         // The terminal is the user's again.
@@ -1105,12 +1131,16 @@ layer Show.InOrder(extensions: serum.extensions.Extensions, open: std.sync.Share
 
 /// Takes what extensions want on the screen there, and the user's answers back, until `over`. When the screen is
 /// `gone`, nobody can answer, and every question counts as cancelled.
-fn pass_on(extensions: serum.extensions.Extensions, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, replies: std.sync.Channel<(str, serum.extensions.Reply)>, gone: std.tasks.CancelToken, over: std.tasks.CancelToken, look_ns: u64) needs { serum.extensions.Engine, std.tasks.Tasks, terminal.TermWakeSys } {
+fn pass_on(extensions: serum.extensions.Extensions, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, replies: std.sync.Channel<(str, serum.extensions.Reply)>, answers: std.sync.Channel<(str, serum.extensions.Reply)>, gone: std.tasks.CancelToken, over: std.tasks.CancelToken, look_ns: u64) needs { serum.extensions.Engine, std.tasks.Tasks, terminal.TermWakeSys } {
     loop {
         // Asked first, so nothing that came before the end is left behind.
         let (last, dark) = (over.is_cancelled(), gone.is_cancelled())
         bring(extensions, open, output, waker, dark)
         while replies.try_recv() is .Ok((id, reply)) {
+            if id.starts_with(OWN_QUESTION) {
+                let _ = answers.try_send((id, reply))
+                continue
+            }
             let waited = open.with_mutex { open =>
                 let found = open.contains(id)
                 open = open.filter { one => one != id }
@@ -1150,7 +1180,7 @@ fn draw_for_chat(extensions: serum.extensions.Extensions, output: std.sync.Sink<
 }
 
 /// Does what is asked for until the chat is left. Returns the file of the session it goes on with, if any.
-fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Option<str> needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio } {
+fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Option<str> needs { Inquiry, serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Net } {
     talk.start()
     talk.watch()
     // The picker and its answer use the same catalog snapshot. A gateway may go away meanwhile.
@@ -1206,7 +1236,16 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             } catch { serum.sessions.SessionError { message } => ChatEvent.ModelFailed(message) }
             reopen_prompt(event, talk.extensions, open, output, waker)
         } else if prompt is .AboutSession {
-            reopen_prompt(.SessionShown(talk.about_session()), talk.extensions, open, output, waker)
+            reopen_prompt(.Told(talk.about_session()), talk.extensions, open, output, waker)
+        } else if prompt is .LogIn(_) || prompt is .LogOut {
+            let (who, text) = provide { Stdio.BehindChat } {
+                let (file, folder) = (read_models_file(), agent_dir() ?? "")
+                if folder.is_empty() { (Option<str>.None, "There is no home folder to keep keys in") }
+                else if prompt is .LogIn(asked) { chat_login(asked, file, folder, mut interrupt) }
+                else { chat_logout(file, folder, mut interrupt) }
+            }
+            if who is .Some(provider) { talk.accounts_changed(provider) }
+            reopen_prompt(if text == LOGIN_STOPPED || text == LOGOUT_STOPPED { .Stays(text) } else { .Told(text) }, talk.extensions, open, output, waker)
         } else if prompt is .CycleLevel {
             let event = try {
                 let changed = talk.cycle_level(mut interrupt)?
@@ -1291,7 +1330,7 @@ struct ChatFinished {
     opened: bool = false,
 }
 
-pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
+pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
     let next = args.clone()
     let opened: Option<serum.sessions.Session> = .None
     let restore: Option<(ChatArgs, serum.sessions.Session)> = .None
@@ -1317,7 +1356,7 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
     }
 }
 
-fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, mut trust_answers: Vec<(str, bool)>) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
+fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, mut trust_answers: Vec<(str, bool)>) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
     let options = args.options()
     options.trust.may_ask = true
     options.trust.known = trust_answers.clone()

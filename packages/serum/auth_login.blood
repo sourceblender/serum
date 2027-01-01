@@ -42,6 +42,7 @@ const LATE_STOP: str = "Login cancelled, and nothing was saved. OpenRouter may h
 
 const KEY_CUE: str = "(received, not shown)"
 
+const LOGIN_STOPPED: str = "Login cancelled."
 const NO_TERMINAL: str = "\"serum auth login\" requires an interactive terminal"
 
 /// Azure's address is the user's own, like the gateway's.
@@ -166,66 +167,74 @@ fn log_in_to(args: AuthLoginArgs, folder: str) -> u8 needs { Hands, serum.mcp.De
         }
         error => fail error,
     }
-    let entry = key_entry(answers, origins)
-    let file = key_file(folder)
-    let _ = file.set(provider.id, .Some(entry)) catch {
-        serum.mcp.LoginTrouble { why } => {
-            std.sys.Stdio.eprintln("Failed to save the API key for ${provider.name}: $why")
-            return 1
-        }
+    let (good, text) = save_answers(provider, answers, origins, folder)
+    if !good {
+        std.sys.Stdio.eprintln(text)
+        return 1
     }
-    std.sys.Stdio.write_out(std.bytes.of_str("Saved API key for ${provider.name}. Credentials saved to ${file.path}\n").view_of())?
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n").view_of())?
     0
+}
+
+/// Saves the key that the answers are about. Gives whether that worked, and what to say of it.
+fn save_answers(provider: LoginProvider, answers: Vec<(Question, str)>, origins: Vec<str>, folder: str) -> (bool, str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let file = key_file(folder)
+    let _ = file.set(provider.id, .Some(key_entry(answers, origins))) catch {
+        serum.mcp.LoginTrouble { why } => return (false, "Failed to save the API key for ${provider.name}: $why")
+    }
+    (true, "Saved API key for ${provider.name}. Credentials saved to ${file.path}")
 }
 
 /// Signs in with an account, and saves what comes of it.
 fn use_account(provider: LoginProvider, origins: Vec<str>, folder: str, opens_page: bool) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    let file = key_file(folder)
-    // A key that can't be saved would stay behind at OpenRouter.
-    let saved = file.read() catch {
-        serum.mcp.LoginTrouble { why } => {
-            std.sys.Stdio.eprintln("Failed to log in to ${provider.name}: $why")
-            return 1
-        }
-    }
-    if !Hands.take_keys() {
+    if !Hands.take_keys("") {
         std.sys.Stdio.eprintln(NO_TERMINAL)
         return 1
     }
     Hands.leave_keys()
+    let interrupt = Interrupt.watch()?
+    let (good, text) = account_login(provider, origins, folder, opens_page, mut interrupt)
+    let by_signal = interrupt.close()?
+    if !good {
+        std.sys.Stdio.eprintln(text)
+        return by_signal ?? 1
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n").view_of())?
+    0
+}
+
+/// Whether someone is signed in now, and what to say of it.
+fn account_login(provider: LoginProvider, origins: Vec<str>, folder: str, opens_page: bool, mut interrupt: Interrupt) -> (bool, str) needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let file = key_file(folder)
+    // A key that can't be saved would stay behind at OpenRouter.
+    let saved = file.read() catch {
+        serum.mcp.LoginTrouble { why } => return (false, "Failed to log in to ${provider.name}: $why")
+    }
     let is_chatgpt = provider.id == CHATGPT
     let target = if is_chatgpt {
         let device = device_id(folder) catch {
-            serum.mcp.LoginTrouble { why } => {
-                std.sys.Stdio.eprintln("Failed to log in to ${provider.name}: $why")
-                return 1
-            }
+            serum.mcp.LoginTrouble { why } => return (false, "Failed to log in to ${provider.name}: $why")
         }
         SignIn.ChatGpt { opens_page, device, known: login_in(saved.get(CHATGPT) ?? std.json.Value.Null) }
     } else {
         SignIn.OpenRouter { opens_page }
     }
-    let interrupt = Interrupt.watch()?
     let (outcome, by_key) = watch_sign_in(target, ACCOUNT_SECONDS, mut interrupt)
     // One that came with the answer counts too.
     interrupt.look()
-    let by_signal = interrupt.close()?
-    let is_stopped = by_key || by_signal.is_some()
+    let is_stopped = by_key || interrupt.stopped
     // Whoever stops it gets no login, also when the key came at the same moment.
     if is_stopped || !outcome.is_good {
         let may_have_key = !is_chatgpt && (outcome.is_late || outcome.is_good)
-        std.sys.Stdio.eprintln(if may_have_key { LATE_STOP } else if is_stopped { "Login cancelled." } else { outcome.text })
-        return by_signal ?? 1
+        return (false, if may_have_key { LATE_STOP } else if is_stopped { LOGIN_STOPPED } else { outcome.text })
     }
     let _ = file.set(provider.id, .Some(account_entry(outcome.login, origins))) catch {
         serum.mcp.LoginTrouble { why } => {
             let left = if is_chatgpt { "" } else { "\nOpenRouter has made a key that nothing uses now. You can delete it in your settings there." }
-            std.sys.Stdio.eprintln("Failed to save the login for ${provider.name}: $why$left")
-            return 1
+            return (false, "Failed to save the login for ${provider.name}: $why$left")
         }
     }
-    std.sys.Stdio.write_out(std.bytes.of_str("Logged in to ${provider.name}. Credentials saved to ${file.path}\n").view_of())?
-    0
+    (true, "Logged in to ${provider.name}. Credentials saved to ${file.path}")
 }
 
 /// The name of this installation, for OpenAI (pi `getOrCreateDeviceId`). It's made once and kept in `settings.json`.
@@ -266,7 +275,7 @@ struct NoAnswer {
 /// Asks one after the other. Nothing is saved unless all of them have an answer.
 fn ask_all(questions: Vec<Question>) -> Vec<(Question, str)> needs { Hands, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoAnswer, std.sys.IoError } {
     let interrupt = Interrupt.watch()?
-    if !Hands.take_keys() {
+    if !Hands.take_keys("") {
         let _ = interrupt.close()?
         fail NoAnswer { why: NO_TERMINAL }
     }

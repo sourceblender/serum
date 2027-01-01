@@ -6,9 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will use [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it leaves pre-alpha.
 
-nothing has been released yet, so everything is under "Unreleased", including us.
+each release has its own section. what's on `main` but not out yet is under "Unreleased", and so are we.
 
 ## [Unreleased]
+
+## [0.1.0] - 2027-01-01
+
+the first one you can install. it's early pre-alpha: flags and file formats will still change, and there is no built-in sandbox.
 
 ### Added
 
@@ -22,15 +26,20 @@ nothing has been released yet, so everything is under "Unreleased", including us
   `/compact`, `/settings` and `/quit`.
 - Cut words or parts of a line in chat. `Ctrl+Y` pastes the most recent cut, and `Alt+Y`
   cycles through earlier cuts. [#178](https://github.com/sourceblender/serum/pull/178)
+- Keep the same part of a message in view when resizing a scrolled transcript.
 - Browse recent prompts with Up and Down, including after resuming a session. Returning
   to your draft restores the text and cursor position. [#180](https://github.com/sourceblender/serum/pull/180)
 - Move by word with `Alt+B` and `Alt+F`, undo edits with `Ctrl+-`, and start a new line
   with a backslash followed by Enter. [#183](https://github.com/sourceblender/serum/pull/183)
 - Type `/` to find commands, templates and skills. Type `@` to search for files or press Tab
   to complete a path. [#185](https://github.com/sourceblender/serum/pull/185)
+- Jump between prompts with `Ctrl+Up` and `Ctrl+Down`. Page keys move through
+  suggestions while autocomplete is open.
 - Press `Ctrl+]` or `Ctrl+Alt+]`, then type a character to jump to its next or previous
   occurrence in the draft. Press Escape or either shortcut again to cancel.
   During a jump, legacy Backspace cancels and Kitty Backspace deletes as usual.
+- Use `Ctrl+Home` and `Ctrl+End` to jump to either end of the transcript. Bind
+  half-page and single-line scrolling in `keybindings.json`.
 - Move through a long draft with `Ctrl+Page Up` and `Ctrl+Page Down`. Plain `Page Up` and
   `Page Down` scroll the transcript with four rows of overlap.
 - Bracketed pastes stay together across terminal reads. Undo removes the whole paste,

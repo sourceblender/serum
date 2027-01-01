@@ -1078,8 +1078,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01, the login of a model provider for an MCP server (`auth.provider`): `packages/serum/mcp_provider_key.blood`,
   from `runtime.ts` and `cli.ts` in pi's `extensions/mcp`. Nine ways to have a key, or not to have one, sent the same
   headers with pi 1.12.0 and here, also when the key changed between two calls.
-  - Different: when the server turns the key down, serum names `serum auth login <provider>`. Pi names `/login`, which
-    the chat here doesn't have yet.
+  - Different: when the server turns the key down, serum names `serum auth login <provider>`, which works everywhere. Pi names
+    `/login`.
+- 2027-01-01 · `/login` and `/logout` in the chat: `packages/serum/chat_login.blood`, from pi's
+  `modes/interactive/interactive-mode.ts` and `core/provider-matching.ts`. They ask with the panel that extensions ask with, and
+  save with the code of `serum auth`. In a real terminal five runs (by name, by way, out again, cancelled, nothing to
+  forget) left the same keys in `auth.json` as in pi 1.12.0, next to our own `origins`.
+  - Different: a key isn't shown while it's typed, only how many characters there are. Pi shows it.
+  - Different: pi opens its list with what was typed as the search, and one can go on typing. Here it narrows the list.
+  - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
+  - Different: pi also starts without a model, and picks one after the first login. Serum's chat needs one to start, so the
+    first login is `serum auth login`.
+  - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
+  - Not here yet: the providers' state in the list, logins that extensions bring, and completing a provider's name.
 - 2027-01-01, `serum mcp add` and `remove`: `packages/serum/mcp_add.blood` and `JsonFile.set_within`, from `cli.ts` and
   `config.ts` in pi's `extensions/mcp`. Forty command lines and files wrote the same bytes with pi 1.12.0 and here,
   tabs included, apart from these differences:
@@ -1134,6 +1145,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
     does in pi.
   - Different: with `images.blockImages` on, pictures stay out of these calls. pi 1.12.0 sends them.
   - Different: `partial` of a stream has no `thinkingSignature`. The finished message does.
+  - 2027-01-01 · `cacheRetention` counts here, and without it the user's `SERUM_CACHE_RETENTION`, as pi's `PI_CACHE_RETENTION`.
+    A stream of an extension's own gets the word as it was said, and nothing of the user's setting.
+    `caching.ts` asked nineteen kinds of model at the six APIs with each choice: 228 requests came out as pi 1.12.0's.
   - Different: `getProviderAuth` has no `source`, and gives nothing for a provider without a key, where pi throws.
     `getApiKeyAndHeaders` always names the address as well.
   - Not there yet: `getProvider`, `isUsingOAuth` and the calls for deferred replies. `getProviderAuthStatus` says
@@ -1284,6 +1298,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   for a request before it's sent, a summary's too; and for ending `rpc` at once, later, after the answer and with a prompt that waits.
   - As in pi, when a message of an extension starts another run after this one, that one's reply decides how `serum run` ends.
   - Different: a stopped run ends with "Request was aborted", pi's with "This operation was aborted". It was that way before.
+  - 2027-01-01 · A reply stopped halfway keeps the text, the tokens and the cost it had, and the next prompt goes on without it
+    (pi `abort.test.ts`, `tokens.test.ts`). Both programs were stopped at 43 points of replies from the six APIs, over RPC. Only the
+    words of the stop differ: Serum always says "Request was aborted", pi also what its libraries say.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **a command waits for the answers to its prompts**
   (`ctx.waitForIdle`), from pi's `core/agent-session.ts` at `65caf26a5a`. What a command sends is answered while the command goes on,
   and a command that a command sends runs at once. `packages/extensions/fixtures/sends.ts` ran in pi 1.12.0 over RPC and here: one
@@ -1297,11 +1314,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a command is over when those that it sent are, too. In pi it doesn't wait for them, and they go on.
   - Different: when the user stops the answer, the command that waits for it is stopped too.
   - Not there yet: a prompt that a timer sends while nothing goes on.
+- 2027-01-01 · `packages/extensions/extensions.blood` (`Failure`) and `packages/serum/rpc.blood`, **`extension_error` over RPC**, from
+  pi's `core/extensions/runner.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 through an extension in which
+  everything throws, in nine conversations: the same paths, events and words.
+  - Different: some come at another moment. `prepare_loadout` is also asked when a session starts, `before_agent_start` is told
+    after the prompt's `started`, and a tool's `directCallError` after the events of its call.
+  - Different: a second `sendUserMessage` without `deliverAs` is refused before `input` handlers see it.
+  - What goes wrong beside an event, in a listener on the event bus say, is told at once, whatever command still runs.
+  - Different: an error that a timer throws itself goes to stderr. It ends pi.
 - 2027-01-01 · `packages/serum/rpc.blood` and `packages/extensions/runtime.blood`, **commands of extensions run beside each other and
   beside an answer over RPC**, from pi's `modes/rpc/rpc-mode.ts` and `core/agent-session.ts` at `65caf26a5a`. One task reads what the
   client sends, one works on the conversation, and each command has its own. Compared with pi 1.12.0 in 19 orders of commands,
-  prompts, levels and stops (18 agree), and in 10 cases of queued prompts, templates, skills and a server that refuses.
-  - Different: a command that throws isn't told as `extension_error` yet. That's the nineteenth.
+  prompts, levels and stops, which all agree, and in 10 cases of queued prompts, templates, skills and a server that refuses.
+  - Different: `abort` right after a prompt stops that prompt. pi answers `abort` first, and then goes on with the prompt.
   - Different: a prompt that waits in the queue gets a run of its own. In pi it goes into the run that is going on.
   - Different: what isn't a prompt, a command or `abort` waits until the answer is over.
   - Different: when the client hangs up, Serum still finishes the answer and the commands that can go on. One that nothing can wake

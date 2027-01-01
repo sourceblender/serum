@@ -8,11 +8,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M1 | todo | /login lists providers and guides the user through that provider's OAuth or API-key flow, saving the credential to auth.json | providers.md:12, models.md:17, models.md:5 | ca/oauth-selector, ca/model-runtime-auth-options, ca/auth-storage | - |
-| M2 | todo | /login <provider> takes the provider ID or display name, case-insensitively and without fuzzy matching | providers.md:12 | ca/provider-matching | - |
+| M1 | matched | /login lists providers and guides the user through that provider's OAuth or API-key flow, saving the credential to auth.json | providers.md:12, models.md:17, models.md:5 | ca/oauth-selector, ca/model-runtime-auth-options, ca/auth-storage | `serum/chat_login_tests.blood` |
+| M2 | matched | /login <provider> takes the provider ID or display name, case-insensitively and without fuzzy matching | providers.md:12 | ca/provider-matching | `serum/chat_login_tests.blood` |
 | M3 | todo | The login list puts preferred partners (Radius, OpenRouter) first with a star, then the rest alphabetically | - | ai/preferred-providers, ca/oauth-selector | - |
 | M4 | todo | The login list shows each provider's status: stored, environment, models.json key or command, or not configured | - | ca/oauth-selector, ca/model-registry | - |
-| M5 | todo | /login offers "Sign in with an account" for providers with OAuth and "Sign in with an API key" for providers with a key flow | subscriptions.md:12, subscriptions.md:22 | ca/oauth-selector, ca/model-runtime-auth-options | - |
+| M5 | matched | /login offers "Sign in with an account" for providers with OAuth and "Sign in with an API key" for providers with a key flow | subscriptions.md:12, subscriptions.md:22 | ca/oauth-selector, ca/model-runtime-auth-options | `serum/chat_login_tests.blood`. Only OpenAI and OpenRouter have accounts so far |
 | M6 | matched | Browser sign-in catches the redirect on a loopback callback server, checks the state value and shows a sign-in result page | subscriptions.md:12 | ai/oauth-callback-server, ai/anthropic-oauth | `sign_in_tests`, `openrouter_sign_in_tests`; Node-only flow; needs a local HTTP listener |
 | M7 | matched | On a remote machine the final redirect URL or the code can be pasted back into Pi instead of the browser callback | providers.md:12, subscriptions.md:12, models.md:278 | ai/oauth-callback-server, ai/anthropic-oauth, ai/openrouter-oauth, ca/suite/regressions/5433-extension-oauth-prompt-input | `sign_in_tests`, `openrouter_sign_in_tests` |
 | M8 | todo | When the preferred callback port is taken, sign-in falls back to a free port (Anthropic) or to the pasted URL (Codex) | - | ai/anthropic-oauth, ai/openai-codex-oauth | - |
@@ -656,8 +656,8 @@ See [README.md](README.md) for how to read and update a row.
 | M506 | matched | An oversized request (HTTP 413 or provider codes) counts as context overflow | - | ai/github-copilot-request-size-overflow, ai/overflow | ai/overflow_tests |
 | M507 | matched | Provider error bodies are shown, shortened, instead of a bare status | - | ai/error-body, ai/provider-error-body-passthrough, ai/provider-error-body-regression | ai/patience_tests "what a provider says about a refusal is shown, and a long one shortened" |
 | M508 | matched | The provider's original stop reason is kept, and refusals and content filters become errors | - | ai/openai-completions-raw-stop-reason, ai/mistral-raw-stop-reason, ai/google-raw-stop-reason, ai/bedrock-raw-stop-reason, ai/google-stop-reason-continuation | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
-| M509 | todo | Aborting ends the reply as aborted, and the conversation can continue | custom-provider.md:178 | ai/abort | live test; packages/ai/README.md, Continuing After Abort |
-| M510 | todo | A cancelled reply keeps the token counts received so far | - | ai/tokens | live test |
+| M509 | matched | Aborting ends the reply as aborted, and the conversation can continue | custom-provider.md:178 | ai/abort | `stopped_reply_tests.blood`: 43 stops over RPC in pi 1.12.0 and Serum, with the request after each |
+| M510 | matched | A cancelled reply keeps the token counts received so far | - | ai/tokens | `stopped_reply_tests.blood`: tokens and cost of the same 43 stops |
 | M511 | matched | Replies record the response ID and the model that actually served them | - | ai/responseid, ai/openai-completions-response-model | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`, replies: the response ID from all three APIs; the served model from Chat Completions and Messages, which the script asserts. From Responses neither program records it |
 | M512 | matched | Output limits are clamped so input plus output fits the context window | - | ai/clamp-max-tokens | side by side with pi, 1,063 requests to 224 models; a varied 137 in hosts_tests.blood |
 | M513 | todo | Branch and compaction summaries use the same auth and base URL as the session | - | ca/suite/regressions/11520-sdk-summary-oauth-auth, ca/suite/regressions/6324-branch-summary-ambient-auth, ca/suite/regressions/6768-copilot-compaction-base-url | - |
@@ -669,7 +669,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M516 | matched | PI_CACHE_RETENTION=long asks for the long cache lifetime; the default is short | - | ai/cache-retention, ai/openai-completions-prompt-cache | `SERUM_CACHE_RETENTION`, "the long cache is asked for" in `packages/serum/auth_login_tests.blood` |
-| M517 | todo | Cache retention none turns off cache markers, keys and affinity headers | - | ai/cache-retention, ai/openai-completions-prompt-cache, ai/openai-responses-compat | - |
+| M517 | matched | Cache retention none turns off cache markers, keys and affinity headers | - | ai/cache-retention, ai/openai-completions-prompt-cache, ai/openai-responses-compat | `stopped_reply_tests.blood`: nineteen kinds of model with each choice, recorded from pi 1.12.0 |
 | M518 | matched | The session ID keeps requests on the same cache through cache keys and headers | - | ai/openai-codex-cache-affinity-e2e, ai/openai-responses-cache-affinity-e2e, ai/openai-completions-prompt-cache | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`: caching, all three APIs |
 | M519 | todo | Idle prompt caches are kept warm when the model has a known lifetime and it pays off | models.md:81, custom-provider.md:145 | ca/cache-warmer, ca/sdk-stream-options | - |
 | M520 | matched | One-hour cache writes are priced at twice the input rate | - | ai/anthropic-cache-write-1h-cost, ai/bedrock-cache-write-1h-cost | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |

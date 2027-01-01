@@ -1,10 +1,48 @@
 /// Pi's stdio RPC transport. Protocol replies are the only output on stdout.
 namespace serum
 
-/// Keep complete RPC records together when a prompt and the input reader speak at once.
-layer Show.RpcSerialized(gate: std.sync.Shared<std.sync.Mutex<()>>): Show needs { Show } {
+/// Keep complete RPC records together when a prompt and the input reader speak at once. What goes wrong in an extension is one
+/// too (pi `extension_error`), and comes before what is said after it.
+layer Show.RpcSerialized(extensions: serum.extensions.Extensions, gate: std.sync.Shared<std.sync.Mutex<()>>, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>): Show needs { Show, serum.extensions.Engine, std.sys.Stdio } {
     fn show(event: TalkEvent) {
+        rpc_tell_wrongs(extensions, gate, lost)
+        if event is TalkEvent.Failed { failure } && rpc_failure(failure) is .Some(line) {
+            return rpc_tell(gate, line, lost)
+        }
         gate.with_mutex { _ => Show.show(event) }
+    }
+}
+
+/// `None` for one that no event of pi's stands for.
+fn rpc_failure(failure: serum.extensions.Failure) -> Option<str> {
+    if failure.event.is_empty() { return .None }
+    let said = Obj {}
+    said.set("type", json_string("extension_error"))
+    said.set("extensionPath", json_string(failure.path))
+    said.set("event", json_string(failure.event))
+    said.set("error", json_string(failure.error))
+    .Some(said.text())
+}
+
+/// Tells what went wrong in extensions by now. Whoever speaks next waits until that's said.
+fn rpc_tell_wrongs(extensions: serum.extensions.Extensions, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>) needs { serum.extensions.Engine, std.sys.Stdio } {
+    let failed: Option<std.sys.IoError> = gate.with_mutex { _ =>
+        try {
+            for failure in extensions.wrongs() {
+                if rpc_failure(failure) is .Some(line) { write_out("$line\n")? } else { std.sys.Stdio.eprintln(failure.line()) }
+            }
+            .None
+        } catch { error => .Some(error) }
+    }
+    if failed is .Some(error) { lost.with_mutex { first => if first.is_none() { first = .Some(error.clone()) } } }
+}
+
+/// Tells it as soon as it happens, whatever else goes on, until `over`.
+fn rpc_watch_wrongs(extensions: serum.extensions.Extensions, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, over: std.tasks.CancelToken) needs { serum.extensions.Engine, std.sys.Stdio, std.tasks.Tasks } {
+    if !extensions.are_there() { return }
+    while !over.is_cancelled() {
+        rpc_tell_wrongs(extensions, gate, lost)
+        std.tasks.sleep(std.time.Duration { ns: 10_000_000 }) catch { std.tasks.Cancelled => return }
     }
 }
 
@@ -287,7 +325,8 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
     let gate = std.sync.Shared.new_mutex(())
     defer std.sync.Shared.release_mutex(move gate)
     provide { Show.Printed(true, lost, false), serum.mcp.Fleet.Live(plan), Models.Live(config, brought, std.sys.Env.snapshot()) } {
-        provide { Show.RpcSerialized(gate) } {
+        provide { Show.RpcSerialized(talk.extensions.clone(), gate, lost) } {
+            talk.extensions.tell_at_once()
             scope {
                 let (token, servers, bringers) = (leaving.token(), talk.servers.clone(), talk.extensions.clone())
                 let connecting = fork { keep_servers(token, servers, bringers) }
@@ -295,6 +334,8 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
                 let going = fork { extensions.keep_going(gone) }
                 let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
                 let judging = fork { answer_extensions(theirs, no_images, gone) }
+                let failing = talk.extensions.clone()
+                let watching = fork { rpc_watch_wrongs(failing, gate, lost, gone) }
                 let outcome = try {
                     rpc_desk(mut input, mut talk, first, lost, gate, mut interrupt) catch {
                         RpcTooLong { .. } => {
@@ -307,6 +348,8 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
                 leaving.cancel()
                 going.join_ok()
                 judging.join_ok()
+                watching.join_ok()
+                rpc_tell_wrongs(talk.extensions, gate, lost)
                 connecting.join_ok()
                 leave_servers(mut interrupt)
                 outcome?
@@ -339,7 +382,7 @@ struct RpcDesk {
 }
 
 fn RpcDesk.is_free(d: RpcDesk) -> bool {
-    !d.is_answering && !d.is_busy && !d.has_news && d.commands == 0 && d.work.is_empty() && d.over.is_empty()
+    !d.is_busy && !d.has_news && d.commands == 0 && d.work.is_empty()
 }
 
 fn RpcDesk.has_prompt(d: RpcDesk) -> bool {
@@ -493,9 +536,10 @@ fn rpc_run_command(extensions: serum.extensions.Extensions, desk: view std.sync.
     let .Ok(request) = desk.with_mutex { d => try d.asked.remove(0) } else { return }
     if extensions.command(serum.ai.field_text(request.value, "message") ?? "", .Some(stop)) is .Some(ran) {
         for trouble in ran.troubles {
-            Show.show(TalkEvent.Trouble { message: trouble.clone() })
+            Show.show(TalkEvent.Failed { failure: trouble.clone() })
         }
     }
+    rpc_tell_wrongs(extensions, gate, lost)
     let handled = rpc_disposed(request.id, "handled")
     let now = desk.with_mutex { d =>
         d.commands -= 1
