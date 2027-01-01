@@ -238,7 +238,7 @@ See [README.md](README.md) for how to read and update a row.
 | C178 | matched | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C179 | matched | `pi mcp login <server>` signs in through the browser or a pasted redirect URL, limited by --timeout (default 300 seconds). | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
 | C180 | matched | `pi mcp logout <server>` deletes the server's stored OAuth credentials. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
-| C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Serum reads a trusted project's file now (M350), but `serum mcp add` and `remove` have no `--local` yet |
+| C181 | matched | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | `serum/mcp_add_tests.blood`, "--local means the project's file", and side by side with Pi 1.12.0 |
 
 ## Print mode
 
@@ -480,7 +480,7 @@ See [README.md](README.md) for how to read and update a row.
 | C370 | todo | `terminal.showImages` displays inline images when supported, default true. | settings.md:94 | - | - |
 | C371 | todo | `terminal.imageWidthCells` sets the preferred image width, default 60. | settings.md:94 | - | - |
 | C372 | todo | `terminal.clearOnShrink` clears empty rows when content shrinks, default false. | settings.md:94 | - | - |
-| C373 | todo | `terminal.showTerminalProgress` shows OSC 9;4 progress in the tab, default false. | settings.md:94 | - | - |
+| C373 | matched | `terminal.showTerminalProgress` shows OSC 9;4 progress in the tab, default false. | settings.md:94 | - | serum/terminal_abilities_tests "settings: what they say about the terminal", serum/program_status_tests "progress: …", and run in a real terminal |
 | C374 | matched | `terminal.hyperlinks` forces OSC 8 links on or off, default auto. | settings.md:94 | ca/settings-manager | serum/terminal_abilities_tests "settings: what they say about the terminal", and run in a real terminal |
 | C375 | todo | `terminal.images` forces kitty, iterm2 or no images, default auto. | settings.md:94 | ca/settings-manager | - |
 | C376 | matched | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | serum/terminal_abilities_tests "settings: what they say about the terminal", serum/chat_theme_tests, and run in a real terminal |
@@ -531,7 +531,7 @@ See [README.md](README.md) for how to read and update a row.
 | C416 | matched | APPEND_SYSTEM.md in the agent directory or a trusted project's .pi adds to the system prompt, the project file winning. | configuration.md:7, configuration.md:26 | ca/resource-loader | `.serum` and `~/.serum/agent`. serum.resources/resources_tests |
 | C417 | todo | extensions, skills, prompts and themes folders are discovered in the agent directory and in a trusted project's .pi. | configuration.md:7, configuration.md:26 | ca/resource-loader, ca/package-manager, ca/extensions-discovery | Extensions, skills and prompts are. Themes are not yet |
 | C418 | todo | `.pi/settings.json` holds project settings and is created only when something is written. | configuration.md:26 | ca/settings-manager | - |
-| C419 | todo | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | - |
+| C419 | matched | `.pi/mcp.json` holds project MCP servers. | configuration.md:26 | ca/mcp-command | `mcp/config_tests.blood` for reading it, next to what Pi made of 229 pairs of files; `serum/mcp_add_tests.blood` for changing it |
 | C420 | matched | Loads AGENTS.md or CLAUDE.md from the agent directory, the working directory and every parent, without needing trust. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
 | C421 | matched | AGENTS.override.md replaces AGENTS.md or CLAUDE.md in its own directory only. | configuration.md:41 | ca/resource-loader | Serum: `context files come from the user's folder and from every folder above the work`, and 600 random folder trees against pi's loader |
 | C422 | matched | In a git worktree nested in its main repository, a context file duplicated in the main repository is loaded once. | - | ca/resource-loader | Serum: `a worktree inside its repository has the repository's file once`, and 600 random folder trees against pi's loader |
@@ -557,7 +557,7 @@ See [README.md](README.md) for how to read and update a row.
 | C437 | todo | PI_HARDWARE_CURSOR=1 shows the hardware cursor. | environment-variables.md:75 | - | - |
 | C438 | todo | PI_CLIPBOARD_OSC52=1 also sends copied text to the terminal with OSC 52. | environment-variables.md:75 | ca/clipboard | - |
 | C439 | matched | PI_HYPERLINKS forces OSC 8 links with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image | serum/terminal_abilities_tests, and run in a real terminal |
-| C440 | todo | PI_PROGRAM_STATUS forces OSC 7501 status reports with 1 or 0, otherwise Pi reports once the terminal confirms support. | environment-variables.md:75 | tui/terminal, ca/program-status-reporter, ca/startup-ui-program-status | - |
+| C440 | matched | PI_PROGRAM_STATUS forces OSC 7501 status reports with 1 or 0, otherwise Pi reports once the terminal confirms support. | environment-variables.md:75 | tui/terminal, ca/program-status-reporter, ca/startup-ui-program-status | serum/program_status_tests "status: a variable forces it or turns it off", and run in a real terminal |
 | C441 | todo | OSC7577_TOKEN from the terminal makes Pi report its resume command, and is removed from child environments. | environment-variables.md:75 | tui/program-resume, ca/program-resume-reporter | - |
 | C442 | todo | PI_IMAGE_PROTOCOL forces kitty, iterm2, none or auto. | environment-variables.md:75 | tui/terminal-image | - |
 | C443 | matched | PI_TRUE_COLOR forces true colour with 1, 0 or auto. | environment-variables.md:75 | tui/terminal-image, ca/resource-loader-theme | serum/terminal_abilities_tests, serum/chat_theme_tests, and run in a real terminal |
