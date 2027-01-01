@@ -20,6 +20,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
 - Leaving the chat prints the command that brings the session back.
+- The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
+  that off.
+- The list of saved sessions (`serum -r` and `/resume`) threads forks under their parents and shows how old each session is.
+  Tab adds the other folders. It can sort, show paths, keep to named sessions, rename and delete, and search by
+  words, `"phrases"` and `re:patterns`.
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
