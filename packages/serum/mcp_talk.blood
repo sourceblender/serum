@@ -8,9 +8,18 @@ namespace serum
 const STARTUP_WAIT_MS: u64 = 10_000
 /// How often it looks whether they are there.
 const STARTUP_LOOK_MS: u64 = 10
+/// How often someone looks whether extensions brought a server.
+const BROUGHT_LOOK_NS: u64 = 20_000_000
 
 struct TalkServers {
+    /// First those of the user's file, then those that extensions brought.
     plan: serum.mcp.Plan = serum.mcp.Plan {},
+    /// The names of all in the user's file, as they begin the names of tools. They come before those of extensions.
+    configured: Vec<(str, str)> = [],
+    /// Serum's folder. Empty when this conversation has no servers.
+    home: str = "",
+    /// The user wants none at all.
+    is_off: bool = false,
     /// What is wrong with the settings.
     problems: Vec<str> = [],
     /// The tools the model has now.
@@ -64,7 +73,54 @@ fn talk_servers(folder: str, selection: ToolSelection) -> TalkServers needs { st
             servers.push(server.clone())
         }
     }
-    TalkServers { plan: serum.mcp.Plan { servers, folder: folder.clone(), environment: std.sys.Env.vars() }, problems, auto_codemode: found.auto_codemode ?? true }
+    TalkServers {
+        plan: serum.mcp.Plan { servers, folder: folder.clone(), environment: std.sys.Env.vars(), fixed: servers.len() },
+        configured: found.all.map { server => (serum.mcp.namespace_of(server.name), server.name.clone()) },
+        home,
+        problems,
+        auto_codemode: found.auto_codemode ?? true,
+    }
+}
+
+/// What extensions brought since the last time.
+struct Brought {
+    version: u64,
+    servers: Vec<serum.mcp.Server> = [],
+    problems: Vec<str> = [],
+}
+
+/// The servers that extensions brought, if that changed since `known`. One that the user has in their file too stays
+/// as it is there.
+fn TalkServers.brought(s: TalkServers, extensions: serum.extensions.Extensions, known: u64) -> Option<Brought> needs { serum.extensions.Engine } {
+    let .Some((version, all)) = extensions.servers(known) else { return .None }
+    let brought = Brought { version }
+    for one in all {
+        if s.is_off {
+            brought.problems.push("MCP server ${one.name} of ${one.path} isn't connected: MCP is off (--no-mcp)")
+        }
+        if s.home.is_empty() || s.configured.any({ own => own.0 == serum.mcp.namespace_of(one.name) }) {
+            continue
+        }
+        match serum.mcp.brought_server(one.name, one.config, one.path) {
+            .Ok(server) => {
+                if server.enabled && (serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) || needs_scripts(server)) {
+                    let own = server.clone()
+                    own.logins = s.home.clone()
+                    brought.servers.push(own)
+                }
+            }
+            .Err(why) => brought.problems.push("MCP server ${one.name} of ${one.path} can't be used: $why"),
+        }
+    }
+    .Some(brought)
+}
+
+/// Puts what extensions brought in the place of what they had brought before.
+fn TalkServers.take_in(mut s: TalkServers, brought: Brought) {
+    s.plan.fixed = std.num.min<u64>(s.plan.fixed, s.plan.servers.len())
+    s.plan.servers = s.plan.servers.slice(0, s.plan.fixed)
+    s.plan.servers.append_cloned(brought.servers)
+    s.plan.version = brought.version
 }
 
 /// Whether the model may not get all tools of `server` itself.
@@ -72,13 +128,41 @@ fn needs_scripts(server: serum.mcp.Server) -> bool {
     serum.mcp.may_expose(server, serum.mcp.Exposure.Codemode) || serum.mcp.may_expose(server, serum.mcp.Exposure.Deferred)
 }
 
-/// Starts the servers, and keeps their tools up to date until `stop` is cancelled.
-fn keep_servers(stop: std.tasks.CancelToken) needs { serum.mcp.Fleet, std.tasks.Tasks } {
+/// Starts the servers, and keeps their tools up to date until `stop` is cancelled. What extensions bring or take back
+/// meanwhile is passed on at once.
+fn keep_servers(stop: std.tasks.CancelToken, servers: TalkServers, extensions: serum.extensions.Extensions) needs { serum.extensions.Engine, serum.mcp.Fleet, std.tasks.Tasks } {
+    // Nothing is there, and nobody can bring anything.
+    if servers.plan.servers.is_empty() && !extensions.are_there() {
+        return
+    }
     scope {
+        let bringing = fork {
+            let known = servers.plan.version
+            while extensions.are_there() && !stop.wait_timeout(BROUGHT_LOOK_NS) {
+                if servers.brought(extensions, known) is .Some(brought) {
+                    known = brought.version
+                    serum.mcp.Fleet.change(known, brought.servers)
+                }
+            }
+        }
         // One that is slow to start doesn't keep the others waiting.
         let connecting = fork { serum.mcp.Fleet.connect(.Some(stop)) }
         serum.mcp.Fleet.follow(stop)
         connecting.join_ok()
+        bringing.join_ok()
+    }
+}
+
+/// Takes over which servers extensions brought or took back, and says what is wrong with them.
+fn Talk.renew_servers(mut t: Talk) needs { serum.extensions.Engine, serum.mcp.Fleet, Show } {
+    let .Some(brought) = t.servers.brought(t.extensions, t.servers.plan.version) else { return }
+    serum.mcp.Fleet.change(brought.version, brought.servers)
+    t.servers.take_in(brought)
+    for problem in brought.problems {
+        if !t.servers.told.contains(problem) {
+            t.servers.told.push(problem.clone())
+            Show.show(TalkEvent.Trouble { message: problem.clone() })
+        }
     }
 }
 
@@ -113,8 +197,9 @@ fn renewed_tools(tools: Vec<serum.agent.AgentTool>, served: Vec<str>, all: Vec<s
 /// Gives the model the tools that are there by now. The first time it waits for servers that are still starting, if
 /// the model is to have tools of theirs, or had loaded some when this conversation was left. Scripts and `tool_search`
 /// wait for the others themselves. `chosen` are the tools an extension chose since the last prompt, if one did.
-fn Talk.take_tools(mut t: Talk, chosen: Option<Vec<str>>, mut interrupt: Interrupt) needs { serum.mcp.Fleet, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
-    if t.servers.plan.servers.is_empty() {
+fn Talk.take_tools(mut t: Talk, chosen: Option<Vec<str>>, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.mcp.Fleet, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    t.renew_servers()
+    if t.servers.plan.servers.is_empty() && t.servers.all.is_empty() {
         return
     }
     let loaded = chosen ?? t.loaded_tools()

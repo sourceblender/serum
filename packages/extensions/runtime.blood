@@ -218,6 +218,8 @@ const RUNTIME: str = r##"(function (send) {
 		getCwd: () => facts.cwd, getSessionDir: () => book.facts.dir ?? "", getSessionId: () => book.facts.id, getSessionFile: () => book.facts.file ?? undefined,
 		getSessionName: nameOf, getHeader: () => book.facts.header ?? null, getLeafId: leafId, getLeafEntry: () => byId().get(leafId()),
 		getEntry: (id) => byId().get(id), getEntries: () => [...book.entries, ...book.own], getBranch: branchOf, getLabel: (id) => labels().get(id)?.label, getTree: treeOf,
+		buildContextEntries: () => __exports.buildContextEntries([...byId().values()], leafId(), byId()),
+		buildSessionProjection: () => __exports.buildSessionProjection([...byId().values()], leafId(), byId()),
 	});
 	// Adds an entry in the order of pi's fields. Serum saves it as soon as it looks.
 	const write = (type, before, after) => {
@@ -340,12 +342,88 @@ const RUNTIME: str = r##"(function (send) {
 
 	// `over` ends with the run. `signal` is the same, where pi has one.
 	const contextOf = (path, over, signal) => module("ctx", { ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
-		get model() { return facts.model; }, get thinkingLevel() { return facts.level; } });
+		get model() { return facts.model; }, get thinkingLevel() { return facts.level; },
+		getContextUsage() {
+			const contextWindow = facts.model?.contextWindow ?? 0;
+			if (contextWindow <= 0) return undefined;
+			const tokens = __contextTokens([...byId().values()], leafId(), byId());
+			return { tokens, contextWindow, percent: tokens === null ? null : tokens / contextWindow * 100 };
+		} });
 
 	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "input", "before_agent_start",
 		"session_before_compact", "session_compact", "session_compact_failed", "before_provider_headers", "before_provider_request", "after_provider_response", "provider_stream_event", "resources_discover",
-		"session_before_switch", "session_info_changed", "model_select", "thinking_level_select"];
+		"session_before_switch", "session_info_changed", "model_select", "thinking_level_select", "mcp_servers_change"];
+
+	// The MCP servers that extensions brought, by name. Serum connects to them.
+	const served = new Map();
+	const servedNow = () => JSON.parse(JSON.stringify([...served.values()]));
+	const tellServed = () => {
+		say("servers", JSON.stringify([...served.values()]));
+		if (facts.cwd) tell({ type: "mcp_servers_change", servers: servedNow() });
+	};
+	const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+	const isTexts = (value) => isRecord(value) && Object.values(value).every((one) => typeof one === "string");
+	const EXPOSURES = ["codemode", "deferred", "direct", "hidden"], OWN_HOST = String.raw`(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?`;
+	const isSafe = (url) => typeof url === "string" && new RegExp(`^(?:https://[^\\s/?#]+|http://${OWN_HOST})(?:[/?#]|$)`, "i").test(url);
+	// Why a server can't be used, in the words of pi's `validateMcpServerConfig`.
+	const wrongWith = (name, raw) => {
+		if (!/^[A-Za-z0-9_-]+$/.test(name)) return `invalid server name "${name}" (use letters, digits, "_" and "-")`;
+		if (!isRecord(raw)) return `server "${name}" must be an object`;
+		const { type, url, command } = raw, one_of = EXPOSURES.map((value) => `"${value}"`).join(", ");
+		const isHttp = typeof url === "string" && [undefined, "http", "streamable-http"].includes(type);
+		const why = (checks) => checks.find(([key, fine]) => key !== undefined && !fine(key))?.[2];
+		const base = why([
+			[raw.enabled, (value) => typeof value === "boolean", "enabled must be a boolean"],
+			[raw.protocol, (value) => value === "auto" || value === "2026-07-28", 'protocol must be "auto" or "2026-07-28"'],
+			[raw.description, (value) => typeof value === "string", "description must be a string"],
+			[raw.timeout, (value) => typeof value === "number" && value > 0, "timeout must be a positive number of seconds"],
+		]);
+		if (base) return `server "${name}": ${base}`;
+		if (type === "sse") return `server "${name}": legacy SSE transport is not supported; use the streamable HTTP URL`;
+		if (!isHttp && !(typeof command === "string" && [undefined, "stdio"].includes(type))) return `server "${name}" needs either "command" (stdio) or "url" (streamable HTTP)`;
+		const own = isHttp ? why([
+			[url, (value) => /^https?:\/\/[^\s/?#]+/i.test(value), "url must be an http or https URL"],
+			[raw.headers, isTexts, "headers must map names to strings"],
+		]) ?? (raw.oauth === undefined ? undefined : wrongWithSignIn(raw.oauth)) : why([
+			[raw.args, (value) => Array.isArray(value) && value.every((one) => typeof one === "string"), "args must be an array of strings"],
+			[raw.env, isTexts, "env must map names to strings"],
+			[raw.cwd, (value) => typeof value === "string", "cwd must be a string"],
+		]);
+		const rest = own ?? why([
+			[raw.exposure, (value) => EXPOSURES.includes(value), `exposure must be one of ${one_of}`],
+			[raw.toolExposure, isRecord, "toolExposure must map tool names to exposures"],
+			...Object.entries(raw.toolExposure ?? {}).map(([tool, value]) => [value ?? null, (value) => EXPOSURES.includes(value), `toolExposure "${tool}" must be one of ${one_of}`]),
+			...(isHttp ? [
+				[raw.auth, (value) => isRecord(value) && typeof value.provider === "string" && value.provider !== "", "auth.provider must be a provider name"],
+				[raw.auth, () => isSafe(url), "auth requires an https URL, or http on localhost, 127.0.0.1, or [::1]"],
+			] : []),
+		]);
+		return rest && `server "${name}": ${rest}`;
+	};
+	const wrongWithSignIn = (oauth) => {
+		if (!isRecord(oauth)) return "oauth must be an object";
+		const text = (key) => oauth[key] !== undefined && typeof oauth[key] !== "string" ? `oauth.${key} must be a string` : undefined;
+		const { callbackPort: port, callbackUrl: back, clientName, clientRegistration: how, authServerMetadataUrl: about } = oauth;
+		const named = back === undefined ? undefined : typeof back === "string" && new RegExp(`^http://${OWN_HOST}(/[^?#\\s]*)?$`, "i").exec(back);
+		return text("clientId") ?? text("clientSecret")
+			?? (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535) ? "oauth.callbackPort must be a port number" : undefined)
+			?? (back !== undefined && !named ? "oauth.callbackUrl must be an http URI on localhost, 127.0.0.1, or [::1] without query or fragment" : undefined)
+			?? (named && port !== undefined && Number(/:(\d+)(?:\/|$)/.exec(back)?.[1] ?? port) !== port ? "oauth.callbackUrl and oauth.callbackPort name different ports" : undefined)
+			?? text("scope")
+			?? (clientName !== undefined && !(typeof clientName === "string" && clientName.trim()) ? "oauth.clientName must be a non-empty string" : undefined)
+			?? (how === "cimd" ? "Serum doesn't have oauth.clientRegistration \"cimd\"" : undefined)
+			?? (how !== undefined && how !== "auto" && how !== "dcr" ? 'oauth.clientRegistration must be "auto", "dcr", or "cimd"' : undefined)
+			?? (about !== undefined && !isSafe(about) ? "oauth.authServerMetadataUrl must be an https URL, or http on localhost, 127.0.0.1, or [::1]" : undefined);
+	};
+	// Its old name for `codemode` still counts.
+	const renamed = (raw) => {
+		if (!isRecord(raw)) return raw;
+		const now = (value) => value === "codemode-deferred" ? "codemode" : value, config = { ...raw };
+		if (raw.exposure !== undefined) config.exposure = now(raw.exposure);
+		if (isRecord(raw.toolExposure)) config.toolExposure = Object.fromEntries(Object.entries(raw.toolExposure).map(([tool, value]) => [tool, now(value)]));
+		return config;
+	};
 
 	// The commands under the names they are typed with: two of one name become `name:1` and `name:2`.
 	const named_commands = () => {
@@ -396,6 +474,28 @@ const RUNTIME: str = r##"(function (send) {
 					(async () => handler(data))().catch((error) => complain(error, path));
 			},
 		},
+		registerMcpServer(name, raw) {
+			alive(path, life);
+			const config = renamed(raw), wrong = wrongWith(name, config), space = (name) => name.replaceAll("-", "_");
+			if (wrong) throw new Error(`Invalid MCP server registered by extension "${path}": ${wrong}`);
+			const before = served.get(name), owner = before?.extensionPath;
+			if (owner !== undefined && owner !== path) throw new Error(`MCP server "${name}" is already registered by extension "${owner}"`);
+			const clash = [...served.keys()].find((other) => other !== name && space(other) === space(name));
+			if (clash) throw new Error(`MCP server "${name}" conflicts with registered server "${clash}"`);
+			const entry = { name, config: JSON.parse(JSON.stringify(config)), extensionPath: path };
+			served.set(name, entry);
+			life.undo?.push(() => {
+				if (served.get(name) !== entry) return;
+				if (before) served.set(name, before); else served.delete(name);
+				tellServed();
+			});
+			tellServed();
+		},
+		unregisterMcpServer(name) {
+			alive(path, life);
+			if (served.get(name)?.extensionPath === path && served.delete(name)) tellServed();
+		},
+		getMcpServers: servedNow,
 		// The user's `settings.json`. A copy, so changes stay with the extension.
 		getSettings() { ready(path); return JSON.parse(settings); },
 		exec,

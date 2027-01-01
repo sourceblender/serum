@@ -157,7 +157,7 @@ See [README.md](README.md) for how to read and update a row.
 | W102 | todo | `runToolCall` executes one tool call through the same validation and hooks as the loop | - | agent/agent-loop | packages/agent/README.md |
 | W103 | todo | Tool results record how long the tool ran | extensions.md:613 | agent/agent-loop | `durationMs` |
 | W104 | todo | The agent sends session and client identity headers with requests when configured | - | agent/agent, ca/sdk-stream-options | packages/agent/README.md |
-| W105 | todo | Changes to the active tools or system prompt mid-session are sent as system message updates instead of rewriting the start of the conversation | session-format.md:78 | ca/system-prompt-updates, ca/agent-session-dynamic-tools, agent/agent-loop | protects the provider prompt cache |
+| W105 | matched | Changes to the active tools or system prompt mid-session are sent as system message updates instead of rewriting the start of the conversation | session-format.md:78 | ca/system-prompt-updates, ca/agent-session-dynamic-tools, agent/agent-loop | side by side with pi; `run_session_tests`, `tool_switch_tests` |
 | W106 | todo | Closing a session while a tool runs saves the aborted turn before disconnecting | - | ca/suite/regressions/9124-runtime-dispose-tool-settlement | - |
 | W107 | todo | The first prompt combines piped stdin, `@file` contents and the first command-line message | - | ca/initial-message | CLI lane owns the flags |
 | W108 | todo | Print mode exits with an error code when the model fails or its answer was cut off | - | ca/print-mode | - |
@@ -448,13 +448,13 @@ See [README.md](README.md) for how to read and update a row.
 | W318 | todo | `ctx.hasUI` is true only in interactive and RPC mode | extensions.md:1175 | ca/extensions-runner | Serum: true in `serum chat`, `rpc` is missing |
 | W319 | matched | `ctx.cwd` is the session's working folder | extensions.md:1179 | ca/tools | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W320 | todo | `ctx.isProjectTrusted()` reports the trust decision in effect | extensions.md:1197 | ca/extensions-runner, ca/project-trust-saved-decision | - |
-| W321 | different | `ctx.sessionManager` gives read-only access to entries, the branch, the leaf and the session file | extensions.md:1163, extensions.md:1203 | - | Serum: `history: extensions see what Serum shows them, and what they added themselves` and side by side with pi 1.12.0. `buildContextEntries` and `buildSessionProjection` are missing |
+| W321 | matched | `ctx.sessionManager` gives read-only access to entries, the branch, the leaf and the session file | extensions.md:1163, extensions.md:1203 | - | Serum: `history: extensions see what Serum shows them, and what they added themselves` and side by side with pi 1.12.0; `exports_tests` |
 | W322 | matched | `ctx.modelRegistry` finds models, resolves their login, and makes text, classifier and image requests | extensions.md:1216 | ca/compaction-extensions-example | `extension_models_tests.blood`; `getProvider`, `isUsingOAuth` and `registerProvider` come with W363 on |
 | W323 | todo | `ctx.model`, `ctx.thinkingLevel` and `ctx.scopedModels` report the current model choices | extensions.md:1216 | ca/extensions-runner | - |
 | W324 | matched | `ctx.signal` is the abort signal of the current run | extensions.md:1230 | ca/extensions-runner | Serum: `a tool hears that the run was stopped` |
 | W325 | todo | `ctx.isIdle()`, `ctx.abort()` and `ctx.hasPendingMessages()` report and stop activity | extensions.md:1255 | ca/suite/regressions/6363-agent-settled-event, ca/suite/agent-session-boundaries, ca/suite/regressions/8935-parallel-preflight-abort | - |
 | W326 | todo | `ctx.shutdown()` asks Pi to exit once it is idle; it does nothing in print mode | extensions.md:1259 | ca/rpc-prompt-response-semantics | - |
-| W327 | todo | `ctx.getContextUsage()` returns used tokens and share of the window | extensions.md:1277 | ca/agent-session-stats, ca/trigger-compact-extension | may be unknown after compaction |
+| W327 | matched | `ctx.getContextUsage()` returns used tokens and share of the window | extensions.md:1277 | ca/agent-session-stats, ca/trigger-compact-extension | side by side with pi 1.12.0, at every event of a run and after `--continue`; `exports_tests` |
 | W328 | todo | `ctx.compact()` starts compaction with optional instructions and result callbacks | extensions.md:1288 | ca/trigger-compact-extension | - |
 | W329 | todo | `ctx.getSystemPrompt()` returns the current system prompt with earlier handlers' changes | extensions.md:1304 | ca/extensions-runner, ca/suite/regressions/6162-extension-active-tools-next-turn | - |
 
@@ -505,7 +505,7 @@ See [README.md](README.md) for how to read and update a row.
 | W365 | todo | `pi.unregisterProvider()` removes a provider and restores overridden built-in models | extensions.md:2131 | ca/extensions-runner | - |
 | W366 | todo | `pi.registerVirtualModel()` adds a model that picks a real model for each request; `unregisterVirtualModel()` removes it | extensions.md:2146 | ca/virtual-models, ca/suite/virtual-models, ca/jev-router-example | - |
 | W367 | todo | A virtual model stays selected across resume, and its router can keep state on the branch | extensions.md:2146 | ca/virtual-models, ca/suite/virtual-models | - |
-| W368 | todo | `pi.registerMcpServer()`, `unregisterMcpServer()` and `getMcpServers()` manage MCP servers for the session only | extensions.md:2150, extensions.md:2831 | ca/suite/agent-session-mcp | a server of the same name in `mcp.json` wins |
+| W368 | matched | `pi.registerMcpServer()`, `unregisterMcpServer()` and `getMcpServers()` manage MCP servers for the session only | extensions.md:2150, extensions.md:2831 | ca/suite/agent-session-mcp | side by side with pi 1.12.0; `brought_servers_tests`, `fleet_tests` |
 | W369 | todo | `pi.registerToolRenderer()` draws tools that have no renderer of their own, each able to pass to the next | extensions.md:2154 | ca/extensions-runner, ca/suite/regressions/10285-mcp-tool-renderers | terminal and HTML export |
 | W370 | matched | `pi.getSettings()` returns a copy of the merged settings | extensions.md:2165 | - | `event_bus_tests.blood`. As the file is written |
 | W371 | todo | Extension state kept in tool result details follows the branch when rebuilt from the session | extensions.md:2171 | - | pattern, not a function |
@@ -527,7 +527,7 @@ See [README.md](README.md) for how to read and update a row.
 | W382 | matched | Truncation helpers cut text by lines and bytes from the head or tail; tools should stay under 50KB and 2000 lines | extensions.md:2482 | ca/truncate-surrogates | side by side with pi 1.12.0; `exports_tests` |
 | W383 | todo | Tools can draw their own call and result, with state, elapsed time and configured keys | extensions.md:2554 | ca/tool-execution-component, ca/extension-keybinding-hints | terminal only |
 | W384 | todo | If a tool renderer is missing or fails, Pi shows the tool's name and text output | extensions.md:2554 | ca/tool-execution-component | - |
-| W385 | todo | Tools can be loaded during a session without breaking the prompt cache | extensions.md:2682 | ca/agent-session-dynamic-tools, ca/system-prompt-updates | depends on provider support |
+| W385 | matched | Tools can be loaded during a session without breaking the prompt cache | extensions.md:2682 | ca/agent-session-dynamic-tools, ca/system-prompt-updates | the example of pi's docs side by side, also after `--continue`; `late_tools_tests`, `tool_switch_tests` |
 | W386 | matched | The optional `tool_search` tool finds undeclared tools by keyword and loads up to 8 matches for the next call | extensions.md:2682 | ca/suite/agent-session-mcp, ca/suite/agent-session-tool-orchestration | inactive by default. Serum: `serum/tool_search_tests.blood` |
 | W387 | matched | A tool's exposure decides who can call it: `direct`, `model-only`, `codemode`, `deferred` or `hidden` | extensions.md:2789 | ca/suite/agent-session-tool-orchestration, ca/suite/agent-session-codemode, ca/suite/agent-session-mcp | Serum: `serum/tool_exposure_tests.blood`; 17 conversations compared with pi 1.12.0 |
 | W388 | matched | Tools can be grouped in a namespace with a description and instructions | extensions.md:2789 | ca/suite/agent-session-codemode, codemode/discovery | Serum: `serum/tool_exposure_tests.blood` |

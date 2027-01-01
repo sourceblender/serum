@@ -1127,6 +1127,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
   - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
   - Different: an error from a listener that comes late, from something said while loading, is shown. pi drops it.
+- 2027-01-01 · `pi.registerMcpServer()`, `unregisterMcpServer()` and `getMcpServers()` in `packages/extensions/runtime.blood`, and
+  `Fleet.change` in `packages/mcp/fleet.blood`, from pi's `core/mcp-servers.ts`, `core/extensions/loader.ts` and
+  `extensions/mcp/index.ts`. Two extensions that bring, swap and take back servers did the same in real pi 1.12.0 and
+  here, with the same words for 37 wrong entries.
+  - Different: what an extension registers counts at once, also while it loads. So it sees its own servers, and a clash
+    (`a-b` and `a_b`) in one extension is refused. pi takes them in when the extension has loaded, and has both then.
+  - Different: with `--no-mcp` the user hears about each server when the first prompt goes out. pi reports an error.
+  - Different: while a tool of an extension runs, `pi.getAllTools()` doesn't have the tools of a server that came meanwhile.
+    They're there when it's done. pi has them at once.
+  - Not there yet: `/mcp` in the chat, where pi shows which servers `mcp.json` overrides. `clientRegistration: "cimd"`.
 - 2027-01-01 · `packages/extensions/exports.blood`, what extensions import from pi's package without a screen or a session, from pi's
   `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
@@ -1141,3 +1151,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: the login is read, and renewed if need be, just before each request is sent. Until then there is only a mark in
     its place, and the login never goes anywhere but to `https://api.openai.com`. An extension that looks at the headers sees the mark. One
     that asks for the key gets the real one.
+- 2027-01-01 · the same file, **what the model sees of a conversation and how many tokens that is**, from pi's
+  `buildContextEntries`, `buildSessionProjection` and `buildSessionContext` in `core/session-manager.ts` and `getContextUsage`
+  in `core/agent-session.ts` at `65caf26a5a`. `packages/sessions/test_data/pi_contexts.jsonl` has 60 sessions put together at
+  random and what pi 1.12.0 makes of each. extensions get the same from it, and `Session.context_tokens` the same size.

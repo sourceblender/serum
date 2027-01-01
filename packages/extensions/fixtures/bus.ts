@@ -12,7 +12,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "old", label: "Old", description: "Takes an old form", parameters: { type: "object", properties: { at: { type: "number" } }, required: ["at"] } as any,
 		prepareArguments: (args: any) => ("where" in args ? { at: args.where } : args),
-		execute: async (_id, args: any) => ({ content: [{ type: "text", text: `at ${JSON.stringify(args)} of ${heard.length}` }], details: {} }),
+		execute: async (_id, args: any) => ({ content: [{ type: "text", text: `at ${JSON.stringify(args)}` }], details: {} }),
 	});
 	pi.registerTool({
 		name: "new", label: "New", description: "Counts with it", parameters: { type: "object", properties: {} } as any,
