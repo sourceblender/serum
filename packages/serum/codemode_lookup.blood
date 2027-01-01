@@ -66,22 +66,33 @@ fn script_spaces(tools: Vec<serum.mcp.ServedTool>) -> Vec<serum.discovery.Space>
     spaces
 }
 
-/// What the system prompt says about `tools`, which only scripts reach: a line for each server, also for those that
-/// are still `starting`. Empty without any.
-/// Within a budget, pi declares those that were meant for the model there too. Serum has pi's default of 0.
-fn script_section(tools: Vec<serum.mcp.ServedTool>, starting: Vec<serum.discovery.Space>) -> str {
-    let named = tools.filter({ tool => tool.is_demoted }).map { tool => script_declaration(served_tool(tool), tool.prefix) }
+/// What the system prompt says about what only scripts reach. `tools` are those of servers: a line for each server, also
+/// for those that are still `starting`, and the declarations of tools that were meant for the model, as far as `budget`
+/// goes. `hidden` were meant for it too, and are always declared. Empty without any.
+fn script_section(tools: Vec<serum.mcp.ServedTool>, starting: Vec<serum.discovery.Space>, hidden: Vec<serum.agent.AgentTool>, budget: f64) -> str {
+    let inline = hidden.map { tool => tool.name.clone() }
+    let named = hidden.filter({ tool => !tools.any({ one => one.name == tool.name }) }).map { tool => script_declaration(tool, "") }
+    for tool in tools {
+        if tool.is_demoted || inline.contains(tool.name) {
+            named.push(script_declaration(served_tool(tool), tool.prefix))
+        }
+    }
     let spaces = script_spaces(tools)
     for space in starting {
         if !spaces.any({ one => one.name == space.name }) { spaces.push(space.clone()) }
     }
-    serum.discovery.section(serum.discovery.Catalog { tools: named, spaces }, 0, [])
+    serum.discovery.section(serum.discovery.Catalog { tools: named, spaces }, whole_tokens(budget), inline)
+}
+
+/// What a declaration costs is whole, so the rest of a budget doesn't matter.
+fn whole_tokens(budget: f64) -> u64 {
+    if budget >= 1e15 { 1_000_000_000_000_000 } else if budget >= 1.0 { budget.to_u64() } else { 0 }
 }
 
 /// `tools` as the model is offered them while it can write scripts: those that don't resolve to text say what a
-/// script gets.
-fn offered_with_scripts(tools: Vec<serum.agent.AgentTool>) -> Vec<serum.agent.AgentTool> {
-    if !tools.any({ tool => tool.name == CODEMODE }) {
+/// script gets. With `only` the model doesn't see them, and they stay as they are.
+fn offered_with_scripts(tools: Vec<serum.agent.AgentTool>, only: bool) -> Vec<serum.agent.AgentTool> {
+    if only || !tools.any({ tool => tool.name == CODEMODE }) {
         return tools.clone()
     }
     tools.map { tool => if tool.name == CODEMODE || tool.name == TOOL_SEARCH { tool.clone() } else { described_for_scripts(tool) } }
@@ -107,8 +118,13 @@ fn look_up(catalog: serum.discovery.Catalog, call: serum.extensions.ScriptCall) 
     .Ok(if reply.value.is_empty() { .None } else { .Some(reply.value.clone()) })
 }
 
-/// Tells a model that calls one of `tools` itself to do it from a script. "Tool X not found" would leave it guessing.
+/// Leaves out of each request what only scripts shall call. It stays on, and in the saved conversation. And tells a model
+/// that calls one of the servers' own to do it from a script. "Tool X not found" would leave it guessing.
 layer Hooks.Scripts(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>): serum.agent.Hooks needs { serum.agent.Hooks } {
+    fn transform_context(messages: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> {
+        without_declarations(serum.agent.Hooks.transform_context(messages), room.with_mutex { shared => shared.hidden.clone() })
+    }
+
     fn missing_tool_error(tool_name: str) -> Option<str> {
         if !room.with_mutex({ shared => shared.scripted.any({ tool => tool.name == tool_name }) }) {
             return serum.agent.Hooks.missing_tool_error(tool_name)
@@ -117,6 +133,23 @@ layer Hooks.Scripts(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>): serum.ag
     }
 
     ..
+}
+
+/// `messages` as if the tools in `hidden` had never come or gone.
+fn without_declarations(messages: Vec<serum.ai.Message>, hidden: Vec<str>) -> Vec<serum.ai.Message> {
+    if hidden.is_empty() {
+        return messages.clone()
+    }
+    messages.map { message =>
+        match message {
+            serum.ai.Message.System(system) => serum.ai.Message.System(serum.ai.SystemMessage {
+                tools_added: system.tools_added.filter { tool => !hidden.contains(tool.name) },
+                tools_removed: system.tools_removed.filter { tool => !hidden.contains(tool.name) },
+                ..system.clone()
+            }),
+            other => other.clone(),
+        }
+    }
 }
 
 fn only_from_scripts(tool_name: str) -> str {
