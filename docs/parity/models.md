@@ -604,7 +604,7 @@ See [README.md](README.md) for how to read and update a row.
 | M474 | todo | The pi-ai library keeps its old global API on the compat entry point | - | ai/compat-env, ai/images-models | packages/ai/README.md, Migrating from the Old Global API |
 | M475 | todo | pi-ai has a small login command that writes auth.json to the current directory | - | - | library CLI, no test; packages/ai/README.md, CLI Login |
 | M476 | todo | Missing auth on a direct API call throws at once instead of returning a stream | custom-provider.md:178 | ai/pre-generation-error | - |
-| M477 | todo | Token counts can be estimated for text not yet reported by a provider | - | ai/context-estimate | - |
+| M477 | matched | Token counts can be estimated for text not yet reported by a provider | - | ai/context-estimate | "estimate: the provider's count, then a guess" in `ai/responses_tests.blood`, with the cases of pi's test |
 
 ## Thinking
 
@@ -629,13 +629,13 @@ See [README.md](README.md) for how to read and update a row.
 | M489 | matched | Responses replay gives text blocks unique IDs and keeps tool-call status and namespaces | - | ai/openai-responses-message-id, ai/openai-responses-tool-call-replay, ai/openai-responses-namespace | `packages/ai/responses_tests.blood`: "requests, events and replies are pi's" (ids and status), "a call keeps the namespace it came with"; saved and read again in `packages/serum/jsonl_tests.blood` |
 | M490 | matched | Empty or whitespace-only messages are accepted | custom-provider.md:214 | ai/empty | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M491 | matched | Empty tool results are sent as "(no tool output)" | - | ai/openai-responses-empty-tool-result, ai/openai-completions-tool-result-images | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
-| M492 | todo | Missing or null message content is treated as empty | - | ai/lax-message-content, ca/suite/lax-message-content | - |
-| M493 | todo | Unknown content blocks are skipped instead of failing the request | - | ai/bedrock-convert-messages | - |
+| M492 | matched | Missing or null message content is treated as empty | - | ai/lax-message-content, ca/suite/lax-message-content | `lax_content_tests.blood`: twelve broken sessions and sixteen tool results, recorded from pi 1.12.0. What a `message_end` handler returns comes with W299 |
+| M493 | matched | Unknown content blocks are skipped instead of failing the request | - | ai/bedrock-convert-messages | `lax_content_tests.blood`. pi sends an unknown block of a user message as a broken image to chat models; Serum leaves it out for all |
 | M494 | different | Emoji and unpaired surrogates do not break requests | custom-provider.md:214 | ai/unicode-surrogate | Half a character becomes U+FFFD, pi takes it out: serum/talk_tests "half a character". Emoji: "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M495 | matched | Tool results can carry images on vision models | custom-provider.md:214 | ai/image-tool-result, ai/openai-responses-tool-result-images, ai/google-shared-image-tool-result-routing | "requests, events and replies" in ai/routers_tests, anthropic_tests, responses_tests, google_tests, mistral_tests and bedrock_tests |
 | M496 | matched | Images in failed Claude tool results are moved after the results | - | ai/anthropic-error-tool-result-images, ai/bedrock-convert-messages | side by side with pi, 20,300 random cases; a varied 150 in anthropic_tests.blood |
 | M497 | matched | Messages must be JSON-serializable, so a conversation can be saved and restored | - | ai/message-types | serum/run_session_tests "messages come back from their saved form as they were" |
-| M498 | todo | Text can be read out of string or block content | - | ai/text | library helper |
+| M498 | matched | Text can be read out of string or block content | - | ai/text | "the text of content is its text blocks" in `lax_content_tests.blood` |
 
 ## Tool sampling
 
@@ -708,5 +708,5 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M541 | todo | uuidv7 IDs are time-ordered | - | ai/uuid | internal helper |
+| M541 | different | uuidv7 IDs are time-ordered | - | ai/uuid | Sorted by the millisecond; two of the same one come in any order. "new session IDs sort by when they were made" in `sessions/session_tests.blood` |
 | M542 | todo | Provider factories can be imported one by one, or all at once with builtinModels() | - | ai/lazy-module-load, ai/models-entry | packages/ai/README.md, Provider Factories |

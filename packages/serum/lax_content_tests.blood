@@ -1,0 +1,116 @@
+/// Messages and tool results whose content isn't as it should be: from old or edited sessions, and from extensions in plain
+/// JavaScript. `pi_lax_content.json` is what pi 1.12.0 made of them.
+namespace serum
+
+/// What a conversation in `folder` goes on with after `saved`, and the session's lines after it. The model answers `turns`.
+fn lax_run(folder: str, saved: str, extension: str, turns: Vec<Vec<str>>) -> (Vec<serum.ai.WireRequest>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let file = "$folder/s.jsonl"
+    if !saved.is_empty() {
+        std.sys.write_text(file, saved)?
+    }
+    let extensions: Vec<str> = []
+    if !extension.is_empty() {
+        std.sys.write_text("$folder/x.ts", "export default (pi: any) => { $extension }")?
+        extensions.push("$folder/x.ts")
+    }
+    let env = std.sys.EnvMap.from([("HOME", folder.clone()), ("PATH", "/usr/bin:/bin")])?
+    let script = serum.ai.wire_script_turns(turns.clone())
+    defer std.sync.Shared.release_mutex(move script)
+    let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+    provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config) } {
+        let code = run(RunOptions { prompt: "hi", no_mcp: true, session: SessionAsk { open: .Some(file.clone()) }, extensions })?
+        let told = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+        std.test.assert_eq_str("run", if code == 0 && !told.contains("rror") { "fine" } else { told }, "fine")
+    }
+    (script.with_mutex { state => state.requests.clone() }, std.sys.Fs.read_text(file)?)
+}
+
+fn lax_cases(kind: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    saved_items(std.json.Value.parse(std.sys.Fs.read_text("packages/serum/test_data/pi_lax_content.json")?)?, kind)
+}
+
+/// The messages of a request without the system prompt, each with the fields that matter here.
+fn lax_messages(all: Vec<std.json.Value>) -> str {
+    let out: Vec<str> = []
+    for message in all {
+        if ["system", "developer"].to_vec().contains(saved_text(message, "role")) { continue }
+        let said = Obj {}
+        for key in ["role", "content", "tool_calls", "tool_call_id"] {
+            if saved_field(message, key) is .Some(value) { said.set(key, value_json(value)) }
+        }
+        out.push(said.text())
+    }
+    json_array(out)
+}
+
+test "lax content: a session with broken messages goes on as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let cases = lax_cases("files")?
+        assert cases.len() == 12
+        for one in cases {
+            let home = std.r#test.TempDir.with_prefix("serum-lax")?
+            defer { let _ = try home.close() }
+            let lines = saved_items(one, "session").map { line => value_json(line).replace("CWD", home.path()) }
+            let (sent, _) = lax_run(home.path(), std.text.join(lines, "\n").replace("\n\n", "\n"), "", [canned_text_turn()])?
+            assert sent.len() == 1
+            std.test.assert_eq_str(saved_text(one, "name"), lax_messages(saved_items(std.json.Value.parse(sent[0].body)?, "messages")), lax_messages(saved_items(one, "sent")))
+        }
+    }
+}
+
+test "lax content: what a tool_result handler makes null stays what the tool said" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let cases = lax_cases("tools")?
+        assert cases.len() == 16
+        for one in cases {
+            let home = std.r#test.TempDir.with_prefix("serum-lax")?
+            defer { let _ = try home.close() }
+            let (_, saved) = lax_run(home.path(), "", saved_text(one, "code"), [calling([("web", "{}")]), canned_text_turn()])?
+            std.test.assert_eq_str(saved_text(one, "name"), lax_result(saved)?, lax_fields(saved_field(one, "saved") ?? std.json.Value.Null))
+        }
+    }
+}
+
+/// The tool result in the lines of a session.
+fn lax_result(lines: str) -> str fails { std.json.Bad } {
+    for line in lines.lines() {
+        let message = saved_field(std.json.Value.parse(line)?, "message") ?? continue
+        if saved_text(message, "role") == "toolResult" { return lax_fields(message) }
+    }
+    "none"
+}
+
+fn lax_fields(result: std.json.Value) -> str {
+    let out = Obj {}
+    for key in ["content", "details", "structuredContent", "isError"] {
+        if saved_field(result, key) is .Some(value) { out.set(key, value_json(value)) }
+    }
+    if saved_field(result, "usage") is .Some(usage) { out.set("usage", "${saved_usage(usage).total_tokens}") }
+    out.text()
+}
+
+// pi fails on these, or loses the text.
+test "lax content: text instead of a list counts as text, and a block without text as none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-lax")?
+        defer { let _ = try home.close() }
+        let tool = r#"pi.registerTool({ name: "web", label: "w", description: "d", parameters: { type: "object", properties: {} }, execute: async () => ({ content: "plain" }) });"#
+        let (sent, _) = lax_run(home.path(), "", tool, [calling([("web", "{}")]), canned_text_turn()])?
+        assert sent.len() == 2 && sent[1].body.contains("\"plain\"")
+        let lines = ["{\"type\":\"session\",\"version\":3,\"id\":\"abc\",\"timestamp\":\"2026-12-31T10:00:00.000Z\",\"cwd\":${json_string(home.path())}}", r#"{"type":"message","id":"00000001","parentId":null,"timestamp":"2026-12-31T10:00:00.000Z","message":{"role":"user","content":[{"type":"video","url":"x"},{"type":"text","text":"seen"}],"timestamp":1}}"#, r#"{"type":"message","id":"00000002","parentId":"00000001","timestamp":"2026-12-31T10:00:00.000Z","message":{"role":"assistant","content":"said","api":"openai-completions","provider":"own","model":"m","usage":{},"stopReason":"stop","timestamp":2}}"#]
+        let (after, _) = lax_run(home.path(), std.text.join(lines.to_vec(), "\n"), "", [canned_text_turn()])?
+        let messages = lax_messages(saved_items(std.json.Value.parse(after[0].body)?, "messages"))
+        std.test.assert_eq_str("messages", messages, r#"[{"role":"user","content":[{"type":"text","text":"seen"}]},{"role":"assistant","content":"said"},{"role":"user","content":[{"type":"text","text":"hi"}]}]"#)
+    }
+}
+
+test "lax content: the text of content is its text blocks, or the text it is" {
+    for (content, wanted) in [
+        (r#"[{"type":"thinking","thinking":"reasoning"},{"type":"text","text":"first"},{"type":"toolCall","id":"1","name":"read","arguments":{}},{"type":"text","text":"second"}]"#, "first\nsecond"),
+        (r#"[{"type":"text","text":"first"},{"type":"image","data":"...","mimeType":"image/png"},{"type":"text","text":"second"}]"#, "first\nsecond"),
+        ("\"hello\"", "hello"),
+        ("null", ""),
+    ] {
+        std.test.assert_eq_str(content, saved_content_text(std.json.Value.parse("{\"content\":$content}")?), wanted)
+    }
+}
