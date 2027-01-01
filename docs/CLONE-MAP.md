@@ -1585,7 +1585,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · `packages/serum/startup_notes.blood`: **warnings at the start of the chat are rows of the conversation**, each once
   until Serum ends, from pi's `showRuntimeDiagnostics` and `core/settings-diagnostics.ts` at `65caf26a5a`.
   - Different: outside the chat a warning starts with `serum:` on stderr, where pi writes `Warning:`.
-  - Different: settings that broke since the last conversation opened stay as they were for the next one, in the chat and over RPC.
+  - Different: settings that broke since the last conversation opened stay as they were for the next one, in the chat and over RPC,
+    with what was saved from Serum in the meantime.
     pi keeps them only when it reads them again within a session, and starts the next one without them.
 - 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
   settings panel covers skill commands, padding and completion menu height. It follows
