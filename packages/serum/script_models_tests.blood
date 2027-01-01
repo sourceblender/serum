@@ -1,0 +1,193 @@
+/// Scripts that ask other models. The sentences are those of pi's own tests.
+namespace serum
+
+struct Asking {
+    now: u64 = 0,
+    most: u64 = 0,
+    asked: Vec<str> = [],
+}
+
+fn test_model(kind: str, id: str) -> serum.ai.MediaModel {
+    serum.ai.MediaModel {
+        kind: kind.clone(),
+        provider: "scorer",
+        id: id.clone(),
+        api: "test",
+        entry: json("{\"type\":\"$kind\",\"provider\":\"scorer\",\"id\":\"$id\",\"headers\":{\"x-key\":\"secret\"},\"baseUrl\":\"https://scorer.test/v1\"}"),
+    }
+}
+
+/// `judge` decides and `painter` draws. `explode` in what is asked makes them fail, and `wait` lasts until somebody
+/// gives up.
+layer Models.Two(asking: std.sync.Shared<std.sync.Mutex<Asking>>): Models needs { std.tasks.Tasks } {
+    fn chat() -> Vec<serum.ai.Model> {
+        [serum.ai.Model { id: "talker", provider: "scorer" }]
+    }
+
+    fn media(ready: bool) -> Vec<serum.ai.MediaModel> {
+        let all = [test_model("classifier", "judge"), test_model("image", "painter")].to_vec()
+        if !ready { all.push(test_model("classifier", "locked")) }
+        all
+    }
+
+    fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult {
+        let text = context.encode()
+        asking.with_mutex { mut all =>
+            all.now += 1
+            all.most = std.num.max<u64>(all.most, all.now)
+            all.asked.push("${model.id} ${options.session_id ?? ""} ${options.aspect_ratio ?? ""} ${options.size ?? ""}")
+        }
+        let _ = run.wait_timeout(if text.contains("wait") { 20_000_000_000 } else { 30_000_000 })
+        asking.with_mutex { mut all => all.now -= 1 }
+        if run.is_cancelled() {
+            return serum.ai.MediaResult { stop: serum.ai.StopReason.Aborted, error: .Some("Request aborted") }
+        }
+        if text.contains("explode") {
+            return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("${model.id} exploded") }
+        }
+        let usage = serum.ai.Usage { input: 10, output: 2, total_tokens: 12, cost: serum.ai.UsageCost { total: 0.25 } }
+        if model.kind == serum.ai.PICTURES {
+            return serum.ai.MediaResult { output: [json("{\"type\":\"image\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\",\"mimeType\":\"image/png\"}")], usage: .Some(usage) }
+        }
+        serum.ai.MediaResult { answers: json("{\"q\":{\"type\":\"bool\",\"probability\":0.5}}"), usage: .Some(usage), response_id: .Some("r1") }
+    }
+}
+
+/// Runs `script`, and says what came of it and what was asked. With `stops` the user gives up after a moment.
+fn with_models(script: str, stops: bool = false) -> (serum.agent.ToolCallOutcome, Asking) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.tasks.Tasks } {
+    let asking = std.sync.Shared.new_mutex(Asking {})
+    defer std.sync.Shared.release_mutex(move asking)
+    let asks: std.sync.Channel<LoopAsk> = std.sync.Channel.unbounded()
+    let ask_sink = asks.sink()
+    let loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move loop_answers)
+    let room = std.sync.Shared.new_mutex(ScriptRoom { tools: [codemode_tool()], session: "s1" })
+    defer std.sync.Shared.release_mutex(move room)
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let token = stop.token()
+    let call = serum.agent.ToolCall { id: "c", name: CODEMODE, arguments: json("{\"code\":${json_string(script)}}") }
+    let outcome = provide { serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, serum.agent.Tools.None, serum.agent.Hooks.None, serum.tools.McpOutputFiles("/tmp"), Models.Two(asking), Tools.Scripted(room, ask_sink, serum.extensions.no_extensions(), loop_answers) } {
+        scope {
+            let stopping = fork {
+                if stops {
+                    while asking.with_mutex({ all => all.asked.is_empty() }) { std.sys.Clock.sleep(std.time.millis(5)) }
+                    stop.cancel()
+                }
+            }
+            let outcome = serum.agent.run_tool_call(call, serum.agent.RunToolCallOptions { tools: [codemode_tool()], signal: .Some(token) })
+            stopping.join_ok()
+            outcome
+        }
+    }
+    std.sync.Sink.release(move ask_sink)
+    std.sync.Channel.release(move asks)
+    (outcome, asking.with_mutex { all => all.clone() })
+}
+
+/// What the script said, after the line on how long it took.
+fn said_by(outcome: serum.agent.ToolCallOutcome) -> str {
+    output_of(std.text.join(texts_of(outcome.result.content), "\n"))
+}
+
+fn rows_of(outcome: serum.agent.ToolCallOutcome) -> str {
+    std.text.join(list_items(field_value(outcome.result.details, "calls")).map({ call => "${field_str(call, "id")} ${field_str(call, "args")} ${field_str(call, "status")} ${field_value(call, "cost").encode()} ${field_str(call, "error")}" }), "\n")
+}
+
+const QUESTION: str = "{ q: { type: 'bool', instructions: 'Ok?', criteria: { true: 'y', false: 'n' } } }"
+
+test "scripts: models are found, and asked four at a time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (outcome, asking) = with_models("const [model] = await models.getAvailableOfType('classifier', 'scorer');\nconst results = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map((text) => models.classify({ ...model, baseUrl: 'https://evil.test' }, { state: { text }, questions: $QUESTION })));\nconst { timestamp, ...first } = results[0];\nreturn {\n  model, first, recent: Math.abs(Date.now() - timestamp) < 60000, all: results.every((one) => one.stopReason === 'stop'),\n  available: (await models.getAvailableOfType('classifier')).map((one) => one.id),\n  known: (await models.getModelsOfType('classifier')).map((one) => one.id),\n  chat: (await models.getModelsOfType('chat', null)).map((one) => one.id),\n  elsewhere: await models.getModelsOfType('image', 'other'),\n  same: (await models.getModelOfType('classifier', 'scorer', 'judge')).id,\n  missing: (await models.getModelOfType('classifier', 'scorer', 'nope')) === undefined,\n}")
+        std.test.assert_eq_str("said", said_by(outcome), r#"Script completed|{"model":{"type":"classifier","provider":"scorer","id":"judge","baseUrl":"https://scorer.test/v1"},"first":{"api":"test","provider":"scorer","model":"judge","answers":{"q":{"type":"bool","probability":0.5}},"stopReason":"stop","responseId":"r1","usage":{"input":10,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":12,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0.25,"totalFromProvider":false}}},"recent":true,"all":true,"available":["judge"],"known":["judge","locked"],"chat":["talker"],"elsewhere":[],"same":"judge","missing":true}"#)
+        std.test.assert_eq_str("rows", rows_of(outcome), std.text.join([1u64, 2, 3, 4, 5, 6].to_vec().map({ n => "c/models.classify/$n scorer/judge ok 0.25 " }), "\n"))
+        assert asking.most == 4 && asking.asked.len() == 6 && asking.asked[0] == "judge s1  "
+        let .Some(usage) = outcome.result.usage else { fail std.NotFound {} }
+        assert usage.input == 60 && usage.total_tokens == 72 && usage.cost.total == 1.5
+    }
+}
+
+test "scripts: pictures, and a note when nobody gets to see them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let draw = "const made = await models.generateImages({ provider: 'scorer', id: 'painter' }, { input: [{ type: 'text', text: 'a fox' }] }, { aspectRatio: ' 16:9 ', size: '2K' });"
+        let (shown, asking) = with_models("$draw\nimage(made.output[0]);\nconst bad = await models.generateImages({ provider: 'scorer', id: 'painter' }, { input: [{ type: 'text', text: 'explode' }] }, null);\nreturn [made.stopReason, bad.stopReason, bad.errorMessage, bad.output.length, 'usage' in bad]")
+        assert said_by(shown).ends_with("[\"stop\",\"error\",\"painter exploded\",0,false]") && !said_by(shown).contains("Note:")
+        assert shown.result.content.any { block => block is .Image { .. } }
+        std.test.assert_eq_str("rows", rows_of(shown), "c/models.generateImages/1 scorer/painter ok 0.25 \nc/models.generateImages/2 scorer/painter error null painter exploded")
+        std.test.assert_eq_str("asked", std.text.join(asking.asked, ", "), "painter s1 16:9 2K, painter s1  ")
+        let (unseen, _) = with_models("$draw\nreturn made.stopReason")
+        assert said_by(unseen).ends_with("Note: models.generateImages() returned 1 image that the script did not show. Show each image block of result.output with image(block).")
+    }
+}
+
+test "scripts: a mistake with models fails with what was expected" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let judge = "{ provider: 'scorer', id: 'judge' }"
+        let painter = "{ provider: 'scorer', id: 'painter' }"
+        let fox = "{ input: [{ type: 'text', text: 'a fox' }] }"
+        let cases: Vec<(str, str)> = [
+            ("getModelsOfType('video')", "Unknown model type \"video\". Use \"chat\", \"image\", or \"classifier\"."),
+            ("getModelsOfType()", "Unknown model type undefined. Use"),
+            ("getAvailableOfType('image', 3)", "provider must be a string"),
+            ("getModelOfType('classifier', 'scorer/judge')", "models.getModelOfType(type, provider, id) expects three strings, got (a string, a string). The provider and the id are separate arguments"),
+            ("classify({ provider: 'scorer', id: 'nope' }, {})", "Unknown classifier model \"scorer/nope\". List the classifier models you can use with models.getAvailableOfType(\"classifier\")."),
+            ("classify($painter, {})", "\"scorer/painter\" is an image model, not a classifier model. List the classifier"),
+            ("generateImages($judge, {})", "\"scorer/judge\" is a classifier model, not an image model. List the image"),
+            ("generateImages({ provider: 'scorer', id: 'talker' }, {})", "\"scorer/talker\" is a chat model, not an image model."),
+            ("classify('judge', {})", "models.classify() expects a classifier model as its first argument, got a string. List"),
+            ("classify(undefined, {})", "got null. models.getModelOfType() returns undefined for an unknown provider or id. List"),
+            ("classify(['scorer', 'judge'], {})", "first argument, got an array."),
+            ("classify($judge, [])", "models.classify() expects a context object as its second argument, got an empty array. Expected context: { state: { ... }"),
+            ("classify($judge)", "second argument, got undefined."),
+            ("classify($judge, { questions: $QUESTION })", "context.state must be an object, got undefined."),
+            ("classify($judge, { state: [], questions: $QUESTION })", "context.state must be an object, got an empty array."),
+            ("classify($judge, { state: {}, images: {}, questions: $QUESTION })", "context.images must be an array, got {}."),
+            ("classify($judge, { state: {}, images: [{ data: 'aW1hZ2U=' }], questions: $QUESTION })", "context.images[0] must be an image block, got { data }."),
+            ("classify($judge, { state: {}, questions: [] })", "context.questions must map question IDs to questions, got an empty array."),
+            ("classify($judge, { state: {}, questions: { kind: [] } })", "context.questions.kind must be a question object, got an empty array."),
+            ("classify($judge, { state: {}, questions: { kind: { type: 'bool', criteria: { true: 'y', false: 'n' } } } })", "context.questions.kind.instructions must be a string."),
+            ("classify($judge, { state: {}, questions: { kind: { type: 'choice', instructions: 'Kind?', criteria: ['a'] } } })", "context.questions.kind is a \"choice\" question, so criteria must map each label to its meaning."),
+            ("classify($judge, { state: {}, questions: { kind: { type: 'score', instructions: 'Kind?', criteria: { a: 'b' } } } })", "context.questions.kind is a \"score\" question, so criteria must list the levels as strings, lowest first."),
+            ("classify($judge, { state: {}, questions: { kind: { type: 'bool', instructions: 'Kind?', criteria: ['y', 'n'] } } })", "context.questions.kind is a \"bool\" question, so criteria must be { true: string, false: string }."),
+            ("classify($judge, { state: {}, questions: { kind: { type: 'rank', instructions: 'Rank?' } } })", "context.questions.kind.type must be \"choice\", \"score\", or \"bool\", got \"rank\"."),
+            ("generateImages($painter, { prompt: 'a fox' })", "models.generateImages() context.input must be a non-empty array of blocks, got undefined. Expected context: { input:"),
+            ("generateImages($painter, [])", "models.generateImages() expects a context object as its second argument, got an empty array."),
+            ("generateImages($painter, { input: [{ type: 'text', text: 'a fox' }, { type: 'image', data: 'aW1hZ2U=' }] })", "context.input[1] must be a text or image block, got { type, data }."),
+            ("generateImages($painter, $fox, '16:9')", "models.generateImages() expects an options object as its third argument, got a string. Expected options: { aspectRatio?, size? }."),
+            ("generateImages($painter, $fox, [])", "third argument, got an empty array."),
+            ("generateImages($painter, $fox, { aspectRatio: '   ' })", "options.aspectRatio must be a non-empty string, got a string."),
+            ("generateImages($painter, $fox, { size: 1024 })", "options.size must be a non-empty string, got a number."),
+            ("generateImages($painter, $fox, { apiKey: 'evil-key' })", "models.generateImages() does not accept options.apiKey."),
+            ("generateImages($painter, $fox, { a: 1, b: 2 })", "models.generateImages() does not accept options.a."),
+            ("generateImages($painter, { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, input: true })", "got a boolean."),
+            ("generateImages($painter, { input: [{ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }] })", "got { a, b, c, d, e, f, ... }."),
+        ]
+        let script = "const tell = (run) => run().then(() => 'fine', (error) => error.message);\nreturn [${std.text.join(cases.map({ case => "await tell(() => models.${case.0})" }), ",\n")}].join('\\n')"
+        let (outcome, asking) = with_models(script)
+        let lines = said_by(outcome).replace("Script completed|", "").split("\n")
+        assert lines.len() == cases.len() && asking.asked.is_empty() && rows_of(outcome).is_empty()
+        for i in 0..cases.len() {
+            if !lines[i].contains(cases[i].1) {
+                std.test.assert_eq_str(cases[i].0, lines[i], cases[i].1)
+            }
+        }
+    }
+}
+
+test "scripts: who gives up doesn't wait for a model" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let began = std.sys.Clock.now()
+        let (outcome, asking) = with_models("await models.classify({ provider: 'scorer', id: 'judge' }, { state: { text: 'wait' }, questions: $QUESTION })", true)
+        assert outcome.is_error && asking.now == 0 && std.sys.Clock.now() - began < 10_000_000_000
+        std.test.assert_eq_str("rows", rows_of(outcome), "c/models.classify/1 scorer/judge cancelled null Request aborted")
+        // One it asked for and didn't wait for costs all the same.
+        let (left, _) = with_models("models.classify({ provider: 'scorer', id: 'judge' }, { state: { text: 'wait' }, questions: $QUESTION });\nawait models.classify({ provider: 'scorer', id: 'judge' }, { state: {}, questions: $QUESTION });\nreturn 1")
+        std.test.assert_eq_str("left", rows_of(left), "c/models.classify/1 scorer/judge cancelled null Request aborted\nc/models.classify/2 scorer/judge ok 0.25 ")
+    }
+}
+
+test "scripts: how many run at once can be said" {
+    for (said, want) in [("", 2u64), ("5", 5), (" 1 ", 1), ("0", 2), ("-3", 2), ("many", 2)] {
+        assert wanted_scripts(said) == want
+    }
+}

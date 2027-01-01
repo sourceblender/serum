@@ -381,12 +381,12 @@ See [README.md](README.md) for how to read and update a row.
 | M301 | matched | Decision models answer choice, bool and score questions about JSON state with probabilities | models.md:158 | ai/typesafe-system-one, ai/classifier-models | `ai/media_tests`: 500 calls as real pi |
 | M302 | different | Built-in decision models come from typesafe, openrouter, cloudflare-workers-ai, vercel-ai-gateway, opencode, opencode-go, openai, baseten and github-copilot | models.md:158 | ai/classifier-models, ai/cloudflare-workers-ai-system-one | all but github-copilot, which Serum has no provider for |
 | M303 | matched | Decision and image models never appear in /model and are rejected as chat models | models.md:158, models.md:243 | ai/images-models, ai/classifier-models, ca/model-runtime-images | `media_models_tests` |
-| M304 | todo | Codemode scripts list decision models and call models.classify() | models.md:158 | ca/suite/agent-session-codemode | - |
+| M304 | matched | Codemode scripts list decision models and call models.classify() | models.md:158 | ca/suite/agent-session-codemode | - |
 | M305 | todo | Extensions call decision models through ctx.modelRegistry.classify() | models.md:158, virtual-models.md:88 | ca/model-runtime-classifiers | - |
 | M306 | matched | Decision models with image input judge images; text-only ones return an error | models.md:158 | ai/classifier-models, ai/classifier-images-live | `ai/media_tests`: 500 calls as real pi |
 | M307 | matched | Image format and count limits are checked before sending: PNG and JPEG for Jev, up to 32 or 4 images for Clef | models.md:158 | ai/typesafe-system-one, ai/cloudflare-workers-ai-system-one | `ai/media_tests`: 500 calls as real pi |
 | M308 | matched | OpenAI's Decisions API takes API keys only, up to 128 images, and explains gateway timeouts instead of retrying | models.md:158 | ai/openai-decisions, ai/classifier-models | `ai/media_tests`: 500 calls as real pi; Serum has no ChatGPT login to refuse |
-| M309 | todo | classify() usage and cost are added to the codemode result and count toward the session | models.md:158 | ca/suite/agent-session-codemode, ca/agent-session-stats | - |
+| M309 | matched | classify() usage and cost are added to the codemode result and count toward the session | models.md:158 | ca/suite/agent-session-codemode, ca/agent-session-stats | - |
 | M310 | matched | classify() returns an error result instead of throwing for provider or auth failures | - | ai/typesafe-system-one, ai/openai-decisions | `ai/media_tests`: 500 calls as real pi |
 | M311 | matched | A provider can declare a decision model on its own server in models.json, sharing an ID with a chat model | models.md:207 | ca/model-runtime-classifiers | `media_models_tests`: 400 files as real pi |
 | M312 | matched | The pi-decision API posts typed questions to a gateway's /decision endpoint | models.md:207 | ai/pi-decision | `ai/media_tests`: 500 calls as real pi |
@@ -396,9 +396,9 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M313 | todo | Image models from OpenRouter, and Radius when enabled, generate images from text and optional input images | models.md:243 | ai/openrouter-chat-images, ai/openrouter-images, ai/images | live test needs an account |
-| M314 | todo | Codemode scripts call models.generateImages() and attach results with image() | models.md:243 | ca/suite/agent-session-codemode | - |
+| M314 | matched | Codemode scripts call models.generateImages() and attach results with image() | models.md:243 | ca/suite/agent-session-codemode | - |
 | M315 | matched | aspectRatio and size options are passed to the image service | models.md:243 | ai/openrouter-chat-images, ai/openrouter-images | `ai/media_tests`: 500 calls as real pi |
-| M316 | todo | Generated images are not saved to disk | models.md:243 | - | - |
+| M316 | matched | Generated images are not saved to disk | models.md:243 | - | one shown with `image()` is saved to a file, as in pi 1.12.0 |
 | M317 | matched | Image failures return stopReason error with a message instead of throwing | models.md:243 | ai/images-models, ai/openrouter-images | `ai/media_tests`: 500 calls as real pi |
 | M318 | todo | Extensions generate images through ctx.modelRegistry.generateImages() | models.md:243 | ca/model-runtime-images | - |
 | M319 | matched | The pi-image API posts image requests to a gateway's /image endpoint | models.md:207 | ai/pi-image | `ai/media_tests`: 500 calls as real pi |

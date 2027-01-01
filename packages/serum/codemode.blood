@@ -2,7 +2,7 @@
 namespace serum
 
 const CODEMODE: str = "codemode"
-/// How many scripts run at once, and how long another waits for its turn.
+/// How many scripts run at once when nobody says otherwise, and how long another waits for its turn.
 const SCRIPTS_AT_ONCE: u64 = 2
 const TURN_WAIT_MS: u64 = 60_000
 const SCRIPT_LOOK_NS: u64 = 10_000_000
@@ -37,8 +37,11 @@ struct ScriptRoom {
     kept: Vec<(str, str)> = [],
     /// Files that are being changed.
     changing: Vec<str> = [],
-    /// How many scripts run.
+    /// How many scripts run, and how many may.
     running: u64 = 0,
+    most: u64 = SCRIPTS_AT_ONCE,
+    /// The session, for services that keep the requests of one together.
+    session: str = "",
     /// The tools that a search found since [[Talk.settle_tools]] last looked.
     added: Vec<serum.agent.AgentTool> = [],
     /// The tools the model has.
@@ -62,7 +65,7 @@ struct ScriptRoom {
 /// False when enough of them run already.
 fn take_turn(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>) -> bool {
     room.with_mutex { mut all =>
-        if all.running < SCRIPTS_AT_ONCE {
+        if all.running < all.most {
             all.running += 1
             true
         } else {
@@ -153,7 +156,7 @@ fn was_stopped(signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.
 
 /// Runs scripts, which can call the tools in `room`. What they call goes through the hooks like a call of the model, so
 /// this layer comes after them.
-layer Tools.Scripted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>, extensions: serum.extensions.Extensions, loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
+layer Tools.Scripted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>, extensions: serum.extensions.Extensions, loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, Models, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
         serum.agent.Tools.prepare_arguments(tool_name, args)
     }
@@ -224,6 +227,7 @@ fn calls_json(calls: Vec<NestedCall>) -> str {
         out.set("status", json_string(call.status))
         if call.duration_ms is .Some(ms) { out.set("durationMs", json_number(ms)) }
         if call.error is .Some(error) { out.set("error", json_string(error)) }
+        if call.cost is .Some(dollars) { out.set("cost", json_float(dollars)) }
         out.text()
     })
 }
@@ -243,7 +247,7 @@ fn run_script(
     extensions: serum.extensions.Extensions,
     signal: Option<std.tasks.CancelToken>,
     updates: serum.agent.ToolUpdates,
-) -> serum.agent.AgentToolResult needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
+) -> serum.agent.AgentToolResult needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, Models, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
     let began = std.sys.Clock.now()
     let calls: Vec<NestedCall> = []
     show_calls(updates, calls)
@@ -253,6 +257,7 @@ fn run_script(
     let patience = if limit < TURN_WAIT_MS { limit } else { TURN_WAIT_MS }
     while !take_turn(room) {
         let waited = (std.sys.Clock.now() - began) / 1_000_000
+        let most = room.with_mutex { all => all.most }
         let why = if was_stopped(signal) {
             "Script aborted: Execution aborted"
         } else if waited < patience {
@@ -261,7 +266,7 @@ fn run_script(
         } else if limit <= TURN_WAIT_MS {
             "Script timed out: Execution timed out after $limit ms while waiting for a free codemode worker"
         } else {
-            "No codemode worker became free within 60 seconds. All $SCRIPTS_AT_ONCE workers are held by other scripts. Retry when they are done."
+            "No codemode worker became free within 60 seconds. All $most workers are held by other scripts. Retry when they are done."
         }
         return script_result(false, began, [text_block("Script error:\n$why\n\nThe script did not start.")], calls, .None)
     }
@@ -285,11 +290,12 @@ fn run_script(
     let within = in_reach(there, late, coming)
     let reach = serum.extensions.Reach {
         tools: within.catalog.tools.map { tool => serum.extensions.ScriptTool { name: tool.name.clone(), description: serum.discovery.sample(tool) } },
-        globals: LOOKUPS.split(" ").map { name => serum.extensions.ScriptGlobal { name: name.clone(), spread: true } },
+        globals: "$LOOKUPS $MODEL_GLOBALS".split(" ").map { name => serum.extensions.ScriptGlobal { name: name.clone(), spread: true } },
         store: store.text(),
         pending: within.starting.map { one => one.space.name.clone() },
     }
-    let (said, end) = drive_script(call_id, timed, reach, mut within, late, room, asks, loop_answers, extensions, signal, updates, mut calls)
+    let spent = ModelSpending {}
+    let (said, end) = drive_script(call_id, timed, reach, mut within, late, room, asks, loop_answers, extensions, signal, updates, mut calls, mut spent)
     room.with_mutex { mut all => all.running -= 1 }
 
     for call in mut calls {
@@ -310,8 +316,11 @@ fn run_script(
     if end.failure is .Some(failure) {
         blocks.push(text_block("Script error:\n${script_error(failure, calls)}"))
     }
+    if spent.images > 0 && !blocks.any({ block => block is .Image { .. } }) {
+        blocks.push(text_block(unseen_note(spent.images)))
+    }
     let (short, path) = within_tokens(joined_texts(blocks), source.max_output_tokens ?? DEFAULT_OUTPUT_TOKENS)
-    script_result(end.failure.is_none(), began, joined_texts(with_saved_images(short)), calls, path)
+    serum.agent.AgentToolResult { usage: spent.usage, ..script_result(end.failure.is_none(), began, joined_texts(with_saved_images(short)), calls, path) }
 }
 
 fn script_result(fine: bool, began: u64, blocks: Vec<serum.ai.UserBlock>, calls: Vec<NestedCall>, path: Option<str>) -> serum.agent.AgentToolResult needs { std.sys.Clock } {
@@ -343,7 +352,8 @@ fn drive_script(
     signal: Option<std.tasks.CancelToken>,
     updates: serum.agent.ToolUpdates,
     mut calls: Vec<NestedCall>,
-) -> (Vec<serum.extensions.ScriptItem>, serum.extensions.ScriptEnd) needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, std.sys.Clock, std.tasks.Tasks } {
+    mut spent: ModelSpending,
+) -> (Vec<serum.extensions.ScriptItem>, serum.extensions.ScriptEnd) needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, Models, std.sys.Clock, std.tasks.Tasks } {
     let out = updates.out()
     let stop = std.tasks.CancelSource.new()
     let token = stop.token()
@@ -352,14 +362,23 @@ fn drive_script(
     let answers: std.sync.Channel<Vec<serum.extensions.ScriptAnswer>> = std.sync.Channel.unbounded()
     let jobs: std.sync.Channel<Wanted> = std.sync.Channel.unbounded()
     let done: std.sync.Channel<Made> = std.sync.Channel.unbounded()
+    let questions: std.sync.Channel<serum.extensions.ScriptCall> = std.sync.Channel.unbounded()
+    let replies: std.sync.Channel<ModelReply> = std.sync.Channel.unbounded()
+    let model_jobs: std.sync.Channel<MediaAsk> = std.sync.Channel.unbounded()
+    let told: std.sync.Channel<ModelTold> = std.sync.Channel.unbounded()
+    let session = room.with_mutex { shared => shared.session.clone() }
     let ended: Option<(Vec<serum.extensions.ScriptItem>, serum.extensions.ScriptEnd)> = .None
     scope {
         let playing = fork { serum.extensions.Engine.play_script(source, reach, step_sink, answers) }
+        let knowing = fork { answer_about_models(questions, replies, session, token) }
         let handles: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
         let queue: Vec<Wanted> = []
         let open: Vec<Wanted> = []
         let waiting: Vec<HeldCall> = []
         let script: u64 = 0
+        let to_ask: Vec<MediaAsk> = []
+        let asking: u64 = 0
+        let asked_models: u64 = 0
         while ended.is_none() {
             let given: Vec<serum.extensions.ScriptAnswer> = []
             let has_new = false
@@ -374,6 +393,10 @@ fn drive_script(
                         for call in asked {
                             let since = std.sys.Clock.now()
                             let until = since + late.wait_ms * 1_000_000
+                            if MODEL_GLOBALS.split(" ").contains(call.name) && call.global {
+                                let _ = questions.try_send(call.clone())
+                                continue
+                            }
                             if call.global {
                                 let args = std.json.Value.parse(call.args ?? "[]") ?? std.json.Value.Null
                                 waiting.push(HeldCall { call: call.clone(), spaces: serum.discovery.named_spaces(within.catalog, call.name, args), since, until })
@@ -440,6 +463,8 @@ fn drive_script(
             if was_stopped(signal) {
                 stop.cancel()
                 serum.extensions.Engine.stop_script(script)
+                // That ends one that computes. One that waits would go on with what its last call came to.
+                let _ = answers.try_send([])
             }
             while done.try_recv() is .Ok(made) {
                 open = open.filter { one => one.at != made.at }
@@ -448,7 +473,32 @@ fn drive_script(
                 has_news = true
                 given.push(serum.extensions.ScriptAnswer { id: made.id, value: script_value(within.tools, made.outcome) })
             }
-            if !given.is_empty() {
+            while replies.try_recv() is .Ok(reply) {
+                match reply {
+                    .Said { id, value } => given.push(serum.extensions.ScriptAnswer { id, value: value.clone() }),
+                    .Ask { ask } => {
+                        asked_models += 1
+                        calls.push(model_row(call_id, ask, asked_models))
+                        to_ask.push(MediaAsk { at: calls.len() - 1, since: std.sys.Clock.now(), ..ask.clone() })
+                        show_calls(updates, calls)
+                    },
+                }
+            }
+            while told.try_recv() is .Ok(made) {
+                asking -= 1
+                end_model_call(mut calls[made.ask.at], made, mut spent)
+                has_news = true
+                given.push(serum.extensions.ScriptAnswer { id: made.ask.id, value: .Ok(.Some(media_result_json(made.ask.model, made.result, serum.agent.now_ms()))) })
+            }
+            // Each worker takes one job of either kind.
+            let started: u64 = 0
+            while asking < MODELS_AT_ONCE && !to_ask.is_empty() {
+                let _ = model_jobs.try_send(to_ask[0].clone())
+                to_ask = to_ask.slice(1, to_ask.len())
+                asking += 1
+                started += 1
+            }
+            if !given.is_empty() && !was_stopped(signal) {
                 if has_news { show_calls(updates, calls) }
                 let _ = answers.try_send(given)
             }
@@ -460,9 +510,12 @@ fn drive_script(
                 }
                 open.push(wanted.clone())
                 let _ = jobs.try_send(wanted.clone())
-                handles.push(fork { make_call(jobs, done, room, token, out) })
+                started += 1
             }
             queue = later
+            for _ in 0..started {
+                handles.push(fork { if !ask_one_model(model_jobs, told, token) { make_call(jobs, done, room, token, out) } })
+            }
         }
         // What still runs is of no use any more.
         stop.cancel()
@@ -476,7 +529,13 @@ fn drive_script(
             }
         }
         handles.drain_with { move handle => std.tasks.Task.join_ok(move handle) }
+        // What was still asked may have cost something all the same.
+        while told.try_recv() is .Ok(made) {
+            end_model_call(mut calls[made.ask.at], made, mut spent)
+        }
         std.sync.Channel.close(answers)
+        std.sync.Channel.close(questions)
+        std.tasks.Task.join_ok(move knowing)
         std.tasks.Task.join_ok(move playing)
     }
     std.sync.Sink.release(move out)
@@ -485,6 +544,10 @@ fn drive_script(
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move done)
+    std.sync.Channel.release(move questions)
+    std.sync.Channel.release(move replies)
+    std.sync.Channel.release(move model_jobs)
+    std.sync.Channel.release(move told)
     std.tasks.CancelSource.close(move stop)
     ended ?? ([], serum.extensions.ScriptEnd {})
 }
@@ -562,4 +625,10 @@ fn image_label(data: str, mime_type: str) -> str needs { serum.mcp.OutputFiles }
         .Ok(path) => "[Image saved to $path ($kind)]",
         .Err(failed) => "[Image ($kind) could not be saved: ${failed.why}]",
     }
+}
+
+/// How many scripts may run at once, when `said` is a number of them.
+fn wanted_scripts(said: str) -> u64 {
+    let count = (try std.num.parse_u64(said.trim())).ok() ?? 0
+    if count > 0 { count } else { SCRIPTS_AT_ONCE }
 }

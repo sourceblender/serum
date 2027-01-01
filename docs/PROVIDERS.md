@@ -263,7 +263,7 @@ your own go in `models.json` too, next to the others:
 - `compat` of a decision model says how it takes pictures: `imageInput` is `assets`, `images` or `state-image-urls`, and
   `sendImageOptInHeader` is for TypeSafe's own header.
 
-nothing in serum calls them yet. scripts and extensions are next.
+scripts can [ask them](USING.md#ask-other-models-from-a-script). extensions can't yet.
 
 ### llama.cpp
 

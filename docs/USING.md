@@ -523,6 +523,9 @@ up room in each request, so pick. `"autoEnableCodemode": false` at the top of th
 like scripts a lot? with `"codemode": { "mode": "only" }` in your settings the model does everything in them, `read` and
 `bash` included. turn `codemode` on with `"defaultTools": ["+codemode"]` if you have no servers.
 
+scripts can also [ask other models](#ask-other-models-from-a-script). two scripts run at once, and more wait for their
+turn. `SERUM_CODEMODE_MAX_WORKERS=4` makes it four.
+
 no scripts? `"exposure": "deferred"` is the way in between. the model asks `tool_search` for what it needs, and calls
 what that finds itself. what it found stays in the conversation, also when you come back to it with `--continue`.
 
@@ -552,6 +555,66 @@ the first prompt waits up to ten seconds for a server with `direct` tools, or wi
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
 nothing up: a script that calls a tool of theirs waits for them, a minute at most, and so does `tool_search`.
 a server runs as you, with your files. only add ones you trust.
+
+## ask other models from a script
+
+some models don't chat. one kind decides: you hand it some facts and a few questions, and it answers each with how sure it
+is. the other kind draws. `models` has both, in the scripts that `codemode` runs, with the keys serum already has.
+
+```js
+await models.getAvailableOfType("classifier")     // the ones you have a key for. also "image" and "chat"
+await models.getModelsOfType("image", "openrouter")   // all of a provider, key or not
+await models.getModelOfType("classifier", "typesafe", "jev-latest")   // one, or undefined
+```
+
+chat models are only listed. `classify()` and `generateImages()` use nothing but the `provider` and `id` of the model you
+give them, so `{ provider, id }` will do. when a provider says no they don't throw: look at `stopReason` (`"stop"`,
+`"error"` or `"aborted"`) and `errorMessage`. a script asks four at once, the rest wait, so `Promise.all` over a long list is
+fine. what they cost counts for the session.
+
+[PROVIDERS.md](PROVIDERS.md#models-that-judge-models-that-draw) says how to add your own.
+
+### Classify
+
+```js
+const jev = await models.getModelOfType("classifier", "typesafe", "jev-latest");
+const result = await models.classify(jev, {
+  state: { message: "the lid came off again!!" },     // any JSON object
+  questions: {
+    mood: { type: "choice", instructions: "How does the writer feel?", criteria: { fine: "Happy", cross: "Annoyed" } },
+    urgency: { type: "score", instructions: "How soon do they need a reply?", criteria: ["whenever", "this week", "today"] },
+    broken: { type: "bool", instructions: "Is something broken?", criteria: { true: "It doesn't work", false: "It works" } },
+  },
+});
+if (result.stopReason !== "stop") return result.errorMessage;
+return result.answers;
+```
+
+| Question | `criteria` | Its answer |
+|---|---|---|
+| `choice` | what each label means | `{ choice, probabilities, confidence }` |
+| `score` | the levels, lowest first | `{ score, confidence }`, counted from 0 |
+| `bool` | what `true` and `false` mean | `{ probability }` of `true` |
+
+`images: [{ type: "image", data, mimeType }]` goes next to `state`, for models whose `input` has `"image"`. `data` is
+base64, and what `tools.read()` gives for a picture fits as it is.
+
+### Generate images
+
+```js
+// @options: {"timeout_ms": 300000}
+const painter = await models.getModelOfType("image", "openrouter", "google/gemini-2.5-flash-image");
+const result = await models.generateImages(
+  painter,
+  { input: [{ type: "text", text: "a red fox in the snow, watercolor" }] },
+  { aspectRatio: "16:9", size: "2K" },     // both can stay away. other options throw
+);
+if (result.stopReason !== "stop") return result.errorMessage;
+for (const block of result.output) block.type === "image" ? image(block) : text(block.text);
+```
+
+`input` also takes image blocks, to change or to go by. show a picture with `image(block)`: that saves it to a file too, and
+says where. don't print its `data`, nobody can read that.
 
 ## choose how hard it thinks
 

@@ -1052,3 +1052,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a provider with a mistake in `models.json` is left out whole, as for chat models. pi still sends its headers.
   - Different: the account in Cloudflare's address is filled in for any API. pi does it only for the one it expects there.
   - Not here: Radius and GitHub Copilot, as Serum has neither provider, and newer lists from pi's server.
+- 2027-01-01 · `packages/serum/script_models.blood` and its part of `codemode.blood`: **`models` in scripts**, from pi's
+  `extensions/codemode/execute.ts`. Written after pi-blood's `codemode_models.blood` at `29ad5c4`. The same seven scripts ran in
+  real pi 1.12.0 and here: lists, 52 mistakes, results, requests, rows, costs and notes came out alike.
+  - Different: chat models are listed only for providers with a key, as Serum asks nobody else for theirs.
+  - Different: why a provider has no key is told in Serum's words, as it is for chat models.
+  - Different: `SERUM_CODEMODE_MAX_WORKERS` instead of `PI_CODEMODE_MAX_WORKERS`.
