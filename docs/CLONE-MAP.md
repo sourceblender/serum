@@ -1614,6 +1614,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T148. Serum routes OSC 8 clicks through its existing web launcher, which accepts
   HTTP and HTTPS only. Pi passes the target to the platform opener. Extension results may
   contain untrusted text, so a link in them cannot launch a local file or custom protocol.
+- 2027-01-01 · `packages/serum/chat_theme.blood` and `chat_rows.blood`, **Markdown and themes in the chat**, from pi's
+  `modes/interactive/theme/theme-controller.ts`, `getMarkdownTheme` in `theme.ts`, and `components/{assistant-message,user-message,
+  tool-execution}.ts` at `65caf26a5a`. It asks with OSC 10, 11 and 4, and again when the terminal says that it turned light or dark.
+  - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
+  - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
+    each time, where pi draws only its changed blocks.
+  - Not there yet: the theme in `/settings`, `/reload` and changes to a theme file, themes of packages and of the `themes` setting,
+    Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
 - 2027-01-01 · `packages/serum/command_line.blood`, `run.blood`, `terminal_chat.blood`: **one command, as in pi**, from pi's
   `cli/args.ts`, `main.ts`, `cli/initial-message.ts` and `cli/file-processor.ts` at `65caf26a5a`. Plain `serum` is the chat,
   messages and `@files` follow it, and `-p`, a pipe or `--mode json` answer without one. `chat`, `run`, `rpc` and
@@ -1623,8 +1631,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `-p` and several messages every answer is printed. pi prints the last.
   - Different: in print mode the messages after one that failed aren't sent. pi sends them.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
-  - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions, `serum config`, and Tab for
-    other folders in the list of `-r`.
+  - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions and `serum config`.
+- 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
+  as it was drawn last, or only the command that resumes it (`fullscreenExitOutput`), from pi's `tui-alt-screen.ts` and
+  `interactive-mode.ts`. It isn't printed when the chat goes on with another session.
+- 2027-01-01 · `packages/serum/session_picker.blood` and `session_search.blood`: **the list of `-r` and `/resume`**, from pi's
+  `session-selector.ts`, `session-selector-search.ts` and `tui/fuzzy.ts` in the npm packages of 1.12.0.
+  - Different: a message such as "Session deleted" stays until the next key. In pi it goes after some seconds.
+  - Different: forks that name each other as parents are still in the list. pi leaves them out.
+  - Not there yet: sessions that appear while others are still being read.
 - 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
   pickers. Pi 1.12.0 uses custom lists there. Serum maps a click to the existing Enter action
   and retains its own paging and filtering.
