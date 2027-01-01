@@ -807,6 +807,12 @@ the reply has the path. during a run it waits for the run to end.
 commands of your extensions don't wait: a prompt like `/status` runs at once, also while an answer goes on or another command
 is busy, and its reply says `handled` when it's over. `abort` stops the answer and leaves the commands alone.
 
+when something goes wrong in an extension, that's an event of its own, and the conversation goes on:
+
+```json
+{"type":"extension_error","extensionPath":"command:status","event":"command","error":"no network"}
+```
+
 ### every event, as JSON
 
 ```sh

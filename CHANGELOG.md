@@ -32,6 +32,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   to cycle through matches. Escape returns to the draft.
 - Type `/` to find commands, templates and skills. Type `@` to search for files or press Tab
   to complete a path. [#185](https://github.com/sourceblender/serum/pull/185)
+- Jump between prompts with `Ctrl+Up` and `Ctrl+Down`. Page keys move through
+  suggestions while autocomplete is open.
 - Press `Ctrl+]` or `Ctrl+Alt+]`, then type a character to jump to its next or previous
   occurrence in the draft. Press Escape or either shortcut again to cancel.
   During a jump, legacy Backspace cancels and Kitty Backspace deletes as usual.
