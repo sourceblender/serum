@@ -1,0 +1,443 @@
+/// The list of saved conversations behind `-r` and `/resume` (pi `session-selector.ts`).
+namespace serum
+
+@derive(Copy, std.Eq)
+enum SessionSort { Threaded, Recent, Fuzzy }
+
+/// A line of the list: which session, and the lines that lead to it from its parent.
+struct SessionRow { at: u64, lead: str = "" }
+
+enum PickerAsk {
+    Nothing,
+    /// The file to delete, once the user says yes.
+    Delete(str),
+    /// The file of the session that gets the name being typed.
+    Rename(str),
+}
+
+struct ResumeScreen {
+    /// The sessions of this folder, the latest first.
+    here: Vec<serum.sessions.SessionInfo> = [],
+    /// Those of every folder, read when the user asks for them.
+    everywhere: Vec<serum.sessions.SessionInfo> = [],
+    read_all: bool = false,
+    all: bool = false,
+    sort: SessionSort = .Threaded,
+    named: bool = false,
+    paths: bool = false,
+    rows: Vec<SessionRow> = [],
+    query: tui.TextInputState = tui.TextInputState.multiline(),
+    naming: tui.TextInputState = tui.TextInputState.multiline(),
+    ask: PickerAsk = .Nothing,
+    said: str = "",
+    cursor: u64 = 0,
+    /// The user has moved in the list, so the selection stays on its session when others come.
+    touched: bool = false,
+    /// The file of the conversation that is open.
+    current: str = "",
+    /// Where files really are that are reached through a link.
+    real: Map<str, str> = Map.new(),
+    can_rename: bool = false,
+    keys: EditorBindings = EditorBindings.parse("", "{}"),
+    home: str = "",
+    now_ms: i64 = 0,
+    mouse: PickerMouse = PickerMouse {},
+    rows_per_page: u64 = 1,
+}
+
+enum ResumeAction {
+    Stay,
+    Close,
+    Select(str),
+    LoadAll,
+    Delete(str),
+    Rename { path: str, name: str },
+}
+
+/// The rows of the screen that the search and the first session are in.
+const PICKER_SEARCH_ROW: u64 = 4
+const PICKER_LIST_ROW: u64 = 5
+
+fn resume_screen(sessions: Vec<serum.sessions.SessionInfo>, search: str = "") -> ResumeScreen {
+    let screen = ResumeScreen { here: sessions.clone() }
+    screen.query.set_text(search.clone())
+    screen.refresh()
+    screen
+}
+
+/// Finds out where the files of the sessions really are, so that one under two names is still one.
+fn ResumeScreen.look_up(mut screen: ResumeScreen) needs { std.sys.Fs } {
+    let files: Vec<str> = [screen.current.clone()]
+    for info in screen.sessions() {
+        files.push(info.path.clone())
+        if info.parent_session is .Some(parent) { files.push(parent.clone()) }
+    }
+    for file in files {
+        if file.is_empty() || screen.real.lookup(file).is_some() { continue }
+        // A file that isn't there yet, or any more, goes by its name.
+        let place = std.sys.Fs.resolve(file) catch { std.sys.IoError { .. } => std.path.normalize(file) }
+        let _ = screen.real.insert(file.clone(), place)
+    }
+}
+
+fn ResumeScreen.real_path(screen: ResumeScreen, file: str) -> str { screen.real.lookup(file) ?? std.path.normalize(file) }
+
+/// Whether that is the file of the conversation that is open.
+fn ResumeScreen.is_open(screen: ResumeScreen, file: str) -> bool {
+    !screen.current.is_empty() && screen.real_path(file) == screen.real_path(screen.current)
+}
+
+fn ResumeScreen.sessions(screen: ResumeScreen) -> view Vec<serum.sessions.SessionInfo> from { screen } {
+    if screen.all { screen.everywhere } else { screen.here }
+}
+
+/// Works out the list again. The cursor stays on its row.
+fn ResumeScreen.refresh(mut screen: ResumeScreen) {
+    screen.rows = screen.found()
+    screen.cursor = if screen.rows.is_empty() { 0 } else { std.num.min(screen.cursor, screen.rows.len() - 1) }
+}
+
+fn ResumeScreen.found(screen: ResumeScreen) -> Vec<SessionRow> {
+    let sessions = screen.sessions()
+    let shown: Vec<u64> = []
+    for at in 0..sessions.len() {
+        if !screen.named || !(sessions[at].name ?? "").trim().is_empty() { shown.push(at) }
+    }
+    let typed = screen.query.text()
+    if typed.trim().is_empty() {
+        return if screen.sort == .Threaded { screen.threaded_rows(shown) } else { shown.map { at => SessionRow { at } } }
+    }
+    let query = SessionQuery.parse(typed)
+    let found: Vec<(f64, u64)> = []
+    for at in shown {
+        if query.score(sessions[at]) is .Some(score) { found.push((score, at)) }
+    }
+    if screen.sort != .Recent {
+        found.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { sessions[b.1].modified.cmp(sessions[a.1].modified) } })
+    }
+    found.map { one => SessionRow { at: one.1 } }
+}
+
+/// Works out the list again after other sessions came, and stays on the session that was selected.
+fn ResumeScreen.refresh_on(mut screen: ResumeScreen, selected: Option<str>) {
+    screen.refresh()
+    if !screen.touched { screen.cursor = 0; return }
+    let .Some(path) = selected else { return }
+    for index in 0..screen.rows.len() {
+        if screen.sessions()[screen.rows[index].at].path == path { screen.cursor = index; break }
+    }
+}
+
+/// Sessions under the one they were forked from. The thread with the latest activity comes first.
+fn ResumeScreen.threaded_rows(screen: ResumeScreen, shown: Vec<u64>) -> Vec<SessionRow> {
+    let sessions = screen.sessions()
+    let places: Map<str, u64> = Map.new()
+    for at in shown { let _ = places.insert(screen.real_path(sessions[at].path), at) }
+    let parents: Map<u64, u64> = Map.new()
+    let latest = sessions.map { info => info.modified }
+    for at in shown {
+        if sessions[at].parent_session.clone() is .Some(file) && places.lookup(screen.real_path(file)) is .Some(parent) { let _ = parents.insert(at, parent) }
+    }
+    for at in shown {
+        let above = at
+        // Files that name each other as parents would go round for ever.
+        for _ in 0..shown.len() {
+            above = parents.lookup(above) ?? break
+            latest[above] = std.num.max(latest[above], sessions[at].modified)
+        }
+    }
+    let order = shown.clone()
+    order.sort_by({ a, b => latest[b].cmp(latest[a]) })
+    let children: Map<u64, Vec<u64>> = Map.new()
+    let roots: Vec<u64> = []
+    for at in order {
+        if parents.lookup(at) is .Some(parent) {
+            let siblings = children.lookup(parent) ?? []
+            siblings.push(at)
+            let _ = children.insert(parent, siblings)
+        } else {
+            roots.push(at)
+        }
+    }
+    let rows: Vec<SessionRow> = []
+    for root in roots { thread_rows(root, "", "   ", children, mut rows) }
+    if rows.len() < shown.len() {
+        for at in order { if !rows.any({ row => row.at == at }) { rows.push(SessionRow { at }) } }
+    }
+    rows
+}
+
+fn thread_rows(at: u64, lead: str, below: str, children: Map<u64, Vec<u64>>, mut rows: Vec<SessionRow>) {
+    rows.push(SessionRow { at, lead: lead.clone() })
+    let own = children.lookup(at) ?? return
+    for index in 0..own.len() {
+        let last = index + 1 == own.len()
+        thread_rows(own[index], "$below${if last { "└─ " } else { "├─ " }}", "$below${if last { "   " } else { "│  " }}", children, mut rows)
+    }
+}
+
+fn ResumeScreen.selected(screen: ResumeScreen) -> Option<str> {
+    if screen.cursor >= screen.rows.len() { return .None }
+    .Some(screen.sessions()[screen.rows[screen.cursor].at].path.clone())
+}
+
+/// How long ago, in the largest unit that fits (pi `formatSessionDate`).
+fn session_age(now_ms: i64, then_ms: i64) -> str {
+    let minutes = if now_ms > then_ms { (now_ms - then_ms) / 60_000 } else { 0 }
+    let (hours, days) = (minutes / 60, minutes / 1440)
+    if minutes < 1 { "now" } else if minutes < 60 { "${minutes}m" } else if hours < 24 { "${hours}h" }
+    else if days < 7 { "${days}d" } else if days < 30 { "${days / 7}w" } else if days < 365 { "${days / 30}mo" } else { "${days / 365}y" }
+}
+
+/// The first row in view when `size` of them fit, with the selected one in the middle.
+fn ResumeScreen.first_row(screen: ResumeScreen) -> u64 {
+    let size = std.num.min(screen.rows.len(), screen.rows_per_page)
+    std.num.min(screen.rows.len() - size, screen.cursor - std.num.min(screen.cursor, size / 2))
+}
+
+fn draw_resume(mut screen: ResumeScreen, notice: str, mut view: tui.View<ChatEvent>) {
+    let height = view.height().to_u64()
+    screen.rows_per_page = if height > 9 { height - 9 } else { 1 }
+    view.col(tui.Box { padding: .all(1) }) { mut body =>
+        // Without the padding, which the body still counts.
+        let whole = body.width().to_u64()
+        let width = whole - std.num.min<u64>(2, whole)
+        if screen.ask is .Rename(_) {
+            body.text("Rename Session", .{ bold: true })
+            body.text("")
+            let _ = draw_input_row(mut body, screen.naming.text(), screen.naming.caret(), "", "")
+            body.text("")
+            body.text("${screen.keys.hint("tui.input.submit")} to save · ${screen.keys.hint("tui.select.cancel")} to cancel", .{ dim: true })
+            return
+        }
+        let title = if screen.all { "Resume Session (All)" } else { "Resume Session (Current Folder)" }
+        let modes = cut_to(screen.modes(), width, "")
+        let title = cut_to(title, if width > cells(modes) { width - cells(modes) - 1 } else { 0 }, "")
+        body.rich(.{}) { mut line =>
+            line.span(title, .{ bold: true })
+            line.span(" ".repeat(width - std.num.min(width, cells(title) + cells(modes))))
+            line.span(modes, .{ dim: true })
+        }
+        let (hint, more) = screen.hints()
+        let asks = screen.ask is .Delete(_)
+        body.text(cut_to(hint, width, "…"), .{ bold: asks, dim: !asks && screen.said.is_empty() })
+        body.text(cut_to(more, width, "…"), .{ dim: true })
+        screen.mouse.search(mut body, screen.query, "Search: ")
+        if screen.rows.is_empty() { body.text(cut_to("  ${screen.nothing()}", width, "…"), .{ dim: true }) }
+        let sessions = screen.sessions()
+        let first = screen.first_row()
+        let end = std.num.min(screen.rows.len(), first + screen.rows_per_page)
+        for index in first..end { screen.draw_row(index, sessions[screen.rows[index].at], width, mut body) }
+        if end - first < screen.rows.len() { body.text("  (${screen.cursor + 1}/${screen.rows.len()})", .{ dim: true }) }
+        if !notice.is_empty() { body.text_untrusted(notice) }
+    }
+}
+
+fn ResumeScreen.draw_row(screen: ResumeScreen, index: u64, info: serum.sessions.SessionInfo, width: u64, mut body: tui.View<ChatEvent>) {
+    let selected = index == screen.cursor
+    let lead = screen.rows[index].lead
+    let right = "${info.message_count} ${session_age(screen.now_ms, info.modified)}"
+    if screen.all && !info.cwd.is_empty() { right = "${terminal.sanitize_visible(short_folder(info.cwd, screen.home))} $right" }
+    if screen.paths { right = "${terminal.sanitize_visible(short_folder(info.path, screen.home))} $right" }
+    let taken = 4 + cells(lead) + cells(right)
+    let words = terminal.sanitize_visible(single_line(info.name ?? info.first_message))
+    let title = cut_to(words, if width > taken + 10 { width - taken } else { 10 }, "…")
+    let used = 2 + cells(lead) + cells(title)
+    let right = cut_to(right, if width > used + 1 { width - used - 1 } else { 0 }, "...")
+    let gap = " ".repeat(width - std.num.min(width, used + cells(right)))
+    let deleting = screen.ask is .Delete(path) && path == info.path
+    let open = screen.is_open(info.path)
+    body.rich(.{}) { mut line =>
+        line.span(if selected { "› " } else { "  " }, .{ bold: selected, reverse: selected })
+        line.span(lead, .{ dim: true, reverse: selected })
+        line.span(title, .{ bold: selected || open, italic: info.name.is_some(), strike: deleting, reverse: selected })
+        line.span("$gap$right", .{ dim: !deleting, reverse: selected })
+    }
+}
+
+fn single_line(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if c < 32 || c == 127 { out.push(" ") } else { out.push_char(c) } }
+    out.trim().clone()
+}
+
+fn ResumeScreen.modes(screen: ResumeScreen) -> str {
+    let scope = if screen.all { "○ Current Folder | ◉ All" } else { "◉ Current Folder | ○ All" }
+    let sort = match screen.sort { .Threaded => "Threaded", .Recent => "Recent", .Fuzzy => "Fuzzy" }
+    "$scope  Name: ${if screen.named { "Named" } else { "All" }}  Sort: $sort"
+}
+
+fn ResumeScreen.hints(screen: ResumeScreen) -> (str, str) {
+    let keys = screen.keys
+    if screen.ask is .Delete(_) {
+        return ("Delete session? ${keys.hint("tui.select.confirm")} confirm · ${keys.hint("tui.select.cancel")} cancel", "")
+    }
+    if !screen.said.is_empty() { return (screen.said.clone(), "") }
+    let more = "${keys.hint("app.session.toggleSort")} sort · ${keys.hint("app.session.toggleNamedFilter")} named · ${keys.hint("app.session.delete")} delete · ${keys.hint("app.session.togglePath")} path ${if screen.paths { "(on)" } else { "(off)" }}"
+    if screen.can_rename { more.push(" · ${keys.hint("app.session.rename")} rename") }
+    ("${keys.hint("tui.input.tab")} scope · re:<pattern> regex · \"phrase\" exact", more)
+}
+
+/// What an empty list says.
+fn ResumeScreen.nothing(screen: ResumeScreen) -> str {
+    let (named, tab) = (screen.keys.hint("app.session.toggleNamedFilter"), screen.keys.hint("tui.input.tab"))
+    match (screen.named, screen.all) {
+        (true, true) => "No named sessions found. Press $named to show all.",
+        (true, false) => "No named sessions in current folder. Press $named to show all, or $tab to view all.",
+        (false, true) => "No sessions found",
+        (false, false) => "No sessions in current folder. Press $tab to view all.",
+    }
+}
+
+fn edit_resume(mut screen: ResumeScreen, event: terminal.Event, input: [u8]) -> ResumeAction {
+    if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .Stay }
+    let keys = screen.keys
+    let (confirm, cancel) = (keys.matches("tui.select.confirm", event), keys.matches("tui.select.cancel", event))
+    match screen.ask.clone() {
+        .Nothing => (),
+        .Delete(path) => {
+            if confirm || cancel { screen.ask = .Nothing }
+            return if confirm { .Delete(path) } else { .Stay }
+        },
+        .Rename(path) => {
+            if cancel { screen.ask = .Nothing; return .Stay }
+            if keys.matches("tui.input.submit", event) {
+                let name = screen.naming.text().trim().clone()
+                if name.is_empty() { return .Stay }
+                screen.ask = .Nothing
+                return .Rename { path, name }
+            }
+            edit_line(mut screen.naming, event, input)
+            return .Stay
+        },
+    }
+    if event is .Key { .. } { screen.said = "" }
+    screen.mouse.place(event, mut screen.query, PICKER_SEARCH_ROW, "Search: ")
+    let count = screen.rows.len()
+    let clicked = screen.mouse.click(event, mut screen.cursor, PickerRows { top: PICKER_LIST_ROW, first: screen.first_row(), size: std.num.min(count, screen.rows_per_page), count })
+    if keys.matches("tui.input.tab", event) { return screen.turn_scope() }
+    if keys.matches("app.session.toggleSort", event) {
+        screen.sort = match screen.sort { .Threaded => .Recent, .Recent => .Fuzzy, .Fuzzy => .Threaded }
+        screen.refresh()
+    } else if keys.matches("app.session.toggleNamedFilter", event) {
+        screen.named = !screen.named
+        screen.refresh()
+    } else if keys.matches("app.session.togglePath", event) {
+        screen.paths = !screen.paths
+    } else if keys.matches("app.session.delete", event) || (screen.query.is_empty() && keys.matches("app.session.deleteNoninvasive", event)) {
+        if screen.selected() is .Some(path) {
+            if screen.is_open(path) { screen.said = "Cannot delete the currently active session" } else { screen.ask = .Delete(path) }
+        }
+    } else if keys.matches("app.session.rename", event) {
+        if screen.can_rename && screen.selected() is .Some(path) {
+            screen.naming.set_text(screen.sessions()[screen.rows[screen.cursor].at].name.clone() ?? "")
+            screen.ask = .Rename(path)
+        }
+    } else if cancel {
+        return .Close
+    } else if clicked || confirm {
+        if screen.selected() is .Some(path) { return .Select(path) }
+    } else {
+        screen.touched = screen.touched || event is .Key { .. } || event is .Mouse { .. }
+        let (page, last) = (screen.rows_per_page, if count == 0 { 0 } else { count - 1 })
+        if keys.matches("tui.select.up", event) { screen.cursor -= std.num.min<u64>(1, screen.cursor) }
+        else if keys.matches("tui.select.down", event) { screen.cursor = std.num.min(last, screen.cursor + 1) }
+        else if keys.matches("tui.select.pageUp", event) { screen.cursor -= std.num.min(page, screen.cursor) }
+        else if keys.matches("tui.select.pageDown", event) { screen.cursor = std.num.min(last, screen.cursor + page) }
+        else if edit_line(mut screen.query, event, input) {
+            screen.refresh()
+            if !screen.query.text().trim().is_empty() {
+                // The best match.
+                screen.cursor = 0
+                screen.touched = false
+            }
+        }
+    }
+    .Stay
+}
+
+/// Types into a field of one line. Says whether the text changed.
+fn edit_line(mut field: tui.TextInputState, event: terminal.Event, input: [u8]) -> bool {
+    let before = field.text()
+    let _ = tree_input(mut field, event, input)
+    let raw = field.text()
+    let line = raw.replace("\n", " ")
+    if line != raw { field.set_text(line.clone()) }
+    line != before
+}
+
+fn ResumeScreen.turn_scope(mut screen: ResumeScreen) -> ResumeAction {
+    let selected = screen.selected()
+    screen.all = !screen.all
+    if screen.all && !screen.read_all {
+        // The list stays as it was until they are read.
+        screen.all = false
+        return .LoadAll
+    }
+    screen.refresh_on(selected)
+    .Stay
+}
+
+/// Does what `edit_resume` asked for, other than leaving the list.
+fn ResumeScreen.perform(mut screen: ResumeScreen, action: ResumeAction, folders: serum.sessions.Folders) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    match action {
+        .LoadAll => {
+            let selected = screen.selected()
+            screen.everywhere = serum.sessions.list_all_sessions(folders)
+            screen.read_all = true
+            screen.all = true
+            screen.look_up()
+            screen.refresh_on(selected)
+        },
+        .Delete(path) => {
+            screen.said = match delete_session(path) {
+                .Trashed => "Session moved to trash",
+                .Deleted => "Session deleted",
+                .Kept(why) => { screen.said = "Failed to delete: $why"; return },
+            }
+            let selected = screen.selected()
+            screen.here = screen.here.filter { info => info.path != path }
+            screen.everywhere = screen.everywhere.filter { info => info.path != path }
+            screen.refresh_on(selected)
+        },
+        .Rename { path, name } => {
+            let renamed = try {
+                let session = serum.sessions.open_session(path, folders, .None)?
+                let _ = session.rename(name)?
+                session.name.clone()
+            } catch {
+                serum.sessions.SessionError { message } => { screen.said = "Failed to rename: $message"; return },
+            }
+            screen.renamed(path, renamed)
+        },
+        .Stay | .Close | .Select(_) => (),
+    }
+}
+
+fn ResumeScreen.renamed(mut screen: ResumeScreen, path: str, name: Option<str>) {
+    let selected = screen.selected()
+    let file = screen.real_path(path)
+    for at in 0..screen.here.len() { if screen.real_path(screen.here[at].path) == file { screen.here[at].name = name.clone() } }
+    for at in 0..screen.everywhere.len() { if screen.real_path(screen.everywhere[at].path) == file { screen.everywhere[at].name = name.clone() } }
+    screen.refresh_on(selected)
+}
+
+enum DeletedSession { Trashed, Deleted, Kept(str) }
+
+/// Moves the file to the trash when the system has a `trash` command, or removes it for good.
+fn delete_session(path: str) -> DeletedSession needs { std.sys.Fs, std.sys.Process } {
+    let why = ""
+    let asked = std.sys.Command { args: if path.starts_with("-") { ["--", path.clone()] } else { [path.clone()] }, timeout_ns: 10_000_000_000, ..std.sys.command("trash") }
+    let worked = try {
+        let _ = std.sys.Process.run(asked)?
+        true
+    } catch {
+        std.sys.Nonzero { output } => { why = output.stderr.trim().split("\n")[0].clone(); false },
+        std.sys.IoError { kind, .. } => { if kind != std.sys.IoKind.NotFound { why = kind.message() }; false },
+    }
+    if worked || !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true }) { return .Trashed }
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind, .. } => return .Kept(if why.is_empty() { kind.message() } else { "${kind.message()} (trash: $why)" }),
+    }
+    .Deleted
+}

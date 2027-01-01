@@ -11,6 +11,7 @@ export default function (pi: ExtensionAPI) {
 	command("held", async () => { await freed; await new Promise((go) => setTimeout(go, 80)); });
 	command("free", () => free());
 	command("quick", () => {});
+	command("later", () => pi.sendUserMessage("/quick later", { deliverAs: "followUp" }));
 	command("says", async (ctx) => {
 		const begun = new Promise<void>((go) => { begins = go; });
 		pi.sendUserMessage("go on");
