@@ -233,6 +233,9 @@ pi.registerCommand("review", {
 });
 ```
 
+`ctx.sessionManager` reads the conversation, and `pi.appendEntry("my-notes", { any: "data" })` keeps something in it that
+the model doesn't see. it's still there when you go on with the conversation later.
+
 `setTimeout`, `AbortController` and `console.log` work too. what you log goes to stderr, so it never ends up in
 the answer. so far extensions can't import node's modules, and `serum chat` doesn't load them.
 
