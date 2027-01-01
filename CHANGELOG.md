@@ -32,7 +32,7 @@ nothing has been released yet, so everything is under "Unreleased", including us
 - Move through a long draft with `Ctrl+Page Up` and `Ctrl+Page Down`. Plain `Page Up` and
   `Page Down` scroll the transcript with four rows of overlap.
 - Bracketed pastes stay together across terminal reads. Undo removes the whole paste,
-  and pasted text leaves autocomplete closed.
+  and pasted text leaves autocomplete closed. Empty pastes leave the editor unchanged.
 - Pastes over 10 lines or 1,000 characters appear as numbered markers. Sending the draft
   includes the full pasted text.
 - Move over or delete a paste marker in one keystroke. Undo restores the full paste,
