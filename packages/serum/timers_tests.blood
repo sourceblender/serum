@@ -1,0 +1,49 @@
+/// What extensions do on their own, between the calls to them.
+namespace serum
+
+/// Answers only when the file `path` is there, or after five seconds. Without a path it answers at once.
+layer Wire.Once(path: str): serum.ai.Wire needs { serum.ai.Wire, std.sys.Clock, std.sys.Fs } {
+    fn send(request: serum.ai.WireRequest, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        for _ in 0..1000u64 {
+            if path.is_empty() || (std.sys.Fs.exists(path) ?? false) { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        serum.ai.Wire.send(request, on_head, on_event)
+    }
+}
+
+/// The tools of each request, and what was written to stderr. The model asks for `read` first, and `ticks.ts` does all
+/// it does while the model makes up its mind.
+fn ticking() -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-ticks")?
+    defer { let _ = try home.close() }
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    let script = serum.ai.wire_script_turns([calling([("read", "{\"path\":\"/dev/null\"}")]), canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    let options = RunOptions { prompt: "go", mode: "json", no_mcp: true, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/ticks.ts"] }
+    let told = provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Web.Offline, Config.Fixed(small_config()) } {
+        provide { Wire.Once(std.path.join(home.path(), "ticked")) } {
+            let _ = run(options)?
+        }
+        std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+    }
+    (script.with_mutex { state => state.requests.map { request => tools_of_request(request) } }, told)
+}
+
+test "timers: an extension goes on while the model answers, in a run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (tools, told) = ticking()?
+        std.test.assert_eq_str("tools", std.text.join(tools, ", then "), "read bash edit write, then read bash edit write ticked")
+        std.test.assert_eq_str("told", told, "Extension error: out of step\nticked\n")
+    }
+}
+
+test "timers: an extension goes on while the model answers, in the chat" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-ticks")?
+        defer { let _ = try home.close() }
+        let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+        let (shown, _) = provide { std.sys.Env.Fixed(env) } { served([.Prompt("go")], .None, "ticks.ts", .None, LOOK_NS, std.path.join(home.path(), "ticked")) }
+        std.test.assert_eq_str("shown", std.text.join(shown, ", "), "user: go, Extension error: out of step, ticked, reply: Hi there!")
+    }
+}
