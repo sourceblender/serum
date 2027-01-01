@@ -1025,3 +1025,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and here, 17 calls to the same server answered with the same text, and the three tools have the same definitions.
   - Different: what only reads is asked once more after a lost connection too. In pi that's after HTTP 408, 429 and 5xx
     except 501. Here an entry of a list can't name another server than the one that sent it.
+- 2027-01-01, arguments of MCP tools that go into headers, too: `packages/mcp/marks.blood`, from pi's
+  `mcp/src/protocol/http-headers.ts`. 600 random schemas gave the same as pi's function.
+  - Different: pi lists the tools again and repeats a call after a header mismatch also when the server is a program.
+    Programs get no headers, so Serum does that only at an address.

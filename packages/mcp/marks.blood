@@ -1,0 +1,159 @@
+/// Arguments that a server wants in a header as well, so that what stands before it can read them without opening
+/// the message (pi `mcp/src/protocol/http-headers.ts`). A tool's schema marks them with `x-mcp-header`.
+namespace serum.mcp
+
+const MARK: str = "x-mcp-header"
+/// Schemas come from the server. What is deeper than this isn't looked at.
+const DEEPEST_MARK: u64 = 64
+/// What these hold is data, and no schema.
+const DATA_KEYS: [str; 4] = ["const", "default", "enum", "examples"]
+
+/// An argument that goes into a header, too.
+@derive(Eq)
+struct Mark {
+    /// The names that lead to it.
+    path: Vec<str>,
+    header: str,
+}
+
+/// The marks of a tool can't be followed.
+struct BadMark {
+    why: str,
+}
+
+/// The marks of a tool on the connection it was listed on.
+struct Marked {
+    tool: str,
+    marks: Vec<Mark>,
+}
+
+/// The marked arguments of `schema`. A mark may only stand on a text, a whole number or a yes or no that is reached
+/// through `properties` alone, and no two may have the same name.
+fn marks_of(schema: std.json.Value) -> Vec<Mark> fails { BadMark } {
+    let marks: Vec<Mark> = []
+    let .Object { keys, values } = schema else { return marks }
+    if schema.get_view("properties") is .Some(properties) {
+        find_named_marks(properties, [], 1, mut marks)?
+    }
+    for i in 0..keys.len() {
+        if keys[i] == MARK {
+            fail BadMark { why: "$MARK on the schema root" }
+        }
+        if keys[i] != "properties" && !DATA_KEYS.to_vec().contains(keys[i]) {
+            find_marks(values[i], .None, 1, mut marks)?
+        }
+    }
+    marks
+}
+
+/// Looks through `properties`, which stand at `path`.
+fn find_named_marks(properties: std.json.Value, path: Vec<str>, depth: u64, mut marks: Vec<Mark>) fails { BadMark } {
+    let .Object { keys, values } = properties else { return }
+    for i in 0..keys.len() {
+        let longer = path.clone()
+        longer.push(keys[i].clone())
+        find_marks(values[i], .Some(longer), depth, mut marks)?
+    }
+}
+
+/// Looks through a schema. Without a `path` no arguments lead there, so there can't be a mark.
+fn find_marks(schema: std.json.Value, path: Option<Vec<str>>, depth: u64, mut marks: Vec<Mark>) fails { BadMark } {
+    if depth > DEEPEST_MARK {
+        return
+    }
+    if schema is .List { items } {
+        for i in 0..items.len() {
+            find_marks(items[i], .None, depth + 1, mut marks)?
+        }
+        return
+    }
+    let .Object { keys, values } = schema else { return }
+    if schema.get_view(MARK) is .Some(mark) {
+        let .Some(at) = path else { fail BadMark { why: "$MARK outside of nested properties" } }
+        let header = header_named(mark, schema, marks)?
+        marks.push(Mark { path: at.clone(), header })
+    }
+    for i in 0..keys.len() {
+        if keys[i] == "properties" && path is .Some(at) && values[i] is .Object { .. } {
+            find_named_marks(values[i], at, depth + 1, mut marks)?
+        } else if keys[i] != MARK && !DATA_KEYS.to_vec().contains(keys[i]) {
+            find_marks(values[i], .None, depth + 1, mut marks)?
+        }
+    }
+}
+
+fn header_named(mark: std.json.Value, schema: std.json.Value, marks: Vec<Mark>) -> str fails { BadMark } {
+    let name = mark.as_str() ?? ""
+    if name.is_empty() {
+        fail BadMark { why: "$MARK must be a non-empty string" }
+    }
+    for i in 0..name.len() {
+        if !is_token_byte(name.byte(i)) {
+            fail BadMark { why: "$MARK \"$name\" is not a valid header name" }
+        }
+    }
+    let lower = std.text.ascii_lower_str(name)
+    if marks.any({ other => std.text.ascii_lower_str(other.header) == lower }) {
+        fail BadMark { why: "$MARK \"$name\" is not unique" }
+    }
+    if !["string", "integer", "boolean"].to_vec().contains(only_type(schema)) {
+        fail BadMark { why: "$MARK \"$name\" must be on a string, integer, or boolean property" }
+    }
+    name.clone()
+}
+
+/// What `schema` allows besides `null`, or empty when that isn't exactly one type.
+fn only_type(schema: std.json.Value) -> str {
+    match schema.get_view("type") {
+        .Some(.Str { value }) => value.clone(),
+        .Some(.List { items }) => {
+            let types: Vec<str> = []
+            for i in 0..items.len() {
+                let name = items[i].as_str() ?? "?"
+                if name != "null" {
+                    types.push(name.clone())
+                }
+            }
+            if types.len() == 1 { types[0].clone() } else { "" }
+        }
+        _ => "",
+    }
+}
+
+/// What may stand in the name of a header (RFC 9110).
+fn is_token_byte(b: u8) -> bool {
+    b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || std.bytes.of_str(r"!#$%&'*+-.^_`|~").contains(b)
+}
+
+/// The headers for a call with `arguments`. What is missing, `null` or no plain value gets none.
+fn mark_headers(marks: Vec<Mark>, arguments: std.json.Value) -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = []
+    for mark in marks {
+        let found = arguments.clone()
+        for name in mark.path {
+            found = if found.get_view(name) is .Some(inner) { inner.to_owned() } else { std.json.Value.Null }
+        }
+        if plain_text(found) is .Some(text) {
+            headers.push(("mcp-param-${std.text.ascii_lower_str(mark.header)}", header_text(text)))
+        }
+    }
+    headers
+}
+
+fn plain_text(value: std.json.Value) -> Option<str> {
+    match value {
+        .Str { value } => .Some(value.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        .Number { .. } => whole_number(value),
+        _ => .None,
+    }
+}
+
+/// `3.0` and `3e0` are whole numbers, too.
+fn whole_number(value: std.json.Value) -> Option<str> {
+    if value.as_i64() is .Some(n) {
+        return .Some("$n")
+    }
+    let n = value.as_f64() ?? 0.5
+    if n > -9.0e15 && n < 9.0e15 && n.to_i64().to_f64() == n { .Some("${n.to_i64()}") } else { .None }
+}
