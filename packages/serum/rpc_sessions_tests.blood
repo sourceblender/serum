@@ -1,0 +1,195 @@
+/// A client changes to other sessions, and hears what pi 1.12.0 says of them.
+namespace serum
+
+/// Like [[serum.RpcInput.Once]], but a step can name what Serum said before: `{file 0}` is the first session's file, `{home}`
+/// the home folder, and `{said 1}` the entry of the second thing that the user said, as the last `get_fork_messages` has it.
+/// After those comes the one where the conversation is, from `get_entries`.
+layer RpcInput.Knowing(steps: Vec<(str, str)>): RpcInput needs { std.sys.Stdio.CaptureControl } {
+    let next: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let at = next.with { mut n => n }
+        let shown = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        if at == steps.len() { return 0 }
+        // `2 x` waits for the second time that it's said.
+        let (times, after): (u64, str) = if steps[at].0.contains(" x{") { (std.num.parse_u64(steps[at].0[..1]) ?? 1, steps[at].0[3..].clone()) } else { (1, steps[at].0.clone()) }
+        if after.len() > 0 && shown.split(after).len() <= times { fail std.sys.IoError { kind: .TimedOut, path: "stdin" } }
+        next.with { mut n => n += 1 }
+        let (files, said) = known_by_client(shown)
+        let line = steps[at].1.clone()
+        for n in 0..files.len() { line = line.replace("{file $n}", files[n]) }
+        if files.len() > 0 { line = line.replace("{home}", files[0].split("/.serum/agent")[0]) }
+        for n in 0..said.len() { line = line.replace("{said $n}", said[n]) }
+        bytes.push_str("$line\n")
+        line.len() + 1
+    }
+}
+
+/// The files of the sessions, and the entries of what the user said in the last one that was asked about.
+fn known_by_client(shown: str) -> (Vec<str>, Vec<str>) {
+    let (files, said): (Vec<str>, Vec<str>) = ([], [])
+    for line in shown.lines() {
+        let row = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
+        let data = (row.get_view("data") ?? std.json.Value.Null).to_owned()
+        if serum.ai.field_text(data, "sessionFile") is .Some(file) && !files.contains(file) { files.push(file) }
+        if saved_text(row, "command") == "get_fork_messages" { said = saved_items(data, "messages").map { one => saved_text(one, "entryId") } }
+        if serum.ai.field_text(data, "leafId") is .Some(leaf) { said.push(leaf) }
+    }
+    (files, said)
+}
+
+/// Replies, what extensions are told, and ends of answers, in the order in which the client hears of them. Files have the
+/// number of their place.
+fn heard_of_moves(shown: str) -> Vec<str> fails { std.json.Bad } {
+    let (files, _) = known_by_client(shown)
+    let heard: Vec<str> = []
+    for line in shown.lines() {
+        let row = std.json.Value.parse(line)?
+        let id = (row.get_view("id") ?? std.json.Value.Null).encode()
+        let data = (row.get_view("data") ?? std.json.Value.Null).to_owned()
+        match saved_text(row, "type") {
+            "agent_settled" => heard.push(if saved_flag(row, "aborted") { "stopped" } else { "over" }),
+            "extension_error" => heard.push("${saved_text(row, "event")}: ${saved_text(row, "error")}"),
+            "entry_appended" => {
+                let entry = (row.get_view("entry") ?? std.json.Value.Null).to_owned()
+                heard.push(saved_text((entry.get_view("data") ?? std.json.Value.Null).to_owned(), "text"))
+            }
+            "response" => heard.push("$id ${reply_of_move(row, data)}"),
+            _ => (),
+        }
+    }
+    heard.map { line =>
+        let text = line.clone()
+        for n in 0..files.len() { text = text.replace(files[n], "#$n").replace(files[n].split("/")[files[n].split("/").len() - 1], "#$n") }
+        // Those that the client didn't ask about have a name of their own each time.
+        std.text.join(text.split(" ").map({ word => if word.len() > 40 && word.ends_with(".jsonl") { "#?" } else { word.clone() } }), " ")
+    }
+}
+
+fn reply_of_move(row: std.json.Value, data: std.json.Value) -> str {
+    if serum.ai.field_text(row, "error") is .Some(why) { return why.lines()[0].clone() }
+    if data.get_view("messages") is .Some(_) {
+        return std.text.join(saved_items(data, "messages").map({ one => if serum.ai.field_text(one, "text") is .Some(text) { text } else { "${saved_text(one, "role")[..1]}:${words_said(one)}" } }).filter({ one => !one.starts_with("s:") }), ",")
+    }
+    if data.get_view("messageCount") is .Some(count) { return "${serum.ai.field_text(data, "sessionFile") ?? "unsaved"} ${serum.ai.field_text(data, "sessionName") ?? "-"} ${count.encode()} ${saved_flag(data, "isStreaming")}" }
+    if data.get_view("output").is_some() { return "${json_string(saved_text(data, "output"))} ${saved_flag(data, "cancelled")}" }
+    if data.get_view("cancelled") is .Some(_) { return "${serum.ai.field_text(data, "text") ?? ""}${if saved_flag(data, "cancelled") { "kept" } else { "changed" }}" }
+    serum.ai.field_text(data, "disposition") ?? "ok"
+}
+
+/// What the client hears, what the user is warned of, what the model was sent, and what the files begin with.
+struct MovedClient {
+    heard: Vec<str>,
+    warned: str,
+    sent: Vec<str>,
+    headers: Vec<str>,
+    files: Vec<str>,
+}
+
+fn changing_rpc(steps: Vec<(str, str)>, saves: bool = true) -> MovedClient needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, serum.extensions.JsSys } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-moves")?
+    defer { let _ = try home.close() }
+    let other = std.path.join(home.path(), "other")
+    std.sys.Fs.make_dir_all(other)?
+    std.sys.write_text(std.path.join(home.path(), "other.jsonl"), "{\"type\":\"session\",\"version\":3,\"id\":\"01987f2a-0000-7000-8000-000000000002\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":${json_string(other)}}\n{\"type\":\"message\",\"id\":\"aaaaaaaa\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"elsewhere\",\"timestamp\":1}}\n")?
+    std.sys.write_text(std.path.join(home.path(), "gone.jsonl"), "{\"type\":\"session\",\"version\":3,\"id\":\"01987f2a-0000-7000-8000-000000000003\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/no/such\"}\n")?
+    let spoilt = std.path.join(home.path(), "spoilt")
+    std.sys.Fs.make_dir_all(std.path.join(spoilt, ".serum"))?
+    std.sys.Fs.make_dir_all(std.path.join(home.path(), ".serum/agent"))?
+    std.sys.write_text(std.path.join(spoilt, ".serum/settings.json"), "{\"shellPath\":\"file:///%zz/sh\"}")?
+    std.sys.write_text(std.path.join(home.path(), "spoilt.jsonl"), "{\"type\":\"session\",\"version\":3,\"id\":\"01987f2a-0000-7000-8000-000000000004\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":${json_string(spoilt)}}\n")?
+    std.sys.write_text(std.path.join(home.path(), "bad.jsonl"), "{\"no\":1}\n")?
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asked)
+    let (shown, warned) = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?), std.sys.Stdio.Capture, RpcInput.Knowing(steps), std.sys.Signals.Test, serum.ai.Wire.Held(asked), serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+        assert run_rpc(TalkArgs { no_session: !saves, no_mcp: true, approve: true, thinking: "much", extension: ["packages/extensions/fixtures/session_moves.ts"] })? == 0
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+    let sent: Vec<str> = []
+    while asked.try_recv() is .Ok(body) { sent.push(body) }
+    let headers: Vec<str> = []
+    for file in known_by_client(shown).0 {
+        if std.sys.Fs.exists(file)? { headers.push(std.sys.Fs.read_text(file)?) }
+    }
+    MovedClient { heard: heard_of_moves(shown)?, warned: warned.replace(home.path(), "~"), sent, headers, files: known_by_client(shown).0 }
+}
+
+fn joined(moved: MovedClient) -> str { std.text.join(moved.heard, " | ") }
+
+const OVER: str = "{\"type\":\"agent_settled\""
+const BEGUN: str = "{\"type\":\"agent_start\""
+
+test "RPC: a client begins a new session, and everything in it begins anew" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let moved = changing_rpc([sends(1, "prompt", "a", ""), wants(2, "get_state", OVER), sends(3, "prompt", "/mode yes", replied_to(2)), wants(4, "new_session", replied_to(3)), wants(5, "get_state", replied_to(4)), wants(6, "get_messages", replied_to(5)), sends(7, "prompt", "hold", replied_to(6)), wants(8, "get_messages", "\"text\":\"hold\""), wants(9, "new_session", replied_to(8), ",\"parentSession\":\"/some/where.jsonl\""), wants(10, "get_state", replied_to(9)), sends(11, "prompt", "c", replied_to(10)), wants(12, "get_messages", "3 x$OVER")].to_vec())?
+        std.test.assert_eq_str("heard", joined(moved), "start startup - in here 0 | 1 started | over | 2 #0 - 3 false | 3 handled | switch? new - | end new #1 | start new #0 in here 0 | 4 changed | 5 #1 - 0 false | 6  | 7 started | 8 u:hold | switch? new - | stopped | end new #2 | start new #1 in here 0 | 9 changed | 10 #2 - 0 false | 11 started | over | 12 u:c,a:Hi there! | end quit -")
+        assert !moved.headers[1].contains("parentSession") && moved.headers[2].contains("\"parentSession\":\"/some/where.jsonl\"")
+        // Said once, though each session looks at the options again.
+        std.test.assert_eq_str("warned", moved.warned.trim(), "serum: Invalid thinking level \"much\". Valid values: off, minimal, low, medium, high, xhigh, max")
+    }
+}
+
+test "RPC: a client changes to a session that it names" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let moved = changing_rpc([sends(1, "prompt", "a", ""), wants(2, "get_state", OVER), wants(3, "new_session", replied_to(2)), wants(4, "switch_session", replied_to(3), ",\"sessionPath\":\"{file 0}\""), wants(5, "get_messages", replied_to(4)), wants(6, "switch_session", replied_to(5), ",\"sessionPath\":\"{file 0}\""), wants(7, "switch_session", replied_to(6), ",\"sessionPath\":\"{home}/new.jsonl\""), wants(8, "switch_session", replied_to(7)), wants(9, "switch_session", replied_to(8), ",\"sessionPath\":\"{home}/gone.jsonl\""), wants(10, "switch_session", replied_to(9), ",\"sessionPath\":\"{home}/bad.jsonl\""), wants(11, "switch_session", replied_to(10), ",\"sessionPath\":\"{home}/other.jsonl\""), wants(12, "get_state", replied_to(11)), wants(13, "get_messages", replied_to(12)), wants(14, "new_session", replied_to(13)), wants(15, "get_state", replied_to(14))].to_vec())?
+        std.test.assert_eq_str("heard", joined(moved), "start startup - in here 0 | 1 started | over | 2 #0 - 3 false | switch? new - | end new #? | start new #0 in here 0 | 3 changed | switch? resume #0 | end resume #0 | start resume #? in here 0 | 4 changed | 5 u:a,a:Hi there! | switch? resume #0 | end resume #0 | start resume #0 in here 0 | 6 changed | switch? resume new.jsonl | end resume new.jsonl | start resume #0 in here 0 | 7 changed | 8 sessionPath has to be text | switch? resume gone.jsonl | 9 Stored session working directory does not exist: /no/such | switch? resume bad.jsonl | 10 Session file is not a valid serum session: #? | switch? resume #1 | end resume #1 | start resume new.jsonl in other 0 | 11 changed | 12 #1 - 1 false | 13 u:elsewhere | switch? new - | end new #2 | start new #1 in other 0 | 14 changed | 15 #2 - 0 false | end quit -")
+        assert !moved.files[0].contains("other--") && moved.files[2].contains("other--")
+        // What extensions wrote down while it changed to the very session it's in is part of that.
+        let (last, entries): (str, u64) = ("null", 0)
+        for line in moved.headers[0].lines() {
+            let entry = std.json.Value.parse(line)?
+            if saved_text(entry, "type") == "session" { continue }
+            assert (entry.get_view("parentId") ?? std.json.Value.Null).encode() == last
+            last = json_string(saved_text(entry, "id"))
+            entries += 1
+        }
+        assert entries > 8
+    }
+}
+
+test "RPC: a client goes on from an earlier message or from a copy" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let moved = changing_rpc([sends(1, "prompt", "a", ""), sends(2, "prompt", "b", OVER), wants(3, "get_state", "2 x$OVER"), wants(4, "get_fork_messages", replied_to(3)), wants(5, "fork", replied_to(4), ",\"entryId\":\"{said 1}\""), wants(6, "get_state", replied_to(5)), wants(7, "get_messages", replied_to(6)), wants(8, "clone", replied_to(7)), wants(10, "get_state", replied_to(8)), wants(11, "get_messages", replied_to(10)), wants(12, "fork", replied_to(11), ",\"entryId\":\"nope\""), wants(13, "fork", replied_to(12)), wants(14, "get_fork_messages", replied_to(13)), wants(15, "get_entries", replied_to(14)), wants(16, "fork", replied_to(15), ",\"entryId\":\"{said 1}\"")].to_vec())?
+        std.test.assert_eq_str("heard", joined(moved), "start startup - in here 0 | 1 started | over | 2 started | over | 3 #0 - 5 false | 4 a,b | fork? before false | end fork #1 | start fork #0 in here 0 | 5 bchanged | 6 #1 - 3 false | 7 u:a,a:Hi there! | fork? at true | end fork #2 | start fork #1 in here 0 | 8 changed | 10 #2 - 3 false | 11 u:a,a:Hi there! | fork? before false | 12 Invalid entry ID for forking | 13 entryId has to be text | 14 a | 15 ok | fork? before true | 16 Invalid entry ID for forking | end quit -")
+        // The files say where they came from, which the extensions wrote down in the one before.
+        assert moved.headers[1].contains("\"parentSession\":") && moved.headers[2].contains("\"parentSession\":")
+        assert moved.headers[0].contains("end fork") && !moved.headers[1].contains("end fork -")
+        // The copy ends where the conversation was before extensions were asked.
+        assert moved.headers[1].contains("fork? at") && !moved.headers[2].contains("fork? at")
+        for saves in [true, false] {
+            let new = changing_rpc([wants(1, "clone", ""), wants(2, "get_state", replied_to(1))].to_vec(), saves)?
+            std.test.assert_eq_str("$saves", joined(new), if saves { "start startup - in here 0 | fork? at true | 1 This session has not been saved yet. Send a message before cloning or forking it. | 2 #0 - 0 false | end quit -" } else { "start startup - in here 0 | fork? at true | end fork - | start fork - in here 0 | 1 changed | 2 unsaved - 0 false | end quit -" })
+        }
+    }
+}
+
+test "RPC: an extension keeps a client where it is, or takes its time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let moved = changing_rpc([sends(1, "prompt", "/mode no", ""), wants(2, "new_session", replied_to(1)), wants(3, "clone", replied_to(2)), sends(4, "prompt", "/mode break", replied_to(3)), wants(5, "new_session", replied_to(4))].to_vec())?
+        std.test.assert_eq_str("heard", joined(moved), "start startup - in here 0 | 1 handled | switch? new - | 2 kept | fork? at true | 3 kept | 4 handled | session_before_switch: broken | switch? new - | end new #? | start new #? in here 0 | 5 changed | end quit -")
+        let slow = changing_rpc([sends(1, "prompt", "/mode slow", ""), wants(2, "new_session", replied_to(1)), sends(3, "prompt", "c", ""), wants(4, "get_messages", OVER)].to_vec())?
+        std.test.assert_eq_str("heard", joined(slow), "start startup - in here 0 | 1 handled | switch? new - | end new #? | start new #? in here 0 | 2 changed | 3 started | over | 4 u:c,a:Hi there! | end quit -")
+    }
+}
+
+test "RPC: what still runs is stopped before the client is in another session" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let moved = changing_rpc([sends(1, "prompt", "hold", ""), sends(2, "follow_up", "later", BEGUN), wants(3, "bash", replied_to(2), ",\"command\":\"echo on; sleep 30\""), wants(4, "new_session", "bash_execution_update"), sends(5, "prompt", "d", replied_to(4)), wants(6, "get_messages", "\"text\":\"d\"")].to_vec())?
+        std.test.assert_eq_str("heard", joined(moved), "start startup - in here 0 | 1 started | 2 queued | switch? new - | 3 \"on\\n\" true | stopped | end new #? | start new #? in here 0 | 4 changed | 5 started | 6 u:d | over | end quit -")
+        std.test.assert_eq_str("sent", "${moved.sent.len()}", "2")
+    }
+}
+
+test "RPC: a client stays where it is when the other session can't be opened" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // Only the other session's project has such a shell, and the extensions begin anew here.
+        let there = changing_rpc([sends(1, "prompt", "a", ""), sends(2, "prompt", "/mode yes", OVER), wants(3, "get_state", replied_to(2)), wants(4, "switch_session", replied_to(3), ",\"sessionPath\":\"{home}/spoilt.jsonl\""), wants(5, "get_state", replied_to(4)), sends(6, "prompt", "b", replied_to(5)), wants(7, "get_messages", "2 x$OVER")].to_vec())?
+        std.test.assert_eq_str("there", joined(there), "start startup - in here 0 | 1 started | over | 2 handled | 3 #0 - 3 false | switch? resume spoilt.jsonl | end resume spoilt.jsonl | start resume #0 in here 0 | 4 serum: settings.json: shellPath: File URL path is malformed: file:///%zz/sh | 5 #0 - 3 false | 6 started | over | 7 u:a,a:Hi there!,u:b,a:Hi there! | end quit -")
+        // Nothing can be opened with these settings any more, but the client was here with the old ones.
+        for saves in [true, false] {
+            let all = changing_rpc([sends(1, "prompt", "a", ""), wants(2, "bash", OVER, ",\"command\":\"echo '{\\\"shellPath\\\":\\\"file:///%zz/sh\\\"}' > ~/.serum/agent/settings.json\""), wants(3, "new_session", replied_to(2)), sends(4, "prompt", "b", replied_to(3)), wants(5, "get_messages", "2 x$OVER"), wants(6, "bash", replied_to(5), ",\"command\":\"rm ~/.serum/agent/settings.json\""), wants(7, "new_session", replied_to(6)), wants(8, "get_state", replied_to(7))].to_vec(), saves)?
+            let (left, again, now) = if saves { ("#?", "#0", "#0") } else { ("-", "-", "unsaved") }
+            std.test.assert_eq_str("$saves", joined(all), "start startup - in here 0 | 1 started | over | 2 \"\" false | switch? new - | end new $left | start resume $left in here 0 | 3 serum: settings.json: shellPath: File URL path is malformed: file:///%zz/sh | 4 started | over | 5 u:a,a:Hi there!,b:,u:b,a:Hi there! | 6 \"\" false | switch? new - | end new $again | start new $left in here 0 | 7 changed | 8 $now - 0 false | end quit -")
+        }
+    }
+}

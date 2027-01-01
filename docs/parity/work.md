@@ -172,8 +172,8 @@ See [README.md](README.md) for how to read and update a row.
 | W112 | matched | Steering and follow-up queues each deliver one message at a time by default, or all at once | - | agent/agent, ca/suite/agent-session-queue | "messages that wait go one by one, or all at once"; by `steeringMode` and `followUpMode` |
 | W113 | todo | Queued messages can be listed and cleared, and clearing returns their text | - | ca/suite/agent-session-queue, agent/agent | - |
 | W114 | matched | Queued messages keep their attached images | - | ca/agent-session-queued-images | Pi 1.12.0 and Serum side by side, also for the same text twice: serum/queued_tests, `RPC: a prompt can have images` |
-| W115 | todo | A prompt template or skill command queued during a run is expanded; an extension command cannot be queued | - | ca/suite/agent-session-queue, ca/suite/agent-session-prompt | - |
-| W116 | todo | A slash command that an extension queues as a follow-up is sent as plain text, not run | - | ca/suite/regressions/2023-queued-slash-command-followup | - |
+| W115 | matched | A prompt template or skill command queued during a run is expanded; an extension command cannot be queued | - | ca/suite/agent-session-queue, ca/suite/agent-session-prompt | Pi 1.12.0 and Serum side by side over RPC. serum/rpc_beside_tests 'templates and skills are filled in, also in the queue', serum/queued_tests 'handled by an extension, and a command' |
+| W116 | matched | A slash command that an extension queues as a follow-up is sent as plain text, not run | - | ca/suite/regressions/2023-queued-slash-command-followup | Pi 1.12.0 and Serum side by side over RPC: a command, a template and an unknown one. serum/queued_tests 'a command from an extension' |
 | W117 | todo | Messages queued during automatic compaction are delivered after it | - | ca/agent-session-auto-compaction-queue, ca/suite/agent-session-compaction | - |
 | W118 | todo | A prompt sent while manual compaction runs is rejected | - | ca/suite/regressions/7150-rpc-prompt-during-compaction, ca/suite/agent-session-prompt | - |
 
