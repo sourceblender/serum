@@ -1300,3 +1300,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   editor-history-keybindings tests at `65caf26a5a`. Serum maps decoded terminal events to the editor's actions.
   This slice loads user bindings when chat opens. Live reload, legacy migration, platform defaults and other
   application contexts remain open.
+- 2027-01-01 · Interactive editor preferences (T2, C26, C366, C368, C402). The first
+  settings panel covers skill commands, padding and completion menu height. It follows
+  Pi’s settings-selector.ts at 65caf26a5a and uses pi-blood’s settings_screen.blood
+  (29ad5c4) as a reference. Other preferences and submenus remain open.
