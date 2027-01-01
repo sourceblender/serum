@@ -1191,6 +1191,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: cancelling says "Login cancelled.", whichever question it was at.
   - Not there yet: `oauth.modifyModels`, which Serum refuses by name; `serum auth login` with these providers, because it
     loads no extensions; and their keys for models that decide or draw, and for MCP servers.
+- 2027-01-01 · `ModelsFile.make_media` in `packages/serum/media_models.blood`, and `make` in `packages/extensions/runtime.blood`:
+  **image and classifier code that extensions bring** (`images` and `classifiers` of a provider), from pi's
+  `core/provider-composer.ts` and `ai/src/models.ts`. `makes_media.ts` ran in real pi 1.12.0 and here in 8 situations, 19 requests:
+  the code was given the same model, key, headers and options, and the results were the same, but for what follows.
+  - Different: code that gives back nothing is an error here. pi hands on the nothing.
+  - Different: without a key it says "Provider is not configured", as for every model here. pi names the variable.
+  - Different: `usage.cost` always says whether the total came from the provider (`totalFromProvider`).
+  - Not there yet: a provider's own login (`oauth`) for these models. A key works.
 - 2027-01-01 · `packages/serum/own_streams.blood`, `packages/extensions/pi_ai.blood`, and `streamSimple` and the built-in APIs in
   `packages/extensions/runtime.blood`: **providers that talk to their models by themselves**, from pi's
   `core/provider-composer.ts`, and `models.ts`, `utils/` and `api/` of its `packages/ai`. `own_streams.ts` ran in real pi 1.12.0
