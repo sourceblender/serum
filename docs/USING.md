@@ -274,6 +274,13 @@ pi.on("resources_discover", () => ({
 }));
 ```
 
+in `serum chat` it hears of a new model, and can keep you from leaving a conversation:
+
+```ts
+pi.on("model_select", (event) => console.log(`now talking to ${event.model.id}`));
+pi.on("session_before_switch", () => ({ cancel: true }));
+```
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts

@@ -1,8 +1,8 @@
 /// Extensions in `serum chat`.
 namespace serum
 
-/// What the worker of a chat with `chat.ts` puts on the screen and, after that, writes to stderr.
-fn served(asked: Vec<ChatCommand>, came_from: Option<str>) -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+/// What the worker of a chat with the extension `file` puts on the screen and, after that, writes to stderr.
+fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts") -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
     let script = serum.ai.wire_script_turns([canned_text_turn()])
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
     let wake = terminal.WakeChannel.open()
@@ -20,7 +20,7 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>) -> (Vec<str>, str) ne
     std.sync.Channel.close(prompts)
     let after = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Config.Fixed(config), Show.Screen(output, waker) } {
         try {
-            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/chat.ts"], mode: "tui" })?
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], mode: "tui" })?
             serve_chat(mut talk, prompts, output, waker, active, came_from, hurry)
         } catch {
             _ => std.sys.Stdio.eprintln("no conversation"),
@@ -35,6 +35,16 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>) -> (Vec<str>, str) ne
         let .Some(event) = next else { break }
         if event is .Begun {
             shown.push("begun")
+        }
+        if event is .MaySwitch(path) {
+            shown.push("may switch $path")
+        }
+        if event is .Talk(TalkEvent.Trouble { message }) {
+            let parts = message.split("): ")
+            shown.push(parts.pop() ?? "")
+        }
+        if event is .Stays(why) {
+            shown.push(why.clone())
         }
         let _ = show_tree_event(mut screen, event, active)
     }
@@ -102,4 +112,71 @@ test "chat: what went wrong while the extensions started stays in view, and a se
     let _ = show_tree_event(mut screen, .Talk(TalkEvent.Trouble { message: "it broke" }), active)
     let _ = show_tree_event(mut screen, .Begun, active)
     std.test.assert_eq_str("notice", screen.notice, "it broke")
+}
+
+test "chat: an extension can keep a session open, and one that fails can't" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, after) = served([ChatCommand.Switch("/s/stay"), ChatCommand.Switch("/s/boom"), ChatCommand.Switch("/s/go"), ChatCommand.Prompt("/call  a name ")], .None, "switching.ts")
+        std.test.assert_eq_str("shown", std.text.join(shown, "|"), "An extension keeps this conversation open|boom|may switch /s/boom|may switch /s/go|no names|asked resume /s/boom|asked resume /s/go|name a name")
+        std.test.assert_eq_str("after", after, "")
+        let (free, _) = served([ChatCommand.Switch("/s/stay")], .None)
+        std.test.assert_eq_str("nobody asked", std.text.join(free, "|"), "may switch /s/stay")
+    }
+}
+
+test "chat: the choice waits for the extensions, and the chat goes on or stays" {
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    defer std.sync.Sink.release(move sink)
+    defer std.sync.Channel.release(move prompts)
+    let screen = ChatScreen { editing: true, next_session: .Some("/s/next") }
+    assert ask_to_switch(mut screen, .Quit, sink, active) is .Redraw
+    assert !screen.editing && screen.next_session.is_none()
+    let .Switch(asked) = prompts.recv()? else { fail std.Malformed { at: 0 } }
+    assert asked == "/s/next"
+    assert show_tree_event(mut screen, .Stays("not now"), active) is .Redraw
+    assert screen.editing && screen.next_session.is_none() && screen.notice == "not now"
+    assert show_tree_event(mut screen, .MaySwitch("/s/next"), active) is .Quit
+    assert screen.next_session == Option.Some("/s/next")
+    assert ask_to_switch(mut ChatScreen {}, .Redraw, sink, active) is .Redraw
+}
+
+test "chat: extensions hear of a changed model and thinking level, and not of the same one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+        let log = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Config.Fixed(config.clone()) } {
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/switching.ts"], mode: "tui" })?
+            let thinker = serum.ai.Model {
+                id: "thinker",
+                provider: "litellm",
+                api: "openai-completions",
+                base_url: "https://litellm.example.com",
+                abilities: serum.ai.Abilities { reasoning: .Some(true), images: .Some(true) },
+                cost: serum.ai.ModelCost { input: .Some(1.5) },
+                context_window: .Some(1000),
+                max_tokens: .Some(100),
+                thinking_level_map: [serum.ai.LevelWord { level: "max", word: .None }, serum.ai.LevelWord { level: "high", word: .Some("hard") }],
+                headers: [("x-secret", "hidden")],
+            }
+            provide { Show.Afterwards } {
+                let run = std.tasks.CancelSource.new()
+                defer { std.tasks.CancelSource.close(move run) }
+                let interrupt = Interrupt.watch(StopOn.Token { token: run.token() })?
+                for level in ["high", "high", "low"] {
+                    talk.change_model(RunModel { model: thinker.clone(), config: config.clone(), thinking: level.clone() }, mut interrupt) catch {
+                        serum.sessions.SessionError { message } => std.sys.Stdio.eprintln(message),
+                    }
+                }
+                talk.begin(.None, mut interrupt)
+                let _ = interrupt.close()?
+            }
+            std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+        }
+        let model = "{\"id\":\"thinker\",\"name\":\"thinker\",\"provider\":\"litellm\",\"baseUrl\":\"https://litellm.example.com\",\"input\":[\"text\",\"image\"],\"cost\":{\"input\":1.5,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"api\":\"openai-completions\",\"reasoning\":true,\"thinkingLevelMap\":{\"max\":null,\"high\":\"hard\"},\"contextWindow\":1000,\"maxTokens\":100}"
+        std.test.assert_eq_str("heard", log, "level off>high litellm/thinker high=high\nmodel test-model>thinker set litellm/thinker high=high\nlevel high>low litellm/thinker low=low\nstart litellm/thinker low=low $model\n")
+    }
 }

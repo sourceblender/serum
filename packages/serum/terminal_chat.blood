@@ -29,6 +29,8 @@ enum ChatCommand {
     OpenTree,
     Navigate { id: str, leaving: Leaving },
     Label { id: str, text: Option<str> },
+    /// Asks the extensions about going on with the session in that file.
+    Switch(str),
     /// Nothing comes after it. With `next` the chat goes on with the session in that file.
     Leave { next: Option<str> },
 }
@@ -37,6 +39,10 @@ enum ChatEvent {
     Talk(TalkEvent),
     /// The extensions have started.
     Begun,
+    /// The extensions have nothing against the session in that file.
+    MaySwitch(str),
+    /// Why this session stays open.
+    Stays(str),
     /// Something was printed that isn't part of the conversation.
     Printed(str),
     ModelChosen { provider: str, id: str },
@@ -246,6 +252,17 @@ fn say_goodbye(mut talk: Talk, next: Option<str>, hurry: std.tasks.CancelSource)
     let _ = interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) }
 }
 
+/// Lets the extensions have their say before the chat goes on with the session the user chose.
+fn ask_to_switch(mut screen: ChatScreen, action: tui.Action, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
+    let .Some(file) = std.mem.replace(mut screen.next_session, .None) else { return action }
+    if !start_chat_command(.Switch(file), prompts, active) {
+        return .Redraw
+    }
+    screen.editing = false
+    screen.notice = "Opening…"
+    .Redraw
+}
+
 fn cancel_chat(active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) {
     active.with_mutex { slot =>
         if slot is .Some(source) { source.cancel() }
@@ -298,6 +315,15 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             let said = if screen.notice == STARTING { "" } else { screen.notice.clone() }
             finish_tree_command(mut screen, active)
             screen.notice = said
+        },
+        ChatEvent.MaySwitch(file) => {
+            finish_tree_command(mut screen, active)
+            screen.next_session = .Some(file)
+            return .Quit
+        },
+        ChatEvent.Stays(why) => {
+            finish_tree_command(mut screen, active)
+            screen.notice = why
         },
         ChatEvent.Printed(text) => screen.transcript.rows.push(TranscriptRow.Note(text)),
         ChatEvent.ModelChosen { provider, id } => {
@@ -576,6 +602,10 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
         if prompt is .Begin {
             talk.begin(came_from, mut interrupt)
             send_chat_event(.Begun, output, waker)
+        } else if prompt is .Switch(file) {
+            let free = talk.may_switch(file, mut interrupt)
+            let event = if interrupt.stopped { ChatEvent.Stays("Cancelled") } else if free { ChatEvent.MaySwitch(file.clone()) } else { ChatEvent.Stays("An extension keeps this conversation open") }
+            send_chat_event(event, output, waker)
         } else if prompt is .Prompt(text) {
             talk.submit(text, mut interrupt)
         } else if prompt is .SelectModel(name) {
@@ -590,7 +620,7 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
                 ChatEvent.ModelFailed("Model selection cancelled")
             } else {
                 try {
-                    talk.select_model(model_from_choices(available, name)?)?
+                    talk.change_model(model_from_choices(available, name)?, mut interrupt)?
                     ChatEvent.ModelChosen { provider: talk.model.provider.clone(), id: talk.model.id.clone() }
                 } catch {
                     NoSuchModel { message } => ChatEvent.ModelFailed(message),
@@ -746,6 +776,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 Option<serum.sessions.Session>.None
             }
         }
+        let extended = !args.extension.is_empty()
         let result = tui.run(mut runtime, mut state, display, wake, inbox,
             { mut screen, mut view => draw_chat(mut screen, mut view) },
             { mut screen, move event =>
@@ -756,7 +787,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
             },
             { mut screen, event, input =>
                 if screen.editing && screen.resume.is_some() {
-                    return resume_chat_key(mut screen, event, input)
+                    let action = resume_chat_key(mut screen, event, input)
+                    return if extended { ask_to_switch(mut screen, action, prompt_sink, active) } else { action }
                 }
                 if screen.editing && screen.tree.is_some() {
                     return tree_chat_key(mut screen, event, input, prompt_sink, active)
