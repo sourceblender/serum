@@ -1,0 +1,447 @@
+/// serum.telemetry — the adapter that keeps everything in memory, and questions to what an adapter stored (pi
+/// `packages/telemetry/src/memory.ts` and the store part of `index.ts`).
+namespace serum.telemetry
+
+// ---------------------------------------------------------------------------
+// What is stored
+// ---------------------------------------------------------------------------
+
+/// A span that has ended (pi `StoredSpan`). Times are in microseconds; pi has milliseconds with a fraction.
+@derive(std.Eq)
+pub struct StoredSpan {
+    pub id: str,
+    /// The ID of the span at the top, which may be another process's.
+    pub trace_id: str,
+    pub parent_id: Option<str> = Option.None,
+    pub name: str,
+    /// Since the Unix epoch.
+    pub started_us: i64 = 0,
+    pub ended_us: i64 = 0,
+    pub attributes: Vec<Attribute> = [],
+    pub events: Vec<StoredEvent> = [],
+    pub links: Vec<StoredLink> = [],
+    pub status: Status = Status.Ok,
+}
+
+@derive(std.Eq)
+pub struct StoredEvent {
+    pub name: str,
+    /// Since the span began.
+    pub time_us: i64 = 0,
+    pub attributes: Vec<Attribute> = [],
+}
+
+@derive(std.Eq)
+pub struct StoredLink {
+    pub trace_id: str,
+    pub span_id: str,
+    pub attributes: Vec<Attribute> = [],
+}
+
+/// The spans of one trace, earliest first.
+@derive(std.Eq)
+pub struct StoredTrace {
+    pub trace_id: str,
+    pub spans: Vec<StoredSpan>,
+}
+
+/// Which traces to find (pi `TraceQuery`). Everything that is set has to hold.
+pub struct TraceQuery {
+    /// Of the earliest span.
+    pub name: Option<str> = Option.None,
+    /// All of them on one span, anywhere in the trace.
+    pub attributes: Vec<Attribute> = [],
+    /// Only traces with a span that went wrong.
+    pub errors: bool = false,
+    /// When the earliest span began, both ends included.
+    pub start_min_us: Option<i64> = Option.None,
+    pub start_max_us: Option<i64> = Option.None,
+    /// How many at once, at least one.
+    pub limit: u64 = 20,
+    /// Where the page before this one ended. Ask for the same things again with it.
+    pub cursor: Option<TraceCursor> = Option.None,
+}
+
+/// Where a page of traces ended.
+@derive(std.Eq)
+pub struct TraceCursor {
+    started_us: i64,
+    trace_id: str,
+}
+
+pub struct TracePage {
+    /// The latest first.
+    pub traces: Vec<StoredTrace>,
+    /// Set when there are more.
+    pub cursor: Option<TraceCursor> = Option.None,
+}
+
+/// pi `MetricQuery`
+pub struct MetricQuery {
+    pub name: str,
+    /// When the interval began, both ends included.
+    pub start_min_ms: Option<i64> = Option.None,
+    pub start_max_ms: Option<i64> = Option.None,
+    pub attributes: Vec<Attribute> = [],
+}
+
+/// Measurements of one interval, added up (pi `StoredMetric`).
+@derive(std.Eq)
+pub struct StoredMetric {
+    pub interval_ms: i64,
+    pub name: str,
+    pub kind: InstrumentKind,
+    pub unit: str = "",
+    pub attributes: Vec<Attribute> = [],
+    pub count: u64,
+    pub sum: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// A measurement as it was taken (pi `RecordedTelemetryMeasurement`).
+pub struct Measurement {
+    pub instrument: Instrument,
+    pub value: f64,
+    pub attributes: Vec<Attribute> = [],
+    /// The span it was taken in.
+    pub within: Option<Carrier> = Option.None,
+    interval_ms: i64 = 0,
+}
+
+/// A span as it stands, ended or not (pi `RecordedTelemetrySpan`).
+pub struct SpanRecord {
+    /// Counts up from 1 as spans start.
+    pub number: u64,
+    /// The parent's, when that is a span of the same adapter.
+    pub parent_number: Option<u64> = Option.None,
+    pub carrier: Carrier,
+    pub parent_carrier: Option<Carrier> = Option.None,
+    pub name: str,
+    pub attributes: Vec<Attribute> = [],
+    pub events: Vec<StoredEvent> = [],
+    pub links: Vec<StoredLink> = [],
+    pub status: Status = Status.Ok,
+    /// Counts up from 1 as spans end. `None` while it's open.
+    pub ended_as: Option<u64> = Option.None,
+    status_was_set: bool = false,
+    started_us: i64 = 0,
+    began_ns: u64 = 0,
+    ended_us: i64 = 0,
+}
+
+/// Answers questions about what was recorded (pi `TelemetryStore`).
+pub shareable service TelemetryStore {
+    /// Traces with their ended spans, the latest first.
+    fn find_traces(query: TraceQuery) -> TracePage;
+    fn trace(trace_id: str) -> Option<StoredTrace>;
+    fn find_metrics(query: MetricQuery) -> Vec<StoredMetric>;
+}
+
+/// Everything [`Telemetry.InMemory`] has, in the order it came (pi `getSpans`, `getMetrics`).
+pub shareable service Recording {
+    fn spans() -> Vec<SpanRecord>;
+    fn measurements() -> Vec<Measurement>;
+}
+
+// ---------------------------------------------------------------------------
+// The adapter
+// ---------------------------------------------------------------------------
+
+/// How far the clock of span times may part from the wall clock before it follows it again (pi `TOLERANCE_MS`).
+const TOLERANCE_US: i64 = 10000
+/// Measurements are looked up by intervals this long.
+const INTERVAL_MS: i64 = 10000
+
+const SCOPE: str = "serum-memory-scope"
+const NUMBER: str = "serum-memory-span"
+const TRACE: str = "serum-memory-trace"
+
+struct Recorder {
+    /// Tells this adapter's spans from those of others.
+    scope: str,
+    spans: Vec<SpanRecord> = [],
+    measurements: Vec<Measurement> = [],
+    ended: u64 = 0,
+    /// The wall clock's time at the steady clock's zero.
+    anchor_us: Option<i64> = Option.None,
+}
+
+/// Keeps spans and measurements in memory, without limit (pi `InMemoryTelemetryContext`). Each `provide` starts empty.
+pub layer Telemetry.InMemory: Telemetry, TelemetryStore, Recording needs { std.sys.Clock, std.sys.Random } fails { std.os.Errno } {
+    let scope: str = new_scope()?
+    let state: std.sync.Shared<std.sync.Mutex<Recorder>> = new_recorder(scope)
+
+    fn open(parent: Spot, start: SpanStart) -> Spot {
+        let (now_ns, wall_us) = (std.sys.Clock.now(), wall_us())
+        state.with_mutex { mut held => held.open(parent, start, now_ns, wall_us) }
+    }
+    fn close(spot: Spot, failed: bool) {
+        let now_ns = std.sys.Clock.now()
+        state.with_mutex { mut held => held.close(spot, failed, now_ns) }
+    }
+    fn set_attributes(spot: Spot, attributes: Vec<Attribute>) {
+        state.with_mutex { mut held =>
+            if held.open_index(spot) is .Some(i) { merge_attributes(mut held.spans[i].attributes, attributes) }
+        }
+    }
+    fn add_event(spot: Spot, name: str, attributes: Vec<Attribute>) {
+        let now_ns = std.sys.Clock.now()
+        state.with_mutex { mut held =>
+            if held.open_index(spot) is .Some(i) {
+                let time_us = micros_between(held.spans[i].began_ns, now_ns)
+                held.spans[i].events.push(StoredEvent { name: name.clone(), time_us, attributes: merged(attributes) })
+            }
+        }
+    }
+    fn add_link(spot: Spot, link: Link) {
+        state.with_mutex { mut held =>
+            if held.open_index(spot) is .Some(i) && stored_link(link) is .Some(kept) { held.spans[i].links.push(kept) }
+        }
+    }
+    fn set_status(spot: Spot, status: Status) {
+        state.with_mutex { mut held =>
+            if held.open_index(spot) is .Some(i) {
+                held.spans[i].status = status.clone()
+                held.spans[i].status_was_set = true
+            }
+        }
+    }
+    fn measure(instrument: Instrument, value: f64, attributes: Vec<Attribute>, spot: Spot) {
+        let at_ms = wall_us() / 1000
+        let interval_ms = at_ms / INTERVAL_MS * INTERVAL_MS
+        let within = carrier_of(spot)
+        state.with_mutex { mut held =>
+            held.measurements.push(Measurement { instrument: instrument.clone(), value, attributes: merged(attributes), within: within.clone(), interval_ms })
+        }
+    }
+    fn inject(spot: Spot) -> Option<Carrier> { carrier_of(spot) }
+    fn extract(carrier: Carrier) -> Spot {
+        // Only what it needs, so that somebody else's entries don't travel on.
+        if known_carrier(carrier) is .Some(known) { Spot.Remote(known) } else { Spot.Root }
+    }
+
+    fn find_traces(query: TraceQuery) -> TracePage { traces_page(state.with_mutex({ held => held.stored() }), query) }
+    fn trace(trace_id: str) -> Option<StoredTrace> {
+        let spans = state.with_mutex({ held => held.stored() }).filter { span => span.trace_id == trace_id }
+        if spans.is_empty() { Option.None<StoredTrace> } else { .Some(StoredTrace { trace_id: trace_id.clone(), spans }) }
+    }
+    fn find_metrics(query: MetricQuery) -> Vec<StoredMetric> {
+        state.with_mutex { held =>
+            let out: Vec<StoredMetric> = []
+            for one in held.measurements {
+                if one.fits(query) { out.push(one.as_row()) }
+            }
+            out
+        }
+    }
+    fn spans() -> Vec<SpanRecord> { state.with_mutex { held => held.spans.clone() } }
+    fn measurements() -> Vec<Measurement> { state.with_mutex { held => held.measurements.clone() } }
+}
+
+fn new_scope() -> str needs { std.sys.Random } fails { std.os.Errno } { std.Uuid.v4()?.text() }
+
+fn new_recorder(scope: str) -> std.sync.Shared<std.sync.Mutex<Recorder>> { std.sync.Shared.new_mutex<Recorder>(Recorder { scope: scope.clone() }) }
+
+fn wall_us() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000 }
+
+fn micros_between(from_ns: u64, to_ns: u64) -> i64 { if to_ns > from_ns { ((to_ns - from_ns) / 1000).to_i64() } else { 0 } }
+
+/// Now in microseconds since the epoch, from the steady clock, so that spans of one process keep their order and distance.
+/// When the wall clock is set, or the computer slept, it follows the wall clock again (pi `telemetryNow`).
+fn Recorder.time(mut held: Recorder, now_ns: u64, wall_us: i64) -> i64 {
+    let steady = (now_ns / 1000).to_i64()
+    let anchor = held.anchor_us ?? wall_us - steady
+    let apart = anchor + steady - wall_us
+    if apart > TOLERANCE_US || apart < -TOLERANCE_US { anchor = wall_us - steady }
+    held.anchor_us = .Some(anchor)
+    anchor + steady
+}
+
+fn Recorder.open(mut held: Recorder, parent: Spot, start: SpanStart, now_ns: u64, wall_us: i64) -> Spot {
+    if parent == Spot.Inert { return Spot.Inert }
+    // A span that has ended takes no more children. One that came back in a carrier does.
+    if parent is Spot.Span(carrier) && held.index(carrier) is .Some(i) && held.spans[i].ended_as.is_some() { return Spot.Inert }
+    let above = carrier_of(parent)
+    let number = held.spans.len() + 1
+    let id = "${held.scope}:$number"
+    let trace_id = if above is .Some(carrier) { entry(carrier, TRACE) ?? id.clone() } else { id }
+    let carrier = Carrier { entries: [(SCOPE.clone(), held.scope.clone()), (NUMBER.clone(), "$number"), (TRACE.clone(), trace_id)] }
+    let parent_index = if above is .Some(known) { held.index(known) } else { Option.None<u64> }
+    let links: Vec<StoredLink> = []
+    for link in start.links {
+        if stored_link(link) is .Some(kept) { links.push(kept) }
+    }
+    let started_us = held.time(now_ns, wall_us)
+    held.spans.push(SpanRecord {
+        number,
+        parent_number: if parent_index is .Some(i) { Option.Some(i + 1) } else { .None },
+        carrier: carrier.clone(),
+        parent_carrier: above.clone(),
+        name: start.name.clone(),
+        attributes: merged(start.attributes),
+        links,
+        started_us,
+        began_ns: now_ns,
+    })
+    Spot.Span(carrier)
+}
+
+fn Recorder.close(mut held: Recorder, spot: Spot, failed: bool, now_ns: u64) {
+    if held.open_index(spot) is .Some(i) {
+        held.ended += 1
+        if failed && !held.spans[i].status_was_set { held.spans[i].status = Status.Error(.None) }
+        held.spans[i].ended_as = .Some(held.ended)
+        held.spans[i].ended_us = held.spans[i].started_us + micros_between(held.spans[i].began_ns, now_ns)
+    }
+}
+
+/// Where the span is that `carrier` names, if it's one of these.
+fn Recorder.index(held: Recorder, carrier: Carrier) -> Option<u64> {
+    if (entry(carrier, SCOPE) ?? "") != held.scope { return .None }
+    let number = std.num.parse_u64(entry(carrier, NUMBER) ?? "") catch { std.Malformed { .. } | std.Overflow => 0 }
+    if number == 0 || number > held.spans.len() { .None } else { .Some(number - 1) }
+}
+
+/// The same for a span that may still be written to.
+fn Recorder.open_index(held: Recorder, spot: Spot) -> Option<u64> {
+    let Spot.Span(carrier) = spot else { return .None }
+    let .Some(i) = held.index(carrier) else { return .None }
+    if held.spans[i].ended_as.is_some() { .None } else { .Some(i) }
+}
+
+/// The ended spans, earliest first.
+fn Recorder.stored(held: Recorder) -> Vec<StoredSpan> {
+    let out: Vec<StoredSpan> = []
+    for span in held.spans {
+        if span.ended_as.is_none() { continue }
+        out.push(StoredSpan {
+            id: span_id(span.carrier),
+            trace_id: entry(span.carrier, TRACE) ?? "",
+            parent_id: if span.parent_carrier is .Some(above) { Option.Some(span_id(above)) } else { .None },
+            name: span.name.clone(),
+            started_us: span.started_us,
+            ended_us: span.ended_us,
+            attributes: span.attributes.clone(),
+            events: span.events.clone(),
+            links: span.links.clone(),
+            status: span.status.clone(),
+        })
+    }
+    out.sort_by { a, b => if a.started_us == b.started_us { a.id.cmp(b.id) } else { a.started_us.cmp(b.started_us) } }
+    out
+}
+
+fn traces_page(spans: Vec<StoredSpan>, query: TraceQuery) -> TracePage {
+    let (order, by_trace): (Vec<str>, Map<str, Vec<StoredSpan>>) = ([], Map.new())
+    for span in spans {
+        let known = by_trace.remove(span.trace_id) ?? []
+        if known.is_empty() { order.push(span.trace_id.clone()) }
+        known.push(span.clone())
+        by_trace.insert(span.trace_id.clone(), known)
+    }
+    let found: Vec<StoredTrace> = []
+    for trace_id in order {
+        let trace = StoredTrace { trace_id: trace_id.clone(), spans: by_trace.remove(trace_id) ?? [] }
+        if trace.fits(query) { found.push(trace) }
+    }
+    found.sort_by { a, b =>
+        let (left, right) = (a.spans[0].started_us, b.spans[0].started_us)
+        if left == right { a.trace_id.cmp(b.trace_id) } else { right.cmp(left) }
+    }
+    let limit = std.num.max<u64>(query.limit, 1)
+    if found.len() <= limit { return TracePage { traces: found } }
+    let traces = found.slice(0, limit)
+    let last = traces[limit - 1].clone()
+    TracePage { traces, cursor: .Some(TraceCursor { started_us: last.spans[0].started_us, trace_id: last.trace_id }) }
+}
+
+fn StoredTrace.fits(trace: StoredTrace, query: TraceQuery) -> bool {
+    let first = trace.spans[0].clone()
+    if query.name is .Some(name) && first.name != name { return false }
+    if query.start_min_us is .Some(from) && first.started_us < from { return false }
+    if query.start_max_us is .Some(to) && first.started_us > to { return false }
+    if query.cursor is .Some(after) {
+        let is_later_page = first.started_us < after.started_us || (first.started_us == after.started_us && trace.trace_id > after.trace_id)
+        if !is_later_page { return false }
+    }
+    if query.errors && !trace.spans.any({ span => span.status != Status.Ok }) { return false }
+    query.attributes.is_empty() || trace.spans.any { span => has_all(span.attributes, query.attributes) }
+}
+
+fn Measurement.fits(one: Measurement, query: MetricQuery) -> bool {
+    if one.instrument.name != query.name { return false }
+    if query.start_min_ms is .Some(from) && one.interval_ms < from { return false }
+    if query.start_max_ms is .Some(to) && one.interval_ms > to { return false }
+    has_all(one.attributes, query.attributes)
+}
+
+fn Measurement.as_row(one: Measurement) -> StoredMetric {
+    StoredMetric {
+        interval_ms: one.interval_ms,
+        name: one.instrument.name.clone(),
+        kind: one.instrument.kind,
+        unit: one.instrument.unit.clone(),
+        attributes: one.attributes.clone(),
+        count: 1,
+        sum: one.value,
+        min: one.value,
+        max: one.value,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Carriers and attributes
+// ---------------------------------------------------------------------------
+
+fn entry(carrier: Carrier, name: str) -> Option<str> {
+    for (key, value) in carrier.entries {
+        if key == name { return .Some(value.clone()) }
+    }
+    .None
+}
+
+fn carrier_of(spot: Spot) -> Option<Carrier> {
+    match spot {
+        Spot.Span(carrier) => known_carrier(carrier),
+        Spot.Remote(carrier) => known_carrier(carrier),
+        Spot.Root => .None,
+        Spot.Inert => .None,
+    }
+}
+
+/// The three entries of this adapter. What they say isn't looked at: any text will do.
+fn known_carrier(carrier: Carrier) -> Option<Carrier> {
+    let out: Vec<(str, str)> = []
+    for name in [SCOPE, NUMBER, TRACE].to_vec() {
+        let .Some(value) = entry(carrier, name) else { return .None }
+        out.push((name.clone(), value))
+    }
+    .Some(Carrier { entries: out })
+}
+
+fn span_id(carrier: Carrier) -> str { "${entry(carrier, SCOPE) ?? ""}:${entry(carrier, NUMBER) ?? ""}" }
+
+fn stored_link(link: Link) -> Option<StoredLink> {
+    let .Some(carrier) = carrier_of(link.to) else { return .None }
+    .Some(StoredLink { trace_id: entry(carrier, TRACE) ?? "", span_id: span_id(carrier), attributes: merged(link.attributes) })
+}
+
+/// Each name once, where it first came, with its last value.
+fn merged(attributes: Vec<Attribute>) -> Vec<Attribute> {
+    let out: Vec<Attribute> = []
+    merge_attributes(mut out, attributes)
+    out
+}
+
+fn merge_attributes(mut into: Vec<Attribute>, more: Vec<Attribute>) {
+    for one in more {
+        if into.find_index({ known => known.name == one.name }) is .Some(i) {
+            into[i].value = one.value.clone()
+        } else {
+            into.push(one.clone())
+        }
+    }
+}
+
+fn has_all(attributes: Vec<Attribute>, wanted: Vec<Attribute>) -> bool { wanted.all { one => attributes.contains(one) } }
