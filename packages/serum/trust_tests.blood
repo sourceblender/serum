@@ -1,0 +1,315 @@
+/// serum — whether a project's own files may be used (pi `test/trust-manager.test.ts`, `test/trust-selector.test.ts`,
+/// `test/project-trust-saved-decision.test.ts` and the trust of `test/settings-manager.test.ts`).
+namespace serum
+
+const TRUST_HOME: str = "/home/me/.serum/agent"
+const APP: str = "/home/me/code/app"
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+fn yes_to(folder: str) -> Vec<TrustChange> { [TrustChange { folder: folder.clone(), trusted: .Some(true) }] }
+
+fn no_to(folder: str) -> Vec<TrustChange> { [TrustChange { folder: folder.clone(), trusted: .Some(false) }] }
+
+/// The answers of someone who types `typed`, and what is decided.
+fn decided(ask: TrustAsk, usual: UsualTrust, typed: str = "") -> (TrustDecision, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(typed)
+        let found = decide_trust(ask, usual, APP)
+        (found, std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "trust: each of a project's own files needs it, and a bare folder doesn't" {
+    for name in GUARDED {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("$APP/.serum")?
+            assert !needs_trust(APP, "/home/me")
+            put("$APP/.serum/$name", "")?
+            assert needs_trust(APP, "/home/me")
+        }
+    }
+}
+
+test "trust: shared skills need it here and above, but the user's own don't" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(APP)?
+        put("/home/me/.agents/skills/mine/SKILL.md", "")?
+        assert !needs_trust(APP, "/home/me") && !needs_trust("/home/me", "/home/me")
+        put("/home/me/code/.agents/skills/theirs/SKILL.md", "")?
+        assert needs_trust(APP, "/home/me")
+    }
+}
+
+test "trust: answers are kept by folder, and the nearest one above counts" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("$APP/deep")?
+        assert saved_trust(TRUST_HOME, APP)?.is_none()
+        save_trust(TRUST_HOME, yes_to("/home/me/code"))?
+        assert saved_trust(TRUST_HOME, "$APP/deep")? == .Some(SavedTrust { folder: "/home/me/code", trusted: true })
+        save_trust(TRUST_HOME, no_to(APP))?
+        assert saved_trust(TRUST_HOME, "$APP/deep")? == .Some(SavedTrust { folder: APP, trusted: false })
+        assert saved_trust(TRUST_HOME, "/home/me/code/other")? == .Some(SavedTrust { folder: "/home/me/code", trusted: true })
+        save_trust(TRUST_HOME, [TrustChange { folder: APP, trusted: .None }])?
+        assert saved_trust(TRUST_HOME, APP)? == .Some(SavedTrust { folder: "/home/me/code", trusted: true })
+    } }
+}
+
+test "trust: a file that makes no sense trusts nobody, and is left as it is" {
+    for (text, why) in [("{", "isn't valid JSON"), ("[]", "doesn't hold an object"), (r#"{"/x":1}"#, "the value of \"/x\" must be true, false or null")] {
+        provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+            put("$APP/.serum/settings.json", "{}")?
+            put("$TRUST_HOME/trust.json", text)?
+            let (found, _) = decided(TrustAsk { may_ask: true }, .Always, "1\n")?
+            assert !found.trusted && (found.problem ?? "").contains(why)
+            assert std.sys.Fs.read_text("$TRUST_HOME/trust.json")? == text
+        } }
+    }
+}
+
+test "trust: a folder behind a link has one answer" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("serum-trust-")?
+        defer { let _ = try temp.close() }
+        let (real, link, home) = ("${temp.path()}/real", "${temp.path()}/link", "${temp.path()}/agent")
+        std.sys.Fs.make_dir_all(real)?
+        std.sys.Fs.symlink(real, link)?
+        save_trust(home, yes_to(link))?
+        assert (saved_trust(home, real)? ?? SavedTrust { folder: "", trusted: false }).trusted
+    }
+}
+
+test "trust: the flag goes first, then the saved answer, then the setting" {
+    provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(APP)?
+        // Nothing to trust.
+        assert decided(TrustAsk {}, .Never)?.0.trusted
+        put("$APP/.serum/settings.json", "{}")?
+        assert !decided(TrustAsk {}, .Ask)?.0.trusted
+        assert !decided(TrustAsk {}, .Never)?.0.trusted
+        assert decided(TrustAsk {}, .Always)?.0.trusted
+        save_trust(TRUST_HOME, no_to(APP))?
+        assert !decided(TrustAsk {}, .Always)?.0.trusted
+        assert decided(TrustAsk { given: .Some(true) }, .Never)?.0.trusted
+        save_trust(TRUST_HOME, yes_to(APP))?
+        assert decided(TrustAsk {}, .Never)?.0.trusted
+        assert !decided(TrustAsk { given: .Some(false) }, .Always)?.0.trusted
+        // A saved no holds for a project that brings nothing, too.
+        save_trust(TRUST_HOME, no_to(APP))?
+        std.sys.Fs.remove("$APP/.serum/settings.json")?
+        assert !decided(TrustAsk {}, .Ask)?.0.trusted
+    } }
+}
+
+test "trust: someone at the terminal is asked once, and only some answers are saved" {
+    let parent = SavedTrust { folder: "/home/me/code", trusted: true }
+    for (typed, trusted, saved) in [
+        ("1\n", true, Option.Some(SavedTrust { folder: APP, trusted: true })),
+        ("2\n", true, Option.Some(parent)),
+        ("3\n", true, Option.None),
+        ("4\n", false, Option.Some(SavedTrust { folder: APP, trusted: false })),
+        ("5\n", false, Option.None),
+        ("what\n9\n3\n", true, Option.None),
+        ("", false, Option.None),
+    ] {
+        provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+            put("$APP/.serum/mcp.json", "{}")?
+            let (found, shown) = decided(TrustAsk { may_ask: true }, .Ask, typed)?
+            assert found.trusted == trusted && found.problem.is_none()
+            assert shown.starts_with("Trust project folder?\n$APP\n") && shown.contains("2. Trust parent folder (/home/me/code)\n")
+            assert saved_trust(TRUST_HOME, APP)? == saved
+            let (again, quiet) = decided(TrustAsk { may_ask: true, known: [(APP, trusted)] }, .Ask)?
+            assert again.trusted == trusted && quiet.is_empty()
+        } }
+    }
+}
+
+test "trust: only an answer that isn't saved is remembered" {
+    for (typed, trusted, only_here) in [("1\n", true, false), ("2\n", true, false), ("3\n", true, true), ("4\n", false, false), ("5\n", false, true), ("", false, true)] {
+        provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+            put("$APP/.serum/mcp.json", "{}")?
+            let (found, _) = decided(TrustAsk { may_ask: true }, .Ask, typed)?
+            assert found.trusted == trusted && found.only_here == only_here
+        } }
+    }
+    provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        // Nobody gave an answer here.
+        std.sys.Fs.make_dir_all(APP)?
+        assert !decided(TrustAsk { may_ask: true }, .Ask)?.0.only_here
+        put("$APP/.serum/mcp.json", "{}")?
+        for usual in [UsualTrust.Always, UsualTrust.Never] { assert !decided(TrustAsk { may_ask: true }, usual)?.0.only_here }
+        assert !decided(TrustAsk { given: .Some(true) }, .Ask)?.0.only_here
+    } }
+}
+
+test "trust: a project is looked at again whenever a conversation opens" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        let here = std.sys.Fs.resolve(".")?
+        // What the chat remembers.
+        let answers: Vec<(str, bool)> = []
+        let steps: Vec<(str, str, bool, u64)> = [
+            // Nothing to trust, which says nothing about what comes later.
+            ("empty", "", true, 0),
+            ("files", "5\n", false, 1),
+            // That no holds as long as the chat runs, and a new one asks again.
+            ("", "1\n", false, 1),
+            ("new chat", "1\n", true, 0),
+            // What's saved is read each time, so a change of mind counts.
+            ("", "", true, 0),
+            ("saved no", "", false, 0),
+        ]
+        for (step, typed, trusted, remembered) in steps {
+            match step {
+                "files" => put("$here/.serum/SYSTEM.md", "Theirs.")?,
+                "new chat" => answers.clear(),
+                "saved no" => save_trust(TRUST_HOME, no_to(here))?,
+                _ => {}
+            }
+            let script = serum.ai.wire_script_turns([])
+            defer std.sync.Shared.release_mutex(move script)
+            provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(small_config()), Show.Afterwards } {
+                std.sys.Stdio.Capture.feed_text(typed)
+                let talk = open_talk(RunOptions { overrides: small_config(), trust: TrustAsk { may_ask: true, known: answers.clone() } })?
+                if talk.trust_answer is .Some(answer) { answers.push((talk.place.cwd.clone(), answer)) }
+                assert talk.trusted == trusted
+                assert (talk.resources.instructions.prompt == "Theirs.") == (trusted && step != "empty")
+                assert answers.len() == remembered
+            }
+        }
+    } }
+}
+
+test "trust: /trust has no answers for now only" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(APP)?
+        assert trust_options(APP, false).map({ one => one.label.clone() }) == ["Trust", "Trust parent folder (/home/me/code)", "Do not trust"]
+        assert trust_options("/", false).map({ one => one.label.clone() }) == ["Trust", "Do not trust"]
+    }
+}
+
+test "trust: a project's settings go before the user's, all the way down" {
+    provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        with_settings(r#"{"defaultProjectTrust":"always","shellPath":"/bin/a","defaultTools":["read"],"retry":{"maxRetries":7,"baseDelayMs":5,"provider":{"timeoutMs":1000,"maxRetries":2}}}"#)?
+        put("$APP/.serum/settings.json", r#"{"defaultProjectTrust":"never","defaultTools":["+grep"],"retry":{"maxRetries":1,"provider":{"maxRetries":4}},"images":{"blockImages":3}}"#)?
+        let both = read_settings().with_project(APP)
+        assert both.shell_path == .Some("/bin/a") && both.retry.max_retries == 1 && both.retry.base_delay_ms == 5
+        assert both.default_tools == .Some(["read", "grep"])
+        assert both.patience.headers_ms == 1000 && both.patience.max_retries == 4
+        // The project can't trust itself, and changes are the user's.
+        assert both.usual_trust == UsualTrust.Always && both.file == .Some("$TRUST_HOME/settings.json")
+        assert both.problems == ["$APP/.serum/settings.json: images.blockImages has to be true or false"]
+        put("$APP/.serum/settings.json", r#"{"defaultTools":["bash"]}"#)?
+        assert read_settings().with_project(APP).default_tools == .Some(["bash"])
+        put("$APP/.serum/settings.json", "{ no")?
+        let broken = read_settings().with_project(APP)
+        assert broken.shell_path == .Some("/bin/a") && broken.problems == ["Invalid settings file $APP/.serum/settings.json: it isn't valid JSON"]
+    } }
+}
+
+test "trust: where a project keeps conversations counts before it, as in pi" {
+    provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        with_settings(r#"{"sessionDir":"/mine"}"#)?
+        assert read_settings().session_folder_in(APP) == .Some("/mine")
+        put("$APP/.serum/settings.json", r#"{"sessionDir":"/theirs"}"#)?
+        assert !decided(TrustAsk {}, .Ask)?.0.trusted
+        assert read_settings().session_folder_in(APP) == .Some("/theirs")
+    } }
+}
+
+test "trust: a project's MCP servers are only there with it" {
+    provide { std.sys.Host } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        put("$TRUST_HOME/mcp.json", r#"{"mcpServers":{"mine":{"command":"mine"}}}"#)?
+        put("$APP/.serum/mcp.json", r#"{"mcpServers":{"theirs":{"command":"theirs"}}}"#)?
+        let (before, note) = servers_here(TRUST_HOME, APP)
+        assert before.all.map({ one => one.name.clone() }) == ["mine"] && note.contains("is ignored because the project is not trusted")
+        save_trust(TRUST_HOME, yes_to(APP))?
+        let (after, quiet) = servers_here(TRUST_HOME, APP)
+        assert after.all.map({ one => one.name.clone() }) == ["mine", "theirs"] && quiet.is_empty()
+    } }
+}
+
+test "trust: a conversation has the project's files only with it" {
+    let cases: Vec<(Option<bool>, str, bool)> = [(.None, "ask", false), (.Some(true), "ask", true), (.None, "always", true), (.Some(false), "always", false)]
+    for (given, usual, want) in cases {
+        provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+            with_settings("{\"defaultProjectTrust\":\"$usual\"}")?
+            let here = std.sys.Fs.resolve(".")?
+            put("$here/.serum/settings.json", r#"{"shellCommandPrefix":"theirs"}"#)?
+            put("$here/.serum/SYSTEM.md", "Theirs.")?
+            put("$here/.serum/skills/theirs/SKILL.md", "---\nname: theirs\ndescription: d\n---\nDo it.\n")?
+            put("$here/.serum/mcp.json", r#"{"mcpServers":{"theirs":{"command":"theirs","exposure":"direct"}}}"#)?
+            let script = serum.ai.wire_script_turns([])
+            defer std.sync.Shared.release_mutex(move script)
+            provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(small_config()), Show.Afterwards } {
+                let talk = open_talk(RunOptions { overrides: small_config(), trust: TrustAsk { given } })?
+                assert talk.trusted == want
+                assert talk.shell.command_prefix.is_some() == want
+                assert (talk.resources.instructions.prompt == "Theirs.") == want
+                assert talk.resources.skills.skills.any({ one => one.name == "theirs" }) == want
+                assert talk.servers.configured.any({ one => one.1 == "theirs" }) == want
+            }
+        } }
+    }
+}
+
+test "trust: the command line says yes or no for one run" {
+    let cases: Vec<(str, Option<bool>)> = [("run hi", .None), ("run hi -a", .Some(true)), ("run hi --approve", .Some(true)), ("run hi --no-approve", .Some(false)), ("run hi -na", .Some(false))]
+    for (words, want) in cases {
+        if cli.parse<Command>(words.split(" "))? is .Run(args) {
+            assert args.options().trust.given == want
+        } else {
+            assert false
+        }
+    }
+}
+
+fn kept(text: str) -> Vec<str> {
+    let out = serum.ai.members_of(object_in(text)).map { one => "${one.0} ${one.1.encode()}" }
+    out.sort()
+    out
+}
+
+// Recorded from pi's `trust-manager.ts` at `65caf26a5a`, with `.serum` as its folder: 150 times a file comes or goes, or
+// an answer is saved, in five folders.
+test "trust: 150 changes mean what they mean to pi" {
+    let folders: Vec<str> = ["/home/me", "/home/me/code", APP, "$APP/deep", "/home/me/code/other"]
+    let lines = provide { std.sys.Host } { std.sys.Fs.read_text("packages/serum/test_data/pi_trust.jsonl")?.lines() }
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        for folder in folders { std.sys.Fs.make_dir_all(folder)? }
+        for at in 0..lines.len() {
+            let step = std.json.Value.parse(lines[at])?
+            if step.get_view("options") is .Some(options) {
+                let ours = folders.map { folder =>
+                    let some = trust_options(folder, true).map { one =>
+                        let changes = one.changes.map { change => "[${json_string(change.folder)},${if change.trusted is .Some(yes) { "$yes" } else { "null" }}]" }
+                        "[${json_string(one.label)},${one.trusted},${json_array(changes)}]"
+                    }
+                    "[${json_string(folder)},${json_array(some)}]"
+                }
+                std.test.assert_eq_str("options", json_array(ours), options.encode())
+                continue
+            }
+            if serum.ai.field_text(step, "add") is .Some(path) { put(path, "")? }
+            if serum.ai.field_text(step, "remove") is .Some(path) {
+                // Its folder goes along: an empty one of shared skills counts.
+                if path.contains("/.agents/") { std.sys.Fs.rename(std.path.parent(path)?, "/gone-$at")? } else { std.sys.Fs.remove(path)? }
+            }
+            if step.get_view("save") is .Some(save) && save.at_view(0) is .Some(folder) && save.at_view(1) is .Some(answer) {
+                save_trust(TRUST_HOME, [TrustChange { folder: folder.as_str() ?? "", trusted: answer.as_bool() }])?
+            }
+            let needs = folders.map { folder => "${needs_trust(folder, "/home/me")}" }
+            std.test.assert_eq_str("step $at", json_array(needs), (step.get_view("needs") ?? std.json.Value.Null).encode())
+            let saved: Vec<str> = []
+            for folder in folders {
+                saved.push(if saved_trust(TRUST_HOME, folder)? is .Some(one) { "[${json_string(one.folder)},${one.trusted}]" } else { "null" })
+            }
+            std.test.assert_eq_str("step $at", json_array(saved), (step.get_view("saved") ?? std.json.Value.Null).encode())
+            let file = std.sys.Fs.read_text("$TRUST_HOME/trust.json") ?? "{}"
+            assert kept(file) == kept(serum.ai.field_text(step, "file") ?? "{}")
+        }
+        assert lines.len() == 151
+    } }
+}

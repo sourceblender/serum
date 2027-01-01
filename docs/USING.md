@@ -189,7 +189,31 @@ to have another set in every conversation, put it in your settings, below. the f
 | `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
-only your own file counts. a `.serum/settings.json` in a project isn't read.
+a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
+
+## trust a project
+
+a project can bring its own `.serum` folder, with `settings.json`, `mcp.json`, `skills`, `prompts`, `SYSTEM.md` and
+`APPEND_SYSTEM.md`, and skills in `.agents/skills`. these can start programs and tell the model what to do. so `serum chat` asks before it
+uses them, and keeps your answer in `~/.serum/agent/trust.json`. an answer counts for the folders below it too.
+
+`serum run` and `serum rpc` never ask. without an answer they leave the project's files out. for one run, you decide:
+
+```sh
+serum run --approve "what does this repo do?"
+serum run --no-approve "what does this repo do?"
+```
+
+`defaultProjectTrust` in your own `settings.json` is for projects without an answer: `"ask"`, `"always"` or `"never"`.
+
+two things don't wait for your answer, as in pi, and `--no-approve` doesn't stop them either:
+
+- `AGENTS.md` and its kin.
+- the `sessionDir` of the project's settings. so a project you don't trust can still choose the folder your conversations
+  are written to, and that can be a folder others can read. to choose it yourself, use `--session-dir` or set
+  `SERUM_CODING_AGENT_SESSION_DIR`: both go before the project's.
+
+and trust isn't a sandbox: the model's tools can do what you can, trusted or not.
 
 ## tell it how you work
 

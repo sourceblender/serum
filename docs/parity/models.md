@@ -442,7 +442,7 @@ See [README.md](README.md) for how to read and update a row.
 | M347 | todo | pi mcp remove deletes a user or project server | mcp.md:89 | ca/mcp-command | - |
 | M348 | matched | pi mcp list connects to every enabled server, prints state, tools and errors, and exits 1 on any problem | mcp.md:5, mcp.md:97, mcp.md:89 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | M349 | matched | pi mcp list can print JSON | - | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
-| M350 | todo | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | - |
+| M350 | matched | Servers are read from ~/.pi/agent/mcp.json, and from .pi/mcp.json only in a trusted project | mcp.md:30 | ca/mcp-extension | `.serum` and `~/.serum/agent`. serum/trust_tests "a project's MCP servers are only there with it" |
 | M351 | todo | A project entry replaces the user entry of the same name | mcp.md:30 | ca/mcp-extension | - |
 | M352 | todo | A project entry without command, url or type overrides only enabled, exposure and toolExposure | mcp.md:30 | ca/mcp-extension, mcp/config, ca/config-schemas | - |
 | M353 | matched | A Claude Desktop, Claude Code or Cursor mcpServers entry works unchanged | mcp.md:117, mcp.md:30 | mcp/config | mcp/config_tests "files give the servers, settings and complaints" |
@@ -568,7 +568,7 @@ See [README.md](README.md) for how to read and update a row.
 | M448 | todo | Pi runs in interactive, print, JSON and RPC modes, and in process through the SDK, over the same sessions | how-pi-works.md:33 | ca/print-mode, ca/rpc | - |
 | M449 | todo | Extensions register tools, commands, shortcuts, providers, event handlers, renderers and UI | how-pi-works.md:41 | ca/extensions-discovery | relies on running TypeScript |
 | M450 | todo | Skills, prompt templates and themes are loaded as resources and can be shipped in packages through npm or git | how-pi-works.md:41 | ca/resource-loader | - |
-| M451 | todo | Project trust is resolved before project settings and resources load | how-pi-works.md:47 | ca/settings-manager | - |
+| M451 | matched | Project trust is resolved before project settings and resources load | how-pi-works.md:47 | ca/settings-manager | Except `sessionDir`, as in C451. serum/trust_tests "a conversation has the project's files only with it" |
 | M452 | todo | Enabled tools run with the operating-system permissions of the Pi process | how-pi-works.md:47 | - | - |
 
 ## System prompt

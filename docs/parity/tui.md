@@ -259,6 +259,10 @@ See [README.md](README.md) for how to read and update a row.
 
 ## Editor
 
+After the [six chat editor PRs](../../CHANGELOG.md#unreleased) merged, [CI on `cb66632`](https://github.com/sourceblender/serum/actions/runs/53174924176)
+passed all 1,171 workspace tests, `blood check` and `blood lint`. The editor comparisons with
+Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
+
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | T224 | matched | Prompt history keeps the last 100 prompts, skips empty ones and moves repeats to the newest place. | - | tui/editor | `prompt_history_tests.blood` checks blanks, duplicate ordering and the 100-entry limit. `prompt_navigation_tests.blood` checks that only user messages seed history and live built-ins are skipped. `parity/reconcile_terminal.py` checks /resume, --continue and /model. |
