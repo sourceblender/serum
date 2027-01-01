@@ -1053,6 +1053,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   used**, from pi's `getSessionStats`, `getContextUsage`, `usage-totals.ts` and `computeCacheWaste`.
   `sessions/test_data/pi_totals.jsonl` has 70 sessions put together at random and what pi 1.12.0 counts for them. 180 more
   came out the same. The notices about a single cache miss (`collectCacheMisses`, with how long it was idle) aren't there yet.
+- 2027-01-01 · `fetch_within` in `packages/ai/fetch.blood`: **the attempts of one request share a time budget**, pi's `timeoutMs`
+  of `fetchWithRetry`. The search for a new version has pi's 10 seconds. Before, it could take 12, and no single attempt more
+  than 4.
 - 2027-01-01 · `Fetch.Until` in `packages/ai/fetch.blood`: **Ctrl+C stops loading the model list**, from `fetchWithRetry` in
   pi's `utils/management-http.ts`. As there, stopping ends the request and its retries, and a try that takes too long
   only ends that one.
