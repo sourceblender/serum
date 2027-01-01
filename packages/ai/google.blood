@@ -16,6 +16,8 @@ pub struct GeminiCompat {
     pub thinking_level: Option<bool> = Option.None,
     /// Calls and their results carry the call's id.
     pub call_ids: Option<bool> = Option.None,
+    /// Calls are held to the tools' schemas (pi `supportsStrictMode`).
+    pub strict_tools: Option<bool> = Option.None,
 }
 
 // ---------------------------------------------------------------------------
@@ -93,9 +95,11 @@ fn gemini_levels(id: str, efforts: Vec<LevelWord>) -> Vec<LevelWord> {
 /// Some ids have no version, such as `gemini-helium`. Levels on models.dev give those away.
 fn gemini_compat(model: Model) -> GeminiCompat {
     let has_levels = !model.thinking_level_map.is_empty()
+    let is_newer = is_gemini_3_or_later(model.id) || (has_levels && std.text.lower(model.id).contains("gemini"))
     GeminiCompat {
         thinking_level: Option.Some(has_levels || named_for_levels(model.id)),
-        call_ids: Option.Some(is_gemini_3_or_later(model.id) || (has_levels && std.text.lower(model.id).contains("gemini"))),
+        call_ids: Option.Some(is_newer),
+        strict_tools: Option.Some(is_newer),
     }
 }
 
@@ -127,10 +131,14 @@ fn gemini_thinking(model: Model, options: RequestOptions) -> Option<str> {
     if asked == "off" {
         return Option.Some("{\"thinkingBudget\":0}")
     }
+    let budget = match options.thinking_budgets.chosen(level) {
+        .Some(own) => "$own",
+        .None => "${gemini_budget(model.id, level)}",
+    }
     Option.Some(if takes_levels(model) {
         "{\"includeThoughts\":true,\"thinkingLevel\":\"${std.text.upper(level)}\"}"
     } else {
-        "{\"includeThoughts\":true,\"thinkingBudget\":${gemini_budget(model.id, level)}}"
+        "{\"includeThoughts\":true,\"thinkingBudget\":$budget}"
     })
 }
 
@@ -161,11 +169,25 @@ pub fn build_gemini_body(model: Model, context: TranscriptContext, options: Requ
             }
         }
     }
-    let tools = current_tools(context.messages).map { tool =>
-        "{\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"parametersJsonSchema\":${const_as_enum(tool.parameters, false)}}"
+    let (tools, holds_to_schemas): (Vec<str>, bool) = ([], false)
+    for tool in current_tools(context.messages) {
+        let as_sent = sent_tool(model, tool, options.loose_tools)
+        holds_to_schemas = holds_to_schemas || as_sent.strict
+        tools.push("{\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"parametersJsonSchema\":${const_as_enum(as_sent.schema, false)}}")
     }
     if !tools.is_empty() {
         body.set("tools", "[{\"functionDeclarations\":${litellm_json_array(tools)}}]")
+    }
+    let mode = match options.chosen() {
+        .Some(choice) => match choice.as_str() ?? "" { "none" => "NONE", "any" => "ANY", _ => "AUTO" },
+        .None => "",
+    }
+    if holds_to_schemas && ["", "AUTO"].to_vec().contains(mode) {
+        // Gemini has no word for it on a tool, only for all of them at once.
+        mode = "VALIDATED"
+    }
+    if !tools.is_empty() && !mode.is_empty() {
+        body.set("toolConfig", "{\"functionCallingConfig\":{\"mode\":\"$mode\"}}")
     }
     let settings = ObjBuilder {}
     if options.temperature is .Some(value) {
@@ -585,7 +607,7 @@ pub fn stream_gemini(
             allow_http: options.allow_http,
             allow_private_ips: options.allow_private_ips,
         }
-        Wire.send(request, |head: WireHead| {
+        Wire.send(request, options.signal, |head: WireHead| {
             for one in state.with_mutex({ current => current.answered(head) }) {
                 let _ = events.try_send(one.clone())
             }

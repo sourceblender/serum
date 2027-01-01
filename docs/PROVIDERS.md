@@ -9,7 +9,7 @@ serum is the hands. the brain is somebody else's, and you pick whose.
 there are two ways in: a gateway that fronts many models, or a provider's own key. you can have both.
 
 > [!NOTE]
-> our recorded runs all went through a gateway. the 39 direct providers are checked against Pi's own
+> our recorded runs all went through a gateway. the direct providers (39 to chat with, and TypeSafe) are checked against Pi's own
 > code, but nobody has tried them with a real account yet. if you do,
 > [tell us how it went](https://github.com/sourceblender/serum/issues).
 
@@ -27,19 +27,80 @@ export LITELLM_MODEL="<model-id>"
 serum run "prompt"
 ```
 
+or save the first two once, and leave them out of your environment:
+
+```sh
+serum auth login litellm     # asks for the address and the key
+```
+
 - `/v1` is added to the address when it's missing. `LITELLM_BASE_URL` also works for the address.
 - `--api-base`, `--api-key` and `--model` override them for one run.
+- `--api-key` is the gateway's if the model is. with `--model groq/gpt-oss` or `--provider groq` it goes to Groq, and only there.
 - `--allow-private` permits a gateway on a private network. `--allow-http` permits a cleartext
-  `http://` one. Neither applies to direct providers.
+  `http://` one. Neither applies to direct providers, and an address in `models.json` needs neither.
 
 ## with a provider's own key
 
-Set the key and name a model:
+save the key once, or set it in your environment, and name a model:
 
 ```sh
-export GROQ_API_KEY="..."
+serum auth login groq        # asks for the key, and doesn't show it
 serum run --model groq/gpt-oss "prompt"
+
+export GROQ_API_KEY="..."    # works too
+serum run --provider groq --model gpt-oss --api-key "..." "prompt"    # only this time, never saved
 ```
+
+OpenRouter can also make the key for you. sign in with your account in the browser, and serum saves what comes back:
+
+```sh
+serum auth login openrouter               # opens the browser
+serum auth login openrouter --no-browser  # only shows the page, for a machine without one
+serum auth login openrouter --api-key     # asks for a key you already have
+```
+
+on another machine, paste the address the browser ends up at, or the code in it. `serum auth logout openrouter`
+forgets the key here, and it stays good until you delete it in your settings at OpenRouter, or until the end you gave it there. nobody has signed in with a
+real account this way yet: OpenRouter's page and its answer to a wrong code are as far as we got.
+
+with a ChatGPT plan you can use OpenAI's models without paying for an API key:
+
+```sh
+serum auth login openai                # opens the browser
+serum auth login openai --api-key      # asks for a key instead
+serum auth logout openai               # forgets it. do this first to change accounts
+```
+
+- the login lasts an hour. serum gets a new one before it ends, and several running serums take turns at it.
+- it only goes to `https://api.openai.com`. if `models.json` sends `openai` somewhere else, use a key.
+- while you're signed in, `OPENAI_API_KEY` isn't used, not even when a renewal fails. serum says what's wrong instead.
+- models that make decisions need a key.
+- OpenAI offers this for programs that run on your own machine. nobody has signed in with a real plan yet: OpenAI takes our sign-in page
+  and turns down a made-up login as expected, and that's as far as we got.
+
+- a saved key goes before the ones in `models.json` and the environment. `serum auth logout groq` forgets it.
+- it's in `~/.serum/agent/auth.json`, as plain text that only you can read. it's the format of Pi's file.
+- want it somewhere safer? type `$NAME` for a variable, or `!command` for a password manager, such as
+  `!op read op://vault/groq/key`. the command runs once for each conversation you open. if it
+  fails, because the password manager is locked for example, it's tried again with your next prompt. it can't be used for
+  LiteLLM's key yet.
+- a key stays with the address it was saved for. if `models.json` would send it somewhere else later, or back to the
+  provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
+- saving doesn't try the key out. Bedrock, Vertex AI and llama.cpp can't be saved yet, and only the
+  accounts of OpenRouter and OpenAI can be signed in to.
+
+is a provider ready, and what is its key?
+
+```sh
+serum auth check --provider groq              # ready, not_ready or invalid. exits with 0, 1 or 2
+serum auth check --model gpt-oss --json       # for the provider a run would use. --json is for programs
+serum auth print-api-key --provider groq      # the key alone, for another program
+serum auth print-bearer-token --provider openrouter   # the same for a sign-in with an account
+```
+
+- nothing is asked of the provider, so a wrong key is `ready` too. the reason for anything else goes to stderr.
+- a `!command` is run to see whether it gives a key. `--no-refresh` leaves that out.
+- these print secrets: the two `print` commands, and `check` with `--credentials`.
 
 | Provider | Id | Key |
 |---|---|---|
@@ -68,12 +129,13 @@ serum run --model groq/gpt-oss "prompt"
 | OpenAI | `openai` | `OPENAI_API_KEY` |
 | OpenCode Go | `opencode-go` | `OPENCODE_API_KEY` |
 | OpenCode Zen | `opencode` | `OPENCODE_API_KEY` |
-| OpenRouter | `openrouter` | `OPENROUTER_API_KEY` |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, or a sign-in (above) |
 | Qwen Token Plan Team | `qwen-token-plan` | `QWEN_TOKEN_PLAN_TEAM_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan Team CN | `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Qwen Token Plan Individual | `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` or `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan Individual CN | `qwen-token-plan-individual-cn` | `QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY` or `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Together | `together` | `TOGETHER_API_KEY` |
+| TypeSafe, only for decisions | `typesafe` | `TYPESAFE_API_KEY` |
 | Vercel AI Gateway | `vercel-ai-gateway` | `AI_GATEWAY_API_KEY` |
 | xAI | `xai` | `XAI_API_KEY` |
 | Xiaomi | `xiaomi` | `XIAOMI_API_KEY` |
@@ -127,6 +189,199 @@ serum run --provider google-vertex --model gemini-4-argon "hi"
 
 for a service account, put the path of its key file in `GOOGLE_APPLICATION_CREDENTIALS`. serum gets a
 token from Google that lasts an hour, gets another when it's about to run out, and never writes one down.
+
+## your own server, or your own numbers
+
+vLLM, Ollama, LM Studio, SGLang, a proxy: if it speaks a protocol serum speaks, write it into
+`~/.serum/agent/models.json`.
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/sourceblender/serum/main/docs/models.schema.json",
+  "providers": {
+    "house": {
+      "baseUrl": "http://localhost:8000/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "models": [{ "id": "Qwen/Qwen3.6-35B", "reasoning": true, "contextWindow": 131072 }]
+    }
+  }
+}
+```
+
+then `serum run --model house/Qwen/Qwen3.6-35B "hi"`.
+
+- it's the format of Pi's `models.json`, so yours works here. `//` comments and a comma too many are fine.
+- a server that wants no key still gets an `apiKey`. any word will do.
+- `apiKey` and the values of `headers` may be a plain value, `$NAME` or `${NAME}` from the environment, or
+  `!command`, which runs for every request: `"!op read op://vault/house/key"`. `$$` is a dollar and `$!` is a `!`.
+- `authHeader: true` sends the key as `Authorization: Bearer` too, for protocols that have another place for it.
+- an address you write here may be private and may be plain `http://`. you wrote it, so you meant it.
+- a model that says nothing gets text only, no thinking, 128,000 tokens of context and 16,384 of answer.
+- `compat` is for a server with habits. on a provider it goes for all its models, on a model it wins.
+- the key here goes before the provider's own variable.
+
+the name of a provider from the table above changes that provider. only a `baseUrl` sends it through a proxy,
+`models` adds to its list or replaces a model of the same id, and `modelOverrides` changes single facts:
+
+```json
+{ "providers": { "groq": { "modelOverrides": { "openai/gpt-oss-120b": { "contextWindow": 64000 } } } } }
+```
+
+your gateway's models aren't set up here. that's LiteLLM's job, and serum believes what it says.
+
+a model that runs best with certain settings can have them always. `samplingParams` go into the request as they are, and
+`samplingParamsByThinkingLevel` go over them at one level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`):
+
+```json
+{ "id": "qwen3.6", "samplingParams": { "top_p": 0.95, "top_k": 20 },
+  "samplingParamsByThinkingLevel": { "off": { "temperature": 0.7 }, "high": { "temperature": 1 } } }
+```
+
+that works with `openai-completions`, `openai-responses` and `azure-openai-responses`. the other APIs ignore them. a field
+serum sends itself is replaced by yours, `model` too, so name only what you mean. only `stream` has to stay on, as serum
+can't read an answer that comes in one piece.
+
+pictures are made smaller before the model gets them: 2000 by 2000 pixels and 4.5 MB at most, whether they come from `read`,
+an MCP server or an extension. a model that takes more, or less, can say so. what you leave out stays as usual:
+
+```json
+{ "id": "llava", "input": ["text", "image"],
+  "inputLimits": { "images": { "resize": { "maxWidth": 1024, "maxHeight": 1024, "maxBytes": 1000000, "jpegQuality": 80 } } } }
+```
+
+that happens once. after switching models, pictures already in the chat stay as they are.
+
+### caches, routers and queues
+
+a provider keeps the start of a conversation for a few minutes, and reads it again for much less. go for lunch and
+it's gone. `SERUM_CACHE_RETENTION=long` asks for the longest it offers: an hour from Claude, 30 minutes or a day from
+OpenAI. the longer one costs more to write with Claude, so it's off unless you ask.
+
+these switches of `compat` have to do with it:
+
+- `supportsLongCacheRetention: false` is for a server that won't have it. serum knows which of its own providers won't.
+- a cache only helps if the start of a request stays as it was. so OpenAI's newer models are told of a changed prompt, tool list
+  or thinking level at the point where it changed, not at the top. a server of yours that understands this gets it with
+  `"supportsMidConvoSystemMessages": true`, and for tools and thinking `"supportsAdditionalTools"`, `"supportsToolSearch"` and
+  `"supportsMidConvoEffort"`, with `"api": "openai-responses"`.
+  the newer Claude models are told the same way. for a server with `"api": "anthropic-messages"` the switches are
+  `"supportsMidConvoSystemMessages"`, `"supportsMidConvoToolChanges"` (it needs the first one too) and `"supportsMidConvoEffort"`.
+- `promptCacheKeyMode` is for servers that find the cache by the session's name. `enabled` always sends the name,
+  `disabled` never, and `auto` sends it to OpenAI, and to others with the long cache.
+
+two gateways choose who answers. tell them whom you want, in their own words, under `compat`:
+
+```json
+{ "providers": { "openrouter": { "compat": { "openRouterRouting": { "only": ["anthropic"], "allow_fallbacks": false } } } } }
+```
+
+for a model on Vercel's gateway it's `"vercelGatewayRouting": { "only": ["bedrock"] }`, and it takes `only` and `order`.
+
+your own vLLM can let some requests go first: `"vllmPriority": -1` goes before the usual `0`. start it with
+`--scheduling-policy priority`.
+
+when Claude Fable 5 or 5.2 refuses, Anthropic may let Opus answer instead, and you pay Opus's price. don't want that? set
+`"allowedFallbackModels": []` under `compat`. for a Claude model of your own, list who may answer, each with `provider`,
+`model` and `cost`.
+
+on Anthropic's own API, serum sends only what's new since Claude's last reply. Anthropic keeps the conversation in memory for
+that, for an hour at most, and not for organisations with zero data retention. if a thread is gone or refused, serum sends
+everything again by itself. to always send everything, set `"supportsMessageThreads": false` under `compat`. a gateway that passes
+`thread` on can have it too, with `true`.
+
+serum reads `promptCache` and `compat.supportsReasoningReplay`, and does nothing with them yet. it tells you which when it starts.
+
+### tools that keep to their schema
+
+some providers can promise that a model fills in a tool's arguments the way the tool wants them. `bash`, `read`, `edit`
+and `write` ask for it wherever it's to be had. serum knows that for its own providers. for a server of yours, say so under
+`compat`: `"supportsStrictTools": true` if it speaks Anthropic's API, `"supportsStrictMode": true` for all others.
+
+Claude takes no more than about 20 such tools at once. if it refuses, serum asks again without, and leaves it at that for
+the rest of the conversation.
+
+a tool of your own [extension](USING.md#give-it-a-tool-of-your-own) asks with `constrainedSampling: { type: "json_schema", strict: "prefer" }`. with
+`"require"` it's never sent without, and the request fails where that can't be done.
+
+GPT-5 and later can go further and follow a grammar. that's how they write their `codemode` scripts: as plain JavaScript, not
+packed into JSON. your own tool gets the same if it has a single text argument:
+`constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /[a-z]+/" } }`, or `openai_regex`. all other models see
+an ordinary tool. for a server of yours that takes OpenAI's custom tools, set `"supportsOpenAIGrammarTools": true` under `compat`.
+
+### models that judge, models that draw
+
+some models don't chat. a **decision model** (`"type": "classifier"`) answers typed questions: which of these, how much, yes or
+no, each with how sure it is. an **image model** (`"type": "image"`) makes pictures. serum knows Pi's built-in ones, from
+TypeSafe, OpenRouter, Cloudflare Workers AI, Vercel, OpenCode, OpenAI and Baseten. they're never in `/model`, as you can't talk
+with them.
+
+your own go in `models.json` too, next to the others:
+
+```json
+"models": [
+  { "id": "judge", "type": "classifier", "api": "typesafe-system-one", "contextWindow": 32000, "input": ["text", "image"] },
+  { "id": "brush", "type": "image", "api": "pi-image", "output": ["image"] }
+]
+```
+
+- each needs its own `api`. the provider's is for chat models. a `classifier` speaks `typesafe-system-one`,
+  `llama-cpp-classify`, `cloudflare-workers-ai-system-one`, `openai-decisions` or `pi-decision`, an `image` model `openrouter-images`,
+  `openrouter-chat-images` or `pi-image`.
+- an entry with the type and id of a built-in model takes its place, and may leave `api` and `baseUrl` out.
+- `classifierModelOverrides` and `imageModelOverrides` change single facts, like `modelOverrides` does for chat models.
+- `compat` of a decision model says how it takes pictures: `imageInput` is `assets`, `images` or `state-image-urls`, and
+  `sendImageOptInHeader` is for TypeSafe's own header.
+
+scripts can [ask them](USING.md#ask-other-models-from-a-script), and extensions with `ctx.modelRegistry`.
+
+### providers from an extension
+
+an extension can bring a provider, or change one:
+
+```ts
+export default function (pi) {
+  pi.registerProvider("house", {
+    baseUrl: "https://models.example.com/v1", api: "openai-completions", apiKey: "$HOUSE_KEY",
+    models: [{ id: "big", name: "Big", reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 8192,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+  });
+  pi.registerProvider("groq", { baseUrl: "https://proxy.example.com/groq" });  // same models, other address
+}
+```
+
+- `apiKey` and `headers` take `$NAME` and `!command`, like in `models.json`. `modelOverrides` there still has the last word.
+- `models` takes the place of all models that provider had. without it they stay.
+- it can wait for something first: `export default async function`. serum starts when it's done.
+- a command may do it too, and the next prompt goes there. `pi.unregisterProvider("groq")` puts back what was there.
+- a provider's own sign-in, and its own code for streaming, don't work yet.
+- `serum --list-models -e house.ts` lists them.
+
+### llama.cpp
+
+a [llama.cpp](https://github.com/ggml-org/llama.cpp) server in router mode knows its own models, so there's nothing
+to write down. say where it is:
+
+```sh
+export LLAMA_BASE_URL=http://127.0.0.1:9931
+export LLAMA_API_KEY=...        # only if yours wants one
+serum --list-models llama.cpp
+```
+
+serum asks it each time, since what runs there changes all day. models that are loaded or asleep are listed,
+and unloaded ones too when the router loads them by itself. the context, the thinking levels and whether it
+takes images come from the server. when it's off you get the last list and the reason.
+
+its models can also judge, for [scripts that ask them](USING.md#classify):
+
+- a model made for it (llama.cpp 0.6.0 or later) is asked through the server's own `/v1/systemone`. it's not in `/model`,
+  unless it can talk as well.
+- any chat model can do it too. serum has it answer with one letter or digit, and reads how likely each one was. that
+  takes up to 62 options for a `choice` and 10 levels for a `score`, and text only.
+
+loading, unloading and downloading models (Pi's `/llama`) isn't here yet.
+to change a fact of one of its models, use `llama.cpp` as the provider in `models.json`. a `baseUrl` there goes
+before `LLAMA_BASE_URL`, and `LLAMA_API_KEY` is never sent to it unless it's the same server.
 
 ## naming a model
 
@@ -200,8 +455,8 @@ of its keys, a model list, and one or more APIs. Read from Pi's source on 2026-1
 - The providers are one list in [`packages/ai/providers.blood`](../packages/ai/providers.blood). Another
   one that speaks a protocol serum knows starts there.
 - Don't copy Pi's generated catalog. Serum reads models.dev and corrects it as Pi does.
-- Pi's `faux` provider is a test double, `radius` is a gateway catalog with OAuth, and `typesafe` is only
-  a classifier. None of them is a chat provider to port.
+- Pi's `faux` provider is a test double, `radius` is a gateway catalog with OAuth, and `typesafe` only
+  has a decision model. None of them is a chat provider to port.
 - Pi's tests to mirror, by API: `anthropic-*`, `openai-responses-*`, `google-*` and `bedrock-*`, all
   `.test.ts` in `packages/ai/test`.
 - Log what differs from Pi in the [clone map](CLONE-MAP.md).

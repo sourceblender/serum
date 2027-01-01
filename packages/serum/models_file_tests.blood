@@ -1,0 +1,315 @@
+/// Tests for `models.json` (pi `coding-agent/test/model-registry.test.ts` and `config-schemas.test.ts`).
+namespace serum
+
+const HOUSE: str = r#"{"providers":{"house":{"baseUrl":"http://10.0.0.5:8000/v1/","api":"openai-completions","apiKey":"none","models":[{"id":"small"}]}}}"#
+
+fn file_of(text: str) -> ModelsFile {
+    models_in(text, "FILE")
+}
+
+/// One provider's settings as a file.
+fn with_provider(id: str, settings: str) -> ModelsFile {
+    file_of("{\"providers\":{\"$id\":$settings}}")
+}
+
+fn groq_host() -> serum.ai.Provider {
+    serum.ai.Provider { id: "groq", name: "Groq", base_url: "https://api.groq.com/openai/v1", key_vars: ["GROQ_API_KEY"], listed_as: "groq" }
+}
+
+/// Two models as the provider lists them.
+fn groq_models() -> Vec<serum.ai.Model> {
+    ["one", "two"].to_vec().map { id =>
+        serum.ai.Model {
+            id: id.clone(), name: id.clone(), api: "openai-completions", provider: "groq", base_url: "https://api.groq.com/openai/v1",
+            abilities: serum.ai.Abilities { images: .Some(true), reasoning: .Some(true) },
+            cost: serum.ai.ModelCost { input: .Some(1.0), output: .Some(2.0) },
+            context_window: .Some(1000),
+            thinking_level_map: [serum.ai.LevelWord { level: "high", word: .Some("hard") }, serum.ai.LevelWord { level: "low", word: .Some("easy") }],
+            compat: serum.ai.CompatSettings { supports_store: .Some(true), supports_finish_reason: .Some(true) },
+        }
+    }
+}
+
+/// Where the lines of a complaint point, each place once.
+fn places_in(complaint: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in complaint.split("\n") {
+        if line.starts_with("  - ") {
+            let place = line[4..].clone().split(": ")[0].clone()
+            if !out.contains(place) {
+                out.push(place)
+            }
+        }
+    }
+    out
+}
+
+test "every file is taken or refused as pi does, for the same settings" {
+    provide { std.sys.Host } {
+        let published = serum.schema.Schema.compile(std.json.Value.parse(std.sys.Fs.read_text("docs/models.schema.json")?)?, serum.schema.Options {})?
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/serum/test_data/pi_models_files.jsonl")?.lines() {
+            let case = std.json.Value.parse(line)?
+            let text = serum.ai.field_text(case, "text") ?? ""
+            let want = serum.ai.field_text(case, "says") ?? ""
+            let whole = try std.json.Value.parse(plain_json(text))
+            count += 1
+            if want.starts_with("Failed to parse") {
+                assert whole.is_err()
+                assert file_of(text).problems == ["Failed to parse models.json: it isn't valid JSON\n\nFile: FILE"]
+                continue
+            }
+            let .Ok(value) = whole else {
+                std.test.assert_eq_str(text, "not JSON", want)
+                continue
+            }
+            let wrong = wrong_settings(value)
+            let ours = places_in(std.text.join(wrong, "\n"))
+            let theirs = places_in(want)
+            let seen = "$text\n${std.text.join(wrong, "\n")}"
+            for place in theirs {
+                // When a setting may be several things, ours says what is wrong inside it.
+                std.test.assert_eq_str(seen, if ours.any({ own => own == place || own.starts_with("$place.") }) { place } else { "nothing" }, place)
+            }
+            // pi names only the first of several settings that are missing, and stops after 8 complaints.
+            let is_cut = want.split("\n  - ").len() > 8
+            for line in wrong {
+                let place = places_in(line)[0]
+                std.test.assert_eq_str(seen, if theirs.contains(place) || is_cut || line.ends_with(": missing") && !theirs.is_empty() { place } else { "nothing" }, place)
+            }
+            // The one for editors agrees.
+            std.test.assert_eq_str(text, if published.check(value) { "fits" } else { "wrong" }, if want.is_empty() { "fits" } else { "wrong" })
+        }
+        assert count == 73
+    }
+}
+
+test "a new provider has the models it names, with pi's usual limits" {
+    let file = with_provider("house", r#"{"baseUrl":"http://10.0.0.5:8000/v1","api":"openai-completions","apiKey":"none","compat":{"supportsStore":false,"maxTokensField":"max_tokens"},"models":[
+        {"id":"small"},
+        {"id":"big","name":"Big","api":"anthropic-messages","baseUrl":"https://other.example.com","input":["text","image"],"reasoning":true,"contextWindow":32000.7,"maxTokens":9,
+         "thinkingLevelMap":{"minimal":null,"xhigh":"extra"},"cost":{"input":1.5,"output":2,"cacheRead":0.1,"cacheWrite":0,"imageOutput":7,"tiers":[{"inputTokensAbove":200000,"input":3,"output":4,"cacheRead":0.2,"cacheWrite":0}]},
+         "compat":{"supportsStore":true}},
+        {"id":"small","maxTokens":5}]}"#)
+    assert file.problems.is_empty() && file.unused.is_empty()
+    let found = file.own_catalogs([])
+    assert found.len() == 1 && found[0].provider == "house" && ids(found[0]) == ["small", "big"]
+    let small = found[0].models[0]
+    assert small.name == "small" && small.api == "openai-completions" && small.base_url == "http://10.0.0.5:8000/v1" && small.provider == "house"
+    assert small.context_window == .Some(128_000) && small.max_tokens == .Some(5)
+    assert small.abilities.images == .Some(false) && small.abilities.reasoning == .Some(false)
+    // Nobody said what it costs, which isn't the same as nothing.
+    assert small.cost.input.is_none()
+    assert small.compat.supports_store == .Some(false) && small.compat.max_tokens_field == .Some(serum.ai.MaxTokensField.MaxTokens)
+    let big = found[0].models[1]
+    assert big.name == "Big" && big.api == "anthropic-messages" && big.base_url == "https://other.example.com"
+    assert big.abilities.images == .Some(true) && big.abilities.reasoning == .Some(true) && big.context_window == .Some(32_000)
+    assert big.cost.input == .Some(1.5) && big.cost.image_output == .Some(7.0) && big.cost.tiers[0].input_tokens_above == 200_000 && big.cost.tiers[0].cache_read == .Some(0.2)
+    assert big.compat.supports_store == .Some(true) && big.compat.max_tokens_field == .Some(serum.ai.MaxTokensField.MaxTokens)
+    assert serum.ai.clamp_thinking_level(big, "max") == "xhigh" && serum.ai.clamp_thinking_level(big, "minimal") != "minimal"
+}
+
+test "a provider that makes no sense is left out and named, and the others stay" {
+    let cases: Vec<(str, str, str)> = [
+        ("x", r#"{}"#, r#"must specify "baseUrl", "headers", "compat", "modelOverrides", "imageModelOverrides", "classifierModelOverrides", or "models"."#),
+        ("x", r#"{"models":[],"modelOverrides":{}}"#, r#"must specify "baseUrl", "headers", "compat", "modelOverrides", "imageModelOverrides", "classifierModelOverrides", or "models"."#),
+        ("x", r#"{"apiKey":"k","api":"openai-completions","models":[{"id":"m"}]}"#, r#""baseUrl" is required when defining custom models."#),
+        ("x", r#"{"apiKey":"k","baseUrl":"http://h","models":[{"id":"m"}]}"#, r#"model m: no "api" specified. Set at provider or model level."#),
+        ("x", r#"{"apiKey":"k","baseUrl":"http://h","api":"smoke-signals","models":[{"id":"m"}]}"#, r#"model m: Serum doesn't speak the API "smoke-signals"."#),
+        ("x", r#"{"baseUrl":"http://h","api":"openai-completions","models":[{"id":"m"}]}"#, r#""apiKey" is missing."#),
+        ("x", r#"{"baseUrl":"http://h","oauth":"radius"}"#, "Serum can't sign in to Radius yet."),
+        ("litellm", r#"{"modelOverrides":{"m":{"contextWindow":5}}}"#, "this is the gateway."),
+        ("LiteLLM", r#"{"modelOverrides":{"m":{"contextWindow":5}}}"#, "this is the gateway."),
+        ("groq", r#"{"models":[{"id":"m","samplingParams":{"stream":false}}]}"#, r#"model m: samplingParams can't change "stream". Serum only reads streamed answers."#),
+        ("groq", r#"{"modelOverrides":{"m":{"samplingParams":{"stream":null}}}}"#, r#"model m: samplingParams can't change "stream"."#),
+        ("groq", r#"{"modelOverrides":{"m":{"samplingParamsByThinkingLevel":{"low":{"stream":true},"high":{"stream":"true"}}}}}"#, r#"model m: samplingParamsByThinkingLevel.high can't change "stream"."#),
+        ("groq", r#"{"models":[{"id":"m","api":"smoke-signals"}]}"#, r#"model m: Serum doesn't speak the API "smoke-signals"."#),
+    ]
+    for (id, settings, want) in cases {
+        let file = file_of(HOUSE.replace("{\"providers\":{", "{\"providers\":{\"$id\":$settings,"))
+        assert file.problems.len() == 1
+        std.test.assert_eq_str(settings, file.troubles()[0][..std.num.min<u64>(file.troubles()[0].len(), 32 + id.len() + want.len())], "models.json error: Provider \"$id\": $want")
+        assert file.own_catalogs([]).len() == 1
+    }
+}
+
+test "what Serum doesn't use yet is said once" {
+    let file = with_provider("groq", r#"{"compat":{"supportsReasoningReplay":true},"models":[{"id":"a","promptCache":{}},{"id":"b","inputLimits":{"maxRequestBytes":9},"compat":{"supportsReasoningReplay":false}}],"modelOverrides":{"z":{"promptCache":{"short":5}}}}"#)
+    assert file.troubles() == ["models.json: Serum doesn't use compat.supportsReasoningReplay, promptCache yet"]
+    assert ids(Catalog { provider: "", models: file.laid_over(groq_host(), []) }) == ["a", "b"]
+}
+
+test "a file changes a known provider's models and adds to them" {
+    let untouched = with_provider("cerebras", r#"{"baseUrl":"https://else.example.com"}"#).laid_over(groq_host(), groq_models())
+    assert untouched[0].base_url == "https://api.groq.com/openai/v1"
+
+    let proxied = with_provider("groq", r#"{"baseUrl":"https://proxy.example.com/v1","compat":{"supportsStore":false}}"#).laid_over(groq_host(), groq_models())
+    assert proxied.len() == 2
+    for model in proxied {
+        assert model.base_url == "https://proxy.example.com/v1" && model.compat.supports_store == .Some(false) && model.compat.supports_finish_reason == .Some(true)
+    }
+
+    // A whole entry replaces the model, and nothing of the old one stays but where it is.
+    let more = with_provider("groq", r#"{"models":[{"id":"two"},{"id":"three"}]}"#).laid_over(groq_host(), groq_models())
+    assert ids(Catalog { provider: "", models: more.clone() }) == ["one", "two", "three"]
+    for model in [more[1].clone(), more[2].clone()] {
+        assert model.base_url == "https://api.groq.com/openai/v1" && model.api == "openai-completions" && model.context_window == .Some(128_000) && model.thinking_level_map.is_empty()
+    }
+    // Before the list ever came there is still the provider itself.
+    let alone = with_provider("groq", r#"{"models":[{"id":"three"}]}"#).laid_over(groq_host(), [])
+    assert alone[0].base_url == "https://api.groq.com/openai/v1" && alone[0].api == "openai-completions"
+}
+
+test "a new model of a known provider takes after the one most like it" {
+    let mixed = groq_models()
+    mixed[0].api = "anthropic-messages"
+    mixed[0].base_url = "https://a.example.com"
+    mixed[1].base_url = "https://b.example.com"
+    for (entry, api, address) in [
+        (r#"{"id":"new"}"#, "openai-completions", "https://b.example.com"),
+        (r#"{"id":"new","api":"anthropic-messages"}"#, "anthropic-messages", "https://a.example.com"),
+        (r#"{"id":"one"}"#, "anthropic-messages", "https://a.example.com"),
+        (r#"{"id":"new","api":"openai-responses"}"#, "openai-responses", "https://b.example.com"),
+    ].to_vec() {
+        let models = with_provider("groq", "{\"models\":[$entry]}").laid_over(groq_host(), mixed)
+        let model = models[place_of(models, serum.ai.field_text(std.json.Value.parse(entry)?, "id") ?? "")]
+        assert model.api == api && model.base_url == address
+    }
+}
+
+test "an override changes what it names and leaves the rest" {
+    let models = with_provider("groq", r#"{"models":[{"id":"mine"}],"modelOverrides":{
+        "one":{"name":"Uno","cost":{"input":9},"thinkingLevelMap":{"high":null,"max":"all"},"compat":{"supportsStore":false,"chatTemplateKwargs":{"a":1,"t":{"$var":"thinking.enabled","omitWhenOff":true}}}},
+        "mine":{"contextWindow":77},"nobody":{"name":"x"}}}"#).laid_over(groq_host(), groq_models())
+    assert ids(Catalog { provider: "", models: models.clone() }) == ["one", "two", "mine"]
+    let one = models[0]
+    assert one.name == "Uno" && one.cost.input == .Some(9.0) && one.cost.output == .Some(2.0) && one.context_window == .Some(1000)
+    assert one.abilities.images == .Some(true) && one.compat.supports_store == .Some(false) && one.compat.supports_finish_reason == .Some(true)
+    let words = one.thinking_level_map.map { entry => "${entry.level}=${entry.word ?? "-"}" }
+    assert words == ["low=easy", "high=-", "max=all"]
+    let values = one.compat.chat_template_kwargs ?? []
+    assert values.len() == 2 && values[1].1 == serum.ai.TemplateValue.ThinkingEnabled { omit_when_off: true }
+    assert models[1].name == "two" && models[2].context_window == .Some(77)
+}
+
+test "limits for images go over each other one by one" {
+    let models = with_provider("groq", r#"{"models":[{"id":"mine","inputLimits":{"maxRequestBytes":9,"images":{"maxPerRequest":1,"resize":{"maxWidth":10,"maxBytes":30}}}}],
+        "modelOverrides":{"mine":{"inputLimits":{"images":{"resize":{"maxWidth":11,"maxHeight":20,"jpegQuality":40}}}}}}"#).laid_over(groq_host(), groq_models())
+    assert models[2].image_limits == serum.ai.ImageLimits { max_width: .Some(11), max_height: .Some(20), max_bytes: .Some(30), jpeg_quality: .Some(40) }
+    assert models[0].image_limits == serum.ai.ImageLimits {}
+}
+
+test "a switch of compat reaches every API it is about" {
+    let set = serum.ai.with_compat(serum.ai.Model {}, std.json.Value.parse(r#"{"supportsDeveloperRole":false,"supportsStrictMode":true,"sendSessionAffinityHeaders":true,"sessionAffinityFormat":"openrouter",
+        "promptCacheKeyMode":"disabled","supportsMaxOutputTokens":false,"supportsEagerToolInputStreaming":false,"supportsCacheControlOnTools":false,"supportsTemperature":false,"allowEmptySignature":true,
+        "forceAdaptiveThinking":true,"thinkingConfig":"level","requiresToolCallId":true,"thinkingFormat":"ant-ling","cacheControlFormat":"anthropic","supportsThinkingTokenBudget":true,"supportsMidConvoSystemMessages":true,"supportsMidConvoToolAdditions":true,
+        "supportsLongCacheRetention":false,"supportsExplicitPromptCacheMode":true}"#)?)
+    let (chat, responses, messages, gemini) = (set.compat, set.responses_compat, set.messages_compat, set.gemini_compat)
+    assert chat.supports_developer_role == .Some(false) && !responses.developer_role
+    assert chat.supports_strict_mode == .Some(true) && responses.strict_tools
+    assert chat.session_headers == .Some(true) && messages.session_header
+    assert chat.session_format == .Some(serum.ai.SessionHeaders.OpenRouter) && responses.session_headers == .Some(serum.ai.SessionHeaders.OpenRouter)
+    assert chat.cache_key == .Never && !responses.prompt_cache_key && !responses.max_output_tokens
+    assert chat.long_cache == .Some(false) && !responses.long_cache && !messages.long_cache && responses.cache_options
+    assert !messages.eager_tool_input && !messages.cache_control_on_tools && !messages.temperature && messages.allow_empty_signature && messages.adaptive_thinking
+    assert gemini.thinking_level == .Some(true) && gemini.call_ids == .Some(true)
+    assert chat.thinking_format == .Some(serum.ai.ThinkingFormat.DeepSeek) && chat.cache_marks == .Some(true) && chat.thinking_token_budget_field == .Some("thinking_token_budget")
+    assert chat.supports_later_system_messages == .Some(true) && chat.supports_tools_in_messages == .Some(true)
+}
+
+fn routes(model: serum.ai.Model) -> str {
+    std.text.join((model.compat.openrouter_routing ?? []).map { wish => "${wish.0}=${wish.1.encode()}" }, " ")
+}
+
+test "wishes for a router add up, from the provider to the model" {
+    let models = with_provider("groq", r#"{"compat":{"openRouterRouting":{"only":["a"],"order":["a","b"]},"vercelGatewayRouting":{"only":["v"]},"vllmPriority":3},
+        "models":[{"id":"mine","compat":{"openRouterRouting":{"only":["b"],"zdr":true},"vercelGatewayRouting":{"order":["w"]},"vllmPriority":0}}]}"#).laid_over(groq_host(), groq_models())
+    std.test.assert_eq_str("the provider's", routes(models[0]), r#"only=["a"] order=["a","b"]"#)
+    std.test.assert_eq_str("the model's over it", routes(models[2]), r#"order=["a","b"] only=["b"] zdr=true"#)
+    assert (models[2].compat.vercel_routing ?? []).map({ wish => wish.0.clone() }) == ["only", "order"] && (models[0].compat.vercel_routing ?? []).len() == 1
+    assert (models[2].compat.vllm_priority ?? .Null).encode() == "0" && (models[0].compat.vllm_priority ?? .Null).encode() == "3"
+}
+
+test "a provider is there when its key can be, and no command is run to find out" {
+    for (key, is_there) in [("plain", true), ("$$KEY", true), ("a-$${KEY}-b", true), ("$$EMPTY", false), ("$$NONE", false), ("$$KEY$$NONE", false), ("!exit 1", true), ("!echo $$NONE", true), ("$$$$NONE", true)].to_vec() {
+        let file = file_of(HOUSE.replace("none", key))
+        let environment: Vec<(str, str)> = [("KEY", "k"), ("EMPTY", "")]
+        assert !file.own_catalogs(environment).is_empty() == is_there
+        assert file.missing_keys(environment).is_empty() == is_there
+    }
+    let hint = file_of(HOUSE.replace("none", "$$NONE")).missing_keys([])
+    assert hint == ["Failed to resolve the API key of \"house\" in models.json from environment variable: NONE"]
+}
+
+test "the key and headers are filled in for each request" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("serum-models")?
+        defer dir.close_quiet()
+        let count = std.path.join(dir.path(), "count")
+        let file = with_provider("house", "{\"baseUrl\":\"http://h/v1\",\"api\":\"openai-completions\",\"apiKey\":\"!echo x >> $count; wc -l < $count | tr -d ' '\",\"authHeader\":true,\"headers\":{\"X-Team\":\"$${TEAM}!\",\"x-both\":\"provider\",\"AUTHORIZATION\":\"old\"},\"models\":[{\"id\":\"m\",\"headers\":{\"X-Both\":\"model\"}}],\"modelOverrides\":{\"m\":{\"headers\":{\"x-over\":\"$$$$1\"}}}}")
+        let model = file.own_catalogs([])[0].models[0]
+        let own = file.settings_for(model, [("TEAM", "ice"), ("PATH", "/usr/bin:/bin")])
+        for turn in ["1", "2"] {
+            let filled = own.filled("usual", [("x-team", "listed"), ("x-kept", "yes")], .None)?
+            assert filled.key == turn
+            assert filled.headers == [("x-kept", "yes"), ("X-Team", "ice!"), ("Authorization", "Bearer $turn"), ("X-Both", "model"), ("x-over", "$$1")]
+        }
+        let broken = try OwnSettings { headers: [("x-team", "$$NOBODY")], ..own.clone() }.filled("", [], .None)
+        assert broken is .Err(serum.mcp.Unfilled { why }) && why == "Failed to resolve provider \"house\" header \"x-team\" from environment variable: NOBODY"
+        for key in ["", serum.ai.AWS_LOGIN, serum.ai.GOOGLE_LOGIN] {
+            let bare = try OwnSettings { is_bearer: true }.filled(key, [], .None)
+            assert bare is .Err(serum.mcp.Unfilled { why }) && why == "authHeader requires a resolved API key"
+        }
+    }
+}
+
+test "only an address of the user's own may be private or without TLS" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(key_for(["GROQ_API_KEY"])?) } {
+        let gateway = LiteLLMConfig { allow_http: true, allow_private_ips: true }
+        let plain = reach(groq_models()[0], gateway, "", ModelsFile {})
+        assert !plain.config.allow_http && !plain.config.allow_private_ips && plain.config.api_key == "sk-secret"
+
+        let here = file_of(HOUSE)
+        let house = reach(here.own_catalogs([])[0].models[0], gateway, "", here).config
+        assert house.allow_http && house.allow_private_ips && house.api_key.is_empty() && house.own.key == "none"
+
+        // The key in the file goes before the one in the environment. Another model's address says nothing about this one.
+        let file = with_provider("groq", r#"{"apiKey":"own","models":[{"id":"near","baseUrl":"http://localhost:1/v1"}]}"#)
+        let models = file.laid_over(groq_host(), groq_models())
+        let far = reach(models[0], gateway, "", file).config
+        assert !far.allow_http && !far.allow_private_ips && far.api_key.is_empty() && far.own.key == "own"
+        let near = reach(models[2], gateway, "", file).config
+        assert near.allow_http && near.allow_private_ips
+        let safe = with_provider("groq", r#"{"baseUrl":"https://proxy.example.com"}"#)
+        let proxied = reach(safe.laid_over(groq_host(), groq_models())[0], gateway, "", safe).config
+        assert !proxied.allow_http && proxied.allow_private_ips && proxied.api_key == "sk-secret"
+    }
+}
+
+test "an address that only begins like the file's isn't the file's" {
+    let file = with_provider("azure", r#"{"baseUrl":"http://127.0.0.1:89","apiKey":"k","models":[{"id":"mine","api":"azure-openai-responses"}]}"#)
+    let azure = serum.ai.providers().filter { provider => provider.id == "azure" }
+    let model = file.laid_over(azure[0], [])[0]
+    for (address, is_own) in [("http://127.0.0.1:89", true), ("http://127.0.0.1:8983", false)].to_vec() {
+        provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h"), ("AZURE_OPENAI_BASE_URL", address.clone())])?) } {
+            let config = reach(model, LiteLLMConfig {}, "", file).config
+            assert config.api_base.starts_with(address) && config.allow_http == is_own && config.allow_private_ips == is_own
+        }
+    }
+    for (url, address, is_own) in [("http://h/v1", "http://h/v1", true), ("http://h/v1", "http://h/v1/", true), ("http://h/v1/x", "http://h//", true), ("http://h?v=1", "http://h/", true), ("http://10.0.0.11", "http://10.0.0.1", false), ("http://h@other/v1", "http://h", false), ("http://h.other", "http://h", false)].to_vec() {
+        assert is_under(url, address) == is_own
+    }
+}
+
+test "a key in the file is enough for a known provider, and its list is asked for without it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for([])?) } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        std.sys.write_text("/home/me/.serum/agent/models.json", HOUSE.replace("{\"providers\":{", "{\"providers\":{\"groq\":{\"apiKey\":\"own\"},"))?
+        let asked: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.FetchRequest>>> = std.sync.Shared.new_mutex([])
+        let found = provide { serum.ai.Fetch.Canned(first_list(), asked.share()) } { load_catalogs(LiteLLMConfig {}, Refresh.WhenOld) }
+        let requests = asked.with_mutex { seen => seen.clone() }
+        std.sync.Shared.release_mutex(move asked)
+        assert found.map { catalog => "${catalog.provider}/${std.text.join(ids(catalog), ",")}" } == ["groq/b", "house/small"].to_vec()
+        assert requests.len() == 1 && requests[0].api_key.is_empty()
+    }
+}

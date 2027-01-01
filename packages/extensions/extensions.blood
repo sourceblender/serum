@@ -9,8 +9,6 @@ pub struct Extensions {
     priv vm: Option<Vm> = Option.None,
     /// The events that something listens to.
     priv events: Vec<str> = [],
-    /// One of them reads the conversation or adds to it.
-    pub history: bool = false,
 }
 
 /// What the handlers of an event made of it. `null` when they changed nothing.
@@ -27,9 +25,15 @@ pub fn no_extensions() -> Extensions {
     Extensions {}
 }
 
-/// Whether anything listens to `event`.
+/// Whether there are any. What they may do isn't read out of their source: that can be written in many ways.
+pub fn Extensions.are_there(extensions: Extensions) -> bool {
+    extensions.vm.is_some()
+}
+
+/// Whether anything listens to `event`. The runtime itself listens to where a run begins and ends: that's how it knows
+/// the system prompt.
 pub fn Extensions.hears(extensions: Extensions, event: str) -> bool {
-    extensions.events.contains(event)
+    extensions.events.contains(event) || extensions.are_there() && (event == "before_agent_start" || event == "agent_settled")
 }
 
 /// Tells the extensions about the session: `facts` is JSON with its `cwd`, `mode` and
@@ -46,6 +50,10 @@ pub enum Addition {
     Entry { entry: std.json.Value },
     /// A message with the role `custom`, and the options of `pi.sendMessage`.
     Message { message: std.json.Value, options: std.json.Value },
+    /// `ctx.abort()`: what goes on should end.
+    Stop,
+    /// `ctx.compact()`: the conversation should be summed up, with an eye on `focus`. See [[Extensions.shortened]].
+    Shorten { id: u64, focus: Option<str> },
 }
 
 /// What extensions added since the last time, in the order they did. It never waits for them.
@@ -54,9 +62,114 @@ pub fn Extensions.additions(extensions: Extensions) -> Vec<Addition> needs { Eng
     let all: Vec<Addition> = []
     for text in Engine.kept(vm) {
         let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
-        all.push(if said.len() == 3 { Addition.Message { message: said[1].clone(), options: said[2].clone() } } else { Addition.Entry { entry: said[1].clone() } })
+        all.push(if said.len() == 1 { Addition.Stop } else if said[0].as_str() == .Some("shorten") { Addition.Shorten { id: said[1].as_u64() ?? 0, focus: said[2].as_str() } } else if said.len() == 3 { Addition.Message { message: said[1].clone(), options: said[2].clone() } } else { Addition.Entry { entry: said[1].clone() } })
     }
     all
+}
+
+/// What an extension asks the user.
+pub struct Question {
+    pub id: str,
+    /// The name of the extension's file, without `.ts`.
+    pub extension: str,
+    pub ask: Ask,
+}
+
+pub enum Ask {
+    Choose { title: str, options: Vec<str> },
+    Confirm { title: str, message: str },
+    Line { title: str, placeholder: str },
+    /// Several lines, starting with `text`. The answer is a `Reply.Line` too.
+    Lines { title: str, text: str },
+}
+
+pub enum Reply {
+    Chosen(str),
+    Yes,
+    No,
+    Line(str),
+    Cancelled,
+}
+
+/// What extensions want on the screen.
+pub enum Shown {
+    Asked(Question),
+    /// Nobody waits any more for the answer to the question with this ID.
+    Withdrawn(str),
+    /// A text that stays at the bottom, until there is another with this key. Without a text it goes away.
+    Status { key: str, text: Option<str> },
+    /// Lines that stay above or below the prompt, the same way.
+    Widget { key: str, lines: Option<Vec<str>>, below: bool },
+    /// What the chat says while it works. Without a text, its own words.
+    Working(Option<str>),
+    WorkingVisible(bool),
+    /// The title of the terminal's window.
+    Title(str),
+    /// In place of what is in the prompt.
+    PromptText(str),
+    /// As if the user had pasted it.
+    Pasted(str),
+    /// The program should end once nothing is being answered (pi `ctx.shutdown()`).
+    Quit,
+    /// What an extension drew for the call with this ID has changed.
+    Redraw(str),
+}
+
+/// What `["show", kind, …]` from `runtime.blood` asks for.
+fn change(said: Vec<std.json.Value>) -> Option<Shown> {
+    let text = said[2].as_str()
+    .Some(match said[1].as_str() ?? "" {
+        "status" => Shown.Status { key: text ?? "", text: said[3].as_str() },
+        "widget" => {
+            let lines: Option<Vec<str>> = if said[3].is_null() { .None } else { .Some(elements(said[3]).map { line => line.as_str() ?? "" }) }
+            Shown.Widget { key: text ?? "", lines, below: said[4].as_bool() ?? false }
+        },
+        "working" => Shown.Working(text),
+        "working_visible" => Shown.WorkingVisible(said[2].as_bool() ?? true),
+        "title" => Shown.Title(text ?? ""),
+        "prompt" => Shown.PromptText(text ?? ""),
+        "paste" => Shown.Pasted(text ?? ""),
+        "quit" => Shown.Quit,
+        "redraw" => Shown.Redraw(text ?? ""),
+        _ => return .None,
+    })
+}
+
+/// What extensions want on the screen since the last time, in their order. It never waits for them.
+pub fn Extensions.shown(extensions: Extensions) -> Vec<Shown> needs { Engine } {
+    let .Some(vm) = extensions.vm else { return [] }
+    let all: Vec<Shown> = []
+    for text in Engine.shown(vm) {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        let id = "${said[1].as_u64() ?? 0}"
+        match said[0].as_str() ?? "" {
+            "withdrawn" => all.push(Shown.Withdrawn(id)),
+            "show" => if change(said) is .Some(what) { all.push(what) },
+            _ => {
+                let title = field(said[3], "title").as_str() ?? ""
+                let ask = match field(said[3], "kind").as_str() ?? "" {
+                    "choose" => Ask.Choose { title, options: elements(field(said[3], "options")).map { one => one.as_str() ?? "" } },
+                    "confirm" => Ask.Confirm { title, message: field(said[3], "message").as_str() ?? "" },
+                    "lines" => Ask.Lines { title, text: field(said[3], "text").as_str() ?? "" },
+                    _ => Ask.Line { title, placeholder: field(said[3], "placeholder").as_str() ?? "" },
+                }
+                all.push(Shown.Asked(Question { id, extension: said[2].as_str() ?? "", ask }))
+            }
+        }
+    }
+    all
+}
+
+/// Answers the question `id`. One that nobody waits for any more is ignored.
+pub fn Extensions.reply(extensions: Extensions, id: str, reply: Reply) needs { Engine } {
+    let .Some(vm) = extensions.vm else { return }
+    let number = std.num.parse_u64(id) catch { std.Malformed { .. } | std.Overflow => return }
+    Engine.reply(vm, number, match reply {
+        .Chosen(text) | .Line(text) => text_json(text),
+        .Yes => "true",
+        .No => "false",
+        .Cancelled => "null",
+    })
 }
 
 /// Shows extensions the conversation: `facts` is JSON with the session's `id`, `file`, `dir` and `header`. They
@@ -67,6 +180,183 @@ pub fn Extensions.remember(extensions: Extensions, facts: str, from: u64, entrie
     let at = if leaf is .Some(id) { text_json(id) } else { "null" }
     let ids = std.text.join(taken.map { id => text_json(id) }, ",")
     let _ = Engine.exchange(vm, "[\"history\",$facts,$from,[${std.text.join(entries, ",")}],$at,[$ids]]")?
+}
+
+/// Shows extensions which tools there are: `all` is a JSON list as `pi.getAllTools()` gives it, and `active` are the
+/// names of those the model has. A choice that [[Extensions.chosen_tools]] didn't give yet stays. Names have to fit one
+/// of the patterns in `only`, if there are any, and none in `except`. `restored` are the names that a conversation had
+/// when it was left, the first time after it was opened.
+pub fn Extensions.show_tools(extensions: Extensions, all: str, active: Vec<str>, only: Option<Vec<str>> = .None, except: Vec<str> = [], restored: Option<Vec<str>> = .None) needs { Engine } fails { Threw } {
+    let .Some(vm) = extensions.vm else { return }
+    let limits = if only is .Some(names) { texts_json(names) } else { "null" }
+    let had = if restored is .Some(names) { texts_json(names) } else { "null" }
+    let _ = Engine.exchange(vm, "[\"tools\",$all,${texts_json(active)},$limits,${texts_json(except)},$had]")?
+}
+
+/// How extensions change what the model sees of the tools.
+pub struct Loadout {
+    /// Other descriptions, each with the name of its tool.
+    pub descriptions: Vec<(str, str)> = [],
+    /// Tools that requests leave out. They stay on.
+    pub hidden: Vec<str> = [],
+    /// What went wrong, one line each.
+    pub troubles: Vec<str> = [],
+}
+
+/// Asks the tools that are on (pi `prepareLoadout`), after [[Extensions.show_tools]] showed them.
+pub fn Extensions.prepare_loadout(extensions: Extensions) -> Loadout needs { Engine } {
+    let out = Loadout {}
+    let .Some(vm) = extensions.vm else { return out }
+    let all = Engine.exchange(vm, "[\"prepare_loadout\"]") catch {
+        Threw { text, .. } => return Loadout { troubles: ["Extensions can't change what the model sees of the tools: $text"] },
+    }
+    for text in all {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        if said.len() == 2 && said[0].as_str() == .Some("trouble") {
+            out.troubles.push(said[1].as_str() ?? "")
+        } else if said.len() == 3 && said[1] is .Object { keys, values } {
+            for at in 0..keys.len() {
+                if values[at].as_str() is .Some(description) { out.descriptions.push((keys[at].clone(), description)) }
+            }
+            out.hidden = elements(said[2]).map { name => name.as_str() ?? "" }
+        }
+    }
+    out
+}
+
+/// What a model hears that calls the tool `name`, which it doesn't have (pi `directCallError`), and what went wrong in
+/// extensions that were asked. `ours` is what Serum's own `codemode` says to it.
+pub fn Extensions.missing_tool(extensions: Extensions, name: str, ours: Option<str>) -> (Option<str>, Vec<str>) needs { Engine } {
+    let .Some(vm) = extensions.vm else { return (ours.clone(), []) }
+    let theirs = if ours is .Some(text) { text_json(text) } else { "null" }
+    let all = Engine.exchange(vm, "[\"missing\",${text_json(name)},$theirs]") catch { Threw { text, .. } => return (ours.clone(), [text]) }
+    let troubles: Vec<str> = []
+    let answer = ours.clone()
+    for text in all {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        if said.len() != 2 { continue }
+        if said[0].as_str() == .Some("trouble") { troubles.push(said[1].as_str() ?? "") } else { answer = said[1].as_str() }
+    }
+    (answer, troubles)
+}
+
+/// Which tools a call may reach (pi `reachesTools`).
+pub enum ToolReach {
+    All,
+    /// Those of a tool or namespace whose name is in one of these words.
+    Named(Vec<str>),
+}
+
+/// Asks the tool `name` of an extension which tools a call with `args` may reach.
+pub fn Extensions.reach(extensions: Extensions, name: str, args: std.json.Value) -> ToolReach needs { Engine } fails { Threw } {
+    let .Some(vm) = extensions.vm else { return ToolReach.Named([]) }
+    for text in Engine.exchange(vm, "[\"reach\",${text_json(name)},${args.encode()}]")? {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        if said.len() == 2 && said[0].as_str() == .Some("refused") {
+            fail Threw { text: said[1].as_str() ?? "" }
+        }
+        if said.len() == 2 && said[0].as_str() == .Some("reach") {
+            return if said[1].as_str() == .Some("all") { ToolReach.All } else { ToolReach.Named(elements(said[1]).map { word => word.as_str() ?? "" }) }
+        }
+    }
+    ToolReach.Named([])
+}
+
+fn texts_json(texts: Vec<str>) -> str {
+    "[${std.text.join(texts.map { text => text_json(text) }, ",")}]"
+}
+
+/// Tells extensions what the next run's system prompt is made of: `options` is pi's `systemPromptOptions` and `ours` what
+/// Serum says where pi speaks of itself, both as JSON.
+pub fn Extensions.show_prompt(extensions: Extensions, options: str, ours: str) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = try Engine.exchange(vm, "[\"basis\",$options,$ours]")
+    }
+}
+
+/// The system prompt that `before_agent_start` left for this run, with the tools `names` on, and those in `hidden` only for
+/// scripts. `ours` are the sections about servers and scripts. The `sections` it returns are pairs of a name and a text.
+pub fn Extensions.run_prompt(extensions: Extensions, names: Vec<str>, hidden: Vec<str>, ours: Vec<(str, str)>) -> std.json.Value needs { Engine } fails { Threw } {
+    let .Some(vm) = extensions.vm else { return std.json.Value.Null }
+    let sections = std.text.join(ours.map { one => "${text_json(one.0)}:${text_json(one.1)}" }, ",")
+    for text in Engine.exchange(vm, "[\"prompt\",${texts_json(names)},${texts_json(hidden)},{$sections}]")? {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        if said.len() == 2 && said[0].as_str() == .Some("prompt") {
+            return said[1].clone()
+        }
+        if said.len() == 2 && said[0].as_str() == .Some("refused") {
+            fail Threw { text: said[1].as_str() ?? "" }
+        }
+    }
+    std.json.Value.Null
+}
+
+/// Says that a run begins. Tools that the conversation had and that nobody registered so far are only on again when an
+/// extension says so.
+pub fn Extensions.run_begins(extensions: Extensions) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = try Engine.exchange(vm, "[\"begins\"]")
+    }
+}
+
+/// Says whether a prompt is being answered, or a conversation summed up, from now on (pi `ctx.isIdle()`).
+pub fn Extensions.at_work(extensions: Extensions, now: bool) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = try Engine.exchange(vm, if now { "[\"active\",true]" } else { "[\"active\",false]" })
+    }
+}
+
+/// A namespace whose tools an extension still brings.
+pub struct ComingSpace {
+    /// Tells it from a later one of the same name.
+    pub id: u64,
+    pub space: serum.agent.Namespace,
+}
+
+/// The namespaces whose tools are still coming (pi `getPendingNamespaces`), and how those numbered `ids` ended: empty when
+/// the tools came, or else why they won't. None while one is still pending.
+pub fn Extensions.coming_spaces(extensions: Extensions, ids: Vec<u64> = []) -> (Vec<ComingSpace>, Vec<Option<str>>) needs { Engine } {
+    let coming: Vec<ComingSpace> = []
+    let ends: Vec<Option<str>> = []
+    let .Some(vm) = extensions.vm else { return (coming, ends) }
+    let numbers = std.text.join(ids.map { id => "$id" }, ",")
+    for text in Engine.exchange(vm, "[\"spaces\",[$numbers]]") catch { Threw { .. } => [] } {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        if said.len() != 3 || said[0].as_str() != .Some("spaces") { continue }
+        for one in elements(said[1]) {
+            if namespace_from(field(one, "namespace")) is .Some(space) {
+                coming.push(ComingSpace { id: field(one, "id").as_u64() ?? 0, space })
+            }
+        }
+        for end in elements(said[2]) {
+            ends.push(if end.as_bool() == .Some(true) { .Some("") } else if end.as_str() is .Some(why) { .Some(if why.is_empty() { "unknown error" } else { why.clone() }) } else { .None })
+        }
+    }
+    (coming, ends)
+}
+
+/// What extensions did to the tools.
+pub struct ToolChoice {
+    /// The names of those they want on.
+    pub names: Vec<str>,
+    /// All tools of theirs, when one was registered after loading.
+    pub theirs: Option<Vec<serum.agent.AgentTool>> = .None,
+}
+
+/// What an extension chose since the last time, if one did.
+pub fn Extensions.chosen_tools(extensions: Extensions) -> Option<ToolChoice> needs { Engine } fails { Threw } {
+    if !extensions.are_there() {
+        return .None
+    }
+    let .Some(vm) = extensions.vm else { return .None }
+    for text in Engine.exchange(vm, "[\"chosen\"]")? {
+        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+        if said.len() >= 2 && said[0].as_str() == .Some("chosen") {
+            let names = elements(said[1]).map { name => name.as_str() ?? "" }
+            return .Some(ToolChoice { names, theirs: if said.len() == 3 { registered_tools(said[2]) } else { .None } })
+        }
+    }
+    .None
 }
 
 /// Gives `event`, pi's JSON for it, to all that listen to `name`, and waits for them. They hear when
@@ -106,6 +396,19 @@ pub fn Extensions.command(extensions: Extensions, text: str, signal: Option<std.
     if answer.value.is_null() {
         return .None
     }
+    .Some(ran(answer))
+}
+
+/// Tells the extension that asked with the number `id` how it went: `result` is pi's JSON for it, or null, and then
+/// `error` says why.
+pub fn Extensions.shortened(extensions: Extensions, id: u64, result: str, error: str, signal: Option<std.tasks.CancelToken>) -> Ran needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(vm) = extensions.vm else { return Ran {} }
+    ran(vm.ask("shortened", ["$id", result.clone(), text_json(error)], signal) catch {
+        Threw { text, .. } => return Ran { troubles: ["Extension error: $text"] },
+    })
+}
+
+fn ran(answer: Answer) -> Ran {
     let prompts: Vec<Wanted> = []
     for prompt in elements(answer.value) {
         prompts.push(Wanted {
@@ -114,7 +417,7 @@ pub fn Extensions.command(extensions: Extensions, text: str, signal: Option<std.
             how: field(prompt, "how").as_str() ?? "",
         })
     }
-    .Some(Ran { prompts, troubles: answer.troubles })
+    Ran { prompts, troubles: answer.troubles.clone() }
 }
 
 pub struct Loaded {
@@ -130,22 +433,21 @@ struct Answer {
     troubles: Vec<str> = [],
 }
 
-/// Loads `files` in order. One that fails is a problem, and the others still load.
-pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+/// Loads `files` in order. One that fails is a problem, and the others still load. `rules` say which providers of models
+/// they may bring, see `checkProvider`.
+pub fn load_extensions(files: Vec<str>, rules: str = "{\"apis\":{},\"has\":{},\"file\":{},\"saved\":[],\"vars\":[]}") -> Loaded needs { Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     if files.is_empty() {
         return Loaded {}
     }
-    let vm = Engine.start([("sucrase.js", SUCRASE.clone()), ("typebox.js", TYPEBOX.clone()), ("node.js", NODE.clone()), ("prompt.js", PROMPT.clone()), ("extensions.js", RUNTIME.clone())]) catch {
+    let vm = Engine.start([("sucrase.js", SUCRASE.clone()), ("typebox.js", TYPEBOX.clone()), ("node.js", NODE.clone()), ("prompt.js", PROMPT.clone()), ("exports.js", EXPORTS.clone()), ("pi_tui.js", "globalThis.__pi_tui=${text_json(PI_TUI)}"), ("tui.js", TUI.clone()), ("extensions.js", RUNTIME.clone())]) catch {
         Threw { text, .. } => return Loaded { problems: ["Extensions can't start: $text"] },
     }
     let tools: Vec<serum.agent.AgentTool> = []
     let problems: Vec<str> = []
     let events: Vec<str> = []
-    let history = false
     for path in files {
         let why = try {
             let code = std.sys.Fs.read_text(path)?
-            history = history || ["sessionManager", "appendEntry", "setLabel", "SessionName", "sendMessage"].any({ word => code.contains(word) })
             let added = vm.ask("load", [text_json(path), text_json(code)], .None)?.value
             for tool in elements(field(added, "tools")) {
                 tools.push(tool_from(tool))
@@ -163,20 +465,39 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Clock,
             problems.push("Failed to load extension \"$path\": $why")
         }
     }
+    let said_last = try Engine.exchange(vm, "[\"ready\",$rules]")
+    if said_last is .Err(Threw { text, .. }) { problems.push(text.clone()) }
+    for message in said_last.ok() ?? Vec.new<str>() {
+        let said = elements(std.json.Value.parse(message) catch { std.json.Bad { .. } => std.json.Value.Null })
+        if said.len() == 2 && said[0].as_str() == .Some("ready") {
+            for why in elements(said[1]) { problems.push(why.as_str() ?? "") }
+        }
+    }
     // The VM counts the turns, so it has to hear of all of them.
     if events.contains("turn_start") || events.contains("turn_end") {
         for event in ["agent_start", "turn_start", "turn_end"] {
             events.push(event.clone())
         }
     }
-    Loaded { extensions: Extensions { vm: .Some(vm), events, history }, tools, problems }
+    Loaded { extensions: Extensions { vm: .Some(vm), events }, tools, problems }
 }
 
-/// Runs the tools in `names` in their extension, and every other as before. A built-in one with the same
-/// name is replaced.
-pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.Tools needs { serum.agent.Tools, Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+/// The tools in a list from the VM. None when it isn't one.
+pub fn registered_tools(value: std.json.Value) -> Option<Vec<serum.agent.AgentTool>> {
+    if value is .List { .. } { .Some(elements(value).map { tool => tool_from(tool) }) } else { .None }
+}
+
+/// Whether an extension has the tool `name` now.
+fn Extensions.has_tool(extensions: Extensions, name: str) -> bool needs { Engine } {
+    let .Some(vm) = extensions.vm else { return false }
+    let all = Engine.exchange(vm, "[\"has\",${text_json(name)}]") catch { Threw { .. } => return false }
+    all.contains("[\"has\",true]")
+}
+
+/// Runs the tools of extensions there, and every other as before. A built-in one with the same name is replaced.
+pub layer Tools.Extended(extensions: Extensions): serum.agent.Tools needs { serum.agent.Tools, Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
-        if extensions.vm is .Some(vm) && names.contains(tool_name) {
+        if extensions.vm is .Some(vm) && extensions.has_tool(tool_name) {
             // One that throws leaves them as they came, and the schema says what's wrong.
             try { vm.ask("prepare", [text_json(tool_name), args.encode()], .None)?.value } catch { Threw { .. } => args.clone() }
         } else {
@@ -185,7 +506,7 @@ pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.T
     }
 
     fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
-        if names.contains(tool_name) { [] } else { serum.agent.Tools.changed_files(tool_name, args) }
+        if extensions.has_tool(tool_name) { [] } else { serum.agent.Tools.changed_files(tool_name, args) }
     }
 
     fn execute(
@@ -194,7 +515,7 @@ pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.T
         signal: Option<std.tasks.CancelToken>,
         updates: serum.agent.ToolUpdates,
     ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
-        if extensions.vm is .Some(vm) && names.contains(call.name) {
+        if extensions.vm is .Some(vm) && extensions.has_tool(call.name) {
             let partials: std.sync.Channel<std.json.Value> = std.sync.Channel.unbounded()
             let sink = partials.sink()
             let answer: std.Result<Answer, Threw> = scope {
@@ -294,6 +615,55 @@ fn Vm.follow(vm: Vm, call: u64, signal: Option<std.tasks.CancelToken>, updates: 
     }
 }
 
+/// How often to look in on extensions that wait for a timer or a program, and on those that don't.
+const AWAKE_MS: u64 = 10
+const ASLEEP_MS: u64 = 50
+
+/// Keeps the timers and programs of extensions going while no call to one runs, until `over`.
+pub fn Extensions.keep_going(extensions: Extensions, over: std.tasks.CancelToken) needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(vm) = extensions.vm else { return }
+    let last = ""
+    while !over.is_cancelled() {
+        let quiet = vm.look_in(mut last)
+        if quiet > 0 {
+            std.tasks.sleep(std.time.Duration { ns: (quiet * 1_000_000).to_i64() }) catch { std.tasks.Cancelled => return }
+        }
+    }
+}
+
+/// Looks in once. Returns how long to stay away. `last` is what went wrong the last time: it's told once.
+fn Vm.look_in(vm: Vm, mut last: str) -> u64 needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let quiet = ASLEEP_MS
+    let all = Engine.exchange(vm, "[\"look_in\"]") catch {
+        Threw { text, .. } => {
+            if text != last { std.sys.Stdio.eprintln("Extension error: $text") }
+            last = text
+            return quiet
+        }
+    }
+    for text in all {
+        let message = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
+        let id = message[1].as_u64() ?? 0
+        match message[0].as_str() ?? "" {
+            "log" => std.sys.Stdio.eprintln(message[1].as_str() ?? ""),
+            "ask" => {
+                if Engine.start_program(vm, id, message[3], false) is .Some(result) {
+                    vm.answer(id, result)
+                }
+            }
+            "unwanted" => Engine.stop_program(vm, id),
+            "wait" => {
+                quiet = std.num.min(id, AWAKE_MS)
+                for (ended, result) in Engine.look_at_programs(vm, false) {
+                    vm.answer(ended, result)
+                }
+            }
+            _ => {}
+        }
+    }
+    quiet
+}
+
 /// Hands the VM the answer to its request `id`.
 fn Vm.answer(vm: Vm, id: u64, result: str) needs { Engine } {
     let _ = Engine.exchange(vm, "[\"answer\",$id,$result]") catch {
@@ -356,15 +726,209 @@ fn tool_from(tool: std.json.Value) -> serum.agent.AgentTool {
         label: field(tool, "label").as_str() ?? "",
         description: field(tool, "description").as_str() ?? "",
         parameters: field(tool, "parameters"),
+        strict: serum.ai.strict_wish(field(tool, "constrainedSampling")),
+        grammar: serum.ai.tool_grammar(field(tool, "constrainedSampling")),
         output_schema: present(field(tool, "outputSchema")),
         execution_mode: mode,
         snippet: field(tool, "promptSnippet").as_str(),
         guidelines,
+        exposure: exposure_from(field(tool, "exposure")),
+        says_reach: field(tool, "reaches").as_bool() ?? false,
+        starts_off: field(tool, "defaultActive").as_bool() is .Some(on) && !on,
+        space: namespace_from(field(tool, "namespace")),
+        hints: hints_from(field(tool, "annotations")),
+    }
+}
+
+/// As in pi, nobody can call a tool that says something else.
+fn exposure_from(value: std.json.Value) -> serum.agent.Exposure {
+    if value.is_null() {
+        return serum.agent.Exposure.Direct
+    }
+    match value.as_str() ?? "" {
+        "direct" => serum.agent.Exposure.Direct,
+        "model-only" => serum.agent.Exposure.ModelOnly,
+        "codemode" => serum.agent.Exposure.Codemode,
+        "deferred" => serum.agent.Exposure.Deferred,
+        _ => serum.agent.Exposure.Hidden,
+    }
+}
+
+fn namespace_from(value: std.json.Value) -> Option<serum.agent.Namespace> {
+    let .Some(name) = field(value, "name").as_str() else { return .None }
+    let aliases: Vec<str> = []
+    for one in elements(field(value, "aliases")) {
+        if one.as_str() is .Some(alias) {
+            aliases.push(alias)
+        }
+    }
+    .Some(serum.agent.Namespace {
+        name,
+        aliases,
+        description: field(value, "description").as_str() ?? "",
+        instructions: field(value, "instructions").as_str() ?? "",
+    })
+}
+
+fn hints_from(value: std.json.Value) -> Vec<(str, bool)> {
+    let hints: Vec<(str, bool)> = []
+    for name in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+        if field(value, name).as_bool() is .Some(hint) {
+            hints.push((name.clone(), hint))
+        }
+    }
+    hints
+}
+
+/// What a tool says that it used itself.
+fn usage_from(value: std.json.Value) -> Option<serum.ai.Usage> {
+    if value.is_null() {
+        return .None
+    }
+    let cost = field(value, "cost")
+    .Some(serum.ai.Usage {
+        input: field(value, "input").as_u64() ?? 0,
+        output: field(value, "output").as_u64() ?? 0,
+        cache_read: field(value, "cacheRead").as_u64() ?? 0,
+        cache_write: field(value, "cacheWrite").as_u64() ?? 0,
+        cache_write_1h: field(value, "cacheWrite1h").as_u64(),
+        reasoning: field(value, "reasoning").as_u64(),
+        image_output: field(value, "imageOutput").as_u64(),
+        total_tokens: field(value, "totalTokens").as_u64() ?? 0,
+        cost: serum.ai.UsageCost {
+            input: field(cost, "input").as_f64() ?? 0.0,
+            output: field(cost, "output").as_f64() ?? 0.0,
+            cache_read: field(cost, "cacheRead").as_f64() ?? 0.0,
+            cache_write: field(cost, "cacheWrite").as_f64() ?? 0.0,
+            total: field(cost, "total").as_f64() ?? 0.0,
+            total_from_provider: field(cost, "totalFromProvider").as_bool() ?? false,
+        },
+    })
+}
+
+/// A call of a tool that the running call `caller` asks for (pi `ctx.executeTool()`).
+pub struct ToolAsk {
+    pub id: u64,
+    pub caller: str,
+    pub name: str,
+    pub args: std.json.Value,
+    /// Extensions registered or switched tools, and Serum hasn't heard of it yet.
+    pub is_late: bool = false,
+}
+
+/// Those since the last time, and the ids of earlier ones that nobody wants any more.
+pub fn Extensions.tool_asks(extensions: Extensions) -> (Vec<ToolAsk>, Vec<u64>) needs { Engine } {
+    let asks: Vec<ToolAsk> = []
+    let unwanted: Vec<u64> = []
+    let .Some(vm) = extensions.vm else { return (asks, unwanted) }
+    for text in Engine.tool_asks(vm) {
+        let parts = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
+        let id = parts[1].as_u64() ?? 0
+        if parts.len() == 2 {
+            unwanted.push(id)
+        } else {
+            asks.push(ToolAsk { id, caller: parts[2].as_str() ?? "", name: parts[3].as_str() ?? "", args: parts[4].clone(), is_late: parts[5].as_bool() ?? false })
+        }
+    }
+    (asks, unwanted)
+}
+
+/// What an extension wants of a model through `ctx.modelRegistry`: an answer of one that decides (`classifier`) or draws
+/// (`image`), or a new look at which there are (`refresh`).
+pub struct ModelQuestion {
+    pub id: u64,
+    pub what: str,
+    pub provider: str,
+    pub model: str,
+    pub context: std.json.Value,
+    pub options: std.json.Value,
+}
+
+/// Those since the last time, and the ids of earlier ones that nobody wants any more.
+pub fn Extensions.model_questions(extensions: Extensions) -> (Vec<ModelQuestion>, Vec<u64>) needs { Engine } {
+    let asks: Vec<ModelQuestion> = []
+    let unwanted: Vec<u64> = []
+    let .Some(vm) = extensions.vm else { return (asks, unwanted) }
+    for text in Engine.model_asks(vm) {
+        let parts = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
+        let id = parts[1].as_u64() ?? 0
+        if parts.len() == 2 {
+            unwanted.push(id)
+        } else {
+            let args = parts[3]
+            asks.push(ModelQuestion { id, what: parts[2].as_str() ?? "", provider: field(args, "provider").as_str() ?? "", model: field(args, "id").as_str() ?? "", context: field(args, "context"), options: field(args, "options") })
+        }
+    }
+    (asks, unwanted)
+}
+
+/// An MCP server that an extension brought. `config` looks like an entry of `mcp.json` and was checked.
+pub struct BroughtServer {
+    pub name: str,
+    pub config: std.json.Value,
+    /// The file of the extension.
+    pub path: str,
+}
+
+/// The MCP servers of extensions, and a number that grows whenever they change. `None` when nothing did since `known`.
+pub fn Extensions.servers(extensions: Extensions, known: u64) -> Option<(u64, Vec<BroughtServer>)> needs { Engine } {
+    let .Some((version, all)) = extensions.brought("servers", known) else { return .None }
+    let brought = all.map { one => BroughtServer { name: field(one, "name").as_str() ?? "", config: field(one, "config"), path: field(one, "extensionPath").as_str() ?? "" } }
+    .Some((version, brought))
+}
+
+/// The providers of models that extensions brought, by name, each like one in `models.json`, and a number that grows
+/// whenever they change. `None` when nothing did since `known`.
+pub fn Extensions.providers(extensions: Extensions, known: u64) -> Option<(u64, Vec<(str, std.json.Value)>)> needs { Engine } {
+    let .Some((version, all)) = extensions.brought("providers", known) else { return .None }
+    let out = all.map { one => (field(one, "name").as_str() ?? "", field(one, "config")) }
+    .Some((version, out))
+}
+
+fn Extensions.brought(extensions: Extensions, what: str, known: u64) -> Option<(u64, Vec<std.json.Value>)> needs { Engine } {
+    let .Some(vm) = extensions.vm else { return .None }
+    let (version, message) = Engine.brought(vm, what)
+    if version <= known {
+        return .None
+    }
+    let parts = elements(std.json.Value.parse(message) catch { std.json.Bad { .. } => std.json.Value.Null })
+    let all = elements(std.json.Value.parse(parts[1].as_str() ?? "[]") catch { std.json.Bad { .. } => std.json.Value.Null })
+    .Some((version, all))
+}
+
+/// Shows extensions which models there are, as JSON.
+pub fn Extensions.show_models(extensions: Extensions, json: str) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = try Engine.exchange(vm, "[\"models\",${text_json(json)}]")
+    }
+}
+
+/// Shows extensions the user's settings, as JSON.
+pub fn Extensions.show_settings(extensions: Extensions, json: str) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = try Engine.exchange(vm, "[\"settings\",${text_json(json)}]")
+    }
+}
+
+/// Hands over `json`: how the call of the ask `id` ended, or something of it before that, as `{ partial }`.
+pub fn Extensions.answer_tool(extensions: Extensions, id: u64, json: str) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        Engine.reply(vm, id, json)
+    }
+}
+
+/// Waits no longer for what runs below the tool call `id`. An extension may go on with it, but nobody hears of it again.
+pub fn Extensions.leave(extensions: Extensions, id: str) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = try Engine.exchange(vm, "[\"leave\",${text_json(id)}]")
     }
 }
 
 fn result_from(value: std.json.Value) -> serum.agent.AgentToolResult {
     let content: Vec<serum.ai.UserBlock> = []
+    if field(value, "content").as_str() is .Some(text) {
+        content.push(serum.ai.UserBlock.Text { text })
+    }
     for block in elements(field(value, "content")) {
         match field(block, "type").as_str() ?? "" {
             "text" => content.push(serum.ai.UserBlock.Text { text: field(block, "text").as_str() ?? "" }),
@@ -378,5 +942,6 @@ fn result_from(value: std.json.Value) -> serum.agent.AgentToolResult {
         structured_content: present(field(value, "structuredContent")),
         is_error: field(value, "isError").as_bool() ?? false,
         terminate: field(value, "terminate").as_bool() ?? false,
+        usage: usage_from(field(value, "usage")),
     }
 }

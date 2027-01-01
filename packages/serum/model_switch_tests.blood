@@ -1,0 +1,195 @@
+/// serum — another model or level for an open conversation, over RPC and by going through them.
+namespace serum
+
+/// The models that pi was asked about.
+const ASKED_MODELS: str = r#"{"providers":{"own":{"baseUrl":"https://own.example.com/v1","api":"openai-completions","apiKey":"k","models":[{"id":"thinker","reasoning":true,"name":"The thinker","cost":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0}},{"id":"plain"},{"id":"third","reasoning":true,"thinkingLevelMap":{"xhigh":"xhigh","minimal":null}}]}}}"#
+
+/// What `serum rpc` answers to `lines`, what it says besides, and what it sent.
+fn rpc_talk(lines: Vec<str>, options: RunOptions, config: LiteLLMConfig = LiteLLMConfig {}, turns: Vec<Vec<str>> = []) -> (Vec<str>, str, Vec<serum.ai.WireRequest>) needs { RpcInput, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { std.sys.IoError, NoSession } {
+    let script = serum.ai.wire_script_turns(turns.clone())
+    defer std.sync.Shared.release_mutex(move script)
+    let (out, told) = provide { std.sys.Signals.Test, std.sys.Process.Test } { provide { serum.ai.Wire.Canned(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config.clone()) } {
+        std.sys.Stdio.Capture.feed_text("${std.text.join(lines, "\n")}\n")
+        let session = pick_session(options.session, serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: "/home/me" })?
+        let interrupt = Interrupt.watch()?
+        let result = try rpc_turns(session, options, serum.extensions.Loaded {}, mut interrupt)
+        let _ = interrupt.close()?
+        let _ = result?
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).lines(), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    } }
+    (out, told, script.with_mutex { state => state.requests.clone() })
+}
+
+/// Only the id of a model, the level and whether there was a list, so that a row fits on a line.
+fn short_answer(line: str) -> str fails { std.json.Bad } {
+    let answer = json(line)
+    if field_str(answer, "type") == "thinking_level_changed" {
+        return "level ${field_str(answer, "level")}"
+    }
+    if answer.get_view("error") is .Some(why) {
+        return why.as_str() ?? ""
+    }
+    let .Some(data) = answer.get_view("data") else { return "ok" }
+    if data.get_view("model") is .Some(model) {
+        return "${field_str(model, "provider")}/${field_str(model, "id")} ${field_str(data, "thinkingLevel")}"
+    }
+    if data.get_view("models") is .Some(models) {
+        return std.text.join(list_items(models).map({ model => "${field_str(model, "provider")}/${field_str(model, "id")}" }), " ")
+    }
+    if data.get_view("id").is_some() { "${field_str(data, "provider")}/${field_str(data, "id")}" } else { data.encode() }
+}
+
+test "RPC: the models and levels are as in pi, word for word" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.Clock.Test } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/serum/test_data/pi_rpc_models.jsonl")?.lines() {
+            let row = json(line)
+            let asked = list_items(field_value(row, "in")).map { one => one.encode() }
+            let want = list_items(field_value(row, "out")).map { one => one.encode() }
+            provide { std.sys.MemFs } {
+                with_settings(field_value(row, "settings").encode())?
+                std.sys.write_text("/home/me/.serum/agent/models.json", ASKED_MODELS)?
+                let (got, told, _) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { rpc_talk(asked, RunOptions { session: SessionAsk { unsaved: true }, models: field_value(row, "models").as_str() })? }
+                // pi writes a price of 1 where Serum writes 1.0.
+                std.test.assert_eq_str(line, std.text.join(got, "\n").replace(".0,", ",").replace(".0}", "}"), std.text.join(want, "\n"))
+                std.test.assert_eq_str(line, told, "")
+            }
+            count += asked.len()
+        }
+        assert count == 22
+    } }
+}
+
+test "RPC: a wrong model or level is said and changes nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test } {
+        with_settings("{}")?
+        std.sys.write_text("/home/me/.serum/agent/models.json", ASKED_MODELS)?
+        let levels = "level has to be one of off, minimal, low, medium, high, xhigh, max"
+        let asked = [
+            r#"{"type":"set_model","modelId":"plain"}"#,
+            r#"{"type":"set_model","provider":"own","modelId":7}"#,
+            // Neither part of a name nor a level after it.
+            r#"{"type":"set_model","provider":"own","modelId":"thin"}"#,
+            r#"{"type":"set_model","provider":"own","modelId":"third:high"}"#,
+            r#"{"type":"set_thinking_level","level":"much"}"#,
+            r#"{"type":"set_thinking_level"}"#,
+            r#"{"type":"cycle_thinking_level"}"#,
+        ].to_vec()
+        let (got, _, _) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { rpc_talk(asked, RunOptions { session: SessionAsk { unsaved: true } })? }
+        let want = ["provider has to be text", "modelId has to be text", "Model not found: own/thin", "Model not found: own/third:high", levels.clone(), levels, "level high", r#"{"level":"high"}"#].to_vec()
+        std.test.assert_eq_str("said", std.text.join(got.map({ line => short_answer(line)? }), "\n"), std.text.join(want, "\n"))
+    } }
+}
+
+test "RPC: the next prompt goes to the model that was set, and the session remembers it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.Clock.Test } {
+        let prompt = r#"{"type":"prompt","message":"hi"}"#
+        let change = [r#"{"type":"set_model","provider":"own","modelId":"third"}"#, r#"{"type":"set_thinking_level","level":"low"}"#].to_vec()
+        // Once with a prompt after the change, and once without, when only the session can know of it.
+        for more in [[r#"{"type":"prompt","message":"hi","streamingBehavior":"followUp"}"#].to_vec(), []] { provide { std.sys.MemFs } {
+            with_settings("{}")?
+            std.sys.write_text("/home/me/.serum/agent/models.json", ASKED_MODELS)?
+            let asked = [prompt.clone()].to_vec()
+            asked.append_cloned(change)
+            asked.append_cloned(more)
+            let (_, _, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { rpc_talk(asked, RunOptions {}, LiteLLMConfig {}, [canned_text_turn(), canned_text_turn()])? }
+            let (_, _, again) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { rpc_talk([prompt.clone()], RunOptions { session: SessionAsk { continue_last: true } }, LiteLLMConfig {}, [canned_text_turn()])? }
+            sent.append_cloned(again)
+            // Only this conversation changed.
+            std.test.assert_eq_str("settings", std.sys.Fs.read_text("/home/me/.serum/agent/settings.json")?, "{}")
+            let named = sent.map { one =>
+                let body = json(one.body)
+                "${field_str(body, "model")} ${field_str(body, "reasoning_effort")}"
+            }
+            std.test.assert_eq_str("sent", std.text.join(named, ", "), if more.is_empty() { "thinker medium, third low" } else { "thinker medium, third low, third low" })
+        } }
+    } }
+}
+
+test "RPC: with a gateway and no model, a program lists them and chooses one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test } {
+        let config = LiteLLMConfig { api_base: BASE, api_key: KEY }
+        let list = r#"{"type":"get_available_models"}"#
+        let choose = r#"{"type":"set_model","provider":"litellm","modelId":"test-model"}"#
+        let prompt = r#"{"type":"prompt","message":"hi"}"#
+        let wrong = r#"{"type":"set_model","provider":"litellm","modelId":"nope"}"#
+        let none = "serum: No model given. Use --model, or --list-models to see available models."
+        for (asked, want, sends) in [
+            ([prompt.clone(), list.clone(), wrong.clone(), choose.clone(), prompt.clone()].to_vec(), "$none|litellm/test-model|Model not found: litellm/nope|litellm/test-model", 1u64),
+            ([choose.clone(), prompt.clone()], "litellm/test-model", 1u64),
+            ([wrong.clone(), prompt.clone()], "Model not found: litellm/nope|$none", 0u64),
+            ([r#"{"type":"cycle_model"}"#, list.clone()], "$none|litellm/test-model", 0u64),
+        ] {
+            let (got, _, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { rpc_talk(asked, RunOptions { session: SessionAsk { unsaved: true } }, config, [canned_text_turn()])? }
+            let answers = got.filter { line => line.contains("\"type\":\"response\"") && !line.contains("\"disposition\"") }
+            std.test.assert_eq_str(asked[0], std.text.join(answers.map({ line => short_answer(line)? }), "|"), want)
+            assert sent.len() == sends && sent.all { one => one.body.contains("\"model\":\"test-model\"") }
+        }
+    } }
+}
+
+test "models: the next one and the one before, among those in the list that can still be had" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Env.Fixed(in_home()?), std.sys.Clock.Test } {
+        let fixture = std.sys.Fs.read_text("packages/extensions/fixtures/switching.ts")?
+        for (models, start, backs, want, heard) in [
+            // All of them.
+            ("", "own/thinker", [false, false, false], "own/plain own/third own/thinker", "level medium>off\nmodel thinker>plain cycle\nmodel plain>third cycle\nmodel third>thinker cycle\n"),
+            ("", "own/thinker", [true, true, false], "own/third own/plain own/third", "model thinker>third cycle\nlevel medium>off\nmodel third>plain cycle\nmodel plain>third cycle\n"),
+            // Someone who left the list comes in at its end.
+            ("own/thinker:low,own/third:high", "own/plain", [true, true, true], "own/third own/thinker own/third", "level off>high\nmodel plain>third cycle\nlevel high>low\nmodel third>thinker cycle\nlevel low>high\nmodel thinker>third cycle\n"),
+            ("own/thinker,own/third", "own/plain", [false, false, false], "own/thinker own/third own/thinker", "model plain>thinker cycle\nmodel thinker>third cycle\nmodel third>thinker cycle\n"),
+            // There's no other.
+            ("own/third", "own/third", [false, true, false], "none none none", ""),
+        ] {
+            provide { std.sys.MemFs } {
+                with_settings("{}")?
+                std.sys.write_text("/home/me/.serum/agent/models.json", ASKED_MODELS)?
+                std.sys.write_text("/home/me/switching.ts", fixture)?
+                let (got, log) = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test } { provide { serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+                    let options = RunOptions { session: SessionAsk { unsaved: true }, extensions: ["/home/me/switching.ts"], overrides: LiteLLMConfig { model: start.clone() }, models: if models.is_empty() { .None } else { .Some(models.clone()) } }
+                    let talk = open_talk(options)?
+                    let interrupt = Interrupt.watch()?
+                    let names: Vec<str> = []
+                    let moved = try {
+                        for back in backs {
+                            names.push(if talk.cycle_model(back, mut interrupt)? { "${talk.model.provider}/${talk.model.id}" } else { "none" })
+                        }
+                    }
+                    let _ = interrupt.close()?
+                    moved?
+                    (std.text.join(names, " "), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+                } }
+                std.test.assert_eq_str("$models $start", got, want)
+                // Up to what else the extension tells.
+                let told = log.lines().map { line => std.text.join(line.split(" ")[..if line.starts_with("model") { 3 } else { 2 }].to_vec(), " ") }
+                std.test.assert_eq_str("$models $start", if told.is_empty() { "" } else { "${std.text.join(told, "\n")}\n" }, heard)
+            }
+        }
+    } }
+}
+
+test "models: one whose key is gone is left out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test } { provide { serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+        with_settings("{}")?
+        let file = "/home/me/.serum/agent/models.json"
+        std.sys.write_text(file, ASKED_MODELS)?
+        let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, models: .Some("own/thinker,own/plain,own/third") })?
+        std.sys.write_text(file, ASKED_MODELS.replace("{\"id\":\"plain\"},", ""))?
+        let interrupt = Interrupt.watch()?
+        let moved = try talk.cycle_model(false, mut interrupt)
+        let _ = interrupt.close()?
+        assert moved? && talk.model.id == "third"
+    } } }
+}
+
+test "a thinking level that doesn't exist is named, and the usual one is used" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test } { provide { serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+        with_settings("{}")?
+        std.sys.write_text("/home/me/.serum/agent/models.json", ASKED_MODELS)?
+        for (asked, level, warnings) in [("silly", "medium", 1u64), ("High", "medium", 1u64), ("low", "low", 0u64), ("", "medium", 0u64)] {
+            let talk = open_talk(RunOptions { thinking: asked.clone(), session: SessionAsk { unsaved: true }, overrides: LiteLLMConfig { model: "own/thinker" } })?
+            assert talk.level_name() == level && talk.warnings.len() == warnings
+            assert warnings == 0 || talk.warnings[0] == "Invalid thinking level \"$asked\". Valid values: off, minimal, low, medium, high, xhigh, max"
+        }
+    } } }
+}

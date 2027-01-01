@@ -1,0 +1,343 @@
+/// What a person says about a model in `models.json`, laid over what is known about it (pi `core/provider-composer.ts`:
+/// `applyModelOverride` and `mergeCompat`). Everything here was checked against the schema before.
+namespace serum.ai
+
+/// The APIs of pi's chat models that Serum speaks.
+pub const CHAT_APIS: Vec<str> = ["openai-completions", "openai-responses", "azure-openai-responses", "anthropic-messages", "google-generative-ai", "google-vertex", "mistral-conversations", "bedrock-converse-stream"]
+
+/// Fields Serum reads and does nothing with yet. The rest of `inputLimits` is there for other programs: pi leaves a
+/// conversation as it is, too.
+pub const UNUSED_FIELDS: Vec<str> = ["promptCache"]
+pub const UNUSED_COMPAT: Vec<str> = [
+    "supportsReasoningReplay",
+]
+
+/// `model` with the `fields` that are given, field by field.
+pub fn with_settings(model: Model, fields: std.json.Value) -> Model {
+    let out = model.clone()
+    out.name = field_text(fields, "name") ?? out.name
+    if fields.get_view("input") is .Some(kinds) {
+        out.abilities.images = .Some(kinds.to_owned().encode().contains("\"image\""))
+    }
+    if field_flag(fields, "reasoning") is .Some(thinks) {
+        out.abilities.reasoning = .Some(thinks)
+    }
+    out.context_window = either_of(field_count(fields, "contextWindow"), out.context_window)
+    out.max_tokens = either_of(field_count(fields, "maxTokens"), out.max_tokens)
+    for (level, word) in fields_in(fields, "thinkingLevelMap") {
+        out.thinking_level_map = out.thinking_level_map.filter { entry => entry.level != level }
+        out.thinking_level_map.push(LevelWord { level: level.clone(), word: word.as_str() })
+    }
+    let images = inside(inside(fields, "inputLimits"), "images")
+    let resize = inside(images, "resize")
+    let limits = out.image_limits
+    out.image_limits = ImageLimits {
+        max_width: either_of(field_count(resize, "maxWidth"), limits.max_width),
+        max_height: either_of(field_count(resize, "maxHeight"), limits.max_height),
+        max_bytes: either_of(field_count(resize, "maxBytes"), limits.max_bytes),
+        jpeg_quality: either_of(field_count(resize, "jpegQuality"), limits.jpeg_quality),
+    }
+    out.sampling = with_fields(out.sampling, fields_in(fields, "samplingParams"))
+    for (level, given) in fields_in(fields, "samplingParamsByThinkingLevel") {
+        let known: Vec<(str, std.json.Value)> = []
+        for entry in out.level_sampling {
+            if entry.0 == level {
+                known = entry.1.clone()
+            }
+        }
+        out.level_sampling = out.level_sampling.filter { entry => entry.0 != level }
+        out.level_sampling.push((level.clone(), with_fields(known, members_of(given))))
+    }
+    if fields.get_view("cost") is .Some(given) {
+        out.cost = with_prices(out.cost, given.to_owned())
+    }
+    if fields.get_view("compat") is .Some(compat) {
+        out = with_compat(out, compat.to_owned())
+    }
+    out
+}
+
+/// `known` with `given` over it: a name keeps its place and takes the new value.
+fn with_fields(known: Vec<(str, std.json.Value)>, given: Vec<(str, std.json.Value)>) -> Vec<(str, std.json.Value)> {
+    let out = known.clone()
+    for field in given {
+        let is_new = true
+        for at in 0..out.len() {
+            if out[at].0 == field.0 {
+                out[at] = field.clone()
+                is_new = false
+            }
+        }
+        if is_new {
+            out.push(field.clone())
+        }
+    }
+    out
+}
+
+/// The sampling fields of a request: the model's, those of its thinking level over them, and the request's own over
+/// both (pi `resolveSamplingParams`).
+fn sampling_for(model: Model, options: RequestOptions) -> Vec<(str, std.json.Value)> {
+    let level = clamp_thinking_level(model, options.reasoning_effort ?? "off")
+    let out = model.sampling.clone()
+    for (at, fields) in model.level_sampling {
+        if at == level {
+            out = with_fields(out, fields)
+        }
+    }
+    with_fields(out, options.sampling)
+}
+
+/// The `entries` of a request with its sampling fields, which take the place of any by the same name.
+fn with_sampling(entries: Vec<str>, model: Model, options: RequestOptions) -> Vec<str> {
+    let out = entries.clone()
+    for (name, value) in sampling_for(model, options) {
+        let start = litellm_field(name, "")
+        let field = litellm_field(name, value.encode())
+        let is_new = true
+        for at in 0..out.len() {
+            if out[at].starts_with(start) {
+                out[at] = field.clone()
+                is_new = false
+            }
+        }
+        if is_new {
+            out.push(field)
+        }
+    }
+    out
+}
+
+fn with_prices(cost: ModelCost, given: std.json.Value) -> ModelCost {
+    let tiers = cost.tiers.clone()
+    if given.get_view("tiers") is .Some(list) {
+        tiers = []
+        for i in 0..list.len() {
+            let tier = (list.at_view(i) ?? break).to_owned()
+            tiers.push(ModelCostTier {
+                input_tokens_above: count_of(field_number(tier, "inputTokensAbove") ?? 0.0),
+                input: field_number(tier, "input"),
+                output: field_number(tier, "output"),
+                cache_read: field_number(tier, "cacheRead"),
+                cache_write: field_number(tier, "cacheWrite"),
+            })
+        }
+    }
+    ModelCost {
+        input: either_of(field_number(given, "input"), cost.input),
+        output: either_of(field_number(given, "output"), cost.output),
+        cache_read: either_of(field_number(given, "cacheRead"), cost.cache_read),
+        cache_write: either_of(field_number(given, "cacheWrite"), cost.cache_write),
+        image_output: either_of(field_number(given, "imageOutput"), cost.image_output),
+        tiers,
+    }
+}
+
+/// `model` with the `compat` switches that are given. One switch may mean something to several APIs.
+pub fn with_compat(model: Model, compat: std.json.Value) -> Model {
+    let out = model.clone()
+    for (name, value) in members_of(compat) {
+        let flag = value.as_bool()
+        let on = flag ?? false
+        let text = value.as_str() ?? ""
+        match name {
+            "supportsStore" => out.compat.supports_store = flag,
+            "supportsDeveloperRole" => {
+                out.compat.supports_developer_role = flag
+                out.responses_compat.developer_role = on
+            }
+            "supportsReasoningEffort" => out.compat.supports_reasoning_effort = flag,
+            "supportsUsageInStreaming" => out.compat.supports_usage_in_streaming = flag,
+            "supportsFinishReason" => out.compat.supports_finish_reason = flag,
+            "supportsStrictMode" => {
+                out.compat.supports_strict_mode = flag
+                out.responses_compat.strict_tools = on
+                out.bedrock_compat.strict_tools = on
+                out.gemini_compat.strict_tools = flag
+            }
+            "supportsOpenAIGrammarTools" => {
+                out.compat.grammar_tools = flag
+                out.responses_compat.grammar_tools = on
+            }
+            "maxTokensField" => out.compat.max_tokens_field = .Some(if text == "max_tokens" { MaxTokensField.MaxTokens } else { MaxTokensField.MaxCompletionTokens }),
+            "requiresToolResultName" => out.compat.requires_tool_result_name = flag,
+            "requiresAssistantAfterToolResult" => out.compat.requires_assistant_after_tool_result = flag,
+            "requiresNonNullAssistantContent" => out.compat.requires_non_null_assistant_content = flag,
+            "requiresToolsWithToolHistory" => out.compat.requires_tools_with_tool_history = flag,
+            "requiresThinkingAsText" => out.compat.requires_thinking_as_text = flag,
+            "requiresReasoningContentOnAssistantMessages" => out.compat.requires_reasoning_content_on_assistant_messages = flag,
+            "thinkingFormat" => out.compat.thinking_format = .Some(format_called(text)),
+            "chatTemplateKwargs" => out.compat.chat_template_kwargs = .Some(with_template_values(out.compat.chat_template_kwargs ?? [], value)),
+            "chatTemplateArgs" => out.compat.chat_template_args = .Some(with_template_values(out.compat.chat_template_args ?? [], value)),
+            "zaiToolStream" => out.compat.zai_tool_stream = flag,
+            "thinkingTokenBudgetField" => out.compat.thinking_token_budget_field = .Some(text),
+            "supportsThinkingTokenBudget" => {
+                // An older name for vLLM's field. The newer one wins.
+                if on && compat.get_view("thinkingTokenBudgetField").is_none() {
+                    out.compat.thinking_token_budget_field = .Some("thinking_token_budget")
+                }
+            }
+            "supportsMidConvoSystemMessages" => {
+                out.compat.supports_later_system_messages = flag
+                out.responses_compat.later_messages = on
+                out.messages_compat.later_messages = on
+            }
+            "supportsMidConvoToolChanges" => out.messages_compat.tool_changes = on,
+            "allowedFallbackModels" => out.fallbacks = fallback_models(value),
+            "supportsMessageThreads" => out.messages_compat.threads = flag,
+            "supportsAdditionalTools" => out.responses_compat.additional_tools = on,
+            "supportsToolSearch" => out.responses_compat.tool_search = on,
+            "supportsMidConvoEffort" => {
+                out.responses_compat.effort_updates = on
+                out.messages_compat.effort_marks = on
+            }
+            "supportsMidConvoToolAdditions" => out.compat.supports_tools_in_messages = flag,
+            "cacheControlFormat" => out.compat.cache_marks = .Some(true),
+            "sendSessionAffinityHeaders" => {
+                out.compat.session_headers = flag
+                out.messages_compat.session_header = on
+            }
+            "sessionAffinityFormat" => {
+                let format = match text {
+                    "openrouter" => SessionHeaders.OpenRouter,
+                    "openai-nosession" => SessionHeaders.OpenAiNoSession,
+                    _ => SessionHeaders.OpenAi,
+                }
+                out.compat.session_format = .Some(format)
+                out.responses_compat.session_headers = .Some(format)
+            }
+            "promptCacheKeyMode" => {
+                out.compat.cache_key = match text {
+                    "enabled" => CacheKey.Always,
+                    "disabled" => CacheKey.Never,
+                    _ => CacheKey.WhenKnown,
+                }
+                out.responses_compat.prompt_cache_key = text != "disabled"
+            }
+            "supportsLongCacheRetention" => {
+                out.compat.long_cache = flag
+                out.responses_compat.long_cache = on
+                out.messages_compat.long_cache = on
+                out.bedrock_compat.long_cache = on
+            }
+            "supportsExplicitPromptCacheMode" => out.responses_compat.cache_options = on,
+            "vllmPriority" => out.compat.vllm_priority = .Some(value.clone()),
+            "openRouterRouting" => out.compat.openrouter_routing = .Some(with_members(out.compat.openrouter_routing ?? [], value)),
+            "vercelGatewayRouting" => out.compat.vercel_routing = .Some(with_members(out.compat.vercel_routing ?? [], value)),
+            "supportsMaxOutputTokens" => out.responses_compat.max_output_tokens = on,
+            "supportsEagerToolInputStreaming" => out.messages_compat.eager_tool_input = on,
+            "supportsCacheControlOnTools" => out.messages_compat.cache_control_on_tools = on,
+            "supportsStrictTools" => out.messages_compat.strict_tools = on,
+            "supportsTemperature" => out.messages_compat.temperature = on,
+            "allowEmptySignature" => out.messages_compat.allow_empty_signature = on,
+            "forceAdaptiveThinking" => out.messages_compat.adaptive_thinking = on,
+            "thinkingConfig" => out.gemini_compat.thinking_level = .Some(text == "level"),
+            "requiresToolCallId" => out.gemini_compat.call_ids = flag,
+            _ => (),
+        }
+    }
+    out
+}
+
+fn fallback_models(list: std.json.Value) -> Vec<FallbackModel> {
+    litellm_list_items(list).map { one => FallbackModel {
+        provider: field_text(one, "provider") ?? "",
+        model: field_text(one, "model") ?? "",
+        cost: with_prices(ModelCost {}, inside(one, "cost")),
+    } }
+}
+
+fn format_called(name: str) -> ThinkingFormat {
+    match name {
+        "openrouter" => ThinkingFormat.OpenRouter,
+        "deepseek" | "ant-ling" => ThinkingFormat.DeepSeek,
+        "together" => ThinkingFormat.Together,
+        "baseten" => ThinkingFormat.Baseten,
+        "zai" => ThinkingFormat.Zai,
+        "qwen" => ThinkingFormat.Qwen,
+        "chat-template" => ThinkingFormat.ChatTemplate,
+        "qwen-chat-template" => ThinkingFormat.QwenChatTemplate,
+        "string-thinking" => ThinkingFormat.StringThinking,
+        _ => ThinkingFormat.OpenAi,
+    }
+}
+
+fn with_template_values(known: Vec<(str, TemplateValue)>, given: std.json.Value) -> Vec<(str, TemplateValue)> {
+    let out = known.clone()
+    for (name, value) in members_of(given) {
+        out = out.filter { entry => entry.0 != name }
+        let omit_when_off = field_flag(value, "omitWhenOff") ?? false
+        out.push((name.clone(), match field_text(value, "$$var") ?? "" {
+            "thinking.enabled" => TemplateValue.ThinkingEnabled { omit_when_off },
+            "thinking.effort" => TemplateValue.ThinkingEffort { omit_when_off },
+            "thinking.budget" => TemplateValue.ThinkingBudget { omit_when_off },
+            _ => TemplateValue.Fixed { value: value.clone() },
+        }))
+    }
+    out
+}
+
+/// `known` with what the object `given` says, member by member.
+fn with_members(known: Vec<(str, std.json.Value)>, given: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out = known.clone()
+    for (name, value) in members_of(given) {
+        out = out.filter { entry => entry.0 != name }
+        out.push((name.clone(), value.clone()))
+    }
+    out
+}
+
+/// The object with these members.
+fn json_object_of(members: Vec<(str, std.json.Value)>) -> str {
+    let out = ObjBuilder {}
+    for (name, value) in members {
+        out.set(name, value.encode())
+    }
+    out.text()
+}
+
+/// The members of an object in their order, none of anything else.
+pub fn members_of(value: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            out.push((keys[i].clone(), values[i].clone()))
+        }
+    }
+    out
+}
+
+fn fields_in(value: std.json.Value, key: str) -> Vec<(str, std.json.Value)> {
+    match value.get_view(key) {
+        .Some(found) => members_of(found.to_owned()),
+        .None => [],
+    }
+}
+
+pub fn field_text(value: std.json.Value, key: str) -> Option<str> {
+    let found = value.get_view(key) ?? return .None
+    found.as_str()
+}
+
+pub fn field_flag(value: std.json.Value, key: str) -> Option<bool> {
+    let found = value.get_view(key) ?? return .None
+    found.as_bool()
+}
+
+fn field_number(value: std.json.Value, key: str) -> Option<f64> {
+    let found = value.get_view(key) ?? return .None
+    found.as_f64()
+}
+
+fn field_count(value: std.json.Value, key: str) -> Option<u64> {
+    field_number(value, key).map { move given => std.num.max<u64>(count_of(given), 1) }
+}
+
+fn either_of<T: std.Clone>(first: Option<T>, second: Option<T>) -> Option<T> {
+    if first.is_some() { first.clone() } else { second.clone() }
+}
+
+/// A whole number of tokens. Nobody has more than JavaScript can count.
+fn count_of(given: f64) -> u64 {
+    if given >= 9007199254740991.0 { 9007199254740991 } else if given <= 0.0 { 0 } else { given.to_u64() }
+}

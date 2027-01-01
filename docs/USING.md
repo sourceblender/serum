@@ -70,6 +70,8 @@ the draft. Press Ctrl+C twice within half a second to close.
 |---|---|
 | `PgUp`, `PgDn` | scroll the conversation |
 | `Home`, `End` | jump to the start or end while an answer is running |
+| `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
+| `Shift+Tab` | cycle thinking levels supported by the current model |
 
 Sessions are saved by default. Use `serum chat -c` to resume the latest session in
 this folder, `--session` to open a saved session by path or ID, or `--no-session` to
@@ -78,11 +80,22 @@ Send `/resume` to search this folder's saved conversations. Use the arrow keys
 to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
-The model comes from `LITELLM_MODEL` or the provider default. Between answers,
+
+The chat takes the same options as `serum run`, such as `--model`, `--thinking`, `--tools`, `--skill` or
+`--system-prompt`. They hold until you close it, also when you open another session. `serum rpc` takes them too.
+
+The model comes from `--model`, `LITELLM_MODEL` or the provider default. Between answers,
 send `/model provider/id` to switch models in the same conversation. A thinking
 level can follow the ID, for example `/model groq/gpt-oss:high`. Run
-`serum --list-models` to see the models your configured providers list. The
-tool selection flags are available in `serum run`.
+`serum --list-models` to see the models your configured providers list.
+
+Send `/scoped-models` to choose which models the cycle keys use. Enter toggles a
+model; Ctrl+A enables all, Ctrl+X clears the list, Ctrl+P toggles a provider,
+and Alt+Up/Down changes the order. Esc applies a changed choice to this conversation
+and leaves an unchanged choice alone.
+Ctrl+S also saves it as `enabledModels` in your `settings.json` for new
+conversations. A search narrows the visible list; Ctrl+A and Ctrl+X then affect
+only matching models.
 
 ### branch a conversation
 
@@ -108,6 +121,9 @@ tree without moving the conversation.
 | `grep` | searches inside files, needs `ripgrep` | no |
 | `find` | finds files by name, needs `fd` | no |
 | `ls` | lists a folder | no |
+| `codemode` | runs a script that looks up and calls the other tools | with an MCP server |
+| `tool_search` | finds tools the model wasn't offered, and offers them from then on | with a `deferred` MCP server |
+| `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` | find and read what MCP servers share | with a `direct` MCP server that shares something |
 
 | Flag | What's left |
 |---|---|
@@ -119,6 +135,56 @@ tree without moving the conversation.
 a plain list and the `+`/`-` kind don't mix. serum tells you so and stops.
 
 taking away `write` and `edit` doesn't make it harmless. `bash` can write files too.
+
+to have another set in every conversation, put it in your settings, below. the flags go on top of that.
+
+## change what's usual
+
+`~/.serum/agent/settings.json` holds what you want different every time. the names are pi's. leave out what's fine:
+
+```json
+{
+  "defaultTools": ["+codemode", "-write"],
+  "compaction": { "reserveTokens": 32000, "modelOverrides": { "groq/gpt-oss": { "keepRecentTokens": 8000 } } },
+  "retry": { "maxRetries": 5 }
+}
+```
+
+| Setting | What it does | Without it |
+|---|---|---|
+| `enabledModels` | the models you choose between. a new conversation starts with your default model if it's one of them, or else with the first. names, or patterns such as `groq/*` and `*sonnet*:high`. `--models a,b` does it for one time, and `--models ""` means all | all of them |
+| `defaultProvider`, `defaultModel` | the model a new conversation starts with. both or neither. `--model` and `LITELLM_MODEL` go first | the first provider you have a key for |
+| `defaultThinkingLevel` | how hard a model thinks, if it's known to think | `medium` |
+| `modelThinkingLevels` | the same for one model, by `provider/id` | none |
+| `thinkingBudgets.minimal`, `.low`, `.medium`, `.high` | how many tokens a model may think with at that level, if its API takes a number. `high` is also for the levels above it. at least 1024 tokens stay free for the answer | 1024, 2048, 8192 and 16384. Gemini 2.5 has its own |
+| `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
+| `shellPath` | the shell for commands | `/bin/bash` |
+| `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
+| `images.autoResize` | makes large pictures smaller before they're sent | `true` |
+| `images.blockImages` | sends no pictures to any model, also not from scripts | `false` |
+| `steeringMode` | `one-at-a-time` or `all`: how many of the messages that are to reach the model while it works go with one request | `one-at-a-time` |
+| `followUpMode` | the same for messages that wait until it is done | `one-at-a-time` |
+| `treeFilterMode` | what `/tree` shows at first: `default`, `no-tools`, `user-only`, `labeled-only` or `all` | `default` |
+| `defaultTools` | the tools that are on. names replace the list, `+name` and `-name` change it | `read`, `bash`, `edit`, `write` |
+| `codemode.mode` | `only` gives the model `codemode` and nothing else. it reaches the other tools from scripts | `on` |
+| `codemode.inlineBudget` | how many tokens the prompt may spend on tools that only scripts can call | `0`, just their names |
+| `compaction.enabled` | shortens a long conversation by itself. `/compact` works either way | `true` |
+| `compaction.reserveTokens` | shortens when less than this is free | `16384` |
+| `compaction.keepRecentTokens` | how much of the latest conversation stays word for word | `20000` |
+| `compaction.modelOverrides` | the two above for one model, by `provider/id` | none |
+| `branchSummary.reserveTokens` | what stays free when a branch is summed up | `16384` |
+| `branchSummary.skipPrompt` | leaves a branch in `/tree` without asking for a summary, and without one | `false` |
+| `retry.enabled` | asks again when a reply fails in a way that may pass | `true` |
+| `retry.maxRetries` | how often | `3` |
+| `retry.baseDelayMs` | the first wait. each one after it is twice as long | `2000` |
+| `retry.maxAgentDelayMs` | the longest wait | `60000` |
+| `retry.provider.maxRetries` | how often a request that a busy provider turned down goes out again, after the wait it asked for, before the reply counts as failed | `0` |
+| `retry.provider.maxRetryDelayMs` | fails at once when a provider asks for a longer wait. `0` is no limit | `60000` |
+| `retry.provider.timeoutMs` | how long until an answer has to begin | `httpIdleTimeoutMs` |
+| `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
+
+serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
+only your own file counts. a `.serum/settings.json` in a project isn't read.
 
 ## tell it how you work
 
@@ -239,6 +305,99 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
 
+you can also switch tools at any other time, even from inside a tool:
+
+```ts
+pi.registerCommand("look", {
+  description: "look, don't touch",
+  handler: () => pi.setActiveTools(["read", "grep", "find", "ls"]),
+});
+```
+
+the model has them from its next request on, in the middle of a reply too, and they stay until something changes them.
+come back to the conversation later, and it still has them. `pi.getActiveTools()` says which are on, and
+`pi.getAllTools()` which there are, with what they do and where each one is from.
+
+a tool can also say who may call it. put `exposure` next to its name:
+
+| `exposure` | The model | Scripts |
+|---|---|---|
+| `"direct"`, or nothing | while it's on | while it's on |
+| `"model-only"` | while it's on | never |
+| `"codemode"` | once it's turned on | always, and the prompt names it |
+| `"deferred"` | once it's turned on | always, and the prompt keeps quiet about it |
+| `"hidden"` | never | never |
+
+the last three take no room among the model's tools. it reaches the middle two from `codemode`, or finds them with
+`tool_search`. check the spelling: a word that isn't in the table hides the tool. `defaultActive: false` leaves a tool
+off until `--tools +name` or an extension turns it on.
+
+you can also register tools later: in `session_start`, in a command, or in the middle of a tool. the model has them from
+its next request on. register the same name again and the new one counts.
+
+a tool with the name of a server's tool, or of `codemode` or `tool_search`, takes its place.
+
+many tools? give those that belong together the same `namespace: { name, description, instructions, aliases }`. the
+prompt then has one line for all of them, and a script reads the rest with `api("name")`.
+
+do such tools take a while to get ready? announce them, and load them meanwhile:
+
+```ts
+const lab = { name: "lab", description: "the lab's machines" };
+pi.registerPendingNamespace(lab, connect().then((tools) => tools.forEach(pi.registerTool)));
+```
+
+name the tools `lab__…`. a script that calls one before it's there waits for it, up to a minute. if the promise fails,
+the script gets the reason. `pi.getPendingNamespaces()` lists those still on their way.
+
+a tool can call other tools. `execute` gets a `ctx` as its last argument:
+
+```ts
+async execute(id, args, signal, onUpdate, ctx) {
+  const { result, isError } = await ctx.executeTool("bash", { command: "git log --oneline -5" });
+  return { content: isError ? [{ type: "text", text: "no git here" }] : result.content, details: {} };
+}
+```
+
+that call is checked like one the model makes, your `tool_call` and `tool_result` handlers see it, and it never throws.
+`ctx.tools` lists what you can call. the model only sees what your tool returns. wait for the calls you make: one that
+still runs when your tool is done is stopped.
+
+`ctx.modelRegistry` finds models and asks them, in handlers, commands and tools:
+
+```ts
+const judge = ctx.modelRegistry.findOfType("classifier", "typesafe", "jev-latest");
+const sure = await ctx.modelRegistry.classify(judge, { state: { command }, questions });
+const reply = await ctx.modelRegistry.complete(ctx.model, { systemPrompt: "Be short.", messages }, { maxTokens: 500, signal });
+```
+
+`find()`, `getAvailable()`, `getModelsOfType()` and the like say which there are. `classify()` and `generateImages()` take what
+they take [in a script](#ask-other-models-from-a-script). `complete()` waits for a whole reply, `stream()` and
+`streamSimple()` give it piece by piece. none of them throws: look at `stopReason` and `errorMessage`. serum uses its own keys,
+and an option it doesn't know ends the call with an error that names it. if you must talk to a provider yourself,
+`getApiKeyAndHeaders(model)` has the key. with `images.blockImages` on, no picture goes out this way either. what these
+calls cost isn't in the session's total.
+
+a tool can stand for others, the way `codemode` does, so you can write your own `codemode` or `tool_search`. it takes the
+place of serum's:
+
+```ts
+pi.registerTool({
+  name: "codemode",
+  exposure: "model-only",
+  // what the model reads about the tools, and which ones it doesn't get to see. asked before each request
+  prepareLoadout: ({ callable }) => ({
+    descriptions: { codemode: `runs a script that can call ${callable.map((tool) => tool.name).join(", ")}` },
+    hiddenDeclarations: ["write"],
+  }),
+  // what the model hears when it calls a tool it doesn't have
+  directCallError: (name) => (name.startsWith("mcp__") ? `call ${name} from a script` : undefined),
+  // what a call may need, or "all". servers named in it are waited for
+  reachesTools: ({ code }) => code.match(/mcp__\w+/g) ?? [],
+  // label, description, parameters and execute as always
+});
+```
+
 when a conversation gets too long, its older part becomes a summary. `session_before_compact` lets you write it
 yourself, without asking the model:
 
@@ -251,6 +410,19 @@ pi.on("session_before_compact", ({ preparation }) => {
 
 return `{ cancel: true }` to keep the conversation as it is, or nothing to have the model write it as usual.
 `session_compact` and `session_compact_failed` tell you how it went.
+
+`ctx.compact({ customInstructions, onComplete, onError })` asks for a summary now. like in pi it stops the run that goes on,
+and the summary follows. a command can wait for it:
+
+```ts
+pi.registerCommand("tidy", { handler: (args, ctx) => new Promise((resolve) => ctx.compact({
+  customInstructions: args || undefined,
+  onComplete: () => { ctx.ui.notify("all tidy"); resolve(); },
+  onError: (error) => { ctx.ui.notify(error.message, "error"); resolve(); },
+})) });
+```
+
+only commands can wait like that. everywhere else the summary comes after your handler is done.
 
 the requests to the model are yours too. `before_provider_headers` changes the headers (`null` removes one), and
 `before_provider_request` the body, which looks the way that provider wants it:
@@ -274,6 +446,59 @@ pi.on("resources_discover", () => ({
 }));
 ```
 
+in `serum chat` it hears of a new model, and can keep you from leaving a conversation:
+
+```ts
+pi.on("model_select", (event) => console.log(`now talking to ${event.model.id}`));
+pi.on("session_before_switch", () => ({ cancel: true }));
+```
+
+the same goes for `/tree`. `session_before_tree` hears where you're going and what you leave behind, and can write the
+summary of that branch. `session_tree` comes after the move:
+
+```ts
+pi.on("session_before_tree", ({ preparation }) => {
+  const { entriesToSummarize, userWantsSummary } = preparation;
+  if (userWantsSummary) return { summary: { summary: mySummary(entriesToSummarize) }, label: "detour" };
+});
+pi.on("session_tree", ({ newLeafId, summaryEntry }) => console.log(`now at ${newLeafId}`));
+```
+
+`{ cancel: true }` stops the move. `customInstructions` and `replaceInstructions` change what the model is asked instead.
+
+there, it can also ask you something. the tool waits for your answer:
+
+```ts
+pi.on("tool_call", async (event, ctx) => {
+  if (!ctx.hasUI || event.toolName !== "bash" || !event.input.command.includes("rm ")) return;
+  const sure = await ctx.ui.confirm("Really?", event.input.command, { timeout: 30_000 });
+  if (!sure) return { block: true, reason: "the user said no" };
+});
+```
+
+`ctx.ui.select` gives you a list to pick from, `ctx.ui.input` a line to fill in, `ctx.ui.editor` several lines to
+edit, and `ctx.ui.notify` just says
+something. without the chat nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
+
+the question shows which extension asked. use the arrow keys and Enter to choose; Esc or Ctrl+C cancels just that
+question. long text wraps; PgUp and PgDn let you read anything that does not fit. a Yes waits until you've reached the end of a long confirmation. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
+disappears without taking an answer from you.
+
+`ctx.ui.setStatus("build", "3 of 12")` keeps a text at the bottom of the screen. call it again to change it, or with
+`undefined` to take it away. there is more of that kind:
+
+```ts
+pi.on("session_start", (_, ctx) => {
+  ctx.ui.setWidget("plan", ["1. look", "2. fix"]); // above your prompt. { placement: "belowEditor" } puts it below
+  ctx.ui.setTitle("serum: fixing things");
+  ctx.ui.setWorkingMessage("Thinking hard");
+});
+pi.registerCommand("again", {
+  description: "puts a prompt in the editor, for you to change or send",
+  handler: async (_, ctx) => ctx.ui.setEditorText("try that again, but slower"),
+});
+```
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts
@@ -292,13 +517,45 @@ pi.registerCommand("review", {
 });
 ```
 
+extensions can talk to each other with `pi.events.on("my:event", (data) => …)` and `pi.events.emit("my:event", data)`.
+`pi.getSettings()` is a copy of your `settings.json`.
+
+an extension can bring an MCP server along: `pi.registerMcpServer("docs", { command: "docs-server", exposure: "direct" })`
+takes what an entry of `mcp.json` has, and throws when something is wrong with it. it's there for this session only, and
+at any time: one that comes later connects right away. `pi.unregisterMcpServer("docs")` closes it and takes its tools
+away. if your `mcp.json` has a server of that name, yours counts.
+
+a tool shouldn't flood the model. `truncateHead(text)` and `truncateTail(text)` from `@earendil-works/pi-coding-agent` keep
+what fits into 2000 lines and 50 KB, and say what they cut. pi's other helpers for text, messages and tokens are there
+too, like `serializeConversation` and `getAgentDir`. whatever isn't there yet says so when it's used.
+
+`ctx.getContextUsage()` says how full the model's window is: `{ tokens, contextWindow, percent }`. right after a compaction
+`tokens` is `null`, until the model has answered.
+
+`ctx.isIdle()` says whether anything is being answered or summed up. `ctx.abort()` stops that, and `ctx.shutdown()` ends the
+chat or `serum rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message
+before the next request, and `"followUp"` after the last answer. `ctx.hasPendingMessages()` says whether one still waits.
+`await pi.setModel(ctx.modelRegistry.find("provider", "id"))` goes on with another model, or gives `false` when it has no key.
+`pi.setThinkingLevel("high")` picks how hard it thinks, or the nearest the model can. both count from the next request, also
+during a run. the conversation remembers them, and your settings stay as they are.
+
+`ctx.scopedModels` are the models of `--models`, and `pi.on()` returns a function that takes the handler off again.
+
+`ctx.getSystemPrompt()` is what the model is told right now. In a command, `ctx.getSystemPromptOptions()` has the parts
+it's made of. Change them there and it stays that way until other tools are switched on or off.
+
 `ctx.sessionManager` reads the conversation, and `pi.appendEntry("my-notes", { any: "data" })` keeps something in it that
 the model doesn't see. it's still there when you go on with the conversation later.
+
+does a tool of yours ask a model? return what that took as `usage`, next to `content`. `pi.appendUsage({ kind: "subagent",
+provider, model, usage })` is for what isn't part of a tool's result, such as an agent with a session of its own. both
+count in the session's totals.
 
 `pi.sendMessage({ customType: "my-tool", content: "the build is red", display: true })` is for what the model should
 see. add `{ triggerTurn: true }` to have it answered.
 
-`setTimeout`, `AbortController` and `console.log` work too. with `serum run`, what you log goes to stderr, so it never
+`setTimeout`, `setInterval`, `AbortController` and `console.log` work too. timers also go on while the model answers and while the
+chat waits for you. with `serum run`, what you log goes to stderr, so it never
 ends up in the answer. so far they have node's `path`, `fs`, `os`, `url` and `process`, but not
 its other modules.
 
@@ -309,7 +566,7 @@ an MCP server is a program or a web address that offers tools. name it in `~/.se
 ```json
 {
   "mcpServers": {
-    "docs": { "command": "my-docs-server", "args": ["--quiet"], "exposure": "direct" },
+    "docs": { "command": "my-docs-server", "args": ["--quiet"], "description": "the handbook" },
     "tickets": {
       "url": "https://tickets.example.com/mcp",
       "headers": { "Authorization": "Bearer $TICKETS_KEY" },
@@ -319,9 +576,34 @@ an MCP server is a program or a web address that offers tools. name it in `~/.se
 }
 ```
 
-`"exposure": "direct"` gives the model all of a server's tools, and `toolExposure` picks single ones. every tool takes
-up room in each request, so pick. a server without either isn't started: its tools are for scripts, which serum
-doesn't have yet.
+or let serum write it. the rest of the file stays as it is:
+
+```sh
+serum mcp add docs --description "the handbook" -- my-docs-server --quiet
+serum mcp add tickets --url https://tickets.example.com/mcp --bearer-token-env-var TICKETS_KEY
+serum mcp remove docs
+```
+
+the model reaches a server's tools from scripts. each request only names the server, so a hundred tools cost no more
+room than one. `codemode` comes on by itself for that, and a script looks up what it needs:
+
+```js
+return await api("docs")                          // what the server offers
+return await api({ query: "find a ticket" })      // a search through all tools
+return (await tools.mcp__docs__search({ words: "deploy" })).content[0].text
+```
+
+`"exposure": "direct"` gives the model all of a server's tools itself, and `toolExposure` picks single ones. those take
+up room in each request, so pick. `"autoEnableCodemode": false` at the top of the file leaves `codemode` off.
+
+like scripts a lot? with `"codemode": { "mode": "only" }` in your settings the model does everything in them, `read` and
+`bash` included. turn `codemode` on with `"defaultTools": ["+codemode"]` if you have no servers.
+
+scripts can also [ask other models](#ask-other-models-from-a-script). two scripts run at once, and more wait for their
+turn. `SERUM_CODEMODE_MAX_WORKERS=4` makes it four.
+
+no scripts? `"exposure": "deferred"` is the way in between. the model asks `tool_search` for what it needs, and calls
+what that finds itself. what it found stays in the conversation, also when you come back to it with `--continue`.
 
 ```sh
 serum mcp list                                  # what each server offers, and what's wrong with it
@@ -329,6 +611,12 @@ serum run "find the ticket about the red build"
 serum run --exclude-tools 'mcp__tickets__*' "no tickets today"
 serum run --no-mcp "no servers at all"
 ```
+
+a server may change its tools while you talk. the model has the new ones from its next request on.
+
+some servers also share things to read: pages, files, pictures. three tools find and read them, `list_mcp_resources`,
+`list_mcp_resource_templates` and `read_mcp_resource`. they're there as soon as one server shares something, and the
+model gets them the way it gets that server's tools: itself when it's `direct`, otherwise from scripts or `tool_search`.
 
 some servers want to know who you are. sign in once, in the browser:
 
@@ -341,8 +629,77 @@ no browser on that machine? open the address on another one, and paste the addre
 `~/.serum/agent/mcp-auth.json`, readable by you only, and renewed by itself. if a provider gave you a client of your
 own, put it under `oauth`: `"oauth": { "clientId": "…", "clientSecret": "$TICKETS_SECRET", "scope": "read" }`.
 
-the first prompt waits up to ten seconds for a server to start. after that serum goes ahead without it and says so.
+a server of your own may take the key you have for a model provider. name that provider instead:
+`"auth": { "provider": "litellm" }`. the key goes along with every message to the server's `url`, as it is at that moment.
+if the server doesn't take it, `serum auth login litellm` saves another one.
+
+the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
+after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
+nothing up: a script that calls a tool of theirs waits for them, a minute at most, and so does `tool_search`.
+a server misbehaves? what it writes for its log is in `~/.serum/agent/mcp.log`, each message as soon as it comes, along
+with why it couldn't connect. past 5 MB the file moves to `mcp.log.1`.
+
 a server runs as you, with your files. only add ones you trust.
+
+## ask other models from a script
+
+some models don't chat. one kind decides: you hand it some facts and a few questions, and it answers each with how sure it
+is. the other kind draws. `models` has both, in the scripts that `codemode` runs, with the keys serum already has.
+
+```js
+await models.getAvailableOfType("classifier")     // the ones you have a key for. also "image" and "chat"
+await models.getModelsOfType("image", "openrouter")   // all of a provider, key or not
+await models.getModelOfType("classifier", "typesafe", "jev-latest")   // one, or undefined
+```
+
+chat models are only listed. `classify()` and `generateImages()` use nothing but the `provider` and `id` of the model you
+give them, so `{ provider, id }` will do. when a provider says no they don't throw: look at `stopReason` (`"stop"`,
+`"error"` or `"aborted"`) and `errorMessage`. a script asks four at once, the rest wait, so `Promise.all` over a long list is
+fine. what they cost counts for the session.
+
+[PROVIDERS.md](PROVIDERS.md#models-that-judge-models-that-draw) says how to add your own.
+
+### Classify
+
+```js
+const jev = await models.getModelOfType("classifier", "typesafe", "jev-latest");
+const result = await models.classify(jev, {
+  state: { message: "the lid came off again!!" },     // any JSON object
+  questions: {
+    mood: { type: "choice", instructions: "How does the writer feel?", criteria: { fine: "Happy", cross: "Annoyed" } },
+    urgency: { type: "score", instructions: "How soon do they need a reply?", criteria: ["whenever", "this week", "today"] },
+    broken: { type: "bool", instructions: "Is something broken?", criteria: { true: "It doesn't work", false: "It works" } },
+  },
+});
+if (result.stopReason !== "stop") return result.errorMessage;
+return result.answers;
+```
+
+| Question | `criteria` | Its answer |
+|---|---|---|
+| `choice` | what each label means | `{ choice, probabilities, confidence }` |
+| `score` | the levels, lowest first | `{ score, confidence }`, counted from 0 |
+| `bool` | what `true` and `false` mean | `{ probability }` of `true` |
+
+`images: [{ type: "image", data, mimeType }]` goes next to `state`, for models whose `input` has `"image"`. `data` is
+base64, and what `tools.read()` gives for a picture fits as it is.
+
+### Generate images
+
+```js
+// @options: {"timeout_ms": 300000}
+const painter = await models.getModelOfType("image", "openrouter", "google/gemini-2.5-flash-image");
+const result = await models.generateImages(
+  painter,
+  { input: [{ type: "text", text: "a red fox in the snow, watercolor" }] },
+  { aspectRatio: "16:9", size: "2K" },     // both can stay away. other options throw
+);
+if (result.stopReason !== "stop") return result.errorMessage;
+for (const block of result.output) block.type === "image" ? image(block) : text(block.text);
+```
+
+`input` also takes image blocks, to change or to go by. show a picture with `image(block)`: that saves it to a file too, and
+says where. don't print its `data`, nobody can read that.
 
 ## choose how hard it thinks
 

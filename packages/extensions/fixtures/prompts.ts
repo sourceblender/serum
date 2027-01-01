@@ -13,6 +13,7 @@ export default function (pi: ExtensionAPI) {
 		const options = event.systemPromptOptions, prompt = event.messageType === "user" ? event.prompt : "";
 		if (prompt.includes("slow")) await new Promise((done) => setTimeout(done, 400));
 		if (prompt.includes("fewer")) options.selectedTools = ["grep", "nope", "read"];
+		if (prompt.includes("just-bash")) options.selectedTools = ["bash"];
 		if (prompt.includes("section")) options.sections.extra = "be kind";
 		if (prompt.includes("nameless")) options.sections["No Name"] = "x";
 		if (prompt.includes("hint")) return { message: { customType: "hint", content: "a hint", display: true } };

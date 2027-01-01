@@ -1,0 +1,322 @@
+/// serum — decision and image models: which ones there are, with what `models.json` says about them, and how to
+/// reach them (pi `core/provider-composer.ts` and `core/model-runtime.ts`).
+namespace serum
+
+/// The APIs of the other kinds, by what pi's `type` calls them.
+const DECISION_APIS: [str; 5] = ["typesafe-system-one", "llama-cpp-classify", "cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"]
+const PICTURE_APIS: [str; 3] = ["openrouter-images", "openrouter-chat-images", "pi-image"]
+
+/// What of a provider's `compat` counts for decision models.
+const DECISION_COMPAT: [str; 2] = ["imageInput", "sendImageOptInHeader"]
+
+fn overrides_for(kind: str) -> str {
+    match kind {
+        "image" => "imageModelOverrides",
+        "classifier" => "classifierModelOverrides",
+        _ => "modelOverrides",
+    }
+}
+
+/// `an image`, `a classifier`.
+fn with_article(word: str) -> str {
+    if word.starts_with("image") { "an $word" } else { "a $word" }
+}
+
+/// Refuses an entry with an API of another kind of model, which could never work.
+fn check_kind(name: str, kind: str, api: str) fails { NoSuchModel } {
+    let real = if DECISION_APIS.to_vec().contains(api) { serum.ai.DECISIONS } else if PICTURE_APIS.to_vec().contains(api) { serum.ai.PICTURES } else if serum.ai.CHAT_APIS.contains(api) { "chat" } else { kind }
+    if real != kind {
+        let advice = if real == "chat" { "Remove \"type\" or set it to \"chat\"" } else { "Set \"type\": \"$real\"" }
+        fail NoSuchModel { message: "model $name: \"$api\" is ${with_article(real)} API. $advice." }
+    }
+}
+
+/// The entries of one provider for decision and image models. They need an API and an address of their own, unless they
+/// stand in for a model that has them.
+fn check_media(id: str, settings: std.json.Value) fails { NoSuchModel } {
+    for kind in [serum.ai.DECISIONS, serum.ai.PICTURES] {
+        // The id and the API of each model so far. Those of this file count as well.
+        let known = serum.ai.media_models().filter({ model => model.provider == id && model.kind == kind }).map { model => (model.id.clone(), model.api.clone()) }
+        for entry in entries_of(settings, kind) {
+            let name = serum.ai.field_text(entry, "id") ?? ""
+            let before = known.filter { one => one.0 == name }
+            let api = serum.ai.field_text(entry, "api") ?? if before.is_empty() { "" } else { before[0].1.clone() }
+            if api.is_empty() {
+                fail NoSuchModel { message: "model $name: no \"api\" specified. Set it on the $kind model." }
+            }
+            check_kind(name, kind, api)?
+            if own_or(entry, settings, "baseUrl").is_empty() && before.is_empty() {
+                fail NoSuchModel { message: "model $name: no \"baseUrl\" specified. Set it on the model or the provider." }
+            }
+            known = known.filter { one => one.0 != name }
+            known.push((name, api))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The models
+// ---------------------------------------------------------------------------
+
+fn member_of(value: std.json.Value, name: str) -> std.json.Value {
+    value.get(name) ?? std.json.Value.Null
+}
+
+/// `value` with the members of `over` in the place of its own.
+fn with_members(value: std.json.Value, over: std.json.Value) -> std.json.Value {
+    if value.is_null() {
+        return over.clone()
+    }
+    let out = value.clone()
+    for (name, member) in serum.ai.members_of(over) {
+        out = serum.mcp.with_member(out, name, .Some(member.clone()))
+    }
+    out
+}
+
+/// The same for a member that is an object itself, if `over` has it.
+fn with_merged(value: std.json.Value, over: std.json.Value, name: str) -> std.json.Value {
+    if over.get_view(name).is_none() {
+        return value.clone()
+    }
+    serum.mcp.with_member(value, name, .Some(with_members(member_of(value, name), member_of(over, name))))
+}
+
+/// What an address and `compat` of the whole provider change about a model it has (pi `applyModelsJson`).
+fn media_at(entry: std.json.Value, settings: std.json.Value) -> std.json.Value {
+    let out = entry.clone()
+    if serum.ai.field_text(settings, "baseUrl") is .Some(address) {
+        out = serum.mcp.with_member(out, "baseUrl", .Some(std.json.Value.Str { value: address }))
+    }
+    with_decision_compat(out, settings)
+}
+
+fn with_decision_compat(entry: std.json.Value, settings: std.json.Value) -> std.json.Value {
+    let out = entry.clone()
+    if serum.ai.field_text(entry, "type") == .Some(serum.ai.DECISIONS) {
+        for name in DECISION_COMPAT {
+            if member_of(settings, "compat").get_view(name) is .Some(value) {
+                out = serum.mcp.with_member(out, "compat", .Some(serum.mcp.with_member(member_of(out, "compat"), name, .Some(value.to_owned()))))
+            }
+        }
+    }
+    out
+}
+
+/// The model that an entry of `models` declares (pi `nonChatModelFromJson`). `known` is the one it stands in for.
+fn media_entry(provider: str, entry: std.json.Value, settings: std.json.Value, known: std.json.Value) -> std.json.Value {
+    let kind = serum.ai.field_text(entry, "type") ?? ""
+    let id = serum.ai.field_text(entry, "id") ?? ""
+    let base = own_or(entry, settings, "baseUrl")
+    let out = Obj {}
+    out.set("id", json_string(id))
+    out.set("name", json_string(serum.ai.field_text(entry, "name") ?? id))
+    out.set("provider", json_string(provider))
+    out.set("baseUrl", json_string(if base.is_empty() { serum.ai.field_text(known, "baseUrl") ?? "" } else { base }))
+    out.set("input", if entry.get_view("input") is .Some(given) { given.encode() } else { "[\"text\"]" })
+    if entry.get_view("inputLimits") is .Some(limits) { out.set("inputLimits", limits.encode()) }
+    out.set("cost", if entry.get_view("cost") is .Some(cost) { cost.encode() } else { "{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}" })
+    out.set("type", json_string(kind))
+    out.set("api", json_string(serum.ai.field_text(entry, "api") ?? (serum.ai.field_text(known, "api") ?? "")))
+    if kind == serum.ai.PICTURES {
+        out.set("output", if entry.get_view("output") is .Some(given) { given.encode() } else { "[\"image\"]" })
+    } else if entry.get_view("contextWindow") is .Some(tokens) {
+        out.set("contextWindow", tokens.encode())
+    }
+    let whole = with_decision_compat(std.json.Value.parse(out.text()) ?? std.json.Value.Null, settings)
+    if kind == serum.ai.DECISIONS { with_merged(whole, entry, "compat") } else { whole }
+}
+
+/// What an entry of `imageModelOverrides` or `classifierModelOverrides` changes.
+fn media_changed(entry: std.json.Value, change: std.json.Value) -> std.json.Value {
+    let out = entry.clone()
+    for name in ["name", "input", "output", "contextWindow"] {
+        if change.get_view(name) is .Some(value) {
+            out = serum.mcp.with_member(out, name, .Some(value.to_owned()))
+        }
+    }
+    out = with_merged(with_merged(out, change, "cost"), change, "compat")
+    let limits = member_of(change, "inputLimits")
+    if !limits.is_null() {
+        let before = member_of(out, "inputLimits")
+        let merged = with_members(before, limits)
+        if limits.get_view("images") is .Some(images) {
+            let (ours, theirs) = (member_of(before, "images"), images.to_owned())
+            let whole = with_members(ours, theirs)
+            if theirs.get_view("resize").is_some() {
+                whole = serum.mcp.with_member(whole, "resize", .Some(with_members(member_of(ours, "resize"), member_of(theirs, "resize"))))
+            }
+            merged = serum.mcp.with_member(merged, "images", .Some(whole))
+        }
+        out = serum.mcp.with_member(out, "inputLimits", .Some(merged))
+    }
+    out
+}
+
+/// Every decision and image model, with what the file changes and adds. Chat models aren't among them, and a model of
+/// another kind may have the same id. `found` are those that a server said it has.
+fn ModelsFile.media(file: ModelsFile, found: Vec<serum.ai.MediaModel> = []) -> Vec<serum.ai.MediaModel> {
+    let all: Vec<serum.ai.MediaModel> = []
+    let listed = serum.ai.media_models()
+    listed.append_cloned(found)
+    let ids: Vec<str> = []
+    for id in listed.map({ model => model.provider.clone() }) {
+        if !ids.contains(id) { ids.push(id.clone()) }
+    }
+    for id in file.ids() {
+        if !ids.contains(id) { ids.push(id.clone()) }
+    }
+    for id in ids {
+        let (settings, brought) = (file.written_for(id), file.brought_for(id))
+        let own: Vec<std.json.Value> = []
+        for model in listed {
+            if model.provider == id { own.push(if id == LLAMA { with_decision_compat(model.entry, settings) } else { media_at(model.entry, settings) }) }
+        }
+        for kind in [serum.ai.DECISIONS, serum.ai.PICTURES] {
+            for entry in entries_of(settings, kind) {
+                let at = media_place(own, kind, serum.ai.field_text(entry, "id") ?? "")
+                let made = media_entry(id, entry, settings, if at < own.len() { own[at].clone() } else { std.json.Value.Null })
+                if at < own.len() { own[at] = made } else { own.push(made) }
+            }
+        }
+        if brought.get_view("models").is_some() {
+            own = brought_media(id, brought, own)
+        } else if !brought.is_null() {
+            own = own.map { entry => media_at(entry, serum.mcp.with_member(brought, "compat", .None)) }
+        }
+        for kind in [serum.ai.DECISIONS, serum.ai.PICTURES] {
+            for (name, change) in serum.ai.members_of(member_of(settings, overrides_for(kind))) {
+                let at = media_place(own, kind, name)
+                if at < own.len() { own[at] = media_changed(own[at], change) }
+            }
+        }
+        for entry in own {
+            all.push(serum.ai.media_model(entry))
+        }
+    }
+    all
+}
+
+/// Those of `brought`, an extension's provider, in the place of `known`. One that doesn't say its API or address takes them
+/// from the model of its name, or else from another of its kind (pi `findModelDefaults`).
+fn brought_media(provider: str, brought: std.json.Value, known: Vec<std.json.Value>) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let settings = serum.mcp.with_member(brought, "compat", .None)
+    for kind in [serum.ai.DECISIONS, serum.ai.PICTURES] {
+        let same = known.filter { model => serum.ai.field_text(model, "type") == .Some(kind.clone()) }
+        for entry in entries_of(brought, kind) {
+            let named = media_place(same, kind, serum.ai.field_text(entry, "id") ?? "")
+            let by_api = same.find_index { model => serum.ai.field_text(model, "api") == serum.ai.field_text(entry, "api") }
+            let like = if named < same.len() { same[named].clone() } else { same.get_cloned(by_api ?? 0) ?? std.json.Value.Null }
+            out.push(media_entry(provider, entry, settings, like))
+        }
+    }
+    out
+}
+
+fn media_place(entries: Vec<std.json.Value>, kind: str, id: str) -> u64 {
+    for at in 0..entries.len() {
+        if serum.ai.field_text(entries[at], "type") == .Some(kind.clone()) && serum.ai.field_text(entries[at], "id") == .Some(id.clone()) {
+            return at
+        }
+    }
+    entries.len()
+}
+
+// ---------------------------------------------------------------------------
+// A call
+// ---------------------------------------------------------------------------
+
+/// Where the llama.cpp server with this model is: what `models.json` says, or else `LLAMA_BASE_URL`. Empty without one.
+fn ModelsFile.llama_address_of(file: ModelsFile, model: serum.ai.MediaModel) -> str needs { std.sys.Env } {
+    let written = file.address_of(model.provider, model.id, model.kind)
+    llama_address(if written.is_empty() { std.sys.Env.var("LLAMA_BASE_URL") ?? "" } else { written }) ?? ""
+}
+
+/// Whether `model`'s provider has what it needs. Nobody runs a command to find out.
+fn ModelsFile.is_ready_for(file: ModelsFile, model: serum.ai.MediaModel) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if model.provider == LLAMA {
+        return !file.llama_address_of(model).is_empty()
+    }
+    let stored = file.stored.of(model.provider)
+    // A ChatGPT plan has no models that decide.
+    if !stored.trouble.is_empty() || stored.is_account && model.provider == CHATGPT && model.kind == serum.ai.DECISIONS {
+        return false
+    }
+    for provider in serum.ai.providers() {
+        if provider.id == model.provider {
+            return !key_or_own(provider, file).key.is_empty()
+        }
+    }
+    can_fill(file.key_for(model.provider), stored.over(std.sys.Env.vars()))
+}
+
+/// How a request gets to a model that decides or draws.
+struct WayTo {
+    model: serum.ai.MediaModel,
+    filled: FilledSettings,
+    /// The address the user gave for it, or nothing.
+    given: str,
+}
+
+struct NoWay {
+    why: str,
+    stop: serum.ai.StopReason = serum.ai.StopReason.Error,
+}
+
+/// The address, key and headers of `model`, which must be one of [[ModelsFile.media]]. `for_all` leaves out the headers
+/// that are only for this one.
+fn ModelsFile.way_to(file: ModelsFile, model: serum.ai.MediaModel, for_all: bool, run: std.tasks.CancelToken) -> WayTo needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoWay } {
+    if !file.is_ready_for(model) {
+        fail NoWay { why: "Provider is not configured: ${model.provider}" }
+    }
+    let stored = file.stored.of(model.provider)
+    provide { std.sys.Env.Overlay(stored.patch()) } {
+        let there = model.clone()
+        let given = if model.provider == LLAMA { file.llama_address_of(model) } else { file.address_of(model.provider, model.id, model.kind) }
+        for provider in serum.ai.providers() {
+            if provider.id == model.provider {
+                there.base_url = serum.ai.filled_address(there.base_url, provider.settings.map { name => (name.clone(), std.sys.Env.var(name) ?? "") })
+            }
+        }
+        // The last look, whatever led to this address.
+        if model.provider == LLAMA {
+            if given.is_empty() || !is_under(there.base_url, given) {
+                fail NoWay { why: "${model.id} was on another llama.cpp server. Look up the models again." }
+            }
+        } else if !stored.may_go_to(there.base_url) {
+            fail NoWay { why: "The saved key of ${model.provider} was not meant for ${there.base_url}. Log in again with serum auth login ${model.provider}." }
+        }
+        let own = file.settings_for_id(model.provider, if for_all { "" } else { model.id }, model.kind, std.sys.Env.vars())
+        let usual = if !own.key.is_empty() { "" } else if model.provider == LLAMA { llama_key(there.base_url).key } else { provider_key(model.provider).key }
+        let filled = own.filled(usual, if for_all { [] } else { model.headers }, .Some(run)) catch {
+            serum.mcp.Unfilled { why } => fail NoWay { why, stop: if run.is_cancelled() { serum.ai.StopReason.Aborted } else { serum.ai.StopReason.Error } },
+        }
+        WayTo { model: there, filled, given }
+    }
+}
+
+/// Asks `model`, which must be one of [[ModelsFile.media]], with the key of its own provider. `options` has no key yet.
+fn ModelsFile.ask_media(file: ModelsFile, model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let images = (context.get("images") ?? std.json.Value.Null).len()
+    if model.kind == serum.ai.DECISIONS && images > 0 && !model.reads_images {
+        // It says so itself. No key is needed to find out.
+        return serum.ai.decide(model, context, options, run)
+    }
+    let way = file.way_to(model, false, run) catch {
+        NoWay { why, stop } => return serum.ai.MediaResult { stop, error: .Some(why) },
+    }
+    let (there, filled, given) = (way.model, way.filled, way.given)
+    provide { std.sys.Env.Overlay(file.stored.of(model.provider).patch()) } {
+        // Someone who writes down an address on their own network, or one without TLS, means it.
+        let is_own = !given.is_empty() && is_under(there.base_url, given)
+        let asked = serum.ai.MediaOptions {
+            api_key: filled.key,
+            headers: filled.headers,
+            allow_http: is_own && std.text.lower(given).starts_with("http://"),
+            allow_private_ips: is_own,
+            ..options.clone()
+        }
+        if model.kind == serum.ai.PICTURES { serum.ai.draw(there, context, asked, run) } else { serum.ai.decide(there, context, asked, run) }
+    }
+}

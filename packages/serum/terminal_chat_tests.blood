@@ -1,8 +1,60 @@
 /// Extensions in `serum chat`.
 namespace serum
 
-/// What the worker of a chat with `chat.ts` puts on the screen and, after that, writes to stderr.
-fn served(asked: Vec<ChatCommand>, came_from: Option<str>) -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+/// Has no network. Someone presses Ctrl+C as soon as a request goes out that can be stopped.
+layer serum.ai.Fetch.Interrupted(active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>): serum.ai.Fetch needs { std.tasks.Tasks } {
+    fn get(request: serum.ai.FetchRequest, cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        let _ = request
+        if cancel is .Some(token) {
+            cancel_chat(active)
+            let heard = token.wait_timeout(3_000_000_000)
+            return serum.ai.Fetched { failure: .Some(if heard { "stopped" } else { "not stopped" }) }
+        }
+        serum.ai.Fetched { failure: .Some("offline") }
+    }
+}
+
+test "terminal renderer worker sends an extension's tool lines back to the screen" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, serum.extensions.Engine.QuickJs, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/draws.ts"])
+        assert loaded.problems.is_empty()
+        loaded.extensions.session("{\"cwd\":\"/w\",\"mode\":\"tui\"}")
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let waker = wake.waker()
+        let events = std.sync.Channel.unbounded<ChatEvent>()
+        defer std.sync.Channel.release(move events)
+        let output = events.sink()
+        defer std.sync.Sink.release(move output)
+        let drawings = std.sync.Channel.unbounded<RenderJob>()
+        defer std.sync.Channel.release(move drawings)
+        let sink = drawings.sink()
+        defer std.sync.Sink.release(move sink)
+        let gone = std.tasks.CancelSource.new()
+        defer gone.close()
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        let asked = RenderJob {
+            version: 7, ids: ["c1"],
+            rows: [.Tool(serum.extensions.ToolRow { id: "c1", name: "both", args: std.json.Value.parse("{\"what\":\"a\"}")? })],
+            look: serum.extensions.Look { width: 60 },
+        }
+        scope {
+            let worker = fork { draw_for_chat(loaded.extensions, output, waker, drawings, gone.token(), over.token(), 1_000_000) }
+            let _ = sink.try_send(asked)
+            let event = events.recv_timeout(3_000_000_000)
+            gone.cancel()
+            worker.join_ok()
+            let .Ok(ChatEvent.Rendered { version, ids, rows }) = event else { fail std.Malformed { at: 0 } }
+            assert version == 7 && ids == ["c1"]
+            let .Tool { call, .. } = rows[0] else { fail std.Malformed { at: 0 } }
+            assert call.is_some()
+        }
+    }
+}
+
+/// What the worker of a chat with the extension `file` puts on the screen and, after that, writes to stderr.
+fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts", user: Option<Vec<Option<serum.extensions.Reply>>> = .None, look_ns: u64 = LOOK_NS, waits_for: str = "") -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
     let script = serum.ai.wire_script_turns([canned_text_turn()])
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
     let wake = terminal.WakeChannel.open()
@@ -14,29 +66,58 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>) -> (Vec<str>, str) ne
     let output = inbox.sink()
     let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
     let hurry = std.tasks.CancelSource.new()
+    let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
+    let drawings = std.sync.Channel.unbounded<RenderJob>()
+    defer std.sync.Channel.release(move drawings)
     for command in asked {
         let _ = prompt_sink.try_send(command.clone())
     }
     std.sync.Channel.close(prompts)
-    let after = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Config.Fixed(config), Show.Screen(output, waker) } {
+    let answers = replies.sink()
+    let script_of_user = user ?? []
+    let (after, events) = scope {
+    let person = fork { answer_all(inbox, answers, script_of_user, active) }
+    let after = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Interrupted(active), serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Models.None, Config.Fixed(config), Show.Screen(output, waker) } {
         try {
-            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/chat.ts"], mode: "tui" })?
-            serve_chat(mut talk, prompts, output, waker, active, came_from, hurry)
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], mode: "tui", dialogs: user.is_some() })?
+            provide { Wire.Once(waits_for) } { serve_chat(mut talk, prompts, output, waker, active, came_from, hurry, replies, drawings, look_ns) }
         } catch {
             _ => std.sys.Stdio.eprintln("no conversation"),
         }
         std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
     }
     std.sync.Channel.close(inbox)
+    (after, std.tasks.Task.join_ok(move person))
+    }
     let screen = ChatScreen { notice: STARTING }
     let shown: Vec<str> = []
-    loop {
-        let next = try { Option.Some(inbox.recv()?) } catch { std.sync.ChannelClosed => .None }
-        let .Some(event) = next else { break }
+    for event in events {
+        if event is .ModelFailed(why) {
+            shown.push(why.clone())
+        }
         if event is .Begun {
             shown.push("begun")
         }
-        let _ = show_tree_event(mut screen, event, active)
+        if event is .MaySwitch(path) {
+            shown.push("may switch $path")
+        }
+        if event is .Talk { event: TalkEvent.Trouble { message }, .. } {
+            let parts = message.split("): ")
+            shown.push(parts.pop() ?? "")
+        }
+        if event is .Extras(.Title(text)) {
+            shown.push("title: $text")
+        }
+        // Told only when the loop that passes things on is too slow to do it by itself.
+        if look_ns > LOOK_NS {
+            if event is .Extras(.PromptText(text)) { shown.push("text: $text") }
+            if event is .Extras(.Pasted(text)) { shown.push("paste: $text") }
+            if event is .Talk { event: .Settled { .. }, .. } { shown.push("settled") }
+        }
+        if event is .Stays(why) {
+            shown.push(why.clone())
+        }
+        if show_tree_event(mut screen, event.clone(), active) is .Quit && !(event is .MaySwitch(_)) && !shown.contains("quits") { shown.push("quits") }
     }
     for row in screen.transcript.rows {
         match row {
@@ -46,6 +127,15 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>) -> (Vec<str>, str) ne
             _ => (),
         }
     }
+    if !screen.extras.statuses.is_empty() {
+        shown.push("status: ${screen.extras.status_line(80)}")
+    }
+    for line in screen.extras.widget_rows(false, 80, 99) { shown.push("above: $line") }
+    for line in screen.extras.widget_rows(true, 80, 99) { shown.push("below: $line") }
+    if screen.extras.hides_working || screen.extras.working.is_some() { shown.push("working: ${screen.extras.working_line()}") }
+    if !screen.prompt.is_empty() { shown.push("prompt: ${screen.prompt.text()}") }
+    std.sync.Sink.release(move answers)
+    std.sync.Channel.release(move replies)
     std.tasks.CancelSource.close(move hurry)
     release_chat(active)
     std.sync.Shared.release_mutex_with(move active, |move source| {
@@ -57,6 +147,41 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>) -> (Vec<str>, str) ne
     std.sync.Channel.release(move prompts)
     std.sync.Shared.release_mutex(move script)
     (shown, after)
+}
+
+/// Gives the answers in `script`, one to each question; `None` leaves it unanswered. With no answer left, the run is
+/// stopped. Returns all that came, with what was asked as a line that says so.
+fn answer_all(inbox: std.sync.Channel<ChatEvent>, answers: std.sync.Sink<(str, serum.extensions.Reply)>, script: Vec<Option<serum.extensions.Reply>>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> Vec<ChatEvent> {
+    let events: Vec<ChatEvent> = []
+    let asked: Vec<str> = []
+    loop {
+        let next = try { Option.Some(inbox.recv()?) } catch { std.sync.ChannelClosed => .None }
+        let .Some(event) = next else { break }
+        if event is .Asked(question) {
+            let text = match question.ask {
+                .Choose { title, options } => "$title ${std.text.join(options, "/")}",
+                .Confirm { title, message } => "$title $message",
+                .Line { title, placeholder } => "$title $placeholder",
+                .Lines { title, text } => "$title ${text.replace("\n", "/")}",
+            }
+            events.push(ChatEvent.Printed("${question.extension} asks: ${text.trim()}"))
+            if asked.len() >= script.len() {
+                cancel_chat(active)
+            } else if script[asked.len()] is .Some(reply) {
+                let _ = answers.try_send(("999999", serum.extensions.Reply.Yes))
+                let _ = answers.try_send((question.id.clone(), reply.clone()))
+                let _ = answers.try_send((question.id.clone(), serum.extensions.Reply.Cancelled))
+            }
+            asked.push(question.id.clone())
+            continue
+        }
+        if event is .Withdrawn(id) {
+            events.push(ChatEvent.Printed(if asked.contains(id) { "withdrawn" } else { "withdrawn by mistake" }))
+            continue
+        }
+        events.push(event.clone())
+    }
+    events
 }
 
 fn user_text(user: serum.ai.UserMessage) -> str {
@@ -71,6 +196,42 @@ test "chat: an extension starts, its command runs, what it prints is in the conv
         let (shown, after) = served([ChatCommand.Begin, ChatCommand.Prompt("/hello you")], .None)
         std.test.assert_eq_str("shown", std.text.join(shown, "|"), "begun|start startup - tui|hello you|user: from the command|reply: Hi there!")
         std.test.assert_eq_str("after", after, "end quit -\n")
+    }
+}
+
+test "chat: an extension ends it, at once or when the answer is there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        for (asked, wanted) in [("/bye", "begun|quits|bye true"), ("last one", "begun|quits|user: last one|reply: Hi there!|turn end"), ("go", "begun|user: go|reply: Hi there!|turn end")] {
+            let (shown, after) = served([ChatCommand.Begin, ChatCommand.Prompt(asked.clone())], .None, "quits.ts")
+            std.test.assert_eq_str(asked, std.text.join(shown, "|"), wanted)
+            std.test.assert_eq_str("after", after, "end quit\n")
+        }
+    }
+}
+
+test "chat: an abort when nothing goes on leaves the next question alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, _) = served([ChatCommand.Prompt("/free")], .None, "stops.ts", .Some([.Some(serum.extensions.Reply.Yes)]))
+        assert std.text.join(shown, "|").contains("still there false true true")
+    }
+}
+
+test "chat: an extension doesn't end it before the answer is there" {
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    let screen = ChatScreen { editing: false }
+    assert !(show_tree_event(mut screen, .Extras(.Quit), active) is .Quit)
+    assert show_tree_event(mut screen, .Talk { event: TalkEvent.Settled { aborted: false }, at_ns: 0 }, active) is .Quit
+}
+
+test "chat: Ctrl+C stops loading the list of models" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        for (asked, wanted) in [(ChatCommand.SelectModel("other"), "Model selection cancelled"), (ChatCommand.CycleModel(false), "Model selection cancelled"), (ChatCommand.OpenScope, "Model scope cancelled")] {
+            let (shown, _) = served([asked.clone()], .None)
+            std.test.assert_eq_str("shown", std.text.join(shown, ", "), wanted)
+        }
     }
 }
 
@@ -99,7 +260,278 @@ test "chat: what went wrong while the extensions started stays in view, and a se
     screen.notice = STARTING
     let _ = show_tree_event(mut screen, .Begun, active)
     assert screen.editing && screen.notice.is_empty()
-    let _ = show_tree_event(mut screen, .Talk(TalkEvent.Trouble { message: "it broke" }), active)
+    let _ = show_tree_event(mut screen, .Talk { event: TalkEvent.Trouble { message: "it broke" }, at_ns: 0 }, active)
     let _ = show_tree_event(mut screen, .Begun, active)
     std.test.assert_eq_str("notice", screen.notice, "it broke")
+}
+
+test "chat: an extension can keep a session open, and one that fails can't" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, after) = served([ChatCommand.Switch("/s/stay"), ChatCommand.Switch("/s/boom"), ChatCommand.Switch("/s/go"), ChatCommand.Prompt("/call  a name ")], .None, "switching.ts")
+        std.test.assert_eq_str("shown", std.text.join(shown, "|"), "An extension keeps this conversation open|boom|may switch /s/boom|may switch /s/go|no names|asked resume /s/boom|asked resume /s/go|name a name")
+        std.test.assert_eq_str("after", after, "")
+        let (free, _) = served([ChatCommand.Switch("/s/stay")], .None)
+        std.test.assert_eq_str("nobody asked", std.text.join(free, "|"), "may switch /s/stay")
+    }
+}
+
+test "chat: the choice waits for the extensions, and the chat goes on or stays" {
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    defer std.sync.Sink.release(move sink)
+    defer std.sync.Channel.release(move prompts)
+    let screen = ChatScreen { editing: true, next_session: .Some("/s/next") }
+    assert ask_to_switch(mut screen, .Quit, sink, active) is .Redraw
+    assert !screen.editing && screen.next_session.is_none()
+    let .Switch(asked) = prompts.recv()? else { fail std.Malformed { at: 0 } }
+    assert asked == "/s/next"
+    assert show_tree_event(mut screen, .Stays("not now"), active) is .Redraw
+    assert screen.editing && screen.next_session.is_none() && screen.notice == "not now"
+    assert show_tree_event(mut screen, .MaySwitch("/s/next"), active) is .Quit
+    assert screen.next_session == Option.Some("/s/next")
+    assert ask_to_switch(mut ChatScreen {}, .Redraw, sink, active) is .Redraw
+}
+
+test "chat: extensions hear of a changed model and thinking level, and not of the same one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+        let script = serum.ai.wire_script_turns([canned_text_turn()])
+        defer std.sync.Shared.release_mutex(move script)
+        let log = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Fetch.Offline, serum.ai.Wire.Canned(script.share()), serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Models.None, Config.Fixed(config.clone()) } {
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/switching.ts"], mode: "tui" })?
+            let thinker = serum.ai.Model {
+                id: "thinker",
+                provider: "litellm",
+                api: "openai-completions",
+                base_url: "https://litellm.example.com",
+                abilities: serum.ai.Abilities { reasoning: .Some(true), images: .Some(true) },
+                cost: serum.ai.ModelCost { input: .Some(1.5) },
+                context_window: .Some(1000),
+                max_tokens: .Some(100),
+                thinking_level_map: [serum.ai.LevelWord { level: "max", word: .None }, serum.ai.LevelWord { level: "high", word: .Some("hard") }],
+                headers: [("x-secret", "hidden")],
+            }
+            provide { Show.Afterwards } {
+                let run = std.tasks.CancelSource.new()
+                defer { std.tasks.CancelSource.close(move run) }
+                let interrupt = Interrupt.watch(StopOn.Token { token: run.token() })?
+                for level in ["high", "high", "low"] {
+                    talk.change_model(RunModel { model: thinker.clone(), config: config.clone(), thinking: level.clone() }, mut interrupt) catch {
+                        serum.sessions.SessionError { message } => std.sys.Stdio.eprintln(message),
+                    }
+                }
+                talk.begin(.None, mut interrupt)
+                let _ = interrupt.close()?
+            }
+            std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+        }
+        let model = "{\"id\":\"thinker\",\"name\":\"thinker\",\"provider\":\"litellm\",\"baseUrl\":\"https://litellm.example.com\",\"input\":[\"text\",\"image\"],\"cost\":{\"input\":1.5,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"api\":\"openai-completions\",\"reasoning\":true,\"thinkingLevelMap\":{\"max\":null,\"high\":\"hard\"},\"contextWindow\":1000,\"maxTokens\":100}"
+        std.test.assert_eq_str("heard", log, "level off>high litellm/thinker high=high\nmodel test-model>thinker set litellm/thinker high=high\nlevel high>low litellm/thinker low=low\nstart litellm/thinker low=low $model\n")
+    }
+}
+
+/// What the chat shows when the user types `command` and answers like `user`.
+fn questioned(command: str, user: Vec<Option<serum.extensions.Reply>>) -> str needs { std.test.Asserts, serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+    let (shown, after) = served([ChatCommand.Prompt(command.clone())], .None, "asks.ts", .Some(user.clone()))
+    // The screen is gone by then, so nobody is asked.
+    std.test.assert_eq_str("after", after, "[\"end\",false]\nbye\n")
+    // Questions come another way than what is printed, so only the order within each is sure.
+    let asked = shown.filter { line => line == "withdrawn" || line.contains(" asks: ") }
+    let printed = shown.filter { line => line != "withdrawn" && !line.contains(" asks: ") }
+    "${std.text.join(asked, "|")}|${std.text.join(printed, "|")}"
+}
+
+test "questions: the answer comes back as pi gives it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let no = Option.Some(serum.extensions.Reply.Cancelled)
+        let choose = "asks asks: Which one? red/blue|"
+        std.test.assert_eq_str("chosen", questioned("/choose", [.Some(.Chosen("blue"))]), "$choose\"blue\"")
+        std.test.assert_eq_str("none chosen", questioned("/choose", [no.clone()]), "${choose}undefined")
+        let confirm = "asks asks: Delete it? This can't be undone.|"
+        std.test.assert_eq_str("yes", questioned("/confirm", [.Some(.Yes)]), "${confirm}true")
+        std.test.assert_eq_str("no", questioned("/confirm", [.Some(.No)]), "${confirm}false")
+        std.test.assert_eq_str("neither", questioned("/confirm", [no.clone()]), "${confirm}false")
+        let line = "asks asks: Your name? Ada|"
+        std.test.assert_eq_str("line", questioned("/line", [.Some(.Line("Grace \"G\""))]), "$line\"Grace \\\"G\\\"\"")
+        std.test.assert_eq_str("empty line", questioned("/line", [.Some(.Line(""))]), "$line\"\"")
+        std.test.assert_eq_str("no line", questioned("/line", [no.clone()]), "${line}undefined")
+        let lines = "asks asks: Edit it one/two|"
+        std.test.assert_eq_str("lines", questioned("/lines", [.Some(.Line("a\nb"))]), "$lines\"a\\nb\"")
+        std.test.assert_eq_str("no lines", questioned("/lines", [no.clone()]), "${lines}undefined")
+        std.test.assert_eq_str("two at once", questioned("/both", [.Some(.Chosen("1")), .Some(.Line("b"))]), "asks asks: First? 1|asks asks: Second?|[\"1\",\"b\"]")
+    }
+}
+
+test "questions: a time limit, the extension and the end of the run take them back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        std.test.assert_eq_str("time", questioned("/soon", [.None]), "asks asks: Quick?|withdrawn|false")
+        std.test.assert_eq_str("abort", questioned("/abort", [.None]), "asks asks: Still there?|withdrawn|undefined|undefined")
+        std.test.assert_eq_str("stopped", questioned("/both", [.None]), "asks asks: First? 1|asks asks: Second?|withdrawn|withdrawn|[null,null]")
+    }
+}
+
+test "questions: one can decide about /resume, and is taken back when the user stops that" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let ask: Vec<ChatCommand> = [ChatCommand.Switch("/s/ask")]
+        let (yes, _) = served(ask, .None, "asks.ts", .Some([.Some(.Yes)]))
+        std.test.assert_eq_str("yes", std.text.join(yes, "|"), "may switch /s/ask|asks asks: Leave?")
+        let (no, _) = served(ask, .None, "asks.ts", .Some([.Some(.No)]))
+        std.test.assert_eq_str("no", std.text.join(no, "|"), "An extension keeps this conversation open|asks asks: Leave?")
+        let (stopped, _) = served(ask, .None, "asks.ts", .Some([]))
+        std.test.assert_eq_str("stopped", std.text.join(stopped, "|"), "Cancelled|asks asks: Leave?|withdrawn")
+    }
+}
+
+test "questions: without a screen nobody is asked, and notices are shown in a chat" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, after) = served([ChatCommand.Prompt("/confirm"), ChatCommand.Prompt("/notices")], .None, "asks.ts")
+        std.test.assert_eq_str("shown", std.text.join(shown, "|"), "false|plain|Warning: careful|Error: broken")
+        std.test.assert_eq_str("after", after, "bye\n")
+    }
+}
+
+test "status: extensions keep texts at the bottom, by key, until they take them away" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, _) = served([ChatCommand.Prompt("/status")], .None, "asks.ts")
+        std.test.assert_eq_str("set", std.text.join(shown, "|"), "status: first two lines")
+        let (shown, _) = served([ChatCommand.Prompt("/status"), ChatCommand.Prompt("/status again")], .None, "asks.ts")
+        std.test.assert_eq_str("changed", std.text.join(shown, "|"), "status: changed two lines")
+    }
+}
+
+test "widgets: lines stay above and below the prompt, ten of each at most" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, _) = served([ChatCommand.Prompt("/widgets")], .None, "asks.ts")
+        let long: Vec<str> = []
+        for at in 0..10 { long.push("above: line $at") }
+        std.test.assert_eq_str("all", std.text.join(shown, "|"), "above: one|above:  |above: two|${std.text.join(long, "|")}|above: … (widget truncated)|below: below")
+        let (shown, _) = served([ChatCommand.Prompt("/widgets component")], .None, "asks.ts")
+        std.test.assert_eq_str("a component only takes the lines away", std.text.join(shown, "|"), "above: one|above:  |above: two|below: below")
+    }
+}
+
+test "extras: what a command put in the prompt is there before the user types again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, _) = served([ChatCommand.Begin, ChatCommand.Prompt("/prompt"), ChatCommand.Switch("/elsewhere")], .None, "asks.ts", .None, 1_500_000_000)
+        std.test.assert_eq_str("order", std.text.join(shown.slice(0, 7), "|"), "begun|title: my title|text: old|text: dear |paste: Ada\tL|settled|may switch /elsewhere")
+    }
+}
+
+test "extras: the title, the prompt and the words while it works" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, _) = served([ChatCommand.Prompt("/prompt")], .None, "asks.ts")
+        std.test.assert_eq_str("prompt", std.text.join(shown, "|"), "title: my title|working: Thinking hard · Esc or Ctrl+C to cancel · PgUp/PgDn|prompt: dear Ada    L")
+        let (shown, _) = served([ChatCommand.Prompt("/working hidden")], .None, "asks.ts")
+        std.test.assert_eq_str("hidden", std.text.join(shown, "|"), "working: ")
+        let (shown, _) = served([ChatCommand.Prompt("/working default")], .None, "asks.ts")
+        std.test.assert_eq_str("default", std.text.join(shown, "|"), "")
+    }
+}
+
+fn with_status(text: str) -> ScreenExtras {
+    let extras = ScreenExtras {}
+    extras.keep(.Status { key: "k", text: .Some(text.clone()) })
+    extras
+}
+
+test "status: one line that fits, without control characters" {
+    let line = with_status("a\tb\r\n  c\u{1b}[31m red").status_line(80)
+    assert line.starts_with("a b c") && !line.contains("\u{1b}")
+    std.test.assert_eq_str("fits", with_status("0123456789").status_line(10), "0123456789")
+    std.test.assert_eq_str("cut", with_status("0123456789").status_line(8), "0123456…")
+}
+
+fn drawn(mut screen: ChatScreen, rows: u16) -> str {
+    for at in 0..40 {
+        screen.transcript.rows.push(TranscriptRow.Note("row $at"))
+    }
+    let app = tui.TestApp<ChatEvent>.new(60, rows)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    app.text()
+}
+
+test "status: it is the last line, under a long conversation too" {
+    let screen = ChatScreen { editing: true, extras: with_status("all well") }
+    let text = drawn(mut screen, 14)
+    assert text.contains("row 39") && text.contains("Enter to send") && text.contains("Type a prompt")
+    assert text.trim().ends_with("all well")
+    // The conversation gives up a row for it, not the three of the prompt.
+    assert !text.contains("row 33") && text.contains("Type a prompt\n\n\n")
+}
+
+test "widgets: on both sides of the prompt, which keeps its rows however little room there is" {
+    for height in [14u16, 9].to_vec() {
+        let screen = ChatScreen { editing: true, extras: with_status("all well") }
+        screen.extras.keep(.Widget { key: "a", lines: .Some(["over 1", "over 2"].to_vec()), below: false })
+        screen.extras.keep(.Widget { key: "b", lines: .Some(["under"].to_vec()), below: true })
+        let text = drawn(mut screen, height)
+        if height == 14 {
+            assert text.contains("row 39\n over 1\n over 2\n Type a prompt\n\n\n under\n Enter to send") && !text.contains("row 36")
+        } else {
+            assert text.contains("over 1\n Type a prompt\n\n\n Enter to send") && !text.contains("row 39")
+        }
+        assert text.trim().ends_with("all well")
+    }
+}
+
+test "widgets: a question keeps the rows it needs" {
+    let plan: Vec<str> = []
+    for at in 0..8 { plan.push("plan $at") }
+    for (message, widgets) in [("short", 8u64), ("echo one; ".repeat(70), 0)].to_vec() {
+        let screen = ChatScreen { editing: true, extras: with_status("all well") }
+        screen.extras.keep(.Widget { key: "a", lines: .Some(plan.clone()), below: false })
+        screen.questions.ask(serum.extensions.Question { id: "1", extension: "gate", ask: .Confirm { title: "Really?", message: "${message}rm -rf THE-END" } })
+        let first = drawn(mut screen, 18)
+        let seen: u64 = 0
+        for line in plan { if first.contains(line) { seen += 1 } }
+        assert seen == widgets && first.trim().ends_with("all well")
+        let yes = terminal.Event.Key { code: 'y', mods: 0, kind: terminal.KEY_PRESS }
+        let last = first
+        for _ in 0..9 {
+            if question_key(mut screen.questions, yes, []) is .Some(_) { break }
+            last = drawn(mut screen, 18)
+        }
+        // What was on the screen when Yes counted.
+        assert screen.questions.waiting.is_empty() && last.contains("THE-END") && last.contains("› ")
+    }
+}
+
+test "widgets: the words of an extension while it works" {
+    let screen = ChatScreen {}
+    screen.extras.keep(.Working(.Some("Thinking\nhard")))
+    assert drawn(mut screen, 14).contains("Thinking hard · Esc")
+    screen.extras.keep(.WorkingVisible(false))
+    assert !drawn(mut screen, 14).contains("Esc or")
+}
+
+fn pressed(code: u32, mods: u8 = 0) -> terminal.Event { terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS } }
+
+test "several lines are edited from what the extension gave, and the next question starts fresh" {
+    let screen = ChatScreen { editing: true, extras: with_status("all well") }
+    screen.prompt.set_text("draft stays here")
+    screen.questions.ask(serum.extensions.Question { id: "first", extension: "gate", ask: .Confirm { title: "Edit?", message: "" } })
+    screen.questions.ask(serum.extensions.Question { id: "plan", extension: "plan", ask: .Lines { title: "Refine the plan:", text: "1. look\n2. fix" } })
+    screen.questions.ask(serum.extensions.Question { id: "name", extension: "plan", ask: .Line { title: "Name?", placeholder: "" } })
+    assert question_key(mut screen.questions, pressed('y'), []) is .Some(("first", .Yes))
+    let app = tui.TestApp.new<ChatEvent>(60, 14)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    std.test.assert_msg(app.contains("Refine the plan:\n 1. look\n 2. fix") && app.contains("Alt+Enter for newline"), app.text())
+    assert app.text().trim().ends_with("all well")
+    assert question_key(mut screen.questions, pressed(terminal.KEY_ENTER, terminal.MOD_ALT), []).is_none()
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: 9 } }
+    assert question_key(mut screen.questions, paste, std.bytes.of_str("3. \ttest\\").view_of()).is_none()
+    // The backslash before Enter becomes a new line, and the last one goes.
+    assert question_key(mut screen.questions, pressed(terminal.KEY_ENTER), []).is_none()
+    let answer = question_key(mut screen.questions, pressed(terminal.KEY_ENTER), [])
+    std.test.assert_msg(answer is .Some(("plan", .Line("1. look\n2. fix\n3.     test"))), std.text.show(answer.is_some()))
+    assert screen.questions.line.is_empty()
+    // One that nobody was asked before.
+    screen.questions.withdraw("name")
+    screen.questions.ask(serum.extensions.Question { id: "again", extension: "plan", ask: .Lines { title: "Again:", text: "3. rest" } })
+    std.test.assert_eq_str("first in line", screen.questions.line.text(), "3. rest")
+    std.test.assert_eq_str("draft", screen.prompt.text(), "draft stays here")
 }

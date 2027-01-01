@@ -72,11 +72,22 @@ pub struct RequestOptions {
     pub session_id: Option<str> = Option.None,
     /// Nothing will follow this request, so the provider needn't keep it (pi `cacheRetention: "none"`).
     pub one_off: bool = false,
+    /// Ask the provider to keep its cache for as long as it can (pi `cacheRetention: "long"`).
+    pub long_cache: bool = false,
     /// Token ceiling; `0` leaves the field out (pi only sends it when `options.maxTokens` is set).
     pub max_tokens: u64 = 0,
     pub temperature: Option<f64> = Option.None,
+    /// Fields for the body over the model's own, for the APIs of OpenAI's kind (pi `samplingParams`).
+    pub sampling: Vec<(str, std.json.Value)> = [],
+    /// Whether the model may, must or must not call a tool, or which one, as its API says it (pi `toolChoice`).
+    pub tool_choice: Option<std.json.Value> = Option.None,
     /// pi `reasoningEffort`: a level the model takes ([`clamp_thinking_level`]), or `None` for off.
     pub reasoning_effort: Option<str> = Option.None,
+    pub thinking_budgets: ThinkingBudgets = ThinkingBudgets {},
+    /// Send tools that only prefer to be strict as they are: this session's were refused.
+    pub loose_tools: bool = false,
+    /// Where the session's thread is, if you keep that from [`AssistantMessage.thread`] for the next request. Only Anthropic has them.
+    pub thread: Option<Thread> = Option.None,
     /// The run's cancellation flag (pi `signal`).
     pub signal: Option<std.tasks.CancelToken> = Option.None,
     /// Permit a cleartext `http://` gateway (fail-closed by default).
@@ -271,9 +282,12 @@ fn tool_call_blocks(blocks: Vec<AssistantContent>) -> Vec<AssistantContent> {
     out
 }
 
-fn assistant_tool_call_json(block: AssistantContent) -> str {
+fn assistant_tool_call_json(block: AssistantContent, grammars: Vec<(str, str)>) -> str {
     match block {
         AssistantContent.ToolCall { id, name, arguments, .. } => {
+            if grammar_input(grammars, name, arguments) is .Some(input) {
+                return "{\"id\":${litellm_json_string(id)},\"type\":\"custom\",\"custom\":{\"name\":${litellm_json_string(name)},\"input\":${litellm_json_string(input)}}}"
+            }
             let function = ObjBuilder {}
             function.set("name", litellm_json_string(name))
             // pi sends the arguments object as a JSON *string* (`JSON.stringify(tc.arguments)`).
@@ -380,6 +394,7 @@ fn assistant_message_json(
     assistant: AssistantMessage,
     model: Model,
     compat: Compat,
+    grammars: Vec<(str, str)>,
 ) -> Option<str> {
     let text = text_blocks_text(assistant.content.clone())
     let thinking = thinking_blocks(assistant.content.clone())
@@ -432,7 +447,7 @@ fn assistant_message_json(
     if calls.len() > 0 {
         let entries: Vec<str> = Vec.new()
         for call in calls {
-            entries.push(assistant_tool_call_json(call.clone()))
+            entries.push(assistant_tool_call_json(call, grammars))
         }
         builder.set("tool_calls", litellm_json_array(entries))
     }
@@ -479,7 +494,7 @@ fn adds_tools_in_messages(compat: Compat) -> bool {
 }
 
 /// Convert the transcript into `/chat/completions` message objects (pi `convertMessages`).
-pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat) -> Vec<str> {
+pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat, loose: bool = false) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     let instruction_role = if model.abilities.reasoning == Option.Some(true) && compat.supports_developer_role {
         "developer"
@@ -487,6 +502,7 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
         "system"
     }
     let last_role: str = ""
+    let grammars = grammar_arguments(model, context.messages)
     let pending_images: Vec<str> = Vec.new()
     let sent = if compat.supports_later_system_messages {
         context.messages.clone()
@@ -559,7 +575,7 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
                         if systems >= covered && !system.tools_added.is_empty() {
                             let entry = ObjBuilder {}
                             entry.set("role", litellm_json_string("system"))
-                            entry.set("tools", litellm_json_array(convert_tools(system.tools_added, compat)))
+                            entry.set("tools", litellm_json_array(convert_tools(system.tools_added, compat, loose)))
                             out.push(entry.text())
                         }
                         systems += 1
@@ -589,7 +605,7 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
                         }
                     }
                     Message.Assistant(assistant) => {
-                        if assistant_message_json(assistant, model, compat) is .Some(text) {
+                        if assistant_message_json(assistant, model, compat, grammars) is .Some(text) {
                             out.push(text)
                             last_role = "assistant"
                         }
@@ -623,15 +639,21 @@ pub fn convert_messages(model: Model, context: TranscriptContext, compat: Compat
 }
 
 /// Convert declared tools into `/chat/completions` tool objects (pi `convertTools`).
-pub fn convert_tools(tools: Vec<Tool>, compat: Compat) -> Vec<str> {
+pub fn convert_tools(tools: Vec<Tool>, compat: Compat, loose: bool = false) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for tool in tools {
+        if (sent_grammar(tool, compat.grammar_tools) ?? Option.None) is .Some(grammar) {
+            let format = "{\"type\":\"grammar\",\"grammar\":{\"syntax\":\"${grammar.syntax}\",\"definition\":${litellm_json_string(grammar.definition)}}}"
+            out.push("{\"type\":\"custom\",\"custom\":{\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"format\":$format}}")
+            continue
+        }
         let function = ObjBuilder {}
         function.set("name", litellm_json_string(tool.name.clone()))
         function.set("description", litellm_json_string(tool.description.clone()))
-        function.set("parameters", tool.parameters.encode())
+        let as_sent = tool_as_sent(tool, compat.supports_strict_mode, false, loose)
+        function.set("parameters", as_sent.schema.encode())
         if compat.supports_strict_mode {
-            function.set("strict", "false")
+            function.set("strict", if as_sent.strict { "true" } else { "false" })
         }
         let entry = ObjBuilder {}
         entry.set("type", litellm_json_string("function"))
@@ -642,21 +664,21 @@ pub fn convert_tools(tools: Vec<Tool>, compat: Compat) -> Vec<str> {
 }
 
 /// Marks the prompt, and the newest message that has text (pi `applyAnthropicCacheControl`).
-fn with_cache_marks(messages: Vec<str>) -> Vec<str> {
+fn with_cache_marks(messages: Vec<str>, mark: str) -> Vec<str> {
     let out = messages.clone()
     let prompt = false
     for at in 0..out.len() {
         let role = role_of(out[at])
         if !prompt && (role == "system" || role == "developer") {
             prompt = true
-            if with_marked_text(out[at]) is .Some(marked) {
+            if with_marked_text(out[at], mark) is .Some(marked) {
                 out[at] = marked
             }
         }
     }
     for back in 1..=out.len() {
         let at = out.len() - back
-        if ["user", "assistant", "tool"].to_vec().contains(role_of(out[at])) && with_marked_text(out[at]) is .Some(marked) {
+        if ["user", "assistant", "tool"].to_vec().contains(role_of(out[at])) && with_marked_text(out[at], mark) is .Some(marked) {
             out[at] = marked
             break
         }
@@ -672,7 +694,7 @@ fn role_of(message: str) -> str {
 }
 
 /// The message with a mark on its last text, or `None` when it has none.
-fn with_marked_text(message: str) -> Option<str> {
+fn with_marked_text(message: str, mark: str) -> Option<str> {
     let value = match litellm_parse_json(message) {
         .Ok(value) => value,
         .Err(_) => return Option.None,
@@ -683,7 +705,7 @@ fn with_marked_text(message: str) -> Option<str> {
         if text.is_empty() {
             return Option.None
         }
-        parts.push(with_cache_mark(text_part(text), true))
+        parts.push(with_cache_mark(text_part(text), mark))
     } else {
         let marked = false
         for part in litellm_list_items(content) {
@@ -692,7 +714,7 @@ fn with_marked_text(message: str) -> Option<str> {
         for back in 1..=parts.len() {
             let at = parts.len() - back
             if parts[at].starts_with("{\"type\":\"text\"") {
-                parts[at] = with_cache_mark(parts[at], true)
+                parts[at] = with_cache_mark(parts[at], mark)
                 marked = true
                 break
             }
@@ -719,12 +741,22 @@ pub fn build_request_body(
     let entries: Vec<str> = Vec.new()
     entries.push(litellm_field("model", litellm_json_string(model.deployment ?? model.id)))
     let marked = compat.cache_marks && !options.one_off
-    let messages = convert_messages(model.clone(), context.clone(), compat.clone())
-    entries.push(litellm_field("messages", litellm_json_array(if marked { with_cache_marks(messages) } else { messages })))
+    let long = options.wants_long_cache() && compat.long_cache
+    let mark = cache_mark(long)
+    let messages = convert_messages(model.clone(), context.clone(), compat.clone(), options.loose_tools)
+    entries.push(litellm_field("messages", litellm_json_array(if marked { with_cache_marks(messages, mark) } else { messages })))
     entries.push(litellm_field("stream", "true"))
-    if model.base_url.contains("api.openai.com") && options.session() is .Some(session) {
+    let keyed = match compat.cache_key {
+        .Always => true,
+        .Never => false,
+        .WhenKnown => long || model.base_url.contains("api.openai.com"),
+    }
+    if keyed && options.session() is .Some(session) {
         // Requests with the same key go where the last one's cache is.
         entries.push(litellm_field("prompt_cache_key", litellm_json_string(first_chars(session, 64))))
+    }
+    if long {
+        entries.push(litellm_field("prompt_cache_retention", "\"24h\""))
     }
     // Cost tracking on the streaming path depends on this (parity/gateway.md).
     if compat.supports_usage_in_streaming {
@@ -751,9 +783,11 @@ pub fn build_request_body(
     }
     let tools = request_tools(context.messages, adds_tools_in_messages(compat)).listed
     if tools.len() > 0 {
-        let written = convert_tools(tools, compat.clone())
+        let written = convert_tools(tools, compat.clone(), options.loose_tools)
         let last = written.len() - 1
-        written[last] = with_cache_mark(written[last], marked)
+        if marked {
+            written[last] = with_cache_mark(written[last], mark)
+        }
         entries.push(litellm_field("tools", litellm_json_array(written)))
         if compat.zai_tool_stream {
             entries.push(litellm_field("tool_stream", "true"))
@@ -763,11 +797,29 @@ pub fn build_request_body(
             entries.push(litellm_field("tools", "[]"))
         }
     }
+    if options.chosen() is .Some(choice) {
+        entries.push(litellm_field("tool_choice", choice.encode()))
+    }
     let room: Option<u64> = if ceiling > 0 { Option.Some(ceiling) } else { Option.None }
-    for field in thinking_fields(model, options.reasoning_effort, compat, room) {
+    for field in thinking_fields(model, options.reasoning_effort, compat, room, options.thinking_budgets) {
         entries.push(field.clone())
     }
-    litellm_json_object(entries)
+    if compat.vllm_priority is .Some(priority) {
+        entries.push(litellm_field("priority", priority.encode()))
+    }
+    if compat.openrouter_routing is .Some(wishes) {
+        entries.push(litellm_field("provider", json_object_of(wishes)))
+    }
+    if compat.vercel_routing is .Some(wishes) {
+        // The gateway has a place for more than these two. Pi sends no more.
+        let known = wishes.filter { wish => wish.0 == "only" || wish.0 == "order" }
+        known.sort_by { a, b => a.0.cmp(b.0) }
+        if !known.is_empty() {
+            entries.push(litellm_field("providerOptions", "{\"gateway\":${json_object_of(known)}}"))
+        }
+    }
+    // Last, so they go over the fields above.
+    litellm_json_object(with_sampling(entries, model, options))
 }
 
 // ---------------------------------------------------------------------------
@@ -874,9 +926,15 @@ struct Block {
     args_text: str = "",
     args: std.json.Value = std.json.Value.Null,
     args_error: Option<str> = Option.None,
+    family: Option<str> = Option.None,
     stream_index: Option<u64> = Option.None,
     /// Whether a tool call's arguments are all there. For Mistral, whether words are.
     complete: bool = false,
+    /// The argument that the text of a call to a tool with a grammar is, and whether that text has ended.
+    argument: str = "",
+    input_ended: bool = false,
+    /// The start of the arguments, which goes out with what comes next.
+    unsent: str = "",
 }
 
 fn block_content(block: Block) -> AssistantContent {
@@ -896,6 +954,7 @@ fn block_content(block: Block) -> AssistantContent {
         arguments: block.args.clone(),
         arguments_error: block.args_error.clone(),
         signature: block.signature.clone(),
+        family: block.family.clone(),
     }
 }
 
@@ -929,6 +988,12 @@ struct StreamState {
     reasoning_name: str = "",
     /// OpenRouter: why the provider behind it stopped, in its own word.
     native_reason: str = "",
+    diagnostics: Vec<Diagnostic> = [],
+    /// The tools with a grammar, each with the argument that its text is.
+    grammars: Vec<(str, str)> = [],
+    sent_effort: Option<str> = Option.None,
+    /// What Anthropic says it changed in the conversation.
+    input_changes: Vec<std.json.Value> = [],
     /// Set when a chunk could not be parsed; the stream then ends with an error event.
     failure: Option<str> = Option.None,
 }
@@ -962,6 +1027,8 @@ fn StreamState.partial(state: StreamState) -> AssistantMessage {
         error_message: state.error_message.clone(),
         raw_stop_reason: state.raw_stop_reason.clone(),
         timestamp: state.timestamp,
+        diagnostics: state.diagnostics.clone(),
+        sent_effort: state.sent_effort.clone(),
     }
 }
 
@@ -1113,17 +1180,29 @@ fn StreamState.push_tool_call_delta(mut state: StreamState, tool_call: std.json.
     let stream_index = litellm_u64_field_opt(tool_call.clone(), "index")
     let id = litellm_string_field(tool_call.clone(), "id")
     let function = litellm_json_field(tool_call.clone(), "function")
-    let name = match function.clone() {
+    // A tool with a grammar gets text.
+    let custom: Option<std.json.Value> = if function.is_none() { litellm_json_field(tool_call, "custom") } else { Option.None }
+    let name = match if function.is_some() { function.clone() } else { custom.clone() } {
         .Some(value) => litellm_string_field(value.clone(), "name"),
         .None => "",
     }
     // pi pushes a `toolcall_delta` for every tool-call delta, even one without arguments.
-    let delta = match function {
-        .Some(value) => litellm_string_field(value, "arguments"),
-        .None => "",
-    }
     let (index, identity) = state.ensure_tool_call_block(stream_index, id, name)
-    state.blocks[index].args_text.push(delta)
+    if custom.is_some() && state.blocks[index].argument.is_empty() {
+        let argument = state.text_argument(state.blocks[index].name)
+        state.blocks[index].args = object_of([(argument.clone(), std.json.Value.Str { value: "" })])
+        state.blocks[index].argument = argument
+    }
+    let is_text = !state.blocks[index].argument.is_empty()
+    let delta = match function {
+        .Some(value) if !is_text => litellm_string_field(value, "arguments"),
+        _ => "",
+    }
+    if custom is .Some(call) {
+        delta = state.grow_input(index, litellm_string_field(call, "input"))
+    } else {
+        state.blocks[index].args_text.push(delta)
+    }
     state.events.push(AssistantEvent.ToolcallDelta { content_index: index, delta, identity })
 }
 
@@ -1270,6 +1349,11 @@ fn StreamState.finish_block(mut state: StreamState, index: u64) {
     if block.kind == "thinking" {
         state.events.push(AssistantEvent.ThinkingEnd { content_index: index, content: block.text, signature: block.signature })
         return
+    }
+    if !block.argument.is_empty() && !block.input_ended {
+        let rest = state.end_input(index, Option.None)
+        state.events.push(AssistantEvent.ToolcallDelta { content_index: index, delta: rest, identity: Option.None })
+        block = state.blocks[index].clone()
     }
     let parsed = parse_tool_call_arguments(Option.Some(block.args_text.clone()))
     let updated = Block { args: parsed.arguments, args_error: parsed.arguments_error, complete: true, ..block }
@@ -1422,6 +1506,19 @@ fn RequestOptions.session(options: RequestOptions) -> Option<str> {
     if options.one_off { Option.None } else { options.session_id.clone() }
 }
 
+/// The tool choice, when there is one.
+fn RequestOptions.chosen(options: RequestOptions) -> Option<std.json.Value> {
+    let given = options.tool_choice
+    if given is .Some(choice) {
+        if choice.is_null() || choice.as_str() == .Some("") { return Option.None }
+    }
+    given.clone()
+}
+
+fn RequestOptions.wants_long_cache(options: RequestOptions) -> bool {
+    options.long_cache && !options.one_off
+}
+
 fn RequestOptions.is_cancelled(options: RequestOptions) -> bool needs { std.tasks.Tasks } {
     match options.signal {
         .Some(token) => token.is_cancelled(),
@@ -1470,13 +1567,14 @@ pub fn stream_completions(
         model: model.id.clone(),
         request_model: model.clone(),
         timestamp: std.time.wall_ns() / 1_000_000,
+        grammars: grammar_arguments(model, context.messages),
     })
 
-    let outcome = if options.is_cancelled() { WireOutcome {} } else { Wire.send(request, |head: WireHead| {
-            for one in state.with_mutex({ current => current.answered(head) }) {
-                let _ = events.try_send(one.clone())
-            }
-        }, |event: http.SseEvent| -> bool {
+    let outcome = if options.is_cancelled() { WireOutcome {} } else { Wire.send(request, options.signal, |head: WireHead| {
+        for one in state.with_mutex({ current => current.answered(head) }) {
+            let _ = events.try_send(one.clone())
+        }
+    }, |event: http.SseEvent| -> bool {
         let produced = state.with_mutex { current => current.push_chunk(event.data.clone()) }
         for produced_event in produced.events {
             let _ = events.try_send(produced_event.clone())

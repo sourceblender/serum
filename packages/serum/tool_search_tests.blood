@@ -1,0 +1,218 @@
+/// Tools that come in the middle of a reply, in whole conversations.
+namespace serum
+
+/// A reply that makes these calls: the names of the tools, and their arguments.
+fn calling(calls: Vec<(str, str)>) -> Vec<str> {
+    let made: Vec<str> = []
+    for (tool, arguments) in calls {
+        made.push("{\"index\":${made.len()},\"id\":\"c${made.len()}\",\"type\":\"function\",\"function\":{\"name\":\"$tool\",\"arguments\":${json_string(arguments)}}}")
+    }
+    let finish = "{\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
+    [sse(chunk_with_delta("c", "m", "{\"tool_calls\":[${std.text.join(made, ",")}]}")), sse(finish), sse("[DONE]")]
+}
+
+const DEFERRED: str = "\"exposure\":\"deferred\",\"description\":\"The handbook\""
+
+struct Searched {
+    /// The MCP tools of each request, without `mcp__docs__`.
+    offered: Vec<str>,
+    /// What the model was told last in each request. Empty for a prompt.
+    told: Vec<str>,
+    shown: str,
+    sent: Vec<serum.ai.WireRequest>,
+}
+
+/// Sends a prompt that `stop` ends.
+fn Talk.submit_until(mut t: Talk, typed: str, stop: std.tasks.CancelToken) needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError } {
+    let interrupt = Interrupt.watch(StopOn.Token { token: stop })?
+    t.submit(typed, mut interrupt)
+    let _ = interrupt.close()?
+}
+
+/// A conversation with one server. A step is a prompt, `resume` for leaving and coming back, `back` for going to where
+/// the conversation began, or `stop`, a prompt that is stopped as soon as `~/marker` is there.
+/// `argument` is what the server calls the argument of `add`, and `settings` is the user's file. With `shares` it's the
+/// server with pages of `mcp_resources_tests.blood`.
+fn searching(steps: Vec<str>, turns: Vec<Vec<str>>, sleeps: str = "0", more: str = DEFERRED, selection: ToolSelection = ToolSelection {}, waits_ms: u64 = 5_000, extensions: Vec<str> = [], argument: str = "a", settings: str = "{}", shares: bool = false, script_waits_ms: u64 = 60_000) -> Searched needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    let home = std.r#test.TempDir.with_prefix("serum-search")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    let log = std.path.join(home.path(), "log")
+    let marker = std.path.join(home.path(), "marker")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(std.path.join(folder, "mcp.json"), "{\"mcpServers\":{\"docs\":${(if shares { shelf_entry(log, sleeps, more) } else { docs_entry(log, sleeps, more) }).replace("\\\"a\\\":{", "\\\"$argument\\\":{")}}}")?
+    std.sys.write_text(std.path.join(folder, "settings.json"), settings)?
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    let script = serum.ai.wire_script_turns(turns.clone())
+    defer std.sync.Shared.release_mutex(move script)
+    let lines = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move lines)
+    provide {
+        std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline,
+        serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(small_config()),
+    } {
+        let visits: Vec<Vec<str>> = [[]]
+        for step in steps {
+            if step == "resume" { visits.push([]) } else { visits[visits.len() - 1].push(step.clone()) }
+        }
+        for at in 0..visits.len() {
+            let stop = std.tasks.CancelSource.new()
+            defer stop.close()
+            let hasty = std.tasks.CancelSource.new()
+            defer hasty.close()
+            let over = std.tasks.CancelSource.new()
+            defer over.close()
+            let asked = SessionAsk { folder: .Some(std.path.join(home.path(), "sessions")), continue_last: at > 0 }
+            provide { Show.Noted(lines, stop) } {
+                let talk = open_talk(RunOptions { overrides: small_config(), session: asked, extensions: extensions.clone(), tool_selection: selection.clone() })?
+                talk.servers.wait_ms = waits_ms
+                talk.servers.script_wait_ms = script_waits_ms
+                let (gone, theirs) = (over.token(), talk.extensions.clone())
+                provide { serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.None } {
+                    scope {
+                        let interrupt = Interrupt.watch(StopOn.Token { token: stop.token() })?
+                        let connecting = fork { serum.mcp.Fleet.connect(.None) }
+                        let stopping = fork {
+                            while !over.is_cancelled() && !(std.sys.Fs.exists(marker) ?? false) {
+                                std.sys.Clock.sleep(std.time.millis(10))
+                            }
+                            hasty.cancel()
+                        }
+                        let going = fork { theirs.keep_going(gone) }
+                        talk.start()
+                        for step in visits[at] {
+                            if step == "back" || step == "back two" {
+                                let asks = talk.record.session.branch_of(talk.record.session.leaf).filter { entry => entry.kind == "message" && entry.value.encode().contains("\"role\":\"user\"") }
+                                let to = if step == "back" { 0u64 } else { asks.len() - 2 }
+                                let _: Option<Moved> = try talk.go_to(asks[to].id, Leaving {}, mut interrupt)
+                            } else if step == "begin" {
+                                talk.begin(.None, mut interrupt)
+                            } else if step == "other model" {
+                                let next = serum.ai.Model { id: "other", name: "Other", ..talk.model.clone() }
+                                let _ = try talk.change_model(RunModel { model: next, config: talk.base_config.clone() }, mut interrupt)
+                            } else if step == "stop" {
+                                let _ = try talk.submit_until(step, hasty.token())
+                            } else {
+                                talk.submit(step, mut interrupt)
+                            }
+                        }
+                        over.cancel()
+                        stopping.join_ok()
+                        going.join_ok()
+                        connecting.join_ok()
+                        let _ = interrupt.close()?
+                    }
+                }
+            }
+        }
+    }
+    let sent = script.with_mutex { state => state.requests.clone() }
+    let offered: Vec<str> = []
+    let told: Vec<str> = []
+    for request in sent {
+        offered.push(std.text.join(tools_sent(request).split(" ").filter({ name => name.starts_with("mcp__docs__") || name == CODEMODE || name == TOOL_SEARCH }).map({ name => name.replace("mcp__docs__", "") }), " "))
+        let messages = list_items(field_value(json(request.body), "messages"))
+        told.push(field_str(messages[messages.len() - 1], "content"))
+    }
+    Searched { offered, told, shown: std.text.join(lines.with_mutex({ all => all.clone() }), ", "), sent }
+}
+
+test "tool search: what it finds can be called next, also after leaving, and not where it wasn't found yet" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let find = calling([("tool_search", "{\"query\":\"adds\",\"limit\":1}")])
+        let add = calling([("mcp__docs__add", "{\"a\":1}")])
+        // The server takes its time: the search waits for it, and so does the first prompt after coming back.
+        let r = searching(["one", "resume", "two", "back", "three"], [find, add.clone(), canned_text_turn(), add.clone(), canned_text_turn(), add, canned_text_turn()], "0.5")?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "tool_search|tool_search add|tool_search add|tool_search add|tool_search add|tool_search|tool_search")
+        std.test.assert_eq_str("told", std.text.join(r.told, "|"), "|Loaded 1 tool. They are available from your next call:\n- mcp__docs__add: Adds|forty-two||forty-two||Tool mcp__docs__add not found")
+        assert r.sent[0].body.contains("<mcp_servers>\\nMCP servers whose tools are not declared to you. Load the tools of `tool_search` servers with `tool_search`.\\n- mcp__docs (tool_search): The handbook\\n</mcp_servers>")
+    }
+}
+
+test "tool search: it says what is wrong with a question, and finds a tool once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let turns: Vec<Vec<str>> = []
+        for asked in ["{\"query\":\" \"}", "{\"query\":\"adds\",\"limit\":0}", "{\"query\":\"adds\",\"limit\":1.5}", "{\"query\":\"zebra\"}", "{\"query\":\"adds\",\"limit\":1}", "{\"query\":\"adds\",\"limit\":1}"] {
+            turns.push(calling([("tool_search", asked.clone())]))
+        }
+        turns.push(canned_text_turn())
+        let r = searching(["go"], turns)?
+        let none = "No matching tools found."
+        let odd = "limit must be a positive integer"
+        std.test.assert_eq_str("told", std.text.join(r.told.slice(1, r.told.len()), "|"), "query must not be empty|$odd|$odd|$none|Loaded 1 tool. They are available from your next call:\n- mcp__docs__add: Adds|$none")
+    }
+}
+
+test "tool search: next to codemode, a call that comes too early is told what to do" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let wait = calling([("bash", "{\"command\":\"sleep 1\"}")])
+        // Calls that run side by side are looked up before the search is done.
+        let both = calling([("tool_search", "{\"query\":\"adds\",\"limit\":1}"), ("mcp__docs__add", "{}")])
+        // With `step` they run one after another. The search has found the tool, so scripts aren't the way to it.
+        let steps = calling([("step", "{}"), ("tool_search", "{\"query\":\"slow\",\"limit\":1}"), ("mcp__docs__slow", "{}")])
+        let names = calling([(CODEMODE, "{\"code\":\"return ALL_TOOLS.map((tool) => tool.name).join(' ')\"}")])
+        let more = "\"exposure\":\"deferred\",\"toolExposure\":{\"slow\":\"codemode\"}"
+        // The server comes when the prompt is long sent.
+        let r = searching(["go"], [wait, both, steps, names, canned_text_turn()], "0.3", more, ToolSelection {}, 5_000, ["packages/extensions/fixtures/steps.ts"])?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "codemode tool_search|codemode tool_search|codemode tool_search add|codemode tool_search add slow|codemode tool_search add slow")
+        std.test.assert_eq_str("side by side", r.told[2], "Tool mcp__docs__add is not available as a direct tool call: call it from a codemode script, as `await tools.mcp__docs__add(args)`")
+        std.test.assert_eq_str("in order", r.told[3], "Tool mcp__docs__slow not found")
+        // Each tool once, and the search itself isn't for scripts.
+        std.test.assert_eq_str("names", output_of(r.told[4]), "Script completed|read bash edit write step mcp__docs__add mcp__docs__slow mcp__docs__fail mcp__docs__hang")
+        // What a script gets of it is said, as for any tool.
+        assert r.sent[2].body.contains("Codemode: `tools.mcp__docs__add(args)` resolves to ")
+    }
+}
+
+test "tool search: --exclude-tools hides tools from it, and --tools with its name is enough" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let find = calling([("tool_search", "{\"query\":\"adds mcp docs\",\"limit\":9}")])
+        let r = searching(["go"], [find, canned_text_turn()], "0", "\"exposure\":\"codemode\"", ToolSelection { tools: .Some("tool_search"), exclude: "mcp__docs__add" })?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "tool_search|tool_search slow fail hang")
+        // A tool that the model was to have from the start isn't to be found either, when `--tools` leaves it out.
+        let find = calling([("tool_search", "{\"query\":\"adds mcp docs\",\"limit\":9}")])
+        let r = searching(["go"], [find, canned_text_turn()], "0", "\"exposure\":\"deferred\",\"toolExposure\":{\"add\":\"direct\"}", ToolSelection { tools: .Some("tool_search") })?
+        std.test.assert_eq_str("direct", std.text.join(r.offered, "|"), "tool_search|tool_search slow fail hang")
+        let r = searching(["go"], [canned_text_turn()], "0", DEFERRED, ToolSelection { exclude: "tool_search" })?
+        std.test.assert_eq_str("without", std.text.join(r.offered, "|"), "")
+        assert r.shown.contains("MCP tools are only reachable from the codemode or tool_search tool, but neither is on; they can't be called")
+    }
+}
+
+test "tool search: an extension that picks the tools keeps or drops what was found" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let find = calling([("tool_search", "{\"query\":\"adds\",\"limit\":1}")])
+        let r = searching(["one", "two", "fewer", "four"], [find, canned_text_turn(), canned_text_turn(), canned_text_turn(), canned_text_turn()], "0", DEFERRED, ToolSelection {}, 5_000, ["packages/extensions/fixtures/prompts.ts"])?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "tool_search|tool_search add|tool_search add||tool_search")
+    }
+}
+
+test "tool search: a direct tool of a server that comes late joins in the middle of a reply" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let wait = calling([("bash", "{\"command\":\"sleep 1.2\"}")])
+        let add = calling([("mcp__docs__add", "{\"a\":1}")])
+        let r = searching(["one", "two"], [wait.clone(), add, canned_text_turn(), canned_text_turn()], "0.3", "\"exposure\":\"direct\"", ToolSelection { exclude: "mcp__docs__hang" }, 20)?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "|add slow fail|add slow fail|add slow fail")
+        std.test.assert_eq_str("told", r.told[2], "forty-two")
+        // An extension that picked the tools picked from those there were. Later ones join all the same, as in pi.
+        let r = searching(["just-bash"], [wait.clone(), canned_text_turn()], "0.3", "\"exposure\":\"direct\"", ToolSelection { exclude: "mcp__docs__hang" }, 20, ["packages/extensions/fixtures/prompts.ts"])?
+        std.test.assert_eq_str("picked", "${tools_sent(r.sent[0])}|${tools_sent(r.sent[1])}", "bash|bash mcp__docs__add mcp__docs__slow mcp__docs__fail")
+    }
+}
+
+test "tool search: what it found before the run was stopped is there for the next prompt" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let both = calling([("tool_search", "{\"query\":\"adds\",\"limit\":1}"), ("bash", "{\"command\":\"sleep 1; touch ~/marker; sleep 9\"}")])
+        let r = searching(["stop", "two"], [both, canned_text_turn()])?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "tool_search|tool_search add")
+        assert r.shown.contains("stopped")
+    }
+}
+
+test "tool search: a tool whose arguments providers refuse isn't found" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let find = calling([("tool_search", "{\"query\":\"adds mcp docs\",\"limit\":9}")])
+        let r = searching(["go"], [find, canned_text_turn()], "0", DEFERRED, ToolSelection {}, 5_000, [], "a b")?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "tool_search|tool_search slow fail hang")
+    }
+}

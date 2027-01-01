@@ -3,6 +3,10 @@ namespace serum
 
 @derive(cli.Command)
 pub enum McpCommand {
+    @cli.Command(help: "Add a server to mcp.json, or replace it: a program after --, or an address with --url")
+    Add(McpAddArgs),
+    @cli.Command(help: "Take a server out of mcp.json. Its login is kept")
+    Remove(McpRemoveArgs),
     @cli.Command(help: "Connect to every server and show its state, tools and errors. Exits 1 when one failed")
     List(McpListArgs),
     @cli.Command(help: "Sign in to a server through the browser")
@@ -49,20 +53,22 @@ struct ServerList {
     note: str = "",
 }
 
-pub fn run_mcp(command: McpCommand) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn run_mcp(command: McpCommand) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let .Some(home) = agent_dir() else {
         std.sys.Stdio.eprintln("serum: there is no home folder to read mcp.json from")
         return 1
     }
     let folder = std.sys.Fs.resolve(".")?
     match command {
+        .Add(args) => add_server(args, home)?,
+        .Remove(args) => remove_server(args.server, home)?,
         .List(args) => list_servers(args, home, folder)?,
         .Login(args) => sign_in_to(args, home, folder)?,
         .Logout(args) => sign_out_of(args.server, home)?,
     }
 }
 
-fn list_servers(args: McpListArgs, home: str, folder: str) -> u8 needs { serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn list_servers(args: McpListArgs, home: str, folder: str) -> u8 needs { serum.mcp.Log, serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let found = users_servers(home)
     let ours = std.path.join(folder, ".serum/mcp.json")
     let note = if std.sys.Fs.exists(ours)? { "$ours is ignored: Serum can't tell yet whether to trust a project." } else { "" }
@@ -91,6 +97,12 @@ fn list_failed(list: ServerList) -> bool {
     !list.errors.is_empty()
 }
 
+/// Where the servers' log goes, or empty when there is no home folder.
+fn server_log() -> str needs { std.sys.Env } {
+    let .Some(home) = agent_dir() else { return "" }
+    std.path.join(home, "mcp.log")
+}
+
 /// The servers of the person's own `mcp.json`. A project's file counts once Serum knows which projects to trust.
 fn users_servers(home: str) -> serum.mcp.Servers needs { std.sys.Fs } {
     let all = serum.mcp.Servers {}
@@ -114,7 +126,7 @@ fn users_servers(home: str) -> serum.mcp.Servers needs { std.sys.Fs } {
 }
 
 /// Connects to all of them at the same time, so one slow server costs no more than itself. Ctrl+C stops them all.
-fn try_servers(servers: Vec<serum.mcp.Server>, folder: str, mut interrupt: Interrupt) -> Vec<ServerReport> needs { serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+fn try_servers(servers: Vec<serum.mcp.Server>, folder: str, mut interrupt: Interrupt) -> Vec<ServerReport> needs { serum.mcp.Log, serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
     let environment = std.sys.Env.vars()
     let reports: Vec<ServerReport> = []
     let run = interrupt.run.share()
@@ -147,7 +159,7 @@ fn try_servers(servers: Vec<serum.mcp.Server>, folder: str, mut interrupt: Inter
     reports
 }
 
-fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> ServerReport needs { serum.mcp.Web, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> ServerReport needs { serum.mcp.Log, serum.mcp.Web, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let (transport, auth_provider) = match server.reach {
         .Program { command, args, .. } => ("$command ${std.text.join(args, " ")}".trim(), ""),
         .Address { url, provider, .. } => (url.clone(), provider.clone()),
@@ -167,10 +179,10 @@ fn try_server(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)
     }
     report.state = "failed"
     let c = serum.mcp.reach(server, folder, environment, signal) catch {
-        serum.mcp.Failed { reason, why, .. } => {
+        serum.mcp.Failed { reason, why, provider, .. } => {
             if reason == serum.mcp.Reason.SignIn {
                 report.state = "needs-auth"
-                report.error = "$why: serum mcp login ${server.name}"
+                report.error = "$why: ${sign_in_command(server.name, provider)}"
                 return report
             }
             report.error = why

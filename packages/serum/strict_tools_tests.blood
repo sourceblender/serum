@@ -1,0 +1,64 @@
+/// serum — what a conversation remembers about strict tools, and what its file keeps.
+namespace serum
+
+const TOO_MANY: str = "HTTP 400 from the provider: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Too many strict tools (21)\"}}"
+
+/// Claude, who refuses every request with a strict tool.
+layer Wire.Overwhelmed(asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>): serum.ai.Wire {
+    fn send(request: serum.ai.WireRequest, _stop: Option<std.tasks.CancelToken>, _on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let strict = request.body.contains("\"strict\":true")
+        asked.with_mutex { mut all => all.push(if strict { "strict" } else { "loose" }) }
+        if strict {
+            return serum.ai.WireOutcome { status: 400, failure: .Some(TOO_MANY) }
+        }
+        for chunk in canned_claude_turn() {
+            let data = chunk.split("data: ")[1].trim().clone()
+            on_event(http.SseEvent { event: text_of(parse(data), "type"), data })
+        }
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+test "once Claude refused a session's strict tools, that session goes without, and no other" {
+    provide { std.sys.Clock.Test, std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        let asked = std.sync.Shared.new_mutex<Vec<str>>([])
+        let keys = std.sync.Shared.new_mutex(SaidKeys {})
+        let model = serum.ai.Model { id: "claude-x", api: "anthropic-messages", provider: "anthropic", base_url: "https://h.example.com", messages_compat: serum.ai.MessagesCompat { strict_tools: true } }
+        let context = serum.ai.normalize_context(serum.ai.Context { messages: [serum.ai.Message.User(serum.ai.UserMessage { content: serum.ai.UserContent.Plain { text: "hi" } })], tools: [serum.agent.to_declaration(serum.tools.bash_tool())] })
+        provide { Wire.Overwhelmed(asked), Stream.Completions(LiteLLMConfig { api_key: "k" }, keys) } {
+            for session in ["one", "one", "two", "", ""] {
+                let events: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+                let sink = events.sink()
+                let reply = serum.agent.Stream.stream(model, context, serum.agent.StreamOptions { session_id: if session.is_empty() { Option.None } else { Option.Some(session.clone()) } }, sink)
+                assert reply.stop_reason == serum.ai.StopReason.Stop
+                std.sync.Sink.release(move sink)
+                std.sync.Channel.release(move events)
+            }
+        }
+        // Nobody can tell one request without a session from another, so each finds out anew.
+        std.test.assert_eq_str("asked", std.text.join(asked.with_mutex { all => all.clone() }, " "), "strict loose loose strict loose strict loose strict loose")
+        std.sync.Shared.release_mutex(move asked)
+        std.sync.Shared.release_mutex(move keys)
+    }
+}
+
+test "the file keeps how strict a tool is, and why a reply went without" {
+    let saved = [
+        r#"{"role":"system","content":"","toolsAdded":[{"name":"a","description":"","parameters":{},"constrainedSampling":{"type":"json_schema","strict":"prefer"}},{"name":"b","description":"","parameters":{},"constrainedSampling":{"type":"json_schema","strict":"require"}},{"name":"c","description":"","parameters":{}},{"name":"d","description":"","parameters":{},"constrainedSampling":{"type":"grammar","variants":{"openai_lark":"start: /\"/\n","openai_regex":"x"}}}],"timestamp":1}"#,
+        r#"{"type":"anthropic_strict_tools_fallback","timestamp":7,"error":{"message":"Too many"},"details":{"reason":"strict_tool_limits_exceeded"}}"#,
+        r#"{"type":"anthropic_strict_tools_fallback","timestamp":8,"details":{"reason":"schema_enforcement_failed"}}"#,
+    ].to_vec()
+    let .Some(system) = model_message(parse(saved[0])) else { fail std.NotFound {} }
+    assert system is serum.ai.Message.System(prompt) && prompt.tools_added.map({ tool => tool.strict }) == [serum.ai.StrictWish.Prefer, serum.ai.StrictWish.Require, serum.ai.StrictWish.Unsaid, serum.ai.StrictWish.Unsaid]
+    std.test.assert_eq_str("tools", message_json(system), saved[0])
+    let reply = message_json(serum.ai.Message.Assistant(serum.ai.AssistantMessage { model: "m" }))
+    assert !reply.contains("diagnostics")
+    let noted = "${reply[0..reply.len() - 1]},\"diagnostics\":[${saved[1]},${saved[2]}]}"
+    let .Some(again) = model_message(parse(noted)) else { fail std.NotFound {} }
+    std.test.assert_eq_str("notes", message_json(again), noted)
+}
+
+test "OpenAI holds scripts to pi's grammar" {
+    let said = serum.ai.Tool.constraint(serum.agent.to_declaration(codemode_tool())) ?? ""
+    std.test.assert_eq_str("grammar", said, r##"{"type":"grammar","variants":{"openai_lark":"\nstart: options_source | plain_source\noptions_source: OPTIONS_LINE NEWLINE SOURCE\nplain_source: SOURCE\n\nOPTIONS_LINE: /[ \\t]*\\/\\/ @options:[^\\r\\n]*/\nNEWLINE: /\\r?\\n/\nSOURCE: /[\\s\\S]+/\n"}}"##)
+}

@@ -1,0 +1,379 @@
+/// Calls that a tool makes while it runs: an extension's with `ctx.executeTool()`, and a script's (pi
+/// `core/nested-tool-calls`). Each goes through the steps of a call of the model, tells its events with the call it
+/// belongs to, and is noted on the result of the model's call.
+namespace serum
+
+const NOTED_CALLS: u64 = 256
+const NOTED_BYTES: u64 = 8_192
+const NOTED_BYTES_IN_ALL: u64 = 32_768
+const NOTED_ERROR: u64 = 500
+
+/// The calls that tools are making.
+struct Nest {
+    /// What extensions ask for, until the loop of the model's call it belongs to takes it.
+    asks: Vec<serum.extensions.ToolAsk> = [],
+    /// The requests that nobody wants any more.
+    unwanted: Vec<u64> = [],
+    callers: Vec<Caller> = [],
+    notes: Vec<CallNotes> = [],
+    /// The calls that have to run alone, the running one first.
+    queue: Vec<str> = [],
+}
+
+/// A call that made others, or may.
+struct Caller {
+    id: str,
+    /// The call of the model that it belongs to.
+    root: str,
+    made: u64 = 0,
+    /// It runs alone, or is part of one that does. Its own calls don't wait for it to end.
+    is_alone: bool = false,
+}
+
+/// What a call of the model leaves of the calls below it.
+struct CallNotes {
+    root: str,
+    calls: Vec<NotedCall> = [],
+    bytes: u64 = 0,
+    complete: bool = true,
+    usage: Option<serum.ai.Usage> = .None,
+}
+
+struct NotedCall {
+    id: str,
+    name: str,
+    /// As JSON. None when they're too long to keep.
+    args: Option<str>,
+    bytes: u64,
+    began: u64,
+    status: str = "unfinished",
+    duration_ms: u64 = 0,
+    error: str = "",
+}
+
+/// Notes a call that `caller` makes, and gives it its id.
+fn Nest.begin(mut nest: Nest, caller: str, name: str, args: std.json.Value, now: u64) -> serum.agent.ToolCall {
+    if !nest.callers.any({ one => one.id == caller }) {
+        nest.callers.push(Caller { id: caller.clone(), root: caller.clone() })
+        nest.notes.push(CallNotes { root: caller.clone() })
+    }
+    let id = ""
+    let root = ""
+    for one in mut nest.callers {
+        if one.id == caller {
+            one.made += 1
+            id = "$caller/${one.made}"
+            root = one.root.clone()
+        }
+    }
+    nest.callers.push(Caller { id: id.clone(), root: root.clone() })
+    let json = args.encode()
+    for notes in mut nest.notes {
+        if notes.root != root {
+            continue
+        }
+        if notes.calls.len() >= NOTED_CALLS {
+            notes.complete = false
+            continue
+        }
+        let fits = json.len() <= NOTED_BYTES && notes.bytes + json.len() <= NOTED_BYTES_IN_ALL
+        if fits { notes.bytes += json.len() } else { notes.complete = false }
+        notes.calls.push(NotedCall { id: id.clone(), name: name.clone(), args: if fits { .Some(json.clone()) } else { .None }, bytes: json.len(), began: now })
+    }
+    serum.agent.ToolCall { id, name: name.clone(), arguments: args.clone(), parent_id: .Some(caller.clone()) }
+}
+
+/// Notes how one ended.
+fn Nest.end(mut nest: Nest, outcome: serum.agent.ToolCallOutcome, now: u64) {
+    let root = nest.root_of(outcome.tool_call.id) ?? ""
+    for notes in mut nest.notes {
+        if notes.root != root {
+            continue
+        }
+        if outcome.result.usage is .Some(theirs) {
+            notes.usage = .Some(if notes.usage is .Some(before) { serum.ai.both_usages(before, theirs) } else { theirs.clone() })
+        }
+        for call in mut notes.calls {
+            if call.id == outcome.tool_call.id {
+                call.status = if outcome.is_error { "error" } else { "ok" }
+                call.duration_ms = (now - call.began) / 1_000_000
+                if outcome.is_error { call.error = js_head(std.text.join(texts_of(outcome.result.content), "\n"), NOTED_ERROR) }
+            }
+        }
+    }
+}
+
+fn Nest.root_of(nest: Nest, id: str) -> Option<str> {
+    for one in nest.callers {
+        if one.id == id {
+            return .Some(one.root.clone())
+        }
+    }
+    .None
+}
+
+/// Takes the notes of the model's call `root`. What still runs below it isn't heard of again.
+fn Nest.take(mut nest: Nest, root: str) -> Option<serum.agent.NestedCalls> {
+    let mine = nest.notes.filter { one => one.root == root }
+    nest.notes = nest.notes.filter { one => one.root != root }
+    nest.callers = nest.callers.filter { one => one.root != root }
+    let notes = mine.get_cloned(0)?
+    let complete = notes.complete && notes.calls.all({ call => call.status != "unfinished" })
+    let calls = notes.calls.map { call =>
+        let out = Obj {}
+        out.set("id", json_string(call.id))
+        out.set("name", json_string(call.name))
+        out.set("status", json_string(call.status))
+        if call.args is .Some(json) { out.set("arguments", json) } else { out.set("argumentsBytes", json_number(call.bytes)) }
+        if call.status != "unfinished" { out.set("durationMs", json_number(call.duration_ms)) }
+        if !call.error.is_empty() { out.set("error", json_string(call.error)) }
+        out.text()
+    }
+    let record = "{\"calls\":${json_array(calls)},\"complete\":$complete}"
+    .Some(serum.agent.NestedCalls { record: std.json.Value.parse(record) ?? std.json.Value.Null, usage: notes.usage.clone() })
+}
+
+/// Starts a call for `caller`, and says so.
+fn begin_nested(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, caller: str, name: str, args: std.json.Value, out: std.sync.Sink<serum.agent.AgentEvent>) -> serum.agent.ToolCall needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let call = room.with_mutex { mut all => all.nest.begin(caller, name, args, now) }
+    serum.agent.tell_nested(out, call, serum.agent.AgentEvent.ToolExecutionStart { tool_call_id: call.id.clone(), tool_name: name.clone(), args: args.clone() })
+    call
+}
+
+/// The request of an extension that a call answers. A script's has none.
+struct Asker {
+    extensions: serum.extensions.Extensions,
+    ask: u64,
+}
+
+fn is_unwanted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asker: Option<Asker>, stop: std.tasks.CancelToken) -> bool needs { std.tasks.Tasks } {
+    if stop.is_cancelled() {
+        return true
+    }
+    let .Some(one) = asker else { return false }
+    room.with_mutex { all => all.nest.unwanted.contains(one.ask) }
+}
+
+/// Runs `call`, which [[begin_nested]] started, to its end. Its partial results go to `asker` too.
+fn run_nested(
+    room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
+    call: serum.agent.ToolCall,
+    tools: Vec<serum.agent.AgentTool>,
+    asker: Option<Asker>,
+    stop: std.tasks.CancelToken,
+    out: std.sync.Sink<serum.agent.AgentEvent>,
+) -> serum.agent.ToolCallOutcome needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, std.sys.Clock, std.tasks.Tasks } {
+    let own = std.tasks.CancelSource.new()
+    let token = own.token()
+    if is_unwanted(room, asker, stop) { own.cancel() }
+    let alone = tools.any { tool => tool.name == call.name && tool.execution_mode is .Some(serum.agent.ToolExecutionMode.Sequential) }
+    let queued = room.with_mutex { mut all => all.nest.queue_up(call, alone) }
+    while queued && !token.is_cancelled() && room.with_mutex({ all => all.nest.queue[0] != call.id }) {
+        let _ = try std.tasks.sleep(std.time.Duration { ns: SCRIPT_LOOK_NS.to_i64() })
+        if is_unwanted(room, asker, stop) { own.cancel() }
+    }
+    let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
+    let sink = events.sink()
+    let outcome = scope {
+        let running: std.tasks.Task<serum.agent.ToolCallOutcome, std.tasks.NoError> = fork {
+            let outcome = serum.agent.run_tool_call_live(call, serum.agent.RunToolCallOptions { tools: tools.clone(), signal: .Some(token) }, sink)
+            // Ends the loop below.
+            std.sync.Sink.close(sink)
+            outcome
+        }
+        loop {
+            let event = match events.recv_timeout(SCRIPT_LOOK_NS) {
+                .Ok(event) => event,
+                .Err(why) => {
+                    if why is .Closed { break }
+                    if is_unwanted(room, asker, stop) { own.cancel() }
+                    continue
+                }
+            }
+            if asker is .Some(one) && event is serum.agent.AgentEvent.ToolExecutionUpdate { partial_result, .. } {
+                one.extensions.answer_tool(one.ask, "{\"partial\":${tool_result_json(partial_result)}}")
+            }
+            if room.with_mutex({ all => all.nest.root_of(call.id).is_some() }) { serum.agent.tell_nested(out, call, event) }
+        }
+        std.tasks.Task.join_ok(move running)
+    }
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move events)
+    std.tasks.CancelSource.close(move own)
+    let now = std.sys.Clock.now()
+    let is_heard = room.with_mutex { mut all =>
+        all.nest.queue = all.nest.queue.filter { id => id != call.id }
+        all.nest.end(outcome, now)
+        all.nest.root_of(call.id).is_some()
+    }
+    if is_heard {
+        serum.agent.tell_nested(out, call, serum.agent.AgentEvent.ToolExecutionEnd {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            result: outcome.result.clone(),
+            is_error: outcome.is_error,
+            duration_ms: outcome.duration_ms,
+        })
+    }
+    outcome
+}
+
+/// Puts `call` into the queue when it has to run alone, and says whether it did.
+fn Nest.queue_up(mut nest: Nest, call: serum.agent.ToolCall, alone: bool) -> bool {
+    let within = nest.callers.any { one => call.parent_id is .Some(id) && one.id == id && one.is_alone }
+    for one in mut nest.callers {
+        if one.id == call.id { one.is_alone = alone || within }
+    }
+    if alone && !within { nest.queue.push(call.id.clone()) }
+    alone && !within
+}
+
+/// Serves what a tool of an extension asks for with `ctx.executeTool()`, and notes on the result of each call of the
+/// model which others it led to. One loop serves all below a call of the model, so this layer comes after all others.
+layer Tools.Nesting(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, extensions: serum.extensions.Extensions, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, std.sys.Clock, std.tasks.Tasks } {
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        serum.agent.Tools.prepare_arguments(tool_name, args)
+    }
+
+    fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
+        serum.agent.Tools.changed_files(tool_name, args)
+    }
+
+    fn execute(
+        call: serum.agent.ToolCall,
+        args: std.json.Value,
+        signal: Option<std.tasks.CancelToken>,
+        updates: serum.agent.ToolUpdates,
+    ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
+        if !extensions.are_there() {
+            let result = try serum.agent.Tools.execute(call, args, signal, updates)
+            return with_notes(result, room.with_mutex { mut all => all.nest.take(call.id) })?
+        }
+        let out = updates.out()
+        let stop = std.tasks.CancelSource.new()
+        let token = stop.token()
+        let over: std.sync.Channel<()> = std.sync.Channel.unbounded()
+        let ending = over.sink()
+        let jobs: std.sync.Channel<NestedJob> = std.sync.Channel.unbounded()
+        let served: std.sync.Channel<()> = std.sync.Channel.unbounded()
+        let notes: Option<serum.agent.NestedCalls> = .None
+        let result = scope {
+            let running: std.tasks.Task<std.Result<serum.agent.AgentToolResult, serum.agent.ToolError>, std.tasks.NoError> = fork {
+                let own = serum.agent.ToolUpdates.new(call, out)
+                let result = try serum.agent.Tools.execute(call, args, signal, own)
+                serum.agent.ToolUpdates.release(move own)
+                std.sync.Sink.close(ending)
+                result
+            }
+            let handles: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
+            let open: u64 = 0
+            let runs = true
+            while runs {
+                if over.recv_timeout(NESTED_LOOK_NS) is .Err(why) && why is .Closed { runs = false }
+                for ask in asks_below(room, extensions, call.id) {
+                    let nested = begin_nested(room, ask.caller, ask.name, ask.args, out)
+                    // One that it left behind as it ended isn't run any more.
+                    if runs {
+                        if ask.is_late { catch_up(asks, answers) }
+                        let (tools, late) = room.with_mutex { shared => (shared.reached.clone(), shared.late.clone()) }
+                        let _ = jobs.try_send(NestedJob { call: nested, tools: in_reach(tools, late).tools, ask: ask.id })
+                        open += 1
+                        handles.push(fork {
+                            serve_nested(jobs, room, extensions, token, out)
+                            let _ = served.try_send(())
+                        })
+                    }
+                }
+            }
+            notes = room.with_mutex { mut all => all.nest.take(call.id) }
+            stop.cancel()
+            let patience = std.sys.Clock.now() + LEFT_BEHIND_NS
+            while open > 0 {
+                if served.recv_timeout(NESTED_LOOK_NS) is .Ok(_) { open -= 1 } else { give_up_on(extensions, call.id, patience) }
+            }
+            handles.drain_with { move handle => std.tasks.Task.join_ok(move handle) }
+            std.tasks.Task.join_ok(move running)
+        }
+        std.sync.Sink.release(move out)
+        std.sync.Sink.release(move ending)
+        std.sync.Channel.release(move over)
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move served)
+        std.tasks.CancelSource.close(move stop)
+        with_notes(result, notes)?
+    }
+}
+
+const NESTED_LOOK_NS: u64 = 2_000_000
+/// How long a call that was left behind has to stop. Stopping a stubborn program takes a second.
+const LEFT_BEHIND_NS: u64 = 2_000_000_000
+
+/// Stops waiting for what the tool call `id` left behind when that hasn't stopped by `patience`. Only the code of an
+/// extension can ignore that it should.
+fn give_up_on(extensions: serum.extensions.Extensions, id: str, patience: u64) needs { serum.extensions.Engine, std.sys.Clock } {
+    if std.sys.Clock.now() >= patience { extensions.leave(id) }
+}
+
+struct NestedJob {
+    call: serum.agent.ToolCall,
+    tools: Vec<serum.agent.AgentTool>,
+    ask: u64,
+}
+
+/// What the tools below the call `root` ask for.
+fn asks_below(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, extensions: serum.extensions.Extensions, root: str) -> Vec<serum.extensions.ToolAsk> needs { serum.extensions.Engine } {
+    let (asks, unwanted) = extensions.tool_asks()
+    room.with_mutex { mut all =>
+        all.nest.asks.append_cloned(asks)
+        all.nest.unwanted.append_cloned(unwanted)
+        let mine: Vec<serum.extensions.ToolAsk> = []
+        let others: Vec<serum.extensions.ToolAsk> = []
+        for ask in all.nest.asks {
+            if (all.nest.root_of(ask.caller) ?? ask.caller) == root { mine.push(ask.clone()) } else { others.push(ask.clone()) }
+        }
+        all.nest.asks = others
+        mine
+    }
+}
+
+/// Takes one job and does it.
+fn serve_nested(
+    jobs: std.sync.Channel<NestedJob>,
+    room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
+    extensions: serum.extensions.Extensions,
+    stop: std.tasks.CancelToken,
+    out: std.sync.Sink<serum.agent.AgentEvent>,
+) needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, std.sys.Clock, std.tasks.Tasks } {
+    let .Ok(job) = jobs.try_recv() else { return }
+    let outcome = run_nested(room, job.call, job.tools, .Some(Asker { extensions: extensions.clone(), ask: job.ask }), stop, out)
+    room.with_mutex { mut all => all.nest.unwanted = all.nest.unwanted.filter { id => id != job.ask } }
+    extensions.answer_tool(job.ask, outcome_json(outcome))
+}
+
+/// A finished call as pi's `ctx.executeTool()` returns it.
+fn outcome_json(outcome: serum.agent.ToolCallOutcome) -> str {
+    let call = Obj {}
+    call.set("type", json_string("toolCall"))
+    call.set("id", json_string(outcome.tool_call.id))
+    call.set("name", json_string(outcome.tool_call.name))
+    call.set("arguments", value_json(outcome.tool_call.arguments))
+    let out = Obj {}
+    out.set("toolCall", call.text())
+    out.set("result", tool_result_json(outcome.result))
+    out.set("isError", if outcome.is_error { "true" } else { "false" })
+    if outcome.duration_ms is .Some(ms) { out.set("durationMs", json_number(ms)) }
+    out.text()
+}
+
+fn with_notes(result: std.Result<serum.agent.AgentToolResult, serum.agent.ToolError>, notes: Option<serum.agent.NestedCalls>) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
+    match result {
+        .Ok(fine) => serum.agent.AgentToolResult { nested: notes.clone(), ..fine.clone() },
+        // One that fails has no result to put them on, so it gets one.
+        .Err(error) => if notes.is_some() {
+            serum.agent.AgentToolResult { nested: notes.clone(), is_error: true, ..serum.agent.error_tool_result(error.message) }
+        } else {
+            fail error.clone()
+        },
+    }
+}

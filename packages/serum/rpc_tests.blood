@@ -6,14 +6,179 @@ layer RpcInput.Captured: RpcInput needs { std.sys.Stdio } {
     }
 }
 
+layer serum.ai.Wire.WaitForRpcAbort: serum.ai.Wire needs { std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), _on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let _ = request
+        on_head(serum.ai.WireHead { status: 200 })
+        let stopped = if stop is .Some(token) { token.wait_timeout(3_000_000_000) } else { false }
+        serum.ai.WireOutcome { status: if stopped { 0 } else { 200 }, failure: .Some(if stopped { "aborted" } else { "abort never reached the request" }) }
+    }
+}
+
+layer serum.ai.Wire.AbortThenAnswer: serum.ai.Wire needs { std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        on_head(serum.ai.WireHead { status: 200 })
+        if !request.body.contains("go on") {
+            let stopped = if stop is .Some(token) { token.wait_timeout(3_000_000_000) } else { false }
+            return serum.ai.WireOutcome { status: 0, failure: .Some(if stopped { "aborted" } else { "abort never reached the request" }) }
+        }
+        for chunk in canned_text_turn() {
+            let _ = on_event(http.SseEvent { data: chunk.replace("data: ", "").trim() })
+        }
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+test "RPC abort stops a running answer, replies after settlement, and preserves the next command" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, serum.ai.Wire.WaitForRpcAbort, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"wait\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"abort\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":3,\"type\":\"get_messages\"}\n")
+            assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let rows = std.sys.Stdio.Capture.stdout_text()?.lines()
+            let started: Option<u64> = .None
+            let settled: Option<u64> = .None
+            let aborted: Option<u64> = .None
+            let next: Option<u64> = .None
+            for at in 0..rows.len() {
+                let row = std.json.Value.parse(rows[at])?
+                let kind = row.get("type")?.as_str() ?? ""
+                if kind == "agent_settled" { settled = .Some(at) }
+                if kind == "response" {
+                    match row.get("id")?.encode() {
+                        "1" => { started = .Some(at); assert row.get("data")?.get("disposition")?.as_str() == .Some("started") },
+                        "2" => { aborted = .Some(at); assert row.get("success")?.as_bool() == .Some(true) },
+                        "3" => { next = .Some(at); assert row.get("success")?.as_bool() == .Some(true) },
+                        _ => (),
+                    }
+                }
+            }
+            assert started.is_some() && settled.is_some() && aborted.is_some() && next.is_some()
+            assert (started ?? 99) < (settled ?? 0)
+            assert (settled ?? 99) < (aborted ?? 0)
+            assert (aborted ?? 99) < (next ?? 0)
+        }
+    }
+}
+
+test "RPC abort while idle responds without opening a model" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, serum.ai.Wire.WaitForRpcAbort, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":4,\"type\":\"abort\"}\n")
+            assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let response = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+            assert response.get("id")?.encode() == "4"
+            assert response.get("command")?.as_str() == .Some("abort")
+            assert response.get("success")?.as_bool() == .Some(true)
+        }
+    }
+}
+
+test "RPC refuses an unqueued prompt while aborting" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, serum.ai.Wire.AbortThenAnswer, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"wait\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"abort\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":3,\"type\":\"prompt\",\"message\":\"go on\"}\n")
+            assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("\"command\":\"abort\"")
+            assert out.contains("Agent is already processing. Specify streamingBehavior")
+            assert !out.contains("Hi there!")
+        }
+    }
+}
+
+test "RPC acknowledges a queued prompt but abort does not run it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for behavior in ["followUp", "steer"] { provide { std.sys.Stdio.Capture, RpcInput.Captured, serum.ai.Wire.AbortThenAnswer, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"wait\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":3,\"type\":\"prompt\",\"message\":\"go on\",\"streamingBehavior\":\"$behavior\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"abort\"}\n")
+            assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("\"disposition\":\"queued\"")
+            assert out.split("agent_settled").len() == 2
+            assert !out.contains("Hi there!")
+        } }
+    }
+}
+
+test "RPC refuses an invalid queued prompt once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, serum.ai.Wire.WaitForRpcAbort, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"wait\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":3,\"type\":\"prompt\",\"message\":7,\"streamingBehavior\":\"followUp\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"abort\"}\n")
+            assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("Expected prompt message to be a string")
+            assert out.split("\"id\":3").len() == 2
+            assert !out.contains("\"disposition\":\"queued\"")
+        }
+    }
+}
+
+test "RPC watches a signal after stdin closes on a running answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (signal, want) in [(std.sys.Signal.Int, 130u8), (std.sys.Signal.Term, 143u8)] {
+            provide { std.sys.Stdio.Capture, RpcInput.Captured, std.sys.Signals.Test, std.sys.Process.Test, serum.ai.Wire.WaitForRpcAbort, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs } {
+                std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"wait\"}\n")
+                let code = scope {
+                    let stopping = fork {
+                        let started = wait_for_stdout("agent_start")
+                        std.sys.Signals.Test.inject(signal)
+                        started
+                    }
+                    let result = run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true }) catch { std.sys.IoError { .. } => 99u8 }
+                    assert stopping.join_ok()
+                    result
+                }
+                assert code == want
+                assert std.sys.Stdio.Capture.stdout_text()?.contains("agent_settled")
+            }
+        }
+    }
+}
+
+test "RPC replies remain whole beside a large event" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture } {
+            let gate = std.sync.Shared.new_mutex(())
+            defer std.sync.Shared.release_mutex(move gate)
+            let lost = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(.None)
+            defer std.sync.Shared.release_mutex(move lost)
+            provide { Show.Printed(true, lost, false) } {
+                provide { Show.RpcSerialized(gate) } {
+                    scope {
+                        let long = fork {
+                            Show.show(TalkEvent.AgentEnd { messages: [.User(serum.ai.UserMessage { content: .Plain { text: std.text.repeat("x", 1_600_000) } })], will_retry: false })
+                        }
+                        let failed: Option<std.sys.IoError> = .None
+                        for id in 0..300u64 {
+                            rpc_write(gate, "${rpc_error(.Some("$id"), "prompt", "Agent is already processing.")}\n") catch { error => { failed = .Some(error); break } }
+                        }
+                        long.join_ok()
+                        if move failed is .Some(error) { fail error }
+                    }
+                }
+            }
+            let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+            assert lines.len() == 301
+            for line in lines { let _ = std.json.Value.parse(line)? }
+        }
+    }
+}
+
 test "RPC keeps line boundaries and correlates responses across parse errors" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, RpcInput.Captured, std.sys.MemFs, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, RpcInput.Captured, std.sys.MemFs, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } {
         let unknown_type = "unknown\u{2028}\u{2029}kind"
         std.sys.Stdio.Capture.feed_text("{\"id\":\"a\",\"type\":\"${unknown_type}\"}\r\n")
         std.sys.Stdio.Capture.feed_text("{\n")
         std.sys.Stdio.Capture.feed_text("{\"type\":\"extension_ui_response\",\"id\":\"unsolicited\"}\n")
         std.sys.Stdio.Capture.feed_text("{\"id\":\"b\",\"type\":\"get_messages\"}")
-        assert run_rpc(RpcArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+        assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
         let out = std.sys.Stdio.Capture.stdout_text()?
         let rows = out.split("\n")
         assert rows.len() == 4
@@ -47,16 +212,15 @@ test "RPC echoes request IDs on both success and error" {
     }
 }
 
-
 test "RPC resumes the active branch without sending a model request" {
-    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), std.sys.MemFs } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig {}) } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), std.sys.MemFs } {
         let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: "/home/me" }
         let session = pick_session(SessionAsk {}, place)?
         let message = std.json.Value.parse(r#"{"role":"user","content":[{"type":"text","text":"saved question"}],"timestamp":42}"#)?
         let _ = session.add_message(message.clone())?
         provide { std.sys.Stdio.Capture, RpcInput.Captured, Wire.HeldAfterFirstWord } {
             std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"get_messages\"}\n")
-            assert run_rpc(RpcArgs { continue_last: true, session: .None, session_dir: .None, no_session: false })? == 0
+            assert run_rpc(TalkArgs { continue_last: true, session: .None, session_dir: .None, no_session: false })? == 0
             let response = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
             assert response.get("data")?.get("messages")?.encode() == json_array([message.encode()])
             assert std.sys.Stdio.Capture.stderr_text()? == ""
@@ -66,10 +230,10 @@ test "RPC resumes the active branch without sending a model request" {
 
 test "RPC acknowledges a prompt before live deltas and retains the settled transcript" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { std.sys.Stdio.Capture, RpcInput.Captured, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+        provide { std.sys.Stdio.Capture, RpcInput.Captured, Wire.HeldAfterFirstWord, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }), std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
             std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"hello\"}\n")
             std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"get_messages\"}\n")
-            assert run_rpc(RpcArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
+            assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true })? == 0
             let rows = std.sys.Stdio.Capture.stdout_text()?.lines()
             let response = std.json.Value.parse(rows[0])?
             assert response.get("id")?.encode() == "1"
@@ -113,14 +277,14 @@ test "RPC opens one MCP fleet on the first prompt and reuses it across turns" {
         defer std.sync.Shared.release_mutex(move script)
         let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }
         let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
-        provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, RpcInput.Captured, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Web.Offline, Config.Fixed(config) } {
-            let args = RpcArgs { continue_last: false, session: .None, session_dir: .None, no_session: true }
+        provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, RpcInput.Captured, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config) } {
+            let args = TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true }
             std.sys.Stdio.Capture.feed_text("{\"id\":0,\"type\":\"get_messages\"}\n")
             assert run_rpc(args)? == 0
             assert !std.sys.Fs.exists(log)?
             std.sys.Stdio.Capture.clear_stdout()
             std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"add\"}\n")
-            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"prompt\",\"message\":\"again\"}\n")
+            std.sys.Stdio.Capture.feed_text("{\"id\":2,\"type\":\"prompt\",\"message\":\"again\",\"streamingBehavior\":\"followUp\"}\n")
             assert run_rpc(args)? == 0
             assert std.sys.Stdio.Capture.stdout_text()?.contains("forty-two")
         }
@@ -131,5 +295,34 @@ test "RPC opens one MCP fleet on the first prompt and reuses it across turns" {
         let heard = heard_in(log)
         assert heard.lines().filter({ line => line.contains("\"method\":\"initialize\"") }).len() == 1
         assert heard.contains("\"arguments\":{\"a\":40}")
+    }
+}
+
+/// Nobody closes stdin.
+layer RpcInput.Open: RpcInput needs { std.sys.Stdio, std.sys.Clock } {
+    fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let size = std.sys.Stdio.read_in(mut bytes)?
+        if size > 0 { return size }
+        std.sys.Clock.sleep(std.time.millis(5))
+        fail std.sys.IoError { kind: .TimedOut, path: "stdin" }
+    }
+}
+
+test "RPC ends when an extension wants it and nothing is being answered" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // What came in during the answer gets its own before the program ends.
+        for (asked, answers) in [("/bye", 0u64), ("last one", 1)] {
+            let script = serum.ai.wire_script_turns([canned_text_turn()])
+            defer std.sync.Shared.release_mutex(move script)
+            let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "fixture", model: "fixture" }
+            let env = std.sys.EnvMap.from([("HOME", "/nowhere"), ("PATH", "/usr/bin:/bin")])?
+            let noted = provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, RpcInput.Open, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config) } {
+                std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"prompt\",\"message\":\"$asked\"}\n{\"id\":2,\"type\":\"prompt\",\"message\":\"more\",\"streamingBehavior\":\"followUp\"}\n")
+                assert run_rpc(TalkArgs { continue_last: false, session: .None, session_dir: .None, no_session: true, extension: ["packages/extensions/fixtures/quits.ts"] })? == 0
+                std.sys.Stdio.Capture.stderr_text()?
+            }
+            assert script.with_mutex({ state => state.requests.len() }) == answers + 1
+            assert noted.ends_with("end quit\n")
+        }
     }
 }

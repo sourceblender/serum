@@ -53,6 +53,15 @@ pub enum serum.ai.TemplateValue {
     ThinkingBudget { omit_when_off: bool },
 }
 
+/// When a request names its session as `prompt_cache_key` (pi `promptCacheKeyMode`).
+@derive(Copy, std.Eq)
+pub enum CacheKey {
+    /// To OpenAI itself, and to any host asked to keep its cache for longer.
+    WhenKnown,
+    Always,
+    Never,
+}
+
 /// How to talk to one host, with everything decided (pi `ResolvedOpenAICompletionsCompat`).
 pub struct serum.ai.Compat {
     pub max_tokens_field: MaxTokensField = MaxTokensField.MaxCompletionTokens,
@@ -67,6 +76,8 @@ pub struct serum.ai.Compat {
     pub supports_finish_reason: bool = true,
     /// `strict` json-schema tool mode (some servers reject unknown fields).
     pub supports_strict_mode: bool = false,
+    /// Takes tools with a grammar (pi `supportsOpenAIGrammarTools`).
+    pub grammar_tools: bool = false,
     /// Tool-result messages carry a `name` field.
     pub requires_tool_result_name: bool = false,
     /// Insert a synthetic assistant bridge between tool results and the next user message.
@@ -99,6 +110,15 @@ pub struct serum.ai.Compat {
     pub session_format: SessionHeaders = SessionHeaders.OpenAi,
     /// Mark where the provider may cut its cache, as Anthropic's API does (pi `cacheControlFormat`).
     pub cache_marks: bool = false,
+    /// Can be asked to keep a cache for longer (pi `supportsLongCacheRetention`).
+    pub long_cache: bool = true,
+    pub cache_key: CacheKey = CacheKey.WhenKnown,
+    /// vLLM's place in the queue: a lower number goes first (pi `vllmPriority`).
+    pub vllm_priority: Option<std.json.Value> = Option.None,
+    /// Whom OpenRouter may pass a request to, in its own words (pi `openRouterRouting`).
+    pub openrouter_routing: Option<Vec<(str, std.json.Value)>> = Option.None,
+    /// The same for Vercel's gateway (pi `vercelGatewayRouting`).
+    pub vercel_routing: Option<Vec<(str, std.json.Value)>> = Option.None,
 }
 
 /// What is known about one model's host. Anything left out comes from the host's name and address
@@ -111,6 +131,7 @@ pub struct serum.ai.CompatSettings {
     pub supports_usage_in_streaming: Option<bool> = Option.None,
     pub supports_finish_reason: Option<bool> = Option.None,
     pub supports_strict_mode: Option<bool> = Option.None,
+    pub grammar_tools: Option<bool> = Option.None,
     pub requires_tool_result_name: Option<bool> = Option.None,
     pub requires_assistant_after_tool_result: Option<bool> = Option.None,
     pub requires_non_null_assistant_content: Option<bool> = Option.None,
@@ -130,6 +151,11 @@ pub struct serum.ai.CompatSettings {
     /// Which headers those are (pi `sessionAffinityFormat`).
     pub session_format: Option<SessionHeaders> = Option.None,
     pub cache_marks: Option<bool> = Option.None,
+    pub long_cache: Option<bool> = Option.None,
+    pub cache_key: CacheKey = CacheKey.WhenKnown,
+    pub vllm_priority: Option<std.json.Value> = Option.None,
+    pub openrouter_routing: Option<Vec<(str, std.json.Value)>> = Option.None,
+    pub vercel_routing: Option<Vec<(str, std.json.Value)>> = Option.None,
 }
 
 /// What a model's provider and address say about its host (pi `detectCompat`).
@@ -170,6 +196,7 @@ pub fn detect_compat(model: Model) -> Compat {
         session_headers: openrouter,
         session_format: if openrouter { SessionHeaders.OpenRouter } else { SessionHeaders.OpenAi },
         cache_marks: model.provider == "openrouter" && model.id.starts_with("anthropic/"),
+        long_cache: !(together || workers || ai_gateway || nvidia || ant_ling),
     }
 }
 
@@ -197,6 +224,7 @@ pub fn resolve_compat(model: Model) -> Compat {
         supports_usage_in_streaming: known.supports_usage_in_streaming ?? host.supports_usage_in_streaming,
         supports_finish_reason: known.supports_finish_reason ?? host.supports_finish_reason,
         supports_strict_mode: known.supports_strict_mode ?? host.supports_strict_mode,
+        grammar_tools: known.grammar_tools ?? false,
         requires_tool_result_name: known.requires_tool_result_name ?? host.requires_tool_result_name,
         requires_assistant_after_tool_result: known.requires_assistant_after_tool_result ?? host.requires_assistant_after_tool_result,
         requires_non_null_assistant_content: known.requires_non_null_assistant_content ?? host.requires_non_null_assistant_content,
@@ -213,6 +241,11 @@ pub fn resolve_compat(model: Model) -> Compat {
         session_headers: known.session_headers ?? host.session_headers,
         session_format: known.session_format ?? host.session_format,
         cache_marks: known.cache_marks ?? host.cache_marks,
+        long_cache: known.long_cache ?? host.long_cache,
+        cache_key: known.cache_key,
+        vllm_priority: known.vllm_priority,
+        openrouter_routing: known.openrouter_routing,
+        vercel_routing: known.vercel_routing,
     }
 }
 
@@ -310,16 +343,41 @@ pub fn clamp_thinking_level(model: Model, level: str) -> str {
 /// Tokens always left for the answer when thinking shares its ceiling (pi `MIN_ANSWER_TOKENS`).
 const MIN_ANSWER_TOKENS: u64 = 1024
 
-/// The thinking tokens for `level` (pi `DEFAULT_THINKING_BUDGETS`), leaving room for an answer under
-/// `ceiling`. `None` when there's no room to think at all.
-fn thinking_budget(level: str, ceiling: Option<u64>) -> Option<u64> {
-    let wanted: u64 = match level {
+/// How many tokens the user lets a model think with, for models that take a number (pi `ThinkingBudgets`). What they
+/// leave out is as usual.
+@derive(Copy, std.Eq, std.Show)
+pub struct ThinkingBudgets {
+    pub minimal: Option<u64> = Option.None,
+    pub low: Option<u64> = Option.None,
+    pub medium: Option<u64> = Option.None,
+    /// And for every level above it.
+    pub high: Option<u64> = Option.None,
+}
+
+fn ThinkingBudgets.chosen(budgets: ThinkingBudgets, level: str) -> Option<u64> {
+    match level {
+        "minimal" => budgets.minimal,
+        "low" => budgets.low,
+        "medium" => budgets.medium,
+        _ => budgets.high,
+    }
+}
+
+/// The user's number, or the usual one (pi `DEFAULT_THINKING_BUDGETS`).
+fn ThinkingBudgets.wanted(budgets: ThinkingBudgets, level: str) -> u64 {
+    budgets.chosen(level) ?? match level {
         "minimal" => 1024,
         "low" => 2048,
         "medium" => 8192,
-        _ => 16384,
+        _ => 16_384,
     }
-    let .Some(most) = ceiling else { return Option.Some(wanted) }
+}
+
+/// The thinking tokens for `level`, leaving room for an answer under `ceiling`. `None` when there's no room to think at
+/// all.
+fn thinking_budget(level: str, ceiling: Option<u64>, budgets: ThinkingBudgets = ThinkingBudgets {}) -> Option<u64> {
+    let wanted = budgets.wanted(level)
+    let most = ceiling ?? std.u64.MAX
     let room: u64 = if most > MIN_ANSWER_TOKENS { most - MIN_ANSWER_TOKENS } else { 0 }
     let budget = std.num.min<u64>(wanted, room)
     if budget > 0 { Option.Some(budget) } else { Option.None }
@@ -330,7 +388,7 @@ fn thinking_budget(level: str, ceiling: Option<u64>) -> Option<u64> {
 ///
 /// A level someone asked for goes out unless the model is known not to think. Switching thinking off
 /// is only said to a model known to think.
-fn thinking_fields(model: Model, level: Option<str>, compat: Compat, ceiling: Option<u64>) -> Vec<str> {
+fn thinking_fields(model: Model, level: Option<str>, compat: Compat, ceiling: Option<u64>, budgets: ThinkingBudgets = ThinkingBudgets {}) -> Vec<str> {
     let out = ObjBuilder {}
     let can = if level.is_some() { model.abilities.reasoning != Option.Some(false) } else { model.abilities.reasoning == Option.Some(true) }
     if !can {
@@ -338,7 +396,7 @@ fn thinking_fields(model: Model, level: Option<str>, compat: Compat, ceiling: Op
     }
     let on = if level.is_some() { "true" } else { "false" }
     let budget: Option<u64> = match level {
-        .Some(asked) => thinking_budget(asked, ceiling),
+        .Some(asked) => thinking_budget(asked, ceiling, budgets),
         .None => Option.None,
     }
     // A model whose map leaves out `off` can't stop thinking.

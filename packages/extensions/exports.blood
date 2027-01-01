@@ -1,0 +1,334 @@
+/// What extensions import from `@earendil-works/pi-coding-agent` besides types, as far as it needs no screen and no
+/// session: `__exports`. Written after pi's own (`core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`,
+/// `core/event-bus.ts`, `config.ts`), so that text cut or counted in an extension comes out the same.
+namespace serum.extensions
+
+const EXPORTS: str = r##"(function (node) {
+	"use strict";
+	const { Buffer } = node("node:buffer"), process = node("node:process"), os = node("node:os"), path = node("node:path");
+
+	// --- Cutting text
+	const DEFAULT_MAX_LINES = 2000, DEFAULT_MAX_BYTES = 50 * 1024, LINE_MAX_CHARS = 500;
+	const size = (text) => Buffer.byteLength(text, "utf-8");
+	const linesOf = (content) => {
+		if (content.length === 0) return [];
+		const lines = content.split("\n");
+		if (content.endsWith("\n")) lines.pop();
+		return lines;
+	};
+	const limits = (content, { maxLines = DEFAULT_MAX_LINES, maxBytes = DEFAULT_MAX_BYTES } = {}) => {
+		maxLines ??= DEFAULT_MAX_LINES;
+		maxBytes ??= DEFAULT_MAX_BYTES;
+		const lines = linesOf(content);
+		return { lines, maxLines, maxBytes, totalLines: lines.length, totalBytes: size(content) };
+	};
+	const cut = (all, content, rest) => ({
+		content, truncated: true, truncatedBy: "lines", totalLines: all.totalLines, totalBytes: all.totalBytes,
+		outputLines: 0, outputBytes: size(content), lastLinePartial: false, firstLineExceedsLimit: false,
+		maxLines: all.maxLines, maxBytes: all.maxBytes, ...rest,
+	});
+	const fits = (all) => all.totalLines <= all.maxLines && all.totalBytes <= all.maxBytes;
+	const uncut = (all, content) => cut(all, content, { truncated: false, truncatedBy: null, outputLines: all.totalLines, outputBytes: all.totalBytes });
+
+	/** The first lines that fit. Never a part of a line. */
+	function truncateHead(content, options) {
+		const all = limits(content, options), { lines, maxLines, maxBytes } = all;
+		if (fits(all)) return uncut(all, content);
+		if (size(lines[0]) > maxBytes) return cut(all, "", { truncatedBy: "bytes", firstLineExceedsLimit: true });
+		const kept = [];
+		let bytes = 0, truncatedBy = "lines";
+		for (let i = 0; i < lines.length && i < maxLines; i++) {
+			const more = size(lines[i]) + (i > 0 ? 1 : 0);
+			if (bytes + more > maxBytes) { truncatedBy = "bytes"; break; }
+			kept.push(lines[i]);
+			bytes += more;
+		}
+		if (kept.length >= maxLines && bytes <= maxBytes) truncatedBy = "lines";
+		return cut(all, kept.join("\n"), { truncatedBy, outputLines: kept.length });
+	}
+
+	/** The last lines that fit. When the last one with text is too long on its own, its end. */
+	function truncateTail(content, options) {
+		const all = limits(content, options), { lines, maxLines, maxBytes } = all;
+		if (fits(all)) return uncut(all, content);
+		const kept = [], blank = (line) => line.trim().length === 0;
+		let bytes = 0, truncatedBy = "lines", lastLinePartial = false;
+		for (let i = lines.length - 1; i >= 0 && kept.length < maxLines; i--) {
+			const line = lines[i], comma = kept.length > 0 ? 1 : 0, more = size(line) + comma;
+			if (bytes + more > maxBytes) {
+				truncatedBy = "bytes";
+				const left = maxBytes - bytes - comma;
+				if (kept.length === 0 || (!blank(line) && kept.every(blank) && left > 0)) {
+					const end = endOf(line, left);
+					kept.unshift(end);
+					bytes += comma + size(end);
+					lastLinePartial = true;
+				}
+				break;
+			}
+			kept.unshift(line);
+			bytes += more;
+		}
+		if (kept.length >= maxLines && bytes <= maxBytes) truncatedBy = "lines";
+		return cut(all, kept.join("\n"), { truncatedBy, outputLines: kept.length, lastLinePartial });
+	}
+	/** The end of `text` in at most `most` bytes, beginning with a whole character. */
+	function endOf(text, most) {
+		const bytes = Buffer.from(text, "utf-8");
+		if (bytes.length <= most) return text;
+		let start = bytes.length - most;
+		while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+		return bytes.subarray(start).toString("utf-8");
+	}
+	const isHigh = (code) => code >= 0xd800 && code <= 0xdbff, isLow = (code) => code >= 0xdc00 && code <= 0xdfff;
+	const sliceHead = (text, most) => {
+		const end = Math.max(0, most);
+		return text.slice(0, isHigh(text.charCodeAt(end - 1)) && isLow(text.charCodeAt(end)) ? end - 1 : end);
+	};
+	const truncateLine = (line, maxChars = LINE_MAX_CHARS) => line.length <= maxChars ? { text: line, wasTruncated: false }
+		: { text: `${sliceHead(line, maxChars)}... [truncated]`, wasTruncated: true };
+	const formatSize = (bytes) => bytes < 1024 ? `${bytes}B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)}KB` : `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+
+	const lineNumber = (value) => {
+		if (typeof value === "string" && value.trim() !== "") value = Number(value);
+		return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+	};
+	function formatReadLineRange(offset, limit) {
+		if (offset == null && limit == null) return "";
+		const start = offset == null ? 1 : lineNumber(offset);
+		if (start === undefined) return "";
+		if (limit == null) return `:${start}`;
+		const count = lineNumber(limit);
+		if (count === undefined) return "";
+		const end = start + count - 1;
+		return `:${start}${end ? `-${end}` : ""}`;
+	}
+
+	// --- Messages
+	const contentText = (content, between = "\n") => typeof content === "string" ? content
+		: content.filter((block) => block.type === "text").map((block) => block.text).join(between);
+	function commandText(message) {
+		let text = `Ran \`${message.command}\`\n` + (message.output ? `\`\`\`\n${message.output}\n\`\`\`` : "(no output)");
+		if (message.cancelled) text += "\n\n(command cancelled)";
+		else if (message.exitCode !== null && message.exitCode !== undefined && message.exitCode !== 0) text += `\n\nCommand exited with code ${message.exitCode}`;
+		if (message.truncated) {
+			text += `\n\n[${message.fullOutputPath ? `Output truncated. Full output: ${message.fullOutputPath}`
+				: message.fullOutputError ? `Output truncated. Could not save the full output: ${message.fullOutputError}` : "Output truncated"}]`;
+		}
+		return text;
+	}
+	/** The messages as a model gets them: what Serum adds to a conversation becomes the user's. */
+	function convertToLlm(messages) {
+		const asUser = (message, content) => ({ role: "user", content, timestamp: message.timestamp });
+		const asText = (message, text) => asUser(message, [{ type: "text", text }]);
+		return messages.map((message) => {
+			switch (message.role) {
+				case "bashExecution": return message.excludeFromContext ? undefined : asText(message, commandText(message));
+				case "custom": return typeof message.content === "string" ? asText(message, message.content) : asUser(message, message.content);
+				case "branchSummary":
+					return asText(message, `The following is a summary of a branch that this conversation came back from:\n\n<summary>\n${message.summary}</summary>`);
+				case "compactionSummary":
+					return asText(message, `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${message.summary}\n</summary>`);
+				case "system": case "user": case "assistant": case "toolResult": return message;
+				default: return undefined;
+			}
+		}).filter((message) => message !== undefined);
+	}
+	/** A conversation as one text, for a model that is to sum it up. Long results are cut, and thinking is left out. */
+	function serializeConversation(messages) {
+		const parts = [], most = 2000;
+		for (const message of messages) {
+			if (message.role === "user") {
+				const text = contentText(message.content, "");
+				if (text) parts.push(`[User]: ${text}`);
+			} else if (message.role === "assistant") {
+				if (message.content.some((block) => block.type === "text")) parts.push(`[Assistant]: ${contentText(message.content)}`);
+				const calls = message.content.filter((block) => block.type === "toolCall")
+					.map((block) => `${block.name}(${Object.entries(block.arguments).map(([name, value]) => `${name}=${JSON.stringify(value)}`).join(", ")})`);
+				if (calls.length > 0) parts.push(`[Assistant tool calls]: ${calls.join("; ")}`);
+			} else if (message.role === "toolResult") {
+				const text = contentText(message.content, "");
+				if (text) parts.push(`[Tool result]: ${text.length <= most ? text : `${sliceHead(text, most)}\n\n[... ${text.length - most} more characters truncated]`}`);
+			}
+		}
+		return parts.join("\n\n");
+	}
+	function parseSkillBlock(text) {
+		const match = text.match(/^<skill name="([^"]+)" location="([^"]+)">\n([\s\S]*?)\n<\/skill>(?:\n\n([\s\S]+))?$/);
+		return match && { name: match[1], location: match[2], content: match[3], userMessage: match[4]?.trim() || undefined };
+	}
+
+	// --- Tokens
+	const DEFAULT_COMPACTION_SETTINGS = { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 };
+	const calculateContextTokens = (usage) => usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+	const shouldCompact = (tokens, window, settings) => settings.enabled ? tokens > window - settings.reserveTokens : false;
+	function getLastAssistantUsage(entries) {
+		for (const entry of [...entries].reverse()) {
+			const message = entry.type === "message" && entry.message;
+			if (message && message.role === "assistant" && message.stopReason !== "aborted" && message.stopReason !== "error"
+				&& message.usage && calculateContextTokens(message.usage) > 0) return message.usage;
+		}
+		return undefined;
+	}
+	const contentLength = (content) => typeof content === "string" ? content.length
+		: content.reduce((sum, block) => sum + (block.type === "text" ? block.text?.length ?? 0 : block.type === "image" ? 4800 : 0), 0);
+	const messageLength = (message) => {
+		switch (message.role) {
+			case "system":
+				return contentLength(message.content) + Object.values(message.sections ?? {}).reduce((sum, text) => sum + (text?.length ?? 0), 0)
+					+ (message.toolsAdded ? JSON.stringify(message.toolsAdded).length : 0);
+			case "user": case "custom": case "toolResult": return contentLength(message.content);
+			case "assistant":
+				return message.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : block.type === "thinking" ? block.thinking.length
+					: block.type === "toolCall" ? block.name.length + JSON.stringify(block.arguments).length : 0), 0);
+			case "bashExecution": return message.excludeFromContext ? 0 : message.command.length + message.output.length;
+			case "branchSummary": case "compactionSummary": return message.summary.length;
+			default: return 0;
+		}
+	};
+	const estimateTokens = (message) => Math.ceil(messageLength(message) / 4);
+
+	// --- What the model sees of a conversation
+	const getLatestCompactionEntry = (entries) => entries.findLast((entry) => entry.type === "compaction") ?? null;
+	const indexOf = (entries) => new Map(entries.map((entry) => [entry.id, entry]));
+	/** From the first entry to `leafId`. Without one, to the last entry. With `null`, there's nothing. */
+	function pathTo(entries, leafId, byId = indexOf(entries)) {
+		const path = [];
+		if (leafId === null) return path;
+		for (let entry = (leafId && byId.get(leafId)) ?? entries.at(-1); entry; entry = entry.parentId ? byId.get(entry.parentId) : undefined) path.push(entry);
+		return path.reverse();
+	}
+	function sessionEntryToContextMessages(entry) {
+		const timestamp = new Date(entry.timestamp).getTime(), { message } = entry;
+		switch (entry.type) {
+			case "message":
+				if (message.content != null || !["system", "user", "assistant", "toolResult"].includes(message.role)) return [message];
+				return [{ ...message, content: message.role === "system" ? "" : [] }];
+			case "custom_message":
+				return [{ role: "custom", customType: entry.customType, content: entry.content ?? [], display: entry.display, details: entry.details, timestamp }];
+			case "branch_summary": return entry.summary ? [{ role: "branchSummary", summary: entry.summary, fromId: entry.fromId, timestamp }] : [];
+			case "compaction": {
+				const summary = { role: "compactionSummary", summary: entry.summary, tokensBefore: entry.tokensBefore, timestamp };
+				return entry.systemMessage ? [entry.systemMessage, summary] : [summary];
+			}
+			default: return [];
+		}
+	}
+	/** The entries of a branch that count: from the last compaction on, that one first, and then what it kept. */
+	function buildContextEntries(entries, leafId, byId) {
+		const path = pathTo(entries, leafId, byId), compaction = getLatestCompactionEntry(path);
+		if (!compaction) return path;
+		const at = path.findIndex((entry) => entry.id === compaction.id), kept = path.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
+		const before = kept < 0 ? [] : path.slice(kept, at).filter((entry) => !(entry.type === "message" && entry.message.role === "system"));
+		return [compaction, ...before, ...path.slice(at + 1)];
+	}
+	function buildSessionProjection(entries, leafId, byId) {
+		let thinkingLevel = "off", model = null;
+		for (const entry of pathTo(entries, leafId, byId)) {
+			if (entry.type === "thinking_level_change") thinkingLevel = entry.thinkingLevel;
+			else if (entry.type === "model_change") model = { provider: entry.provider, modelId: entry.modelId };
+			else if (entry.type === "message" && entry.message.role === "assistant") model = { provider: entry.message.provider, modelId: entry.message.model };
+		}
+		const chosen = buildContextEntries(entries, leafId, byId);
+		const edits = new Map(chosen.filter((entry) => entry.type === "context_edit").map((entry) => [entry.targetId, entry]));
+		const edited = (entry) => {
+			const messages = sessionEntryToContextMessages(entry), edit = edits.get(entry.id);
+			if (!edit) return messages;
+			if (edit.replacement === null) return [];
+			const { content } = edit.replacement;
+			return messages.map((message) => !["user", "assistant", "toolResult", "custom"].includes(message.role) ? message
+				: { ...message, content: typeof content === "string" && (message.role === "assistant" || message.role === "toolResult") ? [{ type: "text", text: content }] : content });
+		};
+		// An older compaction may be among what the last one kept. It doesn't count any more.
+		const projected = chosen.map((sourceEntry, at) => ({ sourceEntry, messages: sourceEntry.type === "compaction" && at > 0 ? [] : edited(sourceEntry) }));
+		return { entries: projected, messages: projected.flatMap((entry) => entry.messages), thinkingLevel, model };
+	}
+	function buildSessionContext(entries, leafId, byId) {
+		const { messages, thinkingLevel, model } = buildSessionProjection(entries, leafId, byId);
+		return { messages, thinkingLevel, model };
+	}
+	const countedTokens = (message) => message.role === "assistant" && message.stopReason !== "aborted" && message.stopReason !== "error" && message.usage
+		? calculateContextTokens(message.usage) : 0;
+	/** All system messages as the one they add up to. A section that was taken away stays as `null`, which counts nothing. */
+	function systemOf(messages) {
+		const content = [], sections = {}, tools = new Map();
+		let isThere = false;
+		for (const message of messages) {
+			if (message.role !== "system") continue;
+			isThere = true;
+			const text = contentText(message.content);
+			if (text) content.push(text);
+			Object.assign(sections, message.sections);
+			for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+			for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+		}
+		return isThere ? { role: "system", content: content.join("\n\n"), sections, ...(tools.size > 0 ? { toolsAdded: [...tools.values()] } : {}) } : undefined;
+	}
+	/** How many tokens the model's context has now (pi `getContextUsage`). `null` after a compaction until the model answered. */
+	function contextTokens(entries, leafId, byId) {
+		const branch = pathTo(entries, leafId, byId), projection = buildSessionProjection(entries, leafId, byId);
+		const answered = projection.entries.filter((entry) => entry.messages.some((message) => countedTokens(message) > 0)).map((entry) => entry.sourceEntry.id);
+		const placeOf = new Map(branch.map((entry, at) => [entry.id, at]));
+		const compacted = branch.findLastIndex((entry) => entry.type === "compaction"), last = answered.length > 0 ? placeOf.get(answered.at(-1)) : -1;
+		if (compacted >= 0 && !answered.some((id) => placeOf.get(id) > compacted)) return null;
+		const sum = (messages) => messages.reduce((all, message) => all + estimateTokens(message), 0);
+		// What a provider counted before a later edit or compaction says nothing about now.
+		if (last > branch.findLastIndex((entry) => entry.type === "context_edit" || entry.type === "compaction")) {
+			const { messages } = projection, at = messages.findLastIndex((message) => countedTokens(message) > 0);
+			return countedTokens(messages[at]) + sum(messages.slice(at + 1));
+		}
+		return sum([systemOf(projection.messages), ...projection.messages.filter((message) => message.role !== "system")].filter(Boolean));
+	}
+
+	// --- Events of tools
+	const resultOf = (name) => (event) => event.toolName === name;
+
+	/** A bus of the extension's own. Everybody's is `pi.events`. */
+	function createEventBus() {
+		const heard = new Map();
+		return {
+			emit(channel, data) { for (const one of heard.get(channel) ?? []) one.hear(data); },
+			on(channel, handler) {
+				const one = { hear: async (data) => {
+					try { await handler(data); } catch (error) { console.error(`Event handler error (${channel}):`, error); }
+				} };
+				heard.set(channel, [...heard.get(channel) ?? [], one]);
+				return () => { heard.set(channel, (heard.get(channel) ?? []).filter((other) => other !== one)); };
+			},
+			clear() { heard.clear(); },
+		};
+	}
+
+	// --- Places and names
+	const CONFIG_DIR_NAME = ".serum";
+	function getAgentDir() {
+		const chosen = process.env.SERUM_CODING_AGENT_DIR;
+		if (!chosen) return path.join(os.homedir(), CONFIG_DIR_NAME, "agent");
+		return chosen === "~" ? os.homedir() : chosen.startsWith("~/") ? path.join(os.homedir(), chosen.slice(2)) : chosen;
+	}
+	const createSyntheticSourceInfo = (path, { source, scope, origin, baseDir, changelogPath }) => ({
+		path, source, scope: scope ?? "temporary", origin: origin ?? "top-level", baseDir, ...(changelogPath ? { changelogPath } : {}),
+	});
+	const languages = {
+		typescript: "ts tsx", javascript: "js jsx mjs cjs", python: "py", ruby: "rb", rust: "rs", go: "go", java: "java", kotlin: "kt", swift: "swift",
+		dart: "dart", groovy: "groovy gradle", nix: "nix", c: "c h", cpp: "cpp cc cxx hpp", csharp: "cs", php: "php", bash: "sh bash zsh", fish: "fish",
+		powershell: "ps1", sql: "sql", html: "html htm", css: "css", scss: "scss", sass: "sass", less: "less", json: "json", yaml: "yaml yml", toml: "toml",
+		xml: "xml", markdown: "md markdown", dockerfile: "dockerfile", makefile: "makefile", cmake: "cmake", lua: "lua", perl: "perl", r: "r", scala: "scala",
+		clojure: "clj", elixir: "ex exs", erlang: "erl", haskell: "hs", ocaml: "ml", vim: "vim", graphql: "graphql", protobuf: "proto", hcl: "tf hcl",
+	};
+	const languageOf = new Map(Object.entries(languages).flatMap(([name, ends]) => ends.split(" ").map((end) => [end, name])));
+	const getLanguageFromPath = (file) => languageOf.get(file.split(".").pop()?.toLowerCase());
+
+	globalThis.__contextTokens = contextTokens;
+	globalThis.__exports = {
+		__esModule: true, defineTool: (tool) => tool, VERSION: "0.1.0", CONFIG_DIR_NAME, getAgentDir, createSyntheticSourceInfo, getLanguageFromPath,
+		DEFAULT_MAX_LINES, DEFAULT_MAX_BYTES, truncateHead, truncateTail, truncateLine, formatSize, formatReadLineRange,
+		convertToLlm, serializeConversation, parseSkillBlock, createEventBus,
+		DEFAULT_COMPACTION_SETTINGS, calculateContextTokens, shouldCompact, getLastAssistantUsage, estimateTokens,
+		getLatestCompactionEntry, sessionEntryToContextMessages, buildContextEntries, buildSessionProjection, buildSessionContext,
+		isToolCallEventType: (name, event) => event.toolName === name,
+		isBashToolResult: resultOf("bash"), isPowerShellToolResult: resultOf("powershell"), isReadToolResult: resultOf("read"), isEditToolResult: resultOf("edit"),
+		isWriteToolResult: resultOf("write"), isGrepToolResult: resultOf("grep"), isFindToolResult: resultOf("find"), isLsToolResult: resultOf("ls"),
+	};
+})(__node);
+"##

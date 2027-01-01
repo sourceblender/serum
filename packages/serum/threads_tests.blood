@@ -1,0 +1,88 @@
+/// serum — a conversation with Claude goes on in its thread at Anthropic.
+namespace serum
+
+test "a conversation with Claude sends only what is new, and starts again with another model" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("serum-threads")?
+        defer { let _ = try temp.close() }
+        let home = temp.path().clone()
+        let folder = std.path.join(home, ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "auth.json"), r#"{"anthropic":{"type":"api_key","key":"sk-ant-k"}}"#)?
+        std.sys.write_text(std.path.join(folder, "models.json"), r#"{"providers":{"gate":{"baseUrl":"https://gate.example.com","api":"anthropic-messages","apiKey":"k","models":[{"id":"m"}]}}}"#)?
+        // Each answer has its own id, and is from the model that was asked.
+        let turns: Vec<Vec<str>> = []
+        for (id, model) in [("m1", "claude-opus-5-5"), ("m2", "claude-opus-5-5"), ("m3", "m"), ("m4", "m")].to_vec() {
+            turns.push(canned_claude_turn().map { line => line.replace("\"id\":\"m\",\"model\":\"b\"", "\"id\":\"$id\",\"model\":\"$model\"") })
+        }
+        let script = serum.ai.wire_script_turns(turns)
+        defer std.sync.Shared.release_mutex(move script)
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/bin:/usr/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), Fetch.BothLists, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, no_mcp: true, overrides: LiteLLMConfig { model: "anthropic/claude-opus-5-5" } })?
+            talk.start()
+            let gate = model_from_choices(all_run_models(talk.base_config), "gate/m")?
+            let interrupt = Interrupt.watch()?
+            let _ = talk.say("one", mut interrupt)
+            let _ = talk.say("two", mut interrupt)
+            assert (try talk.select_model(gate)).is_ok()
+            let _ = talk.say("three", mut interrupt)
+            let _ = talk.say("four", mut interrupt)
+            let _ = interrupt.close()?
+        }
+        let sent: Vec<str> = []
+        for request in script.with_mutex({ state => state.requests.clone() }) {
+            let body = std.json.Value.parse(request.body)?
+            let whole = body.get_view("system").is_some() && body.get_view("tools").is_some()
+            let beta = request.headers.any { header => header.0 == "anthropic-beta" && header.1.contains("message-threads-2026-08-12") }
+            let thread = if body.get_view("thread") is .Some(given) { given.encode() } else { "none" }
+            sent.push("$thread ${if whole { "whole" } else { "rest" }} ${list_in(body, "messages").len()} $beta")
+        }
+        std.test.assert_eq_str("sent", std.text.join(sent, "\n"), "{\"type\":\"create\"} whole 1 true\n{\"type\":\"continue\",\"previous_message_id\":\"m1\"} rest 1 true\nnone whole 5 false\nnone whole 7 false")
+    }
+}
+
+/// Fails every request, and notes where session `s` stood while it was out.
+layer Wire.Watched(keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, seen: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.Thread>>>): serum.ai.Wire {
+    fn send(_request: serum.ai.WireRequest, _stop: Option<std.tasks.CancelToken>, _on_head: |serum.ai.WireHead| -> (), _on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let here = keys.with_mutex { said => said.threads.get_cloned("s") ?? serum.ai.Thread.Refused }
+        seen.with_mutex { mut all => all.push(here.clone()) }
+        serum.ai.WireOutcome { status: 500, failure: .Some("down") }
+    }
+}
+
+test "a place in a thread is gone while a request is out, and back if it wasn't used" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let keys = std.sync.Shared.new_mutex(SaidKeys {})
+        defer std.sync.Shared.release_mutex(move keys)
+        let seen = std.sync.Shared.new_mutex<Vec<serum.ai.Thread>>([])
+        defer std.sync.Shared.release_mutex(move seen)
+        // Nothing was said that matches it, so the request starts anew.
+        let place = serum.ai.Thread.After { place: serum.ai.ThreadPlace { count: 1, hash: "other", reply: "m1" } }
+        keys.with_mutex { mut said => said.threads.insert("s", place.clone()) }
+        let model = serum.ai.Model { id: "m", api: "anthropic-messages", provider: "anthropic", base_url: "https://api.anthropic.com", max_tokens: .Some(100) }
+        let channel: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+        let sink = channel.sink()
+        let request = serum.ai.RequestOptions { session_id: .Some("s") }
+        let reply = provide { Wire.Watched(keys, seen), serum.ai.Wire.Threaded } { ask_chat_model(LiteLLMConfig { api_key: "k" }, keys, model, serum.ai.TranscriptContext { messages: [serum.ai.Message.User(serum.ai.UserMessage { content: .Plain { text: "hi" } })] }, request, sink) }
+        std.sync.Sink.release(move sink)
+        std.sync.Channel.release(move channel)
+        assert reply.stop_reason == serum.ai.StopReason.Error
+        assert seen.with_mutex({ all => all.clone() }) == [serum.ai.Thread.New].to_vec()
+        assert keys.with_mutex({ said => said.threads.get_cloned("s") }) == .Some(place)
+    }
+}
+
+test "a request that ends later doesn't put back an older place" {
+    let (old, newer) = (serum.ai.Thread.After { place: serum.ai.ThreadPlace { count: 1, hash: "a", reply: "m1" } }, serum.ai.Thread.After { place: serum.ai.ThreadPlace { count: 3, hash: "b", reply: "m2" } })
+    let said = SaidKeys {}
+    said.keep_thread("s", serum.ai.Thread.New, .Some(old.clone()))
+    let (first, second) = (said.take_thread("s"), said.take_thread("s"))
+    assert first == old
+    assert second == serum.ai.Thread.New
+    said.keep_thread("s", second, .Some(newer.clone()))
+    said.keep_thread("s", first, .None)
+    assert said.take_thread("s") == newer
+    // Without a session nothing is kept.
+    said.keep_thread("", serum.ai.Thread.New, .Some(old))
+    assert said.take_thread("") == serum.ai.Thread.New
+}

@@ -1,0 +1,183 @@
+/// Tests for signing in to OpenRouter (pi `ai/test/openrouter-oauth.test.ts`). The browser and the address it comes
+/// back to are real connections; OpenRouter is pretended.
+namespace serum.mcp
+
+const KEYS_END: str = "/auth/keys"
+
+struct KeyTrial {
+    said: str = "",
+    url: str = "",
+    asked: Vec<str> = [],
+    pages: Vec<str> = [],
+}
+
+/// Signs in once: someone visits with `visits`, types `typed`, or stops it `stop_first`.
+fn key_trial(status: u16, answer: str, visits: Vec<str>, typed: str = "", stop_first: bool = false, limit_ms: u64 = 4_000) -> KeyTrial needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let shown: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    let keys: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let stop = std.tasks.CancelSource.new()
+    if stop_first {
+        stop.cancel()
+    }
+    let trial = KeyTrial {}
+    scope {
+        let browser = fork {
+            match shown.recv_timeout(3_000_000_000) {
+                .Ok(Errand.Show { url }) => {
+                    if !typed.is_empty() {
+                        let _ = keys.send(if typed == "-" { "" } else { typed.replace("HOME", param(url, "callback_url")) })
+                    }
+                    (url.clone(), browse(url, visits))
+                }
+                _ => ("", Vec.new<str>()),
+            }
+        }
+        trial.said = provide { Desk.Pretend([(KEYS_END, status, answer.clone())], asked), Person.Elsewhere(shown, keys) } {
+            try {
+                openrouter_key(limit_ms, stop.token())?
+            } catch {
+                GaveUp {} => "gave up",
+                StoppedLate {} => "stopped late",
+                Failed { why, .. } => "failed: $why",
+            }
+        }
+        std.sync.Channel.close(shown)
+        let (url, pages) = browser.join_ok()
+        trial.url = url
+        trial.pages = pages
+    }
+    stop.close()
+    std.sync.Channel.release(move shown)
+    std.sync.Channel.release(move keys)
+    trial.asked = std.sync.Channel.into_vec(move asked)
+    trial
+}
+
+test "the browser brings the code back to an address nobody can guess, and it is traded for a key once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Strangers and old pages don't end the wait, and a second visit gets nothing.
+        let trial = key_trial(200, r#"{"key":"sk-or-1"}"#, ["/callback?code=x", "/oauth/callback/?code=x", "POST PATH?code=x HTTP/1.1", "PATH?code=c%2F1", "PATH?code=c2"])
+        assert trial.said == "sk-or-1"
+        assert trial.url.starts_with("https://openrouter.ai/auth?") && param(trial.url, "code_challenge_method") == "S256"
+        let back = address(param(trial.url, "callback_url"))
+        assert back is .Some(home) && home.host == "127.0.0.1" && home.path.starts_with("/oauth/callback/") && home.path.len() == 16 + 64
+        assert trial.pages.len() == 5 && trial.pages[0].contains(" 404 ") && trial.pages[1].contains(" 404 ") && trial.pages[2].contains(" 404 ")
+        assert trial.pages[3].contains(" 200 OK") && !trial.pages[3].contains("sk-or") && !trial.pages[4].contains(" 200 ")
+        // The proof fits what was shown before.
+        assert trial.asked.len() == 1 && trial.asked[0].starts_with("https://openrouter.ai/api/v1/auth/keys {")
+        let sent = json_in(trial.asked[0]["https://openrouter.ai/api/v1/auth/keys ".len()..])
+        assert text_at(sent, "code") == "c/1" && text_at(sent, "code_challenge_method") == "S256"
+        assert proof_of(text_at(sent, "code_verifier")) == param(trial.url, "code_challenge")
+        // Another time, another address and another proof.
+        let again = key_trial(200, r#"{"key":"k"}"#, ["PATH?code=c"])
+        assert param(again.url, "code_challenge") != param(trial.url, "code_challenge")
+        assert address(param(again.url, "callback_url")) is .Some(other) && back is .Some(first) && other.path != first.path
+    }
+}
+
+test "an answer without a key fails, in the browser too" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<(u16, str, str)> = [
+            (403, r#"{"error":{"message":"invalid code"}}"#, "OpenRouter gave no key: status 403, invalid code"),
+            (400, r#"{"error":"bad","message":"<b>old</b>"}"#, "OpenRouter gave no key: status 400, <b>old</b>"),
+            (500, "oops", "OpenRouter gave no key: status 500"),
+            (200, r#"{"user_id":"u"}"#, "OpenRouter's answer has no key in it"),
+            (200, r#"{"key":5}"#, "OpenRouter's answer has no key in it"),
+            (200, "oops", "OpenRouter's answer has no key in it"),
+            (0, "", "connection refused"),
+        ]
+        for (status, answer, why) in cases {
+            let trial = key_trial(status, answer, ["PATH?code=c"])
+            std.test.assert_eq_str(answer, trial.said, "failed: $why")
+            assert trial.asked.len() == 1 && trial.pages[0].contains(" 502 ") && !trial.pages[0].contains("<b>")
+        }
+        // OpenRouter itself says no: there is nothing to trade.
+        let no = key_trial(200, r#"{"key":"k"}"#, ["PATH?error=access_denied"])
+        assert no.said == "failed: access_denied" && no.asked.is_empty() && no.pages[0].contains(" 400 ")
+    }
+}
+
+test "the address or the bare code can be pasted" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // What is typed, what comes of it, and the code that is sent.
+        let cases: Vec<(str, str, str)> = [
+            ("HOME?code=c%2F1", "k", "c/1"),
+            ("  manual-code  ", "k", "manual-code"),
+            ("code=c%2F1&x=y", "k", "c/1"),
+            ("https://else.example.com/?code=c", "failed: that address isn't the one this sign-in comes back to", ""),
+            ("HOME", "failed: the sign-in service sent no authorization code", ""),
+            ("-", "gave up", ""),
+        ]
+        for (typed, want, code) in cases {
+            let trial = key_trial(200, r#"{"key":"k"}"#, [], typed)
+            std.test.assert_eq_str(typed, trial.said, want)
+            assert trial.asked.len() == (if code.is_empty() { 0u64 } else { 1u64 })
+            assert code.is_empty() || trial.asked[0].contains("{\"code\":${std.json.encode(code)},")
+        }
+    }
+}
+
+test "a sign-in that is stopped or takes too long asks for nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let late = key_trial(200, r#"{"key":"k"}"#, [], "", false, 100)
+        assert late.said == "gave up" && late.asked.is_empty() && !late.url.is_empty()
+        let stopped = key_trial(200, r#"{"key":"k"}"#, [], "", true)
+        assert stopped.said == "gave up" && stopped.asked.is_empty() && stopped.url.is_empty()
+    }
+}
+
+/// OpenRouter, which takes until `go` to answer, and then gives a key or, with an empty `answer`, loses the line.
+layer Desk.Held(answer: str, began: std.sync.Channel<str>, go: std.sync.Channel<str>): Desk {
+    fn send(_ask: Ask, _stop: std.tasks.CancelToken) -> Reply fails { Failed } {
+        let _ = began.send("began")
+        let _ = go.recv_timeout(3_000_000_000)
+        if answer.is_empty() {
+            fail Failed { reason: Reason.Lost, why: "the line is dead" }
+        }
+        Reply { status: 200, body: answer.clone() }
+    }
+}
+
+test "a sign-in that is stopped while the key is made gives no key, and says that there may be one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for answer in [r#"{"key":"late"}"#, ""] {
+            let began: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let go: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let shown: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+            let keys: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let stop = std.tasks.CancelSource.new()
+            let token = stop.token()
+            let (said, pages) = scope {
+                let browser = fork {
+                    match shown.recv_timeout(3_000_000_000) {
+                        .Ok(Errand.Show { url }) => browse(url, ["PATH?code=c"]),
+                        _ => Vec.new<str>(),
+                    }
+                }
+                let login = fork {
+                    provide { Desk.Held(answer, began, go), Person.Elsewhere(shown, keys) } {
+                        try {
+                            openrouter_key(4_000, token)?
+                        } catch {
+                            GaveUp {} => "gave up",
+                            StoppedLate {} => "stopped late",
+                            Failed { why, .. } => "failed: $why",
+                        }
+                    }
+                }
+                assert began.recv_timeout(3_000_000_000).is_ok()
+                stop.cancel()
+                let _ = go.send("go")
+                (login.join_ok(), browser.join_ok())
+            }
+            std.test.assert_eq_str(answer, said, "stopped late")
+            assert pages.len() == 1 && pages[0].contains(" 502 ") && pages[0].contains("it was cancelled in Serum") && !pages[0].contains("You are signed in")
+            stop.close()
+            std.sync.Channel.release(move began)
+            std.sync.Channel.release(move go)
+            std.sync.Channel.release(move shown)
+            std.sync.Channel.release(move keys)
+        }
+    }
+}

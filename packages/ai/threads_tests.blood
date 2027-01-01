@@ -1,0 +1,99 @@
+/// Message threads: what is sent when the server already has most of a conversation.
+namespace serum.ai
+
+struct Posted {
+    body: std.json.Value,
+    beta: str = "",
+}
+
+/// Answers request N with answer N of a case, `[status, events or text]`.
+layer Wire.Scripted(answers: Vec<std.json.Value>, move posted: std.sync.Shared<std.sync.Mutex<Vec<Posted>>>): Wire {
+    fn send(request: WireRequest, _stop: Option<std.tasks.CancelToken>, on_head: |WireHead| -> (), on_event: |http.SseEvent| -> bool) -> WireOutcome {
+        let beta = header_of(request.headers, "anthropic-beta") ?? ""
+        let body = std.json.Value.parse(request.body) catch { std.json.Bad { .. } => std.json.Value.Null }
+        let at = posted.with_mutex { mut all =>
+            all.push(Posted { body: body.clone(), beta: beta.clone() })
+            all.len() - 1
+        }
+        if at >= answers.len() {
+            return WireOutcome { failure: Option.Some("asked too often") }
+        }
+        let answer = litellm_list_items(answers[at])
+        let status = (answer[0].as_u64() ?? 0).to_u16()
+        let text = answer[1].as_str() ?? ""
+        on_head(WireHead { status })
+        if status != 200 {
+            return WireOutcome { status, failure: Option.Some(refusal(status, text)) }
+        }
+        for event in litellm_list_items(answer[1]) {
+            if !on_event(http.SseEvent { event: case_text(event, "type"), data: event.encode() }) {
+                break
+            }
+        }
+        WireOutcome { status }
+    }
+}
+
+test "whole sessions are sent in threads as pi's own code sends them" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let (turns, on, anew, given_up): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for line in std.sys.Fs.read_text("packages/ai/test_data/pi_claude_threads.jsonl")?.lines() {
+            let case = std.json.Value.parse(line)?
+            let said = inside(case, "model")
+            let headers: Vec<(str, str)> = if inside(said, "headers").is_null() { [] } else { [("anthropic-beta", "mine")] }
+            let plain = Model { id: "m-x", api: "anthropic-messages", provider: "anthropic", base_url: case_text(said, "baseUrl"), abilities: Abilities { reasoning: case_bool(said, "reasoning") }, max_tokens: Option.Some(5000), headers }
+            let model = with_compat(plain, inside(said, "compat"))
+            let convo = case_list(case, "first").map { m => case_message(m) }
+            let (thread, loose_tools) = (Thread.New, false)
+            for turn in case_list(case, "turns") {
+                turns += 1
+                let options = inside(turn, "options")
+                let keeping = case_text(options, "cacheRetention")
+                let choice: Option<std.json.Value> = if options.get_view("toolChoice") is .Some(given) { Option.Some(given.to_owned()) } else { Option.None }
+                let asked = RequestOptions { api_key: "sk-ant-k", session_id: Option.Some(case_text(case, "session")), one_off: keeping == "none", long_cache: keeping == "long", tool_choice: choice, loose_tools, reasoning_effort: case_str(options, "reasoning"), thread: Option.Some(thread.clone()) }
+                let posted = std.sync.Shared.new_mutex<Vec<Posted>>([])
+                let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
+                let sink = channel.sink()
+                let reply = provide { Wire.Scripted(case_list(turn, "answers"), posted.share()), Wire.Threaded } { stream_reply(model, TranscriptContext { messages: convo.clone() }, asked, sink) }
+                std.sync.Sink.release(move sink)
+                std.sync.Channel.release(move channel)
+                let sent = posted.with_mutex { all => all.clone() }
+                std.sync.Shared.release_mutex(move posted)
+                let wanted = case_list(turn, "requests")
+                let name = "${case_text(case, "session")} turn $turns"
+                std.test.assert_eq_str("$name count", "${sent.len()}", "${wanted.len()}")
+                for i in 0..sent.len() {
+                    std.test.assert_eq_str("$name request $i", in_order(sent[i].body), in_order(std.json.Value.parse(case_text(wanted[i], "body"))?))
+                    std.test.assert_eq_str("$name beta $i", sent[i].beta, case_text(wanted[i], "beta"))
+                    match litellm_string_field(inside(sent[i].body, "thread"), "type") {
+                        "continue" => on += 1,
+                        "create" => anew += 1,
+                        _ => {},
+                    }
+                }
+                let notes = reply.diagnostics.map { note => list_of([std.json.Value.Str { value: note.kind.clone() }, note.details.clone()]).encode() }
+                std.test.assert_eq_str("$name notes", "[${std.text.join(notes, ",")}]", inside(turn, "notes").encode())
+                given_up += reply.diagnostics.filter({ note => note.kind == "anthropic_thread_fallback" }).len()
+                loose_tools = loose_tools || gave_up_strict_tools(reply)
+                if reply.thread is .Some(next) {
+                    thread = next.clone()
+                }
+                let left = convo.len() - (case_number(turn, "rewind") ?? 0)
+                convo = convo[0..left].to_vec()
+                if case_bool(turn, "keep") ?? false {
+                    convo.push(Message.Assistant(reply))
+                }
+                for m in case_list(turn, "next") {
+                    convo.push(case_message(m))
+                }
+            }
+        }
+        std.test.assert_eq_str("turns", "$turns $on $anew $given_up", "158 29 107 28")
+    }
+}
+
+test "a thread that an extension put into the request is replaced" {
+    let whole = std.json.Value.parse(r#"{"model":"m","thread":{"type":"create"},"messages":[1,2,3]}"#)?
+    std.test.assert_eq_str("goes on", with_thread(whole, r#"{"type":"continue"}"#, 2), r#"{"model":"m","messages":[3],"thread":{"type":"continue"}}"#)
+    std.test.assert_eq_str("starts", with_thread(whole, r#"{"type":"create"}"#, 0), r#"{"model":"m","messages":[1,2,3],"thread":{"type":"create"}}"#)
+}

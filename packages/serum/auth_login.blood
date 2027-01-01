@@ -1,0 +1,399 @@
+/// `serum auth login` and `serum auth logout`: signs in to a provider or saves its API key, and forgets it (pi `cli/auth-login.ts`,
+/// `cli/auth-logout.ts` and `cli/auth-terminal.ts`).
+namespace serum
+
+@derive(cli.Command)
+pub enum AuthCommand {
+    @cli.Command(help: "Sign in to a model provider with an account, or save its API key. Asks for the key, so it isn't in your shell's history")
+    Login(AuthLoginArgs),
+    @cli.Command(help: "Forget the login or the saved API key of a model provider")
+    Logout(AuthLogoutArgs),
+    @cli.Command(help: "Print ready, not_ready or invalid for a model provider, and exit with 0, 1 or 2")
+    Check(AuthCheckArgs),
+    @cli.Command(help: "Print the API key of a model provider, for another program")
+    PrintApiKey(PrintKeyArgs),
+    @cli.Command(help: "Print the token of a sign-in with an account, for another program")
+    PrintBearerToken(PrintTokenArgs),
+}
+
+@derive(cli.Command)
+pub struct AuthLoginArgs {
+    @cli.Command(positional: true, help: "The provider, such as groq or litellm")
+    pub provider: str,
+    @cli.Command(long: "api-key", help: "Save an API key instead of signing in with an account. OpenRouter and OpenAI have accounts here so far")
+    pub api_key: bool,
+    @cli.Command(long: "no-browser", help: "Show the page to sign in at, without opening it")
+    pub no_browser: bool,
+}
+
+@derive(cli.Command)
+pub struct AuthLogoutArgs {
+    @cli.Command(positional: true, help: "The provider, such as groq or litellm")
+    pub provider: str,
+}
+
+/// Gives a key of the user's own to whoever signs in.
+const ACCOUNT_PROVIDER: str = "openrouter"
+
+/// As long as pi waits for the browser.
+const ACCOUNT_SECONDS: u64 = 300
+
+const LATE_STOP: str = "Login cancelled, and nothing was saved. OpenRouter may have made a key by then, which nothing uses. You can delete it in your settings there."
+
+const KEY_CUE: str = "(received, not shown)"
+
+const NO_TERMINAL: str = "\"serum auth login\" requires an interactive terminal"
+
+/// Azure's address is the user's own, like the gateway's.
+const AZURE_ADDRESS: str = "AZURE_OPENAI_BASE_URL"
+
+/// Someone to have a key for.
+struct LoginProvider {
+    id: str,
+    name: str,
+}
+
+/// One thing to ask for.
+struct Question {
+    text: str,
+    /// The setting the answer is for. Empty for the key, which isn't shown.
+    setting: str = "",
+}
+
+/// Where the key comes from some other place than a line someone types.
+const SET_UP_ELSEWHERE: [(str, str); 3] = [
+    ("amazon-bedrock", "an AWS login or AWS_BEARER_TOKEN_BEDROCK"),
+    ("google-vertex", "a Google Cloud login or GOOGLE_CLOUD_API_KEY"),
+    ("llama.cpp", "LLAMA_BASE_URL and LLAMA_API_KEY"),
+]
+
+pub fn run_auth(command: AuthCommand) -> u8 needs { Config, Hands, serum.ai.Fetch, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let .Some(folder) = agent_dir() else {
+        std.sys.Stdio.eprintln("serum: there is no home folder to keep keys in")
+        return 1
+    }
+    match command {
+        .Login(args) => log_in_to(args, folder)?,
+        .Logout(args) => forget_key(args.provider, folder)?,
+        .Check(args) => check_auth(args)?,
+        .PrintApiKey(args) => print_api_key(args)?,
+        .PrintBearerToken(args) => print_bearer_token(args)?,
+    }
+}
+
+/// Everyone a key can be for, by what `models.json` calls them.
+fn login_providers(file: ModelsFile) -> Vec<LoginProvider> {
+    let out = [LoginProvider { id: GATEWAY, name: "LiteLLM" }, LoginProvider { id: LLAMA, name: LLAMA }].to_vec()
+    for provider in serum.ai.providers() {
+        out.push(LoginProvider { id: provider.id.clone(), name: serum.ai.field_text(file.settings_of(provider.id), "name") ?? provider.name.clone() })
+    }
+    for (id, settings) in file.providers {
+        if !out.any({ known => known.id == id }) {
+            out.push(LoginProvider { id: id.clone(), name: serum.ai.field_text(settings, "name") ?? id.clone() })
+        }
+    }
+    out
+}
+
+fn provider_ids(all: Vec<LoginProvider>) -> str {
+    let ids = all.map { one => one.id.clone() }
+    ids.sort()
+    std.text.join(ids, ", ")
+}
+
+/// By id or by name, both in full and in any case.
+fn named_provider(all: Vec<LoginProvider>, asked: str) -> Option<LoginProvider> {
+    let wanted = std.text.lower(asked.trim())
+    for provider in all {
+        if !wanted.is_empty() && (std.text.lower(provider.id) == wanted || std.text.lower(provider.name) == wanted) {
+            return .Some(provider.clone())
+        }
+    }
+    .None
+}
+
+fn questions_for(provider: LoginProvider) -> Vec<Question> {
+    let key = Question { text: "Enter ${provider.name} API key: " }
+    match provider.id {
+        // The address first: it says whose key is meant.
+        "litellm" => [Question { text: "Enter LiteLLM address (https://gateway.example.com): ", setting: GATEWAY_ADDRESS }, key],
+        "azure" => [Question { text: "Enter Azure OpenAI address (https://name.openai.azure.com): ", setting: AZURE_ADDRESS }, key],
+        "cloudflare-workers-ai" => [Question { text: "Enter Cloudflare API key: " }, Question { text: "Enter Cloudflare account ID: ", setting: "CLOUDFLARE_ACCOUNT_ID" }],
+        "cloudflare-ai-gateway" => [
+            Question { text: "Enter Cloudflare API key: " },
+            Question { text: "Enter Cloudflare account ID: ", setting: "CLOUDFLARE_ACCOUNT_ID" },
+            Question { text: "Enter Cloudflare AI Gateway ID: ", setting: "CLOUDFLARE_GATEWAY_ID" },
+        ],
+        _ => [key],
+    }
+}
+
+fn log_in_to(args: AuthLoginArgs, folder: str) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    if args.api_key && args.no_browser {
+        std.sys.Stdio.eprintln("--no-browser only applies to account sign-in; omit it with --api-key.")
+        return 1
+    }
+    let asked = args.provider
+    let models = read_models_file()
+    let all = login_providers(models)
+    let .Some(provider) = named_provider(all, asked) else {
+        let here = all.filter { one => !SET_UP_ELSEWHERE.to_vec().any({ other => other.0 == one.id }) }
+        std.sys.Stdio.eprintln("Unknown provider \"${one_line(asked)}\".\nProviders: ${provider_ids(here)}")
+        return 1
+    }
+    for (id, way) in SET_UP_ELSEWHERE {
+        if id == provider.id {
+            std.sys.Stdio.eprintln("${provider.name} is set up outside Serum, with $way.")
+            return 1
+        }
+    }
+    // The key is for these places. If it would go anywhere else later, it has to be saved again.
+    let origins = key_origins(provider.id, models.settings_of(provider.id))
+    if origins != key_origins(provider.id, std.json.Value.Null) && !origins.is_empty() {
+        std.sys.Stdio.eprintln("models.json sends this key to ${std.text.join(origins.filter { origin => !origin.is_empty() }, ", ")}.")
+    }
+    if provider.id == CHATGPT && !args.api_key && origins != [CHATGPT_ORIGIN].to_vec() {
+        std.sys.Stdio.eprintln("A ChatGPT login is only good at $CHATGPT_ORIGIN. serum auth login openai --api-key saves a key for the other address.")
+        return 1
+    }
+    if [ACCOUNT_PROVIDER, CHATGPT].to_vec().contains(provider.id) && !args.api_key {
+        return use_account(provider, origins, folder, !args.no_browser)?
+    }
+    let answers = ask_all(questions_for(provider)) catch {
+        NoAnswer { why, code } => {
+            std.sys.Stdio.eprintln(why)
+            return code
+        }
+        error => fail error,
+    }
+    let entry = key_entry(answers, origins)
+    let file = key_file(folder)
+    let _ = file.set(provider.id, .Some(entry)) catch {
+        serum.mcp.LoginTrouble { why } => {
+            std.sys.Stdio.eprintln("Failed to save the API key for ${provider.name}: $why")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("Saved API key for ${provider.name}. Credentials saved to ${file.path}\n").view_of())?
+    0
+}
+
+/// Signs in with an account, and saves what comes of it.
+fn use_account(provider: LoginProvider, origins: Vec<str>, folder: str, opens_page: bool) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let file = key_file(folder)
+    // A key that can't be saved would stay behind at OpenRouter.
+    let saved = file.read() catch {
+        serum.mcp.LoginTrouble { why } => {
+            std.sys.Stdio.eprintln("Failed to log in to ${provider.name}: $why")
+            return 1
+        }
+    }
+    if !Hands.take_keys() {
+        std.sys.Stdio.eprintln(NO_TERMINAL)
+        return 1
+    }
+    Hands.leave_keys()
+    let is_chatgpt = provider.id == CHATGPT
+    let target = if is_chatgpt {
+        let device = device_id(folder) catch {
+            serum.mcp.LoginTrouble { why } => {
+                std.sys.Stdio.eprintln("Failed to log in to ${provider.name}: $why")
+                return 1
+            }
+        }
+        SignIn.ChatGpt { opens_page, device, known: login_in(saved.get(CHATGPT) ?? std.json.Value.Null) }
+    } else {
+        SignIn.OpenRouter { opens_page }
+    }
+    let interrupt = Interrupt.watch()?
+    let (outcome, by_key) = watch_sign_in(target, ACCOUNT_SECONDS, mut interrupt)
+    // One that came with the answer counts too.
+    interrupt.look()
+    let by_signal = interrupt.close()?
+    let is_stopped = by_key || by_signal.is_some()
+    // Whoever stops it gets no login, also when the key came at the same moment.
+    if is_stopped || !outcome.is_good {
+        let may_have_key = !is_chatgpt && (outcome.is_late || outcome.is_good)
+        std.sys.Stdio.eprintln(if may_have_key { LATE_STOP } else if is_stopped { "Login cancelled." } else { outcome.text })
+        return by_signal ?? 1
+    }
+    let _ = file.set(provider.id, .Some(account_entry(outcome.login, origins))) catch {
+        serum.mcp.LoginTrouble { why } => {
+            let left = if is_chatgpt { "" } else { "\nOpenRouter has made a key that nothing uses now. You can delete it in your settings there." }
+            std.sys.Stdio.eprintln("Failed to save the login for ${provider.name}: $why$left")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("Logged in to ${provider.name}. Credentials saved to ${file.path}\n").view_of())?
+    0
+}
+
+/// The name of this installation, for OpenAI (pi `getOrCreateDeviceId`). It's made once and kept in `settings.json`.
+fn device_id(folder: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { serum.mcp.LoginTrouble } {
+    let file = serum.mcp.JsonFile { path: std.path.join(folder, "settings.json"), what: "the settings", is_secret: false }
+    let made = std.Uuid.v4() catch { std.os.Errno { .. } => fail serum.mcp.LoginTrouble { why: "there are no random numbers" } }
+    let there = file.change("deviceId", { now =>
+        let is_one = now is .Some(one) && (try std.Uuid.parse(one.as_str() ?? "")).is_ok()
+        if is_one { .None } else { .Some(std.json.Value.Str { value: "$made" }) }
+    })?
+    (there ?? std.json.Value.Null).as_str() ?? ""
+}
+
+/// The questions with their answers, as pi writes them down. `origins` is our own.
+fn key_entry(answers: Vec<(Question, str)>, origins: Vec<str>) -> std.json.Value {
+    let parts = ["\"type\":\"api_key\""].to_vec()
+    let settings: Vec<str> = []
+    for (question, answer) in answers {
+        if question.setting.is_empty() {
+            parts.push("\"key\":${std.json.encode(answer)}")
+        } else {
+            settings.push("${std.json.encode(question.setting)}:${std.json.encode(answer)}")
+        }
+    }
+    if !settings.is_empty() {
+        parts.push("\"env\":{${std.text.join(settings, ",")}}")
+    }
+    parts.push("\"origins\":${std.json.encode(origins)}")
+    std.json.Value.parse("{${std.text.join(parts, ",")}}") catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+/// Why there are no answers, and what Serum exits with.
+struct NoAnswer {
+    why: str,
+    code: u8 = 1,
+}
+
+/// Asks one after the other. Nothing is saved unless all of them have an answer.
+fn ask_all(questions: Vec<Question>) -> Vec<(Question, str)> needs { Hands, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoAnswer, std.sys.IoError } {
+    let interrupt = Interrupt.watch()?
+    if !Hands.take_keys() {
+        let _ = interrupt.close()?
+        fail NoAnswer { why: NO_TERMINAL }
+    }
+    let out: Vec<(Question, str)> = []
+    let trouble = ""
+    for question in questions {
+        let .Some(typed) = ask_line(question, mut interrupt) else {
+            trouble = "Login cancelled."
+            break
+        }
+        let answer = typed.trim().clone()
+        trouble = wrong_answer(question, answer)
+        if !trouble.is_empty() {
+            break
+        }
+        out.push((question.clone(), answer))
+    }
+    Hands.leave_keys()
+    let by_signal = interrupt.close()?
+    if !trouble.is_empty() {
+        fail NoAnswer { why: trouble, code: by_signal ?? 1 }
+    }
+    out
+}
+
+fn wrong_answer(question: Question, answer: str) -> str {
+    if answer.is_empty() {
+        return "Nothing was entered, so nothing was saved."
+    }
+    if [GATEWAY_ADDRESS, AZURE_ADDRESS].to_vec().contains(question.setting) {
+        let lower = std.text.lower(answer)
+        if !lower.starts_with("http://") && !lower.starts_with("https://") || (try std.url.parse(answer)).is_err() {
+            return "The address has to start with http:// or https://. Nothing was saved."
+        }
+    }
+    ""
+}
+
+/// One line, without showing it when it's a key. `None` when the person gave up or has gone.
+fn ask_line(question: Question, mut interrupt: Interrupt) -> Option<str> needs { Hands, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    show_bit(question.text)
+    let line = TypedLine {}
+    let answer: Option<str> = .None
+    let has_cue = false
+    loop {
+        if !interrupt.wait(20) {
+            break
+        }
+        let .Some(keys) = Hands.typed() else { break }
+        let shown = ""
+        let is_over = false
+        for character in without_key_codes(keys).chars() {
+            let (key, echo) = line.take(one_character(character))
+            shown.push(echo)
+            if key is Key.Enter {
+                answer = .Some(line.text.clone())
+                is_over = true
+                break
+            }
+            if key is Key.Stop {
+                is_over = true
+                break
+            }
+        }
+        if !question.setting.is_empty() {
+            show_bit(shown)
+        } else if !has_cue && !line.text.is_empty() {
+            // Not how long it is, only that a paste has arrived.
+            has_cue = true
+            show_bit(KEY_CUE)
+        }
+        if is_over {
+            break
+        }
+    }
+    show_bit("\r\n")
+    answer
+}
+
+/// `keys` without what an arrow key and its like send: Escape, a bracket, and everything up to a letter or `~`.
+fn without_key_codes(keys: str) -> str {
+    let parts = keys.split("\u{1b}[")
+    let out = parts[0].clone()
+    for part in parts.slice(1, parts.len()) {
+        let end: u64 = 0
+        while end < part.len() && (part.byte(end) < 64 || part.byte(end) > 126) {
+            end += 1
+        }
+        if end < part.len() {
+            out.push(part[end + 1..])
+        }
+    }
+    out
+}
+
+fn forget_key(asked: str, folder: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+    let file = key_file(folder)
+    let stored = file.read() catch {
+        serum.mcp.LoginTrouble { why } => {
+            std.sys.Stdio.eprintln("Could not read the saved API keys: $why")
+            return 1
+        }
+    }
+    let ids = serum.ai.members_of(stored).map { entry => entry.0.clone() }
+    let found = named_provider(login_providers(read_models_file()), asked)
+    // A key may be for a provider that models.json no longer has.
+    let provider = found ?? LoginProvider { id: asked.clone(), name: asked.clone() }
+    if !ids.contains(provider.id) {
+        if found.is_none() {
+            ids.sort()
+            std.sys.Stdio.eprintln("Unknown provider \"${one_line(asked)}\".\nStored credentials: ${if ids.is_empty() { "none" } else { std.text.join(ids, ", ") }}")
+            return 1
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("No stored credentials for ${provider.name}. Environment variables and models.json config are unchanged.\n").view_of())?
+        return 0
+    }
+    let was_account = serum.ai.field_text(stored.get(provider.id) ?? std.json.Value.Null, "type") == .Some("oauth")
+    let _ = file.set(provider.id, .None) catch {
+        serum.mcp.LoginTrouble { why } => {
+            std.sys.Stdio.eprintln("Logout failed: $why")
+            return 1
+        }
+    }
+    if was_account {
+        std.sys.Stdio.write_out(std.bytes.of_str("Logged out of ${provider.name}.\n").view_of())?
+        return 0
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("Removed stored API key for ${provider.name}. Environment variables and models.json config are unchanged.\n").view_of())?
+    0
+}

@@ -3,17 +3,39 @@ namespace serum.extensions
 
 const RUNTIME: str = r##"(function (send) {
 	"use strict";
-	const tools = new Map();
+	// The tools of extensions by name, and those of each extension that is loaded. Of two with one name the first counts.
+	const tools = new Map(), owned = new Map();
 	// Event name to its handlers, in the order they were added.
 	const handlers = new Map();
 	// Path to the commands of that extension, by name.
 	const commands = new Map();
 	// The running command: the number of its call, and what it wants to be asked next. `null` while none runs.
 	let running = null;
+	// Whether Serum answers a prompt or sums up, and the prompts of extensions that wait until it takes them. Those in
+	// `heard` were told to handlers, and aren't in the conversation yet.
+	let active = false;
+	const pending = [], heard = [];
+	const take = (list, text) => { const at = list.indexOf(text); if (at >= 0) list.splice(at, 1); return at >= 0; };
+	const words = (content) => typeof content === "string" ? content : (content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
 	// The calls that Serum gave up on and that may still wake up, by number, with a name for each.
 	const stuck = new Map();
 	// What the host says about the session.
-	let facts = {};
+	let facts = {}, settings = "{}";
+	// What extensions tell each other, by channel.
+	const channels = new Map();
+	// All tools there are, the names of those the model has, and whether an extension changed these since Serum asked.
+	// `grown` is set when one registered a tool since then. `only` and `except` are the user's limits for names. A
+	// conversation that goes on had the tools `restored`, and until its first run those in `pending` may still come.
+	// The namespaces whose tools are still coming, by name, and how each one ended: `true`, or why its tools won't come.
+	const spaces = new Map(), spaceEnds = new Map();
+	let lastSpace = 0;
+	const loadout = { all: [], active: [], changed: false, grown: false, only: null, except: [], restored: new Set(), pending: new Set() };
+	// What `before_agent_start` made of the system prompt of the last run, and the tools registered since that began.
+	let run = null;
+	// What the next run's prompt is made of (pi `_baseSystemPromptOptions`): as Serum said it in `text`, and in `options`
+	// what a command may have changed in it. That stays until Serum has something new, or other tools are on.
+	const basis = { text: "", said: "", ours: {}, options: null, isGiven: false };
+	const late = new Set();
 	let turnIndex = 0;
 	// Each call from the host has a number until it's answered: what it has to say, and what stops it.
 	const calls = new Map();
@@ -38,9 +60,12 @@ const RUNTIME: str = r##"(function (send) {
 		...(options?.default && { default: options.default }),
 	});
 	const modules = {
-		"pi-coding-agent": { __esModule: true, defineTool: (tool) => tool },
+		"pi-coding-agent": __exports,
 		"pi-ai": { __esModule: true, Type: __typebox.Type, StringEnum },
+		get "pi-tui"() { return __tui().tui; },
 	};
+	for (const name of ["Theme", "initTheme", "highlightCode", "getLanguageFromPath", "getMarkdownTheme", "getSelectListTheme", "getSettingsListTheme", "DynamicBorder", "BorderedLoader", "keyHint", "keyText", "rawKeyHint"])
+		Object.defineProperty(__exports, name, { enumerable: true, get: () => __tui().rest[name] });
 	const require = (name) => {
 		if (name === "typebox" || name === "@sinclair/typebox") return __typebox;
 		const own = /^@(?:earendil-works|mariozechner)\/(.+)$/.exec(name)?.[1];
@@ -88,7 +113,7 @@ const RUNTIME: str = r##"(function (send) {
 	}
 	const named = (name, message) => Object.assign(new Error(message), { name });
 
-	// Timers only run while the host waits for an answer. Nothing happens in here at other times.
+	// Timers run when the host looks in: while it waits for an answer, and now and then at other times.
 	const timer = (run, ms, args, again) => {
 		if (typeof run !== "function") throw new TypeError("The \"callback\" argument must be of type function.");
 		const every = ms >= 1 && ms <= 2147483647 ? Math.trunc(ms) : 1, id = ++lastTimer;
@@ -107,7 +132,36 @@ const RUNTIME: str = r##"(function (send) {
 		try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
 	}).join(" ");
 	const log = (...values) => { logs.push(written(values)); };
+	const structuredClone = (value) => {
+		const made = new Map();
+		const copy = (from) => {
+			if (typeof from === "function" || typeof from === "symbol") throw named("DataCloneError", `${String(from)} could not be cloned.`);
+			if (typeof from !== "object" || from === null) return from;
+			if (made.has(from)) return made.get(from);
+			const keep = (to) => { made.set(from, to); return to; };
+			if (Array.isArray(from)) { const to = keep(new Array(from.length)); for (const key of Object.keys(from)) to[key] = copy(from[key]); return to; }
+			if (from instanceof Map) { const to = keep(new Map()); for (const [key, one] of [...from]) to.set(copy(key), copy(one)); return to; }
+			if (from instanceof Set) { const to = keep(new Set()); for (const one of [...from]) to.add(copy(one)); return to; }
+			if (from instanceof Date) return keep(new Date(from.getTime()));
+			if (from instanceof RegExp) return keep(new RegExp(from.source, from.flags));
+			if (from instanceof ArrayBuffer) return keep(from.slice(0));
+			if (ArrayBuffer.isView(from)) {
+				const bytes = from.buffer.slice(from.byteOffset, from.byteOffset + from.byteLength), kind = globalThis[Object.prototype.toString.call(from).slice(8, -1)];
+				return keep(new kind(bytes));
+			}
+			if (from instanceof Error) {
+				const to = keep(Object.create((globalThis[from.name]?.prototype instanceof Error ? globalThis[from.name] : Error).prototype));
+				for (const key of ["stack", "message", "cause"]) if (Object.hasOwn(from, key)) Object.defineProperty(to, key, { value: copy(from[key]), writable: true, configurable: true });
+				return to;
+			}
+			const to = keep({});
+			for (const key of Object.keys(from)) to[key] = copy(from[key]);
+			return to;
+		};
+		return copy(value);
+	};
 	Object.assign(globalThis, {
+		structuredClone,
 		AbortSignal, AbortController,
 		setTimeout: (run, ms, ...args) => timer(run, ms, args, false), setInterval: (run, ms, ...args) => timer(run, ms, args, true),
 		setImmediate: (run, ...args) => timer(run, 0, args, false), clearTimeout: clear, clearInterval: clear, clearImmediate: clear,
@@ -130,13 +184,48 @@ const RUNTIME: str = r##"(function (send) {
 		finally { signal?.removeEventListener("abort", stop); }
 	};
 
+	const called = (path) => path.slice(path.lastIndexOf("/") + 1).replace(/\.(ts|js)$/, "");
+	// Asks the user. The answer is `null` when they, the extension, the time limit or the end of the run (`over`) cancel it.
+	const question = (path, over, ask, { signal, timeout } = {}) => {
+		if (!facts.dialogs || signal?.aborted || over?.aborted) return Promise.resolve(null);
+		return new Promise((resolve) => {
+			const id = ++lastAsk, enough = [signal, over];
+			const finish = (value) => {
+				waiting.delete(id);
+				clearTimeout(limit);
+				for (const one of enough) one?.removeEventListener("abort", withdraw);
+				resolve(value);
+			};
+			const withdraw = () => { say("withdrawn", id); finish(null); };
+			const limit = timeout > 0 ? setTimeout(withdraw, timeout) : undefined;
+			waiting.set(id, finish);
+			for (const one of enough) one?.addEventListener("abort", withdraw, { once: true });
+			say("question", id, called(path), ask);
+		});
+	};
 	// Without a screen pi's dialogs answer at once and the rest does nothing.
 	const nothing = () => {};
-	const ui = module("ctx.ui", {
-		select: async () => undefined, confirm: async () => false, input: async () => undefined, editor: async () => undefined, custom: async () => undefined,
-		notify: nothing, setStatus: nothing, setWorkingMessage: nothing, setWorkingVisible: nothing, setWorkingIndicator: nothing,
-		setHiddenThinkingLabel: nothing, setWidget: nothing, setFooter: nothing, setHeader: nothing, setTitle: nothing, pasteToEditor: nothing,
-		setEditorText: nothing, getEditorText: () => "", addAutocompleteProvider: nothing, setEditorComponent: nothing, getEditorComponent: nothing,
+	// The chat has no colours yet, so what is styled stays as it is.
+	const as_is = (text) => text, coloured = (_, text) => text;
+	const theme = module("ctx.ui.theme", { fg: coloured, bg: coloured, bold: as_is, italic: as_is, underline: as_is, inverse: as_is, strikethrough: as_is });
+	const show = (...change) => { if (facts.mode === "tui") say("show", ...change); };
+	const uiOf = (path, over) => module("ctx.ui", {
+		select: async (title, options, more) => (await question(path, over, { kind: "choose", title: String(title), options: options.map(String) }, more)) ?? undefined,
+		confirm: async (title, message, more) => (await question(path, over, { kind: "confirm", title: String(title), message: String(message ?? "") }, more)) === true,
+		input: async (title, placeholder, more) => (await question(path, over, { kind: "line", title: String(title), placeholder: String(placeholder ?? "") }, more)) ?? undefined,
+		editor: async (title, text) => (await question(path, over, { kind: "lines", title: String(title), text: String(text ?? "") })) ?? undefined,
+		custom: async () => undefined,
+		// The same way as `console.log`, so the two stay in order.
+		notify(message, type) { if (facts.mode === "tui") logs.push(({ error: "Error: ", warning: "Warning: " }[type] ?? "") + message); },
+		setStatus(key, text) { show("status", String(key), text === undefined ? null : String(text)); },
+		// A component needs pi's screen library, so it only takes away what was there.
+		setWidget(key, lines, options) { show("widget", String(key), Array.isArray(lines) ? lines.slice(0, 11).map(String) : null, options?.placement === "belowEditor"); },
+		setWorkingMessage(text) { show("working", text === undefined ? null : String(text)); },
+		setWorkingVisible(visible) { show("working_visible", !!visible); },
+		setTitle(text) { show("title", String(text)); },
+		setEditorText(text) { show("prompt", String(text)); },
+		pasteToEditor(text) { show("paste", String(text)); },
+		theme, setWorkingIndicator: nothing, setHiddenThinkingLabel: nothing, setFooter: nothing, setHeader: nothing, getEditorText: () => "", addAutocompleteProvider: nothing, setEditorComponent: nothing, getEditorComponent: nothing,
 		onTerminalInput: () => nothing, getToolsExpanded: () => false, setToolsExpanded: nothing,
 	});
 	// The conversation as Serum has it, and after that what extensions added and Serum hasn't saved yet.
@@ -170,6 +259,8 @@ const RUNTIME: str = r##"(function (send) {
 		getCwd: () => facts.cwd, getSessionDir: () => book.facts.dir ?? "", getSessionId: () => book.facts.id, getSessionFile: () => book.facts.file ?? undefined,
 		getSessionName: nameOf, getHeader: () => book.facts.header ?? null, getLeafId: leafId, getLeafEntry: () => byId().get(leafId()),
 		getEntry: (id) => byId().get(id), getEntries: () => [...book.entries, ...book.own], getBranch: branchOf, getLabel: (id) => labels().get(id)?.label, getTree: treeOf,
+		buildContextEntries: () => __exports.buildContextEntries([...byId().values()], leafId(), byId()),
+		buildSessionProjection: () => __exports.buildSessionProjection([...byId().values()], leafId(), byId()),
 	});
 	// Adds an entry in the order of pi's fields. Serum saves it as soon as it looks.
 	const write = (type, before, after) => {
@@ -182,11 +273,329 @@ const RUNTIME: str = r##"(function (send) {
 		index = null;
 	};
 
-	const contextOf = (signal) => module("ctx", { ui, hasUI: false, signal, sessionManager, get cwd() { return facts.cwd; }, get mode() { return facts.mode; } });
+	// The models as Serum last said, in JSON until somebody looks: most extensions never do.
+	let models = { text: "{}" };
+	const lists = { asked: 0, seen: 0 };
+	const catalog = () => models.text === undefined ? models : (models = { chat: [], media: [], ready: [], names: {}, levels: {}, ...JSON.parse(models.text) });
+	const ofType = (type, provider) => (type === "chat" ? catalog().chat : catalog().media.filter((model) => model.type === type)).filter((model) => provider === undefined || model.provider === provider);
+	const findModel = (type, provider, id) => ofType(type, provider).find((model) => model.id === id);
+	// How much the model thinks from now on: as asked, or the nearest it can. Serum reads the entry before its next request.
+	const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+	const think = (wanted) => {
+		const can = facts.levels ?? [], at = LEVELS.indexOf(wanted), before = facts.level;
+		const level = at < 0 ? can[0] : LEVELS.slice(at).concat(LEVELS.slice(0, at).reverse()).find((one) => can.includes(one));
+		if (level === undefined || level === before) return;
+		facts.level = level;
+		write("thinking_level_change", {}, { thinkingLevel: level });
+		void hear({ type: "thinking_level_select", level, previousLevel: before });
+	};
+	const changeModel = async (wanted) => {
+		// As in pi it isn't done yet when the call returns.
+		await null;
+		if (!catalog().ready.includes(wanted.provider)) return false;
+		const model = findModel("chat", wanted.provider, wanted.id), before = facts.model, name = `${wanted.provider}/${wanted.id}`;
+		if (!model) throw new Error(`Serum doesn't know the model ${name}`);
+		Object.assign(facts, { model, levels: catalog().levels[name] });
+		write("model_change", {}, { provider: model.provider, modelId: model.id });
+		think(facts.own?.[name] ?? (model.reasoning ? facts.usual : undefined) ?? facts.level);
+		if (before?.provider !== model.provider || before?.id !== model.id)
+			await hear({ type: "model_select", model, previousModel: before, source: "set" });
+		return true;
+	};
+	// Serum asks, with its own keys, so an extension never needs one. `ends` are the signals that end it. Resolves to `undefined` when nobody can answer.
+	const askSerum = (what, args, ends, onPart) => new Promise((resolve) => {
+		const signals = ends.filter(Boolean);
+		// Then nobody is asked at all.
+		if (signals.some((one) => one.aborted)) return resolve({ why: "Request was aborted" });
+		const id = ++lastAsk, stop = () => say("unmodel", id);
+		const finish = (value) => { for (const one of signals) one.removeEventListener("abort", stop); resolve(value ?? undefined); };
+		finish.partial = onPart;
+		waiting.set(id, finish);
+		say("model", id, what, args);
+		for (const one of signals) one.addEventListener("abort", stop, { once: true });
+	});
+	// Never rejects, as in pi.
+	const askMedia = async (type, model, context, { signal, ...options } = {}) => {
+		const failed = (why) => ({ api: model?.api, provider: model?.provider, model: model?.id, ...(type === "classifier" ? { answers: {} } : { output: [] }), stopReason: signal?.aborted ? "aborted" : "error", errorMessage: why, timestamp: Date.now() });
+		if (model?.type !== type) return failed(`Model ${model?.provider}/${model?.id} is not ${type === "image" ? "an image" : "a classifier"} model`);
+		const odd = Object.keys(options).find((name) => options[name] !== undefined && !["sessionId", "maxRetries", "maxRetryDelayMs", ...(type === "image" ? ["aspectRatio", "size"] : ["temperature"])].includes(name));
+		if (odd) return failed(`Serum doesn't have the option "${odd}" here yet`);
+		try {
+			const got = await askSerum(type, { provider: model.provider, id: model.id, context, options }, [signal]);
+			return got?.api ? got : failed(got?.why ?? "Its result doesn't fit");
+		}
+		catch (error) { return failed(about(error)); }
+	};
+	// Puts what `event` tells into `message`, so that it's always as far as the stream.
+	const follow = (message, { type, contentIndex: at, delta, content, toolCall, id, toolName }) => {
+		const block = message.content[at];
+		if (type === "text_start") message.content[at] = { type: "text", text: "" };
+		else if (type === "thinking_start") message.content[at] = { type: "thinking", thinking: "" };
+		else if (type === "toolcall_start") message.content[at] = { type: "toolCall", id, name: toolName, arguments: {} };
+		else if (type === "toolcall_end") message.content[at] = toolCall;
+		else if (type.startsWith("text_")) block.text = content ?? block.text + delta;
+		else if (type.startsWith("thinking_")) block.thinking = content ?? block.thinking + delta;
+	};
+	const CHAT_OPTIONS = ["sessionId", "cacheRetention", "maxTokens", "temperature", "toolChoice", "samplingParams", "timeoutMs", "maxRetries", "maxRetryDelayMs"];
+	// Never throws, as in pi: what goes wrong is the last event, and the result. `level` is what the option for the thinking level is called.
+	const chat = (level) => (model, context, { signal, ...options } = {}) => {
+		const events = [], started = Date.now();
+		let wake = () => {}, over = false, partial, settle;
+		const result = new Promise((resolve) => { settle = resolve; });
+		const push = (event) => { events.push(event); wake(); };
+		const end = (message) => {
+			const failed = message.stopReason === "error" || message.stopReason === "aborted";
+			over = true;
+			settle(message);
+			push(failed ? { type: "error", reason: message.stopReason, error: message } : { type: "done", reason: message.stopReason, message });
+		};
+		const refuse = (why) => end({
+			role: "assistant", content: [], api: model?.api, provider: model?.provider, model: model?.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: signal?.aborted ? "aborted" : "error", errorMessage: why, timestamp: started,
+		});
+		const odd = Object.keys(options).find((name) => options[name] !== undefined && name !== level && !CHAT_OPTIONS.includes(name));
+		if ((model?.type ?? "chat") !== "chat") refuse(`Model ${model.provider}/${model.id} is not a chat model`);
+		else if (odd) refuse(`Serum doesn't have the option "${odd}" here yet`);
+		else {
+			const { [level]: reasoning, ...others } = options;
+			const heard = (event) => {
+				if (event.type === "start") partial = event.partial; else follow(partial, event);
+				const { id, toolName, ...told } = event;
+				push({ ...told, partial });
+			};
+			askSerum("chat", { provider: model?.provider, id: model?.id, context, options: { ...others, reasoning } }, [signal], heard)
+				.then((got) => got?.role ? end(got) : refuse(got?.why ?? "Its result doesn't fit"), (error) => refuse(about(error)));
+		}
+		return {
+			result: () => result,
+			async *[Symbol.asyncIterator]() {
+				for (;;) {
+					if (events.length > 0) yield events.shift();
+					else if (over) return;
+					else await new Promise((resolve) => { wake = resolve; });
+				}
+			},
+		};
+	};
+	const stream = chat("reasoningEffort"), streamSimple = chat("reasoning");
+	const modelRegistry = module("ctx.modelRegistry", {
+		stream, streamSimple, complete: (...args) => stream(...args).result(),
+		getAll: () => [...catalog().chat], getAvailable: () => catalog().chat.filter((model) => catalog().ready.includes(model.provider)),
+		find: (provider, id) => findModel("chat", provider, id), findOfType: findModel, getModelOfType: findModel, getModelsOfType: ofType,
+		getAvailableOfType: async (type, provider) => ofType(type, provider).filter((model) => catalog().ready.includes(model.provider)),
+		hasConfiguredAuth: (model) => catalog().ready.includes(model.provider),
+		getProviderDisplayName: (provider) => providers.get(provider)?.config.name ?? rules?.file[provider]?.name ?? catalog().names[provider] ?? provider,
+		refresh: async ({ signal } = {}) => {
+			const turn = ++lists.asked, now = await askSerum("refresh", {}, [signal]);
+			// Answers may overtake each other, and a list from before a change is no use after it.
+			if (now?.models && turn > lists.seen) {
+				lists.seen = turn;
+				models = { text: JSON.stringify(now.models) };
+			}
+			return { aborted: !now?.models, errors: new Map() };
+		},
+		getProviderAuthStatus: (provider) => ({ configured: catalog().ready.includes(provider) }),
+		getApiKeyForProvider: async (provider) => (await askSerum("key", { provider, id: "" }, []))?.apiKey,
+		getProviderAuth: async (provider) => {
+			const { trouble, ...auth } = await askSerum("key", { provider, id: "" }, []) ?? { trouble: "" };
+			if (trouble) throw new Error(trouble);
+			return trouble === "" ? undefined : { auth };
+		},
+		getApiKeyAndHeaders: async (model) => {
+			const { trouble, ...auth } = await askSerum("key", { provider: model.provider, id: model.id, options: { type: model.type } }, []) ?? { trouble: `No API key found for "${model.provider}"` };
+			return trouble ? { ok: false, error: trouble } : { ok: true, ...auth };
+		},
+		classify: (model, context, options) => askMedia("classifier", model, context, options),
+		generateImages: (model, context, options) => askMedia("image", model, context, options),
+	});
+
+	const promptOptions = (options) => ({
+		customPrompt: undefined, forceSystemPrompt: undefined, ...options,
+		skills: options.skills.map(({ from, ...skill }) => ({ ...skill, baseDir: skill.filePath.slice(0, Math.max(0, skill.filePath.lastIndexOf("/"))), sourceInfo: sourceOf(skill.filePath, from) })),
+	});
+	const rebase = (isNew) => {
+		if (!basis.text) return;
+		const options = { ...withLateTools(promptOptions(JSON.parse(basis.text))), selectedTools: loadout.active.slice() };
+		// Another model alone doesn't undo what a command changed.
+		const said = JSON.stringify({ ...options, model: undefined });
+		if (isNew || said !== basis.said) Object.assign(basis, { said, options });
+	};
+	const modelNow = (otherwise) => {
+		const { id, name, provider } = facts.model ?? otherwise;
+		return { id, name, provider };
+	};
+	// The system prompt of the run that goes on, or else of the next one. It always names the model of the next request.
+	const promptNow = () => {
+		const { options, ours } = run ?? basis;
+		if (!options) return "";
+		return __prompt.text({ ...options, model: modelNow(options.model) }, ours);
+	};
+
+	// Ends the run or the summary that goes on. Serum stops it as soon as it looks.
+	const stopRun = () => {
+		if (!active) return;
+		for (const { controller } of calls.values()) controller.abort();
+		say("stop");
+	};
+	// Who asked for a summary, by number, until they hear how it went.
+	const shortenings = new Map();
+	let lastShortening = 0;
+	// Only commands have these in pi, and an extension may look whether they're there.
+	const FOR_COMMANDS = Object.fromEntries(["getSystemPromptOptions", "waitForIdle", "newSession", "fork", "navigateTree", "switchSession", "reload"].map((name) => [name, undefined]));
+	// `over` ends with the run. `signal` is the same, where pi has one.
+	const contextOf = (path, over, signal, others = FOR_COMMANDS) => module("ctx", { ...others, ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
+		get model() { return facts.model; }, get thinkingLevel() { return facts.level; }, get scopedModels() { return facts.scoped ?? []; }, getSystemPrompt: promptNow,
+		isIdle: () => !active, hasPendingMessages: () => pending.length > 0,
+		abort: stopRun,
+		// Ends the run, and Serum sums up the conversation once that is settled.
+		compact(options) {
+			stopRun();
+			shortenings.set(++lastShortening, { options, path });
+			say("shorten", lastShortening, options?.customInstructions ?? null);
+		},
+		// The chat and `serum rpc` end when nothing is being answered. `serum run` ends by itself, and doesn't look.
+		shutdown() { say("show", "quit", null); },
+		getContextUsage() {
+			const contextWindow = facts.model?.contextWindow ?? 0;
+			if (contextWindow <= 0) return undefined;
+			const tokens = __contextTokens([...byId().values()], leafId(), byId());
+			return { tokens, contextWindow, percent: tokens === null ? null : tokens / contextWindow * 100 };
+		} });
 
 	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "input", "before_agent_start",
-		"session_before_compact", "session_compact", "session_compact_failed", "before_provider_headers", "before_provider_request", "after_provider_response", "provider_stream_event", "resources_discover"];
+		"session_before_compact", "session_compact", "session_compact_failed", "session_before_tree", "session_tree", "before_provider_headers", "before_provider_request", "after_provider_response", "provider_stream_event", "resources_discover",
+		"session_before_switch", "session_info_changed", "model_select", "thinking_level_select", "mcp_servers_change"];
+
+	// The MCP servers that extensions brought, by name. Serum connects to them.
+	const served = new Map();
+	const servedNow = () => JSON.parse(JSON.stringify([...served.values()]));
+	const tellServed = () => {
+		say("servers", JSON.stringify([...served.values()]));
+		if (facts.cwd) tell({ type: "mcp_servers_change", servers: servedNow() });
+	};
+	const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+	// The model providers that extensions brought, by name (pi `ModelRuntime.registerProvider` and `provider-composer.ts`).
+	// Serum lays them over its own and those of `models.json`. What is registered while extensions load waits until all of
+	// them are there. `rules` then say which API is for which kind of model, and the kinds that each provider has already.
+	const providers = new Map(), NOT_YET = ["streamSimple", "images", "classifiers", "refreshModels", "getDefaultModelId", "oauth"];
+	let waitingProviders = [], rules;
+	const checkProvider = (name, config) => {
+		const bad = (why) => { throw new Error(`Provider ${name}: ${why}`); };
+		if (name.toLowerCase() === "litellm") bad("this is the gateway. What it offers is set up in LiteLLM, and its address with LITELLM_API_BASE.");
+		if (config.streamSimple && !config.api) bad('"api" is required when registering streamSimple.');
+		const missing = NOT_YET.filter((field) => config[field] !== undefined);
+		if (missing.length) bad(`Serum doesn't support ${missing.join(", ")} yet.`);
+		for (const model of config.models ?? []) {
+			const type = model.type ?? "chat", has = rules.has[name]?.includes(type), wrong = (why) => { throw new Error(`Provider ${name}, model ${model.id}: ${why}`); };
+			const api = model.api ?? (type === "chat" ? config.api : undefined);
+			if (!api && !has) wrong(`no "api" specified. Set it at model level${type === "chat" ? " or provider level" : ""}.`);
+			const real = api && Object.keys(rules.apis).find((kind) => rules.apis[kind].includes(api));
+			if (real && real !== type) wrong(`"${api}" is ${real === "image" ? "an image" : `a ${real}`} API. ${real === "chat" ? 'Remove "type" or set it to "chat"' : `Set "type": "${real}"`}.`);
+			if (api && !real && type === "chat") wrong(`Serum doesn't speak the API "${api}". It knows ${rules.apis.chat.join(", ")}.`);
+			if (!(model.baseUrl ?? config.baseUrl) && !has) bad('"baseUrl" is required when defining custom models.');
+			// Serum would take any other answer for a broken one, and ask and pay for it again.
+			if ([model.samplingParams, ...Object.values(model.samplingParamsByThinkingLevel ?? {})].some((fields) => (fields?.stream ?? true) !== true)) wrong('samplingParams can\'t change "stream". Serum only reads streamed answers.');
+		}
+	};
+	// An extension sees its change in `ctx.modelRegistry` at once. Serum's own list takes the place of this one soon after.
+	const own = new Map();
+	// As in `filled_text`. Nobody runs a command to find out.
+	const canFill = (key) => key.startsWith("!") || (key !== "" && ![...key.matchAll(/\$(?:[$!]|\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g)].some(([, braced, plain]) => (braced ?? plain) && !rules.vars.includes(braced ?? plain)));
+	const showProvider = (name, config) => {
+		if (!rules) return;
+		const list = catalog(), kinds = ["chat", "media"];
+		if (!own.has(name)) own.set(name, Object.fromEntries([...kinds.map((kind) => [kind, list[kind].filter((model) => model.provider === name)]), ["ready", list.ready.includes(name)]]));
+		const before = own.get(name), is = (kind, type) => (kind === "chat") === (type === "chat");
+		for (const kind of kinds) {
+			let now = before[kind];
+			if (config?.models) now = config.models.filter((model) => is(kind, model.type ?? "chat")).map((model) => {
+				const type = model.type ?? "chat", same = before[kind].filter((one) => (one.type ?? "chat") === type);
+				const like = same.find((one) => one.id === model.id) ?? same.find((one) => one.api === (model.api ?? config.api)) ?? same[0];
+				const { headers, ...shown } = model;
+				const { headers: theirs, compat, cost, thinkingLevelMap, ...changed } = rules.file[name]?.[type === "chat" ? "modelOverrides" : `${type}ModelOverrides`]?.[model.id] ?? {};
+				if (cost) changed.cost = { ...model.cost, ...cost };
+				if (thinkingLevelMap) changed.thinkingLevelMap = { ...model.thinkingLevelMap, ...thinkingLevelMap };
+				return { name: model.id, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...shown, provider: name, api: model.api ?? (type === "chat" ? config.api : undefined) ?? like?.api, baseUrl: model.baseUrl ?? config.baseUrl ?? like?.baseUrl, ...changed };
+			});
+			else if (config?.baseUrl) now = now.map((model) => ({ ...model, baseUrl: config.baseUrl }));
+			list[kind] = [...list[kind].filter((model) => model.provider !== name), ...now];
+		}
+		list.ready = list.ready.filter((one) => one !== name);
+		if (rules.saved.includes(name) || (config?.apiKey === undefined ? before.ready : canFill(config.apiKey))) list.ready.push(name);
+		lists.seen = lists.asked;
+		modelRegistry.refresh();
+	};
+	const tellProviders = () => say("providers", JSON.stringify([...providers.values()]));
+	// What it says goes over what the same provider was registered with before.
+	const addProvider = (name, config, path) => {
+		checkProvider(name, config);
+		providers.set(name, { name, path, config: { ...providers.get(name)?.config, ...JSON.parse(JSON.stringify(config)) } });
+		tellProviders();
+		showProvider(name, providers.get(name).config);
+	};
+	const isTexts = (value) => isRecord(value) && Object.values(value).every((one) => typeof one === "string");
+	const EXPOSURES = ["codemode", "deferred", "direct", "hidden"], OWN_HOST = String.raw`(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?`;
+	const isSafe = (url) => typeof url === "string" && new RegExp(`^(?:https://[^\\s/?#]+|http://${OWN_HOST})(?:[/?#]|$)`, "i").test(url);
+	// Why a server can't be used, in the words of pi's `validateMcpServerConfig`.
+	const wrongWith = (name, raw) => {
+		if (!/^[A-Za-z0-9_-]+$/.test(name)) return `invalid server name "${name}" (use letters, digits, "_" and "-")`;
+		if (!isRecord(raw)) return `server "${name}" must be an object`;
+		const { type, url, command } = raw, one_of = EXPOSURES.map((value) => `"${value}"`).join(", ");
+		const isHttp = typeof url === "string" && [undefined, "http", "streamable-http"].includes(type);
+		const why = (checks) => checks.find(([key, fine]) => key !== undefined && !fine(key))?.[2];
+		const base = why([
+			[raw.enabled, (value) => typeof value === "boolean", "enabled must be a boolean"],
+			[raw.protocol, (value) => value === "auto" || value === "2026-07-28", 'protocol must be "auto" or "2026-07-28"'],
+			[raw.description, (value) => typeof value === "string", "description must be a string"],
+			[raw.timeout, (value) => typeof value === "number" && value > 0, "timeout must be a positive number of seconds"],
+		]);
+		if (base) return `server "${name}": ${base}`;
+		if (type === "sse") return `server "${name}": legacy SSE transport is not supported; use the streamable HTTP URL`;
+		if (!isHttp && !(typeof command === "string" && [undefined, "stdio"].includes(type))) return `server "${name}" needs either "command" (stdio) or "url" (streamable HTTP)`;
+		const own = isHttp ? why([
+			[url, (value) => /^https?:\/\/[^\s/?#]+/i.test(value), "url must be an http or https URL"],
+			[raw.headers, isTexts, "headers must map names to strings"],
+		]) ?? (raw.oauth === undefined ? undefined : wrongWithSignIn(raw.oauth)) : why([
+			[raw.args, (value) => Array.isArray(value) && value.every((one) => typeof one === "string"), "args must be an array of strings"],
+			[raw.env, isTexts, "env must map names to strings"],
+			[raw.cwd, (value) => typeof value === "string", "cwd must be a string"],
+		]);
+		const rest = own ?? why([
+			[raw.exposure, (value) => EXPOSURES.includes(value), `exposure must be one of ${one_of}`],
+			[raw.toolExposure, isRecord, "toolExposure must map tool names to exposures"],
+			...Object.entries(raw.toolExposure ?? {}).map(([tool, value]) => [value ?? null, (value) => EXPOSURES.includes(value), `toolExposure "${tool}" must be one of ${one_of}`]),
+			...(isHttp ? [
+				[raw.auth, (value) => isRecord(value) && typeof value.provider === "string" && value.provider !== "", "auth.provider must be a provider name"],
+				[raw.auth, () => isSafe(url), "auth requires an https URL, or http on localhost, 127.0.0.1, or [::1]"],
+			] : []),
+		]);
+		return rest && `server "${name}": ${rest}`;
+	};
+	const wrongWithSignIn = (oauth) => {
+		if (!isRecord(oauth)) return "oauth must be an object";
+		const text = (key) => oauth[key] !== undefined && typeof oauth[key] !== "string" ? `oauth.${key} must be a string` : undefined;
+		const { callbackPort: port, callbackUrl: back, clientName, clientRegistration: how, authServerMetadataUrl: about } = oauth;
+		const named = back === undefined ? undefined : typeof back === "string" && new RegExp(`^http://${OWN_HOST}(/[^?#\\s]*)?$`, "i").exec(back);
+		return text("clientId") ?? text("clientSecret")
+			?? (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535) ? "oauth.callbackPort must be a port number" : undefined)
+			?? (back !== undefined && !named ? "oauth.callbackUrl must be an http URI on localhost, 127.0.0.1, or [::1] without query or fragment" : undefined)
+			?? (named && port !== undefined && Number(/:(\d+)(?:\/|$)/.exec(back)?.[1] ?? port) !== port ? "oauth.callbackUrl and oauth.callbackPort name different ports" : undefined)
+			?? text("scope")
+			?? (clientName !== undefined && !(typeof clientName === "string" && clientName.trim()) ? "oauth.clientName must be a non-empty string" : undefined)
+			?? (how === "cimd" ? "Serum doesn't have oauth.clientRegistration \"cimd\"" : undefined)
+			?? (how !== undefined && how !== "auto" && how !== "dcr" ? 'oauth.clientRegistration must be "auto", "dcr", or "cimd"' : undefined)
+			?? (about !== undefined && !isSafe(about) ? "oauth.authServerMetadataUrl must be an https URL, or http on localhost, 127.0.0.1, or [::1]" : undefined);
+	};
+	// Its old name for `codemode` still counts.
+	const renamed = (raw) => {
+		if (!isRecord(raw)) return raw;
+		const now = (value) => value === "codemode-deferred" ? "codemode" : value, config = { ...raw };
+		if (raw.exposure !== undefined) config.exposure = now(raw.exposure);
+		if (isRecord(raw.toolExposure)) config.toolExposure = Object.fromEntries(Object.entries(raw.toolExposure).map(([tool, value]) => [tool, now(value)]));
+		return config;
+	};
 
 	// The commands under the names they are typed with: two of one name become `name:1` and `name:2`.
 	const named_commands = () => {
@@ -209,7 +618,9 @@ const RUNTIME: str = r##"(function (send) {
 	// Whether the model has something to answer. Another command isn't for the model.
 	const busy = ({ prompts }) => prompts.some(({ text, expand }) => !(expand && command_of(text).found));
 
-	const api = (path, found, heard, own) => new Proxy({
+	// `life` undoes what an extension began, should it fail while it loads. After that it can't begin anything more.
+	const alive = (path, life) => { if (life.failed) throw new Error(`Extension "${path}" failed to load and its API is no longer active.`); };
+	const api = (path, found, heard, own, life) => new Proxy({
 		on(event, handler) {
 			if (!EVENTS.includes(event)) throw new Error(`Serum doesn't have the "${event}" event yet`);
 			if (loaded.has(path)) throw new Error("Serum can't add a handler after loading yet");
@@ -220,8 +631,64 @@ const RUNTIME: str = r##"(function (send) {
 				if (all.includes(entry)) all.splice(all.indexOf(entry), 1);
 			};
 		},
+		events: {
+			on(channel, handler) {
+				alive(path, life);
+				const entry = { path, handler };
+				channels.set(channel, [...(channels.get(channel) ?? []), entry]);
+				const leave = () => channels.set(channel, (channels.get(channel) ?? []).filter((one) => one !== entry));
+				life.undo?.push(leave);
+				return leave;
+			},
+			emit(channel, data) {
+				alive(path, life);
+				for (const { path, handler } of channels.get(channel) ?? [])
+					(async () => handler(data))().catch((error) => complain(error, path));
+			},
+		},
+		registerProvider(name, config) {
+			alive(path, life);
+			if (typeof name !== "string") throw new Error("Serum can't take a complete provider yet. Use registerProvider(name, config).");
+			if (!config) throw new Error("Provider config is required when registering by name");
+			change(life, () => waitingProviders ? void waitingProviders.push({ name, config, path }) : addProvider(name, config, path));
+		},
+		unregisterProvider(name) {
+			alive(path, life);
+			change(life, () => {
+				waitingProviders = waitingProviders?.filter((one) => one.name !== name);
+				if (!providers.delete(name)) return;
+				tellProviders();
+				showProvider(name);
+			});
+		},
+		registerMcpServer(name, raw) {
+			alive(path, life);
+			const config = renamed(raw), wrong = wrongWith(name, config), space = (name) => name.replaceAll("-", "_");
+			if (wrong) throw new Error(`Invalid MCP server registered by extension "${path}": ${wrong}`);
+			const before = served.get(name), owner = before?.extensionPath;
+			if (owner !== undefined && owner !== path) throw new Error(`MCP server "${name}" is already registered by extension "${owner}"`);
+			const clash = [...served.keys()].find((other) => other !== name && space(other) === space(name));
+			if (clash) throw new Error(`MCP server "${name}" conflicts with registered server "${clash}"`);
+			const entry = { name, config: JSON.parse(JSON.stringify(config)), extensionPath: path };
+			served.set(name, entry);
+			life.undo?.push(() => {
+				if (served.get(name) !== entry) return;
+				if (before) served.set(name, before); else served.delete(name);
+				tellServed();
+			});
+			tellServed();
+		},
+		unregisterMcpServer(name) {
+			alive(path, life);
+			if (served.get(name)?.extensionPath === path && served.delete(name)) tellServed();
+		},
+		getMcpServers: servedNow,
+		// The user's `settings.json`. A copy, so changes stay with the extension.
+		getSettings() { ready(path); return JSON.parse(settings); },
 		exec,
 		appendEntry(customType, data) { ready(path); write("custom", { customType, data }); },
+		// What something outside the conversation used, such as an agent with a session of its own. `/session` counts it.
+		appendUsage({ kind, provider, model, usage, note }) { ready(path); write("usage", {}, { kind, provider, model, usage, ...(note ? { note } : {}) }); },
 		sendMessage({ customType, content, display, details }, options) {
 			ready(path);
 			say("message", { role: "custom", customType, content: content ?? [], display, details, timestamp: Date.now() }, { deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn });
@@ -231,8 +698,31 @@ const RUNTIME: str = r##"(function (send) {
 			if (!byId().has(targetId)) throw new Error(`Entry ${targetId} not found`);
 			write("label", {}, { targetId, label });
 		},
-		setSessionName(name) { ready(path); write("session_info", {}, { name: name.replace(/[\r\n]+/g, " ").trim() }); },
+		setSessionName(name) { ready(path); write("session_info", {}, { name: name.replace(/[\r\n]+/g, " ").trim() }); tell({ type: "session_info_changed", name: nameOf() }); },
 		getSessionName() { ready(path); return nameOf(); },
+		getThinkingLevel() { ready(path); return facts.level; },
+		setThinkingLevel(level) { ready(path); think(level); },
+		setModel(model) { ready(path); return changeModel(model); },
+		getActiveTools() { ready(path); return [...loadout.active]; },
+		// Tools named `<namespace.name>__…` are still coming, until `coming` settles. A later one of the same name counts instead.
+		registerPendingNamespace(namespace, coming) {
+			const entry = { id: ++lastSpace, namespace, ready: coming.then(() => undefined) };
+			spaces.set(namespace.name, entry);
+			const end = (why) => {
+				spaceEnds.set(entry.id, why);
+				if (spaces.get(namespace.name) === entry) spaces.delete(namespace.name);
+			};
+			entry.ready.then(() => end(true), (error) => end(about(error)));
+		},
+		getPendingNamespaces() { return [...spaces.values()].map(({ namespace, ready }) => ({ namespace, ready })); },
+		getAllTools() { ready(path); return loadout.all.map((tool) => ({ ...JSON.parse(JSON.stringify(tool)), ...(tool.reachesTools ? { reachesTools: tool.reachesTools } : {}) })); },
+		// Those that stay keep their places, and new ones come after them (pi `_applyToolLoadout`).
+		setActiveTools(names) {
+			ready(path);
+			const wanted = new Set(names), before = loadout.active;
+			turnOn([...before.filter((name) => wanted.has(name)), ...wanted]);
+			if (before.some((name) => !loadout.active.includes(name) && loadout.restored.has(name))) loadout.pending.clear();
+		},
 		registerCommand(name, options) {
 			if (typeof name !== "string" || name.length === 0)
 				throw new Error(`Command registered by extension "${path}" must have a non-empty string name. Use pi.registerCommand("name", { description, handler }).`);
@@ -247,19 +737,25 @@ const RUNTIME: str = r##"(function (send) {
 			];
 		},
 		sendUserMessage(content, options) {
-			if (!running) throw new Error("Serum can only use `pi.sendUserMessage` in a command so far");
+			if (!running && !active) throw new Error("Serum can only use `pi.sendUserMessage` in a command or during a run so far");
 			const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
 			if (parts.some((part) => part.type !== "text")) throw new Error("Serum can't send images from an extension yet");
 			const text = parts.map((part) => part.text).join("\n"), expand = !!options?.expandPromptTemplates;
 			// In pi the first message is already being answered now, and a second one needs to say when it is meant.
-			if (busy(running) && options?.deliverAs !== "steer" && options?.deliverAs !== "followUp")
-				return running.post("trouble", "Extension error (<runtime>): Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
+			if (!running) {
+				if (expand) throw new Error("Serum can only expand a prompt that a command sends so far");
+				return void queue(text, options?.deliverAs);
+			}
+			if (busy(running) && options?.deliverAs !== "steer" && options?.deliverAs !== "followUp") return complain(UNTIMED, "<runtime>");
 			running.prompts.push({ text, expand, how: busy(running) ? options.deliverAs : undefined });
 		},
+		registerToolRenderer(resolver) { paint(path, life, { kind: "tool", draw: resolver }); },
+		registerMessageRenderer(type, draw) { paint(path, life, { kind: "message", type, draw }); },
+		registerEntryRenderer(type, draw) { paint(path, life, { kind: "entry", type, draw }); },
 		registerTool(tool) {
 			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters))
 				throw new Error(`Tool "${tool.name}" registered by extension "${path}" must define an object parameter schema.`);
-			found.set(tool.name, tool);
+			if (loaded.has(path)) grow(path, tool); else found.set(tool.name, tool);
 		},
 	}, {
 		get(target, key) {
@@ -269,6 +765,63 @@ const RUNTIME: str = r##"(function (send) {
 	});
 
 	const sourceOf = (path, source) => ({ path, source, scope: "temporary", origin: "top-level", baseDir: path.slice(0, Math.max(0, path.lastIndexOf("/"))) });
+	// What draws for extensions, in the order they were loaded, and what it keeps for each call of a tool.
+	const painters = [], rows = new Map();
+	let isDrawing = false;
+	const paint = (path, life, painter) => {
+		alive(path, life);
+		// Another one for the same messages takes the place of the first. For tools, each has its turn.
+		const at = painter.kind === "tool" ? -1 : painters.findIndex((one) => one.life === life && one.kind === painter.kind && one.type === painter.type);
+		const entry = { path, life, ...painter };
+		painters.splice(at < 0 ? painters.length : at, at < 0 ? 0 : 1, entry);
+		life.undo?.push(() => { if (painters.includes(entry)) painters.splice(painters.indexOf(entry), 1); });
+	};
+	const linesOf = (component, width) => {
+		if (typeof component?.render !== "function") throw new TypeError("it returned no component");
+		return Array.from(component.render(Math.max(1, width)), String);
+	};
+	const hints = () => { const { keyText, keyHint } = __tui().rest; return { keyText, keyHint }; };
+	// Pi `ToolExecutionComponent`. A part that isn't drawn here, or whose renderer fails, is `null`: that's for Serum to draw.
+	const drawTool = ({ id, name, args, result, width, outputPad, ...about }) => {
+		const resolvers = painters.filter(({ kind }) => kind === "tool");
+		const resolve = (index) => index < resolvers.length ? resolvers[index].draw(name, () => resolve(index + 1)) : tools.get(name)?.tool;
+		const renderers = resolve(0);
+		if (!renderers?.renderCall && !renderers?.renderResult && !renderers?.renderShell) return null;
+		const isSelf = renderers.renderShell === "self", room = isSelf ? width : width - 2 * outputPad, { theme } = __tui().rest;
+		if (!rows.has(id)) rows.set(id, { state: {}, isStale: false });
+		const row = rows.get(id);
+		if (row.isStale) for (const part of [row.call, row.result]) try { part?.invalidate?.(); } catch {}
+		row.isStale = false;
+		const invalidate = () => { if (isDrawing || row.isStale) return; row.isStale = true; show("redraw", id); };
+		const part = (which, draw) => {
+			if (!draw) return null;
+			const context = {
+				args, toolCallId: id, invalidate, lastComponent: row[which], state: row.state, cwd: facts.cwd, ...about,
+				isError: result?.isError ?? false, durationMs: about.isPartial ? undefined : result?.durationMs, outputPad, ...hints(),
+			};
+			try { return linesOf(row[which] = draw(context), room); } catch { row[which] = undefined; return null; }
+		};
+		const { renderCall, renderResult } = renderers;
+		return {
+			isSelf, call: part("call", renderCall && ((context) => renderers.renderCall(args, theme, context))),
+			result: part("result", result && renderResult && ((context) => renderers.renderResult({ content: result.content, details: result.details }, { expanded: about.expanded, isPartial: about.isPartial }, theme, context))),
+		};
+	};
+	// Pi `CustomMessageComponent` and `CustomEntryComponent`. Without lines Serum draws a message its own way, and an entry not at all.
+	const drawCustom = ({ kind, what, width, outputPad, expanded }) => {
+		const painter = painters.find((one) => one.kind === kind && one.type === what.customType);
+		if (!painter) return null;
+		const { theme } = __tui().rest;
+		try {
+			const component = painter.draw(what, { expanded, ...(kind === "message" && { outputPad }), ...hints() }, theme);
+			return component ? { lines: linesOf(component, width) } : null;
+		} catch (error) {
+			if (kind === "message") return null;
+			const { Box, Text } = __tui().tui, box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
+			box.addChild(new Text(theme.fg("error", `[${what.customType}] renderer failed: ${about(error)}`), 0, 0));
+			return { lines: linesOf(box, width) };
+		}
+	};
 	const loaded = new Set();
 	const ready = (path) => {
 		if (!loaded.has(path)) throw new Error("Extension runtime not initialized. Action methods cannot be called during extension loading.");
@@ -279,9 +832,87 @@ const RUNTIME: str = r##"(function (send) {
 	const shown = (tool) => ({
 		name: tool.name, label: tool.label ?? tool.name, description: tool.description ?? "", parameters: tool.parameters,
 		outputSchema: tool.outputSchema, executionMode: tool.executionMode, promptSnippet: tool.promptSnippet, promptGuidelines: tool.promptGuidelines,
+		reaches: typeof tool.reachesTools === "function", exposure: tool.exposure, defaultActive: tool.defaultActive, namespace: tool.namespace, annotations: tool.annotations,
+		constrainedSampling: tool.constrainedSampling,
 	});
 
+	// The names that are on from now on.
+	const turnOn = (names) => {
+		const known = new Set(loadout.all.filter(({ exposure }) => exposure !== "hidden").map(({ name }) => name));
+		loadout.active = [...new Set(names)].filter((name) => known.has(name));
+		for (const name of loadout.active) loadout.pending.delete(name);
+		loadout.changed = true;
+		rebase(true);
+	};
+	const fits = (name, patterns) => patterns.some((pattern) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[\\^$.+?()[\]{}|]/g, "\\$&")).join(".*")}$`, "s").test(name));
+	const isAllowed = (name) => !fits(name, loadout.except) && (loadout.only === null || fits(name, loadout.only));
+	const isOwn = (name) => tools.has(name) && isAllowed(name);
+	const isDeclarable = ({ exposure }) => exposure === "direct" || exposure === "model-only";
+	const startsOn = (tool) => isDeclarable(tool) && tools.get(tool.name)?.tool.defaultActive !== false;
+	// A tool of an extension as `pi.getAllTools()` gives it.
+	const listed = ({ tool, path }) => JSON.parse(JSON.stringify({
+		name: tool.name, description: tool.description ?? "", parameters: tool.parameters, outputSchema: tool.outputSchema ?? undefined,
+		promptGuidelines: tool.promptGuidelines?.length ? tool.promptGuidelines : undefined,
+		exposure: ["direct", "model-only", "codemode", "deferred"].includes(tool.exposure ?? "direct") ? tool.exposure ?? "direct" : "hidden",
+		namespace: tool.namespace, annotations: tool.annotations, sourceInfo: sourceOf(path, "cli"),
+	}));
+	const BUILT_IN = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+	// `all`, with the tools of extensions as they are now: in place of Serum's own, or after these.
+	const withOwn = (all) => {
+		const ours = ({ name }) => BUILT_IN.includes(name);
+		const now = (tool) => {
+			const own = tools.get(tool.name);
+			return own ? { ...listed(own), ...(own.tool.reachesTools ? { reachesTools: own.tool.reachesTools } : {}) } : tool;
+		};
+		return [...all.filter(ours), ...[...tools.values()].map(({ tool }) => tool).filter((tool) => !ours(tool) && isAllowed(tool.name)), ...all.filter((tool) => !ours(tool) && !tools.has(tool.name))].map(now);
+	};
+	// An extension registers a tool after it was loaded (pi `_refreshToolRegistry`).
+	const grow = (path, tool) => {
+		const before = new Set(loadout.all.filter(startsOn).map(({ name }) => name));
+		owned.get(path).set(tool.name, tool);
+		tools.clear();
+		for (const [from, all] of owned) for (const [name, one] of all) if (!tools.has(name)) tools.set(name, { tool: one, path: from });
+		loadout.all = withOwn(loadout.all);
+		const came = loadout.all.filter((one) => loadout.only !== null ? isDeclarable(one) && isAllowed(one.name) : startsOn(one) && !before.has(one.name));
+		turnOn([...loadout.active, ...came.map(({ name }) => name), ...loadout.pending]);
+		loadout.grown = true;
+		late.add(tool.name);
+		rebase(true);
+	};
+	// What the prompt says about tools, `lines` of `options`, with `line` of those that came late.
+	const withLate = (lines, line) => {
+		const all = { ...lines };
+		for (const name of late) {
+			const said = line(tools.get(name).tool);
+			if (said?.length) all[name] = said; else delete all[name];
+		}
+		return all;
+	};
+	const withLateTools = (options) => ({
+		...options,
+		toolSnippets: withLate(options.toolSnippets, (tool) => tool.promptSnippet?.replace(/\s+/g, " ").trim()),
+		toolGuidelines: withLate(options.toolGuidelines, (tool) => tool.promptGuidelines),
+	});
+	// The tools of extensions when there are new ones since Serum asked.
+	const news = () => {
+		const all = loadout.grown ? [...tools.values()].map(({ tool }) => shown(tool)) : undefined;
+		loadout.grown = false;
+		return all;
+	};
+
+	// While an extension loads, what it does to providers waits until it has loaded.
+	const change = (life, what) => life.changes ? void life.changes.push(what) : what();
 	const load = async (post, path, code) => {
+		const life = { failed: false, undo: [], changes: [] };
+		try { await loadWith(life, post, path, code); }
+		catch (error) {
+			life.failed = true;
+			for (const undo of life.undo.reverse()) undo();
+			throw error;
+		}
+		finally { life.undo = undefined; }
+	};
+	const loadWith = async (life, post, path, code) => {
 		const exports = {}, holder = { exports }, found = new Map(), heard = [], own = new Map();
 		const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
 		const script = __ts(code, path).replace(/\bimport\.meta\b/g, "__meta");
@@ -289,39 +920,110 @@ const RUNTIME: str = r##"(function (send) {
 			require, holder, exports, path, folder, { url: __node("url").pathToFileURL(path).href, filename: path, dirname: folder });
 		const factory = holder.exports?.default ?? holder.exports;
 		if (typeof factory !== "function") throw new Error("Extension does not export a valid factory function: " + path);
-		await factory(api(path, found, heard, own));
+		await factory(api(path, found, heard, own, life));
 		// Only now, so nothing is left of one that failed halfway.
 		for (const name of found.keys()) if (tools.has(name)) throw new Error(`Tool "${name}" conflicts with ${tools.get(name).path}`);
 		const added = [...found.values()].map(shown);
+		owned.set(path, found);
 		for (const [name, tool] of found) tools.set(name, { tool, path });
 		heard.forEach(listen);
 		commands.set(path, own);
 		loaded.add(path);
+		const changes = life.changes;
+		life.changes = undefined;
+		for (const now of changes) now();
 		post("done", { tools: added, events: heard.map((entry) => entry.event) });
 	};
-	const execute = async (post, name, callId, args) =>
-		post("done", await tools.get(name).tool.execute(callId, args, post.signal, (partial) => post("update", partial), contextOf(post.signal)));
+	// Runs another tool for the call `callId`. It never fails: what goes wrong is in the result.
+	const callTool = (post, callId, name, args, options) => new Promise((resolve) => {
+		const id = ++lastAsk, signal = options?.signal ?? post.signal, toolCall = { type: "toolCall", id: `${callId}/?`, name, arguments: args ?? {} };
+		const failed = (text) => ({ toolCall, result: { content: [{ type: "text", text }], details: {} }, isError: true });
+		if (!calls.has(post.id)) return resolve(failed(`${callId} is over, so it can't call ${name}`));
+		const stop = () => say("untool", id);
+		const finish = (value) => { signal?.removeEventListener("abort", stop); resolve(value?.toolCall ? value : failed("Its result doesn't fit")); };
+		finish.partial = (value) => { try { options?.onUpdate?.(value); } catch (error) { complain(error); } };
+		waiting.set(id, finish);
+		say("tool", id, callId, String(name), args ?? {}, loadout.changed);
+		if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
+	});
+	const isCallable = ({ name, exposure }) => exposure === "codemode" || exposure === "deferred" || ((exposure ?? "direct") === "direct" && loadout.active.includes(name));
+	// A tool as pi's `AgentTool` has it, without `execute`.
+	const agentTool = ({ name, description, parameters, outputSchema }) => {
+		const own = tools.get(name)?.tool;
+		return {
+			name, label: own?.label ?? name, description, parameters, outputSchema, constrainedSampling: own?.constrainedSampling, executionMode: own?.executionMode, prepareArguments: own?.prepareArguments,
+		};
+	};
+	// What `prepareLoadout` and `directCallError` get (pi `ToolLoadout`).
+	const toolLoadout = () => {
+		const find = (name) => loadout.all.find((tool) => tool.name === name);
+		return {
+			declared: loadout.active.map(find).filter(Boolean).map(agentTool),
+			callable: loadout.all.filter(isCallable).map(agentTool),
+			registered: loadout.all.map(agentTool),
+			getExposure: (name) => find(name)?.exposure ?? "direct",
+			getNamespace: (name) => find(name)?.namespace,
+			getPromptGuidelines: (name) => find(name)?.promptGuidelines ?? [],
+		};
+	};
+	// The tools of extensions that are on, in the order of all that are.
+	const ownActive = () => loadout.active.flatMap((name) => tools.get(name) ?? []);
+	const threw = ({ path }, error) => say("trouble", `Extension error (${path}): ${about(error)}`);
+	// The tools that `ctx.executeTool` can call.
+	const callable = (post, callId, ctx) => loadout.all.filter(isCallable).map((tool) => {
+		const { name } = tool, own = tools.get(name)?.tool;
+		return {
+			...agentTool(tool),
+			async execute(id, args, signal, onUpdate) {
+				if (own) return own.execute(id, args, signal, onUpdate, ctx);
+				const { result, isError } = await callTool(post, callId, name, args, { signal, onUpdate });
+				if (isError) throw new Error(result.content.map(({ text }) => text ?? "").join("\n"));
+				return result;
+			},
+		};
+	});
+	const execute = async (post, name, callId, args) => {
+		const { tool, path } = tools.get(name), ctx = contextOf(path, post.signal, post.signal);
+		Object.defineProperties(ctx, {
+			tools: { enumerable: true, configurable: true, get: () => callable(post, callId, ctx) },
+			executeTool: { enumerable: true, configurable: true, value: (other, input, options) => callTool(post, callId, other, input, options) },
+		});
+		post("done", await tool.execute(callId, args, post.signal, (partial) => post("update", partial), ctx));
+	};
 	const prepare = async (post, name, args) => post("done", tools.get(name).tool.prepareArguments?.(args) ?? args);
 
 	// Handlers run one after another, and each sees what the one before it changed (pi `runner.ts`).
 	const each = async (post, type, run, more) => {
 		// Between runs there is nothing to stop.
-		const ctx = Object.assign(contextOf(/^session_|^agent_settled$|^input$|^before_agent_start$|^resources_discover$/.test(type) ? undefined : post.signal), more);
+		const signal = /^session_|^agent_settled$|^input$|^before_agent_start$|^resources_discover$|_select$/.test(type) ? undefined : post.signal;
 		for (const { path, handler } of (handlers.get(type) ?? []).slice()) {
+			const ctx = Object.assign(contextOf(path, post.signal, signal), more);
 			try { await run((event) => handler(event, ctx), path); }
 			catch (error) { post("trouble", `Extension error (${path}): ${about(error)}`); }
 		}
 	};
+	// For what an extension itself set off. It doesn't wait for those who hear of it.
+	const tell = (event) => void each((...message) => { for (const { said } of calls.values()) return said.push(message); }, event.type, (ask) => ask(event));
+	// The same, and what goes wrong is always reported. Resolves when all have heard it.
+	const hear = (event) => each((_what, trouble) => report(trouble), event.type, (ask) => ask(event));
+	// A prompt during a run. The handlers of `input` see it first.
+	const UNTIMED = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
+	const queue = async (text, deliverAs) => {
+		const input = await events.input((_what, trouble) => report(trouble), { text, source: "extension", streamingBehavior: deliverAs });
+		if (input.handled) return;
+		if (deliverAs !== "steer" && deliverAs !== "followUp") return complain(UNTIMED, "<runtime>");
+		pending.push(input.text);
+		say("message", { role: "user", content: [{ type: "text", text: input.text }], timestamp: Date.now() }, { deliverAs, triggerTurn: true });
+	};
 	const events = {
 		// One that throws blocks the call, so it isn't caught here.
 		async tool_call(post, event) {
-			const ctx = contextOf(post.signal);
 			let result;
-			for (const { handler } of (handlers.get("tool_call") ?? []).slice()) {
-				result = (await handler(event, ctx)) || result;
+			for (const { path, handler } of (handlers.get("tool_call") ?? []).slice()) {
+				result = (await handler(event, contextOf(path, post.signal, post.signal))) || result;
 				if (result?.block) break;
 			}
-			return { block: !!result?.block, reason: result?.reason, terminate: !!result?.terminate, input: event.input };
+			return { block: !!result?.block, reason: result?.reason, terminate: !!result?.terminate, input: event.input, stopped: post.signal.aborted || undefined };
 		},
 		async tool_result(post, event) {
 			let changed = false;
@@ -354,10 +1056,23 @@ const RUNTIME: str = r##"(function (send) {
 			await each(post, type, async (ask) => { if (!result?.cancel) result = (await ask(event)) || result; });
 			return result ? { cancel: !!result.cancel, compaction: result.compaction || undefined } : null;
 		},
+		async session_before_tree(post, { type, preparation }) {
+			const event = { type, preparation, signal: post.signal };
+			let result;
+			await each(post, type, async (ask) => { if (!result?.cancel) result = (await ask(event)) || result; });
+			return result ? { ...result, cancel: !!result.cancel, summary: result.summary || undefined } : null;
+		},
+		// The same: who cancels is the last to be asked.
+		async session_before_switch(post, event) {
+			let cancel = false;
+			await each(post, event.type, async (ask) => { if (!cancel) cancel = (await ask(event))?.cancel; });
+			return { cancel: cancel === true };
+		},
 		// Handlers change `headers` itself. What one changed before it threw counts, as in pi.
 		async before_provider_headers(post, { type, headers }) {
 			const before = JSON.stringify(headers);
 			await each(post, type, (ask) => ask({ type, headers }));
+			if (post.signal.aborted) return { stopped: true };
 			if (JSON.stringify(headers) === before) return null;
 			return Object.entries(headers).filter(([, value]) => value !== undefined).map(([name, value]) => [name, value === null ? null : String(value)]);
 		},
@@ -365,7 +1080,7 @@ const RUNTIME: str = r##"(function (send) {
 		async resources_discover(post, { type, cwd, reason }) {
 			const found = { skills: [], prompts: [] };
 			await each(post, type, async (ask, path) => {
-				const result = await ask({ type, cwd, reason }), source = `extension:${path.slice(path.lastIndexOf("/") + 1).replace(/\.(ts|js)$/, "")}`;
+				const result = await ask({ type, cwd, reason }), source = `extension:${called(path)}`;
 				for (const [kind, key] of [["skills", "skillPaths"], ["prompts", "promptPaths"]]) {
 					const paths = result?.[key] ?? [];
 					if (!Array.isArray(paths) || paths.some((one) => typeof one !== "string")) throw new Error(`\`${key}\` needs a list of paths`);
@@ -399,9 +1114,12 @@ const RUNTIME: str = r##"(function (send) {
 		},
 		// `options` is pi's `systemPromptOptions`, `known` are the tools that can be on, and `ours` is for `__prompt`.
 		async before_agent_start(post, { type, options, known, ours, ...trigger }) {
-			options = { customPrompt: undefined, forceSystemPrompt: undefined, ...options };
-			const active = options.selectedTools.slice(), model = { ...options.model }, messages = [];
-			options.skills = options.skills.map(({ from, ...skill }) => ({ ...skill, baseDir: skill.filePath.slice(0, Math.max(0, skill.filePath.lastIndexOf("/"))), sourceInfo: sourceOf(skill.filePath, from) }));
+			late.clear();
+			options = promptOptions(options);
+			const active = options.selectedTools.slice();
+			// A command changed something. Which tools are on is still up to `setActiveTools`, but the handlers see it.
+			if (basis.isGiven) options = { ...options, ...JSON.parse(JSON.stringify(basis.options)), hiddenTools: options.hiddenTools, model: options.model };
+			const before = options.selectedTools.slice(), messages = [];
 			if (trigger.messageType === "user") trigger.images = undefined;
 			const getSystemPrompt = () => __prompt.text(options, ours);
 			await each(post, type, async (ask) => {
@@ -413,16 +1131,24 @@ const RUNTIME: str = r##"(function (send) {
 				if (result?.systemPrompt !== undefined) options.forceSystemPrompt = result.systemPrompt;
 			}, { getSystemPrompt });
 			// Those that stay on keep their place.
-			const wanted = new Set(options.selectedTools);
-			const tools = [...new Set([...active.filter((name) => wanted.has(name)), ...wanted])].filter((name) => known.includes(name));
-			Object.assign(options, { selectedTools: tools, hiddenTools: [], model });
-			try { return { messages, tools, sections: __prompt.sections(options, ours), forced: options.forceSystemPrompt }; }
-			catch (error) { return { refused: about(error) }; }
+			// What a handler changed here counts more than `setActiveTools`.
+			// Serum only tells which tools are on when an extension asks for that, so `loadout` may be empty.
+			const left = loadout.changed ? loadout.active.slice() : active;
+			const edited = options.selectedTools.length !== before.length || options.selectedTools.some((name, at) => name !== before[at]);
+			const wanted = new Set(edited ? options.selectedTools : left);
+			const tools = [...new Set([...active.filter((name) => wanted.has(name)), ...wanted])].filter((name) => known.includes(name) || loadout.grown && isOwn(name));
+			Object.assign(options, { selectedTools: tools, model: modelNow(options.model) });
+			Object.assign(loadout, { active: tools, changed: false });
+			run = { options, ours };
+			try { return { messages, tools, theirs: news(), active: left, edited, sections: __prompt.sections(options, ours), forced: options.forceSystemPrompt }; }
+			catch (error) { run = null; return { refused: about(error) }; }
 		},
 	};
 	const emit = async (post, event) => {
 		if (event.type === "agent_start") turnIndex = 0;
 		if (event.type === "agent_end") delete event.willRetry;
+		if (event.type === "agent_settled") run = null;
+		if (event.type === "message_start" && event.message.role === "user" && take(pending, words(event.message.content))) heard.push(words(event.message.content));
 		if (event.type === "turn_start") Object.assign(event, { turnIndex, timestamp: Date.now() });
 		if (event.type === "turn_end") event.turnIndex = turnIndex++;
 		if (events[event.type]) return post("done", await events[event.type](post, event));
@@ -442,8 +1168,12 @@ const RUNTIME: str = r##"(function (send) {
 			return post("done", []);
 		}
 		const own = running = { id: post.id, post, prompts: [] };
-		const ctx = Object.assign(contextOf(undefined), { isIdle: () => !busy(own), waitForIdle: async () => {
+		const ctx = Object.assign(contextOf(found.path, post.signal, undefined, {}), { isIdle: () => !busy(own), hasPendingMessages: () => own.prompts.some(({ how }) => how !== undefined), waitForIdle: async () => {
 			if (busy(own)) throw new Error("Serum can't wait for a prompt in a command yet");
+		}, getSystemPromptOptions() {
+			basis.isGiven = true;
+			if (basis.options) basis.options.model = modelNow(basis.options.model);
+			return basis.options;
 		} });
 		try { await found.handler(args, ctx); }
 		catch (error) { post("trouble", `Extension error (command:${name}): ${about(error)}`); }
@@ -451,43 +1181,82 @@ const RUNTIME: str = r##"(function (send) {
 		if (running === own) running = null;
 		post("done", own.prompts);
 	};
+	// Serum has summed up the conversation for the one who asked with the number `id`, or `error` says why not. What they want
+	// to be asked now is the answer, as with a command.
+	const shortened = async (post, id, result, error) => {
+		const { options, path } = shortenings.get(id);
+		shortenings.delete(id);
+		const own = running ? undefined : running = { id: post.id, post, prompts: [] };
+		const tell = (heard) => { heard?.catch?.((wrong) => complain(wrong, path)); };
+		try {
+			if (!result) throw new Error(error);
+			tell(options?.onComplete?.(result));
+		} catch (wrong) {
+			try { tell(options?.onError?.(wrong instanceof Error ? wrong : new Error(String(wrong)))); }
+			catch (worse) { complain(worse, path); }
+		}
+		if (own && running === own) running = null;
+		post("done", own?.prompts ?? []);
+	};
 	const session = async (post, about) => { facts = about; post("done", null); };
 
 	const say = (...message) => send(JSON.stringify(message));
-	const complain = (error) => { for (const { said } of calls.values()) return said.push(["trouble", `Extension error: ${about(error)}`]); };
+	// The error is shown with the oldest call that still has to answer: nobody reads on after that. Without one it goes to
+	// whoever looks in.
+	const complain = (error, path) => report(`Extension error${path ? ` (${path})` : ""}: ${about(error)}`);
+	const report = (trouble) => {
+		for (const { said, isTool } of calls.values()) if (!isTool && !said.some(([what]) => what === "done" || what === "failed")) return said.push(["trouble", trouble]);
+		logs.push(trouble);
+	};
+	// Runs the next timer if it's time, and hands over what is for the host. How long nothing will happen, or null.
+	const go_on = () => {
+		const now = Date.now();
+		let next = null;
+		for (const [key, entry] of timers) if (!next || entry.at < next[1].at) next = [key, entry];
+		const fires = next !== null && next[1].at <= now;
+		if (fires) {
+			const [key, entry] = next;
+			if (entry.every) entry.at = now + entry.every; else timers.delete(key);
+			try { Promise.resolve(entry.run()).catch(complain); } catch (error) { complain(error); }
+		}
+		for (const line of logs.splice(0)) say("log", line);
+		for (const ask of asks.splice(0)) say(...ask);
+		return fires ? 0 : next && next[1].at - now;
+	};
 	const begin = (what, ...rest) => {
 		const id = ++lastCall, said = [], controller = new AbortController();
-		const call = { said, controller, over: false, name: what === "command" ? `/${command_of(rest[0]).name}` : "another handler" };
+		const names = { command: () => `/${command_of(rest[0]).name}`, execute: () => `the tool ${rest[0]}` };
+		// The call of a tool that it belongs to.
+		const tool = what === "execute" ? rest[1] : what === "emit" && ["tool_call", "tool_result"].includes(rest[0].type) ? rest[0].toolCallId : undefined;
+		// What goes wrong beside a tool isn't part of its result.
+		const isTool = tool !== undefined || what === "prepare";
+		const call = { said, controller, tool, isTool, over: false, name: names[what]?.() ?? "another handler" };
 		calls.set(id, call);
 		// What it says after its answer reaches nobody.
 		const post = (...message) => { said.push(message); };
 		post.signal = controller.signal;
 		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session, command })[what](post, ...rest).catch((error) => post("failed", about(error)))
+		({ load, execute, prepare, emit, session, command, shortened })[what](post, ...rest).catch((error) => post("failed", about(error)))
 			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {
 		// What the call `id` has said, what the host should do, and how long nothing will happen in here.
 		collect(id) {
-			const now = Date.now();
-			let next = null;
-			for (const [key, entry] of timers) if (!next || entry.at < next[1].at) next = [key, entry];
-			let fired = false;
-			if (next && next[1].at <= now) {
-				const [key, entry] = next;
-				if (entry.every) entry.at = now + entry.every; else timers.delete(key);
-				fired = true;
-				try { entry.run(); } catch (error) { complain(error); }
-			}
-			for (const line of logs.splice(0)) say("log", line);
-			for (const ask of asks.splice(0)) say(...ask);
+			const quiet = go_on();
 			for (const message of calls.get(id).said.splice(0)) {
 				say(...message);
 				if (message[0] === "done" || message[0] === "failed") { calls.delete(id); return; }
 			}
-			const alive = waiting.size > 0 || [...timers.values()].some((entry) => !entry.idle);
-			say("wait", fired ? 0 : next ? Math.max(0, next[1].at - now) : 1000, fired || alive);
+			// Serum sums up beside a command. Anything else that waited for it would wait for ever.
+			const alive = waiting.size > 0 || running && shortenings.size > 0 || [...timers.values()].some((entry) => !entry.idle);
+			say("wait", quiet ?? 1000, quiet === 0 || alive);
+		},
+		// Goes on with what belongs to no call. While there is one, whoever waits for that does it.
+		look_in() {
+			if (calls.size > 0) return;
+			const quiet = go_on();
+			if (quiet !== null || waiting.size > 0) say("wait", quiet ?? 1000);
 		},
 		// Nobody waits for the call `id` any more. What its code does later belongs to no call.
 		drop(id) {
@@ -496,17 +1265,135 @@ const RUNTIME: str = r##"(function (send) {
 			if (call && !call.over) stuck.set(id, call.name);
 			if (running?.id === id) running = null;
 		},
+		// The tool call `id` is over, and nobody waits any more for what runs below it.
+		leave(id) {
+			for (const [key, call] of calls) {
+				if (call.over || call.left || !call.tool?.startsWith(`${id}/`)) continue;
+				call.left = true;
+				stuck.set(key, call.name);
+				call.said.push(["failed", "Operation aborted"]);
+			}
+		},
+		settings(text) { settings = text; },
 		// What Serum has now: `entries` come after the first `from`. Those it has `taken` are no longer our own.
 		history(about, from, entries, leaf, taken) {
 			book.facts = about;
 			book.entries.length = from;
 			book.entries.push(...entries);
+			for (const { type, message } of entries) if (type === "message" && message?.role === "user") take(heard, words(message.content)) || take(pending, words(message.content));
 			book.leaf = leaf;
 			book.own = book.own.filter(({ id }) => !taken.includes(id));
 			index = null;
 		},
+		// Which tools there are, and which are on. What an extension chose in the meantime isn't overwritten.
+		// `only` and `except` are the patterns for names that `--tools` and `--exclude-tools` leave. `restored` is there when
+		// the conversation became another one: the names of the tools it had.
+		tools(all, active, only, except, restored) {
+			Object.assign(loadout, { only, except });
+			loadout.all = all.map(({ reaches, ...tool }) => ({
+				...tool,
+				...(reaches ? { reachesTools: () => reaches === "all" ? "all" : [] } : {}),
+				...(tools.get(tool.name)?.tool.reachesTools ? { reachesTools: tools.get(tool.name).tool.reachesTools } : {}),
+				sourceInfo: tool.sourceInfo ?? { ...sourceOf(tools.get(tool.name)?.path ?? "", "cli"), baseDir: undefined },
+			}));
+			if (loadout.grown) loadout.all = withOwn(loadout.all);
+			if (!loadout.changed) loadout.active = active;
+			if (restored) {
+				const known = new Set(loadout.all.map(({ name }) => name));
+				loadout.restored = new Set(restored);
+				loadout.pending = new Set(restored.filter((name) => !known.has(name) && isAllowed(name)));
+			}
+		},
+		// What the next run's prompt is made of, as pi's `systemPromptOptions`, and `ours` for `__prompt`.
+		basis(options, ours) {
+			Object.assign(basis, { text: JSON.stringify(options), ours });
+			// It may only say what extensions did themselves, and that changes nothing.
+			rebase(false);
+		},
+		// How the tools that are on change what the model sees of all tools.
+		prepare_loadout() {
+			const descriptions = {}, hidden = [];
+			let seen;
+			for (const entry of ownActive()) {
+				if (!entry.tool.prepareLoadout) continue;
+				try {
+					const changes = entry.tool.prepareLoadout(seen ??= toolLoadout());
+					Object.assign(descriptions, changes?.descriptions);
+					hidden.push(...(changes?.hiddenDeclarations ?? []));
+				} catch (error) { threw(entry, error); }
+			}
+			say("loadout", descriptions, hidden);
+		},
+		// What the model hears that called `name`, which it doesn't have. `ours` is what Serum's `codemode` would say.
+		missing(name, ours) {
+			let seen;
+			for (const active of loadout.active) {
+				const entry = tools.get(active);
+				if (!entry && active === "codemode" && ours !== null) break;
+				if (!entry?.tool.directCallError) continue;
+				try {
+					const said = entry.tool.directCallError(name, seen ??= toolLoadout());
+					if (said !== undefined) return say("missing", String(said));
+				} catch (error) { threw(entry, error); }
+			}
+			say("missing", ours);
+		},
+		// Which tools a call of the tool `name` may reach: "all", or those that one of these words names.
+		reach(name, input) {
+			try { say("reach", tools.get(name)?.tool.reachesTools?.(input) ?? []); }
+			catch (error) { say("refused", about(error)); }
+		},
+		// A run begins. What the conversation had and nobody registered by now isn't waited for any more.
+		begins() { loadout.pending.clear(); },
+		// Whether Serum is at work from now on (pi `isIdle`).
+		active(now) { active = now; },
+		// The namespaces whose tools are still coming, and how those with these numbers ended.
+		spaces(ids) { say("spaces", [...spaces.values()].map(({ id, namespace }) => ({ id, namespace })), ids.map((id) => spaceEnds.get(id) ?? null)); },
+		// What extensions draw for these rows of the chat.
+		draw(all) {
+			isDrawing = true;
+			const drawn = all.map((row) => { try { return row.kind === "tool" ? drawTool(row) : drawCustom(row); } catch { return null; } });
+			isDrawing = false;
+			say("drawn", drawn);
+		},
+		// Says whether extensions have the tool `name`.
+		has(name) { say("has", tools.has(name)); },
+		// The tools an extension chose since the last time, and all of theirs when there are new ones.
+		chosen() {
+			if (loadout.changed) say("chosen", loadout.active, news());
+			loadout.changed = false;
+		},
+		// The system prompt of the run that goes on, with these tools on. What `about` says counts more than an extension.
+		prompt(selectedTools, hiddenTools, about) {
+			const sections = { ...run.options.sections };
+			for (const name of ["codemode", "mcp_servers"]) Object.hasOwn(about, name) ? sections[name] = about[name] : delete sections[name];
+			let options = { ...run.options, selectedTools, hiddenTools, sections, model: modelNow(run.options.model) };
+			// As in pi, the first request has nothing yet on those that a handler of `before_agent_start` registered.
+			if (run.isSent) options = withLateTools(options);
+			Object.assign(run, { options, isSent: true });
+			try { say("prompt", { sections: __prompt.sections(options, run.ours) }); }
+			catch (error) { say("refused", about(error)); }
+		},
+		// All extensions have loaded. Says which providers they brought can't be used.
+		ready(given) {
+			rules = given;
+			const waited = waitingProviders, problems = [];
+			waitingProviders = undefined;
+			for (const { name, config, path } of waited) {
+				try { addProvider(name, config, path); }
+				catch (error) { problems.push(`Extension "${path}" error: ${error.message}`); }
+			}
+			say("ready", problems);
+		},
+		// What `ctx.modelRegistry` finds.
+		models(text) { models = { text }; },
 		stop(id) { calls.get(id)?.controller.abort(); },
-		answer(id, value) { const resolve = waiting.get(id); waiting.delete(id); resolve?.(value); },
+		answer(id, value) {
+			const resolve = waiting.get(id);
+			if (value?.partial && resolve?.partial) return resolve.partial(value.partial);
+			waiting.delete(id);
+			resolve?.(value);
+		},
 	};
 	globalThis.__recv = (text) => {
 		const [what, ...rest] = JSON.parse(text);

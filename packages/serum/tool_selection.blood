@@ -6,9 +6,22 @@ pub struct ToolSelection {
     pub exclude: str = "",
     pub no_tools: bool = false,
     pub no_builtin_tools: bool = false,
+    /// What is on without the flags, from the user's settings. `None` is Serum's own choice.
+    pub usual: Option<Vec<str>> = .None,
 }
 
 struct ToolSelectionError { message: str }
+
+/// Whether the user left the tools as they usually are, but for a few `+name` and `-name`. A conversation that goes on
+/// then has those it had (pi `usesDefaultTools`).
+fn ToolSelection.follows_usual(selection: ToolSelection) -> bool {
+    !selection.no_tools && !selection.no_builtin_tools && (selection.tools.is_none() || !selection.changes().is_empty())
+}
+
+/// The `+name` and `-name` among the tools the user named.
+fn ToolSelection.changes(selection: ToolSelection) -> Vec<str> {
+    tool_entries(selection.tools ?? "").filter { entry => is_tool_modifier(entry) }
+}
 
 fn tool_entries(csv: str) -> Vec<str> {
     csv.split(",").map { entry => entry.trim().clone() }.filter { entry => !entry.is_empty() }
@@ -16,6 +29,25 @@ fn tool_entries(csv: str) -> Vec<str> {
 
 fn is_tool_modifier(entry: str) -> bool {
     entry.starts_with("+") || entry.starts_with("-")
+}
+
+/// The tools that are on when nobody says otherwise.
+fn usual_tools() -> Vec<str> {
+    serum.tools.builtin_tools().map { tool => tool.name.clone() }
+}
+
+/// `names` with each `+name` added and each `-name` taken out, in order. Other entries change nothing.
+fn with_tool_changes(names: Vec<str>, entries: Vec<str>) -> Vec<str> {
+    let out = names.clone()
+    for entry in entries {
+        let name = if entry.is_empty() { "" } else { entry[1..].clone() }
+        if entry.starts_with("-") {
+            out = out.filter { active => active != name }
+        } else if entry.starts_with("+") && !name.is_empty() && !out.contains(name) {
+            out.push(name)
+        }
+    }
+    out
 }
 
 /// Pi's tool patterns treat only * specially. Match the anchored prefix and suffix
@@ -49,7 +81,7 @@ fn selected_tools(selection: ToolSelection, added: Vec<serum.agent.AgentTool>) -
     let names = if selection.no_tools || selection.no_builtin_tools {
         []
     } else {
-        serum.tools.builtin_tools().map { tool => tool.name.clone() }
+        selection.usual.clone() ?? usual_tools()
     }
     let all_added = !selection.no_tools
     if selection.tools is .Some(csv) {
@@ -62,20 +94,15 @@ fn selected_tools(selection: ToolSelection, added: Vec<serum.agent.AgentTool>) -
                 if entry.contains("*") {
                     fail ToolSelectionError { message: "+name and -name entries take exact tool names, not patterns: ${entry}" }
                 }
-                let name = entry[1..]
-                if entry.starts_with("-") {
-                    names = names.filter { active => active != name }
-                } else if !name.is_empty() && !names.contains(name) {
-                    names.push(name.clone())
-                }
             }
+            names = with_tool_changes(names, entries)
         } else {
             all_added = false
             // Literal selections follow their command-line order. Pi then appends tools
             // matched by patterns in registry order, skipping duplicates.
             names = entries.filter { entry => !entry.contains("*") }
             for tool in available {
-                if !names.contains(tool.name) && entries.any({ entry => tool_name_matches(tool.name, entry) }) {
+                if !names.contains(tool.name) && tool.is_declarable() && entries.any({ entry => tool_name_matches(tool.name, entry) }) {
                     names.push(tool.name.clone())
                 }
             }
@@ -84,7 +111,9 @@ fn selected_tools(selection: ToolSelection, added: Vec<serum.agent.AgentTool>) -
 
     if all_added {
         for tool in added {
-            names.push(tool.name.clone())
+            if tool.starts_on() {
+                names.push(tool.name.clone())
+            }
         }
     }
 
@@ -96,7 +125,9 @@ fn selected_tools(selection: ToolSelection, added: Vec<serum.agent.AgentTool>) -
         }
         for tool in available {
             if tool.name == name {
-                out.push(tool.clone())
+                if tool.exposure != serum.agent.Exposure.Hidden {
+                    out.push(tool.clone())
+                }
                 break
             }
         }
@@ -106,10 +137,11 @@ fn selected_tools(selection: ToolSelection, added: Vec<serum.agent.AgentTool>) -
 
 /// Serum's tools and those that extensions `added`. One of theirs takes the place of ours with the same name.
 fn all_with(added: Vec<serum.agent.AgentTool>) -> Vec<serum.agent.AgentTool> {
-    let all = serum.tools.all_tools().map { tool =>
-        added.filter({ own => own.name == tool.name }).get_cloned(0) ?? tool.clone()
-    }
-    for tool in added {
+    let all = serum.tools.all_tools().map { tool => added.filter({ own => own.name == tool.name }).get_cloned(0) ?? tool.clone() }
+    let more = added.clone()
+    more.push(codemode_tool())
+    more.push(tool_search_tool())
+    for tool in more {
         if !all.any({ known => known.name == tool.name }) {
             all.push(tool.clone())
         }
@@ -117,19 +149,34 @@ fn all_with(added: Vec<serum.agent.AgentTool>) -> Vec<serum.agent.AgentTool> {
     all
 }
 
-/// The tools that an extension may turn on, whether they are on now or not (pi `_isAllowedTool`).
-fn allowed_tools(selection: ToolSelection, added: Vec<serum.agent.AgentTool>) -> Vec<serum.agent.AgentTool> {
+/// The names and patterns that the tools are limited to. None when they aren't.
+fn tool_limits(selection: ToolSelection) -> Option<Vec<str>> {
     let entries = tool_entries(selection.tools ?? "")
-    let excludes = tool_entries(selection.exclude)
     let changes = entries.any { entry => is_tool_modifier(entry) }
     // `+name` and `-name` only say what is on at first.
-    let only: Option<Vec<str>> = if selection.no_tools && (changes || selection.tools.is_none()) {
+    if selection.no_tools && (changes || selection.tools.is_none()) {
         .Some(entries.filter({ entry => entry.starts_with("+") }).map({ entry => entry[1..].clone() }))
     } else if selection.tools.is_some() && !changes {
         .Some(entries)
     } else {
         .None
     }
+}
+
+/// Whether scripts may call the MCP tool `name`. Tools that are named without any `mcp__` among them are about what the
+/// model gets itself, and leave those to scripts (pi `_allowlistFiltersMcp`).
+fn scripts_may_call(selection: ToolSelection, name: str) -> bool {
+    if tool_entries(selection.exclude).any({ pattern => tool_name_matches(name, pattern) }) {
+        return false
+    }
+    let .Some(names) = tool_limits(selection) else { return true }
+    names.any({ one => tool_name_matches(name, one) }) || !names.is_empty() && !names.any({ one => one.starts_with("mcp__") })
+}
+
+/// The tools that an extension may turn on, whether they are on now or not (pi `_isAllowedTool`).
+fn allowed_tools(selection: ToolSelection, added: Vec<serum.agent.AgentTool>) -> Vec<serum.agent.AgentTool> {
+    let only = tool_limits(selection)
+    let excludes = tool_entries(selection.exclude)
     all_with(added).filter { tool =>
         let wanted = if only is .Some(names) { names.any({ name => tool_name_matches(tool.name, name) }) } else { true }
         wanted && !excludes.any({ pattern => tool_name_matches(tool.name, pattern) })
@@ -146,7 +193,7 @@ test "tool selection follows Pi defaults, overrides and patterns" {
         (ToolSelection { tools: .Some(" "), exclude: "ls" }, Vec.new<str>()),
         (ToolSelection { no_tools: true }, Vec.new<str>()),
         (ToolSelection { no_builtin_tools: true }, Vec.new<str>()),
-        (ToolSelection { tools: .Some("*,ls"), exclude: "r*d,*i*e" }, ["ls", "bash", "edit", "grep", "find"].to_vec()),
+        (ToolSelection { tools: .Some("*,ls"), exclude: "r*d,*i*e,code*" }, ["ls", "bash", "edit", "grep", "find", "tool_search"].to_vec()),
     ] {
         assert selected_tools(selection, [])?.map { tool => tool.name.clone() } == want
     }
@@ -173,4 +220,24 @@ test "tool selection: an extension's tools are on unless they are left out, and 
         let got = selected_tools(selection, added)?.map { tool => if tool.label == "theirs" { "${tool.name}!" } else { tool.name.clone() } }
         std.test.assert_eq_str("tools", std.text.join(got, " "), want)
     }
+}
+
+test "tool selection: who can call an extension's tool decides whether it is on" {
+    let added: Vec<serum.agent.AgentTool> = []
+    for (name, exposure) in [("m", serum.agent.Exposure.ModelOnly), ("c", serum.agent.Exposure.Codemode), ("l", serum.agent.Exposure.Deferred), ("h", serum.agent.Exposure.Hidden)] {
+        added.push(serum.agent.AgentTool { name: name.clone(), exposure })
+    }
+    added.push(serum.agent.AgentTool { name: "o", starts_off: true })
+    for (selection, want) in [
+        (ToolSelection { no_builtin_tools: true }, "m"),
+        (ToolSelection { tools: .Some("l,h,o,m") }, "l o m"),
+        // A pattern is about what the model is offered, and has the order of pi.
+        (ToolSelection { tools: .Some("?,*o*e,*") }, "read bash edit write grep find ls m o codemode tool_search"),
+        (ToolSelection { no_builtin_tools: true, tools: .Some("+c,+h,+o") }, "c o m"),
+    ] {
+        let got = selected_tools(selection, added)?.map { tool => tool.name.clone() }
+        std.test.assert_eq_str("tools", std.text.join(got, " "), want)
+    }
+    // A conversation may have had one that is hidden since.
+    assert tools_named(["h", "c", "o"], added).map { tool => tool.name.clone() } == ["c", "o"]
 }

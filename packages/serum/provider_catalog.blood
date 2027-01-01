@@ -19,11 +19,11 @@ struct SavedList {
     body: str,
 }
 
-/// The providers with a key in the environment.
-fn providers_with_keys() -> Vec<serum.ai.Provider> needs { std.sys.Env, std.sys.Fs } {
+/// The providers with a key in the environment or in `models.json`.
+fn providers_with_keys(file: ModelsFile) -> Vec<serum.ai.Provider> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<serum.ai.Provider> = []
     for provider in serum.ai.providers() {
-        if !key_of(provider).key.is_empty() {
+        if !key_or_own(provider, file).key.is_empty() {
             out.push(provider.clone())
         }
     }
@@ -66,6 +66,25 @@ fn key_of(provider: serum.ai.Provider) -> ProviderKey needs { std.sys.Env, std.s
     unusable
 }
 
+/// A saved key goes before the one in `models.json`, and that before those of the environment, as in pi. Both are as
+/// they were written.
+fn key_or_own(provider: serum.ai.Provider, file: ModelsFile) -> ProviderKey needs { std.sys.Env, std.sys.Fs } {
+    let stored = file.stored.of(provider.id)
+    if !stored.trouble.is_empty() {
+        return ProviderKey {}
+    }
+    provide { std.sys.Env.Overlay(stored.patch()) } { key_among(provider, file) }
+}
+
+fn key_among(provider: serum.ai.Provider, file: ModelsFile) -> ProviderKey needs { std.sys.Env, std.sys.Fs } {
+    let own = file.key_for(provider.id)
+    if own.is_empty() {
+        return key_of(provider)
+    }
+    let has_settings = !provider.settings.any({ name => (std.sys.Env.var(name) ?? "").is_empty() })
+    ProviderKey { key: if has_settings && can_fill(own, std.sys.Env.vars()) { own } else { "" } }
+}
+
 /// Bedrock's own key, or the Amazon login that the environment names.
 fn amazon_key() -> ProviderKey needs { std.sys.Env } {
     let key = std.sys.Env.var("AWS_BEARER_TOKEN_BEDROCK") ?? ""
@@ -97,8 +116,9 @@ fn google_cloud() -> serum.ai.VertexSettings needs { std.sys.Env } {
     }
 }
 
-/// `model` with its whole address: the account and such are in the environment.
-fn located(model: serum.ai.Model) -> serum.ai.Model needs { std.sys.Env, std.sys.Fs } {
+/// `model` with its whole address: the account and such are in the environment. `has_own_key` when `models.json` has
+/// the key.
+fn located(model: serum.ai.Model, has_own_key: bool) -> serum.ai.Model needs { std.sys.Env, std.sys.Fs } {
     if model.provider == "azure" {
         return serum.ai.on_azure(model, serum.ai.AzureSettings {
             base_url: std.sys.Env.var("AZURE_OPENAI_BASE_URL") ?? "",
@@ -108,7 +128,9 @@ fn located(model: serum.ai.Model) -> serum.ai.Model needs { std.sys.Env, std.sys
         })
     }
     if model.provider == "google-vertex" {
-        return serum.ai.on_vertex(model, google_cloud())
+        let place = google_cloud()
+        place.with_key = place.with_key || has_own_key
+        return serum.ai.on_vertex(model, place)
     }
     if model.provider == "amazon-bedrock" {
         return serum.ai.on_bedrock(model, serum.ai.aws_settings().area())
@@ -134,13 +156,18 @@ fn provider_key(id: str) -> ProviderKey needs { std.sys.Env, std.sys.Fs } {
     ProviderKey {}
 }
 
-/// The models of each provider with a key. Nothing is asked about the others.
-fn load_provider_catalogs(refresh: Refresh) -> Vec<Catalog> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+/// The models of each provider with a key, and what `models.json` says about them. Nothing is asked about the others.
+fn load_provider_catalogs(refresh: Refresh, file: ModelsFile) -> Vec<Catalog> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let out: Vec<Catalog> = []
     let folder = agent_dir().map { move dir => std.path.join(dir, "lists") }
     let unreachable: std.Map<str, str> = std.Map.new()
-    for provider in providers_with_keys() {
-        out.push(provider_catalog(provider, folder, refresh, mut unreachable))
+    for provider in providers_with_keys(file) {
+        let catalog = provider_catalog(provider, folder, refresh, mut unreachable)
+        catalog.models = file.laid_over(provider, catalog.models)
+        if provider.api.is_empty() && catalog.models.is_empty() {
+            continue
+        }
+        out.push(move catalog)
     }
     out
 }

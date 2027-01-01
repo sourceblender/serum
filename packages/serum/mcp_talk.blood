@@ -1,35 +1,59 @@
 /// The MCP servers of a conversation, and their tools in the hands of the model (pi `extensions/mcp/index.ts`).
 ///
-/// Only tools that are exposed `direct` are here. The others are called from scripts or found by a search, and Serum
-/// has neither yet, so a server without any direct tool isn't started.
+/// The model gets the tools that are exposed `direct`. It calls the others from scripts, or finds them with
+/// `tool_search` first.
 namespace serum
 
 /// How long the first prompt waits for servers that are still starting.
 const STARTUP_WAIT_MS: u64 = 10_000
 /// How often it looks whether they are there.
 const STARTUP_LOOK_MS: u64 = 10
+/// How often someone looks whether extensions brought a server.
+const BROUGHT_LOOK_NS: u64 = 20_000_000
 
 struct TalkServers {
+    /// First those of the user's file, then those that extensions brought.
     plan: serum.mcp.Plan = serum.mcp.Plan {},
+    /// The names of all in the user's file, as they begin the names of tools. They come before those of extensions.
+    configured: Vec<(str, str)> = [],
+    /// Serum's folder. Empty when this conversation has no servers.
+    home: str = "",
+    /// The user wants none at all.
+    is_off: bool = false,
     /// What is wrong with the settings.
     problems: Vec<str> = [],
     /// The tools the model has now.
     offered: Vec<serum.mcp.ServedTool> = [],
+    /// All that the servers have, also those the model isn't to have.
+    all: Vec<serum.mcp.ServedTool> = [],
+    /// Those that only scripts reach.
+    scripted: Vec<serum.mcp.ServedTool> = [],
+    /// Turn `codemode` on when a server needs it.
+    auto_codemode: bool = true,
     /// A prompt has waited for the start.
     has_waited: bool = false,
     wait_ms: u64 = STARTUP_WAIT_MS,
+    /// The names of all tools that were there when the last prompt was sent.
+    seen: Vec<str> = [],
+    /// How long a script waits for a server.
+    script_wait_ms: u64 = SERVER_WAIT_MS,
     /// What the user has been told about, so it is said once.
     told: Vec<str> = [],
 }
 
-/// Whether `selection` lets the model have any tool of a server.
+/// Whether `selection` leaves a way to any tool of a server: the model has it, `codemode` or `tool_search`.
 fn takes_servers(selection: ToolSelection) -> bool {
-    let .Some(csv) = selection.tools else { return !selection.no_tools }
-    let entries = tool_entries(csv)
-    if entries.any({ entry => is_tool_modifier(entry) }) {
-        return !selection.no_tools || entries.any({ entry => entry.starts_with("+mcp__") })
+    let .Some(names) = tool_limits(selection) else { return true }
+    let excludes = tool_entries(selection.exclude)
+    let reaches = [CODEMODE, TOOL_SEARCH].to_vec().any { tool =>
+        names.any({ name => tool_name_matches(tool, name) }) && !excludes.any({ pattern => tool_name_matches(tool, pattern) })
     }
-    entries.any { entry => entry.starts_with("mcp__") || entry.contains("*") && "mcp__".starts_with(entry.split("*")[0]) }
+    reaches || names.any({ name => is_about_servers(name) })
+}
+
+/// Whether `name`, which may be a pattern, can stand for an MCP tool.
+fn is_about_servers(name: str) -> bool {
+    serum.mcp.is_mcp_tool(name) || name.contains("*") && ("mcp__".starts_with(name.split("*")[0]) || serum.mcp.RESOURCE_TOOLS.to_vec().any({ tool => tool_name_matches(tool, name) }))
 }
 
 /// The servers for a conversation in `folder`. None when its tools leave theirs out.
@@ -41,44 +65,162 @@ fn talk_servers(folder: str, selection: ToolSelection) -> TalkServers needs { st
     let found = users_servers(home)
     let problems = found.problems.clone()
     let servers: Vec<serum.mcp.Server> = []
-    let unreachable: Vec<str> = []
     for server in found.all {
         if !server.enabled {
             continue
         }
-        if serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) {
+        if serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) || needs_scripts(server) {
             servers.push(server.clone())
-        } else if serum.mcp.may_expose(server, serum.mcp.Exposure.Codemode) || serum.mcp.may_expose(server, serum.mcp.Exposure.Deferred) {
-            unreachable.push(server.name.clone())
         }
     }
-    if !unreachable.is_empty() {
-        problems.push("the model can't use ${std.text.join(unreachable, ", ")} yet. \"exposure\": \"direct\" in mcp.json gives it the tools")
+    TalkServers {
+        plan: serum.mcp.Plan { servers, folder: folder.clone(), environment: std.sys.Env.vars(), fixed: servers.len() },
+        configured: found.all.map { server => (serum.mcp.namespace_of(server.name), server.name.clone()) },
+        home,
+        problems,
+        auto_codemode: found.auto_codemode ?? true,
     }
-    TalkServers { plan: serum.mcp.Plan { servers, folder: folder.clone(), environment: std.sys.Env.vars() }, problems }
 }
 
-/// Gives the model the tools that are there by now. The first time it waits for servers that are still starting.
-fn Talk.take_tools(mut t: Talk, mut interrupt: Interrupt) needs { serum.mcp.Fleet, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
-    if t.servers.plan.servers.is_empty() {
+/// What extensions brought since the last time.
+struct Brought {
+    version: u64,
+    servers: Vec<serum.mcp.Server> = [],
+    problems: Vec<str> = [],
+}
+
+/// The servers that extensions brought, if that changed since `known`. One that the user has in their file too stays
+/// as it is there.
+fn TalkServers.brought(s: TalkServers, extensions: serum.extensions.Extensions, known: u64) -> Option<Brought> needs { serum.extensions.Engine } {
+    let .Some((version, all)) = extensions.servers(known) else { return .None }
+    let brought = Brought { version }
+    for one in all {
+        if s.is_off {
+            brought.problems.push("MCP server ${one.name} of ${one.path} isn't connected: MCP is off (--no-mcp)")
+        }
+        if s.home.is_empty() || s.configured.any({ own => own.0 == serum.mcp.namespace_of(one.name) }) {
+            continue
+        }
+        match serum.mcp.brought_server(one.name, one.config, one.path) {
+            .Ok(server) => {
+                if server.enabled && (serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) || needs_scripts(server)) {
+                    let own = server.clone()
+                    own.logins = s.home.clone()
+                    brought.servers.push(own)
+                }
+            }
+            .Err(why) => brought.problems.push("MCP server ${one.name} of ${one.path} can't be used: $why"),
+        }
+    }
+    .Some(brought)
+}
+
+/// Puts what extensions brought in the place of what they had brought before.
+fn TalkServers.take_in(mut s: TalkServers, brought: Brought) {
+    s.plan.fixed = std.num.min<u64>(s.plan.fixed, s.plan.servers.len())
+    s.plan.servers = s.plan.servers.slice(0, s.plan.fixed)
+    s.plan.servers.append_cloned(brought.servers)
+    s.plan.version = brought.version
+}
+
+/// Whether the model may not get all tools of `server` itself.
+fn needs_scripts(server: serum.mcp.Server) -> bool {
+    serum.mcp.may_expose(server, serum.mcp.Exposure.Codemode) || serum.mcp.may_expose(server, serum.mcp.Exposure.Deferred)
+}
+
+/// Starts the servers, and keeps their tools up to date until `stop` is cancelled. What extensions bring or take back
+/// meanwhile is passed on at once.
+fn keep_servers(stop: std.tasks.CancelToken, servers: TalkServers, extensions: serum.extensions.Extensions) needs { serum.extensions.Engine, serum.mcp.Fleet, std.tasks.Tasks } {
+    // Nothing is there, and nobody can bring anything.
+    if servers.plan.servers.is_empty() && !extensions.are_there() {
         return
     }
+    scope {
+        let bringing = fork {
+            let known = servers.plan.version
+            while extensions.are_there() && !stop.wait_timeout(BROUGHT_LOOK_NS) {
+                if servers.brought(extensions, known) is .Some(brought) {
+                    known = brought.version
+                    serum.mcp.Fleet.change(known, brought.servers)
+                }
+            }
+        }
+        // One that is slow to start doesn't keep the others waiting.
+        let connecting = fork { serum.mcp.Fleet.connect(.Some(stop)) }
+        serum.mcp.Fleet.follow(stop)
+        connecting.join_ok()
+        bringing.join_ok()
+    }
+}
+
+/// Takes over which servers extensions brought or took back, and says what is wrong with them.
+fn Talk.renew_servers(mut t: Talk) needs { serum.extensions.Engine, serum.mcp.Fleet, Show } {
+    let .Some(brought) = t.servers.brought(t.extensions, t.servers.plan.version) else { return }
+    serum.mcp.Fleet.change(brought.version, brought.servers)
+    t.servers.take_in(brought)
+    for problem in brought.problems {
+        if !t.servers.told.contains(problem) {
+            t.servers.told.push(problem.clone())
+            Show.show(TalkEvent.Trouble { message: problem.clone() })
+        }
+    }
+}
+
+/// Takes over what servers changed about the tools the model has, or takes them away if they are gone.
+fn Talk.renew_tools(mut t: Talk, all: Vec<serum.mcp.ServedTool>) {
+    let before = t.servers.all.filter({ tool => !t.extension_tools.any({ one => one.name == tool.name }) }).map { tool => tool.name.clone() }
+    t.tools = renewed_tools(t.tools, before, all)
+    t.known_tools = renewed_tools(t.known_tools, before, all)
+    t.servers.offered = t.servers.offered.filter { tool => all.any({ one => one.name == tool.name }) }
+    // One that comes back is new.
+    t.servers.seen = t.servers.seen.filter { name => all.any({ one => one.name == name }) }
+    t.servers.all = all.clone()
+}
+
+/// `tools`, with those called like one of `served` as they are in `all` now.
+fn renewed_tools(tools: Vec<serum.agent.AgentTool>, served: Vec<str>, all: Vec<serum.mcp.ServedTool>) -> Vec<serum.agent.AgentTool> {
+    let now: Vec<serum.agent.AgentTool> = []
+    for tool in tools {
+        if !served.contains(tool.name) {
+            now.push(tool.clone())
+            continue
+        }
+        for one in all {
+            if one.name == tool.name {
+                now.push(served_tool(one))
+            }
+        }
+    }
+    now
+}
+
+/// Gives the model the tools that are there by now. The first time it waits for servers that are still starting, if
+/// the model is to have tools of theirs, or had loaded some when this conversation was left. Scripts and `tool_search`
+/// wait for the others themselves. `chosen` are the tools an extension chose since the last prompt, if one did.
+fn Talk.take_tools(mut t: Talk, chosen: Option<Vec<str>>, mut interrupt: Interrupt) needs { serum.extensions.Engine, serum.mcp.Fleet, Show, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    t.renew_servers()
+    if t.servers.plan.servers.is_empty() && t.servers.all.is_empty() {
+        return
+    }
+    let loaded = chosen ?? t.loaded_tools()
     if !t.servers.has_waited {
         t.servers.has_waited = true
         let end = std.sys.Clock.now() + t.servers.wait_ms * 1_000_000
-        while serum.mcp.Fleet.states().any({ state => !state.was_tried }) && std.sys.Clock.now() < end {
+        let shares = loaded.any { name => serum.mcp.is_resource_tool(name) }
+        let needed = t.servers.plan.servers.filter { server =>
+            shares || serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) || loaded.any({ name => name.starts_with("${serum.mcp.namespace_of(server.name)}__") })
+        }
+        let names = needed.map { server => server.name.clone() }
+        while serum.mcp.Fleet.states().any({ state => !state.was_tried && names.contains(state.server) }) && std.sys.Clock.now() < end {
             if !interrupt.wait(STARTUP_LOOK_MS) {
                 return
             }
         }
     }
+    t.tell_server_troubles()
     let all = serum.mcp.Fleet.tools()
-    for trouble in server_troubles(serum.mcp.Fleet.states(), all) {
-        if !t.servers.told.contains(trouble) {
-            t.servers.told.push(trouble.clone())
-            Show.show(TalkEvent.Trouble { message: trouble.clone() })
-        }
-    }
+    t.servers.seen = all.map { tool => tool.name.clone() }
+    t.servers.all = all.clone()
     let offered = all.filter { tool => tool.exposure == serum.mcp.Exposure.Direct }
     let added = t.extension_tools.clone()
     for tool in offered {
@@ -90,10 +232,12 @@ fn Talk.take_tools(mut t: Talk, mut interrupt: Interrupt) needs { serum.mcp.Flee
     let before = t.servers.offered.map { tool => tool.name.clone() }
     let now: Vec<serum.agent.AgentTool> = []
     for tool in t.tools {
-        if !before.contains(tool.name) {
+        if before.contains(tool.name) {
+            if added.filter({ one => one.name == tool.name }).get_cloned(0) is .Some(latest) {
+                now.push(latest)
+            }
+        } else if !serum.mcp.is_mcp_tool(tool.name) || t.extension_tools.any({ one => one.name == tool.name }) {
             now.push(tool.clone())
-        } else if added.filter({ one => one.name == tool.name }).get_cloned(0) is .Some(latest) {
-            now.push(latest)
         }
     }
     for tool in wanted {
@@ -101,9 +245,130 @@ fn Talk.take_tools(mut t: Talk, mut interrupt: Interrupt) needs { serum.mcp.Flee
             now.push(tool.clone())
         }
     }
-    t.tools = now
     t.known_tools = allowed_tools(t.selection, added)
+    // What `tool_search` found stays on this branch of the conversation.
+    for tool in t.loadable_tools() {
+        t.known_tools.push(served_tool(tool))
+        if loaded.contains(tool.name) {
+            now.push(served_tool(tool))
+        }
+    }
+    t.tools = now
     t.servers.offered = offered
+    t.servers.scripted = all.filter { tool => tool.exposure != serum.mcp.Exposure.Direct && scripts_may_call(t.selection, tool.name) }
+    t.turn_on_discovery(all.any({ tool => tool.is_demoted }))
+}
+
+/// The server tools that the model can get though it isn't offered them.
+fn Talk.loadable_tools(t: Talk) -> Vec<serum.mcp.ServedTool> {
+    if t.known_tools.any({ tool => tool.name == TOOL_SEARCH }) { t.servers.all.filter({ tool => can_be_loaded(t.selection, tool) }) } else { [] }
+}
+
+/// Turns on what reaches the tools that the model isn't offered: `codemode`, or `tool_search` for servers that are
+/// `deferred`. Either reaches all of them.
+fn Talk.turn_on_discovery(mut t: Talk, has_demoted: bool) needs { Show } {
+    let servers = t.servers.plan.servers
+    let for_scripts = has_demoted || servers.any { server => serum.mcp.may_expose(server, serum.mcp.Exposure.Codemode) }
+    let for_search = servers.any { server => serum.mcp.may_expose(server, serum.mcp.Exposure.Deferred) }
+    if !for_scripts && !for_search {
+        return
+    }
+    for (name, is_needed) in [(CODEMODE, for_scripts && t.servers.auto_codemode), (TOOL_SEARCH, for_search)] {
+        if is_needed && !t.has_tool(name) && stands_for(t.known_tools, name) {
+            t.tools.append_cloned(tools_named([name.clone()], t.known_tools))
+        }
+    }
+    if stands_for(t.tools, CODEMODE) || stands_for(t.tools, TOOL_SEARCH) {
+        return
+    }
+    let why = if for_scripts && !t.servers.auto_codemode { " (autoEnableCodemode is false)" } else { "" }
+    let trouble = "MCP tools are only reachable from the codemode or tool_search tool, but neither is on$why; they can't be called"
+    if !t.servers.told.contains(trouble) {
+        t.servers.told.push(trouble.clone())
+        Show.show(TalkEvent.Trouble { message: trouble })
+    }
+}
+
+/// The server tools that the model has on this branch of the conversation.
+fn Talk.loaded_tools(t: Talk) -> Vec<str> {
+    serum.ai.current_tools(model_messages(t.record.session.context().messages)).map({ tool => tool.name.clone() }).filter { name => serum.mcp.is_mcp_tool(name) }
+}
+
+/// Says what is wrong with the servers, each thing once.
+fn Talk.tell_server_troubles(mut t: Talk) needs { serum.mcp.Fleet, Show } {
+    for trouble in server_troubles(t.servers.plan.servers, serum.mcp.Fleet.states(), serum.mcp.Fleet.tools()) {
+        if !t.servers.told.contains(trouble) {
+            t.servers.told.push(trouble.clone())
+            Show.show(TalkEvent.Trouble { message: trouble.clone() })
+        }
+    }
+}
+
+/// The servers a script may wait for. None when the model can't write one.
+fn Talk.late_servers(t: Talk) -> LateServers {
+    LateServers {
+        servers: if t.writes_scripts() { t.servers.plan.servers.filter({ server => needs_scripts(server) }) } else { [] },
+        known: t.servers.seen.clone(),
+        selection: t.selection.clone(),
+        wait_ms: t.servers.script_wait_ms,
+    }
+}
+
+/// What the system prompt says about tools that the model isn't offered: those that scripts reach, and the servers
+/// that have none of these now. They failed, or wait for a sign-in. `active` are the tools that are on.
+fn Talk.server_sections(t: Talk, active: Vec<str>) -> Vec<(str, str)> needs { serum.extensions.Engine, serum.mcp.Fleet } {
+    let sections: Vec<(str, str)> = []
+    let writes = active.contains(CODEMODE) && reaches_with(t.known_tools, CODEMODE)
+    let settings = t.shortening.settings.codemode
+    let direct = if writes && settings.only { t.direct_tools(active) } else { [] }
+    let tools = if writes { t.registered_tools().filter { tool => tool.is_for_scripts() || direct.contains(tool.name) } } else { [] }
+    let starting = if writes { starting_spaces(t.late_servers().servers).map { one => one.1.clone() } } else { [] }
+    if writes { starting.append_cloned(coming_spaces(t.extensions).map { one => one.space.clone() }) }
+    let about_scripts = script_section(tools, starting, direct, settings.inline_budget)
+    if !about_scripts.is_empty() { sections.push((CODEMODE, about_scripts)) }
+    let states = serum.mcp.Fleet.states()
+    let others: Vec<(serum.mcp.Server, str)> = []
+    for server in t.servers.plan.servers {
+        let space = serum.mcp.namespace_of(server.name)
+        if needs_scripts(server) && !tools.any({ tool => tool.space is .Some(own) && own.name == space }) && !starting.any({ one => one.name == space }) {
+            let said = if states.filter({ state => state.server == server.name }).get_cloned(0) is .Some(state) { state.instructions.clone() } else { "" }
+            others.push((server.clone(), said))
+        }
+    }
+    let about_others = serum.mcp.servers_section(others)
+    if !about_others.is_empty() { sections.push(("mcp_servers", about_others)) }
+    sections
+}
+
+/// Those of `names` that both the model and scripts can call while they are on.
+fn Talk.direct_tools(t: Talk, names: Vec<str>) -> Vec<str> {
+    names.filter { name => t.known_tools.any({ tool => tool.name == name && tool.exposure == serum.agent.Exposure.Direct }) }
+}
+
+/// The tools that are on and that requests leave out: extensions want it so, or the model only reaches them from scripts.
+fn Talk.hidden_tools(t: Talk) -> Vec<str> {
+    let all = t.only_from_scripts()
+    all.append_cloned(t.loadout.hidden)
+    all
+}
+
+/// The tools that are on and that the model only reaches from scripts. Those that the system prompt didn't list when
+/// this run began aren't among them, or nobody would have told it of them.
+fn Talk.only_from_scripts(t: Talk) -> Vec<str> {
+    if !t.shortening.settings.codemode.only || !t.writes_scripts() {
+        return []
+    }
+    let direct = t.direct_tools(t.tools.map { tool => tool.name.clone() })
+    if t.listed is .Some(listed) { direct.filter { name => listed.contains(name) } } else { direct }
+}
+
+/// Whether the model has Serum's `codemode` tool.
+fn Talk.writes_scripts(t: Talk) -> bool {
+    reaches_with(t.tools, CODEMODE)
+}
+
+fn Talk.has_tool(t: Talk, name: str) -> bool {
+    t.tools.any { tool => tool.name == name }
 }
 
 /// Says goodbye to the servers. Ctrl+C makes it short.
@@ -124,20 +389,24 @@ fn leave_servers(mut interrupt: Interrupt) needs { serum.mcp.Fleet, std.sys.Cloc
 }
 
 /// What the user should know about the servers, a line for each.
-fn server_troubles(states: Vec<serum.mcp.ServerState>, tools: Vec<serum.mcp.ServedTool>) -> Vec<str> {
+/// Nothing about one that scripts can wait for.
+fn server_troubles(servers: Vec<serum.mcp.Server>, states: Vec<serum.mcp.ServerState>, tools: Vec<serum.mcp.ServedTool>) -> Vec<str> {
     let lines: Vec<str> = []
     for state in states {
         let name = state.server
         if state.needs_sign_in {
-            lines.push("MCP server $name needs a sign-in: serum mcp login $name")
+            lines.push("MCP server $name needs a sign-in: ${sign_in_command(name, state.provider)}")
         } else if !state.was_tried {
-            lines.push("MCP server $name is still starting; its tools come with a later prompt")
+            if !servers.any({ server => server.name == name && serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) }) {
+                continue
+            }
+            lines.push("MCP server $name is still starting; its tools come when it's there")
         } else if !state.is_connected {
             lines.push("MCP server $name failed: ${state.error.split("\n")[0]}")
         }
         let odd = tools.filter({ tool => tool.server == name && tool.is_demoted }).map { tool => tool.tool.clone() }
         if !odd.is_empty() {
-            lines.push("MCP server $name: the model can't use ${std.text.join(odd, ", ")}, because providers refuse the names of the arguments")
+            lines.push("MCP server $name: only scripts can call ${std.text.join(odd, ", ")}, because providers refuse the names of the arguments")
         }
     }
     lines
@@ -146,15 +415,32 @@ fn server_troubles(states: Vec<serum.mcp.ServerState>, tools: Vec<serum.mcp.Serv
 fn served_tool(tool: serum.mcp.ServedTool) -> serum.agent.AgentTool {
     serum.agent.AgentTool {
         name: tool.name.clone(),
-        label: "${tool.server}/${tool.tool}",
+        label: if tool.server.is_empty() { tool.name.clone() } else { "${tool.server}/${tool.tool}" },
         description: tool.description.clone(),
         parameters: tool.parameters.clone(),
         output_schema: .Some(tool.output_schema.clone()),
+        // pi too calls those of servers `deferred` that the model is to find in scripts, so that it isn't told each name.
+        exposure: match tool.exposure {
+            serum.mcp.Exposure.Direct => serum.agent.Exposure.Direct,
+            serum.mcp.Exposure.Hidden => serum.agent.Exposure.Hidden,
+            _ => if tool.is_demoted { serum.agent.Exposure.Codemode } else { serum.agent.Exposure.Deferred },
+        },
+        space: if tool.prefix.is_empty() {
+            .None
+        } else {
+            .Some(serum.agent.Namespace {
+                name: tool.prefix.clone(),
+                aliases: [tool.server.clone()],
+                description: tool.about.clone(),
+                instructions: tool.instructions.clone(),
+            })
+        },
+        hints: tool.hints.clone(),
     }
 }
 
-/// Runs the calls to `tools` on their servers, and hands on the others.
-layer Tools.Served(tools: Vec<serum.mcp.ServedTool>): serum.agent.Tools needs { serum.agent.Tools, serum.mcp.Fleet, serum.mcp.OutputFiles, std.tasks.Tasks } {
+/// Runs the calls to `tools` on their servers, and those of scripts to tools that came later. Hands on the others.
+layer Tools.Served(tools: Vec<serum.mcp.ServedTool>): serum.agent.Tools needs { serum.agent.Tools, serum.mcp.Fleet, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
         if tools.any({ tool => tool.name == tool_name }) { args.clone() } else { serum.agent.Tools.prepare_arguments(tool_name, args) }
     }
@@ -170,15 +456,23 @@ layer Tools.Served(tools: Vec<serum.mcp.ServedTool>): serum.agent.Tools needs { 
         updates: serum.agent.ToolUpdates,
     ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
         let found = tools.filter { tool => tool.name == call.name }
+        if found.is_empty() && serum.mcp.is_mcp_tool(call.name) {
+            found = serum.mcp.Fleet.tools().filter { tool => tool.name == call.name }
+        }
         if found.is_empty() {
             return serum.agent.Tools.execute(call, args, signal, updates)?
         }
         let (server, tool) = (found[0].server.clone(), found[0].tool.clone())
+        if server.is_empty() {
+            let of = if args.get_view("server") is .Some(.Str { value }) { value.trim() } else { "" }
+            let answer: Result<serum.mcp.Converted, serum.mcp.Failed> = try serum.mcp.use_resources(tool, args, signal)
+            return agent_result(of, tool, answer)?
+        }
         let steps: std.sync.Channel<str> = std.sync.Channel.unbounded()
         let answer: Result<serum.mcp.Converted, serum.mcp.Failed> = scope {
             let asking = fork {
                 let answer: Result<serum.mcp.Converted, serum.mcp.Failed> = match (try serum.mcp.Fleet.call(server, tool, args.encode(), steps, signal)) {
-                    .Ok(result) => .Ok(serum.mcp.convert(server, tool, result, false)),
+                    .Ok(result) => .Ok(serum.mcp.convert(server, tool, result, serum.mcp.Fleet.states().any({ state => state.server == server && state.has_resources }))),
                     .Err(failed) => .Err(failed),
                 }
                 // Ends the loop below.
@@ -192,11 +486,15 @@ layer Tools.Served(tools: Vec<serum.mcp.ServedTool>): serum.agent.Tools needs { 
             asking.join_ok()
         }
         std.sync.Channel.release(move steps)
-        match answer {
-            .Ok(result) => serum.tools.mcp_tool_result(server, tool, result),
-            .Err(failed) => fail serum.agent.ToolError {
-                message: if failed.reason == serum.mcp.Reason.Stopped { "Operation aborted" } else { failed.why.clone() },
-            },
-        }
+        agent_result(server, tool, answer)?
+    }
+}
+
+fn agent_result(server: str, tool: str, answer: Result<serum.mcp.Converted, serum.mcp.Failed>) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
+    match answer {
+        .Ok(result) => serum.tools.mcp_tool_result(server, tool, result),
+        .Err(failed) => fail serum.agent.ToolError {
+            message: if failed.reason == serum.mcp.Reason.Stopped { "Operation aborted" } else { failed.why.clone() },
+        },
     }
 }

@@ -36,7 +36,8 @@ pub fn choose_run_model(config: LiteLLMConfig, ask: ModelAsk) -> RunModel needs 
         // `LITELLM_MODEL` is the gateway's own id, whatever else has a model of that name.
         return RunModel { model: config_model(config, load_catalog(config, Refresh.WhenOld)), config: config.clone(), thinking: ask.thinking.clone() }
     }
-    let catalogs = load_catalogs(config, Refresh.WhenOld)
+    let file = models_file_of(config)
+    let catalogs = load_catalogs(config, Refresh.WhenOld, .Some(file.clone()))
     if catalogs.is_empty() {
         fail NoSuchModel { message: "${config_problem(config)}, and neither is a provider's key such as GROQ_API_KEY" }
     }
@@ -60,7 +61,7 @@ pub fn choose_run_model(config: LiteLLMConfig, ask: ModelAsk) -> RunModel needs 
     }
     if ask.model.is_empty() {
         let usual = usual_run_model(models) ?? fail NoSuchModel { message: "No model given. Use --model, or --list-models to see available models.${trouble}" }
-        return reach(usual, config, ask.thinking)
+        return reach(usual, config, ask.thinking, file)
     }
     // With nothing but a gateway, every name is the gateway's.
     let provider = if ask.provider.is_empty() && names == ["litellm"].to_vec() { "litellm" } else { ask.provider.clone() }
@@ -76,14 +77,14 @@ pub fn choose_run_model(config: LiteLLMConfig, ask: ModelAsk) -> RunModel needs 
         return unlisted_gateway_model(config, choice.model.id, thinking)
     }
     let warning = choice.warning.clone()
-    let named = !provider.is_empty() || std.text.lower(ask.model).starts_with("${choice.model.provider}/")
+    let named = !provider.is_empty() || std.text.lower(ask.model).starts_with("${std.text.lower(choice.model.provider)}/")
     if missing is .Some(why) {
         if !named {
             // The gateway may have the model too. That would have been a question, not a choice.
             warning = Option.Some("Using ${choice.model.provider}/${choice.model.id}. The gateway's models couldn't be listed (${why}).")
         }
     }
-    RunModel { warning, ..reach(choice.model, config, thinking) }
+    RunModel { warning, ..reach(choice.model, config, thinking, file) }
 }
 
 /// An id the gateway doesn't list. Its other models say nothing about this one, so nothing is assumed.
@@ -92,25 +93,80 @@ fn unlisted_gateway_model(config: LiteLLMConfig, id: str, thinking: str) -> RunM
     RunModel { model: config_model(own, Catalog {}), config: own, thinking: thinking.clone() }
 }
 
+/// What `--models` names, or the settings when it isn't there.
+fn named_scope(config: LiteLLMConfig, asked: Option<str>, saved: Vec<str>) -> ModelScope needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let patterns = if asked is .Some(names) { names.split(",").map({ name => name.trim().clone() }).filter { name => !name.is_empty() } } else { saved.clone() }
+    if patterns.is_empty() {
+        return ModelScope {}
+    }
+    // As they are listed: `first_in_scope` completes the address, and that only works once.
+    let listed: Vec<serum.ai.Model> = []
+    let file = models_file_of(config)
+    for catalog in load_catalogs(config, Refresh.WhenOld, .Some(file.clone())) {
+        for model in catalog.models {
+            listed.push(model.clone())
+        }
+    }
+    ModelScope { file, ..model_scope(patterns, listed) }
+}
+
+/// The one of `scope` to start with: `LITELLM_MODEL` or `start` if it's there, or else the first.
+fn first_in_scope(config: LiteLLMConfig, scope: ModelScope, start: Option<StartModel>, thinking: str) -> Option<RunModel> needs { std.sys.Fs, std.sys.Env } {
+    let pick = scope.models.get_cloned(0) ?? return .None
+    let saved: Option<StartModel> = if config.model.is_empty() { start.clone() } else { .Some(StartModel { provider: "litellm", id: config.model.clone() }) }
+    if saved is .Some(wanted) {
+        for one in scope.models {
+            if one.model.provider == wanted.provider && one.model.id == wanted.id {
+                pick = one.clone()
+            }
+        }
+    }
+    .Some(reach(pick.model, config, if thinking.is_empty() { pick.thinking ?? "" } else { thinking.clone() }, scope.file))
+}
+
+/// The model for a new conversation. One that was asked for comes first, then `LITELLM_MODEL`, then `start` from the
+/// settings, then the usual one.
+fn first_run_model(config: LiteLLMConfig, ask: ModelAsk, start: Option<StartModel>) -> RunModel needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { NoSuchModel } {
+    let .Some(wanted) = start else { return choose_run_model(config, ask)? }
+    if !ask.model.is_empty() || !ask.provider.is_empty() || !config.model.is_empty() {
+        return choose_run_model(config, ask)?
+    }
+    if saved_run_model(config, wanted.provider, wanted.id, ask.thinking) is .Some(found) {
+        return found.clone()
+    }
+    let trouble = "settings.json: there is no model ${wanted.provider}/${wanted.id}, or no key for it."
+    let other = choose_run_model(config, ask) catch {
+        NoSuchModel { message } => fail NoSuchModel { message: "$trouble $message" },
+    }
+    other.with_trouble("$trouble Using ${other.model.provider}/${other.model.id}.")
+}
+
+/// Says `trouble` before what else there is to say.
+fn RunModel.with_trouble(chosen: RunModel, trouble: str) -> RunModel {
+    RunModel { warning: .Some(if chosen.warning is .Some(more) { "$trouble $more" } else { trouble.clone() }), ..chosen.clone() }
+}
+
 /// The model for a run in `session`. A conversation goes on with the model and level it had, unless others were
-/// asked for.
-fn choose_session_model(config: LiteLLMConfig, ask: ModelAsk, session: serum.sessions.Session) -> RunModel needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { NoSuchModel } {
+/// asked for. A new one starts with one of `scope`.
+fn choose_session_model(config: LiteLLMConfig, ask: ModelAsk, session: serum.sessions.Session, start: Option<StartModel>, scope: ModelScope) -> RunModel needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { NoSuchModel } {
     let context = session.context()
     if context.messages.is_empty() {
-        return choose_run_model(config, ask)?
+        if ask.model.is_empty() && ask.provider.is_empty() && first_in_scope(config, scope, start, ask.thinking) is .Some(found) {
+            return found.clone()
+        }
+        return first_run_model(config, ask, start)?
     }
     let noted = session.branch_of(session.leaf).any({ entry => entry.kind == "thinking_level_change" })
     let level = if noted { context.thinking_level.clone() } else { "" }
-    let .Some(last) = context.model else { return with_level(choose_run_model(config, ask)?, level) }
+    let .Some(last) = context.model else { return with_level(first_run_model(config, ask, start)?, level) }
     if !ask.model.is_empty() || !ask.provider.is_empty() {
         return with_level(choose_run_model(config, ask)?, level)
     }
     if saved_run_model(config, last.provider, last.id, ask.thinking) is .Some(found) {
         return with_level(found, level)
     }
-    let other = with_level(choose_run_model(config, ask)?, level)
-    let trouble = "Could not restore model ${last.provider}/${last.id}. Using ${other.model.provider}/${other.model.id}."
-    RunModel { warning: .Some(if other.warning is .Some(more) { "${trouble} ${more}" } else { trouble }), ..other }
+    let other = with_level(first_run_model(config, ask, start)?, level)
+    other.with_trouble("Could not restore model ${last.provider}/${last.id}. Using ${other.model.provider}/${other.model.id}.")
 }
 
 /// The model a session names. Its id is taken as it stands: `org/custom:high` may be a whole id, where in
@@ -124,10 +180,11 @@ fn saved_run_model(config: LiteLLMConfig, provider: str, id: str, thinking: str)
         let own = LiteLLMConfig { model: id.clone(), ..config.clone() }
         return Option.Some(RunModel { model: config_model(own, load_catalog(own, Refresh.WhenOld)), config: own, thinking: thinking.clone() })
     }
-    for catalog in load_catalogs(config, Refresh.WhenOld) {
+    let file = models_file_of(config)
+    for catalog in load_catalogs(config, Refresh.WhenOld, .Some(file.clone())) {
         for model in catalog.models {
             if model.provider == provider && model.id == id {
-                return Option.Some(reach(model, config, thinking))
+                return Option.Some(reach(model, config, thinking, file))
             }
         }
     }
@@ -142,15 +199,65 @@ fn with_level(chosen: RunModel, level: str) -> RunModel {
     RunModel { thinking: level.clone(), restored_level: true, ..chosen.clone() }
 }
 
-/// `model` with the address and key of the provider it belongs to.
-fn reach(model: serum.ai.Model, config: LiteLLMConfig, thinking: str) -> RunModel needs { std.sys.Env, std.sys.Fs } {
-    let there = located(model)
+/// Every model the user has credentials for, ready to use.
+fn all_run_models(config: LiteLLMConfig) -> Vec<RunModel> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let file = models_file_of(config)
+    let out: Vec<RunModel> = []
+    for catalog in load_catalogs(config, Refresh.WhenOld, .Some(file.clone())) {
+        for model in catalog.models {
+            out.push(reach(model, config, "", file))
+        }
+    }
+    out
+}
+
+/// Whether `url` is `address` or something below it. `http://h:89` says nothing about `http://h:8983`.
+fn is_under(url: str, address: str) -> bool {
+    let end = address.len()
+    while end > 0 && address.byte(end - 1) == 47 {
+        end -= 1
+    }
+    if !url.starts_with(address[..end]) {
+        return false
+    }
+    // Azure's addresses end in a query.
+    let rest = url[end..]
+    rest.is_empty() || rest.starts_with("/") || rest.starts_with("?")
+}
+
+/// `model` with the address and key of the provider it belongs to. `file` may have its own of both.
+fn reach(model: serum.ai.Model, config: LiteLLMConfig, thinking: str, file: ModelsFile) -> RunModel needs { std.sys.Env, std.sys.Fs } {
+    if !config.run_key.key.is_empty() && (config.run_key.provider.is_empty() || config.run_key.provider == model.provider) {
+        return reached(model, config, thinking, file.with_run_key(config.run_key, model.provider))
+    }
+    provide { std.sys.Env.Overlay(file.stored.of(model.provider).patch()) } { reached(model, config, thinking, file) }
+}
+
+fn reached(model: serum.ai.Model, config: LiteLLMConfig, thinking: str, file: ModelsFile) -> RunModel needs { std.sys.Env, std.sys.Fs } {
+    let saved = file.stored.of(model.provider)
+    let there = located(model, !file.key_for(model.provider).is_empty())
+    // The last look, whatever led to this address.
+    let is_barred = model.provider != LLAMA && (!saved.trouble.is_empty() || !saved.may_go_to(there.base_url))
+    let own_key = if is_barred { "" } else { file.key_for(model.provider) }
     let own = if model.provider == "litellm" {
         LiteLLMConfig { model: model.id.clone(), ..config.clone() }
     } else {
-        // The gateway's transport exceptions stay the gateway's.
-        let found = provider_key(model.provider)
-        LiteLLMConfig { api_base: there.base_url.clone(), api_key: found.key, key_is_token: found.is_token, model: model.id.clone() }
+        // The gateway's transport exceptions stay the gateway's. Someone who writes down an address on their own
+        // network, or one without TLS, means it.
+        let found = if !own_key.is_empty() || is_barred { ProviderKey {} } else if model.provider == LLAMA { llama_key(there.base_url) } else { provider_key(model.provider) }
+        let given = file.address_for(model)
+        let address = if given.is_empty() && model.provider == LLAMA { llama_address(std.sys.Env.var("LLAMA_BASE_URL") ?? "") ?? "" } else { given }
+        let is_own = !address.is_empty() && is_under(there.base_url, address)
+        LiteLLMConfig {
+            api_base: there.base_url.clone(),
+            api_key: found.key,
+            key_is_token: found.is_token,
+            model: model.id.clone(),
+            allow_http: is_own && std.text.lower(address).starts_with("http://"),
+            allow_private_ips: is_own,
+            own: OwnSettings { key: own_key, ..file.settings_for(model, std.sys.Env.vars()) },
+            long_cache: wants_long_cache(),
+        }
     }
     RunModel { model: there, config: own, thinking: thinking.clone() }
 }

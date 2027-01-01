@@ -162,7 +162,7 @@ test "events: each handler sees what the one before it changed, and one that thr
                     pi.on("turn_start", () => {});
                     pi.on("message_end", () => new Promise(() => {}));
                     pi.on("session_start", (_e: any, ctx: any) => { ctx.ui.notify("hi"); throw new Error(ctx.mode + " " + ctx.cwd + " " + ctx.hasUI + " " + ctx.signal); });
-                    pi.on("agent_start", (_e: any, ctx: any) => ctx.compact());
+                    pi.on("agent_start", (_e: any, ctx: any) => ctx.isProjectTrusted());
                 };
                 """),
             ("b.ts", """
@@ -181,7 +181,7 @@ test "events: each handler sees what the one before it changed, and one that thr
             ("tool_call", r#""input":{"n":2}"#, "failed: too many"),
             ("tool_result", r#""content":[],"structuredContent":1,"isError":false"#, r#"Extension error (/x/a.ts): oops|{"type":"tool_result","content":["a","b"],"isError":true}"#),
             ("context", r#""messages":[{"role":"user","content":"1"},{"role":"user","content":"2"}]"#, r#"[{"role":"user","content":"new"},0]"#),
-            ("agent_start", r#""x":0"#, "Extension error (/x/a.ts): Serum doesn't have `compact` from \"ctx\" yet|null"),
+            ("agent_start", r#""x":0"#, "Extension error (/x/a.ts): Serum doesn't have `isProjectTrusted` from \"ctx\" yet|null"),
             ("turn_end", r#""x":0"#, "Extension error (/x/a.ts): turn 0|null"),
             ("turn_end", r#""x":0"#, "Extension error (/x/a.ts): turn 1|null"),
             ("message_end", r#""x":0"#, "failed: It waits for something Serum doesn't have yet"),
@@ -249,6 +249,33 @@ test "timers: they fire in order, can be cleared, and what never comes is still 
             let all = loaded([("t.ts", tool_of(body))])?
             std.test.assert_eq_str(body, answered(all, "t", "{}"), wanted)
         }
+    }
+}
+
+test "timers: between calls they only run while someone keeps the extensions going" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        let token = over.token()
+        let all = loaded([("t.ts", tool_of("setTimeout(async () => { pi.appendEntry('first'); pi.appendEntry((await pi.exec('echo', ['second'])).stdout.trim()); }, 250); return 1"))])?
+        all.extensions.session(r#"{"cwd":"/","mode":"print"}"#)
+        std.test.assert_eq_str("called", answered(all, "t", "{}"), "1")
+        // The timer is due after the call, however busy this machine is.
+        let _ = token.wait_timeout(400_000_000)
+        assert all.extensions.unsaved().is_empty()
+        let extensions = all.extensions.clone()
+        let names: Vec<str> = []
+        scope {
+            let going = fork { extensions.keep_going(token) }
+            for _ in 0..500u64 {
+                for entry in all.extensions.unsaved() { names.push(entry.encode()) }
+                if names.len() == 2 { break }
+                let _ = token.wait_timeout(10_000_000)
+            }
+            over.cancel()
+            going.join_ok()
+        }
+        assert names.len() == 2 && names[0].contains("first") && names[1].contains("second")
     }
 }
 
@@ -390,7 +417,7 @@ test "commands: the last of one extension counts, and those of two are numbered"
             }
             std.test.assert_eq_str(typed, std.text.join(said, "|"), wanted)
         }
-        std.test.assert_eq_str("event", made(all.extensions, "agent_start", r#"{"type":"agent_start"}"#), "Extension error (/x/a.ts): Serum can only use `pi.sendUserMessage` in a command so far|null")
+        std.test.assert_eq_str("event", made(all.extensions, "agent_start", r#"{"type":"agent_start"}"#), "Extension error (/x/a.ts): Serum can only use `pi.sendUserMessage` in a command or during a run so far|null")
     }
 }
 
@@ -473,7 +500,6 @@ test "history: extensions see what Serum shows them, and what they added themsel
                 } });
             };
             """)])?
-        assert all.extensions.history
         // `b` and `c` both follow `a`, and `c` is where the conversation goes on.
         all.extensions.remember("{}", 0, [entry("a", "null", r#""type":"message""#), entry("b", r#""a""#, r#""type":"label","targetId":"a","label":"L""#)], .Some("b"), [])?
         all.extensions.remember("{}", 2, [entry("c", r#""a""#, r#""type":"session_info","name":"N""#)], .Some("c"), [])?
@@ -487,9 +513,8 @@ test "history: extensions see what Serum shows them, and what they added themsel
     }
 }
 
-test "history: one that doesn't use it costs nothing, and loading is too early" {
+test "history: loading is too early for it" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
-        assert !loaded([("t.ts", "export default (pi: any) => pi.on('agent_start', () => {});")])?.extensions.history
         let all = loaded([("t.ts", "export default (pi: any) => pi.appendEntry('x');")])?
         assert all.problems.len() == 1 && all.problems[0].contains("cannot be called during extension loading")
     }
@@ -607,5 +632,64 @@ test "extensions: Node's files and paths, and a pipe or an endless file never ho
             11
             false
             """.trim())
+    }
+}
+
+/// What the command `typed` sends to the model.
+fn asked(extensions: Extensions, typed: str) -> str needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(ran) = extensions.command(typed, .None) else { return "no command" }
+    if ran.prompts.is_empty() { std.text.join(ran.troubles, "|") } else { ran.prompts[0].text.clone() }
+}
+
+test "extensions: one sees which tools are on and switches them, and Serum hears of it once" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", """
+            export default (pi: any) => {
+                pi.registerCommand("t", { handler: (args: string) => {
+                    pi.getAllTools()[0].name = "not ours to change";
+                    pi.getActiveTools().push("nor this");
+                    if (args) pi.setActiveTools(args.split(","));
+                    pi.sendUserMessage(pi.getActiveTools().join() + " of " + pi.getAllTools().map((tool: any) => tool.name).join());
+                } });
+            };
+            """)])?
+        let e = all.extensions
+        assert e.chosen_tools()?.is_none()
+        let known = r#"[{"name":"read"},{"name":"bash"},{"name":"edit"}]"#
+        e.show_tools(known, ["read", "bash"])?
+        std.test.assert_eq_str("", asked(e, "/t"), "read,bash of read,bash,edit")
+        assert e.chosen_tools()?.is_none()
+        // Those that stay keep their places. Unknown ones are left out, and each comes once.
+        std.test.assert_eq_str("", asked(e, "/t edit,nope,bash,edit"), "bash,edit of read,bash,edit")
+        // Serum tells what it has before it asked: the choice stays.
+        e.show_tools(known, ["read", "bash"])?
+        std.test.assert_eq_str("", asked(e, "/t"), "bash,edit of read,bash,edit")
+        let .Some(choice) = e.chosen_tools()? else { assert false; return }
+        assert choice.names == ["bash", "edit"].to_vec() && choice.theirs.is_none()
+        assert e.chosen_tools()?.is_none()
+        e.show_tools(known, ["edit"])?
+        std.test.assert_eq_str("", asked(e, "/t"), "edit of read,bash,edit")
+    }
+}
+
+test "extensions: a tool says whether its arguments must follow its schema" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let source = """
+            export default (pi: any) => {
+                const add = (name: string, constrainedSampling?: any) => pi.registerTool({ name, parameters: {}, constrainedSampling, execute: async () => 0 });
+                add("prefers", { type: "json_schema", strict: "prefer" });
+                add("requires", { type: "json_schema", strict: "require" });
+                add("grammar", { type: "grammar", variants: { openai_lark: "start: /a/" } });
+                add("no", false);
+                add("unsaid");
+            };
+            """
+        let all = provide { std.sys.MemFs } { loaded([("s.ts", source)])? }
+        let wishes: Vec<str> = all.tools.map { tool => "${tool.name} ${serum.agent.to_declaration(tool).constraint() ?? "-"}" }
+        std.test.assert_eq_str("wishes", std.text.join(wishes, "\n"), r#"prefers {"type":"json_schema","strict":"prefer"}
+requires {"type":"json_schema","strict":"require"}
+grammar {"type":"grammar","variants":{"openai_lark":"start: /a/"}}
+no -
+unsaid -"#)
     }
 }

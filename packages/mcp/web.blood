@@ -31,6 +31,8 @@ pub struct Ask {
     pub connect_ms: u64 = CONNECT_MS,
     /// Whose login goes along.
     pub client: Option<Client> = Option.None,
+    /// The model provider whose key goes along, or empty. Somebody around `Web.Live` has to put it in.
+    pub provider: str = "",
 }
 
 /// What came of a message that wants no answer.
@@ -80,6 +82,9 @@ fn leave(ask: Ask, stop: std.tasks.CancelToken) -> Told needs { Desk, http.Tls, 
 }
 
 fn carry(ask: Ask, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) needs { Desk, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed } {
+    if ask.method == http.Method.Get {
+        return stay_on(ask, heard, stop)?
+    }
     let answer = open_signed_in(ask, stop)?
     defer answer.close()
     let status = answer.status()
@@ -136,9 +141,9 @@ fn resume(ask: Ask, mut events: StreamEvents, move broke: Option<Failed>, heard:
     let last = move broke
     let tries: u64 = 0
     while !ask.stateless && !events.last_id.is_empty() && tries < MOST_RESUMES {
-        let doubled = std.num.min<u64>(FIRST_RESUME_MS << tries, LAST_RESUME_MS)
+        let pause_ms = pause_before(tries, events.retry_ms)
         tries += 1
-        if stop.wait_timeout(std.num.min<u64>(events.retry_ms ?? doubled, LONGEST_RETRY_MS) * 1_000_000) {
+        if stop.wait_timeout(pause_ms * 1_000_000) {
             return
         }
         let headers = ask.headers.filter({ header => !std.text.eq_ignore_ascii_case(header.0, "content-type") })
@@ -151,7 +156,8 @@ fn resume(ask: Ask, mut events: StreamEvents, move broke: Option<Failed>, heard:
             .Ok(false) => last = .None,
             .Err(failed) => {
                 if !failed.is_passing {
-                    fail failed.clone()
+                    // Whatever is wrong now, it had taken the message before.
+                    fail Failed { why: "the server's answer broke off: ${failed.why}", broke_off: failed.reason != Reason.Stopped, ..failed.clone() }
                 }
                 last = .Some(failed.clone())
             }
@@ -164,7 +170,40 @@ fn resume(ask: Ask, mut events: StreamEvents, move broke: Option<Failed>, heard:
     if last is .Some(failed) {
         why = failed.why.clone()
     }
-    fail Failed { reason: Reason.Lost, why: "the server's answer broke off: $why" }
+    fail Failed { reason: Reason.Lost, why: "the server's answer broke off: $why", broke_off: true }
+}
+
+/// Keeps the stream open on which a server says something by itself. It may have none, or end it at any time.
+fn stay_on(ask: Ask, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) needs { Desk, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed } {
+    let events = StreamEvents { longest: LONGEST_MESSAGE }
+    let tries: u64 = 0
+    loop {
+        let (since, before) = (std.sys.Clock.now(), events.count)
+        let headers = ask.headers.clone()
+        if !events.last_id.is_empty() {
+            headers.push(("last-event-id", events.last_id.clone()))
+        }
+        match try hand_on_rest(Ask { headers, ..ask.clone() }, mut events, heard, stop) {
+            .Ok(true) => return,
+            .Ok(false) => {}
+            .Err(failed) => if !failed.is_passing { fail failed.clone() },
+        }
+        // One that was up for a while was fine, even if nothing came.
+        if events.count > before || std.sys.Clock.now() - since > LAST_RESUME_MS * 1_000_000 {
+            tries = 0
+        }
+        if tries >= MOST_RESUMES {
+            fail Failed { reason: Reason.Lost, why: "the server's stream ended and couldn't be opened again" }
+        }
+        if stop.wait_timeout(pause_before(tries, events.retry_ms) * 1_000_000) {
+            return
+        }
+        tries += 1
+    }
+}
+
+fn pause_before(tries: u64, wanted_ms: Option<u64>) -> u64 {
+    std.num.min<u64>(wanted_ms ?? std.num.min<u64>(FIRST_RESUME_MS << tries, LAST_RESUME_MS), LONGEST_RETRY_MS)
 }
 
 fn hand_on_rest(rest: Ask, mut events: StreamEvents, heard: std.sync.Channel<Heard>, stop: std.tasks.CancelToken) -> bool needs { Desk, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failed } {
@@ -346,6 +385,9 @@ fn refused(status: u16, body: str, challenge: str, ask: Ask) -> Failed {
     if wants_sign_in(status, challenge) {
         if ask.client.is_some() && !is_private(ask.url) {
             return Failed { reason: Reason.Broken, why: "the server wants you to sign in, and Serum only sends logins over HTTPS" }
+        }
+        if !ask.provider.is_empty() {
+            return Failed { reason: Reason.SignIn, why: "the server wants the login of \"${ask.provider}\"", provider: ask.provider.clone() }
         }
         if ask.headers.any({ header => std.text.eq_ignore_ascii_case(header.0, "authorization") }) && ask.client.is_none() {
             return Failed { reason: Reason.Broken, why: "the server doesn't accept the Authorization header in mcp.json (status $status)" }

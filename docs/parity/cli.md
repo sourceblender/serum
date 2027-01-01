@@ -93,9 +93,9 @@ See [README.md](README.md) for how to read and update a row.
 | C63 | matched | `--model <pattern>` selects by exact ID, `provider/id` or fuzzy ID or name, with an optional `:<thinking>` suffix. | cli.md:57 | ca/args, ca/model-resolver | An invalid suffix is kept as part of the model ID. serum/model_choice_tests "a name finds the model pi finds" |
 | C64 | matched | When several providers match --model, picks the one with credentials, otherwise asks for --provider. | cli.md:57 | ca/model-resolver | serum/run_model_tests "two providers with the same id need a choice" |
 | C65 | matched | `--provider` with an unknown model ID accepts it as a custom model. | - | ca/model-resolver | serum/run_model_tests "--thinking beats the level after a name" |
-| C66 | todo | `--api-key <key>` uses a key for this run without saving it, requires --model or --models, and never decides between providers. | cli.md:57 | ca/args, ca/model-resolver, ca/runtime-credentials | - |
-| C67 | todo | `--thinking <level>` accepts off, minimal, low, medium, high, xhigh or max, overrides a --model suffix and is clamped to the model. | cli.md:57 | ca/args, ca/max-thinking, ca/model-resolver | An invalid level is only a warning in the source |
-| C68 | todo | `--models <patterns>` sets a comma-separated scope of IDs, fuzzy names or globs with optional thinking suffixes, adding every matching provider with a warning. | cli.md:57 | ca/args, ca/model-resolver | - |
+| C66 | matched | `--api-key <key>` uses a key for this run without saving it, requires --model or --models, and never decides between providers. | cli.md:57 | ca/args, ca/model-resolver, ca/runtime-credentials | serum/run_key_tests "it goes to the provider whose model was named, and to nobody else", serum/talk_args_tests "a prompt, the chat and RPC take the same ones" |
+| C67 | matched | `--thinking <level>` accepts off, minimal, low, medium, high, xhigh or max, overrides a --model suffix and is clamped to the model. | cli.md:57 | ca/args, ca/max-thinking, ca/model-resolver | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`: thinking, 21 pairs of model and level, and a wrong one |
+| C68 | matched | `--models <patterns>` sets a comma-separated scope of IDs, fuzzy names or globs with optional thinking suffixes, adding every matching provider with a warning. | cli.md:57 | ca/args, ca/model-resolver | serum/model_scope_tests. For `run`, `chat` and `rpc` |
 | C69 | different | `--list-models [search]` lists available models, optionally fuzzy-filtered, from the cached catalog and exits. | cli.md:57 | ca/stdout-cleanliness, ca/models-json-error-diagnostic | LiteLLM catalog and Blood fuzzy matching. The flag must be the first argument until the global parser lands. See CLONE-MAP and the model-list flag and filter tests. |
 | C70 | matched | `-c`, `--continue` resumes the most recent session for the current directory. | cli.md:80, quickstart.md:90, usage.md:55 | ca/args | `a run is saved, and --continue sends it back with the new prompt` |
 | C71 | todo | `-r`, `--resume` opens a session picker and resumes the choice in its own directory, with Tab including other directories. | cli.md:80 | ca/args | Test covers parsing only |
@@ -105,8 +105,8 @@ See [README.md](README.md) for how to read and update a row.
 | C75 | matched | `--session-id <id>` opens the current directory's session with that exact ID or creates it. | cli.md:80 | ca/args, ca/session-id-readonly | IDs use letters, digits, dot, underscore, hyphen and must start and end alphanumeric. `a session is opened by the start of its ID, and a fork leaves the first one alone` |
 | C76 | todo | `--session-id` does not write a session for metadata commands such as help. | - | ca/session-id-readonly | - |
 | C77 | matched | `--fork <path or id>` copies a session into a new one in the current directory, and --session-id sets the new ID or fails if it exists. | cli.md:80 | ca/args, ca/session-id-readonly | `a session is opened by the start of its ID, and a fork leaves the first one alone` |
-| C78 | todo | Rejects --fork with --session, --continue, --resume or --no-session, and --session-id with --session, --continue or --resume. | cli.md:80 | - | - |
-| C79 | todo | `--session-dir <dir>` overrides session storage and lookup, above PI_CODING_AGENT_SESSION_DIR and the sessionDir setting. | cli.md:80 | ca/session-id-readonly | Precedence itself is not tested |
+| C78 | todo | Rejects --fork with --session, --continue, --resume or --no-session, and --session-id with --session, --continue or --resume. | cli.md:80 | - | all refused as in pi but `--resume`, which Serum has no option for yet |
+| C79 | matched | `--session-dir <dir>` overrides session storage and lookup, above PI_CODING_AGENT_SESSION_DIR and the sessionDir setting. | cli.md:80 | ca/session-id-readonly | serum/settings_start_tests "conversations are kept where the file says" |
 | C80 | todo | `--agent-dir <dir>` replaces ~/.pi/agent for this run and its child processes, above PI_CODING_AGENT_DIR, in any position including before subcommands. | cli.md:80 | ca/agent-dir-arg | The last one wins and a missing value is reported |
 | C81 | matched | `--no-session` keeps the session in memory only. | cli.md:80 | ca/args | `--no-session saves nothing` |
 | C82 | matched | `-n`, `--name <name>` sets the session display name, trims it and rejects an empty one. | cli.md:80 | ca/args, ca/startup-session-name | `a run is saved, and --continue sends it back with the new prompt` |
@@ -119,14 +119,14 @@ See [README.md](README.md) for how to read and update a row.
 | C89 | todo | Enables read, bash, edit and write by default, with powershell, grep, find and ls available on request. | cli.md:115 | ca/default-tools-setting | powershell is for Windows |
 | C90 | todo | `codemode` can be enabled per session with `--tools +codemode` or for all sessions with `"defaultTools": ["+codemode"]`. | cli.md:162 | ca/default-tools-setting | - |
 | C91 | todo | codemode runs scripts in a QuickJS sandbox that call other tools through `tools.<name>(args)` and return only the script output to the model. | cli.md:180 | ca/suite/agent-session-codemode | Needs an embedded JavaScript engine |
-| C92 | todo | `tool_search` is off by default and, when enabled, finds undeclared tools and declares the matches for the next model call. | cli.md:184 | - | Loaded tools stay declared on that session branch |
+| C92 | matched | `tool_search` is off by default and, when enabled, finds undeclared tools and declares the matches for the next model call. | cli.md:184 | - | Serum: `serum/tool_search_tests.blood`. Turned on with `--tools`; the `defaultTools` setting is not read yet |
 | C93 | todo | `-e`, `--extension <path>` loads an extension file, directory, package source or `builtin:<name>`, and can repeat. | cli.md:190, packages.md:7 | ca/args, ca/resource-loader, ca/package-manager | Extensions are TypeScript or JavaScript |
 | C94 | todo | `-ne`, `--no-extensions` disables discovered, configured and built-in extensions while explicit -e paths still load. | cli.md:190 | ca/args, ca/resource-loader | - |
 | C95 | matched | `--no-mcp` turns off built-in MCP for the run: no servers, tools or /mcp. | cli.md:190 | ca/args, ca/resource-loader | Serum: `serum/mcp_talk_tests.blood` |
 | C96 | matched | `--skill <path>` loads a skill file or directory and can repeat. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
 | C97 | matched | `-ns`, `--no-skills` disables discovered and configured skills while --skill paths still load. | cli.md:190 | ca/args, ca/resource-loader | Serum: `skills come from the user's folders, and from the project's once it's trusted` |
-| C98 | todo | `--prompt-template <path>` loads a template file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |
-| C99 | todo | `-np`, `--no-prompt-templates` disables discovered and configured templates while explicit paths still load. | cli.md:190 | ca/args | Test covers parsing only |
+| C98 | matched | `--prompt-template <path>` loads a template file or directory and can repeat. | cli.md:190 | ca/args | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`: templates |
+| C99 | todo | `-np`, `--no-prompt-templates` disables discovered and configured templates while explicit paths still load. | cli.md:190 | ca/args | discovered ones are left out as in pi; settings.json can't name any yet |
 | C100 | todo | `--theme <path>` loads a theme file or directory and can repeat. | cli.md:190 | ca/args | Test covers parsing only |
 | C101 | todo | `--use-theme <name[/name]>` sets the initial interactive theme for this run without saving it. | cli.md:190 | ca/args, ca/theme-controller | - |
 | C102 | todo | `--no-themes` disables discovered and configured themes while --theme paths still load. | cli.md:190 | ca/args | Test covers parsing only |
@@ -213,32 +213,32 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C161 | todo | `pi auth login <provider>` signs in through the browser, or asks for an API key when the provider has no account sign-in, and requires an interactive terminal. | cli.md:307 | ca/auth-login, ca/auth-terminal | - |
-| C162 | todo | `pi auth login --api-key` saves an API key read without echo. | cli.md:307 | ca/auth-login | - |
+| C161 | matched | `pi auth login <provider>` signs in through the browser, or asks for an API key when the provider has no account sign-in, and requires an interactive terminal. | cli.md:307 | ca/auth-login, ca/auth-terminal | `auth_login_tests` |
+| C162 | matched | `pi auth login --api-key` saves an API key read without echo. | cli.md:307 | ca/auth-login | `auth_login_tests` |
 | C163 | todo | `pi auth login --no-browser` uses another sign-in method such as a device code, asks when there are several, and cannot combine with --api-key. | cli.md:307 | ca/auth-login | - |
 | C164 | todo | Logging in to Radius adds its MCP server to the global mcp.json once, without touching an occupied name. | cli.md:307 | ca/auth-login | Needs a Radius account |
-| C165 | todo | `pi auth logout <provider>` removes stored credentials, leaves environment and models.json untouched, and exits 0 when nothing is stored. | cli.md:307 | ca/auth-logout | - |
-| C166 | todo | `pi auth check` prints ready, not_ready or invalid and exits 0, 1 or 2. | cli.md:307 | ca/auth-check | Does not create an auth file |
-| C167 | todo | `pi auth print-api-key` prints the resolved API key to stdout. | cli.md:307 | ca/credential-print | Prints a secret |
+| C165 | matched | `pi auth logout <provider>` removes stored credentials, leaves environment and models.json untouched, and exits 0 when nothing is stored. | cli.md:307 | ca/auth-logout | `auth_login_tests` |
+| C166 | matched | `pi auth check` prints ready, not_ready or invalid and exits 0, 1 or 2. | cli.md:307 | ca/auth-check | `auth_check_tests`; Does not create an auth file |
+| C167 | matched | `pi auth print-api-key` prints the resolved API key to stdout. | cli.md:307 | ca/credential-print | `auth_check_tests`; Prints a secret |
 | C168 | todo | `pi auth print-bearer-token` prints an OAuth bearer token, refreshing an expired one first. | cli.md:307 | ca/credential-print | Prints a secret |
-| C169 | todo | `--provider <provider>` and `--model <model>` choose whose credentials check and print commands resolve, at least one being required. | cli.md:307 | ca/auth-check, ca/credential-print | - |
-| C170 | todo | `pi auth check --json` writes the result as JSON. | cli.md:307 | ca/auth-check | - |
-| C171 | todo | `pi auth check --credentials` includes the resolved credential when ready. | cli.md:307 | ca/auth-check | Prints a secret |
+| C169 | matched | `--provider <provider>` and `--model <model>` choose whose credentials check and print commands resolve, at least one being required. | cli.md:307 | ca/auth-check, ca/credential-print | `auth_check_tests` |
+| C170 | matched | `pi auth check --json` writes the result as JSON. | cli.md:307 | ca/auth-check | `auth_check_tests` |
+| C171 | matched | `pi auth check --credentials` includes the resolved credential when ready. | cli.md:307 | ca/auth-check | `auth_check_tests`; Prints a secret |
 | C172 | todo | `pi auth check --no-refresh` does not refresh expired OAuth credentials. | cli.md:307 | ca/auth-check | - |
-| C173 | todo | `pi auth print-bearer-token --min-expiry <duration>` requires remaining lifetime in ms, s, m or h. | cli.md:307 | ca/credential-print | - |
+| C173 | matched | `pi auth print-bearer-token --min-expiry <duration>` requires remaining lifetime in ms, s, m or h. | cli.md:307 | ca/credential-print | `auth_check_tests` |
 
 ## Mcp commands
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C174 | todo | `pi mcp add <server> -- <command> [args]` adds or replaces a stdio server, with repeatable --env and one --cwd. | cli.md:343 | ca/mcp-command | Does not connect |
-| C175 | todo | `pi mcp add <server> --url <url>` adds or replaces a streamable HTTP server with --header, --bearer-token-env-var and --oauth-* options. | cli.md:343 | ca/mcp-command | - |
-| C176 | todo | `pi mcp add` takes `--exposure <mode>` and `--description <text>` and rejects invalid input without writing. | cli.md:343 | ca/mcp-command | - |
-| C177 | todo | `pi mcp remove <server>` removes a server but keeps its stored OAuth credentials. | cli.md:343 | ca/mcp-command | - |
+| C174 | matched | `pi mcp add <server> -- <command> [args]` adds or replaces a stdio server, with repeatable --env and one --cwd. | cli.md:343 | ca/mcp-command | Does not connect. Serum: `serum/mcp_add_tests.blood` |
+| C175 | matched | `pi mcp add <server> --url <url>` adds or replaces a streamable HTTP server with --header, --bearer-token-env-var and --oauth-* options. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
+| C176 | matched | `pi mcp add` takes `--exposure <mode>` and `--description <text>` and rejects invalid input without writing. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
+| C177 | matched | `pi mcp remove <server>` removes a server but keeps its stored OAuth credentials. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_add_tests.blood` |
 | C178 | matched | `pi mcp list [--json]` connects to every enabled server, prints state, tools and errors, and exits 1 when anything is invalid or not connected. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C179 | matched | `pi mcp login <server>` signs in through the browser or a pasted redirect URL, limited by --timeout (default 300 seconds). | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
 | C180 | matched | `pi mcp logout <server>` deletes the server's stored OAuth credentials. | cli.md:343 | ca/mcp-command | Serum: `serum/mcp_login_tests.blood` |
-| C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Project mcp.json is only read for trusted projects |
+| C181 | todo | `-l`, `--local` makes add and remove edit the project's .pi/mcp.json and limits login and logout to project servers. | cli.md:343 | ca/mcp-command | Project mcp.json is only read for trusted projects. Waits for that in Serum: until then it would write a file nobody reads |
 
 ## Print mode
 
@@ -263,25 +263,25 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C191 | todo | `agent_start` marks the start of a low-level run. | json.md:50, json.md:31 | ca/suite/agent-session-retry-events | - |
+| C191 | matched | `agent_start` marks the start of a low-level run. | json.md:50, json.md:31 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: run start. |
 | C192 | matched | `agent_end` carries the run's messages and `willRetry`, and may be followed by retries or queued work. | json.md:50, json.md:31 | ca/suite/agent-session-retry-events, ca/suite/agent-session-boundaries | Serum: `serum/retries_tests.blood` |
 | C193 | todo | `agent_settled` carries `aborted` and is sent once when no automatic work remains. | json.md:50, json.md:31 | ca/suite/regressions/6363-agent-settled-event | - |
-| C194 | todo | `turn_start` marks the start of one assistant turn. | json.md:50 | ca/suite/agent-session-retry-events | - |
-| C195 | todo | `turn_end` carries the assistant message and its tool results. | json.md:50 | ca/suite/agent-session-retry-events | - |
+| C194 | matched | `turn_start` marks the start of one assistant turn. | json.md:50 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: turn boundaries. |
+| C195 | matched | `turn_end` carries the assistant message and its tool results. | json.md:50 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: assistant message and ordered tool results. |
 | C196 | todo | `message_start` carries the message that began. | json.md:62 | ca/suite/agent-session-retry-events | - |
-| C197 | todo | `message_update` carries only a delta plus cumulative usage, never a growing snapshot, so stream size stays linear. | json.md:62, json.md:70, json.md:198 | ca/suite/regressions/7290-json-stream-linear, ca/suite/regressions/7911-json-stream-usage | - |
-| C198 | todo | `message_end` carries the authoritative final message. | json.md:62 | ca/suite/agent-session-retry-events, ca/agent-session-concurrent | - |
-| C199 | todo | `text_start`, `text_delta` and `text_end` stream a text block by contentIndex, ending with the full content. | json.md:70 | ca/suite/agent-session-retry-events | - |
-| C200 | todo | `thinking_start`, `thinking_delta` and `thinking_end` stream a thinking block the same way. | json.md:70 | ca/suite/agent-session-retry-events | - |
-| C201 | todo | `toolcall_start` carries the call ID and tool name, `toolcall_delta` argument text, and `toolcall_end` the complete call. | json.md:70, json.md:198 | ca/suite/regressions/7925-toolcall-start-metadata, ca/suite/agent-session-retry-events | - |
-| C202 | todo | Provider-level `start`, `done` and `error` appear as message_start and message_end rather than as message_update. | json.md:70 | - | - |
-| C203 | todo | `tool_execution_start` carries the call ID, tool name and arguments. | json.md:101 | ca/suite/agent-session-retry-events | - |
+| C197 | matched | `message_update` carries only a delta plus cumulative usage, never a growing snapshot, so stream size stays linear. | json.md:62, json.md:70, json.md:198 | ca/suite/regressions/7290-json-stream-linear, ca/suite/regressions/7911-json-stream-usage | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: 64 and 256 deltas produce about 4× the JSON update bytes in each CLI, with cumulative usage and no snapshots; usage can advance on different events. |
+| C198 | matched | `message_end` carries the authoritative final message. | json.md:62 | ca/suite/agent-session-retry-events, ca/agent-session-concurrent | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: final text, thinking, tool call and tool-result messages. |
+| C199 | matched | `text_start`, `text_delta` and `text_end` stream a text block by contentIndex, ending with the full content. | json.md:70 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: text block lifecycle and full final text. |
+| C200 | matched | `thinking_start`, `thinking_delta` and `thinking_end` stream a thinking block the same way. | json.md:70 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: thinking block lifecycle and full final thinking. |
+| C201 | matched | `toolcall_start` carries the call ID and tool name, `toolcall_delta` argument text, and `toolcall_end` the complete call. | json.md:70, json.md:198 | ca/suite/regressions/7925-toolcall-start-metadata, ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: call ID, name, argument delta and completed call. |
+| C202 | matched | Provider-level `start`, `done` and `error` appear as message_start and message_end rather than as message_update. | json.md:70 | - | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: normal and HTTP error stream lifecycle. |
+| C203 | matched | `tool_execution_start` carries the call ID, tool name and arguments. | json.md:101 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: tool call ID, name and arguments. |
 | C204 | todo | `tool_execution_update` carries the latest partial result. | json.md:101 | - | - |
-| C205 | todo | `tool_execution_end` carries the result, isError and durationMs, the latter absent when the tool did not run. | json.md:101 | ca/suite/agent-session-retry-events | - |
+| C205 | matched | `tool_execution_end` carries the result, isError and durationMs, the latter absent when the tool did not run. | json.md:101 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: successful read and failed or skipped calls; duration appears only on the successful read. |
 | C206 | todo | `queue_update` carries the complete steering and follow-up queues. | json.md:117 | ca/rpc-prompt-response-semantics, ca/agent-session-concurrent | - |
 | C207 | todo | `entry_appended` carries a custom entry added by an extension. | json.md:117 | ca/suite/print-mode-session-start-events, ca/suite/regressions/10470-rpc-session-replacement-start-once | - |
 | C208 | todo | `session_info_changed` carries the new session name, absent when cleared. | json.md:117 | ca/suite/regressions/3686-session-name-event, ca/suite/regressions/5996-session-name-newlines | Newlines are removed from names |
-| C209 | todo | `thinking_level_changed` carries the new level. | json.md:117 | - | - |
+| C209 | matched | `thinking_level_changed` carries the new level. | json.md:117 | - | serum/model_switch_tests "the models and levels are as in pi, word for word". So far only RPC can change it while JSON lines are written |
 | C210 | todo | `compaction_start` carries reason manual, threshold or overflow. | json.md:128 | ca/suite/agent-session-compaction | - |
 | C211 | todo | `compaction_end` carries the result, or aborted, or errorMessage, plus willRetry after overflow recovery. | json.md:128 | ca/suite/regressions/9340-9777-auto-compaction-cancellation, ca/suite/agent-session-compaction | - |
 | C212 | matched | `auto_retry_start` carries attempt, maxAttempts, delayMs and errorMessage. | json.md:161 | ca/agent-session-retry, ca/suite/agent-session-retry-events | Serum: `serum/retries_tests.blood` |
@@ -305,7 +305,7 @@ See [README.md](README.md) for how to read and update a row.
 | C225 | todo | User messages hold text or text and image blocks. | message-types.md:109 | ca/suite/agent-session-prompt | Timestamps are Unix milliseconds |
 | C226 | todo | Assistant messages record api, provider, model, usage and a stopReason of pending, stop, length, toolUse, error, aborted or deferred. | message-types.md:119 | - | pending is never saved to the session file |
 | C227 | todo | A deferred assistant message carries a handle with provider, model, ID, expiry and poll delay. | message-types.md:119 | - | - |
-| C228 | todo | Tool results carry details, isError, optional nested usage and bounded records of nested tool calls. | message-types.md:161 | ca/agent-session-stats | - |
+| C228 | matched | Tool results carry details, isError, optional nested usage and bounded records of nested tool calls. | message-types.md:161 | ca/agent-session-stats | `packages/serum/nested_calls.blood` |
 | C229 | todo | bashExecution messages hold command, output, exit code and truncation details, and become user text unless excludeFromContext is set. | message-types.md:200 | ca/rpc, ca/output-file-failures | rpc.test.ts needs an Anthropic key |
 | C230 | todo | custom messages from extensions reach the model as user content, with `display` controlling rendering and `details` kept local. | message-types.md:221 | - | - |
 | C231 | todo | branchSummary messages are built from saved branch_summary entries. | message-types.md:238 | - | - |
@@ -326,7 +326,7 @@ See [README.md](README.md) for how to read and update a row.
 | C241 | todo | Failures after a prompt is accepted arrive as events and never as a second response. | rpc.md:73, rpc.md:58 | ca/rpc-prompt-response-semantics | - |
 | C242 | todo | Closing stdin shuts down in order, disposing the runtime and killing tracked shells before exit. | rpc.md:91 | ca/rpc-prompt-response-semantics | - |
 | C243 | todo | SIGTERM and SIGHUP start the same shutdown, one signal plus stdin EOF is safe, and a second signal exits at once. | rpc.md:91 | ca/rpc-prompt-response-semantics | SIGHUP is not tested in RPC mode |
-| C244 | todo | An extension can call ctx.shutdown(), which acts at once when idle and otherwise after the current command or run, with the response written first. | rpc.md:91 | ca/rpc-prompt-response-semantics | - |
+| C244 | matched | An extension can call ctx.shutdown(), which acts at once when idle and otherwise after the current command or run, with the response written first. | rpc.md:91 | ca/rpc-prompt-response-semantics | Pi 1.12.0 and Serum with stdin left open: `/bye`, a later timer and during a run, the same; "RPC ends when an extension wants it" in serum/rpc_tests |
 | C245 | matched | A plain client in any language can drive Pi by writing JSON lines and reading until agent_settled. | rpc.md:99, rpc.md:58 | - | Serum RPC text prompt test verifies a live delta before settlement. |
 | C246 | todo | Replacing the session over RPC emits session_start to extensions exactly once. | - | ca/suite/regressions/10470-rpc-session-replacement-start-once | - |
 
@@ -348,19 +348,19 @@ See [README.md](README.md) for how to read and update a row.
 | C253 | todo | `prompt` is rejected while manual compaction is running. | - | ca/suite/regressions/7150-rpc-prompt-during-compaction | - |
 | C254 | todo | `steer` queues a message, with optional images, for delivery before the next model call, and answers queued or handled. | rpc-commands.md:46 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-queue | Extension commands are refused |
 | C255 | todo | `follow_up` queues a message, with optional images, for when the agent stops, and answers queued or handled. | rpc-commands.md:70 | ca/rpc-prompt-response-semantics, ca/suite/agent-session-queue | Extension commands are refused |
-| C256 | todo | `abort` stops the current operation and answers once the session is idle; queued messages then continue. | rpc-commands.md:94 | - | - |
+| C256 | matched | `abort` stops the current operation and answers once the session is idle. A queued prompt is acknowledged before abort and does not run afterward. | rpc-commands.md:94 | - | serum/rpc_tests "RPC abort stops a running answer", "RPC abort while idle", "RPC acknowledges a queued prompt but abort does not run it"; built Pi 1.12.0 and Serum made one request and sent the same replies in order. |
 | C257 | todo | `clear_queue` removes queued messages and returns their text as steering and followUp. | rpc-commands.md:107 | ca/rpc-client-clear-queue, ca/rpc-prompt-response-semantics | - |
 | C258 | todo | `new_session` starts a fresh session with an optional parentSession and reports cancelled when an extension blocks it. | rpc-commands.md:130 | ca/rpc, ca/suite/regressions/10470-rpc-session-replacement-start-once, ca/suite/agent-session-runtime | - |
 | C259 | todo | `get_state` returns model, thinking level, streaming and compacting flags, queue modes, session file, ID and name, and message counts. | rpc-commands.md:155 | ca/rpc | rpc.test.ts needs an Anthropic key |
 | C260 | todo | `get_messages` returns all messages of the conversation. | rpc-commands.md:188 | - | Idle RPC returns the active saved branch with `--session` or `--continue`, and an empty array for a new session. After a prompt, returns the updated active branch. |
-| C261 | todo | `set_model` switches to provider and modelId and returns the full model, or an error when not found. | rpc-commands.md:210 | - | - |
-| C262 | todo | `cycle_model` moves to the next model and returns null data when only one is available. | rpc-commands.md:228 | ca/suite/agent-session-model-extension | Tested at session level only |
-| C263 | todo | `get_available_models` returns all configured models. | rpc-commands.md:252 | ca/rpc | rpc.test.ts needs an Anthropic key |
-| C264 | todo | `set_thinking_level` sets one of off, minimal, low, medium, high, xhigh or max. | rpc-commands.md:274 | ca/rpc | rpc.test.ts needs an Anthropic key |
-| C265 | todo | `cycle_thinking_level` moves to the next level and returns null data when the model has no thinking. | rpc-commands.md:291 | ca/rpc, ca/suite/agent-session-model-extension | rpc.test.ts needs an Anthropic key |
-| C266 | todo | `get_available_thinking_levels` lists the model's levels, or only off without reasoning. | rpc-commands.md:309 | ca/rpc | rpc.test.ts needs an Anthropic key |
-| C267 | todo | `set_steering_mode` chooses all or one-at-a-time (default) delivery of steering messages. | rpc-commands.md:331 | ca/suite/agent-session-queue | Tested at session level only |
-| C268 | todo | `set_follow_up_mode` chooses all or one-at-a-time (default) delivery of follow-ups. | rpc-commands.md:348 | ca/suite/agent-session-queue | Tested at session level only |
+| C261 | matched | `set_model` switches to provider and modelId and returns the full model, or an error when not found. | rpc-commands.md:210 | - | serum/model_switch_tests "the models and levels are as in pi, word for word", "a wrong model or level is said and changes nothing" and "the next prompt goes to the model that was set, and the session remembers it" |
+| C262 | matched | `cycle_model` moves to the next model and returns null data when only one is available. | rpc-commands.md:228 | ca/suite/agent-session-model-extension | serum/model_switch_tests "the models and levels are as in pi, word for word" and "the next one and the one before, among those in the list that can still be had" |
+| C263 | matched | `get_available_models` returns all configured models. | rpc-commands.md:252 | ca/rpc | serum/model_switch_tests "the models and levels are as in pi, word for word" and "with a gateway and no model, a program lists them and chooses one" |
+| C264 | different | `set_thinking_level` sets one of off, minimal, low, medium, high, xhigh or max. | rpc-commands.md:274 | ca/rpc | serum/model_switch_tests "the models and levels are as in pi, word for word" and "a wrong model or level is said and changes nothing": pi takes any text for a level |
+| C265 | matched | `cycle_thinking_level` moves to the next level and returns null data when the model has no thinking. | rpc-commands.md:291 | ca/rpc, ca/suite/agent-session-model-extension | serum/model_switch_tests "the models and levels are as in pi, word for word" |
+| C266 | matched | `get_available_thinking_levels` lists the model's levels, or only off without reasoning. | rpc-commands.md:309 | ca/rpc | serum/model_switch_tests "the models and levels are as in pi, word for word" |
+| C267 | different | `set_steering_mode` chooses all or one-at-a-time (default) delivery of steering messages. | rpc-commands.md:331 | ca/suite/agent-session-queue | serum/settings_save_tests "RPC saves how messages wait, and keeps the rest of the file", "what RPC sets holds from the next prompt on, before the first one and between two"; a mode that doesn't exist is an error, where pi reports success and writes it to the file |
+| C268 | different | `set_follow_up_mode` chooses all or one-at-a-time (default) delivery of follow-ups. | rpc-commands.md:348 | ca/suite/agent-session-queue | serum/settings_save_tests "RPC saves how messages wait, and keeps the rest of the file", "what RPC sets holds from the next prompt on, before the first one and between two"; a mode that doesn't exist is an error, where pi reports success and writes it to the file |
 | C269 | todo | `compact` summarises the context with optional customInstructions and returns the summary, first kept entry, token counts and usage. | rpc-commands.md:367 | ca/rpc | rpc.test.ts needs an Anthropic key |
 | C270 | todo | `set_auto_compaction` turns automatic compaction on or off. | rpc-commands.md:406 | - | - |
 | C271 | todo | `set_auto_retry` turns automatic retry of transient errors on or off. | rpc-commands.md:421 | - | - |
@@ -433,39 +433,39 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | C324 | todo | Project settings override user settings field by field, and nested objects such as compaction and retry merge. | settings.md:7 | ca/settings-manager, ca/settings-manager-compaction, ca/suite/regressions/7572-provider-retry-settings-merge | Stated in the settings.md introduction, above its first heading |
 | C325 | todo | `$schema` in settings.json, keybindings.json, mcp.json, models.json and themes is accepted, and published schemas validate them in editors. | settings.md:7 | ca/config-schemas | Only settings.json is documented here, in the introduction |
-| C326 | todo | Saving one setting keeps edits made to the file by others and unknown keys. | - | ca/settings-manager, ca/settings-manager-bug, ca/config-schemas | - |
+| C326 | matched | Saving one setting keeps edits made to the file by others and unknown keys. | - | ca/settings-manager, ca/settings-manager-bug, ca/config-schemas | serum/settings_save_tests "RPC saves how messages wait, and keeps the rest of the file", "two that save at once lose nothing of each other" |
 | C327 | todo | Accepts config files that start with a UTF-8 byte order mark. | - | ca/suite/regressions/8337-utf8-bom-parsing | - |
 | C328 | todo | Migrates legacy settings such as queueMode, showCacheMissNotices and old skills objects. | - | ca/config-schemas, ca/settings-manager | - |
-| C329 | todo | `defaultProvider` sets the startup provider. | settings.md:7 | ca/model-resolver | - |
-| C330 | todo | `defaultModel` sets the startup model ID. | settings.md:7 | ca/model-resolver | Ignored when the model has no credentials |
-| C331 | todo | `defaultThinkingLevel` sets the startup thinking level, default medium. | settings.md:7 | ca/suite/agent-session-model-extension, ca/settings-manager | - |
-| C332 | todo | `modelThinkingLevels` sets startup levels per exact provider/modelId. | settings.md:7 | ca/suite/agent-session-model-extension, ca/settings-selector | - |
-| C333 | todo | `thinkingBudgets` sets token budgets for minimal, low, medium and high. | settings.md:7 | - | - |
-| C334 | todo | `enabledModels` limits startup selection and cycling with the same patterns as --models. | settings.md:7 | ca/model-scope-session-replacement, ca/model-resolver | - |
+| C329 | different | `defaultProvider` sets the startup provider. | settings.md:7 | ca/model-resolver | serum/settings_start_tests "a new conversation starts with the model and level of the file", "a model of the file that isn't there is said"; `LITELLM_MODEL` goes first |
+| C330 | different | `defaultModel` sets the startup model ID. | settings.md:7 | ca/model-resolver | serum/settings_start_tests "a new conversation starts with the model and level of the file", "a model of the file that isn't there is said"; pi says nothing when the model isn't there |
+| C331 | matched | `defaultThinkingLevel` sets the startup thinking level, default medium. | settings.md:7 | ca/suite/agent-session-model-extension, ca/settings-manager | serum/settings_start_tests "a new conversation starts with the model and level of the file" |
+| C332 | matched | `modelThinkingLevels` sets startup levels per exact provider/modelId. | settings.md:7 | ca/suite/agent-session-model-extension, ca/settings-selector | serum/settings_start_tests "a new conversation starts with the model and level of the file" |
+| C333 | matched | `thinkingBudgets` sets token budgets for minimal, low, medium and high. | settings.md:7 | - | ai/budgets_tests "thinking budgets go out as pi sends them, to every API that takes a number"; serum/settings_tests "thinkingBudgets is how much a model may think in a conversation, but not for a summary". Only whole numbers from 0 on |
+| C334 | matched | `enabledModels` limits startup selection and cycling with the same patterns as --models. | settings.md:7 | ca/model-scope-session-replacement, ca/model-resolver | serum/model_scope_tests "a new conversation starts with the saved model if it is one of them, or else the first" and serum/model_switch_tests "the next one and the one before, among those in the list that can still be had". Ctrl+P is a row of its own |
 | C335 | todo | `hideThinkingBlock` hides thinking in the transcript, default false. | settings.md:7 | ca/suite/regressions/5943-session-start-notify | - |
 | C336 | todo | `notices.cacheMisses` shows a notice when a response re-bills much of the prompt cache, default false. | settings.md:7 | ca/settings-manager, ca/settings-selector | - |
 | C337 | todo | `notices.cacheWarming` shows the cost of cache warming, default false. | settings.md:7 | ca/settings-manager, ca/settings-selector | - |
 | C338 | todo | `notices.compactionCosts` shows the cost of compactions and branch summaries, default false. | settings.md:7 | ca/interactive-mode-compaction, ca/settings-manager | - |
 | C339 | todo | `notices.reasoningDrops` shows when a provider drops reasoning items, default false. | settings.md:7 | ca/interactive-mode-assistant-diagnostics, ca/settings-manager | - |
 | C340 | todo | `cacheWarming` is off, streaming or idle (default, up to 30 minutes between runs) and is read from user settings only. | settings.md:7 | ca/settings-manager, ca/cache-warmer, ca/sdk-stream-options | Runs only when the estimated saving is at least $0.05 |
-| C341 | todo | `steeringMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | - |
-| C342 | todo | `followUpMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | - |
+| C341 | matched | `steeringMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | "messages that wait go one by one, or all at once", "every file about waiting messages, the tree and skills means what it means to pi"; the old name `queueMode` too |
+| C342 | matched | `followUpMode` is one-at-a-time (default) or all. | settings.md:30 | ca/suite/agent-session-queue | "messages that wait go one by one, or all at once", "every file about waiting messages, the tree and skills means what it means to pi" |
 | C343 | todo | `externalEditor` sets the editor command, falling back to VISUAL, EDITOR and a platform default. | settings.md:30 | ca/settings-manager | - |
 | C344 | todo | `doubleEscapeAction` makes double Escape in an empty editor open tree (default), fork or nothing. | settings.md:30 | - | - |
-| C345 | todo | `treeFilterMode` sets the initial /tree filter: default, no-tools, user-only, labeled-only or all. | settings.md:30 | - | - |
+| C345 | matched | `treeFilterMode` sets the initial /tree filter: default, no-tools, user-only, labeled-only or all. | settings.md:30 | - | "the tree opens with the filter of the file", "every file about waiting messages, the tree and skills means what it means to pi" |
 | C346 | todo | `defaultProjectTrust` is ask (default), always or never, and is read from user settings only. | settings.md:30, security.md:59 | ca/settings-manager, ca/package-command-paths | - |
-| C347 | todo | `defaultTools` replaces the startup tools by name or edits them with +name and -name, with project lists applied on top of the user's. | settings.md:41 | ca/settings-manager, ca/default-tools-setting | An empty list disables built-ins but not extension tools |
+| C347 | todo | `defaultTools` replaces the startup tools by name or edits them with +name and -name, with project lists applied on top of the user's. | settings.md:41 | ca/settings-manager, ca/default-tools-setting | The user's list works: serum/settings_tests "defaultTools is what a run starts with". A project's isn't read yet |
 | C348 | todo | `/reload` enables tools newly added to defaultTools without disabling removed ones or undoing --tools choices. | settings.md:41, cli.md:115 | ca/default-tools-setting | - |
-| C349 | todo | `codemode.mode` is on (default) or only, the latter hiding other tools so the model reaches them through codemode. | settings.md:41 | ca/suite/agent-session-codemode | - |
-| C350 | todo | `codemode.inlineBudget` limits the estimated tokens spent on tool declarations in the prompt, default 0. | settings.md:41 | ca/suite/agent-session-codemode, ca/config-schemas | - |
-| C351 | todo | `sessionDir` sets session storage, with relative paths from the working directory and ~ expanded. | settings.md:65 | ca/settings-manager | Read from project settings before trust is decided |
+| C349 | matched | `codemode.mode` is on (default) or only, the latter hiding other tools so the model reaches them through codemode. | settings.md:41 | ca/suite/agent-session-codemode | Serum: `serum/codemode_only_tests.blood` |
+| C350 | matched | `codemode.inlineBudget` limits the estimated tokens spent on tool declarations in the prompt, default 0. | settings.md:41 | ca/suite/agent-session-codemode, ca/config-schemas | Serum: `serum/codemode_only_tests.blood` |
+| C351 | matched | `sessionDir` sets session storage, with relative paths from the working directory and ~ expanded. | settings.md:65 | ca/settings-manager | serum/settings_start_tests "conversations are kept where the file says"; serum/tools paths_tests "a path is placed as written" |
 | C352 | todo | `sessionShareDestination` is auto (default), gist or radius, and radius never falls back to a gist. | settings.md:65, usage.md:78 | ca/session-share, ca/settings-selector | - |
-| C353 | todo | `compaction.enabled` turns automatic compaction on, default true. | settings.md:72 | ca/settings-manager-compaction | - |
-| C354 | todo | `compaction.reserveTokens` sets the free tokens below which compaction starts, default 16384. | settings.md:72 | ca/settings-manager-compaction | Invalid values are reported |
-| C355 | todo | `compaction.keepRecentTokens` sets the recent tokens kept unsummarised, default 20000. | settings.md:72 | ca/settings-manager-compaction | Invalid values are reported |
-| C356 | todo | `compaction.modelOverrides` sets both token values per exact provider/modelId, each falling back independently. | settings.md:72 | ca/settings-manager-compaction, ca/suite/agent-session-compaction-model-overrides | - |
-| C357 | todo | `branchSummary.reserveTokens` reserves tokens for branch summaries, default 16384. | settings.md:87 | - | - |
-| C358 | todo | `branchSummary.skipPrompt` skips the summary question and makes no summary, default false. | settings.md:87 | - | - |
+| C353 | matched | `compaction.enabled` turns automatic compaction on, default true. | settings.md:72 | ca/settings-manager-compaction | serum/settings_tests "a long conversation is shortened when the file says" and "with automatic shortening off" |
+| C354 | different | `compaction.reserveTokens` sets the free tokens below which compaction starts, default 16384. | settings.md:72 | ca/settings-manager-compaction | serum/settings_tests "a long conversation is shortened when the file says", "every file means what it means to pi"; a wrong value is named at the start and counts as left out |
+| C355 | different | `compaction.keepRecentTokens` sets the recent tokens kept unsummarised, default 20000. | settings.md:72 | ca/settings-manager-compaction | serum/settings_tests "every file means what it means to pi"; serum/shortening_tests; a wrong value is named at the start and counts as left out |
+| C356 | matched | `compaction.modelOverrides` sets both token values per exact provider/modelId, each falling back independently. | settings.md:72 | ca/settings-manager-compaction, ca/suite/agent-session-compaction-model-overrides | serum/settings_tests "a long conversation is shortened when the file says", "every file means what it means to pi" |
+| C357 | matched | `branchSummary.reserveTokens` reserves tokens for branch summaries, default 16384. | settings.md:87 | - | serum/leaving_tests "branchSummary.reserveTokens says how much" |
+| C358 | matched | `branchSummary.skipPrompt` skips the summary question and makes no summary, default false. | settings.md:87 | - | serum/terminal_tree "the tree asks about a summary" |
 | C359 | todo | `theme` picks a built-in or custom theme, default system, which follows the terminal colours. | settings.md:94 | ca/theme-controller, ca/settings-manager | - |
 | C360 | todo | `quietStartup` true hides header and resource list, and `header` hides only the model scope line and resource list. | settings.md:94 | ca/interactive-mode-status, ca/interactive-mode-model-scope | - |
 | C361 | todo | `tuiMode` is fullscreen (default) or regular. | settings.md:94, usage.md:84 | ca/settings-manager, ca/interactive-tui | - |
@@ -484,24 +484,24 @@ See [README.md](README.md) for how to read and update a row.
 | C374 | todo | `terminal.hyperlinks` forces OSC 8 links on or off, default auto. | settings.md:94 | ca/settings-manager | - |
 | C375 | todo | `terminal.images` forces kitty, iterm2 or no images, default auto. | settings.md:94 | ca/settings-manager | - |
 | C376 | todo | `terminal.trueColor` forces true colour on or off, default auto. | settings.md:94 | ca/settings-manager, ca/resource-loader-theme | - |
-| C377 | todo | `images.autoResize` shrinks images to at most 2000 by 2000 pixels before sending, default true. | settings.md:94 | ca/image-resize-callers, ca/block-images | - |
-| C378 | todo | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | - |
+| C377 | matched | `images.autoResize` shrinks images to at most 2000 by 2000 pixels before sending, default true. | settings.md:94 | ca/image-resize-callers, ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all" |
+| C378 | different | `images.blockImages` keeps images from being sent to models, default false. | settings.md:94 | ca/block-images | serum/settings_start_tests "pictures are sent smaller, as they are, or not at all"; serum/tools image_tests "without images", "with pictures blocked, an extension can't send one either"; pi sends one that an extension puts into the finished request |
 | C379 | todo | `markdown.codeBlockIndent` sets the code block prefix, default two spaces. | settings.md:94 | - | - |
 | C380 | todo | `markdown.mermaid` renders diagrams off, final or streaming (default). | settings.md:94 | ca/settings-manager, ca/mermaid | - |
 | C381 | todo | `markdown.showLinkUrls` prints link targets after link text, default false. | settings.md:94 | tui/markdown | The test covers the renderer option, not the setting |
 | C382 | todo | `transport` prefers auto (default), sse, websocket or websocket-cached for providers with several transports. | settings.md:124 | ai/openai-codex-stream | The test covers the provider option, not the setting |
 | C383 | todo | `httpProxy` sets HTTP_PROXY and HTTPS_PROXY for Pi's HTTP clients without replacing existing values, from user settings only. | settings.md:124 | ca/http-dispatcher | - |
-| C384 | todo | `httpIdleTimeoutMs` sets the HTTP idle timeout, default 300000, with 0 or `disabled` turning it off. | settings.md:124 | ca/settings-manager, ca/sdk-stream-options, ca/config-schemas | - |
+| C384 | matched | `httpIdleTimeoutMs` sets the HTTP idle timeout, default 300000, with 0 or `disabled` turning it off. | settings.md:124 | ca/settings-manager, ca/sdk-stream-options, ca/config-schemas | "every file about slow and busy providers means what it means to pi" in serum/settings_patience_tests; a 65 s silence and a limit of 1 s in the built program, next to pi 1.12.0 |
 | C385 | todo | `websocketConnectTimeoutMs` sets the WebSocket connection timeout, default 15000, with 0 or `disabled` turning it off. | settings.md:124 | ca/sdk-stream-options, ca/config-schemas, ai/openai-codex-stream | - |
-| C386 | todo | `retry.enabled` retries transient failures automatically, default true. | settings.md:124 | ca/suite/agent-session-retry-events, ca/agent-session-retry | - |
-| C387 | todo | `retry.maxRetries` caps retry attempts, default 3. | settings.md:124 | ca/suite/agent-session-retry-events, ca/agent-session-retry | - |
-| C388 | todo | `retry.baseDelayMs` sets the first exponential backoff delay, default 2000. | settings.md:124 | ca/agent-session-retry | - |
-| C389 | todo | `retry.maxAgentDelayMs` caps the retry delay, default 60000. | settings.md:124 | ca/agent-session-retry, ca/settings-manager | - |
-| C390 | todo | `retry.provider.timeoutMs` sets the provider request timeout, default httpIdleTimeoutMs. | settings.md:124 | ca/sdk-stream-options, ca/suite/regressions/7572-provider-retry-settings-merge | - |
-| C391 | todo | `retry.provider.maxRetries` sets provider-level retries, default 0. | settings.md:124 | ca/sdk-stream-options, ca/suite/regressions/7572-provider-retry-settings-merge | - |
-| C392 | todo | `retry.provider.maxRetryDelayMs` caps server-requested delays, default 60000, with 0 for no limit. | settings.md:124 | ca/sdk-stream-options, ai/provider-retry | - |
-| C393 | todo | `shellPath` sets the shell executable, with a leading ~ expanded. | settings.md:142, shell-aliases.md:18 | ca/settings-manager, ca/shell-path-exists | - |
-| C394 | todo | `shellCommandPrefix` is prepended to every shell command. | settings.md:142, shell-aliases.md:38 | ca/settings-manager | - |
+| C386 | matched | `retry.enabled` retries transient failures automatically, default true. | settings.md:124 | ca/suite/agent-session-retry-events, ca/agent-session-retry | serum/settings_tests "retries are as many as the file says" |
+| C387 | matched | `retry.maxRetries` caps retry attempts, default 3. | settings.md:124 | ca/suite/agent-session-retry-events, ca/agent-session-retry | serum/settings_tests "retries are as many as the file says" |
+| C388 | matched | `retry.baseDelayMs` sets the first exponential backoff delay, default 2000. | settings.md:124 | ca/agent-session-retry | serum/settings_tests "every file means what it means to pi"; ai/retry_tests |
+| C389 | matched | `retry.maxAgentDelayMs` caps the retry delay, default 60000. | settings.md:124 | ca/agent-session-retry, ca/settings-manager | serum/settings_tests "every file means what it means to pi"; ai/retry_tests |
+| C390 | matched | `retry.provider.timeoutMs` sets the provider request timeout, default httpIdleTimeoutMs. | settings.md:124 | ca/sdk-stream-options, ca/suite/regressions/7572-provider-retry-settings-merge | "every file about slow and busy providers means what it means to pi"; it holds until an answer begins |
+| C391 | matched | `retry.provider.maxRetries` sets provider-level retries, default 0. | settings.md:124 | ca/sdk-stream-options, ca/suite/regressions/7572-provider-retry-settings-merge | "every file about slow and busy providers means what it means to pi"; ai/patience_tests "a request goes out again when the provider may take it the next time" |
+| C392 | matched | `retry.provider.maxRetryDelayMs` caps server-requested delays, default 60000, with 0 for no limit. | settings.md:124 | ca/sdk-stream-options, ai/provider-retry | "every file about slow and busy providers means what it means to pi"; ai/patience_tests "a wait over the limit ends the request at once, and 0 is no limit" |
+| C393 | matched | `shellPath` sets the shell executable, with a leading ~ expanded. | settings.md:142, shell-aliases.md:18 | ca/settings-manager, ca/shell-path-exists | serum/settings_start_tests "commands get the shell and the first line of the file"; serum/tools bash_tests |
+| C394 | matched | `shellCommandPrefix` is prepended to every shell command. | settings.md:142, shell-aliases.md:38 | ca/settings-manager | serum/settings_start_tests "commands get the shell and the first line of the file"; serum/tools bash_tests |
 | C395 | todo | `npmCommand` sets the command used for npm lookup and installation. | settings.md:142 | ca/package-manager, ca/config | - |
 | C396 | todo | `selfUpdateCommand` sets the argv that updates Pi, from user settings only and below PI_SELF_UPDATE_COMMAND. | settings.md:142, cli.md:273 | ca/config, ca/package-command-paths | - |
 | C397 | todo | `packages` lists npm, git and local package sources. | settings.md:153 | ca/package-manager | - |
@@ -509,7 +509,7 @@ See [README.md](README.md) for how to read and update a row.
 | C399 | todo | `skills` lists skill files or directories. | settings.md:153 | ca/package-manager | - |
 | C400 | todo | `prompts` lists prompt-template files or directories. | settings.md:153 | ca/package-manager, ca/suite/regressions/2753-reload-stale-resource-settings | - |
 | C401 | todo | `themes` lists theme files or directories. | settings.md:153 | ca/package-manager | - |
-| C402 | todo | `enableSkillCommands` registers skills as /skill:name, default true. | settings.md:153 | - | - |
+| C402 | todo | `enableSkillCommands` registers skills as /skill:name, default true. | settings.md:153 | - | read in `settings.offer_skills`; there is no list of suggestions to leave them out of yet |
 | C403 | todo | Resource lists accept globs, `!pattern` exclusions, `+path` inclusion and `-path` exclusion, and combine user and project entries. | settings.md:153 | ca/package-manager | - |
 | C404 | todo | `-builtin:mcp`, `-builtin:llama.cpp`, `-builtin:codemode` and `-builtin:tool-search` in extensions disable built-ins, and project entries override the user's. | settings.md:153 | ca/package-manager, ca/resource-loader, ca/package-command-paths | - |
 | C405 | todo | `collapseChangelog` condenses changelogs after an update, default false. | settings.md:170, packages.md:80 | - | - |
@@ -521,7 +521,7 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | C408 | todo | User configuration lives in ~/.pi/agent, moved by PI_CODING_AGENT_DIR, --agent-dir or the SDK's agentDir. | configuration.md:7 | ca/agent-dir-arg, ca/sdk-session-manager | - |
-| C409 | todo | `<agent-dir>/settings.json` holds user settings. | configuration.md:7 | ca/settings-manager | - |
+| C409 | matched | `<agent-dir>/settings.json` holds user settings. | configuration.md:7 | ca/settings-manager | serum/settings_tests |
 | C410 | todo | `<agent-dir>/keybindings.json` holds custom keybindings. | configuration.md:7 | ca/config-selector-keybindings | - |
 | C411 | matched | `<agent-dir>/mcp.json` holds MCP servers for all projects. | configuration.md:7 | ca/mcp-command | Serum: `serum/mcp_list_tests.blood` |
 | C412 | todo | `<agent-dir>/models.json` holds endpoints, models and overrides. | configuration.md:7 | ca/agent-dir-arg | - |
@@ -549,8 +549,8 @@ See [README.md](README.md) for how to read and update a row.
 | C429 | todo | PI_OFFLINE disables startup requests to pi.dev, and also package installs and update checks. | environment-variables.md:75, packages.md:7 | ca/package-manager, ca/package-command-paths | - |
 | C430 | todo | PI_SKIP_VERSION_CHECK disables only the version check at start, not explicit `pi update` checks. | environment-variables.md:75 | ca/version-check, ca/package-command-paths | - |
 | C431 | todo | PI_SELF_UPDATE_COMMAND sets the update command, split on whitespace, above the setting. | environment-variables.md:75 | ca/config, ca/package-command-paths | - |
-| C432 | todo | PI_CODEMODE_MAX_WORKERS limits codemode workers alive at once, default 2, ignoring invalid values and queueing the rest. | environment-variables.md:75 | ca/codemode-worker-admission | - |
-| C433 | todo | PI_CACHE_RETENTION=long asks for extended prompt caching where supported. | environment-variables.md:75 | ai/cache-retention, ca/cache-warmer | Some of the tests need provider keys |
+| C432 | matched | PI_CODEMODE_MAX_WORKERS limits codemode workers alive at once, default 2, ignoring invalid values and queueing the rest. | environment-variables.md:75 | ca/codemode-worker-admission | `SERUM_CODEMODE_MAX_WORKERS`, W448 |
+| C433 | matched | PI_CACHE_RETENTION=long asks for extended prompt caching where supported. | environment-variables.md:75 | ai/cache-retention, ca/cache-warmer | `SERUM_CACHE_RETENTION`, M516 |
 | C434 | todo | PI_SHARE_VIEWER_URL overrides the /share viewer address. | environment-variables.md:75 | - | Default https://pi.dev/session/ |
 | C435 | todo | PI_RADIUS_GATEWAY overrides the gateway used by /bug uploads. | environment-variables.md:75 | - | - |
 | C436 | todo | PI_CLEAR_ON_SHRINK=1 clears empty rows on shrink, below the setting. | environment-variables.md:75 | - | - |

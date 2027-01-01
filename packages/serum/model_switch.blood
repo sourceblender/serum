@@ -1,0 +1,259 @@
+/// serum — another model or level for a conversation that is open (pi `core/agent-session.ts`, "Model Management" and
+/// "Thinking Level Management"). The chat and RPC both change them here. Nothing is saved for other conversations.
+namespace serum
+
+/// Goes on with `chosen` from the next turn. The history stays, and a resumed session remembers the choice.
+fn Talk.select_model(mut t: Talk, chosen: RunModel) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { serum.sessions.SessionError } {
+    let model = chosen.model.clone()
+    let wanted = if chosen.thinking.is_empty() { t.shortening.settings.levels.level_for(model) ?? t.level_name() } else { chosen.thinking.clone() }
+    let _ = t.record.session.add_model(model.provider, model.id)?
+    t.use_model(chosen)
+    t.select_level(wanted)?
+}
+
+fn Talk.use_model(mut t: Talk, chosen: RunModel) {
+    t.model = chosen.model.clone()
+    t.config = chosen.config.clone()
+    t.loop_config.model = chosen.model.clone()
+    t.shortening.model = chosen.model.clone()
+}
+
+/// The same for a level. The model may not have it, and then it's the nearest one.
+fn Talk.select_level(mut t: Talk, wanted: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { serum.sessions.SessionError } {
+    let level = level_of(serum.ai.clamp_thinking_level(t.model, wanted))
+    let name = effort_of(level, t.model) ?? "off"
+    if t.record.session.context().thinking_level != name {
+        let _ = t.record.session.add_thinking_level(name)?
+    }
+    t.use_level(level)
+}
+
+fn Talk.use_level(mut t: Talk, level: serum.agent.ThinkingLevel) {
+    let name = effort_of(level, t.model) ?? "off"
+    t.loop_config.thinking_level = level
+    t.shortening.level = level
+    if t.shell.session is .Some(facts) {
+        t.shell.session = .Some(serum.tools.SessionFacts { provider: t.model.provider.clone(), model: t.model.id.clone(), level: name, ..facts.clone() })
+    }
+}
+
+/// Goes on with the model and the level that an extension chose since the last time (pi `pi.setModel`,
+/// `pi.setThinkingLevel`), and with the providers they have by now: the model may be one of those. The session has them
+/// already, and the extensions have heard of it.
+fn Talk.take_model(mut t: Talk) needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    t.renew_providers()
+    t.record.save_notes(t.extensions)
+    let (model, level) = (std.mem.take(mut t.record.waiting.model), std.mem.take(mut t.record.waiting.level))
+    if model is .Some((provider, id)) && !is_model(t.model, provider, id) {
+        // They choose from what the saved lists have, so nobody waits for the network.
+        let offline = std.tasks.CancelSource.new()
+        defer offline.close()
+        offline.cancel()
+        if Models.reach(provider, id, offline.token()) is .Some(chosen) {
+            t.use_model(chosen)
+            Show.show(TalkEvent.ModelChanged { provider: provider.clone(), id: id.clone() })
+        } else {
+            Show.show(TalkEvent.Trouble { message: "$provider/$id, which an extension chose, isn't there any more" })
+        }
+    }
+    let wanted = level ?? t.level_name()
+    t.use_level(level_of(serum.ai.clamp_thinking_level(t.model, wanted)))
+}
+
+/// What the requests of a run go by. Extensions may change it between two of them.
+struct RunChoice {
+    model: serum.ai.Model,
+    level: serum.agent.ThinkingLevel,
+    config: LiteLLMConfig,
+}
+
+fn Talk.choice(t: Talk) -> RunChoice {
+    RunChoice { model: t.model.clone(), level: t.loop_config.thinking_level, config: LiteLLMConfig { thinking_budgets: t.shortening.settings.budgets, ..t.config.clone() } }
+}
+
+/// What is chosen, and what the request that goes on was given of it: model, level, address and key belong together, whatever
+/// an extension changes until it's sent.
+struct RunChoices {
+    now: RunChoice,
+    sent: RunChoice,
+}
+
+fn RunChoices.at_first(choice: RunChoice) -> RunChoices {
+    RunChoices { now: choice.clone(), sent: choice.clone() }
+}
+
+/// Has each request go to the model that is chosen by then. In pi a handler of `turn_start` still decides for that turn.
+layer Hooks.Chosen(extensions: serum.extensions.Extensions, chosen: std.sync.Shared<std.sync.Mutex<RunChoices>>, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks } {
+    fn prepare_request(context: serum.agent.AgentContext, model: serum.ai.Model, thinking_level: serum.agent.ThinkingLevel) -> serum.agent.RequestUpdate {
+        let update = serum.agent.Hooks.prepare_request(context, model, thinking_level)
+        if !extensions.are_there() {
+            return update
+        }
+        catch_up(asks, answers)
+        let now = chosen.with_mutex { mut choices =>
+            choices.sent = choices.now.clone()
+            choices.sent.clone()
+        }
+        serum.agent.RequestUpdate { model: .Some(now.model.clone()), thinking_level: .Some(now.level), ..update }
+    }
+
+    ..
+}
+
+/// Goes on with the model the user chose, and says so. `source` is how they did, for the extensions.
+fn Talk.change_model(mut t: Talk, chosen: RunModel, mut interrupt: Interrupt, source: str = "set") needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
+    let (before, level_before) = (t.model.clone(), t.level_name())
+    t.select_model(chosen)?
+    t.tell_level(level_before, mut interrupt)
+    if t.model.provider != before.provider || t.model.id != before.id {
+        let event = Obj {}
+        event.set("type", json_string("model_select"))
+        event.set("model", model_for_extensions(t.model))
+        event.set("previousModel", model_for_extensions(before))
+        event.set("source", json_string(source))
+        t.tell("model_select", event.text(), mut interrupt)
+    }
+    t.take_model()
+}
+
+/// Goes on with the level the user chose, or the nearest one the model has, and says so.
+fn Talk.change_level(mut t: Talk, wanted: str, mut interrupt: Interrupt) needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
+    let before = t.level_name()
+    t.select_level(wanted)?
+    t.tell_level(before, mut interrupt)
+    t.take_model()
+}
+
+/// What extensions know of the model and level, and that the level isn't `before` any more.
+fn Talk.tell_level(mut t: Talk, before: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    t.introduce()
+    let level = t.level_name()
+    if level == before {
+        return
+    }
+    Show.show(TalkEvent.LevelChanged { level: level.clone() })
+    let event = Obj {}
+    event.set("type", json_string("thinking_level_select"))
+    event.set("level", json_string(level))
+    event.set("previousLevel", json_string(before))
+    t.tell("thinking_level_select", event.text(), mut interrupt)
+}
+
+/// Goes on with the model after this one, or the one before it: among those the user wants to choose between, or else all
+/// they have a key for. False if there's no other.
+fn Talk.cycle_model(mut t: Talk, back: bool, mut interrupt: Interrupt) -> bool needs { Models, serum.ai.Fetch, std.sys.Env, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
+    let all = provide { serum.ai.Fetch.Until(interrupt.token()) } { all_run_models(t.base_config) }
+    interrupt.look()
+    if interrupt.stopped {
+        return false
+    }
+    let choices: Vec<RunModel> = if t.scope.is_empty() { all.clone() } else { [] }
+    for wanted in t.scope {
+        // Its key may be gone by now.
+        for one in all {
+            if is_model(one.model, wanted.model.provider, wanted.model.id) {
+                let level = wanted.thinking.clone() ?? ""
+                choices.push(RunModel { thinking: level, ..one.clone() })
+            }
+        }
+    }
+    let count = choices.len()
+    let here: Option<u64> = .None
+    for at in 0..count {
+        if is_model(choices[at].model, t.model.provider, t.model.id) {
+            here = .Some(at)
+        }
+    }
+    if count == 0 || count == 1 && here.is_some() {
+        return false
+    }
+    let next = match here {
+        .Some(at) => (if back { at + count - 1 } else { at + 1 }) % count,
+        .None => if back { count - 1 } else { 0 },
+    }
+    t.change_model(choices[next], mut interrupt, "cycle")?
+    true
+}
+
+/// Goes on with the next level the model has, and after the last with the first. False if it has only one.
+fn Talk.cycle_level(mut t: Talk, mut interrupt: Interrupt) -> bool needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
+    let levels = serum.ai.supported_thinking_levels(t.model)
+    if levels.len() < 2 {
+        return false
+    }
+    let next: u64 = 0
+    for at in 0..levels.len() {
+        if levels[at] == t.level_name() {
+            next = (at + 1) % levels.len()
+        }
+    }
+    t.change_level(levels[next], mut interrupt)?
+    true
+}
+
+fn is_model(model: serum.ai.Model, provider: str, id: str) -> bool {
+    model.provider == provider && model.id == id
+}
+
+// ---------------------------------------------------------------------------
+// The RPC commands
+// ---------------------------------------------------------------------------
+
+/// The commands that need an open conversation, with its model.
+const MODEL_COMMANDS: [str; 6] = ["set_model", "cycle_model", "get_available_models", "set_thinking_level", "cycle_thinking_level", "get_available_thinking_levels"]
+
+/// Does one of `MODEL_COMMANDS`, and answers it.
+fn rpc_model_command(mut talk: Talk, request: RpcRequest, mut interrupt: Interrupt) -> str needs { Models, serum.ai.Fetch, std.sys.Env, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        let data: Option<str> = match request.command {
+            "set_model" => {
+                let chosen = rpc_named_model(request, talk.base_config) catch { BadRpc { reply } => return reply }
+                talk.change_model(chosen, mut interrupt)?
+                .Some(model_for_extensions(talk.model))
+            }
+            "cycle_model" => {
+                if talk.cycle_model(false, mut interrupt)? {
+                    .Some("{\"model\":${model_for_extensions(talk.model)},\"thinkingLevel\":${json_string(talk.level_name())},\"isScoped\":${!talk.scope.is_empty()}}")
+                } else { .Some("null") }
+            }
+            "get_available_models" => return rpc_models(request, talk.base_config),
+            "set_thinking_level" => {
+                let level = serum.ai.field_text(request.value, "level") ?? ""
+                if !LEVEL_NAMES.to_vec().contains(level) {
+                    return rpc_error(request.id, request.command, "level has to be one of ${std.text.join(LEVEL_NAMES.to_vec(), ", ")}")
+                }
+                talk.change_level(level, mut interrupt)?
+                .None
+            }
+            "cycle_thinking_level" => if talk.cycle_level(mut interrupt)? { .Some("{\"level\":${json_string(talk.level_name())}}") } else { .Some("null") },
+            _ => .Some("{\"levels\":${json_array(serum.ai.supported_thinking_levels(talk.model).map({ level => json_string(level) }))}}"),
+        }
+        let reply = rpc_response(request.id, request.command, true)
+        if data is .Some(value) {
+            reply.set("data", value)
+        }
+        reply.text()
+    } catch {
+        serum.sessions.SessionError { message } => rpc_error(request.id, request.command, message),
+    }
+}
+
+/// Answers `get_available_models`.
+fn rpc_models(request: RpcRequest, config: LiteLLMConfig) -> str needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let reply = rpc_response(request.id, request.command, true)
+    reply.set("data", "{\"models\":${json_array(all_run_models(config).map({ one => model_for_extensions(one.model) }))}}")
+    reply.text()
+}
+
+/// The model that `set_model` names.
+fn rpc_named_model(request: RpcRequest, config: LiteLLMConfig) -> RunModel needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { BadRpc } {
+    let (provider, id) = (serum.ai.field_text(request.value, "provider"), serum.ai.field_text(request.value, "modelId"))
+    let .Some(from) = provider else { fail BadRpc { reply: rpc_error(request.id, request.command, "provider has to be text") } }
+    let .Some(name) = id else { fail BadRpc { reply: rpc_error(request.id, request.command, "modelId has to be text") } }
+    for one in all_run_models(config) {
+        if is_model(one.model, from, name) {
+            return one.clone()
+        }
+    }
+    fail BadRpc { reply: rpc_error(request.id, request.command, "Model not found: $from/$name") }
+}

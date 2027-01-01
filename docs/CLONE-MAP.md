@@ -25,7 +25,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 | `durable` | ~38k | — | Deferred. If wanted later, maps to Blood `sql`/`bsqlite` + a commit log; big divergence candidate. |
 | `env` | ~3.9k | — | Deferred; remote-exec is a harness decision we haven't made. |
 | `chord` | ~87k | — | **Not implementing.** Distributed-object framework; our harness needs are served by `std.tasks` + channels. Revisit only if multi-process UI appears. |
-| `codemode` | ~4.3k | — | **In scope since 2026-12-31** (rows in `docs/parity/work.md`); not started. Blood compiles to wasm itself; model-written-code-in-sandbox may be a native Blood design, not a port. |
+| `codemode` | ~4.3k | — | **In scope since 2026-12-31** (rows in `docs/parity/work.md`). The tool runs and looks tools up; `models` and the chat's view of it are still to come. |
 | `evals` | ~1.4k | — | Port as `packages/serum` tests + property tests (`blood test --fuzz`) rather than a framework. |
 | `apps/roam*` | — | — | Out of scope. |
 
@@ -105,7 +105,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   runs (a per-call channel plus a drain loop). Order and drop-after-settle semantics match pi;
   liveness does not. Upgrade path: a pump fork per call once a tool needs live progress.
 - 2026-12-31 — `agent`: **provider plumbing deferred to `ai`.** `getApiKey`, `identity` /
-  `PI_ATTRIBUTION`, `onPayload`/`onResponse`/`onProviderStreamEvent`, `thinkingBudgets`,
+  `PI_ATTRIBUTION`, `onPayload`/`onResponse`/`onProviderStreamEvent`,
   `transport`, `maxRetryDelayMs` are not in `StreamOptions` (which carries `thinking_level`,
   `session_id`, `api_key`, `signal`); `agent_settled` is an Agent-wrapper event the low-level loop
   does not emit.
@@ -340,6 +340,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Entries without an ID, or that aren't objects, are left out of the tree. Parents that form a circle end
     the branch, where pi never returns.
   - A line nested deeper than 256 levels counts as damaged.
+- 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
+  matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
   **`serum run` saves and resumes** (pi `core/session-manager.ts` `list`, `listAll` and `findById`,
   `core/messages.ts` `convertToLlm`, `main.ts` `createSessionManager`). Adapted from
@@ -433,9 +435,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     runs the call with the arguments it has.
   - No `anthropic-dangerous-direct-browser-access` header: Serum doesn't run in a browser.
   - An HTTP error is worded as it is for the other providers.
-  - Not here yet: message threads, workload identity federation, one-hour caching, strict tools, changes of
-    effort, prompt or tools in the middle of a conversation, fallback models, `tool_choice`, and the
-    other hosts that speak this API.
+  - Not here yet: workload identity federation.
   - A tool call that a failure cut off now keeps the arguments that could be read, as pi's does, for
     every provider.
 - 2026-12-31 — `serum.ai` (`packages/ai/{responses,gpt,estimate}.blood`): **OpenAI, xAI and Meta, over
@@ -504,7 +504,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     when we run. When it can't be had and no copy is saved, the models are still listed, with a warning, and
     every Claude that sets its own thinking counts as one that can't stop.
   - Not here yet: the models your own key may use (`/models/user`), OpenRouter's sign-in, routing
-    preferences, its image and classifier models, and the headers that say which app is asking.
+    preferences and the headers that say which app is asking.
 - 2026-12-31 — `serum.ai` (`packages/ai/reasoning.blood`): **thinking goes back with what came beside it**,
   OpenRouter's `reasoning_details` and Copilot's `reasoning_opaque` (pi
   `api/openai-completions-reasoning.ts`). Adapted from
@@ -534,6 +534,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     events, `tool_call`, `tool_result` and `context`. The same extension in pi 1.12.0 and Serum, against the same
     scripted model, heard the same 19 events in the same order. pi's `permission-gate.ts` runs unchanged. The loop
     waits for earlier events to be heard before it asks for a tool call, a result or a request, as pi does.
+  - Content that isn't a list (pi `test/suite/lax-message-content.test.ts`): `null` or nothing is an empty list, and a
+    field that a `tool_result` handler makes `null` stays what the tool said, but for `structuredContent`. Different: plain text counts as text, in a
+    reply of an old session and from a tool. pi 1.12.0 fails on it or loses it. An unknown block is always left out,
+    where pi sends it to chat models as an image without data.
   - `pi.exec` (pi `core/exec.ts`), timers, `AbortController`, `console` and the `signal` of a tool and of `ctx`. Twelve
     calls in pi 1.12.0 and Serum gave the same answers, but for a missing program: Node says `EACCES` when a folder
     of `PATH` can't be read, and Serum always `ENOENT`.
@@ -550,11 +554,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
     `serum run` waits for the answers. `pi -p` ends at once, and pi 1.12.0 never sent the request.
   - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. When the run is stopped,
     the programs it started have one second to end, pi gives them five, because Serum itself ends after two. What an
-    extension starts after that, to clean up, isn't hurried. Timers only run during a call, so one can't tick
-    between two prompts.
+    extension starts after that, to clean up, isn't hurried.
+  - Timers and programs also go on between the calls (`Extensions.keep_going`): while the model answers, and while the
+    chat or `--mode rpc` waits for a prompt. Different: Serum looks every 10 ms while one is pending, and every 50 ms
+    otherwise, so a timer can be that late. An error in
+    one is reported, and Serum goes on. pi ends with it. What a timer adds to the conversation between two prompts is saved with the next one, and a message from there can't start
+    an answer yet.
   - The conversation (pi `session-manager.ts`): extensions have a copy in the VM, because pi's calls answer at once.
-    Serum sends what is new before they run, and saves what they add while they still run. The copy is only kept when one
-    of them names `sessionManager` or a call that needs it. What handlers, tools and commands see, and the saved
+    Serum sends what is new before they run, and saves what they add while they still run. What handlers, tools and commands see, and the saved
     file, are those of pi 1.12.0, side by side.
   - `pi.sendMessage` (pi `core/agent-session.ts` `sendCustomMessage`): a message of an extension is a user message
     that remembers who wrote it, so providers need to know nothing of it. Every way to deliver one gives the
@@ -564,6 +571,24 @@ What is left, row by row: [docs/parity/](parity/README.md).
     gave the same answer or error. The rest are odd cases of `path` and the wording of three errors.
   - Different: a file never holds Serum up. A named pipe nobody writes to reads as empty, where Node waits. A file over
     128 MiB is refused. `process.env` is a copy: what an extension sets there, the programs it starts don't see.
+  - `codemode` (`packages/extensions/sandbox.blood`, `prelude.blood`, `packages/serum/codemode.blood`,
+    `codemode_output.blood`; pi `packages/codemode/src/sandbox.ts` and `extensions/codemode/{tool,execute}.ts`). The
+    sandbox's JavaScript and the reading of a script's options are adapted from
+    [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `prelude.blood` and `codemode.blood`. Each script has a
+    VM and a thread of its own instead of a worker with wasm. Two run at once; `PI_CODEMODE_MAX_WORKERS` isn't read.
+  - Looking tools up (`packages/discovery`, `packages/serum/codemode_lookup.blood`; pi `packages/codemode/src/{discovery,
+    declarations,ranking,names}.ts` and `extensions/codemode/{tool,index}.ts`): `api()`, `searchTools()`,
+    `describeTool()`, `describeNamespace()`, `ALL_TOOLS` and the `codemode` section of the system prompt. Adapted from
+    [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `declarations.blood`, `discovery.blood` and
+    `ranking.blood`. 191 lookups recorded from pi 1.12.0 are in the tests, and 14,700 more on made-up schemas came out
+    the same. So did 15 scripts in whole conversations with two MCP servers, but for Serum's own names.
+  - Different: a search takes each Chinese, Japanese, Thai, Lao or Khmer character as a word. pi splits them with the
+    dictionaries of ICU. A query still finds the tools that have its characters, in another order at times.
+  - Different: two tools whose types have the same name and the same text share one `type`. pi writes out the second.
+  - `codemode.mode` and `codemode.inlineBudget` (2027-01-01; pi `createCodemodeSection` and `prepareCodemodeLoadout` in
+    `extensions/codemode/tool.ts`, `_installHiddenDeclarationsProjection` in `core/agent-session.ts`): ten conversations
+    of three prompts with `only`, and four budgets, gave the same requests and answers as pi 1.12.0. As in pi the saved
+    conversation still has the tools that requests leave out.
   - `input` and `before_agent_start` (`packages/serum/prompt_events.blood`, `packages/extensions/prompt.blood`, ours; pi
     `agent-session.ts` `_runInputHandlers` and `_prepareRun`): 22 cases in pi 1.12.0 and Serum sent and saved the same.
     Four of pi's examples for them run unchanged and send the same. Handlers see a prompt that is made in JavaScript,
@@ -607,12 +632,33 @@ What is left, row by row: [docs/parity/](parity/README.md).
     with 143, pi's with 0.
   - Different: when the session chosen in `/resume` can't be read, the old one ends and starts again for the extension,
     because Serum closes a chat before it opens the next. pi reads the file first.
-  - Not here yet in `serum chat`: `ctx.ui`, the reasons `new`, `fork` and `reload`, and completion of commands.
+  - `ctx.ui.select`, `confirm`, `input` and `notify` in `serum chat` (pi `interactive-mode.ts`, `showExtensionSelector`
+    to `showExtensionNotify`): what each answer, a cancelled one, `timeout` and `signal` give is read from pi's code.
+  - Different: when the user stops what an extension was called for, its open questions are cancelled. In pi only the
+    extension's own `signal` does that.
+  - Different on purpose: a yes or no question starts on No. In pi it starts on Yes, so Enter agrees.
+  - Different: each notice stays as a line. In pi an `info` notice takes the place of the one right before it.
+  - `ctx.ui.setStatus` (pi `components/footer.ts`): one line under the chat, in the order of the keys, cut with `…`
+    where pi has `...`. `ctx.ui.theme` has pi's functions, but the chat has no colours yet, so the text stays plain.
+  - `setWidget` with lines, `setTitle`, `setWorkingMessage`, `setWorkingVisible`, `setEditorText` and `pasteToEditor`
+    work as in pi. While it works, the chat still says how to cancel. A title
+    set when the session starts stays; pi writes its own over it. On a small screen widgets give way to the prompt.
+  - `ctx.ui.editor` (pi `components/extension-editor.ts`) works as in pi, without the external editor.
+  - Not here yet: `getEditorText`, widgets that are components, the countdown of `timeout`, `blockedKind`, and the rest
+    of `ctx.ui`.
+  - Not here yet in `serum chat`: the reasons `new`, `fork` and `reload`, and completion of commands.
+  - `session_before_switch`, `model_select`, `thinking_level_select`, `session_info_changed`, `ctx.model`,
+    `ctx.thinkingLevel` and `pi.getThinkingLevel()`: four cases in a real terminal (other models and a name, and a
+    `/resume` that goes through, is stopped, or meets a handler that throws) told the extension the same in pi 1.12.0
+    and Serum, apart from the names of the models. A changed thinking level comes before the model, as there.
+  - Different: when an extension keeps the conversation open, Serum says so; pi says nothing.
+  - Different: `ctx.model` leaves out `headers`, and `contextWindow` or `maxTokens` when nobody reported them.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
-    `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
-    `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager`, a
-    silent `ui` and, in `before_agent_start`, `getSystemPrompt`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
+    `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
+    `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
+    `hasPendingMessages`, `shutdown`, `scopedModels`, a
+    silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -629,7 +675,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error reads as it does for our other providers, `HTTP 429 from the provider: …`. pi has a wording of
     its own here.
   - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
-  - Not here yet: strict tools and a tool choice.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
@@ -740,15 +785,67 @@ What is left, row by row: [docs/parity/](parity/README.md).
   conversation uses it yet, and where the files go is up to whoever does.
 - 2026-12-31 — `serum.mcp_talk` (`packages/serum/mcp_talk.blood`): **the model uses MCP tools in a conversation**, from
   pi's `extensions/mcp/index.ts` and `tools.ts`. `serum run` and `serum chat` connect to the servers in the background,
-  and the first prompt waits up to ten seconds for those with tools set to `direct`. A tool is turned on when it first
+  and the first prompt waits up to ten seconds for those with tools set to `direct`. Scripts wait for the others
+  (`packages/serum/codemode_wait.blood`; pi `createPendingCalls` in `extensions/codemode/execute.ts`), and the
+  `mcp_servers` section names those nobody can reach now (`packages/mcp/prompt.blood`). A tool is turned on when it first
   comes, and then stays as an extension may have left it. Calls show their progress, and `--no-mcp` leaves all of it out.
   Different on purpose:
-  - A server without any `direct` tool isn't started, and the user is told. There are no scripts and no tool search yet
-    that could reach its tools. pi starts every server.
   - Servers aren't started when `--tools` or `--no-tools` leaves out all their tools.
-  - The tools of a server that took longer than that come with the next prompt. pi adds them in the middle of a reply.
-  Not here yet: `--mode rpc`, the list of servers in the system prompt, the tools for resources, following changed
-  tools, `/mcp`, signing in, and the servers of a project.
+  - After leaving a conversation and coming back, the first prompt also waits for a server whose tools `tool_search` had
+    found there. pi's documentation says they stay. In pi 1.12.0 they were gone in each of five tries with `-c -p`,
+    because the prompt is sent before the server is back.
+  Not here yet: `--mode rpc`, following changed tools, `/mcp`, signing in, and the servers of a
+  project.
+- 2027-01-01 — **extensions switch tools** (`packages/serum/tool_switch.blood`; pi `_applyToolLoadout`,
+  `_restoreToolsFromTranscript`, `_recordThinkingLevel` and `_installAgentNextTurnRefresh` in `core/agent-session.ts`):
+  `pi.getActiveTools`, `getAllTools` and `setActiveTools`. The next request has the chosen tools and a system prompt that
+  fits them, also in the middle of a reply. A conversation that goes on, or moves in its tree, has the tools of its
+  branch. Thirteen conversations of three prompts, with and without a server, were compared with pi 1.12.0. Different:
+  - As before, the prompt waits for a server with `direct` tools before extensions hear of it, and for servers whose
+    tools were found when the conversation was left. So `getActiveTools` can have these a little earlier than in pi.
+  - `getAllTools` has no `powershell`, and with `--tools` that names no server tool it leaves out those of servers. pi
+    lists them, but they can't be turned on there either.
+  Not here yet: `/reload`.
+- 2027-01-01 — **who can call a tool** (`serum.agent.Exposure` and `Namespace` in `packages/agent/types.blood`; pi
+  `_getCallableTools`, `_isDeclarable` and `_applyToolLoadout` in `core/agent-session.ts`, `prepareCodemodeLoadout` in
+  `extensions/codemode/tool.ts`, `searchAndLoad` in `extensions/tool-search/tool.ts`): `exposure`, `defaultActive`,
+  `namespace` and `annotations` of an extension's tools. Tools of servers now go the same way. Seventeen conversations
+  of three prompts were compared with pi 1.12.0. Different:
+  - `getAllTools` says `hidden` for an exposure that doesn't exist. pi repeats the word, and nobody can call it either.
+  - A tool that an extension gives a server's name, or the name `codemode` or `tool_search`, is the extension's, as in pi.
+    Both say so at the start, in other words.
+- 2027-01-01 — **tools that come late** (`packages/extensions/runtime.blood`, `packages/serum/tool_switch.blood`; pi
+  `_refreshToolRegistry` and `_restoreToolsFromTranscript` in `core/agent-session.ts`): `pi.registerTool` after loading,
+  from a handler, a command or a tool. 23 conversations of three prompts were compared with pi 1.12.0. Different:
+  - A tool that is registered again brings its new `promptSnippet` and `promptGuidelines` into the prompt at once. In pi
+    the old ones stay until the next prompt.
+- 2027-01-01 — **tools that stand for others** (`packages/serum/own_loadout.blood`; pi `_applyToolLoadout` and
+  `_directCallError` in `core/agent-session.ts`, `tool_call` in `extensions/mcp/index.ts`): `prepareLoadout`,
+  `directCallError` and `reachesTools`, so an extension can bring a `codemode` or `tool_search` of its own. Ten
+  conversations of three prompts were compared with pi 1.12.0, and their requests are the same. Different:
+  - Serum asks `prepareLoadout` once more or less here and there, always before a request. It says what went wrong in one
+    once, and again when that changes. pi repeats it each time.
+  - When Serum's `codemode` and an extension both describe a tool, the extension's words count. In pi it's the later one.
+  - A call waits for the servers that `reachesTools` names after the `tool_call` handlers have seen it. In pi that is one
+    of those handlers.
+  - The tools that these functions get have no `execute`. `ctx.executeTool` calls them.
+- 2027-01-01 — **tools that call tools** (`packages/serum/nested_calls.blood`; pi `core/nested-tool-calls.ts` and
+  `_executeNestedToolCall` in `core/agent-session.ts`): `ctx.executeTool` and `ctx.tools`. A script's calls go the same
+  way, so their events and their record are the same. One loop around the model's call serves all those below it,
+  however deep. Ten conversations were compared with pi 1.12.0. Different:
+  - A call that a tool left behind is stopped when the tool is done, and the reply goes on once it has stopped, or after
+    two seconds without it: an extension can ignore that it should stop. In pi it runs on beside the reply. The record says `unfinished` in both.
+  - Calls that start side by side may reach `tool_call` in another order than they were made.
+  - A tool that is over can't call others with the `ctx` it kept. It gets an error as the result.
+  - A server that comes while a tool runs can be called at once, but is in `ctx.tools` only from the next request on.
+- 2027-01-01 — `tool_search` (`packages/serum/tool_search.blood`; pi `extensions/tool-search/tool.ts` and
+  `ensureDiscoveryActive` in `extensions/mcp/index.ts`): the model finds tools it wasn't offered, and has them from its
+  next request on. Tools can now change in the middle of a reply, which pi does in `prepareNextTurnWithContext`
+  (`agent-session.ts`); a `direct` server that comes late uses it too. Its tools also join when an extension had picked
+  the tools for that run, as in pi, where a new tool turns itself on. An extension that wants to keep one from running
+  blocks it in `tool_call`. What was found is read back from the saved conversation, so it holds for a branch, and after
+  coming back. Six conversations of two prompts, with servers that were quick, slow, missing or two at once, gave the
+  same requests and answers as pi 1.12.0 up to the end of the first prompt. Only tools that match equally well come in the order of `mcp.json`, and in pi in that of connecting.
 - 2026-12-31 — `serum.mcp.logins` and `serum.mcp.sign_in_service` (`packages/mcp/`): **saved logins of MCP servers**, from
   pi's `mcp/src/oauth/` (`discovery.ts`, `flow.ts`, `auth-provider.ts`) and `extensions/mcp/oauth.ts`, started from
   pi-blood's `oauth.blood` at `29ad5c4`. A login in `~/.serum/agent/mcp-auth.json` goes along with every message, and
@@ -761,6 +858,35 @@ What is left, row by row: [docs/parity/](parity/README.md).
     one. pi sends it over plain HTTP as well, and goes by the error in the answer whatever the status.
   - There are no Client ID Metadata Documents. pi's say who pi is, and pi under another name doesn't use
     them either.
+  Not here yet: signing in itself (`serum mcp login` and `logout`).
+- 2026-12-31 — `serum` (`models_file.blood`, `models_schema.blood`) and `serum.ai` (`model_settings.blood`): **the user's
+  own providers and models**, `models.json`, from pi's `core/model-config.ts`, `core/provider-composer.ts` and
+  `core/resolve-config-value.ts`. Reading it past comments is from pi-blood's `models_config.blood` at `29ad5c4`. The
+  schema is made from pi's own by a script. 73 files were given to pi, and Serum takes and refuses the same ones for the
+  same settings (`test_data/pi_models_files.jsonl`). Different on purpose:
+  - The complaints are in our schema checker's words, name every missing setting, and don't stop after eight.
+  - A new provider without an `apiKey` is a mistake. In pi its models are missing until someone types a key into `/login`,
+    which Serum doesn't have yet.
+  - An `api` that Serum doesn't speak is a mistake when the file is read, not when the model is asked.
+  - A model that says no `cost` has an unknown one, not none.
+  - `litellm` isn't taken: what the gateway offers is set up there.
+  - A model that can't be found brings along what is wrong with the file, and which variables its keys wait for.
+  - Settings that Serum reads but doesn't use yet are named at the start.
+  - Direct providers still need a public address and TLS, unless the address is from this file.
+  Not here yet: those settings, the display name of a provider (`name`), `oauth: "radius"`, and models for images and
+  classifying.
+- 2026-12-31 — `serum` (`llama.blood`): **the models of a llama.cpp router**, from pi's `extensions/llama/` (`client.ts`,
+  `provider.ts`, `model-kind.ts`), with pi's own router catalog as a test (`test_data/pi_llama_router.json`).
+  `LLAMA_BASE_URL` and `LLAMA_API_KEY` are all it needs. Different on purpose:
+  - It's built in and not an extension, so there is nothing to turn off. Without an address nothing is asked.
+  - A loaded model that doesn't answer about its template stays in the list, thinking as it did before. In pi the whole
+    list fails.
+  - When the router doesn't say whether it loads models by itself, those that were usable stay, the reason is shown and
+    the saved list isn't replaced. pi drops them without a word.
+  - `LLAMA_API_KEY` only goes to the server of `LLAMA_BASE_URL`. An address in `models.json` is asked for its models too.
+  - The saved list belongs to one address and one key.
+  - An address that isn't `http://` or `https://` is named and doesn't stop the program.
+  Not here yet: `/login llama.cpp`, `/llama` with loading and downloading. (Classifying came on 2027-01-01, see below.)
 - 2026-12-31 — `serum.mcp` (`sign_in.blood`) and `serum` (`mcp_login.blood`): **signing in to an MCP server**, `serum mcp
   login` and `logout`, from pi's `mcp/src/oauth/sign-in.ts` and `loopback.ts`, `extensions/mcp/oauth.ts` and `cli.ts`.
   Different on purpose:
@@ -774,3 +900,360 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `--timeout` takes whole seconds, a day at most.
   Not here yet: `-l` for the servers of a project, signing in from `/mcp`, and sending the key of one of Serum's own
   logins (`auth`).
+- 2026-12-31 · `packages/ai/model_settings.blood`: sampling fields of a model, from pi's `api/simple-options.ts`
+  (`resolveSamplingParams`) and `core/provider-composer.ts`. `test_data/pi_sampling.jsonl` holds 396 requests of pi's own.
+  Different on purpose: a `stream` other than true is a mistake in `models.json`. pi sends it, can't read the answer, and
+  asks again.
+- 2026-12-31 · `packages/serum/tools/image.blood` (`image_options`, `fitted_blocks`, `Hooks.Sized`): a model's own image
+  limits, and the images of every tool, from pi's `utils/tool-result-images.ts` and `core/agent-session.ts`.
+- 2026-12-31 · `packages/serum/stored_keys.blood`, `auth_login.blood` and `packages/mcp/json_file.blood`: saved API keys,
+  from pi's `core/auth-storage.ts`, `cli/auth-login.ts`, `cli/auth-logout.ts` and `cli/auth-terminal.ts`.
+  Different on purpose:
+  - An empty answer saves nothing, and spaces around an answer are dropped. pi saves both.
+  - An arrow key never ends up in the key. pi only drops one that comes by itself.
+  - A mistake in one entry of `auth.json` only takes that provider's key. In pi it takes them all.
+  - `litellm` can be saved too, with its address. Its key only goes there, and no other key does.
+  - Azure's address is asked for and saved with the key.
+  - `origins` in an entry says where the key went when it was saved: to the provider's usual address, to one in
+    `models.json`, or both. Anywhere else later, and the key isn't used. pi sends it along. An entry without `origins`, as pi writes them, works as in pi.
+  - Something on the screen says that a key has arrived, and not how long it is.
+  - An entry from a sign-in with an account isn't used, and then no other key is either.
+  Not here yet: accounts, `/login`, Bedrock, Vertex AI, llama.cpp, and keeping what a `!command` said (M29).
+- 2027-01-01 · `packages/mcp/openrouter_sign_in.blood`, and `packages/serum/auth_login.blood`, `mcp_login.blood` and
+  `stored_keys.blood`: signing in to OpenRouter, from pi's `ai/src/auth/oauth/openrouter.ts` and `cli/auth-login.ts`. It
+  uses the browser sign-in that MCP servers have. The entry in `auth.json` is pi's, with our `origins`.
+  Different on purpose:
+  - A pasted address has to be the one of this sign-in. pi takes the code out of any.
+  - `auth.json` is read before the sign-in begins, since a key that can't be saved stays behind at OpenRouter.
+  - The browser always comes back to 127.0.0.1. There is no `PI_OAUTH_CALLBACK_HOST`.
+  - A second visit while the code is traded gets no page. pi sends one with a 409.
+  As in pi, a random path tells this sign-in from others, without `state`. pi's comment says that OpenRouter sends none.
+  Its documentation says it does, except after a refusal.
+  Not here yet: every other account, `/login`, and choosing between ways to sign in (C163).
+- 2027-01-01 · `packages/serum/auth_check.blood`: `serum auth check`, `print-api-key` and `print-bearer-token`, from pi's
+  `cli/auth-check.ts`, `cli/auth-command.ts` and `cli/credential-print.ts`. The words, the JSON and the exit codes are
+  pi's. Different on purpose:
+  - Why a provider isn't ready is on stderr. pi only gives the `reason`.
+  - `--provider` takes the name as well as the id, in any case.
+  - A key that can't be used, or whose `!command` fails, is `not_ready` with `credential_not_available`. pi says
+    `invalid` when it can't read such an entry. `invalid` is for a file that can't be read.
+  - Why a `!command` gave nothing never shows the command, here and for every other setting. It may have a secret
+    among its arguments. pi shows it whole.
+  - `--no-refresh` also leaves a `!command` alone, unless `--credentials` asks for what it says.
+  - `--model` looks in the lists that were saved before, since Serum has no list of its own. With `provider/model` the
+    provider is enough.
+  - `--min-expiry 30M` is 30 minutes. pi takes a capital for hours.
+  - A mistake in the command line has our usual message and exit code.
+  Not here yet: renewing a login, which no provider with accounts here needs.
+
+- **2027-01-01: half a character in text.** JSON can name one half of an emoji (`\ud83d` alone). Serum's text can't hold
+  that, so it becomes U+FFFD (�) when it's read, and every later request has that mark. pi keeps the half and takes it
+  out before it sends a request.
+
+- 2027-01-01 · `packages/serum/settings.blood`: **the user's `settings.json`**, from pi's `core/settings-manager.ts` and
+  `core/settings-schema.ts`. So far `defaultTools`, `compaction`, `branchSummary` and `retry`, with pi's names and defaults.
+  `serum/test_data/pi_settings.jsonl` has what pi makes of 21 files. `codemode.mode` and `codemode.inlineBudget` came the
+  same day. Different on purpose:
+  - A setting that makes no sense is named when a conversation opens, and the usual value holds. pi doesn't check most of
+    them, and a wrong token count makes its compaction fail each time. `"defaultTools": "read"` turns every tool off there.
+  - pi says what JavaScript's parser says about a broken file. Ours only says that it isn't valid JSON.
+  Not here yet: pi's other settings, its old names, saving, and a project's own file. That one has to wait until Serum
+  asks whether a project is trusted.
+
+- 2027-01-01 · `packages/serum/settings.blood`, **the start of a conversation**: `defaultProvider`, `defaultModel`,
+  `defaultThinkingLevel`, `modelThinkingLevels`, `sessionDir`, `shellPath`, `shellCommandPrefix` and `images`, from pi's
+  `core/model-resolver.ts` (`findInitialModel`), `core/sdk.ts` and `core/agent-session.ts`.
+  `serum/test_data/pi_settings_start.jsonl` has what pi makes of 17 files. Different on purpose:
+  - `LITELLM_MODEL` goes before `defaultModel`, as the environment does for `sessionDir`.
+  - A default model that isn't there, or has no key, is said before another one answers. pi takes the other one silently.
+  - One of `defaultProvider` and `defaultModel` without the other is said too. pi ignores it.
+  - `defaultThinkingLevel` only holds for models that are known to think. A gateway often doesn't say.
+  - `images.blockImages` also holds for a request that an extension wrote itself in `before_provider_request`. pi 1.12.0
+    sends such a picture. What tools take and what the model gave them is left alone.
+
+- 2027-01-01 · `packages/serum/settings.blood`, **waiting messages and the tree**: `steeringMode`, `followUpMode`,
+  `treeFilterMode`, and `queueMode`, the old name of the first. `serum/test_data/pi_settings_queues.jsonl` has what pi makes
+  of 13 files. `enableSkillCommands` is read, and nothing uses it until commands are suggested as you type. Different on
+  purpose: a value that isn't one of the words is named, and the usual one holds. pi doesn't check it.
+    sends such a picture. What tools take and what the model gave them is left alone. In a tool result for Gemini, whose
+    `parts` only take media, the text goes into `response`. A request with a screenshot for OpenAI's computer tool isn't sent.
+
+- 2027-01-01 · `packages/ai/patience.blood`: **slow and busy providers**, from pi's `utils/provider-retry.ts`, with the
+  settings `httpIdleTimeoutMs` and `retry.provider`, and `retry.maxDelayMs`, the old name of its limit.
+  `serum/test_data/pi_settings_patience.jsonl` has what pi makes of 15 files. An answer may now be silent for five minutes,
+  as in pi, and no longer for one. Different on purpose:
+  - Retries hold for every provider. pi never asks Mistral again, and leaves Bedrock to the SDK of AWS, which has a
+    policy of its own.
+  - A time that makes no sense is named, and the usual one holds. pi ends with an error.
+  `packages/ai/wire.blood` shortens what a provider says about a refusal as pi's `utils/error-body.ts` does.
+
+- 2027-01-01 · `Settings.save` in `packages/serum/settings.blood` and the RPC commands `set_steering_mode` and
+  `set_follow_up_mode`: **one setting is saved**, from pi's `core/settings-manager.ts` (`persistScopedSettings`). Under a lock,
+  on top of what the file says by then. `packages/mcp/json_file.blood` writes it, like the keys and logins. Different on purpose:
+  - A mode that doesn't exist is an error. pi reports success and writes it to the file.
+  - When the file can't be written, or isn't valid JSON, that is said on stderr. pi reports success and doesn't say so. In both
+    the mode holds until the program ends, and the file stays as it is.
+  - Nothing else in the file changes. pi also turns old names into new ones then (`queueMode`). Serum reads both.
+
+- 2027-01-01 · `ThinkingBudgets` in `packages/ai/compat.blood` and the setting `thinkingBudgets`: **how many tokens a model may
+  think with**, from pi's `api/simple-options.ts` and `getGoogleBudget`. `ai/test_data/pi_budgets.jsonl` has 370 requests of
+  pi's. As in pi, a summary doesn't use them. Different on purpose: a number that isn't whole, or is below 0, is named and
+  doesn't count. pi sends it, and only Gemini knows what -1 means.
+
+- 2027-01-01 · `packages/serum/model_scope.blood`, `--models` and `enabledModels`: **the models to choose between**, from pi's
+  `resolveModelScopeFromModels`. `packages/serum/glob.blood` does what pi has `minimatch` for, with `nocase`. Out of 114,433
+  random pairs, 43 came out differently: broken patterns such as `*(`, texts that are only a slash, and a few like `***/x`. Serum has
+  one rule more: `LITELLM_MODEL` counts as the saved model. So with `enabledModels` it's used if it is one of them.
+- 2027-01-01 · `packages/serum/model_switch.blood`: **another model or level for an open conversation**, from pi's
+  `setModel`, `cycleModel`, `setThinkingLevel` and `cycleThinkingLevel`, and the six RPC commands on top of them. The
+  answers are pi's, word for word, but for prices (`1.0` where pi writes `1`). Different on purpose: a level that doesn't
+  exist is an error, where pi takes any text and turns thinking off. A command without `modelId` says so, where pi looks for
+  a model called `undefined`. With a gateway and no model, pi opens a conversation without one. Here `get_available_models`
+  and `set_model` work before there is a conversation, and `cycle_model` says that no model was given.
+- 2027-01-01 · `packages/serum/run_key.blood`, `--api-key`: **a key for one run**, from pi's `RuntimeCredentials`. As in pi
+  it goes before every other key, is never saved and doesn't choose between providers. Different on purpose: `LITELLM_MODEL`
+  counts as a model that was named, and with `--api-base` the key is the gateway's. When the gateway has an address and no
+  key, and the model's name starts with another provider's, Serum asks which one is meant. When `--model deepseek/x` names
+  a model that only OpenRouter has, under that whole name, pi gives OpenRouter the key. Serum stops and says so.
+  Until now the gateway got the key whatever model was named.
+- 2027-01-01 · `packages/serum/talk_args.blood`: **the same options for `serum run`, `serum chat` and `serum rpc`**, from
+  pi's `cli/args.ts`. In pi they're one command, and here they're three that share their options. As in pi, what you give
+  the chat also holds for the next session you open in it, apart from the options that choose or name a session. RPC loads
+  extensions once, before it reads the first command, and a file that can't be loaded ends it with exit code 1.
+  - Different: in pi, RPC without a model ends at once. Serum goes on and answers with why, so a program can choose one
+    with `set_model`. Whose the `--api-key` is, the command line says, and a model chosen later doesn't change it.
+- 2027-01-01 · `SaidKeys` in `packages/serum/stored_keys.blood`, a saved key that is a command: **it runs once**, from pi's
+  `resolve-config-value.ts`. One in `models.json` still runs for every request, as in pi. Two things are different on
+  purpose: pi keeps the key as long as the program runs, and Serum as long as the conversation is open. And pi also
+  remembers that a command failed, so a locked password manager stays locked until pi is started again. Serum tries again.
+- 2027-01-01 · `packages/serum/codemode_wait.blood` and `registerPendingNamespace` in `packages/extensions/runtime.blood`:
+  **namespaces that an extension still fills**, from pi's `loader.ts` and `createPendingCalls` in
+  `extensions/codemode/execute.ts`. They wait the same way as servers that are still starting, and a script gets pi's words
+  when none comes. Eleven conversations give the same results as pi's. Only the order of some updates differs: pi sends
+  one before a call waits under the name that the script wrote, and Serum under the real one if it knows it by then.
+- 2027-01-01 · `packages/sessions/totals.blood` and `appendUsage` in `packages/extensions/runtime.blood`: **what a session
+  used**, from pi's `getSessionStats`, `getContextUsage`, `usage-totals.ts` and `computeCacheWaste`.
+  `sessions/test_data/pi_totals.jsonl` has 70 sessions put together at random and what pi 1.12.0 counts for them. 180 more
+  came out the same. The notices about a single cache miss (`collectCacheMisses`, with how long it was idle) aren't there yet.
+- 2027-01-01 · `Fetch.Until` in `packages/ai/fetch.blood`: **Ctrl+C stops loading the model list**, from `fetchWithRetry` in
+  pi's `utils/management-http.ts`. As there, stopping ends the request and its retries, and a try that takes too long
+  only ends that one.
+- 2027-01-01, the tools for resources of MCP servers: `packages/mcp/resources.blood` and `fleet.blood`, from pi's
+  `extensions/mcp/resources.ts` and `runtime.ts`. Adapted from pi-blood's `mcp_resources.blood` at `29ad5c4`. In pi 1.12.0
+  and here, 17 calls to the same server answered with the same text, and the three tools have the same definitions.
+  - Different: what only reads is asked once more after a lost connection too. In pi that's after HTTP 408, 429 and 5xx
+    except 501. Here an entry of a list can't name another server than the one that sent it.
+- 2027-01-01, arguments of MCP tools that go into headers, too: `packages/mcp/marks.blood`, from pi's
+  `mcp/src/protocol/http-headers.ts`. 600 random schemas gave the same as pi's function.
+  - Different: pi lists the tools again and repeats a call after a header mismatch also when the server is a program.
+    Programs get no headers, so Serum does that only at an address.
+- 2027-01-01 · `packages/ai/{media,decisions,pictures,media_list}.blood` and `packages/serum/media_models.blood`: **decision and
+  image models**, from pi's `api/{system-one-shared,typesafe-system-one,cloudflare-workers-ai-system-one,openai-decisions,
+  pi-decision,openrouter-images,openrouter-chat-images,pi-image}.ts`, `core/provider-composer.ts` and `core/model-runtime.ts`.
+  Written after pi-blood's `classify.blood` and `openrouter_images.blood` at `29ad5c4`. The list is pi 1.12.0's own.
+  500 calls send the same as real pi and make the same of the answer (`ai/test_data/pi_media.jsonl`), and 400 `models.json`
+  files put together at random give the same models and requests (`serum/test_data/pi_media_files.jsonl`).
+  - Different: a provider with a mistake in `models.json` is left out whole, as for chat models. pi still sends its headers.
+  - Different: the account in Cloudflare's address is filled in for any API. pi does it only for the one it expects there.
+  - Not here: Radius and GitHub Copilot, as Serum has neither provider, and newer lists from pi's server.
+- 2027-01-01 · `packages/serum/script_models.blood` and its part of `codemode.blood`: **`models` in scripts**, from pi's
+  `extensions/codemode/execute.ts`. Written after pi-blood's `codemode_models.blood` at `29ad5c4`. The same seven scripts ran in
+  real pi 1.12.0 and here: lists, 52 mistakes, results, requests, rows, costs and notes came out alike.
+  - Different: chat models are listed only for providers with a key, as Serum asks nobody else for theirs.
+  - Different: why a provider has no key is told in Serum's words, as it is for chat models.
+  - Different: `SERUM_CODEMODE_MAX_WORKERS` instead of `PI_CODEMODE_MAX_WORKERS`.
+  - Different: with `images.blockImages` on, a call with pictures ends in an error. pi 1.12.0 sends them all the same.
+- 2027-01-01, tools that a server changes while a conversation is open: `packages/mcp/follow.blood`, from `watchToolChanges`
+  in pi's `extensions/mcp/runtime.ts` and the GET stream of `mcp/src/transports/streamable-http.ts`. Eight kinds of server
+  did the same with pi 1.12.0 and here: a program, a stream that stays, ends or isn't there, and a subscription that
+  stays, ends, is declined or can't be had.
+  - Different: when listing the tools again fails, pi shows it with the server's state. Serum keeps the old tools, and
+    the reason goes to the server's log.
+- 2027-01-01, the login of a model provider for an MCP server (`auth.provider`): `packages/serum/mcp_provider_key.blood`,
+  from `runtime.ts` and `cli.ts` in pi's `extensions/mcp`. Nine ways to have a key, or not to have one, sent the same
+  headers with pi 1.12.0 and here, also when the key changed between two calls.
+  - Different: when the server turns the key down, serum names `serum auth login <provider>`. Pi names `/login`, which
+    the chat here doesn't have yet.
+- 2027-01-01, `serum mcp add` and `remove`: `packages/serum/mcp_add.blood` and `JsonFile.set_within`, from `cli.ts` and
+  `config.ts` in pi's `extensions/mcp`. Forty command lines and files wrote the same bytes with pi 1.12.0 and here,
+  tabs included, apart from these differences:
+  - A new `mcp.json` can be read by its owner only, since a header may hold a key. One that was there keeps its mode.
+  - A name that clashes with another one (`a-b` and `a_b`) is refused. Pi writes it and complains when it reads the file.
+  - An empty file counts as one without servers. Pi stops at it.
+  - `--env` and `--header` without a name aren't shown again when they're wrong, as they may hold a key.
+  - `-l` for the project's file isn't there yet: serum doesn't read that file.
+- 2027-01-01, judging with a llama.cpp server: `packages/ai/llama_decisions.blood`, from pi's `api/llama-cpp-classify.ts`
+  with much of it taken from pi-blood's `src/classify_llama.blood` (29ad5c4, MIT), and `LlamaModel.as_judge` in
+  `packages/serum/llama.blood`, from `toPiClassifierModel` in pi's `extensions/llama/provider.ts`. 170 calls recorded from
+  real pi 1.12.0 are in `test_data/pi_llama_decisions.jsonl`. Different on purpose:
+  - A model that was found on one server isn't asked once `LLAMA_BASE_URL` or `models.json` names another one. The key
+    would go to the old address.
+  - The tokens of the labels are remembered for one run of serum, not in a global.
+  Extensions can set a `temperature`. Scripts can't, as in pi.
+- 2027-01-01, the log of MCP servers: `packages/mcp/log.blood`, from `log.ts` in pi's `extensions/mcp`. The lines are the
+  same, apart from these differences:
+  - Serum adds lines of its own, from a logger called `serum`: why a server couldn't connect, a tool it had to leave out,
+    a list of tools it couldn't get again, a message that was too long.
+  - Control characters are spelled out (`\x1b`), so that looking at the log doesn't change the terminal.
+  - Only its owner can read the file. One that others could read is closed to them before anything is added.
+  - One Serum at a time moves the file, so that two can't lose what was in it. pi looks once more before it moves it, without a lock.
+- 2027-01-01, the long cache (`SERUM_CACHE_RETENTION`), `promptCacheKeyMode`, `supportsLongCacheRetention`,
+  `supportsExplicitPromptCacheMode`, `openRouterRouting`, `vercelGatewayRouting` and `vllmPriority`: from the five APIs in
+  pi's `packages/ai/src/api` that have them. 165 requests made by pi's own code are in `test_data/pi_cache.jsonl`, and the
+  916 models that pi 1.12.0 and Serum both list have the same settings.
+  - The variable has Serum's name. `PI_CACHE_RETENTION` isn't read.
+  - Different: a request that nothing follows, such as the one for a summary, never names its session. Pi names it to Azure.
+- 2027-01-01, `packages/ai/strict.blood`: **strict tools**, from pi's `packages/ai/src/api/constrained-sampling.ts` and
+  `strict-tool-rejections.ts`, for all six APIs that have them. 1392 tools as pi's own code sends them are in
+  `test_data/pi_strict.jsonl`. Beside real pi 1.12.0 against one server: the same requests, the same fallback when Claude refuses,
+  and the same note on the reply (`diagnostics`).
+  - Pi remembers the sessions that go without in a list for the whole program. Here an open conversation knows its own.
+- 2027-01-01 · `packages/ai/*.blood`, **tool choice** (`RequestOptions.tool_choice`, pi's `toolChoice`), at `65caf26a5a`. An extension
+  gives it as the model's API has it, and each provider passes it on as pi does: Gemini turns it into a mode, Bedrock gets no tools for
+  `none`, Claude gets a word as `{ type }`. `packages/ai/test_data/pi_tool_choice.jsonl` has what pi's own code sent for 192 cases.
+  - Different: `null` counts as no choice for every provider. pi passes `null` and `""` on to OpenAI's Responses API.
+  - Different: what Mistral has no name for goes out as it is, and Mistral can say so. pi throws on it.
+- 2027-01-01, `packages/ai/grammar.blood`: **tools with a grammar**, from pi's `constrained-sampling.ts`, `openai-responses-shared.ts`
+  and `openai-completions.ts`, and the grammar of `codemode` from `packages/codemode/src/source.ts`. Requests, events and replies of
+  6700 conversations are those of pi's own code. 300 of them are in `test_data/pi_grammar.jsonl`.
+  - Different: an earlier call that lacks the one argument, such as one of another model's that went wrong, is sent as what it
+    had. Pi refuses every further request of that conversation.
+  - Different: `supportsLongCacheRetention: false` holds on Bedrock too. Pi only has it for the other APIs, and asks for the hour.
+- 2027-01-01 · `packages/serum/extension_models.blood` and `ctx.modelRegistry` in `packages/extensions/runtime.blood`: **models
+  for extensions**, from pi's `core/model-registry.ts` and `core/model-runtime.ts`. The extension `judges.ts` ran in real pi 1.12.0
+  and here: lists, keys, results, stream events and requests came out alike.
+  - Different: an extension names a model, and Serum asks the one it knows by that name. A changed `baseUrl` is ignored.
+  - Different: options that Serum doesn't have (`headers`, `apiKey`, `onPayload`, `toolChoice`, …) end the call with an error.
+  - Different: `complete()` and `stream()` send the model's own limit for a reply when there's no `maxTokens`, as `streamSimple()`
+    does in pi.
+  - Different: with `images.blockImages` on, pictures stay out of these calls. pi 1.12.0 sends them.
+  - Different: `partial` of a stream has no `thinkingSignature`. The finished message does.
+  - Different: `getProviderAuth` has no `source`, and gives nothing for a provider without a key, where pi throws.
+    `getApiKeyAndHeaders` always names the address as well.
+  - Not there yet: `getProvider`, `isUsingOAuth` and the calls for deferred replies. `getProviderAuthStatus` says
+    only whether there's a key.
+- 2027-01-01 · `packages/serum/extension_providers.blood`, and `registerProvider` and `unregisterProvider` in
+  `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
+  `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
+  before and after a change went to the same places with the same keys and headers.
+  - Not there yet: a complete `Provider`, `oauth`, `streamSimple`, `refreshModels`, `images` and `classifiers`. Serum says so and
+    changes nothing.
+  - Different: `apiKey: ""` is no key, as in `models.json`. pi sends such requests without one.
+  - Different: a provider that loses its key stops being available at once. pi offers its models until it next looks.
+  - Different: `getAll()` leaves out the built-in providers without a key. Those of `models.json` and extensions are in it.
+  - Different: `--model` with a provider whose key isn't set says "not found", where pi says "No API key found".
+  - Different: `litellm` can't be registered, as in `models.json`. An unknown `api` is an error at once, where pi fails later.
+  - Serum ties a saved key to an address. One that an extension gives counts as agreed to: its code can read the key anyway.
+- 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
+  `core/extensions/loader.ts`. Two extensions that talk to each other did the same in real pi 1.12.0 and here.
+  - Different: `getSettings()` has the file as it's written. pi puts old names into their new form.
+  - Different: an error from a listener that comes late, from something said while loading, is shown. pi drops it.
+- 2027-01-01, `packages/ai/responses.blood` and `gpt.blood`: **what changes in a conversation, told to OpenAI in its place**, from
+  pi's `openai-responses-shared.ts`, `openai-responses.ts` and `catalog/families/openai.ts`: later system messages,
+  `additional_tools`, tools as if searched for, and `configuration_update` for the thinking level. The requests of 5400
+  conversations are those of pi's own code. 300 of them are in `test_data/pi_later_changes.jsonl`.
+- 2027-01-01 · `pi.registerMcpServer()`, `unregisterMcpServer()` and `getMcpServers()` in `packages/extensions/runtime.blood`, and
+  `Fleet.change` in `packages/mcp/fleet.blood`, from pi's `core/mcp-servers.ts`, `core/extensions/loader.ts` and
+  `extensions/mcp/index.ts`. Two extensions that bring, swap and take back servers did the same in real pi 1.12.0 and
+  here, with the same words for 37 wrong entries.
+  - Different: what an extension registers counts at once, also while it loads. So it sees its own servers, and a clash
+    (`a-b` and `a_b`) in one extension is refused. pi takes them in when the extension has loaded, and has both then.
+  - Different: with `--no-mcp` the user hears about each server when the first prompt goes out. pi reports an error.
+  - Different: while a tool of an extension runs, `pi.getAllTools()` doesn't have the tools of a server that came meanwhile.
+    They're there when it's done. pi has them at once.
+  - Not there yet: `/mcp` in the chat, where pi shows which servers `mcp.json` overrides. `clientRegistration: "cimd"`.
+- 2027-01-01 · `packages/extensions/exports.blood`, what extensions import from pi's package without a screen or a session, from pi's
+  `core/tools/truncate.ts`, `core/messages.ts`, `core/compaction/`, `core/event-bus.ts`, `core/source-info.ts` and `config.ts` at
+  `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
+  - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
+  - Not there yet: `withFileMutationQueue`, `parseFrontmatter`, everything that makes tools, and everything for the screen.
+- 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
+  `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The
+  sign-in page has the same parameters in both programs, but for the name of the program.
+  - Different: a later sign-in uses the client that OpenAI made for the first one, and another account is refused until the old login is
+    forgotten. The ID token is checked: its signature, by the keys that OpenAI publishes, who it's from and for, its end and its
+    nonce. OpenAI's documentation asks for both, pi does neither.
+  - Different: what a plan doesn't take is left out of a request at the very end. pi leaves out some of it, and then a model's
+    `samplingParams` can put it back. `store` and `stream` stay as OpenAI wants them, the prompt is always from the `developer`, and
+    later tools never come by way of a search. Tools are in `additional_tools`, or else in one namespace, `serum`. OpenAI's
+    documentation asks for that, and pi sends them bare.
+  - Different: when port 1455 is taken, another one is used.
+  - Different: the login is read, and renewed if need be, just before each request is sent. Until then there is only a mark in
+    its place, and the login never goes anywhere but to `https://api.openai.com`. An extension that looks at the headers sees the mark. One
+    that asks for the key gets the real one.
+- 2027-01-01 · the same file, **what the model sees of a conversation and how many tokens that is**, from pi's
+  `buildContextEntries`, `buildSessionProjection` and `buildSessionContext` in `core/session-manager.ts` and `getContextUsage`
+  in `core/agent-session.ts` at `65caf26a5a`. `packages/sessions/test_data/pi_contexts.jsonl` has 60 sessions put together at
+  random and what pi 1.12.0 makes of each. extensions get the same from it, and `Session.context_tokens` the same size.
+- 2027-01-01 · `packages/extensions/pi_tui.blood`, **pi's own screen components and themes for extensions**: `@earendil-works/pi-tui`
+  1.12.0 and, of pi's package, `Theme`, `getMarkdownTheme`, `highlightCode`, `DynamicBorder`, `BorderedLoader` and what belongs to them.
+  Bundled by `vendor/scripts/bundle_tui.ts` and not edited. `tui.blood` has what the VM lacks: characters as Unicode 17 splits them (the
+  same as Node's `Intl.Segmenter` in 2.6 million texts), words and an `EventEmitter`. It starts when an extension first asks for it.
+  `test_data/pi_tui.txt` is what pi 1.12.0 draws for 399 random cases, and Serum's is the same.
+  - Different: Chinese, Japanese, Thai, Lao, Khmer and Burmese words need a dictionary, so each character counts as one.
+  - Different: colors are always 24-bit, the theme is pi's `dark`, and the terminal shows no pictures.
+  - Not there yet: pi's `CustomEditor` and its other components.
+- 2027-01-01 · `packages/extensions/drawing.blood`, **rows of the chat that extensions draw**, from pi's `ToolExecutionComponent`,
+  `CustomMessageComponent`, `CustomEntryComponent` in `modes/interactive/components/` and `resolveToolRenderers` in
+  `core/extensions/runner.ts` at `65caf26a5a`: `renderCall`, `renderResult`, `renderShell`, `pi.registerToolRenderer()`,
+  `registerMessageRenderer()` and `registerEntryRenderer()`. The same extension gives the same rows in pi 1.12.0.
+  - Different: a component that fails while it's drawn is left out, and Serum draws that part. pi ends.
+  - Different: for a built-in tool, `next()` in `registerToolRenderer` has nothing. pi has its own renderers there.
+  - Not there yet: the chat doesn't ask for these rows, `keyHint` names pi's keys, and `ctx.ui.theme` has no colors.
+- 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
+  where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
+  `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
+  Which models take it is the same for all 459 that pi lists for this API, GitHub Copilot aside. Different from pi: a model of
+  your own with `supportsMidConvoEffort` but without `forceAdaptiveThinking` thinks as hard as you chose. pi asks for `high`.
+- 2027-01-01 · `packages/ai/claude.blood` and `anthropic.blood`, **another Claude model answers when one refuses** (`fallbacks`), from pi's
+  `api/anthropic-messages.ts` and `catalog/providers/anthropic.ts` at `65caf26a5a`. 180 requests and replies are pi's, with the price of
+  the model that answered. Anthropic's own list has it for the two models that pi has it for.
+  - Anthropic's documentation allows more pairs by now, such as Opus 5.5 to Opus 5. Serum has pi's.
+  - As in pi, a reply in which another model takes over after the first words is an error.
+- 2027-01-01 · `packages/ai/threads.blood`, **a conversation with Claude goes on in its thread** (`supportsMessageThreads`), from
+  `prepareThreadRequest`, `sendThreadRequest` and `recordThreadReply` in pi's `api/anthropic-messages.ts` at `65caf26a5a`.
+  `packages/ai/test_data/pi_claude_threads.jsonl` has 48 sessions, picked from 400 at random that all matched: what pi's code sends,
+  sends again when Anthropic refuses, and notes on the reply. The conversation keeps its place, not the library, so a program that
+  uses `serum.ai` hands `AssistantMessage.thread` to its next request. It isn't saved.
+  - An argument such as `1.50` stays as the model wrote it. pi's turns into `1.5`.
+- 2027-01-01 · `packages/serum/leaving.blood`, **extensions hear of moves in the tree**: `session_before_tree` and `session_tree`, from pi's
+  `navigateTree` in `core/agent-session.ts` and `collectEntriesForBranchSummary` in `core/compaction/branch-summarization.ts` at
+  `65caf26a5a`. Twelve moves (without a summary, with the model's, with an extension's, to the first question, cancelled, with a
+  handler that throws, with other instructions, with labels) told an extension the same in pi 1.12.0 and Serum, left the same
+  conversation and asked the model the same.
+  - Not there yet: a reply that `session_tree` asks for starts with your next prompt, and `ctx.navigateTree()`.
+- 2027-01-01 · `packages/extensions/runtime.blood`, **the system prompt outside of `before_agent_start`**, from pi's
+  `getSystemPrompt`, `getSystemPromptOptions` and `_baseSystemPromptOptions` in `core/agent-session.ts` at `65caf26a5a`: the
+  prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
+  that changes, one that is replaced and one whose tools change, and after a command changed its parts.
+  - Different: the parts don't list `powershell`, which Serum doesn't have, and they name `SERUM_*` variables.
+- 2027-01-01 · `packages/extensions/runtime.blood`, **whether a run goes on, and how an extension stops it or ends the program** (`isIdle`,
+  `abort`, `hasPendingMessages`, `shutdown` and `scopedModels` of `ctx`, `pi.sendUserMessage` during a run), from pi's
+  `core/agent-session.ts`, `modes/interactive/interactive-mode.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0
+  at every event of a run with a tool, stopped at seven of them; while it waits to try again; for a compaction and a move in the tree;
+  for a request before it's sent, a summary's too; and for ending `rpc` at once, later, after the answer and with a prompt that waits.
+  - As in pi, when a message of an extension starts another run after this one, that one's reply decides how `serum run` ends.
+  - Different: a stopped run ends with "Request was aborted", pi's with "This operation was aborted". It was that way before.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **an extension has the conversation summed up**
+  (`ctx.compact`), from pi's `compact` in `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 over RPC in 14 cases: what the
+  extension hears and in which order, the entries of the session and the number of requests. In a command that waits for it, one that
+  doesn't, without options, with an `onComplete` that throws or that sends a prompt, stopped, and at six points of a run.
+  - Different: of two that are asked for at once, the first is done and the second hears "Already compacted". In pi the first fails with
+    "Cannot read properties of undefined (reading 'signal')".
+  - Different: `serum run` finishes the summary before it ends or takes the next prompt. `pi -p` cancels it at the end.
+  - Different: outside of a command, a handler that waits for the summary is given up with an error, and hears of it afterwards.
+  - Not there yet: one that a timer asks for while nothing goes on is done before the next prompt.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/model_switch.blood`, **extensions change the model and how much it
+  thinks** (`pi.setModel`, `pi.setThinkingLevel`), from pi's `setModel` and `setThinkingLevel` in `core/agent-session.ts` at
+  `65caf26a5a`. Compared with pi 1.12.0 in a command and at five events of a run with a tool, and with `--mode json`: to a model that
+  thinks, one that doesn't, one without a key and one of another provider with its own level in the settings. What the
+  extension hears and when, the entries of the session, the system prompts and the requests agree.
+  - Different: a model that Serum doesn't know is refused with an error. pi takes any object that looks like one.
+  - Different: image limits and the options of `tools` stay those of the model that a run began with, until the next prompt.
+  - Not there yet: `abort()` in a chat leaves waiting messages where they are, and pi puts them back into the prompt.
+    `pi.sendUserMessage` outside of a command and a run, with pictures, or with `expandPromptTemplates` during a run.
+- 2027-01-01 · `packages/ai/responses.blood`, **the namespace of a tool call** (`AssistantContent.ToolCall.family`, `namespace` in a saved
+  session), from pi's `packages/ai/src/api/openai-responses-shared.ts` at `65caf26a5a`. It goes back to the model that made the call and to
+  no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
+  - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
+    the first event.

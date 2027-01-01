@@ -1,0 +1,410 @@
+/// Tests for the llama.cpp provider (pi `coding-agent/test/llama-extension.test.ts` and `llama-model-kind.test.ts`).
+namespace serum
+
+/// Answers by path, and 404 for any other. `asked` gets each request.
+layer serum.ai.Fetch.Router(answers: Vec<(str, u16, str)>, asked: std.sync.Channel<serum.ai.FetchRequest>): serum.ai.Fetch {
+    fn get(request: serum.ai.FetchRequest, cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        let _ = cancel
+        let _ = asked.try_send(request.clone())
+        for (path, status, body) in answers {
+            if request.url.ends_with(path) {
+                return if status == 0 { serum.ai.Fetched { failure: .Some(body.clone()) } } else { serum.ai.Fetched { status, body: body.clone() } }
+            }
+        }
+        // A router says something about each of its models.
+        if request.url.contains("autoload=false") { serum.ai.Fetched { status: 200, body: "{}" } } else { serum.ai.Fetched { status: 404 } }
+    }
+}
+
+const BOX: str = "http://192.168.1.9:9931"
+/// Qwen's template knows these levels.
+const GRADED_PROPS: str = r#"{"chat_template":"{% if enable_thinking %}{{ reasoning_effort }}{% endif %}","chat_template_caps":{"reasoning_effort_levels":["low","medium","xhigh"]}}"#
+
+fn box_env(more: Vec<(str, str)> = []) -> std.sys.EnvMap fails { std.Malformed } {
+    let vars: Vec<(str, str)> = [("HOME", "/home/me"), ("LLAMA_BASE_URL", "$BOX/v1/")]
+    for pair in more {
+        vars.push(pair.clone())
+    }
+    std.sys.EnvMap.from(vars)?
+}
+
+/// The catalog when the router gives `answers`, and the paths that were asked for.
+fn ask_box(answers: Vec<(str, u16, str)>, refresh: Refresh = Refresh.WhenOld, file: ModelsFile = ModelsFile {}) -> (Catalog, Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.test.Asserts } {
+    let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+    let catalog = provide { serum.ai.Fetch.Router(answers, asked) } { load_llama(refresh, file) }
+    let paths: Vec<str> = []
+    for request in std.sync.Channel.into_vec(move asked) {
+        assert request.allow_http && request.allow_private_ips && request.url.starts_with(BOX)
+        paths.push("${request.url[BOX.len()..]} ${request.api_key}")
+    }
+    (catalog ?? Catalog { provider: "nobody" }, paths)
+}
+
+fn rows(catalog: Catalog) -> Vec<str> {
+    catalog.models.map { model => "${model.id} ${model.rank} ${model.label ?? "-"}" }
+}
+
+fn levels_of(model: serum.ai.Model) -> str {
+    std.text.join(model.thinking_level_map.map { entry => "${entry.level}=${entry.word ?? "-"}" }, " ")
+}
+
+test "an address is a server's, with or without what the API adds" {
+    for (given, want) in [("http://127.0.0.1:9931/v1/", "http://127.0.0.1:9931"), (" https://example.com/prefix/v1 ", "https://example.com/prefix"), ("http://h:1//?a=1#b", "http://h:1"), ("HTTP://h", "HTTP://h")].to_vec() {
+        std.test.assert_eq_str(given, llama_address(given) ?? "none", want)
+    }
+    for given in ["", "file:///tmp/llama", "127.0.0.1:9931", "llama"] {
+        assert llama_address(given).is_none()
+    }
+}
+
+test "nobody is asked until an address is given, and a strange one is named" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["LLAMA_API_KEY"])?) } {
+        let (none, asked) = ask_box([])
+        assert none.provider == "nobody" && asked.is_empty()
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(key_for(["LLAMA_BASE_URL"])?) } {
+        let (strange, asked) = ask_box([])
+        assert strange.models.is_empty() && asked.is_empty() && strange.failure == .Some("LLAMA_BASE_URL has to start with http:// or https://")
+    }
+}
+
+test "models that run come first, and each says where it's from" {
+    provide { std.sys.Host } {
+        let router = std.sys.Fs.read_text("packages/serum/test_data/pi_llama_router.json")?
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env([("LLAMA_API_KEY", "k")])?) } {
+            let (all, asked) = ask_box([("/models", 200, router.clone()), ("/props", 200, r#"{"models_autoload":true}"#)])
+            assert all.live && all.failure.is_none()
+            assert rows(all) == [
+                "gemma-3-12b 0 preset",
+                "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M 1 hf cache",
+                "my-finetune 0 models-dir",
+                "qwen3.8-27b 0 preset",
+                "ggml-org/gemma-3-12b-it-GGUF:Q4_K_M 2 hf cache · same repo as gemma-3-12b",
+                "ggml-org/gemma-3-12b-it-GGUF:Q8_0 2 hf cache · same repo as gemma-3-12b",
+                "unsloth/Qwen3.8-27B-GGUF:Q4_K_M 2 hf cache · same repo as qwen3.8-27b",
+                "z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M 3 hf cache · draft for qwen3.8-27b",
+            ].to_vec()
+            // Only those that run are asked about themselves: asking another would load it.
+            assert asked == ["/models k", "/props k", "/props?model=gemma-3-12b&autoload=false k", "/props?model=bartowski%2FLlama-3.2-3B-Instruct-GGUF%3AQ4_K_M&autoload=false k"].to_vec()
+
+            // Without that the router only serves what runs. The preset that isn't shown still names its draft.
+            let draft = r#""id":"z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M","source":"cache","status":{"value":"#
+            let packed = json_of(router).encode()
+            assert packed.contains("$draft\"unloaded\"")
+            for (status, said) in [(200u16, r#"{"models_autoload":false}"#), (500u16, "")].to_vec() {
+                let (few, _) = ask_box([("/models", 200, packed.replace("$draft\"unloaded\"", "$draft\"loaded\"")), ("/props", status, said.clone())])
+                assert rows(few) == ["gemma-3-12b 0 preset", "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M 1 hf cache", "z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M 3 hf cache · draft for qwen3.8-27b"].to_vec()
+            }
+        }
+    }
+}
+
+test "a preset that names a tag means only that one" {
+    let catalog = r#"{"data":[{"id":"qwen","source":"preset","status":{"value":"loaded","args":["llama","serve","--hf-repo","Owner/Qwen-GGUF:Q4_K_M"]}},
+        {"id":"owner/qwen-gguf:Q4_K_M","source":"cache","status":{"value":"loaded"}},{"id":"owner/qwen-gguf:Q8_0","source":"cache","status":{"value":"loaded"}},
+        {"id":"owner/qwen-gguf-draft:Q4_K_M","source":"cache","status":{"value":"loaded"}},{"id":"model.gguf","status":{"value":"loaded"}}]}"#
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env()?) } {
+        let (found, _) = ask_box([("/models", 200, catalog)])
+        assert rows(found) == ["model.gguf 0 -", "qwen 0 preset", "owner/qwen-gguf-draft:Q4_K_M 1 hf cache", "owner/qwen-gguf:Q8_0 1 hf cache", "owner/qwen-gguf:Q4_K_M 2 hf cache · same repo as qwen"].to_vec()
+    }
+}
+
+test "what a model can take comes from the router" {
+    let catalog = r#"{"data":[{"id":"a","status":{"value":"loaded","args":["x","--ctx-size","5"]},"architecture":{"input_modalities":["text","image"]},"meta":{"n_ctx":65536,"n_ctx_train":131072}},
+        {"id":"b","status":{"value":"unloaded","args":["x","-c","16384"]},"context_length":32768},{"id":"c","status":{"value":"unloaded"},"context_length":32768},{"id":"d","status":{"value":"sleeping"}},
+        {"id":"e","status":{"value":"loading"}},{"id":"f","status":{"value":"unloaded","failed":true}},{"id":"g","status":{"value":"downloading"}},
+        {"id":"h","status":{"value":"loaded"},"architecture":{"output_modalities":["decisions"]}},{"id":"i","status":{"value":"loaded"},"architecture":{"output_modalities":["text","decisions"]}}]}"#
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env()?) } {
+        let (found, _) = ask_box([("/models", 200, catalog), ("/props", 200, r#"{"models_autoload":true}"#)])
+        let seen = found.models.map { model => "${model.id} ${model.context_window ?? 0} ${model.abilities.images ?? false}" }
+        assert seen == ["a 65536 true", "d 128000 false", "i 128000 false", "b 16384 false", "c 32768 false"].to_vec()
+        let first = found.models[0]
+        assert first.max_tokens == .Some(65536) && first.base_url == "$BOX/v1" && first.provider == "llama.cpp" && first.cost.input == .Some(0.0)
+        assert first.compat.max_tokens_field == .Some(serum.ai.MaxTokensField.MaxTokens) && first.compat.supports_reasoning_effort == .Some(false)
+    }
+}
+
+test "a model thinks the way its template does" {
+    let cases: Vec<(str, str, serum.ai.ThinkingFormat)> = [
+        (GRADED_PROPS, "minimal=- low=low medium=medium high=- xhigh=xhigh max=-", serum.ai.ThinkingFormat.ChatTemplate),
+        (r#"{"chat_template_caps":{"reasoning_effort_levels":["none","low","high"]}}"#, "off=none minimal=- low=low medium=- high=high xhigh=- max=-", serum.ai.ThinkingFormat.ChatTemplate),
+        (r#"{"chat_template":"{% if enable_thinking %}","chat_template_caps":{"reasoning_effort_levels":["none"]}}"#, "off=off minimal=- low=- medium=medium high=- xhigh=-", serum.ai.ThinkingFormat.QwenChatTemplate),
+    ]
+    for status in ["loaded", "sleeping"] {
+        for (props, want, format) in cases {
+            provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env()?) } {
+                let model = ask_box([("/models", 200, "{\"data\":[{\"id\":\"q\",\"status\":{\"value\":\"$status\"}}]}"), ("autoload=false", 200, props.clone())]).0.models[0]
+                assert model.abilities.reasoning == .Some(true) && model.compat.thinking_format == .Some(format)
+                std.test.assert_eq_str(props, levels_of(model), want)
+            }
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env()?) } {
+        let model = ask_box([("/models", 200, r#"{"data":[{"id":"q","status":{"value":"loaded"}}]}"#), ("autoload=false", 200, r#"{"chat_template":"hi"}"#)]).0.models[0]
+        assert model.abilities.reasoning == .Some(false) && model.thinking_level_map.is_empty()
+    }
+}
+
+test "what a model said while it ran is kept for when it doesn't, and the list for when nobody answers" {
+    let runs = r#"{"data":[{"id":"q","status":{"value":"loaded"},"meta":{"n_ctx":4096}}]}"#
+    let rests = r#"{"data":[{"id":"q","status":{"value":"unloaded"},"context_length":9},{"id":"new","status":{"value":"unloaded"}}]}"#
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env()?) } {
+        let (first, _) = ask_box([("/models", 200, runs.clone()), ("autoload=false", 200, GRADED_PROPS)])
+        let (later, _) = ask_box([("/models", 200, rests.clone()), ("/props", 200, r#"{"models_autoload":true}"#)])
+        assert ids(later) == ["new", "q"] && later.models[0].abilities.reasoning == .Some(false)
+        assert later.models[1].context_window == .Some(4096) && levels_of(later.models[1]) == levels_of(first.models[0])
+        // What it's told to have now goes before what it had.
+        let told = rests.replace("\"unloaded\"},\"context_length\":9", "\"unloaded\",\"args\":[\"-c\",\"99\"]}")
+        assert ask_box([("/models", 200, told), ("/props", 200, r#"{"models_autoload":true}"#)]).0.models[1].context_window == .Some(99)
+        let _ = ask_box([("/models", 200, runs), ("autoload=false", 200, GRADED_PROPS)])
+        let _ = ask_box([("/models", 200, rests), ("/props", 200, r#"{"models_autoload":true}"#)])
+        // Nothing is asked offline, and a server that is off keeps its list.
+        let (offline, asked) = ask_box([], Refresh.Never)
+        assert asked.is_empty() && ids(offline) == ["new", "q"] && offline.failure.is_none()
+        let (off, _) = ask_box([("/models", 0, "connection refused")])
+        assert ids(off) == ["new", "q"] && !off.live && levels_of(off.models[1]) == levels_of(first.models[0])
+        assert off.failure == .Some("Could not reach llama.cpp server at $BOX: connection refused")
+    }
+}
+
+test "half an answer says so and doesn't take the place of a whole one" {
+    let list = r#"{"data":[{"id":"q","status":{"value":"loaded"}},{"id":"rests","status":{"value":"unloaded"}}]}"#
+    let gone = "Could not reach llama.cpp server at $BOX: reset"
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env()?) } {
+        // Nobody knows yet whether `rests` can be used.
+        let (first, _) = ask_box([("/models", 200, list.clone()), ("/props", 0, "reset")])
+        assert ids(first) == ["q"] && first.failure == .Some(gone.clone()) && !first.live && first.refreshed_at.is_none()
+        let (whole, _) = ask_box([("/models", 200, list.clone()), ("/props", 200, r#"{"models_autoload":true}"#), ("autoload=false", 200, GRADED_PROPS)])
+        assert ids(whole) == ["q", "rests"] && whole.live && whole.failure.is_none()
+        let (half, _) = ask_box([("/models", 200, list.clone()), ("/props", 0, "reset")])
+        assert ids(half) == ["q", "rests"] && half.failure == .Some(gone.clone()) && !half.live
+        // An answer that can't be read says no more than none does.
+        for body in ["{\"models_autoload\":tr", "", "null", "[]", "\"on\"", r#"{"models_autoload":"false"}"#, r#"{"models_autoload":null}"#] {
+            let (odd, _) = ask_box([("/models", 200, list.clone()), ("/props", 200, body.clone()), ("autoload=false", 200, GRADED_PROPS)])
+            std.test.assert_msg(ids(odd) == ["q", "rests"] && odd.failure == .Some("llama.cpp returned invalid properties") && !odd.live, body)
+            let (dumb, _) = ask_box([("/models", 200, list.clone()), ("/props", 200, r#"{"models_autoload":true}"#), ("autoload=false", 200, body.clone())])
+            std.test.assert_msg(!dumb.live && levels_of(dumb.models[0]) == levels_of(whole.models[0]), body)
+        }
+        // One model that doesn't answer thinks as it did, and brings back none that the router won't load.
+        let (quiet, _) = ask_box([("/models", 200, list.clone()), ("/props", 200, r#"{"models_autoload":false}"#), ("autoload=false", 0, "reset")])
+        assert ids(quiet) == ["q"] && quiet.failure == .Some(gone) && levels_of(quiet.models[0]) == levels_of(whole.models[0])
+        // The whole list is the one that was kept.
+        assert ids(ask_box([], Refresh.Never).0) == ["q", "rests"]
+        let (shorter, _) = ask_box([("/models", 200, list), ("/props", 200, r#"{"models_autoload":false}"#)])
+        assert ids(shorter) == ["q"] && shorter.failure.is_none() && ids(ask_box([], Refresh.Never).0) == ["q"]
+    }
+}
+
+test "a key only goes to the server it was given for" {
+    let other = "http://10.0.0.5:1"
+    // What the file says, then who is asked with which key, and what goes along with a prompt: Serum's own or the file's.
+    let cases: Vec<(str, str, str, str)> = [
+        (r#"{"apiKey":"file"}"#, BOX.clone(), "file", ""),
+        (r#"{"baseUrl":"http://10.0.0.5:1/v1","apiKey":"file"}"#, other.clone(), "file", ""),
+        (r#"{"baseUrl":"http://10.0.0.5:1/v1"}"#, other.clone(), "", "local"),
+        (r#"{"baseUrl":"http://10.0.0.5:1/v1","apiKey":"!exit 1"}"#, other.clone(), "", ""),
+        (r#"{"baseUrl":"http://192.168.1.9:9931/v1"}"#, BOX.clone(), "env", "env"),
+        (r#"{"modelOverrides":{"q":{"contextWindow":77}}}"#, BOX.clone(), "env", "env"),
+    ]
+    for (settings, server, asked_with, sent) in cases {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env([("LLAMA_API_KEY", "env")])?) } {
+            let file = with_provider("llama.cpp", settings)
+            let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+            let found = provide { serum.ai.Fetch.Router([("/models", 200, r#"{"data":[{"id":"q","status":{"value":"loaded"}}]}"#)], asked) } { load_llama(Refresh.Now, file) } ?? Catalog { provider: "nobody" }
+            for request in std.sync.Channel.into_vec(move asked) {
+                assert request.url.starts_with("$server/") && request.api_key == asked_with
+            }
+            let config = reach(found.models[0], LiteLLMConfig {}, "", file).config
+            std.test.assert_eq_str(settings, "${config.api_base} ${config.api_key}", "$server/v1 $sent")
+            assert config.allow_http && config.allow_private_ips
+        }
+    }
+}
+
+test "an answer that isn't a router's is named" {
+    let cases: Vec<(u16, str, str)> = [
+        (401, r#"{"error":{"message":"Invalid API Key"}}"#, "Invalid API Key"),
+        (502, "oops", "llama.cpp returned HTTP 502"),
+        (200, r#"{"models":[]}"#, "llama.cpp returned an invalid model catalog"),
+        (200, r#"{"data":[{"id":"gpt"}]}"#, "Server is not running in llama.cpp router mode"),
+    ]
+    for (status, body, want) in cases {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env()?) } {
+            let (found, _) = ask_box([("/models", status, body.clone())])
+            assert found.models.is_empty() && found.failure == .Some(want.clone())
+        }
+    }
+}
+
+test "another server's list or another key's isn't shown" {
+    provide { std.sys.MemFs } {
+        for (more, seen) in [([("LLAMA_API_KEY", "one")].to_vec(), 1u64), ([("LLAMA_API_KEY", "one")].to_vec(), 1u64), ([("LLAMA_API_KEY", "two")].to_vec(), 0u64)].to_vec() {
+            provide { std.sys.Clock.Test, std.sys.Env.Fixed(box_env(more)?) } {
+                if !(std.sys.Fs.exists("/home/me/.serum/agent/lists/llama.cpp.json") ?? false) {
+                    let _ = ask_box([("/models", 200, r#"{"data":[{"id":"q","status":{"value":"loaded"}}]}"#)])
+                }
+                assert ask_box([], Refresh.Never).0.models.len() == seen
+            }
+        }
+    }
+}
+
+test "models.json has a say, and the key goes to this server only" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env([("LLAMA_API_KEY", "env"), ("OWN", "mine")])?) } {
+        let list = [("/models", 200u16, r#"{"data":[{"id":"q","status":{"value":"loaded"}}]}"#)].to_vec()
+        let (plain, _) = ask_box(list)
+        let bare = reach(plain.models[0], LiteLLMConfig {}, "", ModelsFile {}).config
+        assert bare.allow_http && bare.allow_private_ips && bare.api_key == "env" && bare.api_base == "$BOX/v1"
+
+        let file = with_provider("llama.cpp", r#"{"apiKey":"$OWN","modelOverrides":{"q":{"contextWindow":77}}}"#)
+        let (changed, asked) = ask_box(list, Refresh.Now, file)
+        assert changed.models[0].context_window == .Some(77) && asked[0] == "/models mine"
+        let own = reach(changed.models[0], LiteLLMConfig {}, "", file).config
+        assert own.allow_http && own.api_key.is_empty() && own.own.key == "$$OWN"
+        // A command isn't run for a list.
+        assert ask_box(list, Refresh.Now, with_provider("llama.cpp", r#"{"apiKey":"!exit 1"}"#)).1[0] == "/models env"
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env()?) } {
+        assert reach(serum.ai.Model { id: "q", provider: "llama.cpp", base_url: "$BOX/v1" }, LiteLLMConfig {}, "", ModelsFile {}).config.api_key == "local"
+    }
+}
+
+test "the server is one provider among the others, whoever describes it" {
+    let own = r#"{"providers":{"llama.cpp":{"baseUrl":"http://10.0.0.5:1/v1","api":"openai-completions","apiKey":"none","models":[{"id":"mine"}]}}}"#
+    for (address, want) in [(BOX.clone(), ["q", "mine"].to_vec()), ("", ["mine"].to_vec())].to_vec() {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("LLAMA_BASE_URL", address.clone())])?) } {
+            std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+            std.sys.write_text("/home/me/.serum/agent/models.json", own)?
+            let asked: std.sync.Channel<serum.ai.FetchRequest> = std.sync.Channel.unbounded()
+            let found = provide { serum.ai.Fetch.Router([("/models", 200, r#"{"data":[{"id":"q","status":{"value":"loaded"}}]}"#)], asked) } { load_catalogs(LiteLLMConfig {}, Refresh.WhenOld) }
+            std.sync.Channel.release(move asked)
+            assert found.len() == 1 && found[0].provider == "llama.cpp" && ids(found[0]) == want
+        }
+    }
+}
+
+/// A chat model, two made to decide, one that does both, and one that doesn't start.
+const JUDGES: str = r#"{"data":[{"id":"qwen","source":"preset","status":{"value":"loaded","args":["x","--ctx-size","16384"]},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},
+    {"id":"openjev","source":"cache","status":{"value":"sleeping"},"architecture":{"input_modalities":["text","image"],"output_modalities":["decisions"]},"meta":{"n_ctx":32768}},
+    {"id":"laya","status":{"value":"unloaded"},"architecture":{"input_modalities":["text"],"output_modalities":["decisions"]},"context_length":8192},
+    {"id":"both","source":"models_dir","status":{"value":"unloaded"},"architecture":{"output_modalities":["text","decisions"]}},
+    {"id":"broken","status":{"value":"unloaded","failed":true},"architecture":{"output_modalities":["decisions"]}}]}"#
+
+/// What real pi makes of them, in its order.
+const PI_JUDGES: str = r#"{"type":"classifier","id":"qwen","name":"qwen","api":"llama-cpp-classify","provider":"llama.cpp","baseUrl":"http://192.168.1.9:9931","input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":16384,"rank":0,"label":"preset"}
+{"type":"classifier","id":"openjev","name":"openjev","api":"typesafe-system-one","provider":"llama.cpp","baseUrl":"http://192.168.1.9:9931/v1","input":["text","image"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":32768,"rank":1,"label":"hf cache","compat":{"imageInput":"images","sendImageOptInHeader":false}}
+{"type":"classifier","id":"both","name":"both","api":"typesafe-system-one","provider":"llama.cpp","baseUrl":"http://192.168.1.9:9931/v1","input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":128000,"rank":0,"label":"models-dir"}
+{"type":"classifier","id":"laya","name":"laya","api":"typesafe-system-one","provider":"llama.cpp","baseUrl":"http://192.168.1.9:9931/v1","input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":8192,"rank":0}"#
+
+/// A router with [`JUDGES`]. A letter is a token, `A` is likelier than `B`, and the models made for it say `b`.
+layer serum.ai.Fetch.JudgeBox(asked: std.sync.Channel<str>): serum.ai.Fetch {
+    fn get(request: serum.ai.FetchRequest, cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        let _ = cancel
+        let _ = asked.try_send("${request.url.replace("http://", "")} ${request.api_key}")
+        let body = json_of(request.json)
+        let path = request.url.split("/")
+        let said = match path[path.len() - 1] {
+            "models" => JUDGES.clone(),
+            "props" => "{\"models_autoload\":true}",
+            "tokenize" => "{\"tokens\":[${std.text.join(std.bytes.of_str(serum.ai.field_text(body, "content") ?? "").map { byte => "$byte" }, ",")}]}",
+            "apply-template" => "{\"prompt\":\"?\"}",
+            "completion" => "{\"completion_probabilities\":[{\"top_logprobs\":[{\"id\":66,\"logprob\":-3},{\"id\":65,\"logprob\":-1}]}]}",
+            "systemone" => r#"{"answers":{"q":{"type":"choice","choice":"b","probabilities":{"a":0.25,"b":0.75},"confidence":0.5}}}"#,
+            _ => "{}",
+        }
+        serum.ai.Fetched { status: if request.allow_http && request.allow_private_ips { 200 } else { 403 }, body: said }
+    }
+}
+
+const PICK: str = r#"{"state":{"n":1},"questions":{"q":{"type":"choice","instructions":"Which?","criteria":{"a":"","b":""}}}}"#
+
+fn told_to(move asked: std.sync.Channel<str>) -> str {
+    std.text.join(std.sync.Channel.into_vec(move asked), "\n")
+}
+
+test "the models of a server are judges too, and those made for it aren't there to talk with" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(box_env([("LLAMA_API_KEY", "k")])?) } {
+        let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        provide { serum.ai.Fetch.JudgeBox(asked) } {
+            for refresh in [Refresh.WhenOld, Refresh.Never] {
+                std.test.assert_eq_str("judges", std.text.join(llama_judges(refresh, ModelsFile {}).map { one => one.entry.encode() }, "\n"), PI_JUDGES)
+                let to_talk = load_llama(Refresh.Never, ModelsFile {}) ?? Catalog {}
+                std.test.assert_eq_str("to talk with", std.text.join(to_talk.models.map { one => one.id.clone() }, " "), "qwen both")
+            }
+        }
+        // A template says nothing about one that can't talk.
+        assert !told_to(move asked).contains("openjev")
+    }
+}
+
+/// Asks `id` twice as a script would, after looking the models up. Gives the answers and the requests.
+fn judged(id: str, vars: Vec<(str, str)>, models: str) -> (str, str) needs { std.sys.Host, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let environment = std.sys.EnvMap.from(vars)?
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    let said = provide { std.sys.MemFs, serum.ai.Fetch.JudgeBox(asked) } {
+        try {
+            std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+            std.sys.write_text("/home/me/.serum/agent/models.json", models)?
+            provide { serum.extensions.Engine.None, serum.ai.Wire.Canned(serum.ai.wire_script_turns([])), Models.Live(LiteLLMConfig {}, serum.extensions.no_extensions(), environment) } {
+                let found = Models.media(true, run.token()).filter { one => one.provider == LLAMA && one.id == id }
+                if found.is_empty() { "not there" } else {
+                    let out: Vec<str> = []
+                    for _ in 0..2 {
+                        let result = Models.ask(found[0], json_of(PICK), serum.ai.MediaOptions {}, run.token())
+                        out.push(result.error ?? serum.ai.field_text(json_of(result.answers.encode()).get("q") ?? std.json.Value.Null, "choice") ?? "?")
+                    }
+                    std.text.join(out, " ")
+                }
+            }
+        }
+    }
+    let requests = told_to(move asked)
+    (said?, requests)
+}
+
+test "a script asks a server's models where they are, with the server's own key" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let box = "192.168.1.9:9931"
+        let env = [("HOME", "/home/me"), ("LLAMA_BASE_URL", "$BOX/v1/"), ("LLAMA_API_KEY", "k")].to_vec()
+        let list = "$box/models k\n$box/props k\n$box/props?model=qwen&autoload=false k"
+        // The tokens of the labels are only looked up the first time, and the list isn't asked for again.
+        let (said, asked) = judged("qwen", env, "{}")?
+        std.test.assert_eq_str("", said, "a a")
+        std.test.assert_eq_str("", asked, "$list\n${"$box/tokenize k\n".repeat(3)}$box/apply-template k\n$box/completion k\n$box/apply-template k\n$box/completion k")
+        let (made, asked_made) = judged("laya", env, "{}")?
+        std.test.assert_eq_str("", made, "b b")
+        std.test.assert_eq_str("", asked_made, "$list\n$box/v1/systemone k\n$box/v1/systemone k")
+
+        // Without a key a server hears a word, as from pi. Nobody is asked when there is no server.
+        let (open, asked_open) = judged("laya", env[..2].to_vec(), "{}")?
+        assert open == "b b" && asked_open.ends_with("/v1/systemone local")
+        assert judged("laya", env[..1].to_vec(), "{}")? == ("not there", "")
+
+        // One of `models.json` needs no router, just an address of its own.
+        let (alone, asked_alone) = judged("j", env[..1].to_vec(), "{\"providers\":{\"llama.cpp\":{\"apiKey\":\"theirs\",\"models\":[{\"id\":\"j\",\"type\":\"classifier\",\"api\":\"typesafe-system-one\",\"contextWindow\":9,\"baseUrl\":\"http://10.0.0.2:1/v1\"}]}}}")?
+        std.test.assert_eq_str("", "$alone $asked_alone", "b b 10.0.0.2:1/v1/systemone theirs\n10.0.0.2:1/v1/systemone theirs")
+
+        // `models.json` may say where the server is, with the API's part or without. The other server's key stays home.
+        for end in ["", "/v1"] {
+            for (id, path) in [("laya", "v1/systemone"), ("qwen", "completion")] {
+                let (there, asked_there) = judged(id, env, "{\"providers\":{\"llama.cpp\":{\"baseUrl\":\"http://10.0.0.2:1$end\",\"classifierModelOverrides\":{\"laya\":{\"name\":\"L\"}}}}}")?
+                assert there == (if id == "laya" { "b b" } else { "a a" }) && asked_there.ends_with("10.0.0.2:1/$path local")
+                assert !asked_there.contains(" k") && !asked_there.contains(box)
+            }
+        }
+        let (own, asked_own) = judged("laya", env, "{\"providers\":{\"llama.cpp\":{\"baseUrl\":\"http://10.0.0.2:1\",\"apiKey\":\"theirs\"}}}")?
+        assert own == "b b" && asked_own.ends_with("10.0.0.2:1/v1/systemone theirs")
+    }
+}
+
+test "a model that was on another server isn't asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(box_env([("LLAMA_API_KEY", "k")])?), serum.ai.Fetch.Offline } {
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let model = serum.ai.MediaModel { kind: serum.ai.DECISIONS, provider: LLAMA, id: "laya", api: "typesafe-system-one", base_url: "http://192.168.1.99:9931/v1" }
+        let result = ModelsFile {}.ask_media(model, json_of(PICK), serum.ai.MediaOptions {}, run.token())
+        std.test.assert_eq_str("", result.error ?? "", "laya was on another llama.cpp server. Look up the models again.")
+    } }
+}

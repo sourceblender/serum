@@ -1,0 +1,649 @@
+/// The `codemode` tool: the model writes JavaScript that calls its other tools (pi `extensions/codemode`).
+namespace serum
+
+const CODEMODE: str = "codemode"
+/// How many scripts run at once when nobody says otherwise, and how long another waits for its turn.
+const SCRIPTS_AT_ONCE: u64 = 2
+const TURN_WAIT_MS: u64 = 60_000
+const SCRIPT_LOOK_NS: u64 = 10_000_000
+
+/// What OpenAI holds a script to. It only fixes the shape of the line with options; the rest is looked at here.
+const CODEMODE_GRAMMAR: str = r#"
+start: options_source | plain_source
+options_source: OPTIONS_LINE NEWLINE SOURCE
+plain_source: SOURCE
+
+OPTIONS_LINE: /[ \t]*\/\/ @options:[^\r\n]*/
+NEWLINE: /\r?\n/
+SOURCE: /[\s\S]+/
+"#
+
+fn codemode_tool() -> serum.agent.AgentTool {
+    serum.agent.AgentTool {
+        name: CODEMODE,
+        label: CODEMODE,
+        description: CODEMODE_DESCRIPTION,
+        exposure: serum.agent.Exposure.ModelOnly,
+        reaches_tools: true,
+        parameters: std.json.Value.parse("{\"type\":\"object\",\"required\":[\"code\"],\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}}}") ?? std.json.Value.Null,
+        grammar: .Some(serum.ai.Grammar { lark: CODEMODE_GRAMMAR }),
+        snippet: .Some("Run JavaScript that calls other tools"),
+        guidelines: ["Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls."],
+    }
+}
+
+/// Whether one of `tools` is Serum's own `name`. An extension may have one of that name, which is then just a tool.
+fn reaches_with(tools: Vec<serum.agent.AgentTool>, name: str) -> bool {
+    tools.any { tool => tool.reaches_tools && tool.name == name }
+}
+
+/// Whether one of `tools` gets the model to others under this `name`: Serum's own, or one that an extension put in its
+/// place.
+fn stands_for(tools: Vec<serum.agent.AgentTool>, name: str) -> bool {
+    tools.any { tool => (tool.reaches_tools || tool.says_reach) && tool.name == name }
+}
+
+/// What the scripts of a conversation share.
+struct ScriptRoom {
+    /// What `store()` kept, as JSON.
+    kept: Vec<(str, str)> = [],
+    /// Files that are being changed.
+    changing: Vec<str> = [],
+    /// How many scripts run, and how many may.
+    running: u64 = 0,
+    most: u64 = SCRIPTS_AT_ONCE,
+    /// The session, for services that keep the requests of one together.
+    session: str = "",
+    /// `images.blockImages` is on.
+    no_images: bool = false,
+    /// The tools that a search found since [[Talk.settle_tools]] last looked.
+    added: Vec<serum.agent.AgentTool> = [],
+    /// The tools the model has.
+    tools: Vec<serum.agent.AgentTool> = [],
+    /// Those that scripts can call, in pi's order.
+    reached: Vec<serum.agent.AgentTool> = [],
+    /// It reaches the others only from scripts, as the settings say.
+    only: bool = false,
+    /// Those that it reaches so.
+    hidden: Vec<str> = [],
+    /// What extensions say about tools instead of the description.
+    described: Vec<(str, str)> = [],
+    /// What a search can find besides the tools of servers.
+    searchable: Vec<serum.agent.AgentTool> = [],
+    late: LateServers = LateServers {},
+    nest: Nest = Nest {},
+    /// What the next request changes in the system prompt.
+    sections: Vec<serum.ai.PromptSection> = [],
+}
+
+/// False when enough of them run already.
+fn take_turn(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>) -> bool {
+    room.with_mutex { mut all =>
+        if all.running < all.most {
+            all.running += 1
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// What `store()` kept on this branch, applied from its root.
+fn kept_values(branch: Vec<serum.sessions.Entry>) -> Vec<(str, str)> {
+    let kept: Vec<(str, str)> = []
+    for entry in branch {
+        if entry.kind != "custom" || saved_text(entry.value, "customType") != "codemode-store" {
+            continue
+        }
+        let .Some(data) = entry.value.get_view("data") else { continue }
+        let .Some(set) = data.get_view("set") else { continue }
+        let .Object { keys, values } = set else { continue }
+        let changes: Vec<(str, Option<str>)> = []
+        if data.get_view("delete") is .Some(gone) {
+            let at: u64 = 0
+            while gone.at_view(at) is .Some(key) {
+                changes.push((key.as_str() ?? "", .None))
+                at += 1
+            }
+        }
+        for i in 0..keys.len() {
+            changes.push((keys[i].clone(), .Some(values[i].encode())))
+        }
+        keep(mut kept, changes)
+    }
+    kept
+}
+
+fn keep(mut kept: Vec<(str, str)>, changes: Vec<(str, Option<str>)>) {
+    for (key, value) in changes {
+        let others = kept.filter { one => one.0 != key }
+        if value is .Some(json) {
+            others.push((key.clone(), json.clone()))
+        }
+        kept = others
+    }
+}
+
+/// The data of the entry that keeps them.
+fn kept_json(changes: Vec<(str, Option<str>)>) -> str {
+    let set = Obj {}
+    let gone: Vec<str> = []
+    for (key, value) in changes {
+        if value is .Some(json) { set.set(key, json) } else { gone.push(json_string(key)) }
+    }
+    "{\"set\":${set.text()},\"delete\":${json_array(gone)}}"
+}
+
+/// Waits until none of `files` is being changed, then counts them as such. False when `signal` came first.
+fn hold(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, files: Vec<str>, signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } {
+    if files.is_empty() {
+        return true
+    }
+    loop {
+        let held = room.with_mutex { mut all =>
+            if all.changing.any({ file => files.contains(file) }) {
+                false
+            } else {
+                all.changing.append_cloned(files)
+                true
+            }
+        }
+        if held {
+            return true
+        }
+        if was_stopped(signal) {
+            return false
+        }
+        std.tasks.sleep(std.time.Duration { ns: SCRIPT_LOOK_NS.to_i64() }) catch { std.tasks.Cancelled => return false }
+    }
+}
+
+fn let_go(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, files: Vec<str>) {
+    if !files.is_empty() {
+        room.with_mutex { mut all => all.changing = all.changing.filter { file => !files.contains(file) } }
+    }
+}
+
+fn was_stopped(signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } {
+    if signal is .Some(token) { token.is_cancelled() } else { false }
+}
+
+/// Runs scripts, which can call the tools in `room`. What they call goes through the hooks like a call of the model, so
+/// this layer comes after them.
+layer Tools.Scripted(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>, extensions: serum.extensions.Extensions, loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, Models, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        serum.agent.Tools.prepare_arguments(tool_name, args)
+    }
+
+    fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
+        serum.agent.Tools.changed_files(tool_name, args)
+    }
+
+    fn execute(
+        call: serum.agent.ToolCall,
+        args: std.json.Value,
+        signal: Option<std.tasks.CancelToken>,
+        updates: serum.agent.ToolUpdates,
+    ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
+        let (tools, others, late) = room.with_mutex { shared => (shared.tools.clone(), shared.reached.clone(), shared.late.clone()) }
+        if call.name != CODEMODE || !reaches_with(tools, CODEMODE) {
+            let files = serum.agent.Tools.changed_files(call.name, args)
+            if !hold(room, files, signal) {
+                fail serum.agent.ToolError { message: "Operation aborted" }
+            }
+            let result = try serum.agent.Tools.execute(call, args, signal, updates)
+            let_go(room, files)
+            return result?
+        }
+        let source = serum.extensions.Source.read(saved_text(args, "code")) catch {
+            serum.extensions.BadSource { message } => fail serum.agent.ToolError { message },
+        }
+        run_script(call.id, source, others, late, room, asks, loop_answers, extensions, signal, updates)
+    }
+}
+
+/// A call waiting for its turn. `files` are the ones it changes.
+struct Wanted {
+    at: u64,
+    id: u64,
+    call: serum.agent.ToolCall,
+    files: Vec<str>,
+    tools: Vec<serum.agent.AgentTool>,
+}
+
+/// A call or a lookup that waits for servers to start, until `until`. A lookup has no row.
+struct HeldCall {
+    call: serum.extensions.ScriptCall,
+    row: Option<u64> = .None,
+    spaces: Vec<str>,
+    since: u64,
+    until: u64,
+}
+
+/// One that is over.
+struct Made {
+    at: u64,
+    id: u64,
+    outcome: serum.agent.ToolCallOutcome,
+    stopped: bool,
+}
+
+fn calls_result(calls: Vec<NestedCall>) -> std.json.Value {
+    std.json.Value.parse("{\"calls\":${calls_json(calls)}}") ?? std.json.Value.Null
+}
+
+fn calls_json(calls: Vec<NestedCall>) -> str {
+    json_array(calls.map { call =>
+        let out = Obj {}
+        out.set("id", json_string(call.id))
+        out.set("name", json_string(call.name))
+        out.set("args", json_string(call.args))
+        out.set("status", json_string(call.status))
+        if call.duration_ms is .Some(ms) { out.set("durationMs", json_number(ms)) }
+        if call.error is .Some(error) { out.set("error", json_string(error)) }
+        if call.cost is .Some(dollars) { out.set("cost", json_float(dollars)) }
+        out.text()
+    })
+}
+
+fn show_calls(updates: serum.agent.ToolUpdates, calls: Vec<NestedCall>) {
+    updates.send(serum.agent.AgentToolResult { details: calls_result(calls) })
+}
+
+fn run_script(
+    call_id: str,
+    source: serum.extensions.Source,
+    tools: Vec<serum.agent.AgentTool>,
+    late: LateServers,
+    room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
+    asks: std.sync.Sink<LoopAsk>,
+    loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>,
+    extensions: serum.extensions.Extensions,
+    signal: Option<std.tasks.CancelToken>,
+    updates: serum.agent.ToolUpdates,
+) -> serum.agent.AgentToolResult needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, Models, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
+    let began = std.sys.Clock.now()
+    let calls: Vec<NestedCall> = []
+    show_calls(updates, calls)
+
+    // Waiting for its turn counts as its time.
+    let limit = source.timeout_ms ?? std.u64.MAX
+    let patience = if limit < TURN_WAIT_MS { limit } else { TURN_WAIT_MS }
+    while !take_turn(room) {
+        let waited = (std.sys.Clock.now() - began) / 1_000_000
+        let most = room.with_mutex { all => all.most }
+        let why = if was_stopped(signal) {
+            "Script aborted: Execution aborted"
+        } else if waited < patience {
+            let _ = try std.tasks.sleep(std.time.Duration { ns: SCRIPT_LOOK_NS.to_i64() })
+            continue
+        } else if limit <= TURN_WAIT_MS {
+            "Script timed out: Execution timed out after $limit ms while waiting for a free codemode worker"
+        } else {
+            "No codemode worker became free within 60 seconds. All $most workers are held by other scripts. Retry when they are done."
+        }
+        return script_result(false, began, [text_block("Script error:\n$why\n\nThe script did not start.")], calls, .None)
+    }
+    let timed = source.clone()
+    if source.timeout_ms is .Some(ms) {
+        let waited = (std.sys.Clock.now() - began) / 1_000_000
+        timed.timeout_ms = .Some(if ms > waited { ms - waited } else { 1 })
+    }
+    let kept = room.with_mutex { mut all => all.kept.clone() }
+    let store = Obj {}
+    for (key, json) in kept {
+        store.set(key, json_string(json))
+    }
+    // First what is still coming, then what is there, so a tool that comes in between isn't missed.
+    let coming = coming_spaces(extensions)
+    let there = tools.clone()
+    if extensions.are_there() {
+        catch_up(asks, loop_answers)
+        there = room.with_mutex { shared => shared.reached.clone() }
+    }
+    let within = in_reach(there, late, coming)
+    let reach = serum.extensions.Reach {
+        tools: within.catalog.tools.map { tool => serum.extensions.ScriptTool { name: tool.name.clone(), description: serum.discovery.sample(tool) } },
+        globals: "$LOOKUPS $MODEL_GLOBALS".split(" ").map { name => serum.extensions.ScriptGlobal { name: name.clone(), spread: true } },
+        store: store.text(),
+        pending: within.starting.map { one => one.space.name.clone() },
+    }
+    let spent = ModelSpending {}
+    let (said, end) = drive_script(call_id, timed, reach, mut within, late, room, asks, loop_answers, extensions, signal, updates, mut calls, mut spent)
+    room.with_mutex { mut all => all.running -= 1 }
+
+    for call in mut calls {
+        if call.status == "running" { call.status = "cancelled" }
+    }
+    let output = said.clone()
+    if end.failure.is_none() {
+        if !end.stored.is_empty() {
+            room.with_mutex { mut all => keep(mut all.kept, end.stored) }
+            let _ = asks.try_send(LoopAsk.Keep { data: kept_json(end.stored) })
+        }
+        if end.value is .Some(json) {
+            let value = std.json.Value.parse(json) ?? std.json.Value.Null
+            output.push(serum.extensions.ScriptItem.Text { text: value.as_str() ?? json, console: false })
+        }
+    }
+    let blocks = script_blocks(output)
+    if end.failure is .Some(failure) {
+        blocks.push(text_block("Script error:\n${script_error(failure, calls)}"))
+    }
+    if spent.images > 0 && !blocks.any({ block => block is .Image { .. } }) {
+        blocks.push(text_block(unseen_note(spent.images)))
+    }
+    let (short, path) = within_tokens(joined_texts(blocks), source.max_output_tokens ?? DEFAULT_OUTPUT_TOKENS)
+    serum.agent.AgentToolResult { usage: spent.usage, ..script_result(end.failure.is_none(), began, joined_texts(with_saved_images(short)), calls, path) }
+}
+
+fn script_result(fine: bool, began: u64, blocks: Vec<serum.ai.UserBlock>, calls: Vec<NestedCall>, path: Option<str>) -> serum.agent.AgentToolResult needs { std.sys.Clock } {
+    let tenths = ((std.sys.Clock.now() - began) / 1_000_000 + 50) / 100
+    let content = [text_block("${if fine { "Script completed" } else { "Script failed" }}\nWall time ${tenths / 10}.${tenths % 10} seconds\nOutput:\n")].to_vec()
+    content.append_cloned(blocks)
+    let details = Obj {}
+    details.set("calls", calls_json(calls))
+    if path is .Some(file) { details.set("fullOutputPath", json_string(file)) }
+    serum.agent.AgentToolResult {
+        content,
+        details: std.json.Value.parse(details.text()) ?? std.json.Value.Null,
+        is_error: !fine,
+    }
+}
+
+/// Plays the script, and starts the calls it makes as it makes them, until it ends. Calls that change the same file
+/// run one after another.
+fn drive_script(
+    call_id: str,
+    source: serum.extensions.Source,
+    reach: serum.extensions.Reach,
+    mut within: InReach,
+    late: LateServers,
+    room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
+    asks: std.sync.Sink<LoopAsk>,
+    loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>,
+    extensions: serum.extensions.Extensions,
+    signal: Option<std.tasks.CancelToken>,
+    updates: serum.agent.ToolUpdates,
+    mut calls: Vec<NestedCall>,
+    mut spent: ModelSpending,
+) -> (Vec<serum.extensions.ScriptItem>, serum.extensions.ScriptEnd) needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.Fleet, Models, std.sys.Clock, std.tasks.Tasks } {
+    let out = updates.out()
+    let stop = std.tasks.CancelSource.new()
+    let token = stop.token()
+    let steps: std.sync.Channel<serum.extensions.ScriptStep> = std.sync.Channel.unbounded()
+    let step_sink = steps.sink()
+    let answers: std.sync.Channel<Vec<serum.extensions.ScriptAnswer>> = std.sync.Channel.unbounded()
+    let jobs: std.sync.Channel<Wanted> = std.sync.Channel.unbounded()
+    let done: std.sync.Channel<Made> = std.sync.Channel.unbounded()
+    let questions: std.sync.Channel<serum.extensions.ScriptCall> = std.sync.Channel.unbounded()
+    let replies: std.sync.Channel<ModelReply> = std.sync.Channel.unbounded()
+    let model_jobs: std.sync.Channel<MediaAsk> = std.sync.Channel.unbounded()
+    let told: std.sync.Channel<ModelTold> = std.sync.Channel.unbounded()
+    let session = room.with_mutex { shared => shared.session.clone() }
+    let no_images = room.with_mutex { shared => shared.no_images }
+    let ended: Option<(Vec<serum.extensions.ScriptItem>, serum.extensions.ScriptEnd)> = .None
+    scope {
+        let playing = fork { serum.extensions.Engine.play_script(source, reach, step_sink, answers) }
+        let knowing = fork { answer_about_models(questions, replies, session, token) }
+        let handles: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
+        let queue: Vec<Wanted> = []
+        let open: Vec<Wanted> = []
+        let waiting: Vec<HeldCall> = []
+        let script: u64 = 0
+        let to_ask: Vec<MediaAsk> = []
+        let asking: u64 = 0
+        let asked_models: u64 = 0
+        while ended.is_none() {
+            let given: Vec<serum.extensions.ScriptAnswer> = []
+            let has_new = false
+            // A row is over. An answered lookup has none.
+            let has_news = false
+            let step = steps.recv_timeout(SCRIPT_LOOK_NS).ok()
+            while step is .Some(said) {
+                match said {
+                    .Started { script: id } => script = id,
+                    .Ended { said: items, end } => ended = .Some((items.clone(), end.clone())),
+                    .Asks { calls: asked } => {
+                        for call in asked {
+                            let since = std.sys.Clock.now()
+                            let until = since + late.wait_ms * 1_000_000
+                            if MODEL_GLOBALS.split(" ").contains(call.name) && call.global {
+                                let _ = questions.try_send(call.clone())
+                                continue
+                            }
+                            if call.global {
+                                let args = std.json.Value.parse(call.args ?? "[]") ?? std.json.Value.Null
+                                waiting.push(HeldCall { call: call.clone(), spaces: serum.discovery.named_spaces(within.catalog, call.name, args), since, until })
+                                continue
+                            }
+                            calls.push(NestedCall { id: "$call_id/?", name: call.name.clone(), args: shortened(call.args ?? "", ARGS_PREVIEW) })
+                            let space: Vec<str> = if within.starting_server(call.name) is .Some(server) { [server.space.name.clone()].to_vec() } else { [] }
+                            waiting.push(HeldCall { call: call.clone(), row: .Some(calls.len() - 1), spaces: space, since, until })
+                            has_new = true
+                        }
+                    }
+                }
+                step = steps.try_recv().ok()
+            }
+            // What it asked for and no longer waits for isn't started.
+            if ended.is_some() {
+                break
+            }
+            // What waits for no server, or for none any more, goes on.
+            within.look(late)
+            let has_settled = within.look_at_extensions(extensions)
+            // Who waited long enough gets what is there by now, though more may come.
+            if has_settled || waiting.any({ one => within.waits_for(one.spaces) && std.sys.Clock.now() >= one.until }) {
+                catch_up(asks, loop_answers)
+                within.take_named(room.with_mutex { shared => shared.reached.clone() })
+            }
+            let still: Vec<HeldCall> = []
+            for one in waiting {
+                if within.waits_for(one.spaces) && std.sys.Clock.now() < one.until {
+                    still.push(one.clone())
+                    continue
+                }
+                let .Some(at) = one.row else {
+                    given.push(serum.extensions.ScriptAnswer { id: one.call.id, value: look_up(within.catalog, one.call) })
+                    continue
+                }
+                let name = one.call.name.clone()
+                if within.starting_server(name) is .Some(server) {
+                    match within.find_tool(name, server) {
+                        .Ok(real) => name = real.clone(),
+                        .Err(why) => {
+                            calls[at].status = "error"
+                            calls[at].error = .Some(shortened(why, ERROR_PREVIEW))
+                            calls[at].duration_ms = .Some((std.sys.Clock.now() - one.since) / 1_000_000)
+                            given.push(serum.extensions.ScriptAnswer { id: one.call.id, value: .Err(why.clone()) })
+                            has_news = true
+                            continue
+                        }
+                    }
+                }
+                calls[at].name = name.clone()
+                let args = std.json.Value.parse(one.call.args ?? "{}") ?? std.json.Value.Null
+                let call = begin_nested(room, call_id, name, args, out)
+                queue.push(Wanted {
+                    at,
+                    id: one.call.id,
+                    files: serum.agent.Tools.changed_files(name, args),
+                    call,
+                    tools: within.tools.clone(),
+                })
+            }
+            waiting = still
+            if has_new { show_calls(updates, calls) }
+            if was_stopped(signal) {
+                stop.cancel()
+                serum.extensions.Engine.stop_script(script)
+                // That ends one that computes. One that waits would go on with what its last call came to.
+                let _ = answers.try_send([])
+            }
+            while done.try_recv() is .Ok(made) {
+                open = open.filter { one => one.at != made.at }
+                calls[made.at].id = made.outcome.tool_call.id.clone()
+                end_call(mut calls[made.at], made)
+                has_news = true
+                given.push(serum.extensions.ScriptAnswer { id: made.id, value: script_value(within.tools, made.outcome) })
+            }
+            while replies.try_recv() is .Ok(reply) {
+                match reply {
+                    .Said { id, value } => given.push(serum.extensions.ScriptAnswer { id, value: value.clone() }),
+                    .Ask { ask } => {
+                        asked_models += 1
+                        calls.push(model_row(call_id, ask, asked_models))
+                        to_ask.push(MediaAsk { no_images, at: calls.len() - 1, since: std.sys.Clock.now(), ..ask.clone() })
+                        show_calls(updates, calls)
+                    },
+                }
+            }
+            while told.try_recv() is .Ok(made) {
+                asking -= 1
+                end_model_call(mut calls[made.ask.at], made, mut spent)
+                has_news = true
+                given.push(serum.extensions.ScriptAnswer { id: made.ask.id, value: .Ok(.Some(media_result_json(made.ask.model, made.result, serum.agent.now_ms()))) })
+            }
+            // Each worker takes one job of either kind.
+            let started: u64 = 0
+            while asking < MODELS_AT_ONCE && !to_ask.is_empty() {
+                let _ = model_jobs.try_send(to_ask[0].clone())
+                to_ask = to_ask.slice(1, to_ask.len())
+                asking += 1
+                started += 1
+            }
+            if !given.is_empty() && !was_stopped(signal) {
+                if has_news { show_calls(updates, calls) }
+                let _ = answers.try_send(given)
+            }
+            let later: Vec<Wanted> = []
+            for wanted in queue {
+                if shares_file(open, wanted) || shares_file(later, wanted) {
+                    later.push(wanted.clone())
+                    continue
+                }
+                open.push(wanted.clone())
+                let _ = jobs.try_send(wanted.clone())
+                started += 1
+            }
+            queue = later
+            for _ in 0..started {
+                handles.push(fork { if !ask_one_model(model_jobs, told, token) { make_call(jobs, done, room, token, out) } })
+            }
+        }
+        // What still runs is of no use any more.
+        stop.cancel()
+        let patience = std.sys.Clock.now() + LEFT_BEHIND_NS
+        while !open.is_empty() {
+            if done.recv_timeout(SCRIPT_LOOK_NS) is .Ok(made) {
+                open = open.filter { one => one.at != made.at }
+                end_call(mut calls[made.at], made)
+            } else {
+                give_up_on(extensions, call_id, patience)
+            }
+        }
+        handles.drain_with { move handle => std.tasks.Task.join_ok(move handle) }
+        // What was still asked may have cost something all the same.
+        while told.try_recv() is .Ok(made) {
+            end_model_call(mut calls[made.ask.at], made, mut spent)
+        }
+        std.sync.Channel.close(answers)
+        std.sync.Channel.close(questions)
+        std.tasks.Task.join_ok(move knowing)
+        std.tasks.Task.join_ok(move playing)
+    }
+    std.sync.Sink.release(move out)
+    std.sync.Sink.release(move step_sink)
+    std.sync.Channel.release(move steps)
+    std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+    std.sync.Channel.release(move questions)
+    std.sync.Channel.release(move replies)
+    std.sync.Channel.release(move model_jobs)
+    std.sync.Channel.release(move told)
+    std.tasks.CancelSource.close(move stop)
+    ended ?? ([], serum.extensions.ScriptEnd {})
+}
+
+fn shares_file(others: Vec<Wanted>, wanted: Wanted) -> bool {
+    others.any { one => one.files.any({ file => wanted.files.contains(file) }) }
+}
+
+/// Takes one call and makes it, through the same steps as a call of the model.
+fn make_call(
+    jobs: std.sync.Channel<Wanted>,
+    done: std.sync.Channel<Made>,
+    room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
+    stop: std.tasks.CancelToken,
+    out: std.sync.Sink<serum.agent.AgentEvent>,
+) needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, std.sys.Clock, std.tasks.Tasks } {
+    let .Ok(wanted) = jobs.try_recv() else { return }
+    let outcome = if hold(room, wanted.files, .Some(stop)) {
+        let outcome = run_nested(room, wanted.call, wanted.tools, .None, stop, out)
+        let_go(room, wanted.files)
+        outcome
+    } else {
+        serum.agent.ToolCallOutcome { tool_call: wanted.call.clone(), result: serum.agent.error_tool_result("Operation aborted"), is_error: true }
+    }
+    let _ = done.try_send(Made { at: wanted.at, id: wanted.id, outcome, stopped: stop.is_cancelled() })
+}
+
+fn end_call(mut call: NestedCall, made: Made) {
+    call.duration_ms = made.outcome.duration_ms
+    if made.outcome.is_error {
+        let text = std.text.join(texts_of(made.outcome.result.content), "\n")
+        call.status = if made.stopped { "cancelled" } else { "error" }
+        call.error = .Some(shortened(if text.is_empty() { "Tool \"${call.name}\" failed" } else { text }, ERROR_PREVIEW))
+    } else {
+        call.status = "ok"
+    }
+}
+
+/// What the script gets of it: the value of a tool that describes its results, or its text. Such a value comes back
+/// from a failed call too, as in pi: an MCP result says itself that it is an error. A hook that refuses a result
+/// replaces its content, which drops the value, so the call fails in the script as well.
+fn script_value(tools: Vec<serum.agent.AgentTool>, outcome: serum.agent.ToolCallOutcome) -> std.Result<Option<str>, str> {
+    let name = outcome.tool_call.name
+    if tools.any({ tool => tool.name == name && tool.output_schema.is_some() }) && outcome.result.structured_content is .Some(value) {
+        return .Ok(.Some(value.encode()))
+    }
+    let text = std.text.join(texts_of(outcome.result.content), "\n")
+    if outcome.is_error {
+        return .Err(if text.is_empty() { "Tool \"$name\" failed" } else { text })
+    }
+    .Ok(.Some(json_string(text)))
+}
+
+/// Each image with the path of its file before it: the model has no other way to reach its bytes.
+fn with_saved_images(blocks: Vec<serum.ai.UserBlock>) -> Vec<serum.ai.UserBlock> needs { serum.mcp.OutputFiles } {
+    let out: Vec<serum.ai.UserBlock> = []
+    let labels: Vec<(str, str)> = []
+    for block in blocks {
+        if block is serum.ai.UserBlock.Image { data, mime_type } {
+            let known = labels.filter { one => one.0 == data }
+            let label = if known.get_cloned(0) is .Some(one) { one.1 } else { image_label(data, mime_type) }
+            if known.is_empty() { labels.push((data.clone(), label.clone())) }
+            out.push(text_block(label))
+        }
+        out.push(block.clone())
+    }
+    out
+}
+
+fn image_label(data: str, mime_type: str) -> str needs { serum.mcp.OutputFiles } {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data), std.enc.Base64.Standard) catch { std.Malformed { .. } => [] }
+    let kind = "$mime_type, ${serum.tools.format_size(bytes.len())}"
+    let extension = match mime_type { "image/jpeg" => ".jpg", "image/gif" => ".gif", "image/webp" => ".webp", _ => ".png" }
+    match try serum.mcp.OutputFiles.save(bytes.view_of(), extension) {
+        .Ok(path) => "[Image saved to $path ($kind)]",
+        .Err(failed) => "[Image ($kind) could not be saved: ${failed.why}]",
+    }
+}
+
+/// How many scripts may run at once, when `said` is a number of them.
+fn wanted_scripts(said: str) -> u64 {
+    let count = (try std.num.parse_u64(said.trim())).ok() ?? 0
+    if count > 0 { count } else { SCRIPTS_AT_ONCE }
+}

@@ -14,6 +14,49 @@ pub struct ImageOptions {
     pub jpeg_quality: u32 = 80,
 }
 
+/// The limits of `model`, and the usual ones where it has none of its own.
+pub fn image_options(model: serum.ai.Model) -> ImageOptions {
+    let (own, usual) = (model.image_limits, ImageOptions {})
+    let most = std.u32.MAX.to_u64()
+    ImageOptions {
+        max_width: std.num.min<u64>(own.max_width ?? usual.max_width.to_u64(), most).to_u32(),
+        max_height: std.num.min<u64>(own.max_height ?? usual.max_height.to_u64(), most).to_u32(),
+        max_bytes: own.max_bytes ?? usual.max_bytes,
+        jpeg_quality: std.num.min<u64>(own.jpeg_quality ?? usual.jpeg_quality.to_u64(), 100).to_u32(),
+    }
+}
+
+/// What a tool gave back, with its images within the limits. One that is too large would be refused with every later
+/// request, and the conversation with it. `None` when nothing had to change (pi `utils/tool-result-images.ts`).
+pub fn fitted_blocks(blocks: Vec<serum.ai.UserBlock>, options: ImageOptions) -> Option<Vec<serum.ai.UserBlock>> {
+    let out: Vec<serum.ai.UserBlock> = []
+    let changed = false
+    for block in blocks {
+        if block is .Image { data, mime_type } {
+            // One that can't be read stays: the tool made it, and the provider may know better.
+            if prepare_image(serum.mcp.bytes_of(data), plain_type(mime_type), options) is .Ready { data: fitted, mime_type: sent, hints } && (fitted != data || sent != mime_type) {
+                out.push(.Image { data: fitted.clone(), mime_type: sent.clone() })
+                if !hints.is_empty() {
+                    out.push(.Text { text: std.text.join(hints, "\n") })
+                }
+                changed = true
+                continue
+            }
+        }
+        out.push(block.clone())
+    }
+    if changed { .Some(out) } else { .None }
+}
+
+/// The type without its parameters, by the name providers know.
+fn plain_type(mime_type: str) -> str {
+    let name = std.text.ascii_lower_str(mime_type.split(";")[0].trim())
+    if name == "image/jpg" { "image/jpeg" } else { name }
+}
+
+/// The types every provider takes.
+const SENDABLE: [str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+
 /// An image ready to send, or why there is none.
 enum PreparedImage {
     Ready {
@@ -34,12 +77,11 @@ struct FittedImage {
     note: Option<str> = .None,
 }
 
-/// Prepares a file that [`image_type`] recognized (pi `processImage`).
+/// Prepares an image of the type `mime_type` (pi `processImage`).
 fn prepare_image(move file: Vec<u8>, mime_type: str, options: ImageOptions) -> PreparedImage {
     let hints: Vec<str> = []
     let sent_type = mime_type.clone()
-    if mime_type == "image/bmp" {
-        // Providers don't take BMP.
+    if !SENDABLE.to_vec().contains(mime_type) {
         file = image.png_encode(decode_image(file)?)? catch {
             image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .Omitted { message: "[Image omitted: could not be converted to a supported inline image format.]" },
         }
@@ -55,7 +97,7 @@ fn prepare_image(move file: Vec<u8>, mime_type: str, options: ImageOptions) -> P
     let .Some(ready) = move fitted else {
         return .Omitted { message: "[Image omitted: could not be resized below the inline image size limit.]" }
     }
-    if ready.mime_type != mime_type && mime_type == "image/bmp" {
+    if ready.mime_type != mime_type && !SENDABLE.to_vec().contains(mime_type) {
         hints.push("[Image converted from $mime_type to ${ready.mime_type}.]")
     }
     if ready.note is .Some(note) {
@@ -140,4 +182,72 @@ fn base64(bytes: [u8]) -> str {
 
 fn base64_len(bytes: [u8]) -> u64 {
     std.enc.base64_encoded_len(bytes.len(), std.enc.Base64.Standard)
+}
+
+/// Sizes the images of every tool's result, after extensions had their say.
+pub layer Hooks.Sized(images: ImageOptions): serum.agent.Hooks needs { serum.agent.Hooks } {
+    fn after_tool_call(call: serum.agent.AfterToolCall) -> serum.agent.AfterToolCallResult {
+        let after = serum.agent.Hooks.after_tool_call(call)
+        let blocks = after.content ?? call.result.content
+        let .Some(fitted) = fitted_blocks(blocks, images) else { return after }
+        if after.content.is_none() && !after.replace_structured {
+            // Only the size changed, so what came with it still holds.
+            after.replace_structured = true
+            after.structured_content = call.result.structured_content.clone()
+        }
+        after.content = .Some(fitted)
+        after
+    }
+
+    ..
+}
+
+/// What the model reads in place of a picture.
+pub const NO_IMAGE: str = "Image reading is disabled."
+
+/// `blocks` with a line of text in place of its images. Several in a row get one. `None` when there is no image.
+fn without_images(blocks: Vec<serum.ai.UserBlock>) -> Option<Vec<serum.ai.UserBlock>> {
+    if !blocks.any({ block => block is .Image { .. } }) {
+        return .None
+    }
+    let out: Vec<serum.ai.UserBlock> = []
+    let just_said = false
+    for block in blocks {
+        let says = block is .Image { .. } || (block is .Text { text, .. } && text == NO_IMAGE)
+        if !says {
+            out.push(block.clone())
+        } else if !just_said {
+            out.push(.Text { text: NO_IMAGE })
+        }
+        just_said = says
+    }
+    .Some(out)
+}
+
+/// With `block`, the model gets no images of the conversation, whoever put them there. They stay in the session (pi setting
+/// `images.blockImages`).
+pub layer Hooks.Pictured(block: bool): serum.agent.Hooks needs { serum.agent.Hooks } {
+    fn transform_context(messages: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> {
+        let changed = serum.agent.Hooks.transform_context(messages)
+        if !block {
+            return changed
+        }
+        changed.map { message =>
+            match message {
+                .User(said) => if said.content is .Blocks { blocks } && without_images(blocks) is .Some(rest) {
+                    serum.ai.Message.User(serum.ai.UserMessage { content: .Blocks { blocks: rest.clone() }, ..said.clone() })
+                } else {
+                    message.clone()
+                },
+                .ToolResult(result) => if without_images(result.content) is .Some(rest) {
+                    serum.ai.Message.ToolResult(serum.ai.ToolResultMessage { content: rest.clone(), ..result.clone() })
+                } else {
+                    message.clone()
+                },
+                _ => message.clone(),
+            }
+        }
+    }
+
+    ..
 }

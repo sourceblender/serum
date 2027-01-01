@@ -161,3 +161,100 @@ test "every orientation moves pixels to the right place" {
     }
     assert turned == ["3x2:012345", "3x2:210543", "3x2:543210", "3x2:345012", "2x3:031425", "2x3:304152", "2x3:524130", "2x3:251403"]
 }
+
+fn shot(png: Vec<u8>, mime_type: str = "image/png") -> serum.ai.UserBlock {
+    .Image { data: base64(png), mime_type: mime_type.clone() }
+}
+
+fn words(text: str) -> serum.ai.UserBlock {
+    .Text { text: text.clone() }
+}
+
+/// The sized blocks; none when nothing had to change.
+fn fitted(blocks: Vec<serum.ai.UserBlock>, options: ImageOptions) -> Vec<serum.ai.UserBlock> {
+    fitted_blocks(blocks, options) ?? []
+}
+
+test "what a tool gave back stays when nothing is too large" {
+    let png = image.png_encode(plain(2, 2, [255, 0, 0, 255]))?
+    let all: Vec<Vec<serum.ai.UserBlock>> = [[words("no images here")], [words("shot"), shot(png)], [shot(b"not-an-image".to_vec())], [shot([])], [shot(b"<svg/>".to_vec(), "image/svg+xml")]]
+    for blocks in all {
+        assert fitted_blocks(blocks, ImageOptions {}).is_none()
+    }
+    // Too large, but nobody wants it smaller.
+    assert fitted_blocks([shot(image.png_encode(plain(9, 9, [0, 0, 0, 255]))?)], ImageOptions { max_width: 3, auto_resize: false }).is_none()
+}
+
+test "a tool's image that is too large gets smaller, and the rest keeps its place" {
+    let wide = image.png_encode(plain(40, 10, [255, 0, 0, 255]))?
+    let blocks = fitted([words("before"), shot(wide), words("after")], ImageOptions { max_width: 20 })
+    assert blocks.len() == 4 && blocks[0] == words("before") && blocks[3] == words("after")
+    assert blocks[2] == words("[Image: original 40x10, displayed at 20x5. Multiply coordinates by 2.00 to map to original image.]")
+    let .Image { data, .. } = blocks[1] else { fail serum.agent.ToolError { message: "no image" } }
+    let small = decode_image(serum.mcp.bytes_of(data))?
+    assert small.w == 20 && small.h == 5
+}
+
+test "a tool's image gets a type that providers take" {
+    let dot = plain(1, 1, [255, 0, 0, 255])
+    let bmp = fitted([shot(image.bmp_encode(dot)?, "image/bmp")], ImageOptions { auto_resize: false })
+    assert bmp[0] is .Image { mime_type: "image/png", .. } && bmp[1] == words("[Image converted from image/bmp to image/png.]")
+    let jpeg = image.jpeg_encode(dot, 80)?
+    assert fitted([shot(jpeg, "Image/JPG; q=1")], ImageOptions {}) == [shot(jpeg, "image/jpeg")]
+    // Line breaks in the base64 go, as not every provider takes them.
+    let broken = serum.ai.UserBlock.Image { data: "${base64(jpeg)[..8]}\n${base64(jpeg)[8..]}", mime_type: "image/jpeg" }
+    assert fitted([broken], ImageOptions {}) == [shot(jpeg, "image/jpeg")]
+}
+
+test "a model's own limits go before the usual ones" {
+    let usual = image_options(serum.ai.Model {})
+    assert usual.max_width == 2000 && usual.max_height == 2000 && usual.max_bytes == 4718592 && usual.jpeg_quality == 80 && usual.auto_resize
+    let own = image_options(serum.ai.Model { image_limits: serum.ai.ImageLimits { max_width: .Some(5_000_000_000), max_bytes: .Some(9), jpeg_quality: .Some(1) } })
+    assert own.max_width == std.u32.MAX && own.max_height == 2000 && own.max_bytes == 9 && own.jpeg_quality == 1
+}
+
+/// An extension that puts `content` in place of a result, or leaves it.
+layer Hooks.Saying(content: Option<Vec<serum.ai.UserBlock>>): serum.agent.Hooks needs { serum.agent.Hooks } {
+    fn after_tool_call(call: serum.agent.AfterToolCall) -> serum.agent.AfterToolCallResult {
+        serum.agent.AfterToolCallResult { content: content.clone() }
+    }
+
+    ..
+}
+
+test "images are sized after extensions had their say" {
+    let wide = [shot(image.png_encode(plain(40, 10, [255, 0, 0, 255]))?)].to_vec()
+    let data = std.json.Value.Str { value: "kept" }
+    for (from_tool, from_extension, sized, keeps) in [
+        (wide.clone(), Option<Vec<serum.ai.UserBlock>>.None, true, true),
+        ([words("x")].to_vec(), .Some(wide.clone()), true, false),
+        (wide.clone(), .Some([words("no")].to_vec()), false, false),
+        ([words("x")].to_vec(), .None, false, false),
+    ].to_vec() {
+        let after = provide { serum.agent.Hooks.None, Hooks.Saying(from_extension.clone()), Hooks.Sized(ImageOptions { max_width: 20 }) } {
+            serum.agent.Hooks.after_tool_call(serum.agent.AfterToolCall {
+                assistant_message: serum.ai.AssistantMessage {},
+                tool_call: serum.agent.ToolCall { id: "1", name: "shoot" },
+                args: std.json.Value.Null,
+                result: serum.agent.AgentToolResult { content: from_tool.clone(), structured_content: .Some(data.clone()) },
+                is_error: false,
+                context: serum.agent.AgentContext {},
+            })
+        }
+        assert (after.content ?? []).len() == (if sized { 2 } else { (from_extension ?? []).len() })
+        assert after.replace_structured == keeps && after.structured_content == (if keeps { .Some(data.clone()) } else { .None })
+    }
+}
+
+test "without images, a line of text stands in for each row of them" {
+    let picture = shot(image.png_encode(plain(1, 1, [255, 0, 0, 255]))?)
+    let said = words("Image reading is disabled.")
+    assert without_images([words("a"), picture.clone(), picture.clone(), words("b"), picture.clone()]) == .Some([words("a"), said.clone(), words("b"), said.clone()].to_vec())
+    assert without_images([said.clone(), picture.clone()]) == .Some([said.clone()].to_vec())
+    assert without_images([words("a"), said.clone(), said.clone()]).is_none()
+    let from_user = serum.ai.Message.User(serum.ai.UserMessage { content: .Blocks { blocks: [picture.clone(), words("what?")] }, timestamp: 1 })
+    for (block, want) in [(true, [said.clone(), words("what?")].to_vec()), (false, [picture.clone(), words("what?")].to_vec())].to_vec() {
+        let sent = provide { serum.agent.Hooks.None, Hooks.Pictured(block) } { serum.agent.Hooks.transform_context([from_user.clone()]) }
+        assert sent[0] is .User(said) && said.content is .Blocks { blocks } && blocks == want
+    }
+}

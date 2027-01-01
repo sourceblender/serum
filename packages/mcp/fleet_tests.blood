@@ -48,7 +48,7 @@ fn until_heard(log: str, text: str) needs { std.sys.Clock, std.sys.Fs } {
 }
 
 test "mcp fleet: servers are listed and called side by side, and a lost one comes back" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Web.Offline } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
         let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
         defer { let _ = try folder.close() }
         let log = log_of(folder)
@@ -63,7 +63,7 @@ test "mcp fleet: servers are listed and called side by side, and a lost one come
         provide { Fleet.Live(plan) } {
             assert Fleet.tools().is_empty() && Fleet.states().filter({ s => s.is_connected }).is_empty()
             Fleet.connect(.None)
-            std.test.assert_eq_str("", std.text.join(Fleet.tools().map { tool => tool.name.clone() }, " "), "mcp__slow__wait mcp__slow__die mcp__slow__bye mcp__slow__step")
+            std.test.assert_eq_str("", std.text.join(Fleet.tools().map { tool => tool.name.clone() }, " "), "mcp__slow__wait mcp__slow__die mcp__slow__bye mcp__slow__step list_mcp_resources list_mcp_resource_templates read_mcp_resource")
             let states = Fleet.states()
             assert states[0].is_connected && states[0].has_resources
             assert !states[1].is_connected && !states[1].error.is_empty() && !states[2].is_connected
@@ -182,4 +182,219 @@ test "mcp fleet: how tools are offered" {
     // Another server can't take a name that is given away.
     offer(Server { name: "my_srv", ..server }, listed(r#"[{"name":"d"}]"#)?, "", mut taken, mut all)
     assert all.len() == 5 && all[4].name.starts_with("mcp__my_srv__d_")
+}
+
+/// Waits until the tools are `want`, and gives back what they are.
+fn until_tools(want: str) -> str needs { Fleet, std.sys.Clock } {
+    let patience = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        let now = std.text.join(Fleet.tools().filter({ tool => tool.tool == "wait" }).map { tool => tool.server.clone() }, " ")
+        if now == want || std.sys.Clock.now() > patience {
+            return now
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+const ONE_TOOL: str = r#"
+trap 'echo gone >>"$1"' EXIT
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*) say '{"tools":[{"name":"wait","inputSchema":{}}]}' ;;
+  esac
+done
+"#
+
+test "mcp fleet: servers come and go while it runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        let (first, mute) = (std.path.join(folder.path(), "first"), std.path.join(folder.path(), "mute"))
+        let entry = std.json.Value.parse("{\"timeout\":9}") catch { std.json.Bad { .. } => std.json.Value.Null }
+        // Says nothing for as long as it runs.
+        let quiet = Server { timeout_ms: 30_000, ..program("quiet", r#"echo $$ >>"$1"; exec sleep 30"#, mute) }
+        let plan = Plan { servers: [program("fixed", ONE_TOOL, log), program("early", ONE_TOOL, first)], environment: [("PATH", "/usr/bin:/bin")], fixed: 1, version: 1 }
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        provide { Fleet.Live(plan.clone()) } {
+            scope {
+                let token = stop.token()
+                let following = fork { Fleet.follow(token) }
+                Fleet.connect(.None)
+                std.test.assert_eq_str("", until_tools("fixed early"), "fixed early")
+                // Nothing new, so nobody is given up.
+                Fleet.change(1, [])
+                std.test.assert_eq_str("", until_tools("fixed early"), "fixed early")
+                Fleet.change(2, [plan.servers[1].clone(), quiet, program("late", ONE_TOOL, "/dev/null")])
+                std.test.assert_eq_str("", until_tools("fixed early late"), "fixed early late")
+                until_heard(mute, "\n")
+                assert heard_by(first).split("\"initialize\"").len() == 2
+                // The tools are gone at once, also those of one that comes back with other settings.
+                let waiting = fork { outcome("quiet", "wait", "{}") }
+                a_moment()
+                Fleet.change(3, [Server { entry, ..plan.servers[1].clone() }])
+                assert std.text.join(Fleet.states().map { state => state.server.clone() }, " ") == "fixed early"
+                std.test.assert_eq_str("", outcome("late", "wait", "{}"), "Broken: there is no MCP server \"late\"")
+                std.test.assert_eq_str("", until_tools("fixed early"), "fixed early")
+                until_heard(first, "gone")
+                assert heard_by(first).contains("gone")
+                assert heard_by(first).split("\"initialize\"").len() == 3
+                // Nobody waits for the quiet one any more, though it still had half a minute.
+                let number = heard_by(mute).trim()
+                assert has_ended(number)
+                // A call that waited for it ends too, and doesn't start it once more.
+                std.test.assert_eq_str("", waiting.join_ok(), "Broken: the extension that brought MCP server \"quiet\" took it back")
+                assert heard_by(mute).trim() == number
+                stop.cancel()
+                following.join_ok()
+            }
+        }
+    }
+}
+
+test "mcp fleet: a server that a call is starting can be taken back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        // Says nothing for as long as it runs.
+        let quiet = Server { timeout_ms: 30_000, ..program("quiet", r#"echo $$ >>"$1"; exec sleep 30"#, log) }
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        provide { Fleet.Live(Plan { servers: [quiet], environment: [("PATH", "/usr/bin:/bin")], fixed: 0, version: 1 }) } {
+            scope {
+                // Nobody else is there yet who could start it.
+                let waiting = fork { outcome("quiet", "wait", "{}") }
+                until_heard(log, "\n")
+                let token = stop.token()
+                let following = fork { Fleet.follow(token) }
+                a_moment()
+                let since = std.sys.Clock.now()
+                Fleet.change(2, [])
+                std.test.assert_eq_str("", waiting.join_ok(), "Broken: the extension that brought MCP server \"quiet\" took it back")
+                assert std.sys.Clock.now() - since < 5_000_000_000
+                let number = heard_by(log).trim()
+                assert has_ended(number)
+                assert heard_by(log).trim() == number
+                stop.cancel()
+                following.join_ok()
+            }
+        }
+    }
+}
+
+test "mcp fleet: a call that is starting a server can be cancelled" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        let quiet = Server { timeout_ms: 30_000, ..program("quiet", r#"echo $$ >>"$1"; exec sleep 30"#, log) }
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        provide { Fleet.Live(Plan { servers: [quiet], environment: [("PATH", "/usr/bin:/bin")] }) } {
+            scope {
+                let token = stop.token()
+                let waiting = fork { outcome("quiet", "wait", "{}", .Some(token)) }
+                until_heard(log, "\n")
+                stop.cancel()
+                std.test.assert_eq_str("", waiting.join_ok(), "Stopped: MCP server \"quiet\" failed to connect: stopped")
+                assert has_ended(heard_by(log).trim())
+            }
+        }
+    }
+}
+
+test "mcp fleet: a call that waits for its answer ends when its server is taken back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        // It has the tool, and never answers a call of it.
+        provide { Fleet.Live(Plan { servers: [program("slow", ONE_TOOL, log)], environment: [("PATH", "/usr/bin:/bin")], fixed: 0, version: 1 }) } {
+            scope {
+                let token = stop.token()
+                let following = fork { Fleet.follow(token) }
+                let waiting = fork { outcome("slow", "wait", "{}") }
+                until_heard(log, "tools/call")
+                let since = std.sys.Clock.now()
+                Fleet.change(2, [])
+                std.test.assert_eq_str("", waiting.join_ok(), "Broken: the extension that brought MCP server \"slow\" took it back")
+                assert std.sys.Clock.now() - since < 2_000_000_000
+                until_heard(log, "gone")
+                assert heard_by(log).contains("gone")
+                stop.cancel()
+                following.join_ok()
+            }
+        }
+    }
+}
+
+test "mcp fleet: a server can be taken back while it lists its tools again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere, Web.Offline } {
+        let folder = std.r#test.TempDir.with_prefix("serum-mcp")?
+        defer { let _ = try folder.close() }
+        let log = log_of(folder)
+        // A call changes its tools. It answers neither that call nor the second question for the tools.
+        let changing = program("changing", r#"
+trap 'echo gone >>"$1"' EXIT
+while next "$1"; do
+  case "$line" in
+    *'"initialize"'*) say "$hello" ;;
+    *'"tools/list"'*) if [ -z "$listed" ]; then listed=1; say '{"tools":[{"name":"wait","inputSchema":{}}]}'; else echo again >>"$1"; fi ;;
+    *'"tools/call"'*) printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n' ;;
+  esac
+done
+"#, log)
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        provide { Fleet.Live(Plan { servers: [Server { timeout_ms: 30_000, ..changing }], environment: [("PATH", "/usr/bin:/bin")], fixed: 0, version: 1 }) } {
+            scope {
+                let token = stop.token()
+                let following = fork { Fleet.follow(token) }
+                let waiting = fork { outcome("changing", "wait", "{}") }
+                until_heard(log, "again")
+                assert heard_by(log).contains("again")
+                let since = std.sys.Clock.now()
+                Fleet.change(2, [])
+                std.test.assert_eq_str("", waiting.join_ok(), "Broken: the extension that brought MCP server \"changing\" took it back")
+                until_heard(log, "gone")
+                assert heard_by(log).contains("gone")
+                assert std.sys.Clock.now() - since < 5_000_000_000
+                stop.cancel()
+                following.join_ok()
+            }
+        }
+    }
+}
+
+fn a_moment() needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(100))
+}
+
+/// Whether the program ends within five seconds.
+fn has_ended(number: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let patience = std.sys.Clock.now() + 5_000_000_000
+    while is_running(number) {
+        if std.sys.Clock.now() > patience {
+            return false
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    true
+}
+
+fn is_running(number: str) -> bool needs { std.sys.Process } {
+    let command = std.sys.command("/bin/kill")
+    command.args = ["-0", number.clone()]
+    try {
+        let _ = std.sys.Process.run(command)?
+        true
+    } catch {
+        std.sys.Nonzero { .. } => false,
+        std.sys.IoError { .. } => false,
+    }
 }

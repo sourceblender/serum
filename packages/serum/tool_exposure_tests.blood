@@ -1,0 +1,136 @@
+/// Who can call the tools of an extension, in whole conversations. What is expected here is what pi 1.12.0 did.
+namespace serum
+
+/// A conversation with the tools in `fixtures/kinds.ts`.
+fn with_kinds(steps: Vec<str>, turns: Vec<Vec<str>>, tools: str = "", settings: str = "{}") -> Searched needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    searching(steps, turns, "0", "\"enabled\":false", ToolSelection { tools: if tools.is_empty() { .None } else { .Some(tools.clone()) } }, 5_000, ["packages/extensions/fixtures/kinds.ts"], "a", settings)?
+}
+
+fn switching_to(spec: str) -> Vec<str> {
+    calling([("switch", "{\"spec\":${json_string(spec)}}")])
+}
+
+const NAMES: str = "return ALL_TOOLS.map((tool) => tool.name).join()"
+
+test "exposure: the model gets what is meant for it, and scripts reach the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let call = "const said = []; for (const name of ['plain', 'talker', 'coder', 'later', 'gone', 'odd', 'off', 'buy', 'look']) { try { said.push(JSON.stringify(await tools[name]({ n: 1 }))) } catch (error) { said.push(name + (error.message.includes('does not exist') ? ' missing' : error.message)) } } return said.join()"
+        let r = with_kinds(["one"], [script(NAMES), script(call), calling([("coder", "{}"), ("talker", "{\"n\":2}"), ("gone", "{}")]), canned_text_turn()], "+codemode")?
+        for request in r.sent {
+            std.test.assert_eq_str("offers", tools_of_request(request), "read bash edit write codemode plain talker look switch")
+        }
+        assert r.told[1].ends_with("read,bash,edit,write,plain,coder,later,buy,sell,look,switch,awkward")
+        assert r.told[2].ends_with("\"plain 1\",talker missing,\"coder 1\",\"later 1\",gone missing,odd missing,off missing,\"buy 1\",{\"price\":9}")
+        for said in ["Tool coder is not available as a direct tool call: call it from a codemode script, as `await tools.coder(args)`", "talker 2", "Tool gone not found"] {
+            assert r.sent[3].body.contains(said)
+        }
+        let prompt = prompt_of(r.sent[0])
+        // Rules of a tool that only scripts reach are where scripts look it up.
+        assert prompt.contains("\n- Mind plain") && prompt.contains("\n- Mind talker") && !prompt.contains("Mind coder") && !prompt.contains("It is off")
+        std.test.assert_eq_str("section", about_scripts(r.sent[0]), "<codemode>\nTools scripts can call: coder, awkward\nNamespaces of tools scripts can call; a namespace is not a tool, api(\"<namespace>\") shows its tools:\n- shop: Things to buy\n")
+        // What the model can't call from a script says nothing of scripts.
+        assert r.sent[0].body.contains("Codemode: `tools.look(args)` resolves to") && !r.sent[0].body.contains("tools.talker(")
+    }
+}
+
+test "exposure: a group is looked up by its names, with all its kinds of tools" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let look = "const shop = await describeNamespace('store'); return [shop.name, shop.instructions, shop.tools.join(), (await api('shop')).includes('// Ask for the price first.'), (await api('coder')).includes('- Mind coder')].join('|')"
+        let r = with_kinds(["one"], [script(look), calling([("switch", "{}")]), canned_text_turn()], "+codemode")?
+        assert r.told[1].ends_with("shop|Ask for the price first.|buy,sell,look|true|true")
+        std.test.assert_eq_str("info", r.told[2], "plain direct\ntalker model-only\ncoder codemode\nlater deferred\ngone hidden\nodd hidden\noff direct\nbuy deferred shop store\nsell codemode shop store\nlook direct shop store {\"readOnlyHint\":true}\nswitch direct\nawkward codemode\ncodemode model-only\ntool_search model-only")
+    }
+}
+
+test "exposure: a tool for scripts can be turned on, and a hidden one can't" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let r = with_kinds(["one", "resume", "two"], [switching_to("+coder,+gone,+off,-talker"), calling([("coder", "{\"n\":3}")]), script(NAMES), canned_text_turn(), canned_text_turn()], "+codemode")?
+        let on = "read bash edit write codemode plain look switch coder off"
+        std.test.assert_eq_str("offers", all_tools(r), "read bash edit write codemode plain talker look switch|$on|$on|$on|$on")
+        std.test.assert_eq_str("chosen", r.told[1], "now ${on.replace(" ", ",")}")
+        std.test.assert_eq_str("called", r.told[2], "coder 3")
+        assert r.told[3].ends_with("read,bash,edit,write,plain,coder,later,off,buy,sell,look,switch,awkward")
+        let edited = with_kinds(["ask for gone"], [switching_to("+off"), canned_text_turn()])?
+        std.test.assert_eq_str("edited", all_tools(edited), "read bash edit write plain talker look switch|read bash edit write plain talker look switch off")
+        std.test.assert_eq_str("left", edited.told[1], "now read,bash,edit,write,plain,talker,look,switch,off")
+        // It stays where the prompt says what scripts reach, and its rules are with the others.
+        assert about_scripts(r.sent[4]).contains("Tools scripts can call: coder, awkward\n") && prompt_of(r.sent[4]).contains("\n- Mind coder")
+    }
+}
+
+test "exposure: tool_search finds what is there for scripts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let search = calling([("tool_search", "{\"query\":\"shop buy\"}")])
+        let r = with_kinds(["one", "resume", "two"], [search, calling([("buy", "{\"n\":4}")]), calling([("tool_search", "{\"query\":\"does\"}")]), canned_text_turn(), canned_text_turn()], "+tool_search")?
+        let on = "read bash edit write tool_search plain talker look switch"
+        std.test.assert_eq_str("offers", all_tools(r), "$on|$on buy sell|$on buy sell|$on buy sell coder later|$on buy sell coder later")
+        std.test.assert_eq_str("found", r.told[1], "Loaded 2 tools. They are available from your next call:\n- buy: Does buy\n- sell: Does sell")
+        std.test.assert_eq_str("called", r.told[2], "buy 4")
+        // What the rules of a tool say doesn't count, and one that providers would refuse is never found.
+        let none = with_kinds(["one"], [calling([("tool_search", "{\"query\":\"mind\"}")]), calling([("tool_search", "{\"query\":\"awkward\"}")]), canned_text_turn()], "+tool_search")?
+        std.test.assert_eq_str("rules", none.told[1], "No matching tools found.")
+        std.test.assert_eq_str("awkward", none.told[2], "No matching tools found.")
+    }
+}
+
+test "exposure: with only scripts the model keeps what scripts can't call, and the budget declares the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let only = with_kinds(["one"], [canned_text_turn()], "+codemode", ONLY)?
+        std.test.assert_eq_str("offers", all_tools(only), "codemode talker")
+        let about = about_scripts(only.sent[0])
+        assert about.contains("### `plain`") && about.contains("### `look`") && about.contains("Tools scripts can call: coder, awkward\n") && !about.contains("talker")
+        for (budget, coder, sell) in [("0", false, false), ("60", true, false), ("5000", true, true)] {
+            let about = about_scripts(with_kinds(["one"], [canned_text_turn()], "+codemode", "{\"codemode\":{\"inlineBudget\":$budget}}")?.sent[0])
+            assert about.contains("### `coder`") == coder && about.contains("### `sell`") == sell
+            assert !about.contains("### `later`") && !about.contains("### `plain`")
+        }
+    }
+}
+
+test "a name that an extension took is theirs, and not a server's" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let add = calling([("mcp__docs__add", "{\"a\":1}")])
+        let ask = script("const said = []; for (const name of ['mcp__docs__add', 'mcp__docs__hang']) { try { said.push(await tools[name]({})) } catch { said.push('no') } } return said.join()")
+        // A server that is there, and one that comes while the script waits.
+        for sleeps in ["0", "0.4"] {
+            let r = searching(["one"], [ask.clone(), add.clone(), canned_text_turn()], sleeps, "\"exposure\":\"codemode\"", ToolSelection { tools: .Some("+codemode") }, 50, ["packages/extensions/fixtures/takes_server_names.ts"])?
+            assert r.told[1].ends_with("no,my mcp__docs__hang ran")
+            std.test.assert_eq_str("direct", r.told[2], "Tool mcp__docs__add not found")
+        }
+        let find = calling([("tool_search", "{\"query\":\"adds docs hang\"}")])
+        for sleeps in ["0", "0.4"] {
+            let r = searching(["one"], [find.clone(), add.clone(), calling([("mcp__docs__hang", "{}")]), canned_text_turn()], sleeps, DEFERRED, ToolSelection {}, 50, ["packages/extensions/fixtures/takes_server_names.ts"])?
+            assert r.told[1].contains("\n- mcp__docs__hang: My own mcp__docs__hang\n") && !r.told[1].contains("mcp__docs__add")
+            std.test.assert_eq_str("direct", r.told[2], "Tool mcp__docs__add not found")
+            std.test.assert_eq_str("theirs", r.told[3], "my mcp__docs__hang ran")
+        }
+        let r = searching(["one"], [add, calling([("mcp__docs__slow", "{}")]), canned_text_turn()], "0", "\"exposure\":\"direct\"", ToolSelection {}, 5_000, ["packages/extensions/fixtures/takes_server_names.ts"])?
+        assert !tools_of_request(r.sent[0]).contains("mcp__docs__add") && !tools_of_request(r.sent[0]).contains("mcp__docs__hang")
+        std.test.assert_eq_str("offered", r.told[1], "Tool mcp__docs__add not found")
+        for request in r.sent {
+            assert request.body.contains("My own mcp__docs__slow")
+        }
+        std.test.assert_eq_str("theirs", r.told[2], "my mcp__docs__slow ran")
+    }
+}
+
+test "an extension's own codemode and tool_search are just tools" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let asks = [script("return 1"), calling([("tool_search", "{\"query\":\"add\"}"), ("mcp__docs__add", "{}")]), canned_text_turn()]
+        for (kind, settings) in [("codemode", "{}"), ("deferred", "{\"codemode\":{\"mode\":\"only\"}}")] {
+            for (flag, search) in [("+read", "Tool tool_search not found"), ("+tool_search", "my tool_search ran")] {
+                // The prompt waits for the server, so it's there.
+                let r = searching(["one"], asks.to_vec(), "0", "\"exposure\":\"$kind\",$HANG_IS_DIRECT", ToolSelection { tools: .Some(flag.clone()) }, 5_000, ["packages/extensions/fixtures/takes_our_names.ts"], "a", settings)?
+                for request in r.sent {
+                    std.test.assert_eq_str("offers", tools_of_request(request), "read bash edit write ${if flag == "+read" { "" } else { "tool_search " }}codemode mcp__docs__hang")
+                    assert !prompt_of(request).contains("<codemode>") && !request.body.contains("Codemode: `tools.")
+                }
+                assert r.shown.contains("tool_search tool, but neither is on; they can't be called")
+                std.test.assert_eq_str("theirs", r.told[1], "my codemode ran")
+                for said in [search.clone(), "Tool mcp__docs__add not found"] {
+                    assert r.sent[2].body.contains(said)
+                }
+            }
+        }
+    }
+}

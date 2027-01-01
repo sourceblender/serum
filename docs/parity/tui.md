@@ -12,12 +12,12 @@ See [README.md](README.md) for how to read and update a row.
 | T2 | todo | `/settings` opens the settings screen. | slash-commands.md:7 | ca/settings-selector | - |
 | T3 | todo | `/model [provider/model]` opens the model selector, or selects directly on an exact match from cached models; other text becomes the initial search term. | slash-commands.md:7 | ca/model-selector, ca/suite/regressions/7443-model-command-cached-match, ca/suite/regressions/6999-models-json-hot-reload | models.json is re-read when it opens |
 | T4 | todo | `/thinking [level]` sets the thinking level, or opens a selector without an argument. | slash-commands.md:7 | ca/thinking-selector | - |
-| T5 | todo | `/scoped-models` opens the screen that enables, disables and orders the models used by the cycle keys. | slash-commands.md:7 | ca/scoped-models-selector, ca/suite/regressions/3217-scoped-model-order, ca/suite/regressions/6949-unavailable-scoped-model, ca/suite/regressions/7153-scoped-models-refresh | - |
+| T5 | matched | `/scoped-models` opens the screen that enables, disables and orders the models used by the cycle keys. | slash-commands.md:7 | ca/scoped-models-selector, ca/suite/regressions/3217-scoped-model-order, ca/suite/regressions/6949-unavailable-scoped-model, ca/suite/regressions/7153-scoped-models-refresh | Pi 1.12.0 selector and Serum produced the same toggle, reorder and save lists; unavailable and background refresh remain separate rows |
 | T6 | todo | `/login [provider]` adds provider authentication, with a provider picker when no provider is given. | slash-commands.md:7 | ca/oauth-selector, ca/suite/regressions/7027-credential-refresh-hang, ca/login-dialog-device-code | needs a provider account |
 | T7 | todo | `/logout` opens a picker to remove stored provider authentication. | slash-commands.md:7 | - | no test found for the interactive picker (auth-logout.test.ts covers the CLI) |
 | T8 | todo | `/llama` manages models on the configured llama.cpp router: list, search Hugging Face, download, load. | slash-commands.md:7 | ca/llama-extension, ca/llama-ui | provided by a bundled extension, not the built-in command table; needs a llama.cpp router |
 | T9 | todo | `/new` starts a new session. | slash-commands.md:19 | - | tests cover session replacement, not the command |
-| T10 | todo | `/resume` opens the session picker to resume another session. | slash-commands.md:19 | ca/session-selector-selection, ca/session-selector-rename, ca/interactive-mode-resume-missing-cwd | - |
+| T10 | matched | `/resume` opens the session picker to resume another session. | slash-commands.md:19 | ca/session-selector-selection, ca/session-selector-rename, ca/interactive-mode-resume-missing-cwd | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: the picker opens without a model request, and the next prompt uses the selected history. |
 | T11 | todo | `/name [name]` sets the session display name, or shows the current one when omitted. | slash-commands.md:19 | ca/suite/regressions/5996-session-name-newlines | newlines are stripped from names |
 | T12 | todo | `/session` shows current session information and statistics (tokens, cost, context use). | slash-commands.md:19 | ca/agent-session-stats | test covers the statistics, not the screen |
 | T13 | matched | `/tree` opens the session tree navigator. | slash-commands.md:19 | ca/tree-selector, ca/interactive-mode-tree-navigation | - |
@@ -34,9 +34,9 @@ See [README.md](README.md) for how to read and update a row.
 | T24 | todo | `/reload` reloads keybindings, extensions, skills, templates, themes and context files; it is refused while a tool or other session operation is active. | slash-commands.md:44, slash-commands.md:55, keybindings.md:7, themes.md:59 | ca/suite/regressions/9221-reload-during-tool, ca/suite/regressions/5943-session-start-notify, ca/suite/regressions/2753-reload-stale-resource-settings | editor input is blocked until the reload ends |
 | T25 | todo | `/hotkeys` prints the active shortcuts, including shortcuts registered by extensions. | slash-commands.md:44, terminal-setup.md:7 | - | - |
 | T26 | todo | `/changelog` shows changelog entries. | slash-commands.md:44 | ca/changelog | test covers parsing and link rewriting, not the command |
-| T27 | todo | `/quit` quits Pi. | slash-commands.md:44 | ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
+| T27 | matched | `/quit` quits Pi. | slash-commands.md:44 | ca/suite/regressions/5080-signal-shutdown-extension-cleanup | Pi 1.12.0 and Serum: `/quit` exits 0 in a PTY without a model request; Serum `quit closes the chat without sending a model prompt` checks dispatch. |
 | T28 | todo | Extensions register commands with their own arguments and argument completion. | slash-commands.md:55 | tui/editor, ca/interactive-mode-status | invalid completion results are ignored |
-| T29 | todo | Each prompt template is a command under its template name. | slash-commands.md:55 | - | loading is covered by prompt-templates.test.ts in another lane |
+| T29 | matched | Each prompt template is a command under its template name. | slash-commands.md:55 | - | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: a named prompt template expands to the same provider input. |
 | T30 | todo | Skills are commands as `/skill:name` when skill commands are enabled; typing part of the skill name alone also finds it. | slash-commands.md:55 | tui/autocomplete-skill-slash | - |
 | T31 | todo | Undocumented `/debug` (also Shift+Ctrl+D anywhere) writes every rendered line with its width plus the agent messages to a debug log file. | - | - | source only: interactive-mode.ts handleDebugCommand |
 | T32 | todo | Undocumented easter-egg commands `/arminsayshi` and `/dementedelves` play an animation or print an announcement. | - | ca/easter-egg-radius | source only; the test covers the related Radius animation, whose `/radius` command is switched off |
@@ -71,8 +71,8 @@ See [README.md](README.md) for how to read and update a row.
 | T51 | todo | `tui.editor.cursorRight` (`right`, `ctrl+f`) moves the cursor right. | keybindings.md:47 | tui/editor | tests press the arrow only |
 | T52 | todo | `tui.editor.cursorWordLeft` (`alt+left`, `ctrl+left`, `alt+b`) moves one word left. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
 | T53 | todo | `tui.editor.cursorWordRight` (`alt+right`, `ctrl+right`, `alt+f`) moves one word right. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
-| T54 | todo | `tui.editor.cursorLineStart` (`home`, `ctrl+a`) moves to the line start. | keybindings.md:47 | tui/editor, tui/keybindings | - |
-| T55 | todo | `tui.editor.cursorLineEnd` (`end`, `ctrl+e`) moves to the line end. | keybindings.md:47 | tui/editor, tui/keybindings | - |
+| T54 | matched | `tui.editor.cursorLineStart` (`home`, `ctrl+a`) moves to the line start. | keybindings.md:47 | tui/editor, tui/keybindings | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Home and Ctrl+A move to the current line start, including in multiline input. |
+| T55 | matched | `tui.editor.cursorLineEnd` (`end`, `ctrl+e`) moves to the line end. | keybindings.md:47 | tui/editor, tui/keybindings | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: End and Ctrl+E move to the current line end, including in multiline input. |
 | T56 | todo | `tui.editor.jumpForward` (`ctrl+]`) waits for a character and jumps forward to it, across lines, case-sensitively; pressing it again or Escape cancels. | keybindings.md:47 | tui/editor | - |
 | T57 | todo | `tui.editor.jumpBackward` (`ctrl+alt+]`) waits for a character and jumps backward to it. | keybindings.md:47 | tui/editor | - |
 | T58 | todo | `tui.editor.pageUp` (`pageUp`, `ctrl+pageUp`) scrolls the editor up by a page. | keybindings.md:47 | tui/keybindings | test covers the default keys only; fullscreen takes plain pageUp |
@@ -81,8 +81,8 @@ See [README.md](README.md) for how to read and update a row.
 | T61 | todo | `tui.editor.deleteCharForward` (`delete`, `shift+delete`, `ctrl+d`) deletes the character after the cursor. | keybindings.md:47 | tui/editor, tui/input | `ctrl+d` exits when the editor is empty |
 | T62 | todo | `tui.editor.deleteWordBackward` (`ctrl+w`, `alt+backspace`) deletes the word before the cursor. | keybindings.md:47 | tui/editor, tui/input | - |
 | T63 | todo | `tui.editor.deleteWordForward` (`alt+d`, `alt+delete`) deletes the word after the cursor; at a line end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | - |
-| T64 | todo | `tui.editor.deleteToLineStart` (`ctrl+u`) deletes to the line start. | keybindings.md:47 | tui/editor, tui/input | - |
-| T65 | todo | `tui.editor.deleteToLineEnd` (`ctrl+k`) deletes to the line end; at the end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | - |
+| T64 | matched | `tui.editor.deleteToLineStart` (`ctrl+u`) deletes to the line start. | keybindings.md:47 | tui/editor, tui/input | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Ctrl+U removes only the text before the cursor on the current line. |
+| T65 | matched | `tui.editor.deleteToLineEnd` (`ctrl+k`) deletes to the line end; at the end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Ctrl+K deletes to the line end and joins with the next line when already at the end. |
 | T66 | todo | `tui.editor.yank` (`ctrl+y`) pastes the most recently deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T67 | todo | `tui.editor.yankPop` (`alt+y`) right after a yank cycles through older deleted text. | keybindings.md:47 | tui/editor, tui/input | - |
 | T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | - |
@@ -128,10 +128,10 @@ See [README.md](README.md) for how to read and update a row.
 | T108 | todo | `app.session.delete` (`ctrl+d`) asks for confirmation, then deletes the selected session. | keybindings.md:133 | ca/session-selector-path-delete | - |
 | T109 | todo | `app.session.deleteNoninvasive` (`ctrl+backspace`) deletes the selected session only when the search box is empty. | keybindings.md:133 | ca/session-selector-path-delete | - |
 | T110 | todo | `app.model.select` (`ctrl+l`) opens the model selector. | keybindings.md:148 | - | - |
-| T111 | todo | `app.model.cycleForward` (`ctrl+p`) switches to the next model, within the scoped models when set. | keybindings.md:148 | ca/suite/agent-session-model-extension | test covers the cycle, not the key; session-only |
+| T111 | matched | `app.model.cycleForward` (`ctrl+p`) switches to the next model, within the scoped models when set. | keybindings.md:148 | ca/suite/agent-session-model-extension | serum/model_switch_tests and serum/terminal_chat model key test; session-only; Serum accepts the key between replies, while Pi also accepts it during a reply |
 | T112 | todo | `app.model.cycleBackward` (`shift+ctrl+p`; `alt+p` on Windows and WSL) switches to the previous model. | keybindings.md:148 | ca/suite/agent-session-model-extension, ca/keybindings | session-only |
 | T113 | todo | `app.models.save` (`ctrl+s`) saves the selected default model or the scoped-model set to settings. | keybindings.md:148 | ca/model-selector, ca/suite/regressions/6949-unavailable-scoped-model | - |
-| T114 | todo | `app.thinking.cycle` (`shift+tab`) cycles the thinking levels the model supports. | keybindings.md:148 | ca/suite/agent-session-model-extension | test covers the cycle, not the key; session-only |
+| T114 | matched | `app.thinking.cycle` (`shift+tab`) cycles the thinking levels the model supports. | keybindings.md:148 | ca/suite/agent-session-model-extension | serum/model_switch_tests and serum/terminal_chat model key test; session-only; Serum accepts the key between replies, while Pi also accepts it during a reply |
 | T115 | todo | `app.thinking.save` (`ctrl+s`) saves the chosen thinking level to settings. | keybindings.md:148 | ca/thinking-selector | - |
 | T116 | todo | `app.thinking.toggle` (`ctrl+t`) collapses or expands thinking blocks without losing running tool output. | keybindings.md:148 | ca/suite/regressions/8611-thinking-toggle-pending-bash-output, ca/suite/regressions/4167-thinking-toggle-pending-tool-render | - |
 | T117 | todo | `app.tools.expand` (`ctrl+o`) collapses or expands tool output, bash output, header and resource listing together. | keybindings.md:160 | ca/interactive-mode-status | - |
@@ -355,7 +355,7 @@ See [README.md](README.md) for how to read and update a row.
 | T285 | todo | The bash tool shows live output, running time and final duration. | - | ca/tool-execution-component | - |
 | T286 | todo | The read tool shows its line range, and reads of skills, AGENTS.md and Pi docs are compact. | - | ca/tool-execution-component, ca/read-line-range-display | - |
 | T287 | todo | The edit tool previews the diff before the result, with changed words marked and no false highlight on indentation. | - | ca/edit-tool-no-full-redraw, ca/diff | - |
-| T288 | todo | Codemode calls show the script, output, elapsed time and model-call cost. | - | ca/codemode-renderer | - |
+| T288 | todo | Codemode calls show the script, output, elapsed time and model-call cost. | - | ca/codemode-renderer | Serum shows script, calls, output and live/final time. Model cost remains. |
 | T289 | todo | MCP tool calls keep their rendering even when the tool is no longer registered. | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
 | T290 | todo | Extensions can override a built-in tool's renderer and inherit the parts they leave out. | - | ca/tool-execution-component, ca/tool-renderer-examples | - |
 | T291 | todo | User bash output shows a preview that expands, wraps to the width and names the cancel key; when run during a response it moves into the chat afterwards. | - | ca/bash-execution-width, ca/interactive-mode-status | preview is 20 lines per source |

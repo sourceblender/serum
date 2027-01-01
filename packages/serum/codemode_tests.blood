@@ -1,0 +1,181 @@
+/// Scripts in a whole conversation.
+namespace serum
+
+/// What the model is told after each of `scripts`, which it runs one after another.
+fn scripted(scripts: Vec<str>, file: str = "permission-gate.ts", prompt: str = "go") -> Vec<str> needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let turns: Vec<Vec<str>> = []
+    for script in scripts {
+        turns.push(tool_turns("codemode", "{\"code\":${json_string(script)}}")[0].clone())
+    }
+    turns.push(canned_text_turn())
+    let (err, sent) = chatted(file, turns, [prompt.clone()], ToolSelection { tools: .Some("+codemode") })
+    let told: Vec<str> = [err]
+    for request in sent {
+        let messages = list_items(field_value(json(request.body), "messages"))
+        let last = messages[messages.len() - 1]
+        if field_str(last, "role") == "tool" {
+            told.push(field_str(last, "content"))
+        }
+    }
+    told
+}
+
+/// Without the line that says how long it took.
+fn output_of(told: str) -> str {
+    let parts = told.split("\n")
+    "${parts[0]}|${std.text.join(parts.slice(4, parts.len()), "\n")}"
+}
+
+test "codemode: a script calls tools, and only what it says comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let told = scripted([
+            "const [a, b] = await Promise.all([tools.bash({ command: 'echo one' }), tools.bash({ command: 'exit 3' })]);\nconsole.log('seen', a.output.trim());\ntext(b.exit_code);\nreturn { a: a.exit_code }",
+            "return 'plain'",
+        ])
+        assert told.len() == 3
+        std.test.assert_eq_str("first", output_of(told[1]), "Script completed|==> text 1/2 <==\n3\n==> text 2/2 <==\n{\"a\":0}\n<console_output>\nseen one\n</console_output>")
+        std.test.assert_eq_str("second", output_of(told[2]), "Script completed|plain")
+    }
+}
+
+test "codemode: an extension that blocks a command blocks it in a script" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let told = scripted([
+            "try { await tools.bash({ command: 'sudo -n true' }); return 'ran' } catch (error) { return error.message }",
+            "text('before');\nawait tools.bash({ command: 'sudo -n true' });",
+        ])
+        std.test.assert_eq_str("caught", output_of(told[1]), "Script completed|Dangerous command blocked (no UI for confirmation)")
+        let failed = output_of(told[2])
+        assert failed.starts_with("Script failed|before\nScript error:\nError: Dangerous command blocked (no UI for confirmation)")
+        assert failed.ends_with("Tool calls made before the failure (they are not undone): bash (error)")
+    }
+}
+
+test "codemode: a result that an extension refuses fails in the script, and one it only marks keeps its value" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let told = scripted([
+            "const ask = (command) => tools.bash({ command }).then((r) => r.output ?? r, (error) => 'failed: ' + error.message);\nreturn [await ask('echo refused'), await ask('echo marked'), await ask('echo both'), await ask('echo fine')]",
+        ], "refusals.ts")
+        std.test.assert_eq_str("", output_of(told[1]), "Script completed|[\"failed: Denied\",\"marked\\n\",{\"ok\":false},\"fine\\n\"]")
+    }
+}
+
+test "codemode: kept values reach the next script, but not those of one that failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let told = scripted([
+            "store('a', { n: 1 }); store('b', 2)",
+            "store('a', 'lost'); throw new Error('no')",
+            "store('b', undefined); return [load('a'), load('b') ?? null]",
+            "return [load('a'), load('b') ?? null]",
+        ])
+        std.test.assert_eq_str("third", output_of(told[3]), "Script completed|[{\"n\":1},null]")
+        std.test.assert_eq_str("fourth", output_of(told[4]), "Script completed|[{\"n\":1},null]")
+    }
+}
+
+test "codemode: changes to one file don't get lost, and a script that never ends is stopped" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let folder = std.r#test.TempDir.with_prefix("serum-codemode")?
+        defer { folder.close()? }
+        let file = std.path.join(folder.path(), "list.txt")
+        let lines: Vec<str> = []
+        for n in 0..12 {
+            lines.push("line $n;")
+        }
+        std.sys.write_text(file, std.text.join(lines, "\n"))?
+        let told = scripted([
+            "const path = ${json_string(file)};\nawait Promise.all(Array.from({ length: 12 }, (_, n) => tools.edit({ path, edits: [{ oldText: `line $${n};`, newText: `done $${n};` }] })));\nreturn (await tools.bash({ command: `grep -c done '$${path}'` })).output.trim()",
+            "// @options: {\"timeout_ms\": 200}\nwhile (true) {}",
+            "// @options: {\"timeout_ms\": 200}\nawait tools.bash({ command: 'sleep 20' })",
+            "const path = ${json_string(file)};\nawait Promise.all(Array.from({ length: 8 }, (_, n) => tools.write({ path, content: String(n) })));\nreturn await tools.read({ path })",
+        ])
+        std.test.assert_eq_str("edits", output_of(told[1]), "Script completed|12")
+        std.test.assert_eq_str("the last one wins", output_of(told[4]), "Script completed|7")
+        assert told[2].contains("Script timed out: Execution timed out after 200 ms\n\nNo tool calls were made.")
+        assert told[3].contains("(they are not undone): bash (cancelled)")
+    }
+}
+
+test "codemode: Ctrl+C stops a script that computes, and one that waits for a command" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for code in ["while (true) {}", "await tools.bash({ command: 'sleep 8' })"] {
+            let began = std.sys.Clock.now()
+            // The limit is for a Serum that doesn't stop it.
+            let told = scripted(["// @options: {\"timeout_ms\": 8000}\n$code"], "permission-gate.ts", "stop")
+            assert told.len() == 1
+            assert std.sys.Clock.now() - began < 5_000_000_000
+        }
+    }
+}
+
+/// What the script and the server below wait for of each other.
+struct Timing { looks: u64 = 0, has_ended: bool = false, readied: u64 = 0 }
+
+/// A script that asks for one tool and is over as soon as its caller has looked whether the server is there.
+layer Engine.Leaving(timing: std.sync.Shared<std.sync.Mutex<Timing>>): serum.extensions.Engine needs { serum.extensions.Engine, std.sys.Clock } {
+    fn play_script(source: serum.extensions.Source, reach: serum.extensions.Reach, steps: std.sync.Sink<serum.extensions.ScriptStep>, answers: std.sync.Channel<Vec<serum.extensions.ScriptAnswer>>) {
+        let _ = steps.try_send(serum.extensions.ScriptStep.Asks { calls: [serum.extensions.ScriptCall { id: 1, name: "mcp__docs__add", args: .Some("{}") }] })
+        while timing.with_mutex({ shared => shared.looks < 2 }) { std.sys.Clock.sleep(std.time.millis(1)) }
+        let _ = steps.try_send(serum.extensions.ScriptStep.Ended { said: [], end: serum.extensions.ScriptEnd {} })
+        timing.with_mutex { mut shared => shared.has_ended = true }
+    }
+
+    ..
+}
+
+/// A server that is still starting when the script begins, and when its caller first looks. Then the script ends, and
+/// with the next look the server is there.
+layer Fleet.Arriving(timing: std.sync.Shared<std.sync.Mutex<Timing>>): serum.mcp.Fleet needs { serum.mcp.Fleet, std.sys.Clock } {
+    fn states() -> Vec<serum.mcp.ServerState> {
+        let looks = timing.with_mutex { mut shared => shared.looks += 1; shared.looks }
+        while looks > 1 && timing.with_mutex({ shared => !shared.has_ended }) { std.sys.Clock.sleep(std.time.millis(1)) }
+        [serum.mcp.ServerState { server: "docs", is_connected: looks > 2, was_tried: looks > 2 }]
+    }
+
+    fn tools() -> Vec<serum.mcp.ServedTool> {
+        if timing.with_mutex({ shared => shared.looks < 3 }) { return [] }
+        [serum.mcp.ServedTool { server: "docs", tool: "add", name: "mcp__docs__add", description: "Adds", parameters: json("{\"type\":\"object\"}"), output_schema: json("{}"), exposure: serum.mcp.Exposure.Codemode, prefix: "mcp__docs", about: "" }]
+    }
+
+    ..
+}
+
+/// Counts the calls that are made ready to run. Whether one then gets to run is a race with the end of the script.
+layer Tools.Counted(timing: std.sync.Shared<std.sync.Mutex<Timing>>): serum.agent.Tools needs { serum.agent.Tools } {
+    fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
+        timing.with_mutex { mut shared => shared.readied += 1 }
+        []
+    }
+
+    ..
+}
+
+fn calls_told(outcome: serum.agent.ToolCallOutcome) -> str {
+    let details = outcome.result.details
+    std.text.join(list_items(field_value(details, "calls")).map({ call => "${field_str(call, "name")} ${field_str(call, "status")}" }), ", ")
+}
+
+test "codemode: a script that is over starts no tool, also when the server it waited for comes just then" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, serum.agent.Tools.None, serum.agent.Hooks.None, serum.tools.McpOutputFiles("/tmp") } {
+        let timing = std.sync.Shared.new_mutex(Timing {})
+        defer std.sync.Shared.release_mutex(move timing)
+        let asks: std.sync.Channel<LoopAsk> = std.sync.Channel.unbounded()
+        let ask_sink = asks.sink()
+        let loop_answers: std.sync.Channel<Option<Vec<serum.ai.Message>>> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move loop_answers)
+        let found = serum.mcp.Servers {}
+        serum.mcp.read_servers("{\"mcpServers\":{\"docs\":{\"command\":\"x\"}}}", "mcp.json", false, mut found)
+        let room = std.sync.Shared.new_mutex(ScriptRoom { tools: [codemode_tool()], late: LateServers { servers: found.all } })
+        defer std.sync.Shared.release_mutex(move room)
+        let call = serum.agent.ToolCall { id: "c", name: CODEMODE, arguments: json("{\"code\":\"return 1\"}") }
+        let outcome = provide { Engine.Leaving(timing), Fleet.Arriving(timing), Tools.Counted(timing), Tools.Scripted(room, ask_sink, serum.extensions.no_extensions(), loop_answers) } {
+            serum.agent.run_tool_call(call, serum.agent.RunToolCallOptions { tools: [codemode_tool()] })
+        }
+        std.sync.Sink.release(move ask_sink)
+        std.sync.Channel.release(move asks)
+        let (looks, readied) = timing.with_mutex { shared => (shared.looks, shared.readied) }
+        assert looks >= 2 && !outcome.is_error
+        std.test.assert_eq_str("calls", calls_told(outcome), "mcp__docs__add cancelled")
+        std.test.assert_eq_str("made ready", "$readied", "0")
+    }
+}

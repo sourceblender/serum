@@ -1,0 +1,316 @@
+/// serum.ai — tools whose arguments the provider makes fit their schema (pi `api/constrained-sampling.ts` and
+/// `api/strict-tool-rejections.ts`).
+///
+/// A provider does that only for a part of JSON Schema, and each for a slightly different one. So a tool says how
+/// much it wants it ([`StrictWish`]), and its schema is rewritten to fit: everything is required, what was optional
+/// may be null, and nothing else is allowed.
+namespace serum.ai
+
+/// How much a tool wants its arguments to follow its schema (pi `constrainedSampling`).
+@derive(std.Eq, std.Copy)
+pub enum StrictWish {
+    /// It doesn't say, so the provider isn't asked.
+    Unsaid,
+    /// Where it can be had.
+    Prefer,
+    /// Or not at all: a request that can't ask for it fails.
+    Require,
+}
+
+/// The wish that a tool's `constrainedSampling` stands for. A grammar isn't one.
+pub fn strict_wish(said: std.json.Value) -> StrictWish {
+    if litellm_string_field(said, "type") != "json_schema" {
+        return StrictWish.Unsaid
+    }
+    if litellm_string_field(said, "strict") == "require" { StrictWish.Require } else { StrictWish.Prefer }
+}
+
+/// The same the other way round, or nothing for a tool that doesn't say.
+fn StrictWish.said(wish: StrictWish) -> Option<str> {
+    match wish {
+        .Unsaid => Option.None,
+        .Prefer => Option.Some(r#"{"type":"json_schema","strict":"prefer"}"#),
+        .Require => Option.Some(r#"{"type":"json_schema","strict":"require"}"#),
+    }
+}
+
+/// Why a schema has no strict form.
+pub struct NotStrict {
+    pub why: str,
+}
+
+/// Keywords no strict schema may have.
+const NEVER_STRICT: Vec<str> = [
+    "$$ref", "$$defs", "definitions", "allOf", "oneOf", "patternProperties", "dependentSchemas", "dependencies", "unevaluatedProperties",
+    "propertyNames", "contains", "prefixItems", "not", "if", "then", "else",
+]
+
+/// Those that Claude refuses besides, and with them the whole request.
+const CLAUDE_REFUSES: Vec<str> = [
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "maxItems", "uniqueItems", "minContains", "maxContains",
+    "minProperties", "maxProperties",
+]
+
+const CLAUDE_FORMATS: Vec<str> = ["date-time", "time", "date", "duration", "email", "hostname", "uri", "ipv4", "ipv6", "uuid"]
+
+fn claude_takes(key: str, value: std.json.Value) -> bool {
+    match key {
+        "minItems" => value.encode() == "0" || value.encode() == "1",
+        "format" => CLAUDE_FORMATS.contains(value.as_str() ?? ""),
+        _ => !CLAUDE_REFUSES.contains(key),
+    }
+}
+
+/// What a schema says its values are.
+fn types_of(schema: std.json.Value) -> Vec<str> {
+    let said = inside(schema, "type")
+    if said.as_str() is .Some(one) { [one] } else { words(said) }
+}
+
+fn allows_null(schema: std.json.Value) -> bool {
+    let only_null = match schema.get_view("const") { .Some(value) => value.is_null(), .None => false }
+    only_null || types_of(schema).contains("null")
+        || litellm_list_items(inside(schema, "enum")).any({ value => value.is_null() })
+        || litellm_list_items(inside(schema, "anyOf")).any({ choice => allows_null(choice) })
+}
+
+fn holds_others(schema: std.json.Value) -> bool {
+    let types = types_of(schema)
+    types.contains("object") || types.contains("array") || schema.get_view("properties").is_some() || schema.get_view("items").is_some()
+}
+
+/// `schema` as a provider takes it for strict arguments (pi `makeStrictJsonSchema`).
+pub fn strict_schema(schema: std.json.Value, for_claude: bool) -> std.json.Value fails { NotStrict } {
+    let out = strict_node(schema, for_claude)?
+    if inside(schema, "type").as_str() != Option.Some("object") {
+        fail NotStrict { why: "root schema must have type object" }
+    }
+    out
+}
+
+fn strict_node(schema: std.json.Value, for_claude: bool) -> std.json.Value fails { NotStrict } {
+    if !schema.is_object() {
+        fail NotStrict { why: "boolean schemas are unsupported" }
+    }
+    for key in NEVER_STRICT {
+        if schema.get_view(key).is_some() {
+            fail NotStrict { why: "$key schemas are unsupported" }
+        }
+    }
+    let members = members_of(schema)
+    for (key, value) in members {
+        if for_claude && !claude_takes(key, value) {
+            fail NotStrict { why: "$key: ${value.encode()} is unsupported" }
+        }
+    }
+    let choices = schema.get_view("anyOf")
+    if schema.get_view("type").is_none() && choices.is_none() && schema.get_view("enum").is_none() {
+        fail NotStrict { why: "schemas without a type are unsupported" }
+    }
+    let out: Vec<(str, std.json.Value)> = []
+    for (key, value) in members {
+        out.push((key.clone(), match key {
+            "anyOf" => strict_choices(value, for_claude)?,
+            "items" => {
+                if value.is_array() {
+                    fail NotStrict { why: "tuple schemas are unsupported" }
+                }
+                strict_node(value, for_claude)?
+            }
+            _ => value.clone(),
+        }))
+    }
+    let is_object = inside(schema, "type").as_str() == Option.Some("object")
+    if schema.get_view("properties").is_some() && !is_object {
+        fail NotStrict { why: "properties require type object" }
+    }
+    if is_object { strict_object(schema, out, for_claude)? } else { object_of(out) }
+}
+
+fn strict_choices(choices: std.json.Value, for_claude: bool) -> std.json.Value fails { NotStrict } {
+    let items = litellm_list_items(choices)
+    if items.is_empty() {
+        fail NotStrict { why: "anyOf must contain at least one schema" }
+    }
+    let out: Vec<std.json.Value> = []
+    for choice in items {
+        if holds_others(choice) {
+            fail NotStrict { why: "object and array unions are unsupported" }
+        }
+        out.push(strict_node(choice, for_claude)?)
+    }
+    list_of(out)
+}
+
+/// What an object schema gets anew.
+const REWRITTEN: Vec<str> = ["properties", "required", "additionalProperties"]
+
+/// The object schema made of `members`: everything is required, and nothing else is allowed.
+fn strict_object(schema: std.json.Value, members: Vec<(str, std.json.Value)>, for_claude: bool) -> std.json.Value fails { NotStrict } {
+    if schema.get_view("additionalProperties") is .Some(more) && more.as_bool() != Option.Some(false) {
+        fail NotStrict { why: "schema-valued or true additionalProperties is unsupported" }
+    }
+    let given = schema.get_view("properties")
+    if given is .Some(properties) && !properties.is_object() {
+        fail NotStrict { why: "object properties must be a schema map" }
+    }
+    let needed = words(inside(schema, "required"))
+    if schema.get_view("required") is .Some(list) && (!list.is_array() || list.len() != needed.len()) {
+        fail NotStrict { why: "object required must be a string array" }
+    }
+    let properties = members_of(inside(schema, "properties"))
+    let names: Vec<str> = properties.map { entry => entry.0.clone() }
+    if needed.any({ name => !names.contains(name) }) {
+        fail NotStrict { why: "required contains an unknown property" }
+    }
+    let strict: Vec<(str, std.json.Value)> = []
+    for (name, property) in properties {
+        let inner = strict_node(property, for_claude)?
+        // The model can't leave it out any more, so it must be able to say that it isn't there.
+        strict.push((name.clone(), if needed.contains(name) || allows_null(property) { inner } else { nullable(inner) }))
+    }
+    let out = members.filter { entry => !REWRITTEN.contains(entry.0) }
+    if given.is_some() {
+        out.push(("properties", object_of(strict)))
+    }
+    out.push(("required", list_of(names.map { name => std.json.Value.Str { value: name.clone() } })))
+    out.push(("additionalProperties", std.json.Value.Bool { value: false }))
+    object_of(out)
+}
+
+fn nullable(schema: std.json.Value) -> std.json.Value {
+    let null = object_of([("type", std.json.Value.Str { value: "null" })])
+    object_of([("anyOf", list_of([schema.clone(), null]))])
+}
+
+fn object_of(members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let (keys, values): (Vec<str>, Vec<std.json.Value>) = ([], [])
+    for (key, value) in members {
+        keys.push(key.clone())
+        values.push(value.clone())
+    }
+    std.json.Value.Object { keys: keys.items, values: values.items }
+}
+
+fn list_of(move items: Vec<std.json.Value>) -> std.json.Value {
+    std.json.Value.List { items: items.items }
+}
+
+// ---------------------------------------------------------------------------
+// The tools of a request
+// ---------------------------------------------------------------------------
+
+/// Whether the model's API makes arguments follow a schema. Each keeps the word in its own place.
+fn takes_strict_tools(model: Model) -> bool {
+    if model.api == "anthropic-messages" {
+        model.messages_compat.strict_tools
+    } else if model.api == BEDROCK_API {
+        model.bedrock_compat.strict_tools
+    } else if model.api == "google-generative-ai" || model.api == VERTEX_API {
+        model.gemini_compat.strict_tools ?? is_gemini_3_or_later(model.id)
+    } else if model.api == MISTRAL_API {
+        model.compat.supports_strict_mode ?? false
+    } else if model.api == "openai-responses" || model.api == AZURE_RESPONSES {
+        model.responses_compat.strict_tools
+    } else {
+        resolve_compat(model).supports_strict_mode
+    }
+}
+
+/// A tool as it is sent: with its strict schema, or as it is.
+struct SentTool {
+    schema: std.json.Value,
+    strict: bool = false,
+}
+
+/// How `tool` goes to `model`. `loose` is for a session whose strict tools were refused: those that only prefer
+/// it go without.
+fn sent_tool(model: Model, tool: Tool, loose: bool) -> SentTool {
+    tool_as_sent(tool, takes_strict_tools(model), model.api == "anthropic-messages", loose)
+}
+
+fn tool_as_sent(tool: Tool, takes_strict: bool, for_claude: bool, loose: bool) -> SentTool {
+    let wanted = tool.strict == StrictWish.Require || (tool.strict == StrictWish.Prefer && !loose)
+    if wanted && takes_strict && (try strict_schema(tool.parameters, for_claude)) is .Ok(schema) {
+        return SentTool { schema, strict: true }
+    }
+    SentTool { schema: tool.parameters.clone() }
+}
+
+/// What keeps a tool from being sent, if it must be strict and can't be.
+fn strict_problem(model: Model, tools: Vec<Tool>) -> Option<str> {
+    for tool in tools {
+        if tool.strict != StrictWish.Require {
+            continue
+        }
+        let why = if !takes_strict_tools(model) {
+            "strict tools are unsupported"
+        } else {
+            match try strict_schema(tool.parameters, model.api == "anthropic-messages") {
+                .Ok(_) => continue,
+                .Err(NotStrict { why }) => why.clone(),
+            }
+        }
+        return Option.Some("Tool \"${tool.name}\" requires JSON-schema constrained sampling, but $why.")
+    }
+    Option.None
+}
+
+// ---------------------------------------------------------------------------
+// When Claude refuses
+// ---------------------------------------------------------------------------
+
+/// What Claude says of a request whose strict tools are too many or too much, and what pi calls it. Its limits were
+/// seen at 20 strict tools, and 16 optional parameters across them all.
+const STRICT_REFUSALS: Vec<(str, str)> = [
+    ("The compiled grammar is too large", "strict_tool_limits_exceeded"),
+    ("Too many strict tools (", "strict_tool_limits_exceeded"),
+    ("Schemas contains too many parameters with union types (", "strict_tool_limits_exceeded"),
+    ("is not supported, because it is not a JSON Schema keyword", "strict_tool_schema_unsupported"),
+]
+
+fn strict_refusal(text: str) -> Option<str> {
+    for (said, reason) in STRICT_REFUSALS {
+        if text.contains(said) {
+            return Option.Some(reason.clone())
+        }
+    }
+    Option.None
+}
+
+/// Whether a tool goes out strict that could do without.
+fn has_preferred_strict(model: Model, context: TranscriptContext, options: RequestOptions) -> bool {
+    sent_tools(model, context.messages).any { tool => tool.strict == StrictWish.Prefer && sent_tool(model, tool, options.loose_tools).strict }
+}
+
+/// Why the provider refused the strict tools of this request, if that's what it did and they could do without.
+/// It checks them before it answers, so nothing was said yet and the request can be sent again.
+fn refused_strict(model: Model, context: TranscriptContext, options: RequestOptions, outcome: WireOutcome) -> Option<str> {
+    let said = outcome.failure ?? ""
+    if outcome.status != 400 || (model.api == "anthropic-messages" && !said.contains("invalid_request_error")) {
+        return Option.None
+    }
+    if has_preferred_strict(model, context, options) { strict_refusal(said) } else { Option.None }
+}
+
+fn StreamState.note_strict(mut state: StreamState, reason: str, error: Option<str>, when: i64) {
+    state.diagnostics.push(strict_fallback(state.api, reason, error, when))
+}
+
+/// How a reply ends that never fit its strict schema.
+const SCHEMA_ENFORCEMENT_FAILED: str = "schema_enforcement_failed"
+
+const STRICT_FALLBACK: str = "strict_tools_fallback"
+
+/// The note on a reply that its strict tools were given up, for `reason`.
+fn strict_fallback(api: str, reason: str, error: Option<str>, when: i64) -> Diagnostic {
+    let by = if api == BEDROCK_API { "bedrock" } else { "anthropic" }
+    Diagnostic { kind: "${by}_$STRICT_FALLBACK", when, error: error.clone(), details: object_of([("reason", std.json.Value.Str { value: reason.clone() })]) }
+}
+
+/// Whether the provider refused the strict tools of `reply`, or couldn't keep to them. The session's next requests
+/// do without (pi `haveStrictToolsBeenRejected`): asking again would fail again, and going back to strict later would
+/// throw the provider's cache away.
+pub fn gave_up_strict_tools(reply: AssistantMessage) -> bool {
+    reply.diagnostics.any { note => note.kind.ends_with(STRICT_FALLBACK) }
+}

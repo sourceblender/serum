@@ -136,7 +136,7 @@ fn server_to_sign_in(name: str, found: serum.mcp.Servers, environment: Vec<(str,
             continue
         }
         if server.reach is serum.mcp.Reach.Address { provider, .. } && !provider.is_empty() {
-            return .Err("MCP server \"$name\" uses the login of \"$provider\", which Serum can't send to an MCP server yet.")
+            return .Err("MCP server \"$name\" uses the login of the model provider \"$provider\": serum auth login $provider, or logout.")
         }
         let .Some(client) = serum.mcp.client_of(server, environment) else {
             return .Err("MCP server \"$name\" does not use OAuth. Only HTTP servers without an Authorization header do.")
@@ -181,9 +181,37 @@ fn show_problems(found: serum.mcp.Servers) needs { std.sys.Stdio } {
 struct Outcome {
     is_good: bool,
     text: str,
+    /// What the sign-in was for, when that is still to be saved.
+    login: serum.mcp.AccountLogin = serum.mcp.AccountLogin {},
+    /// It was stopped when a key may have been made already.
+    is_late: bool = false,
 }
 
-fn sign_in_to(args: McpLoginArgs, home: str, folder: str) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Web, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+/// What to sign in to.
+enum SignIn {
+    Server { server: serum.mcp.Server, client: serum.mcp.Client, folder: str, environment: Vec<(str, str)> },
+    /// The page is always shown, and opened as well if `opens_page`.
+    OpenRouter { opens_page: bool },
+    /// `known` is the login from before, and `device` names this installation.
+    ChatGpt { opens_page: bool, device: str, known: serum.mcp.AccountLogin },
+}
+
+fn SignIn.name(target: SignIn) -> str {
+    match target {
+        .Server { server, .. } => "MCP server \"${server.name}\"",
+        .OpenRouter { .. } => "OpenRouter",
+        .ChatGpt { .. } => "ChatGPT",
+    }
+}
+
+fn SignIn.opens_page(target: SignIn) -> bool {
+    match target {
+        .Server { .. } => true,
+        .OpenRouter { opens_page } | .ChatGpt { opens_page, .. } => opens_page,
+    }
+}
+
+fn sign_in_to(args: McpLoginArgs, home: str, folder: str) -> u8 needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let found = users_servers(home)
     show_problems(found)
     let environment = std.sys.Env.vars()
@@ -199,7 +227,7 @@ fn sign_in_to(args: McpLoginArgs, home: str, folder: str) -> u8 needs { Hands, s
         return 1
     }
     let interrupt = Interrupt.watch()?
-    let (outcome, by_key) = watch_sign_in(server, client, folder, environment, args.timeout, mut interrupt)
+    let (outcome, by_key) = watch_sign_in(SignIn.Server { server, client, folder: folder.clone(), environment }, args.timeout, mut interrupt)
     let by_signal = interrupt.close()?
     if outcome.is_good {
         std.sys.Stdio.write_out(std.bytes.of_str("${outcome.text}\n").view_of())?
@@ -210,7 +238,7 @@ fn sign_in_to(args: McpLoginArgs, home: str, folder: str) -> u8 needs { Hands, s
 }
 
 /// Signs in on a task of its own, and minds the terminal meanwhile. The second value is whether Ctrl+C came as a key.
-fn watch_sign_in(server: serum.mcp.Server, client: serum.mcp.Client, folder: str, environment: Vec<(str, str)>, seconds: u64, mut interrupt: Interrupt) -> (Outcome, bool) needs { Hands, serum.mcp.Desk, serum.mcp.Web, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+fn watch_sign_in(target: SignIn, seconds: u64, mut interrupt: Interrupt) -> (Outcome, bool) needs { Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let errands: std.sync.Channel<serum.mcp.Errand> = std.sync.Channel.unbounded()
     let typed: std.sync.Channel<str> = std.sync.Channel.unbounded()
     let done: std.sync.Channel<bool> = std.sync.Channel.unbounded()
@@ -220,7 +248,7 @@ fn watch_sign_in(server: serum.mcp.Server, client: serum.mcp.Client, folder: str
     let line = TypedLine {}
     let outcome = scope {
         let task = fork {
-            let outcome = provide { serum.mcp.Person.Elsewhere(errands, typed) } { sign_in_steps(server, client, folder, environment, seconds, token) }
+            let outcome = provide { serum.mcp.Person.Elsewhere(errands, typed) } { run_sign_in(target, seconds, token) }
             let _ = done.try_send(true)
             outcome
         }
@@ -232,10 +260,12 @@ fn watch_sign_in(server: serum.mcp.Server, client: serum.mcp.Client, folder: str
             }
             match errands.try_recv() {
                 .Ok(serum.mcp.Errand.Show { url }) => {
-                    let text = "Sign in to MCP server \"${server.name}\" in your browser:\n$url\n"
+                    let text = sign_in_text(target.name(), url)
                     // The address has to get out, even when our output is closed.
                     std.sys.Stdio.write_out(std.bytes.of_str(text).view_of()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln(text) }
-                    Hands.open_page(url)
+                    if target.opens_page() {
+                        Hands.open_page(url)
+                    }
                     has_keys = !interrupt.stopped && Hands.take_keys()
                     if has_keys {
                         show_bit(PASTE_HINT)
@@ -278,6 +308,11 @@ fn watch_sign_in(server: serum.mcp.Server, client: serum.mcp.Client, folder: str
     (outcome, by_key)
 }
 
+/// Others choose the address, so nothing in it may move the cursor.
+fn sign_in_text(name: str, url: str) -> str {
+    "Sign in to $name in your browser:\n${one_line(url)}\n"
+}
+
 /// Gives the terminal back, if we have it.
 fn hang_up(mut has_keys: bool) needs { Hands, std.sys.Stdio } {
     if has_keys {
@@ -298,7 +333,28 @@ fn show_bit(text: str) needs { std.sys.Stdio } {
     let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text).view_of())
 }
 
-fn sign_in_steps(server: serum.mcp.Server, client: serum.mcp.Client, folder: str, environment: Vec<(str, str)>, seconds: u64, stop: std.tasks.CancelToken) -> Outcome needs { serum.mcp.Desk, serum.mcp.Person, serum.mcp.Web, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+fn run_sign_in(target: SignIn, seconds: u64, stop: std.tasks.CancelToken) -> Outcome needs { serum.mcp.Desk, serum.mcp.Person, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    match target {
+        .Server { server, client, folder, environment } => sign_in_steps(server, client, folder, environment, seconds, stop),
+        .OpenRouter { .. } => {
+            let key = serum.mcp.openrouter_key(seconds * 1_000, stop) catch {
+                serum.mcp.GaveUp {} => return Outcome { is_good: false, text: "Login cancelled, or not completed within $seconds seconds." },
+                serum.mcp.StoppedLate {} => return Outcome { is_good: false, text: "Login cancelled.", is_late: true },
+                serum.mcp.Failed { why, .. } => return Outcome { is_good: false, text: "Failed to log in to OpenRouter: $why" },
+            }
+            Outcome { is_good: true, text: "Logged in to OpenRouter.", login: serum.mcp.AccountLogin { access: key } }
+        }
+        .ChatGpt { device, known, .. } => {
+            let login = serum.mcp.chatgpt_login(device, known, seconds * 1_000, stop) catch {
+                serum.mcp.GaveUp {} => return Outcome { is_good: false, text: "Login cancelled, or not completed within $seconds seconds." },
+                serum.mcp.Failed { why, .. } => return Outcome { is_good: false, text: "Failed to log in to OpenAI: $why" },
+            }
+            Outcome { is_good: true, text: "Logged in to OpenAI.", login }
+        }
+    }
+}
+
+fn sign_in_steps(server: serum.mcp.Server, client: serum.mcp.Client, folder: str, environment: Vec<(str, str)>, seconds: u64, stop: std.tasks.CancelToken) -> Outcome needs { serum.mcp.Desk, serum.mcp.Person, serum.mcp.Log, serum.mcp.Web, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let name = server.name
     let was_signed_in = !(client.saved_token() ?? "").is_empty()
     // Connecting answers whether it needs a sign-in, and what for. An old login is renewed on the way.
@@ -324,7 +380,7 @@ fn sign_in_steps(server: serum.mcp.Server, client: serum.mcp.Client, folder: str
     }
 }
 
-fn count_tools(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, stop: std.tasks.CancelToken) -> Result<str, serum.mcp.Failed> needs { serum.mcp.Web, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+fn count_tools(server: serum.mcp.Server, folder: str, environment: Vec<(str, str)>, stop: std.tasks.CancelToken) -> Result<str, serum.mcp.Failed> needs { serum.mcp.Log, serum.mcp.Web, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     try {
         let c = serum.mcp.reach(server, folder, environment, .Some(stop))?
         let tools = try c.tools(.Some(stop))

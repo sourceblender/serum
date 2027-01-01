@@ -1,0 +1,233 @@
+/// The questions an extension asks in the terminal chat. Only the first one takes keys.
+namespace serum
+
+struct QuestionPanel {
+    waiting: Vec<serum.extensions.Question> = [],
+    cursor: u64 = 0,
+    per_page: u64 = 5,
+    scroll: u64 = 0,
+    total_lines: u64 = 0,
+    focus_choice: bool = false,
+    line: tui.TextInputState = tui.TextInputState.multiline(),
+}
+
+fn QuestionPanel.current(panel: QuestionPanel) -> Option<serum.extensions.Question> {
+    if panel.waiting.is_empty() { .None } else { .Some(panel.waiting[0].clone()) }
+}
+
+fn QuestionPanel.ask(mut panel: QuestionPanel, asked: serum.extensions.Question) {
+    for waiting in panel.waiting {
+        if waiting.id == asked.id { return }
+    }
+    panel.waiting.push(asked.clone())
+    if panel.waiting.len() == 1 { panel.reset() }
+}
+
+fn QuestionPanel.reset(mut panel: QuestionPanel) {
+    panel.cursor = 0
+    panel.scroll = 0
+    panel.total_lines = 0
+    panel.focus_choice = false
+    panel.line = tui.TextInputState.multiline()
+    if panel.current() is .Some(next) && next.ask is .Lines { text, .. } { panel.line.set_text(text) }
+}
+
+fn QuestionPanel.withdraw(mut panel: QuestionPanel, id: str) {
+    for at in 0..panel.waiting.len() {
+        if panel.waiting[at].id != id { continue }
+        let _ = panel.waiting.remove(at) catch { std.NotFound => return }
+        if at == 0 { panel.reset() }
+        return
+    }
+}
+
+fn QuestionPanel.answer(mut panel: QuestionPanel, reply: serum.extensions.Reply) -> Option<(str, serum.extensions.Reply)> {
+    let asked = panel.waiting.remove(0) catch { std.NotFound => return .None }
+    panel.reset()
+    .Some((asked.id, reply.clone()))
+}
+
+fn question_key(mut panel: QuestionPanel, event: terminal.Event, input: [u8]) -> Option<(str, serum.extensions.Reply)> {
+    let .Some(asked) = panel.current() else { return .None }
+    if tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
+        || tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
+        return panel.answer(.Cancelled)
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_UP, 0), event) {
+        panel.scroll = if panel.scroll > panel.per_page { panel.scroll - panel.per_page } else { 0 }
+        panel.focus_choice = false
+        return .None
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_DOWN, 0), event) {
+        panel.scroll = std.num.min<u64>(panel.total_lines, panel.scroll + panel.per_page)
+        panel.focus_choice = false
+        return .None
+    }
+    match asked.ask {
+        .Choose { options, .. } => {
+            if tui.matches_chord(tui.chord(terminal.KEY_UP, 0), event) {
+                if panel.cursor > 0 { panel.cursor -= 1 }
+                panel.focus_choice = true
+            } else if tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), event) {
+                if panel.cursor + 1 < options.len() { panel.cursor += 1 }
+                panel.focus_choice = true
+            } else if tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) && panel.cursor < options.len() {
+                return panel.answer(.Chosen(options[panel.cursor].clone()))
+            }
+        },
+        .Confirm { .. } => {
+            let yes = tui.matches_chord(tui.chord('y', 0), event)
+                || (panel.cursor == 1 && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event))
+            if yes {
+                panel.cursor = 1
+                // A confirmation cannot accept Yes while the action's end is hidden.
+                if panel.scroll + panel.per_page < panel.total_lines {
+                    panel.scroll = std.num.min<u64>(panel.total_lines - panel.per_page, panel.scroll + panel.per_page)
+                    return .None
+                }
+                return panel.answer(.Yes)
+            }
+            if tui.matches_chord(tui.chord('n', 0), event) { return panel.answer(.No) }
+            if tui.matches_chord(tui.chord(terminal.KEY_LEFT, 0), event)
+                || tui.matches_chord(tui.chord(terminal.KEY_RIGHT, 0), event)
+                || tui.matches_chord(tui.chord(terminal.KEY_UP, 0), event)
+                || tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), event) {
+                panel.cursor = 1 - panel.cursor
+            } else if tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
+                return panel.answer(if panel.cursor == 1 { .Yes } else { .No })
+            }
+        },
+        .Line { .. } => match event {
+            terminal.Event.Key { code, mods, kind, .. } => {
+                if tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
+                    return panel.answer(.Line(panel.line.text().replace("\n", " ")))
+                }
+                let _ = panel.line.handle_key(tui.KeyEvent { code, mods, kind })
+            },
+            terminal.Event.Paste { span } => {
+                let offset = span.off.to_u64()
+                let length = span.len.to_u64()
+                if offset <= input.len() && length <= input.len() - offset {
+                    let text = std.text.from_utf8_lossy(input[offset..offset + length]).replace("\r", " ").replace("\n", " ").replace("\t", "    ")
+                    let _ = panel.line.paste(text)
+                }
+            },
+            _ => (),
+        },
+        .Lines { .. } => match event {
+            terminal.Event.Key { code, mods, kind, .. } => {
+                if tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) && breaks_line(mut panel.line) { return .None }
+                if panel.line.handle_key(tui.KeyEvent { code, mods, kind }) is .Submit {
+                    return panel.answer(.Line(panel.line.text().trim()))
+                }
+            },
+            terminal.Event.Paste { span } => paste_lines(mut panel.line, span.off.to_u64(), span.len.to_u64(), input),
+            _ => (),
+        },
+    }
+    .None
+}
+
+test "extension questions keep their order and a withdrawal never answers" {
+    let panel = QuestionPanel {}
+    panel.ask(serum.extensions.Question { id: "one", extension: "first", ask: .Choose { title: "Pick", options: ["alpha", "beta"] } })
+    panel.ask(serum.extensions.Question { id: "two", extension: "second", ask: .Confirm { title: "Sure?", message: "Do it" } })
+    panel.ask(serum.extensions.Question { id: "three", extension: "third", ask: .Line { title: "Name", placeholder: "type here" } })
+    panel.ask(serum.extensions.Question { id: "one", extension: "duplicate", ask: .Line { title: "Wrong", placeholder: "" } })
+    assert panel.waiting.len() == 3
+    panel.withdraw("two")
+    panel.withdraw("unknown")
+    let down = terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }
+    let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
+    let _ = question_key(mut panel, down, [])
+    let chosen = question_key(mut panel, enter, [])
+    assert chosen is .Some(("one", .Chosen("beta")))
+    assert panel.current().map { move one => one.id } == .Some("three")
+    assert panel.cursor == 0
+    assert panel.line.text().is_empty()
+}
+
+test "extension question cancellation dismisses only the active question" {
+    let panel = QuestionPanel {}
+    panel.ask(serum.extensions.Question { id: "confirm", extension: "guard", ask: .Confirm { title: "Continue?", message: "Check first" } })
+    panel.ask(serum.extensions.Question { id: "line", extension: "notes", ask: .Line { title: "Why?", placeholder: "" } })
+    let ctrl_c = terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+    assert question_key(mut panel, ctrl_c, []) is .Some(("confirm", .Cancelled))
+    assert panel.current().map { move one => one.id } == .Some("line")
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: 7 } }
+    let _ = question_key(mut panel, paste, std.bytes.of_str("one\ntwo").view_of())
+    let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
+    assert question_key(mut panel, enter, []) is .Some(("line", .Line("one two")))
+    assert panel.waiting.is_empty()
+}
+
+test "a narrow chat still shows who asked and which choice is selected" {
+    let screen = ChatScreen { editing: true }
+    screen.prompt.set_text("draft stays here")
+    screen.questions.ask(serum.extensions.Question { id: "pick", extension: "review", ask: .Choose { title: "Pick one", options: ["first option with long words", "second"] } })
+    let down = terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }
+    let _ = question_key(mut screen.questions, down, [])
+    let app = tui.TestApp.new<ChatEvent>(24, 12)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("Question from review")
+    assert app.contains("› second")
+    assert !app.contains("Running · Esc or Ctrl+C")
+    std.test.assert_eq_str("draft", screen.prompt.text(), "draft stays here")
+}
+
+test "a long confirmation shows its final action before Yes" {
+    let screen = ChatScreen { editing: true }
+    screen.questions.ask(serum.extensions.Question {
+        id: "guard", extension: "gate",
+        ask: .Confirm {
+            title: "Really?",
+            message: "echo start; echo step00; echo step01; echo step02; echo step03; echo step04; echo step05; echo step06; echo step07; echo step08; echo step09; rm -rf ~/THE-END",
+        },
+    })
+    let app = tui.TestApp.new<ChatEvent>(80, 24)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    std.test.assert_msg(app.contains("rm -rf") && app.contains("~/THE-END"), app.text())
+    assert app.contains("› No")
+}
+
+test "overflowed question text says more is hidden and can be read" {
+    let screen = ChatScreen { editing: true }
+    screen.questions.ask(serum.extensions.Question {
+        id: "guard", extension: "gate",
+        ask: .Confirm {
+            title: "Really?",
+            message: "first line and second line and third line and fourth line and fifth line and sixth line and seventh line and eighth line and ninth line and tenth line, then rm -rf ~/THE-END",
+        },
+    })
+    let app = tui.TestApp.new<ChatEvent>(24, 12)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("↓ more")
+    assert !app.contains("rm -rf ~/THE-END")
+    let yes = terminal.Event.Key { code: 'y', mods: 0, kind: terminal.KEY_PRESS }
+    assert question_key(mut screen.questions, yes, []).is_none()
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("↑ more")
+    assert app.contains("rm -rf")
+    assert question_key(mut screen.questions, yes, []) is .Some(("guard", .Yes))
+}
+
+test "long choices can be distinguished at their ends" {
+    let screen = ChatScreen { editing: true }
+    screen.questions.ask(serum.extensions.Question {
+        id: "deploy", extension: "release",
+        ask: .Choose {
+            title: "Deploy which of these to production after checking the release notes?",
+            options: [
+                "the version tested last week that ends in SAFE",
+                "the version tested last week that ends in DANGEROUS",
+            ],
+        },
+    })
+    let app = tui.TestApp.new<ChatEvent>(24, 12)
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("↓ more")
+    let page_down = terminal.Event.Key { code: terminal.KEY_PAGE_DOWN, mods: 0, kind: terminal.KEY_PRESS }
+    let _ = question_key(mut screen.questions, page_down, [])
+    app.draw { mut view => draw_chat(mut screen, mut view) }
+    assert app.contains("DANGEROUS")
+}

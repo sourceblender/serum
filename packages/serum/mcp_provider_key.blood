@@ -1,0 +1,73 @@
+/// The login of a model provider for the MCP servers that take it (pi `auth.provider` in `extensions/mcp/runtime.ts`).
+namespace serum
+
+/// Puts the key of the provider that the settings name into each request for such a server. It is looked up each time,
+/// so a new one counts at once, and it's kept nowhere. Without one the request goes as it is, and the server says what
+/// it thinks of that. `vars` is the environment: a request can be on another thread, where it
+/// can't be read.
+layer Web.ProviderKeys(vars: std.sys.EnvMap): serum.mcp.Web needs { serum.mcp.Web, serum.mcp.Desk, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    fn ask(ask: serum.mcp.Ask, heard: std.sync.Channel<serum.mcp.Heard>, stop: std.tasks.CancelToken) {
+        match provide { std.sys.Env.Fixed(vars.clone()), Fetch.AtDesk } { try with_provider_key(ask, stop) } {
+            .Ok(signed) => serum.mcp.Web.ask(signed, heard, stop),
+            .Err(failed) => {
+                let _ = heard.send(serum.mcp.Heard.Failed { failed: failed.clone() })
+            }
+        }
+    }
+
+    fn tell(ask: serum.mcp.Ask, stop: std.tasks.CancelToken) -> serum.mcp.Told {
+        match provide { std.sys.Env.Fixed(vars.clone()), Fetch.AtDesk } { try with_provider_key(ask, stop) } {
+            .Ok(signed) => serum.mcp.Web.tell(signed, stop),
+            .Err(failed) => serum.mcp.Told { failure: .Some(failed.clone()) },
+        }
+    }
+}
+
+/// Renews a login through the service for sign-ins: many threads may use that one at once.
+layer Fetch.AtDesk: serum.ai.Fetch needs { serum.mcp.Desk, std.tasks.Tasks } {
+    fn get(request: serum.ai.FetchRequest, _cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/x-www-form-urlencoded")]
+        let never = std.tasks.CancelSource.new()
+        defer never.close()
+        let reply = serum.mcp.Desk.send(serum.mcp.Ask { url: request.url.clone(), headers, body: request.form.clone(), limit_ms: request.limit_ms }, never.token()) catch {
+            serum.mcp.Failed { why, .. } => return serum.ai.Fetched { failure: .Some(why) },
+        }
+        serum.ai.Fetched { status: reply.status, body: reply.body }
+    }
+}
+
+/// A command that gives the key counts toward the time that the request has, and ends with it or with `stop`. Then
+/// nothing is sent.
+fn with_provider_key(ask: serum.mcp.Ask, stop: std.tasks.CancelToken) -> serum.mcp.Ask needs { serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { serum.mcp.Failed } {
+    if ask.provider.is_empty() {
+        return ask.clone()
+    }
+    let file = read_models_file()
+    let .Some(named) = named_provider(login_providers(file), ask.provider) else { return ask.clone() }
+    let began = std.sys.Clock.now()
+    let most_ms = if ask.limit_ms == 0 { serum.mcp.COMMAND_MS } else { std.num.min<u64>(ask.limit_ms, serum.mcp.COMMAND_MS) }
+    let key = provide { Config.Env } { standing_of(move named, file, true, .Some(stop), most_ms).with_token(true, .Some(stop)).key }
+    if stop.is_cancelled() {
+        fail serum.mcp.Failed { reason: serum.mcp.Reason.Stopped, why: "stopped" }
+    }
+    // 0 stands for no limit.
+    let limit_ms = ask.limit_ms
+    if limit_ms > 0 {
+        let spent_ms = (std.sys.Clock.now() - began) / 1_000_000
+        if spent_ms >= limit_ms {
+            fail serum.mcp.Failed { reason: serum.mcp.Reason.TimedOut, why: "the command for the key of \"${ask.provider}\" took too long" }
+        }
+        limit_ms -= spent_ms
+    }
+    if key.is_empty() {
+        return serum.mcp.Ask { limit_ms, ..ask.clone() }
+    }
+    let headers = ask.headers.filter { header => !std.text.eq_ignore_ascii_case(header.0, "authorization") }
+    headers.push(("authorization", "Bearer $key"))
+    serum.mcp.Ask { headers, limit_ms, ..ask.clone() }
+}
+
+/// What the user types to sign in to the MCP server `name`, which takes the login of `provider` unless that is empty.
+fn sign_in_command(name: str, provider: str) -> str {
+    if provider.is_empty() { "serum mcp login $name" } else { "serum auth login $provider" }
+}

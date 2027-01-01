@@ -14,6 +14,8 @@ pub struct SessionAsk {
     pub fork: Option<str> = Option.None,
     /// Where sessions are kept.
     pub folder: Option<str> = Option.None,
+    /// Where they are kept when neither `folder` nor the environment says.
+    pub usual_folder: Option<str> = Option.None,
     /// Saves nothing.
     pub unsaved: bool = false,
     pub name: Option<str> = Option.None,
@@ -88,7 +90,7 @@ fn open_wanted(ask: SessionAsk, place: serum.tools.Place, ask_to_fork: bool) -> 
     if ask.unsaved || agent.is_none() {
         return serum.sessions.memory_session(place.cwd, fresh, [])?
     }
-    let chosen = ask.folder ?? (std.sys.Env.var("SERUM_CODING_AGENT_SESSION_DIR") ?? "")
+    let chosen = ask.folder.clone() ?? filled(std.sys.Env.var("SERUM_CODING_AGENT_SESSION_DIR")) ?? ask.usual_folder.clone() ?? ""
     let custom: Option<str> = if chosen.is_empty() { .None } else { .Some(serum.tools.resolve_path(chosen, place)?) }
     let folders = serum.sessions.Folders { cwd: place.cwd.clone(), agent: agent ?? "", custom }
     let taken: Option<str> = if ask.id is .Some(id) {
@@ -175,6 +177,17 @@ struct Waiting {
     running: bool = false,
     /// Extensions are hearing that it's done. What they start now comes after that.
     settling: bool = false,
+    /// An extension wants the run to end (pi `ctx.abort()`).
+    stop: bool = false,
+    /// The conversation should be summed up when nothing is being answered (pi `ctx.compact()`): who asked, and what for.
+    shortenings: Vec<(u64, Option<str>)> = [],
+    /// What they want to be asked after that.
+    prompts: Vec<serum.extensions.Wanted> = [],
+    /// The command that asked this prompt has others.
+    more: bool = false,
+    /// What an extension chose since the last time: a provider and one of its models, and a level.
+    model: Option<(str, str)> = .None,
+    level: Option<str> = .None,
     /// Before the next reply.
     steering: Vec<serum.ai.Message> = [],
     /// When the model would stop.
@@ -187,8 +200,11 @@ struct Waiting {
     runs: Vec<serum.ai.Message> = [],
 }
 
-/// The next message of `queue`: like pi, one at a time.
-fn next_of(mut queue: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> {
+/// The next message of `queue`, or all of them.
+fn next_of(mut queue: Vec<serum.ai.Message>, all: bool) -> Vec<serum.ai.Message> {
+    if all {
+        return std.mem.take(mut queue)
+    }
     let first = queue.remove(0) catch { std.NotFound => return [] }
     [first]
 }
@@ -254,6 +270,21 @@ fn Record.settings(mut r: Record, model: serum.ai.Model, level: str, asked: bool
     noted
 }
 
+/// Notes the level that answers now when this branch says another one: the latest note can be on a branch that was left.
+/// One that `model` turns into `level` stays, so that a better model gets what was asked for.
+fn Record.keep_level(mut r: Record, model: serum.ai.Model, level: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
+    let noted = r.session.branch_of(r.session.leaf).filter { entry => entry.kind == "thinking_level_change" }
+    if noted.is_empty() || serum.ai.clamp_thinking_level(model, saved_text(noted[noted.len() - 1].value, "thinkingLevel")) == level {
+        return
+    }
+    let _ = r.session.add_thinking_level(level) catch {
+        serum.sessions.SessionError { message } => {
+            r.trouble(message)
+            ""
+        }
+    }
+}
+
 fn Record.message(mut r: Record, message: serum.ai.Message) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
     let value = std.json.Value.parse(message_json(message)) catch { std.json.Bad { .. } => return }
     let entry: Option<str> = try {
@@ -311,7 +342,7 @@ const SHARED_AT_ONCE: u64 = 1000
 
 /// Saves what extensions added to the conversation. It never waits for them.
 fn Record.save_notes(mut r: Record, extensions: serum.extensions.Extensions) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
-    if !extensions.history {
+    if !extensions.are_there() {
         return
     }
     for added in extensions.additions() {
@@ -319,6 +350,14 @@ fn Record.save_notes(mut r: Record, extensions: serum.extensions.Extensions) nee
             serum.extensions.Addition.Entry { entry } => entry.clone(),
             serum.extensions.Addition.Message { message, options } => {
                 r.deliver(message, options)
+                continue
+            }
+            serum.extensions.Addition.Stop => {
+                r.waiting.stop = true
+                continue
+            }
+            serum.extensions.Addition.Shorten { id, focus } => {
+                r.waiting.shortenings.push((id, focus.clone()))
                 continue
             }
         }
@@ -329,16 +368,47 @@ fn Record.save_notes(mut r: Record, extensions: serum.extensions.Extensions) nee
                 continue
             }
         }
-        if entry.kind == "custom" {
+        if entry.kind == "model_change" {
+            r.waiting.model = .Some((saved_text(entry.value, "provider"), saved_text(entry.value, "modelId")))
+        } else if entry.kind == "thinking_level_change" {
+            let level = saved_text(entry.value, "thinkingLevel")
+            Show.show(TalkEvent.LevelChanged { level: level.clone() })
+            r.waiting.level = .Some(level)
+        } else if entry.kind == "custom" || entry.kind == "usage" {
             Show.show(TalkEvent.EntryAdded { entry: entry.value.clone() })
         }
+    }
+}
+
+/// An extension has asked for something to be done once the run is settled.
+fn Record.goes_on(r: Record) -> bool {
+    r.waiting.more || !r.waiting.shortenings.is_empty() || !r.waiting.prompts.is_empty() || !r.waiting.runs.is_empty()
+}
+
+/// Ends what goes on when an extension wanted that.
+fn Record.stop_if_asked(mut r: Record, extensions: serum.extensions.Extensions, mut interrupt: Interrupt) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Random, Show } {
+    r.save_notes(extensions)
+    if std.mem.take(mut r.waiting.stop) {
+        interrupt.stop_run()
+    }
+}
+
+/// Waits for `ms`. Returns early, and `false`, when somebody stops the run.
+fn Record.waited(mut r: Record, ms: u64, extensions: serum.extensions.Extensions, mut interrupt: Interrupt) -> bool needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let left = ms
+    loop {
+        r.stop_if_asked(extensions, mut interrupt)
+        let part = std.num.min(left, 50)
+        if !interrupt.wait(part) { return false }
+        left -= part
+        if left == 0 { return true }
     }
 }
 
 /// Saves what extensions added, and shows them what is new in the conversation. In pi they work on the session
 /// itself, so this comes before they run and after.
 fn Record.share(mut r: Record, extensions: serum.extensions.Extensions, mut interrupt: Interrupt) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, Show } {
-    if !extensions.history {
+    if !extensions.are_there() {
         return
     }
     r.save_notes(extensions)

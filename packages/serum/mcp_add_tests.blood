@@ -1,0 +1,146 @@
+namespace serum
+
+/// Runs `serum mcp` with these arguments: what it said, and `!` before it when it failed.
+fn mcp_says(args: [str], home: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { cli.Usage, std.sys.IoError } {
+    let all = ["mcp"].to_vec()
+    all.append_cloned(args.to_vec())
+    provide { std.sys.Stdio.Capture } {
+        let code = match parse_command(all)? {
+            Command.Mcp(.Add(given)) => add_server(given, home)?,
+            Command.Mcp(.Remove(given)) => remove_server(given.server, home)?,
+            _ => 9,
+        }
+        let said = "${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())}${std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())}"
+        "${if code == 0 { "" } else { "!" }}${said.trim().replace(home, "HOME")}"
+    }
+}
+
+test "mcp add: a program or an address becomes the entry a person would write" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-add")?
+        defer { let _ = try home.close() }
+        let file = std.path.join(home.path(), "mcp.json")
+        for (args, want) in [
+            // What comes after the command is its own, with or without `--`.
+            (["add", "--env", "A=1", "--env", "B=x=y", "s", "--cwd", "/tmp", "--", "npx", "-y", "server", "--url", "--", "."].to_vec(), r#"{"command":"npx","args":["-y","server","--url","--","."],"env":{"A":"1","B":"x=y"},"cwd":"/tmp"}"#),
+            (["add", "s", "node", "server.js", "--env", "1"].to_vec(), r#"{"command":"node","args":["server.js","--env","1"]}"#),
+            (["add", "s", "--", "server"].to_vec(), r#"{"command":"server"}"#),
+            (["add", "s", "--url", "https://example.com/mcp"].to_vec(), r#"{"url":"https://example.com/mcp"}"#),
+            (
+                ["add", "s", "--url", "https://example.com/mcp", "--header", "X=1", "--header", "Y=", "--header", "X=2", "--bearer-token-env-var", "KEY", "--exposure", "direct", "--description", "Say \"hi\""].to_vec(),
+                r#"{"url":"https://example.com/mcp","headers":{"X":"2","Y":"","Authorization":"Bearer ${KEY}"},"exposure":"direct","description":"Say \"hi\""}"#,
+            ),
+            (
+                ["add", "s", "--url", "https://example.com/mcp", "--oauth-client-id", "i", "--oauth-client-secret", "$$S", "--oauth-callback-port", "8080", "--oauth-client-name", "n", "--oauth-client-registration", "dcr"].to_vec(),
+                r#"{"url":"https://example.com/mcp","oauth":{"clientId":"i","clientSecret":"$S","callbackPort":8080,"clientName":"n","clientRegistration":"dcr"}}"#,
+            ),
+        ] {
+            let said = mcp_says(args, home.path())?
+            assert said.contains(" global MCP server \"s\" in HOME/mcp.json.\nCheck it with: serum mcp list")
+            // Who brings a key of their own needs no sign-in.
+            assert said.ends_with(". If it requires sign-in: serum mcp login s") == (want.contains("\"url\"") && !want.contains("Bearer"))
+            std.test.assert_eq_str(want, json(std.sys.Fs.read_text(file)?).encode(), "{\"mcpServers\":{\"s\":$want}}")
+            assert users_servers(home.path()).problems.is_empty()
+        }
+        // A header may be a key.
+        assert std.sys.Fs.stat(file)?.mode & 0o777 == 0o600
+    }
+}
+
+test "mcp add: what makes no server is said, and nothing is written" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-add")?
+        defer { let _ = try home.close() }
+        for (args, want) in [
+            (["s"].to_vec(), "either an address or a program"),
+            (["s", "--url", "https://example.com", "--", "cmd"].to_vec(), "either an address or a program"),
+            (["bad name", "--", "cmd"].to_vec(), "invalid server name \"bad name\""),
+            (["s", "--url", "ftp://example.com"].to_vec(), "server \"s\""),
+            (["s", "--env", "A=1", "--url", "https://example.com"].to_vec(), "--env only applies to programs."),
+            (["s", "--header", "A=1", "--", "cmd"].to_vec(), "--header only applies to servers with a --url."),
+            (["s", "--oauth-client-name", "n", "--", "cmd"].to_vec(), "--oauth-client-name only applies to servers with a --url."),
+            (["s", "--env", "sk-secret", "--", "cmd"].to_vec(), "--env expects NAME=VALUE."),
+            (["s", "--header", "=sk-secret", "--url", "https://example.com"].to_vec(), "--header expects NAME=VALUE."),
+            (["s", "--exposure", "loud", "--", "cmd"].to_vec(), "exposure"),
+            (["s", "--url", "https://example.com", "--oauth-callback-port", "80x"].to_vec(), "oauth.callbackPort must be a port number"),
+            (["s", "--url", "https://example.com", "--oauth-client-registration", "maybe"].to_vec(), "clientRegistration"),
+        ] {
+            let all = ["add"].to_vec()
+            all.append_cloned(args)
+            let said = mcp_says(all, home.path())?
+            assert said.contains(want)
+            assert said.starts_with("!") && !said.contains("sk-secret")
+            assert !std.sys.Fs.exists(std.path.join(home.path(), "mcp.json"))?
+        }
+    }
+}
+
+test "mcp add and remove: the rest of the file stays as it is" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-add")?
+        defer { let _ = try home.close() }
+        let file = std.path.join(home.path(), "mcp.json")
+        assert mcp_says(["remove", "old"], home.path())? == "!No global MCP server named \"old\" in HOME/mcp.json."
+        assert std.sys.Fs.list(home.path())?.is_empty()
+
+        let before = "{\n\t\"autoEnableCodemode\": false,\n\t\"mcpServers\": {\n\t\t\"old\": {\n\t\t\t\"command\": \"a\\n  b\"\n\t\t},\n\t\t\"bad\": {}\n\t},\n\t\"mine\": [\n\t\t1\n\t]\n}\n"
+        std.sys.write_text(file, before)?
+        let mode = std.sys.Fs.stat(file)?.mode
+        assert mcp_says(["add", "new", "--", "x"], home.path())?.starts_with("Added")
+        std.test.assert_eq_str("added", std.sys.Fs.read_text(file)?, before.replace("\"bad\": {}", "\"bad\": {},\n\t\t\"new\": {\n\t\t\t\"command\": \"x\"\n\t\t}"))
+        assert mcp_says(["add", "new", "--", "y"], home.path())?.starts_with("Replaced")
+        assert mcp_says(["remove", "new"], home.path())? == "Removed global MCP server \"new\" from HOME/mcp.json."
+        std.test.assert_eq_str("removed", std.sys.Fs.read_text(file)?, before)
+        assert std.sys.Fs.stat(file)?.mode == mode
+        // Two names that scripts couldn't tell apart.
+        assert mcp_says(["add", "o-ld", "--", "x"], home.path())?.contains("Added")
+        assert mcp_says(["add", "o_ld", "--", "x"], home.path())?.contains("!Could not update HOME/mcp.json: server \"o_ld\" conflicts with \"o-ld\"")
+
+        // What isn't there leaves no trace, and a login outlives its server.
+        std.sys.write_text(file, "{}")?
+        assert mcp_says(["remove", "old"], home.path())?.starts_with("!No global MCP server")
+        std.test.assert_eq_str("nothing to remove", std.sys.Fs.read_text(file)?, "{}")
+        let logins = std.path.join(home.path(), "mcp-auth.json")
+        std.sys.write_text(logins, "{\"old\":1}")?
+        std.sys.write_text(file, before)?
+        assert mcp_says(["remove", "old"], home.path())?.starts_with("Removed")
+        assert std.sys.Fs.read_text(logins)? == "{\"old\":1}"
+
+        for broken in ["{ nope", "[]", "{\"mcpServers\": []}"] {
+            std.sys.write_text(file, broken)?
+            for args in [["add", "new", "--", "x"].to_vec(), ["remove", "old"].to_vec()] {
+                assert mcp_says(args, home.path())?.starts_with("!Could not update HOME/mcp.json: ")
+            }
+            std.test.assert_eq_str("untouched", std.sys.Fs.read_text(file)?, broken)
+        }
+    }
+}
+
+fn add_clashing(home: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    mcp_says(["add", "o_ld", "--", "x"], home) ?? "it failed"
+}
+
+fn give_it_time() needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(200))
+}
+
+test "mcp add: two at once can't both have names that clash" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-mcp-add")?
+        defer { let _ = try home.close() }
+        let file = std.path.join(home.path(), "mcp.json")
+        let folder = home.path().clone()
+        let held = std.sys.Fs.lock_path_within(file, std.time.seconds(5))?
+        scope {
+            let other = fork { add_clashing(folder) }
+            // By now it has looked at what was typed, and waits for the file.
+            give_it_time()
+            let written: Result<(), std.sys.IoError> = try std.sys.write_text(file, "{\"mcpServers\":{\"o-ld\":{\"command\":\"x\"}}}")
+            held.release()
+            let said = other.join_ok()
+            assert written.is_ok()
+            assert said.contains("conflicts with \"o-ld\"")
+        }
+        assert !std.sys.Fs.read_text(file)?.contains("o_ld")
+    }
+}

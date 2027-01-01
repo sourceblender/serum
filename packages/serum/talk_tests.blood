@@ -23,9 +23,9 @@ layer Show.Noted(lines: std.sync.Shared<std.sync.Mutex<Vec<str>>>, stop: std.tas
 }
 
 /// Sends the prompts one after another. With `stops` the user cancels the first one while it waits.
-fn talk_through(prompts: Vec<str>, stops: bool, retry: serum.ai.RetryPolicy, stop: std.tasks.CancelSource, other: std.tasks.CancelSource, goes_on: bool) -> bool needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+fn talk_through(prompts: Vec<str>, stops: bool, retry: serum.ai.RetryPolicy, stop: std.tasks.CancelSource, other: std.tasks.CancelSource, goes_on: bool) -> bool needs { serum.extensions.Engine, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Fetch, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
     try {
-        let talk = open_talk(RunOptions { overrides: small_config(), retry: retry.clone(), keep_tokens: 1, reserve_tokens: 1000, session: SessionAsk { continue_last: goes_on } })?
+        let talk = open_talk(RunOptions { overrides: small_config(), settings: .Some(small_settings(retry, 1)), session: SessionAsk { continue_last: goes_on } })?
         talk.start()
         for i in 0..prompts.len() {
             let token = if stops && i == 0 { stop.token() } else { other.token() }
@@ -46,7 +46,7 @@ fn talked(prompts: Vec<str>, stops: bool, retry: serum.ai.RetryPolicy, turns: Ve
     let lines = std.sync.Shared.new_mutex<Vec<str>>([])
     let stop = std.tasks.CancelSource.new()
     let other = std.tasks.CancelSource.new()
-    let ran = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Config.Fixed(small_config()), Show.Noted(lines, stop) } {
+    let ran = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(small_config()), Show.Noted(lines, stop) } {
         talk_through(prompts, stops, retry, stop, other, goes_on)
     }
     let shown = lines.with_mutex { all => all.clone() }
@@ -68,7 +68,7 @@ test "changing a chat model updates its next request and saved session" {
         let script = serum.ai.wire_script_turns([reply_turn("done", 100)])
         let lines = std.sync.Shared.new_mutex<Vec<str>>([])
         let stop = std.tasks.CancelSource.new()
-        let ran = try { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Config.Fixed(small_config()), Show.Noted(lines, stop) } {
+        let ran = try { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, Wire.Breaking(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(small_config()), Show.Noted(lines, stop) } {
             let talk = open_talk(RunOptions { overrides: small_config() })?
             talk.start()
             let other = serum.ai.Model { id: "second-model", provider: "litellm", base_url: BASE, max_input_tokens: .Some(5000) }
@@ -93,6 +93,116 @@ test "changing a chat model updates its next request and saved session" {
         std.tasks.CancelSource.close(move stop)
         std.sync.Shared.release_mutex(move lines)
         std.sync.Shared.release_mutex(move script)
+    } }
+}
+
+/// The same, but the user goes to another model before each prompt that has one. Gives what was sent.
+fn talked_with(steps: Vec<(str, Option<RunModel>)>, turns: Vec<Vec<str>>) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.test.Asserts } {
+    let script = serum.ai.wire_script_turns(turns.clone())
+    let lines = std.sync.Shared.new_mutex<Vec<str>>([])
+    let stop = std.tasks.CancelSource.new()
+    let trouble: str = try { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Process.Test, serum.ai.Wire.Canned(script.share()), Fetch.SmallModel, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(small_config()), Show.Noted(lines, stop) } {
+        let talk = open_talk(RunOptions { overrides: small_config() })?
+        talk.start()
+        for (prompt, model) in steps {
+            if model is .Some(chosen) {
+                talk.select_model(chosen)?
+            }
+            let interrupt = Interrupt.watch(StopOn.Token { token: stop.token() })?
+            talk.submit(prompt, mut interrupt)
+            let _ = interrupt.close()?
+        }
+        ""
+    } } catch {
+        NoTalk { message, .. } => message,
+        serum.sessions.SessionError { message } => message,
+        std.sys.IoError { .. } => "input or output failed",
+    }
+    let sent = script.with_mutex { state => state.requests.clone() }
+    let troubles = lines.with_mutex { all => all.filter({ line => line != "started" && line != "settled" }) }
+    std.tasks.CancelSource.close(move stop)
+    std.sync.Shared.release_mutex(move lines)
+    std.sync.Shared.release_mutex(move script)
+    std.test.assert_eq_str("opens and switches", trouble, "")
+    std.test.assert_eq_str("no trouble", std.text.join(troubles, "; "), "")
+    sent.map { request =>
+        let said = list_items(field_value(json(request.body), "messages")).filter { message => field_str(message, "role") != "system" }
+        std.text.join(said.map({ message => message.encode() }), "\n")
+    }
+}
+
+/// A reply of Anthropic's with the one content block `start`, and `delta` in it.
+fn anthropic_turn(start: str, delta: str, reason: str) -> Vec<str> {
+    [
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"claude\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":$start}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":$delta}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":${json_string(reason)}},\"usage\":{\"output_tokens\":5}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    ]
+}
+
+/// A reply of the gateway's that calls `read`.
+fn read_turn(id: str, path: str) -> Vec<str> {
+    let call = "{\"tool_calls\":[{\"index\":0,\"id\":${json_string(id)},\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":${json_string("{\"path\":$path}")}}}]}"
+    [sse(chunk_with_delta("c", "m", call)), sse("{\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"), sse("[DONE]")]
+}
+
+test "a conversation goes on at another provider and back, with its text, tool calls and results" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        std.sys.write_text("/one.txt", "the first file")?
+        std.sys.write_text("/two.txt", "the second file")?
+        let claude = RunModel {
+            model: serum.ai.Model { id: "claude", provider: "anthropic", api: "anthropic-messages", base_url: "https://api.anthropic.com", max_input_tokens: .Some(200_000), max_tokens: .Some(1000) },
+            config: LiteLLMConfig { api_base: "https://api.anthropic.com", api_key: "sk-other" },
+        }
+        let back = RunModel { model: serum.ai.Model { id: "test-model", provider: "litellm", base_url: BASE, max_input_tokens: .Some(200_000) }, config: small_config() }
+        let sent = talked_with([("read one", .None), ("read two", .Some(claude)), ("and now?", .Some(back))], [
+            read_turn("call_1", "\"/one.txt\""),
+            reply_turn("I read one", 100),
+            anthropic_turn("{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"read\",\"input\":{}}", "{\"type\":\"input_json_delta\",\"partial_json\":${json_string("{\"path\":\"/two.txt\"}")}}", "tool_use"),
+            anthropic_turn("{\"type\":\"text\",\"text\":\"\"}", "{\"type\":\"text_delta\",\"text\":\"I read two\"}", "end_turn"),
+            reply_turn("done", 100),
+        ])
+        assert sent.len() == 5
+        // Anthropic gets the gateway's part in its own words.
+        let at_claude = [
+            r#"{"role":"user","content":[{"type":"text","text":"read one"}]}"#,
+            r#"{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"read","input":{"path":"/one.txt"}}]}"#,
+            r#"{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"the first file","is_error":false}]}"#,
+            r#"{"role":"assistant","content":[{"type":"text","text":"I read one"}]}"#,
+            r#"{"role":"user","content":[{"type":"text","text":"read two","cache_control":{"type":"ephemeral"}}]}"#,
+        ]
+        std.test.assert_eq_str("at Anthropic", sent[2], std.text.join(at_claude.to_vec(), "\n"))
+        // And the gateway gets all of it, Anthropic's part too.
+        let at_gateway = [
+            r#"{"role":"user","content":[{"type":"text","text":"read one"}]}"#,
+            r#"{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"path\":\"/one.txt\"}"}}]}"#,
+            r#"{"role":"tool","content":"the first file","tool_call_id":"call_1"}"#,
+            r#"{"role":"assistant","content":"I read one"}"#,
+            r#"{"role":"user","content":[{"type":"text","text":"read two"}]}"#,
+            r#"{"role":"assistant","content":null,"tool_calls":[{"id":"toolu_2","type":"function","function":{"name":"read","arguments":"{\"path\":\"/two.txt\"}"}}]}"#,
+            r#"{"role":"tool","content":"the second file","tool_call_id":"toolu_2"}"#,
+            r#"{"role":"assistant","content":"I read two"}"#,
+            r#"{"role":"user","content":[{"type":"text","text":"and now?"}]}"#,
+        ]
+        std.test.assert_eq_str("back at the gateway", sent[4], std.text.join(at_gateway.to_vec(), "\n"))
+    } }
+}
+
+test "half a character that a model sent doesn't spoil the next request" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(in_home()?), std.sys.MemFs } {
+        // JSON can name half of an emoji. Pi takes it out; Blood's text can't hold it, and has a mark there.
+        let half = sse(chunk_with_delta("c", "m", r#"{"content":"a \ud83d b \udc00 c \ud83d\ude48"}"#))
+        let sent = talked_with([("one", .None), ("two", .None)], [
+            read_turn("call_1", r#""/no\ud83dfile""#),
+            [half, sse("{\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"), sse("[DONE]")],
+            reply_turn("done", 100),
+        ])
+        assert sent.len() == 3
+        assert sent[1].contains("/no\u{fffd}file") && sent[2].contains("\"a \u{fffd} b \u{fffd} c \u{1f648}\"")
+        assert !sent[2].contains("\\ud83d") && !sent[2].contains("\\udc00")
     } }
 }
 

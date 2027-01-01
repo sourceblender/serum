@@ -1,0 +1,65 @@
+/// What extensions do on their own, between the calls to them.
+namespace serum
+
+/// Answers only when the file `path` is there, or after five seconds. Without a path it answers at once.
+layer Wire.Once(path: str): serum.ai.Wire needs { serum.ai.Wire, std.sys.Clock, std.sys.Fs } {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        for _ in 0..1000u64 {
+            if path.is_empty() || (std.sys.Fs.exists(path) ?? false) { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        serum.ai.Wire.send(request, stop, on_head, on_event)
+    }
+}
+
+/// The tools of each request, and what was written to stderr. The model asks for `read` first, and `ticks.ts` does all
+/// it does while the model makes up its mind.
+fn ticking(rpc: bool) -> (Vec<str>, str) needs { RpcInput, std.sys.Stdio, std.sys.Stdio.CaptureControl, serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-ticks")?
+    defer { let _ = try home.close() }
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    let script = serum.ai.wire_script_turns([calling([("read", "{\"path\":\"/dev/null\"}")]), canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    let options = RunOptions { prompt: "go", mode: "json", no_mcp: true, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/ticks.ts"] }
+    let told = provide { std.sys.Env.Fixed(env), std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(small_config()) } {
+        provide { Wire.Once(std.path.join(home.path(), "ticked")) } {
+            if rpc {
+                std.sys.Stdio.Capture.feed_text("{\"type\":\"prompt\",\"message\":\"go\"}\n")
+                let _ = run_rpc(TalkArgs { no_session: true, no_mcp: true, extension: options.extensions.clone() })?
+            } else {
+                let _ = run(options)?
+            }
+        }
+        std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+    }
+    (script.with_mutex { state => state.requests.map { request => tools_of_request(request) } }, told)
+}
+
+test "timers: an extension goes on while the model answers, in a run and over RPC" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for rpc in [false, true] {
+            let (tools, told) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { ticking(rpc)? }
+            std.test.assert_eq_str("tools $rpc", std.text.join(tools, ", then "), "read bash edit write, then read bash edit write ticked")
+            std.test.assert_eq_str("told $rpc", told, "Extension error: out of step\nExtension error: out of reach\nticked\n")
+        }
+    }
+}
+
+test "timers: an extension goes on while the model answers, in the chat" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let home = std.r#test.TempDir.with_prefix("serum-ticks")?
+        defer { let _ = try home.close() }
+        let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+        let (shown, _) = provide { std.sys.Env.Fixed(env) } { served([.Prompt("go")], .None, "ticks.ts", .None, LOOK_NS, std.path.join(home.path(), "ticked")) }
+        // The prompt and the first timer come from two sides, so either may be on the screen first.
+        assert shown.contains("user: go") && shown.pop()? == "reply: Hi there!"
+        std.test.assert_eq_str("shown", std.text.join(shown.filter { line => line != "user: go" }, ", "), "Extension error: out of step, Extension error: out of reach, ticked")
+    }
+}
+
+test "timers: one that fails right after a handler ended is told all the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (err, _) = extended("just-after.ts", [canned_text_turn()])
+        std.test.assert_eq_str("told", err, "0: Extension error: just after\n")
+    }
+}

@@ -1,0 +1,70 @@
+/// Tools of extensions that stand for others, as Serum's `codemode` and `tool_search` do: they change what the model sees
+/// of the tools, answer for those it doesn't have, and wait for the servers they reach (pi `prepareLoadout`,
+/// `directCallError` and `reachesTools`).
+namespace serum
+
+/// Lets the tools of extensions answer a model that calls a tool it doesn't have. The layer is around all that answer
+/// for Serum.
+layer Hooks.Missed(extensions: serum.extensions.Extensions, room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks, serum.extensions.Engine } {
+    fn missing_tool_error(tool_name: str) -> Option<str> {
+        let ours = serum.agent.Hooks.missing_tool_error(tool_name)
+        if !extensions.are_there() {
+            return ours
+        }
+        // They should know what a search just found.
+        if room.with_mutex({ shared => !shared.added.is_empty() }) { catch_up(asks, answers) }
+        let (answer, troubles) = extensions.missing_tool(tool_name, ours)
+        for message in troubles {
+            let _ = asks.try_send(LoopAsk.Trouble { message: message.clone() })
+        }
+        answer
+    }
+
+    ..
+}
+
+/// Has the calls of extensions' tools wait for the servers they may reach, when those are still starting. Their tools are
+/// there then.
+layer Tools.Reaching(extensions: serum.extensions.Extensions, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Tools needs { serum.agent.Tools, serum.extensions.Engine, serum.mcp.Fleet, std.sys.Clock, std.tasks.Tasks } {
+    fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
+        serum.agent.Tools.prepare_arguments(tool_name, args)
+    }
+
+    fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
+        serum.agent.Tools.changed_files(tool_name, args)
+    }
+
+    fn execute(
+        call: serum.agent.ToolCall,
+        args: std.json.Value,
+        signal: Option<std.tasks.CancelToken>,
+        updates: serum.agent.ToolUpdates,
+    ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
+        if serum.mcp.Fleet.states().any({ state => !state.was_tried }) {
+            let reach = extensions.reach(call.name, args) catch {
+                serum.extensions.Threw { text, .. } => fail serum.agent.ToolError { message: text },
+            }
+            let has_waited = false
+            while serum.mcp.Fleet.states().any({ state => !state.was_tried && is_reached(reach, state.server) }) && !was_stopped(signal) {
+                has_waited = true
+                std.sys.Clock.sleep(std.time.millis(STARTUP_LOOK_MS.to_i64()))
+            }
+            if was_stopped(signal) {
+                fail serum.agent.ToolError { message: "Operation aborted" }
+            }
+            if has_waited { catch_up(asks, answers) }
+        }
+        serum.agent.Tools.execute(call, args, signal, updates)?
+    }
+}
+
+/// Whether `reach` names `server`. As in pi a word may have more around the name, and case and punctuation don't count.
+fn is_reached(reach: serum.extensions.ToolReach, server: str) -> bool {
+    match reach {
+        .All => true,
+        .Named(words) => {
+            let space = comparable(serum.mcp.namespace_of(server))
+            words.any { word => comparable(word).contains(space) }
+        }
+    }
+}

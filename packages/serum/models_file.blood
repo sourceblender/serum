@@ -1,0 +1,571 @@
+/// serum — `models.json`, the user's own providers and models (pi `core/model-config.ts` and
+/// `core/provider-composer.ts`). Keys and headers stay as they were written until a request needs them.
+namespace serum
+
+/// What the file says. A file with a mistake in it says nothing, and a provider with one is left out.
+pub struct ModelsFile {
+    /// Every provider that makes sense, by its id.
+    providers: Vec<(str, std.json.Value)> = [],
+    problems: Vec<str> = [],
+    /// Settings that are fine and that Serum doesn't use yet.
+    unused: Vec<str> = [],
+    /// The keys that were saved with `serum auth login`. They go before the file's own.
+    stored: StoredKeys = StoredKeys {},
+    /// What extensions registered. It goes over what the file says, except for its `modelOverrides`.
+    brought: Vec<(str, std.json.Value)> = [],
+}
+
+/// What a request to one provider needs from the file, not filled in yet.
+pub struct OwnSettings {
+    provider: str = "",
+    key: str = "",
+    /// The key was saved with `serum auth login`. Then its command runs once, and not for every request.
+    is_saved: bool = false,
+    headers: Vec<(str, str)> = [],
+    model: str = "",
+    /// The model's headers. They go over the provider's.
+    model_headers: Vec<(str, str)> = [],
+    /// The key also goes out as `Authorization: Bearer`.
+    is_bearer: bool = false,
+    environment: Vec<(str, str)> = [],
+}
+
+/// The key and headers as they are sent.
+struct FilledSettings {
+    key: str,
+    headers: Vec<(str, str)>,
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+/// The file, and the saved keys with it.
+fn read_models_file() -> ModelsFile needs { std.sys.Env, std.sys.Fs } {
+    let file = read_models_json()
+    let stored = read_stored_keys()
+    stored.keep_to_places(file)
+    ModelsFile { stored, ..file }
+}
+
+fn read_models_json() -> ModelsFile needs { std.sys.Env, std.sys.Fs } {
+    let .Some(folder) = agent_dir() else { return ModelsFile {} }
+    let path = std.path.join(folder, "models.json")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            let problems: Vec<str> = if kind == std.sys.IoKind.NotFound { [] } else { ["Failed to load models.json: ${kind.message()}\n\nFile: $path"] }
+            return ModelsFile { problems }
+        }
+        std.Malformed { .. } => return ModelsFile { problems: ["Failed to load models.json: it isn't text\n\nFile: $path"] },
+    }
+    models_in(text, path)
+}
+
+fn models_in(text: str, path: str) -> ModelsFile {
+    let whole = std.json.Value.parse(plain_json(text)) catch {
+        std.json.Bad { .. } => return ModelsFile { problems: ["Failed to parse models.json: it isn't valid JSON\n\nFile: $path"] },
+    }
+    let wrong = wrong_settings(whole)
+    if !wrong.is_empty() {
+        return ModelsFile { problems: ["Invalid models.json schema:\n${std.text.join(wrong, "\n")}\n\nFile: $path"] }
+    }
+    let out = ModelsFile {}
+    for (id, settings) in serum.ai.members_of(whole.get("providers") ?? std.json.Value.Null) {
+        // The last one of a name counts, as in any JSON object.
+        out.providers = out.providers.filter { known => known.0 != id }
+        try {
+            check_provider(id, settings)?
+            out.providers.push((id.clone(), settings.clone()))
+        } catch {
+            NoSuchModel { message } => out.problems.push("Provider \"$id\": $message"),
+        }
+        note_unused(settings, mut out.unused)
+    }
+    out
+}
+
+/// What is wrong with the file, and what in it does nothing, for the user.
+fn ModelsFile.troubles(file: ModelsFile) -> Vec<str> {
+    let out = file.problems.map { problem => "models.json error: $problem" }
+    out.append_cloned(file.stored.troubles())
+    if !file.unused.is_empty() {
+        out.push("models.json: Serum doesn't use ${std.text.join(file.unused, ", ")} yet")
+    }
+    out
+}
+
+/// Everything in the file that may explain why a model isn't there.
+fn models_file_hints() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let file = read_models_file()
+    let out = file.troubles()
+    out.append_cloned(file.missing_keys(std.sys.Env.vars()))
+    out
+}
+
+/// JSON without `//` comments, commas before a closing bracket, and a byte order mark (pi `utils/json.ts`, after
+/// pi-blood's `models_config.blood`, see docs/CLONE-MAP.md).
+fn plain_json(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let is_quoted = false
+    let i: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    while i < text.len() {
+        let c = text.byte(i)
+        if is_quoted {
+            out.push_byte(c)
+            if c == '\\' && i + 1 < text.len() {
+                i += 1
+                out.push_byte(text.byte(i))
+            } else if c == '"' {
+                is_quoted = false
+            }
+        } else if c == '/' && i + 1 < text.len() && text.byte(i + 1) == '/' {
+            i = line_end(text, i)
+            continue
+        } else if c != ',' || !closes_after(text, i + 1) {
+            is_quoted = c == '"'
+            out.push_byte(c)
+        }
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+fn line_end(text: str, from: u64) -> u64 {
+    text.find_from("\n", from) ?? text.len()
+}
+
+/// Whether only blanks and comments come before a closing bracket.
+fn closes_after(text: str, from: u64) -> bool {
+    let i = from
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '/' && i + 1 < text.len() && text.byte(i + 1) == '/' {
+            i = line_end(text, i)
+        } else if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+            i += 1
+        } else {
+            return c == '}' || c == ']'
+        }
+    }
+    false
+}
+
+/// What doesn't fit the schema, a line for each. An entry of `models` is held against the kind its `type` names.
+fn wrong_settings(whole: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    out.append_cloned(schema_lines(errors_of("", whole), ""))
+    for (id, settings) in serum.ai.members_of(whole.get("providers") ?? std.json.Value.Null) {
+        let models = settings.get("models") ?? std.json.Value.Null
+        if !models.is_array() {
+            continue
+        }
+        let place = "/providers/${id.replace("~", "~0").replace("/", "~1")}/models"
+        for at in 0..models.len() {
+            let entry = models.at(at) ?? std.json.Value.Null
+            let kind = if entry.get_view("type").is_some() { serum.ai.field_text(entry, "type") ?? "" } else { "chat" }
+            if kind != "chat" && kind != "image" && kind != "classifier" {
+                out.push("  - ${dotted("$place/$at")}.type: must be \"chat\", \"image\" or \"classifier\"")
+                continue
+            }
+            out.append_cloned(schema_lines(errors_of(kind, entry), "$place/$at"))
+        }
+    }
+    out
+}
+
+/// The errors of `value` against the whole schema, or the part of it called `name`.
+fn errors_of(name: str, value: std.json.Value) -> Vec<serum.schema.ValidationError> {
+    let root = if name.is_empty() { MODELS_SHAPE.clone() } else { "{\"$$ref\":\"#/$$defs/$name\"}" }
+    let text = "${root[..root.len() - 1]},\"$$defs\":$MODELS_PARTS}"
+    let schema = try {
+        serum.schema.Schema.compile(std.json.Value.parse(text)?, serum.schema.Options {})?
+    } catch {
+        // A test compiles all four.
+        std.json.Bad { .. } => return [],
+        serum.schema.SchemaError { .. } => return [],
+    }
+    schema.errors(value)
+}
+
+fn schema_lines(errors: Vec<serum.schema.ValidationError>, place: str) -> Vec<str> {
+    errors.map { error =>
+        // As in pi, a slash in a name is a dot here, and escaped in `place`.
+        let inside = error.path.replace("~1", "/").replace("~0", "~").replace("/", ".")
+        let path = if place.is_empty() && !inside.is_empty() { inside[1..].clone() } else { "${dotted(place)}$inside" }
+        "  - ${if path.is_empty() { "root" } else { path }}: ${error.message}"
+    }
+}
+
+fn dotted(pointer: str) -> str {
+    if pointer.starts_with("/") { pointer[1..].clone().replace("/", ".") } else { pointer.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// What a provider needs
+// ---------------------------------------------------------------------------
+
+fn check_provider(id: str, settings: std.json.Value) fails { NoSuchModel } {
+    // A model is asked for without regard to case, so any spelling would be taken for the gateway.
+    if std.text.lower(id) == "litellm" {
+        fail NoSuchModel { message: "this is the gateway. What it offers is set up in LiteLLM, and its address with LITELLM_API_BASE." }
+    }
+    if settings.get_view("oauth").is_some() {
+        fail NoSuchModel { message: "Serum can't sign in to Radius yet." }
+    }
+    let is_known = serum.ai.providers().any { provider => provider.id == id }
+    let has_overrides = ["modelOverrides", "imageModelOverrides", "classifierModelOverrides"].to_vec().any { name => member_count(settings, name) > 0 }
+    let has_more = ["baseUrl", "headers", "compat", "apiKey", "authHeader"].to_vec().any { name => settings.get_view(name).is_some() }
+    let models = chat_entries(settings)
+    if member_count(settings, "models") == 0 && !has_overrides && !has_more {
+        fail NoSuchModel { message: "must specify \"baseUrl\", \"headers\", \"compat\", \"modelOverrides\", \"imageModelOverrides\", \"classifierModelOverrides\", or \"models\"." }
+    }
+    for entry in models {
+        check_stream(serum.ai.field_text(entry, "id") ?? "", entry)?
+    }
+    for (name, change) in serum.ai.members_of(settings.get("modelOverrides") ?? std.json.Value.Null) {
+        check_stream(name, change)?
+    }
+    // A model takes what it doesn't say from one that is there, also from one before it in this file.
+    let has_like = serum.ai.providers().any { provider => provider.id == id && !provider.api.is_empty() }
+    for entry in models {
+        let name = serum.ai.field_text(entry, "id") ?? ""
+        let api = own_or(entry, settings, "api")
+        if api.is_empty() && !has_like {
+            fail NoSuchModel { message: "model $name: no \"api\" specified. Set at provider or model level." }
+        }
+        check_kind(name, "chat", api)?
+        if !api.is_empty() && !serum.ai.CHAT_APIS.contains(api) {
+            fail NoSuchModel { message: "model $name: Serum doesn't speak the API \"$api\". It knows ${std.text.join(serum.ai.CHAT_APIS, ", ")}." }
+        }
+        if own_or(entry, settings, "baseUrl").is_empty() && !has_like {
+            fail NoSuchModel { message: "\"baseUrl\" is required when defining custom models." }
+        }
+        has_like = true
+    }
+    check_media(id, settings)?
+    if member_count(settings, "models") > 0 && !is_known && settings.get_view("apiKey").is_none() {
+        fail NoSuchModel { message: "\"apiKey\" is missing. Any text will do for a server that asks for none." }
+    }
+}
+
+/// Serum only reads streams. It would take any other answer for a broken one, and ask and pay for it again.
+fn check_stream(name: str, entry: std.json.Value) fails { NoSuchModel } {
+    let sets = [("samplingParams", entry.get("samplingParams") ?? std.json.Value.Null)].to_vec()
+    for (level, fields) in serum.ai.members_of(entry.get("samplingParamsByThinkingLevel") ?? std.json.Value.Null) {
+        sets.push(("samplingParamsByThinkingLevel.$level", fields.clone()))
+    }
+    for (place, fields) in sets {
+        if fields.get_view("stream").is_some() && serum.ai.field_flag(fields, "stream") != .Some(true) {
+            fail NoSuchModel { message: "model $name: $place can't change \"stream\". Serum only reads streamed answers." }
+        }
+    }
+}
+
+fn member_count(settings: std.json.Value, name: str) -> u64 {
+    (settings.get(name) ?? std.json.Value.Null).len()
+}
+
+/// The entries for chat models.
+fn chat_entries(settings: std.json.Value) -> Vec<std.json.Value> {
+    entries_of(settings, "chat")
+}
+
+/// The entries for models of one kind: `chat`, `image` or `classifier`.
+fn entries_of(settings: std.json.Value, kind: str) -> Vec<std.json.Value> {
+    let list = settings.get("models") ?? std.json.Value.Null
+    let out: Vec<std.json.Value> = []
+    for at in 0..list.len() {
+        let entry = list.at(at) ?? std.json.Value.Null
+        if (serum.ai.field_text(entry, "type") ?? "chat") == kind {
+            out.push(entry)
+        }
+    }
+    out
+}
+
+/// A text of the model's entry, or else of its provider.
+fn own_or(entry: std.json.Value, settings: std.json.Value, name: str) -> str {
+    serum.ai.field_text(entry, name) ?? (serum.ai.field_text(settings, name) ?? "")
+}
+
+fn note_unused(settings: std.json.Value, mut into: Vec<str>) {
+    let parts = [settings.clone()].to_vec()
+    for entry in chat_entries(settings) {
+        parts.push(entry.clone())
+    }
+    for (_, change) in serum.ai.members_of(settings.get("modelOverrides") ?? std.json.Value.Null) {
+        parts.push(change.clone())
+    }
+    let found: Vec<str> = []
+    for part in parts {
+        for (name, _) in serum.ai.members_of(part) {
+            if serum.ai.UNUSED_FIELDS.contains(name) {
+                found.push(name.clone())
+            }
+        }
+        for (name, _) in serum.ai.members_of(part.get("compat") ?? std.json.Value.Null) {
+            if serum.ai.UNUSED_COMPAT.contains(name) {
+                found.push("compat.$name")
+            }
+        }
+    }
+    for name in found {
+        if !into.contains(name) {
+            into.push(name.clone())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The models
+// ---------------------------------------------------------------------------
+
+/// What the file and extensions say about a provider, or null.
+fn ModelsFile.settings_of(file: ModelsFile, id: str) -> std.json.Value {
+    with_brought(file.written_for(id), file.brought_for(id))
+}
+
+/// What the file alone says, or null.
+fn ModelsFile.written_for(file: ModelsFile, id: str) -> std.json.Value {
+    for (known, settings) in file.providers {
+        if known == id {
+            return settings.clone()
+        }
+    }
+    std.json.Value.Null
+}
+
+/// The providers in the file, and then those that only extensions know.
+fn ModelsFile.ids(file: ModelsFile) -> Vec<str> {
+    let out = file.providers.map { one => one.0.clone() }
+    for (id, _) in file.brought {
+        if !out.contains(id) { out.push(id.clone()) }
+    }
+    out
+}
+
+/// The providers nobody but this file and extensions know, those whose key is there, or else those without.
+fn ModelsFile.own_catalogs(file: ModelsFile, environment: Vec<(str, str)>, with_key: bool = true) -> Vec<Catalog> {
+    let out: Vec<Catalog> = []
+    for id in file.ids() {
+        let stored = file.stored.of(id)
+        let is_ready = stored.trouble.is_empty() && can_fill(file.key_for(id), stored.over(environment))
+        if serum.ai.providers().any({ provider => provider.id == id }) || is_ready != with_key {
+            continue
+        }
+        let models = file.laid_over(serum.ai.Provider { id: id.clone(), name: id.clone(), base_url: "", key_vars: [], listed_as: "" }, [])
+        if !models.is_empty() {
+            out.push(Catalog { provider: id.clone(), models })
+        }
+    }
+    out
+}
+
+/// Why providers of the file have no models to choose from.
+fn ModelsFile.missing_keys(file: ModelsFile, environment: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (id, settings) in file.providers {
+        let stored = file.stored.of(id)
+        if !stored.key.is_empty() || !stored.trouble.is_empty() {
+            continue
+        }
+        let key = serum.ai.field_text(settings, "apiKey") ?? continue
+        if !key.starts_with("!") {
+            let _ = serum.mcp.filled_text(key, "the API key of \"$id\" in models.json", environment) catch {
+                serum.mcp.Unfilled { why } => {
+                    out.push(why)
+                    ""
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a key can be there. Nobody runs a command to find out.
+fn can_fill(raw: str, environment: Vec<(str, str)>) -> bool {
+    if raw.starts_with("!") {
+        return true
+    }
+    let filled = try serum.mcp.filled_text(raw, "", environment)
+    if filled is .Ok(text) { !text.is_empty() } else { false }
+}
+
+/// `listed`, the provider's own models, with what the file changes and adds, and extensions over that. What the file says
+/// about single models comes last (pi `composeModelProvider`).
+fn ModelsFile.laid_over(file: ModelsFile, provider: serum.ai.Provider, listed: Vec<serum.ai.Model>) -> Vec<serum.ai.Model> {
+    let (settings, brought) = (file.written_for(provider.id), file.brought_for(provider.id))
+    if settings.is_null() && brought.is_null() {
+        return listed.clone()
+    }
+    let out = with_entries(listed, provider, settings)
+    if brought.get_view("models").is_some() {
+        out = with_entries([], provider, serum.mcp.with_member(brought, "compat", .None), .Some(out))
+    } else if serum.ai.field_text(brought, "baseUrl") is .Some(address) {
+        out = out.map { model => serum.ai.Model { base_url: address.clone(), ..model.clone() } }
+    }
+    for (id, change) in serum.ai.members_of(settings.get("modelOverrides") ?? std.json.Value.Null) {
+        let at = place_of(out, id)
+        if at < out.len() {
+            out[at] = serum.ai.with_settings(out[at], change)
+        }
+    }
+    out
+}
+
+/// `listed` with the address and `compat` of `settings`, and with its models. A new one takes what it doesn't say from one of
+/// `defaults`, or else of those and the ones before it.
+fn with_entries(listed: Vec<serum.ai.Model>, provider: serum.ai.Provider, settings: std.json.Value, defaults: Option<Vec<serum.ai.Model>> = .None) -> Vec<serum.ai.Model> {
+    let compat = settings.get("compat") ?? std.json.Value.Null
+    let address = serum.ai.field_text(settings, "baseUrl") ?? ""
+    let out = listed.map { model =>
+        serum.ai.with_compat(serum.ai.Model { base_url: if address.is_empty() { model.base_url.clone() } else { address.clone() }, ..model.clone() }, compat)
+    }
+    for entry in chat_entries(settings) {
+        let id = serum.ai.field_text(entry, "id") ?? ""
+        let api = own_or(entry, settings, "api")
+        let like = model_like(defaults ?? out, id, api)
+        let base = own_or(entry, settings, "baseUrl")
+        let plain = serum.ai.Model {
+            id: id.clone(),
+            name: id.clone(),
+            api: if !api.is_empty() { api } else if like is .Some(known) { known.api.clone() } else { provider.api.clone() },
+            provider: provider.id.clone(),
+            base_url: if !base.is_empty() { base } else if like is .Some(known) { known.base_url.clone() } else { provider.base_url.clone() },
+            abilities: serum.ai.Abilities { images: .Some(false), reasoning: .Some(false) },
+            context_window: .Some(128_000),
+            max_tokens: .Some(16_384),
+        }
+        let model = serum.ai.with_settings(serum.ai.with_compat(plain, compat), entry)
+        let at = place_of(out, id)
+        if at < out.len() {
+            out[at] = model
+        } else {
+            out.push(model)
+        }
+    }
+    out
+}
+
+fn place_of(models: Vec<serum.ai.Model>, id: str) -> u64 {
+    for at in 0..models.len() {
+        if models[at].id == id {
+            return at
+        }
+    }
+    models.len()
+}
+
+/// The model of the provider that a new one takes its API and address from (pi `findModelDefaults`).
+fn model_like(models: Vec<serum.ai.Model>, id: str, api: str) -> Option<serum.ai.Model> {
+    let by_api: Option<serum.ai.Model> = .None
+    let usual: Option<serum.ai.Model> = .None
+    for model in models {
+        if model.id == id {
+            return .Some(model.clone())
+        }
+        if by_api.is_none() && model.api == api {
+            by_api = .Some(model.clone())
+        }
+        if usual.is_none() && model.api == "openai-completions" {
+            usual = .Some(model.clone())
+        }
+    }
+    if by_api.is_some() { by_api } else if usual.is_some() { usual } else { models.get_cloned(0) }
+}
+
+// ---------------------------------------------------------------------------
+// A request
+// ---------------------------------------------------------------------------
+
+/// The key of a provider as it was saved or as the file has it, or nothing.
+fn ModelsFile.key_for(file: ModelsFile, id: str) -> str {
+    let stored = file.stored.of(id)
+    // A llama.cpp server has its own rules, and a saved one isn't used yet.
+    if !stored.key.is_empty() && id != LLAMA {
+        return if stored.trouble.is_empty() { stored.key.clone() } else { "" }
+    }
+    serum.ai.field_text(file.settings_of(id), "apiKey") ?? ""
+}
+
+/// The address the file gives for `model`, without slashes at its end, or nothing.
+fn ModelsFile.address_for(file: ModelsFile, model: serum.ai.Model) -> str {
+    file.address_of(model.provider, model.id, "chat")
+}
+
+fn ModelsFile.address_of(file: ModelsFile, provider: str, id: str, kind: str) -> str {
+    let settings = file.settings_of(provider)
+    let given = serum.ai.field_text(settings, "baseUrl") ?? ""
+    for entry in entries_of(settings, kind) {
+        if serum.ai.field_text(entry, "id") == .Some(id.clone()) {
+            given = own_or(entry, settings, "baseUrl")
+        }
+    }
+    while given.ends_with("/") {
+        given = given[..given.len() - 1].clone()
+    }
+    given
+}
+
+fn ModelsFile.settings_for(file: ModelsFile, model: serum.ai.Model, environment: Vec<(str, str)>) -> OwnSettings {
+    file.settings_for_id(model.provider, model.id, "chat", environment)
+}
+
+/// A chat model and another of the same id have their own settings.
+fn ModelsFile.settings_for_id(file: ModelsFile, provider: str, id: str, kind: str, environment: Vec<(str, str)>) -> OwnSettings {
+    let settings = file.settings_of(provider)
+    if settings.is_null() && file.stored.of(provider).key.is_empty() {
+        return OwnSettings {}
+    }
+    let of_model: Vec<(str, str)> = []
+    for entry in entries_of(settings, kind) {
+        if serum.ai.field_text(entry, "id") == .Some(id.clone()) {
+            of_model = headers_in(entry)
+        }
+    }
+    let changes = (settings.get(overrides_for(kind)) ?? std.json.Value.Null).get(id) ?? std.json.Value.Null
+    for (name, value) in headers_in(changes) {
+        of_model = with_header(of_model, name, value)
+    }
+    OwnSettings {
+        provider: provider.clone(),
+        key: file.key_for(provider),
+        is_saved: !file.stored.of(provider).key.is_empty(),
+        headers: headers_in(settings),
+        model: id.clone(),
+        model_headers: of_model,
+        is_bearer: serum.ai.field_flag(settings, "authHeader") ?? false,
+        environment: environment.clone(),
+    }
+}
+
+fn headers_in(settings: std.json.Value) -> Vec<(str, str)> {
+    serum.ai.members_of(settings.get("headers") ?? std.json.Value.Null).map { header => (header.0.clone(), header.1.as_str() ?? "") }
+}
+
+/// `headers` with this one in the place of any of its name.
+fn with_header(headers: Vec<(str, str)>, name: str, value: str) -> Vec<(str, str)> {
+    let out = headers.filter { header => !std.text.eq_ignore_ascii_case(header.0, name) }
+    out.push((name.clone(), value.clone()))
+    out
+}
+
+/// The key and headers of one request. Commands run each time, as in pi, see [[SaidKeys]] for the others. `usual_key` is for a provider whose key
+/// isn't in the file, and `headers` are those the model has already.
+fn OwnSettings.filled(own: OwnSettings, usual_key: str, headers: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> FilledSettings needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { serum.mcp.Unfilled } {
+    let key = if own.key.is_empty() { usual_key.clone() } else { serum.mcp.filled_setting(own.key, "API key for provider \"${own.provider}\"", own.environment, signal)? }
+    let out = headers.clone()
+    for (name, raw) in own.headers {
+        out = with_header(out, name, serum.mcp.filled_setting(raw, "provider \"${own.provider}\" header \"$name\"", own.environment, signal)?)
+    }
+    if own.is_bearer {
+        if key.is_empty() || key == serum.ai.AWS_LOGIN || key == serum.ai.GOOGLE_LOGIN {
+            fail serum.mcp.Unfilled { why: "authHeader requires a resolved API key" }
+        }
+        out = with_header(out, "Authorization", "Bearer $key")
+    }
+    for (name, raw) in own.model_headers {
+        out = with_header(out, name, serum.mcp.filled_setting(raw, "model \"${own.provider}/${own.model}\" header \"$name\"", own.environment, signal)?)
+    }
+    FilledSettings { key, headers: out }
+}

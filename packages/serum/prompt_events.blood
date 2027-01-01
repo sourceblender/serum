@@ -6,6 +6,10 @@ namespace serum
 struct RunStart {
     /// The system prompt that is saved.
     sections: Vec<serum.ai.PromptSection>,
+    /// What it says about MCP servers.
+    about_servers: Vec<(str, str)> = [],
+    /// Extensions heard of the run, and know its prompt.
+    was_heard: bool = false,
     /// What an extension sends in its place in this run. It isn't saved.
     forced: Option<str> = .None,
     /// Messages that come after the prompt.
@@ -43,11 +47,14 @@ fn Talk.input(mut t: Talk, typed: str, from: str, how: str, mut interrupt: Inter
 
 /// Lets extensions change what the model is told in the run that `message` starts, and which tools are on. Those
 /// stay as they are after the run; the rest doesn't.
-fn Talk.start_of_run(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> RunStart needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoRun } {
+fn Talk.start_of_run(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> RunStart needs { serum.extensions.Engine, serum.mcp.Fleet, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoRun } {
     if !t.extensions.hears("before_agent_start") {
-        return RunStart { sections: prompt_sections(t.resources, t.tools, t.model, t.place.cwd) }
+        let active = t.tools.map { tool => tool.name.clone() }
+        t.listed = .Some(t.direct_tools(active))
+        let start = RunStart { sections: [], about_servers: t.server_sections(active) }
+        return RunStart { sections: t.sections_now(start), ..start }
     }
-    let heard = t.ask_extensions("before_agent_start", start_event(message, t.resources, t.tools, t.known_tools, t.model, t.place.cwd), mut interrupt)
+    let heard = t.ask_extensions("before_agent_start", start_event(message, t.resources, t.tools, t.known_tools, t.model, t.place.cwd, t.hidden_tools()), mut interrupt)
     for trouble in heard.troubles {
         Show.show(TalkEvent.Trouble { message: trouble.clone() })
     }
@@ -61,26 +68,32 @@ fn Talk.start_of_run(mut t: Talk, message: serum.ai.Message, mut interrupt: Inte
         fail NoRun { why: why.as_str() }
     }
     let names = saved_items(heard.value, "tools").map { name => name.as_str() ?? "" }
-    let tools: Vec<serum.agent.AgentTool> = []
-    for name in names {
-        for tool in t.known_tools {
-            if tool.name == name {
-                tools.push(tool.clone())
-            }
-        }
+    if saved_field(heard.value, "theirs") is .Some(theirs) {
+        t.take_registered(serum.extensions.registered_tools(theirs))
     }
-    t.tools = tools
+    t.tools = tools_named(names, t.known_tools)
+    t.shown_tools = ""
+    if !saved_flag(heard.value, "edited") {
+        // In pi, what looks after the servers hears of a run last.
+        t.turn_on_discovery(t.servers.all.any({ tool => tool.is_demoted }))
+    }
     let messages: Vec<serum.ai.Message> = []
     for value in saved_items(heard.value, "messages") {
         if model_message(value) is .Some(one) {
             messages.push(one)
         }
     }
-    RunStart { sections: heard_sections(heard.value), forced: if saved_field(heard.value, "forced") is .Some(text) { text.as_str() } else { .None }, messages }
+    // What an extension left on, before what one changed in the event. In pi these come after the extensions too, which
+    // is why they don't see them.
+    let active = saved_items(heard.value, "active").map { name => name.as_str() ?? "" }
+    t.listed = .Some(t.direct_tools(active))
+    let about_servers = t.server_sections(active)
+    let start = RunStart { sections: heard_sections(heard.value), forced: if saved_field(heard.value, "forced") is .Some(text) { text.as_str() } else { .None }, messages, about_servers, was_heard: true }
+    RunStart { sections: t.sections_now(start), ..start }
 }
 
 /// pi's event, and after it what the runtime needs to answer: see `before_agent_start` there.
-fn start_event(message: serum.ai.Message, resources: serum.resources.Resources, tools: Vec<serum.agent.AgentTool>, known: Vec<serum.agent.AgentTool>, model: serum.ai.Model, cwd: str) -> str {
+fn start_event(message: serum.ai.Message, resources: serum.resources.Resources, tools: Vec<serum.agent.AgentTool>, known: Vec<serum.agent.AgentTool>, model: serum.ai.Model, cwd: str, hidden: Vec<str>) -> str {
     let event = Obj {}
     event.set("type", json_string("before_agent_start"))
     if message is serum.ai.Message.User(user) && user.custom.is_none() {
@@ -90,10 +103,15 @@ fn start_event(message: serum.ai.Message, resources: serum.resources.Resources, 
         event.set("messageType", json_string("custom"))
         event.set("message", message_json(message))
     }
-    event.set("options", prompt_options(resources, tools, known, model, cwd))
-    event.set("known", json_array(known.map { tool => json_string(tool.name) }))
-    event.set("ours", "{\"preamble\":${json_string(GREETING)},\"docs\":${json_string(DOCS)}}")
+    event.set("options", prompt_options(resources, tools, known, model, cwd, hidden))
+    event.set("known", json_array(known.filter({ tool => tool.exposure != serum.agent.Exposure.Hidden }).map { tool => json_string(tool.name) }))
+    event.set("ours", our_words())
     event.text()
+}
+
+/// What Serum says in a prompt where pi speaks of itself.
+fn our_words() -> str {
+    "{\"preamble\":${json_string(GREETING)},\"docs\":${json_string(DOCS)}}"
 }
 
 /// Like `tell`, for an event whose handlers answer. What they add to the conversation is there afterwards.
@@ -131,8 +149,9 @@ fn prompt_text(user: serum.ai.UserMessage) -> str {
     }
 }
 
-/// What the system prompt is made of, as pi's `systemPromptOptions`. `tools` are on, and `known` may be.
-fn prompt_options(resources: serum.resources.Resources, tools: Vec<serum.agent.AgentTool>, known: Vec<serum.agent.AgentTool>, model: serum.ai.Model, cwd: str) -> str {
+/// What the system prompt is made of, as pi's `systemPromptOptions`. `tools` are on, and `known` may be. Only scripts
+/// reach those in `hidden`.
+fn prompt_options(resources: serum.resources.Resources, tools: Vec<serum.agent.AgentTool>, known: Vec<serum.agent.AgentTool>, model: serum.ai.Model, cwd: str, hidden: Vec<str>) -> str {
     let told = resources.instructions
     let (snippets, guidelines) = (Obj {}, Obj {})
     for tool in known {
@@ -153,7 +172,7 @@ fn prompt_options(resources: serum.resources.Resources, tools: Vec<serum.agent.A
         all.set("customPrompt", json_string(told.prompt))
     }
     all.set("selectedTools", json_array(tools.map { tool => json_string(tool.name) }))
-    all.set("hiddenTools", "[]")
+    all.set("hiddenTools", json_array(hidden.map { name => json_string(name) }))
     all.set("toolSnippets", snippets.text())
     all.set("toolGuidelines", guidelines.text())
     all.set("promptGuidelines", "[]")

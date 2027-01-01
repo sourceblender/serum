@@ -9,11 +9,14 @@ const SLICE_MS: u64 = 10_000
 
 /// QuickJS itself. `main` provides it.
 pub shareable extern service JsSys {
-    priv fn vm_new(memory: u64, max_queued: u64) -> u64 = "serum_js_new";
+    priv fn vm_new(memory: u64, max_queued: u64, reaches_out: i32) -> u64 = "serum_js_new";
+    priv fn vm_free(h: u64) -> () = "serum_js_free";
+    priv fn vm_abort(h: u64) -> () = "serum_js_abort";
     priv fn vm_lock(h: u64) -> () = "serum_js_lock";
     priv fn vm_unlock(h: u64) -> () = "serum_js_unlock";
     priv fn vm_deadline(h: u64, ms: u64) -> () = "serum_js_deadline";
     priv fn vm_eval(h: u64, code: [u8], name: [u8]) -> i32 = "serum_js_eval";
+    priv fn vm_start(h: u64, code: [u8], name: [u8]) -> i32 = "serum_js_start";
     priv fn vm_recv(h: u64, text: [u8]) -> i32 = "serum_js_recv";
     priv fn vm_next(h: u64) -> i64 = "serum_js_next";
     priv fn vm_take(h: u64, mut out: [u8]) -> i32 = "serum_js_take";
@@ -33,10 +36,30 @@ pub shareable service Engine {
     /// Tells the program of the request `id` to end.
     fn stop_program(vm: Vm, id: u64);
     /// What extensions added to the conversation since the last time, each as `["entry",…]` or
-    /// `["message",…]`, in the order they did. Never waits for the VM.
+    /// `["message",…]`, in the order they did. `["stop"]` is there when one stopped the run, and
+    /// `["shorten",…]` when one wants the conversation summed up. Never waits for the VM.
     fn kept(vm: Vm) -> Vec<str>;
-    /// Looks after the programs of `vm`, without waiting, and returns the answers of those that ended.
+    /// What extensions want on the screen since the last time, each as `["question",…]`, `["withdrawn",…]` or
+    /// `["show",…]`.
+    /// Never waits for the VM.
+    fn shown(vm: Vm) -> Vec<str>;
+    /// The calls of tools that extensions ask for since the last time, each as `["tool",…]`, or `["untool",…]` when
+    /// one isn't wanted any more. Never waits for the VM.
+    fn tool_asks(vm: Vm) -> Vec<str>;
+    /// The same for what extensions ask about models: `["model",…]` and `["unmodel",…]`.
+    fn model_asks(vm: Vm) -> Vec<str>;
+    /// What extensions brought last, as JSON, and a number that grows whenever it changes: "servers" for MCP, or "providers"
+    /// of models. 0 when there never were any.
+    fn brought(vm: Vm, what: str) -> (u64, str);
+    /// Keeps the user's answer to the request `id` for whoever looks after the VM. Never waits for it.
+    fn reply(vm: Vm, id: u64, result: str);
+    /// Looks after the programs of `vm`, without waiting, and returns the answers of those that ended, and the user's.
     fn look_at_programs(vm: Vm, hurry: bool) -> Vec<(u64, str)>;
+    /// Plays a script of the model in a VM of its own, to its end. It says what it asks for in `steps`, and its VM
+    /// stays until `answers` is closed.
+    fn play_script(source: Source, reach: Reach, steps: std.sync.Sink<ScriptStep>, answers: std.sync.Channel<Vec<ScriptAnswer>>);
+    /// Stops one that plays, also in the middle of computing.
+    fn stop_script(script: u64);
 }
 
 /// A build or a test without extensions.
@@ -62,6 +85,30 @@ pub layer Engine.None: Engine {
     fn look_at_programs(vm: Vm, hurry: bool) -> Vec<(u64, str)> {
         []
     }
+
+    fn shown(vm: Vm) -> Vec<str> {
+        []
+    }
+
+    fn tool_asks(vm: Vm) -> Vec<str> {
+        []
+    }
+
+    fn model_asks(vm: Vm) -> Vec<str> {
+        []
+    }
+
+    fn brought(vm: Vm, what: str) -> (u64, str) {
+        (0, "[]")
+    }
+
+    fn reply(vm: Vm, id: u64, result: str) {}
+
+    fn play_script(source: Source, reach: Reach, steps: std.sync.Sink<ScriptStep>, answers: std.sync.Channel<Vec<ScriptAnswer>>) {
+        let _ = steps.try_send(ScriptStep.Ended { said: [], end: ScriptEnd { failure: .Some(.Sandbox { message: "there is no JavaScript engine" }) } })
+    }
+
+    fn stop_script(script: u64) {}
 }
 
 pub layer Engine.QuickJs: Engine needs { JsSys, std.sys.Clock, std.sys.Process } {
@@ -69,13 +116,49 @@ pub layer Engine.QuickJs: Engine needs { JsSys, std.sys.Clock, std.sys.Process }
     defer forget_all(move programs)
     let entries: std.sync.Shared<std.sync.Mutex<Vec<(u64, str)>>> = std.sync.Shared.new_mutex<Vec<(u64, str)>>([])
     defer forget_entries(move entries)
+    let screen: std.sync.Shared<std.sync.Mutex<Vec<(u64, str)>>> = std.sync.Shared.new_mutex<Vec<(u64, str)>>([])
+    defer forget_entries(move screen)
+    let calls: std.sync.Shared<std.sync.Mutex<Vec<(u64, str)>>> = std.sync.Shared.new_mutex<Vec<(u64, str)>>([])
+    defer forget_entries(move calls)
+    let questions: std.sync.Shared<std.sync.Mutex<Vec<(u64, str)>>> = std.sync.Shared.new_mutex<Vec<(u64, str)>>([])
+    defer forget_entries(move questions)
+    let served: std.sync.Shared<std.sync.Mutex<Vec<(u64, u64, str)>>> = std.sync.Shared.new_mutex<Vec<(u64, u64, str)>>([])
+    defer forget_replies(move served)
+    let replies: std.sync.Shared<std.sync.Mutex<Vec<(u64, u64, str)>>> = std.sync.Shared.new_mutex<Vec<(u64, u64, str)>>([])
+    defer forget_replies(move replies)
+
+    fn play_script(source: Source, reach: Reach, steps: std.sync.Sink<ScriptStep>, answers: std.sync.Channel<Vec<ScriptAnswer>>) {
+        play(source, reach, steps, answers)
+    }
+
+    fn stop_script(script: u64) {
+        if script != 0 {
+            JsSys.vm_abort(script)
+        }
+    }
 
     fn kept(vm: Vm) -> Vec<str> {
-        entries.with_mutex { all =>
-            let mine = all.filter({ one => one.0 == vm.h }).map { one => one.1.clone() }
-            all = all.filter { one => one.0 != vm.h }
-            mine
-        }
+        entries.with_mutex { all => taken_from(mut all, vm.h) }
+    }
+
+    fn shown(vm: Vm) -> Vec<str> {
+        screen.with_mutex { all => taken_from(mut all, vm.h) }
+    }
+
+    fn tool_asks(vm: Vm) -> Vec<str> {
+        calls.with_mutex { all => taken_from(mut all, vm.h) }
+    }
+
+    fn model_asks(vm: Vm) -> Vec<str> {
+        questions.with_mutex { all => taken_from(mut all, vm.h) }
+    }
+
+    fn brought(vm: Vm, what: str) -> (u64, str) {
+        served.with_mutex { all => if all.find_index({ one => one.0 == vm.h && one.2.starts_with("[\"$what\",") }) is .Some(at) { (all[at].1, all[at].2.clone()) } else { (0, "[]") } }
+    }
+
+    fn reply(vm: Vm, id: u64, result: str) {
+        replies.with_mutex { all => all.push((vm.h, id, result.clone())) }
     }
 
     fn start_program(vm: Vm, id: u64, ask: std.json.Value, cleans_up: bool) -> Option<str> {
@@ -87,11 +170,20 @@ pub layer Engine.QuickJs: Engine needs { JsSys, std.sys.Clock, std.sys.Process }
     }
 
     fn look_at_programs(vm: Vm, hurry: bool) -> Vec<(u64, str)> {
-        programs.with_mutex { running => look_at_programs(mut running, vm.h, hurry) }
+        let done = programs.with_mutex { running => look_at_programs(mut running, vm.h, hurry) }
+        replies.with_mutex { all =>
+            for (h, id, result) in all {
+                if h == vm.h {
+                    done.push((id, result.clone()))
+                }
+            }
+            all = all.filter { one => one.0 != vm.h }
+        }
+        done
     }
 
     fn start(scripts: Vec<(str, str)>) -> Vm fails { Threw } {
-        let h = JsSys.vm_new(MEMORY, QUEUE)
+        let h = JsSys.vm_new(MEMORY, QUEUE, 1)
         if h == 0 {
             fail Threw { text: "there is no memory for them" }
         }
@@ -113,9 +205,22 @@ pub layer Engine.QuickJs: Engine needs { JsSys, std.sys.Clock, std.sys.Process }
         // The queue is emptied either way, so nothing is left for the next caller.
         let sent: Vec<str> = []
         while vm.next() is .Some(message) {
-            if message.starts_with("[\"entry\",") || message.starts_with("[\"message\",") {
+            if message.starts_with("[\"entry\",") || message.starts_with("[\"message\",") || message == "[\"stop\"]" || message.starts_with("[\"shorten\",") {
                 // Before the next caller's turn, or its entries could come first.
                 entries.with_mutex { all => all.push((vm.h, message.clone())) }
+            } else if message.starts_with("[\"question\",") || message.starts_with("[\"withdrawn\",") || message.starts_with("[\"show\",") {
+                screen.with_mutex { all => all.push((vm.h, message.clone())) }
+            } else if message.starts_with("[\"tool\",") || message.starts_with("[\"untool\",") {
+                calls.with_mutex { all => all.push((vm.h, message.clone())) }
+            } else if message.starts_with("[\"model\",") || message.starts_with("[\"unmodel\",") {
+                questions.with_mutex { all => all.push((vm.h, message.clone())) }
+            } else if message.starts_with("[\"servers\",") || message.starts_with("[\"providers\",") {
+                let kind = message[..message.find(",") ?? 0]
+                served.with_mutex { all =>
+                    let changes: u64 = 1
+                    for one in all { changes = std.num.max<u64>(changes, one.1 + 1) }
+                    if all.find_index({ one => one.0 == vm.h && one.2.starts_with(kind) }) is .Some(at) { all[at] = (vm.h, changes, message.clone()) } else { all.push((vm.h, changes, message.clone())) }
+                }
             } else {
                 sent.push(message)
             }
@@ -155,6 +260,17 @@ fn Vm.thrown(vm: Vm) -> Threw needs { JsSys } {
     let raw = vm.next() ?? "JavaScript failed"
     let at = raw.find("\x01") catch { NotFound => return Threw { text: raw } }
     Threw { text: raw[0..at].clone(), stack: raw[at + 1..raw.len()].clone() }
+}
+
+/// Takes out those of the VM `h`.
+fn taken_from(mut all: Vec<(u64, str)>, h: u64) -> Vec<str> {
+    let mine = all.filter({ one => one.0 == h }).map { one => one.1.clone() }
+    all = all.filter { one => one.0 != h }
+    mine
+}
+
+fn forget_replies(move replies: std.sync.Shared<std.sync.Mutex<Vec<(u64, u64, str)>>>) {
+    std.sync.Shared.release_mutex(move replies)
 }
 
 fn forget_entries(move entries: std.sync.Shared<std.sync.Mutex<Vec<(u64, str)>>>) {

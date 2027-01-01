@@ -1,0 +1,164 @@
+/// Extensions that switch tools, in whole conversations. What is expected here is what pi 1.12.0 did.
+namespace serum
+
+const SWITCHES: str = "packages/extensions/fixtures/switches.ts"
+
+/// [[searching]], with the extension.
+fn switching(steps: Vec<str>, turns: Vec<Vec<str>>, selection: ToolSelection = ToolSelection {}, more: str = DEFERRED) -> Searched needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    searching(steps, turns, "0", more, selection, 5_000, [SWITCHES])?
+}
+
+fn pick(spec: str) -> Vec<str> {
+    calling([("pick", "{\"spec\":\"$spec\"}")])
+}
+
+/// The tools of each request. `tool_search` is left out, because it is there for the server each time.
+fn all_offered(r: Searched) -> str {
+    std.text.join(r.sent.map({ request => std.text.join(tools_of_request(request).split(" ").filter({ name => name != TOOL_SEARCH }), " ").replace("mcp__docs__", "docs:") }), "|")
+}
+
+/// The system prompt of a request.
+fn prompt_of(request: serum.ai.WireRequest) -> str {
+    field_str(list_items(field_value(json(request.body), "messages"))[0], "content")
+}
+
+test "switching tools: the model has others with its next request, and is told so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let r = switching(["one", "resume", "two"], [pick("-bash,-edit,-write,+grep,+nope"), calling([("bash", "{\"command\":\"true\"}")]), canned_text_turn(), canned_text_turn()])?
+        std.test.assert_eq_str("offers", all_offered(r), "read bash edit write pick|read pick grep|read pick grep|read pick grep")
+        assert r.told[1].starts_with("now read,pick,") && r.told[1].ends_with("grep") && !r.told[1].contains("nope")
+        std.test.assert_eq_str("told", r.told[2], "Tool bash not found")
+        assert prompt_of(r.sent[0]).contains("\n- bash: ") && !prompt_of(r.sent[0]).contains("\n- grep: ")
+        for at in 1..4 {
+            let prompt = prompt_of(r.sent[at])
+            assert prompt.contains("\n- grep: ") && !prompt.contains("\n- bash: ") && !prompt.contains("ls, rg, find")
+        }
+    }
+}
+
+test "switching tools: outside of a reply it counts from the next prompt, and after one for what it asks" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let r = switching(["/pick +find,-write", "one", "two"], [canned_text_turn(), pick("again"), canned_text_turn(), canned_text_turn()])?
+        std.test.assert_eq_str("offers", all_offered(r), "read bash edit pick find|read bash edit pick find|read bash edit pick find|read bash edit pick find ls")
+        assert !prompt_of(r.sent[2]).contains("\n- ls: ") && prompt_of(r.sent[3]).contains("\n- ls: ")
+    }
+}
+
+test "switching tools: when a run starts, a changed event counts more, and its prompt stays for the run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let more = pick("+grep")
+        for (prompt, offered, kept) in [
+            ("live", "read bash edit pick grep|read bash edit pick grep", "\n- grep: "),
+            ("edit", "read pick ls|read pick ls grep", "\n- ls: "),
+            ("section", "read bash edit write pick|read bash edit write pick grep", "Mine stays"),
+            ("forced", "read bash edit write pick|read bash edit write pick grep", "Only this"),
+        ] {
+            let r = switching([prompt.clone()], [more.clone(), canned_text_turn()])?
+            std.test.assert_eq_str(prompt, all_offered(r), offered)
+            assert prompt_of(r.sent[0]).contains(kept) && prompt_of(r.sent[1]).contains(kept)
+            assert prompt_of(r.sent[1]).contains("\n- grep: ") == (prompt != "forced")
+        }
+    }
+}
+
+test "switching tools: a conversation goes on with those of its branch, and --tools changes them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // `back` is to before the first prompt, where nothing had been chosen.
+        let r = switching(["one", "back", "two"], [pick("-bash,+ls"), canned_text_turn(), canned_text_turn()])?
+        std.test.assert_eq_str("another branch", all_offered(r), "read bash edit write pick|read edit write pick ls|read bash edit write pick")
+        // What was chosen right before counts for the branch that is left. Tools that stay keep their new places.
+        let r = switching(["one", "/pick -read", "/pick +read,+ls", "back", "two"], [canned_text_turn(), pick("+grep"), canned_text_turn()])?
+        std.test.assert_eq_str("chosen before", all_offered(r), "read bash edit write pick|read bash edit write pick|read bash edit write pick grep")
+        std.test.assert_eq_str("places", r.told[2], "now bash,edit,write,pick,tool_search,read,grep")
+        let turns = [pick("-grep,+find,+read"), canned_text_turn(), canned_text_turn()].to_vec()
+        for (tools, offered) in [
+            ("+grep,-read", "bash edit write grep pick|bash edit write pick find read|bash edit write pick find grep"),
+            ("read,pick", "read pick|read pick|read pick"),
+            // Those that the user named are all back.
+            ("read,grep,pick", "read grep pick|read pick|read pick grep"),
+        ] {
+            let r = switching(["one", "resume", "two"], turns, ToolSelection { tools: .Some(tools.clone()) })?
+            std.test.assert_eq_str(tools, all_offered(r), offered)
+        }
+    }
+}
+
+test "switching tools: those of servers go on and off like others" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let find = calling([("tool_search", "{\"query\":\"adds\",\"limit\":1}")])
+        let add = calling([("mcp__docs__add", "{\"a\":1}")])
+        // One that was found goes away again, and a search finds it again.
+        let r = switching(["one", "two"], [find.clone(), pick("-mcp__docs__add"), find.clone(), pick("-mcp__docs__add"), add.clone(), canned_text_turn(), canned_text_turn()])?
+        let usual = "read bash edit write pick"
+        std.test.assert_eq_str("found twice", all_offered(r), "$usual|$usual docs:add|$usual|$usual docs:add|$usual|$usual|$usual")
+        std.test.assert_eq_str("gone", r.told[5], "Tool mcp__docs__add not found")
+        // Turned on by its name, without a search. The same in one turn, where it comes after the search.
+        let r = switching(["one", "resume", "two"], [find.clone(), pick("+mcp__docs__hang,-mcp__docs__add"), calling([("tool_search", "{\"query\":\"adds\",\"limit\":1}"), ("pick", "{\"spec\":\"-mcp__docs__add\"}")]), canned_text_turn(), canned_text_turn()])?
+        std.test.assert_eq_str("by name", all_offered(r), "$usual|$usual docs:add|$usual docs:hang|$usual docs:hang|$usual docs:hang")
+        // What is always offered stays off too.
+        let r = switching(["one", "two"], [pick("-mcp__docs__add"), canned_text_turn(), canned_text_turn()], ToolSelection {}, "\"exposure\":\"direct\"")?
+        assert r.offered[0].split(" ").contains("add") && !r.offered[1].split(" ").contains("add") && !r.offered[2].split(" ").contains("add") && !r.offered[2].is_empty()
+    }
+}
+
+test "switching tools: codemode comes back with each prompt while servers need it, and a script reaches what is on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let script = calling([("codemode", "{\"code\":\"const names = ALL_TOOLS.map((tool) => tool.name).join(); return names + (await tools.mcp__docs__add({a: 1})).content[0].text\"}")])
+        let r = switching(["one", "two"], [pick("-codemode"), canned_text_turn(), pick("+ls,-write"), script.clone(), canned_text_turn()], ToolSelection {}, "\"exposure\":\"codemode\"")?
+        std.test.assert_eq_str("offered", std.text.join(r.offered, "|"), "codemode||codemode|codemode|codemode")
+        // Not even before a run, unless the event is edited.
+        let r2 = searching_codemode("off")?
+        assert r2.ends_with("pick codemode") && !r2.contains("write")
+        std.test.assert_eq_str("edited", searching_codemode("edit")?, "read pick ls")
+        // Turned on in the middle of a reply, a script still reaches the server. It isn't in `ALL_TOOLS` before it has
+        // started, but a call waits for it.
+        let r3 = searching(["one", "edit"], [canned_text_turn(), pick("+codemode"), script.clone(), canned_text_turn()], "1", "\"exposure\":\"codemode\"", ToolSelection {}, 5_000, [SWITCHES])?
+        std.test.assert_eq_str("in between", std.text.join(r3.offered, "|"), "codemode||codemode|codemode")
+        assert r3.told[3].contains("forty-two") && !r3.told[3].contains("bash")
+        assert r.told[4].contains(",ls,") && r.told[4].contains("forty-two") && !r.told[4].contains("write")
+    }
+}
+
+/// The tools that the model has for `prompt`, next to a server for scripts.
+fn searching_codemode(prompt: str) -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    let r = switching([prompt.clone()], [canned_text_turn()], ToolSelection {}, "\"exposure\":\"codemode\"")?
+    assert prompt_of(r.sent[0]).contains("\n- codemode: ") == tools_of_request(r.sent[0]).contains(CODEMODE)
+    tools_of_request(r.sent[0])
+}
+
+test "switching tools: an extension sees what each tool is and where it is from" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let r = switching(["go"], [calling([("tool_search", "{\"query\":\"adds\",\"limit\":1}")]), pick("list"), canned_text_turn()])?
+        let lines = r.told[2].lines()
+        assert lines.contains("read direct builtin:read -") && lines.contains("pick direct switches.ts -")
+        assert lines.contains("codemode model-only builtin:codemode ") && lines.contains("tool_search model-only builtin:tool-search all")
+        assert lines.contains("mcp__docs__add deferred builtin:mcp -")
+        assert lines[lines.len() - 1].starts_with("{\"name\":\"mcp__docs__add\",\"namespace\":{\"name\":\"mcp__docs\",\"aliases\":[\"docs\"],\"description\":\"The handbook\"")
+    }
+}
+
+fn levels(record: Record) -> str {
+    std.text.join(record.session.branch_of(record.session.leaf).map({ entry => saved_text(entry.value, "thinkingLevel") }), " ")
+}
+
+test "a level from another branch is noted, and one that the model can't take stays" {
+    let troubles = std.sync.Shared.new_mutex<str>("")
+    defer std.sync.Shared.release_mutex(move troubles)
+    provide { std.sys.Host, Show.Troubles(troubles) } {
+        let session = serum.sessions.memory_session("/work", serum.sessions.NewSession {}, [])?
+        let record = Record { session }
+        let model = serum.ai.Model { id: "m" }
+        record.keep_level(model, "high")
+        std.test.assert_eq_str("nothing said yet", levels(record), "")
+        let first = record.session.add_thinking_level("high")?
+        let _ = record.session.add_thinking_level("low")?
+        record.keep_level(model, "low")
+        std.test.assert_eq_str("the same", levels(record), "high low")
+        record.session.go_to(.Some(first))?
+        record.keep_level(model, "low")
+        std.test.assert_eq_str("another branch", levels(record), "high low")
+        let _ = record.session.add_thinking_level("xhigh")?
+        record.keep_level(model, "high")
+        std.test.assert_eq_str("more than it can", levels(record), "high low xhigh")
+    }
+}

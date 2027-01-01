@@ -1,0 +1,236 @@
+/// serum.ai — the ways to ask for a picture (pi `api/{openrouter-images,openrouter-chat-images,pi-image}.ts`).
+namespace serum.ai
+
+fn text_block(text: str) -> std.json.Value {
+    parsed_object("{\"type\":\"text\",\"text\":${litellm_json_string(text)}}")
+}
+
+fn image_block(data: str, kind: str) -> std.json.Value {
+    parsed_object("{\"type\":\"image\",\"mimeType\":${litellm_json_string(kind)},\"data\":${litellm_json_string(data)}}")
+}
+
+/// The picture in a `data:` address.
+fn picture_in(url: str) -> Option<std.json.Value> {
+    if !url.starts_with("data:") {
+        return .None
+    }
+    let end = url.find(";") catch { NotFound => return .None }
+    if end == "data:".len() || !url[end..].starts_with(";base64,") {
+        return .None
+    }
+    let data = url[end + ";base64,".len()..]
+    if data.is_empty() || data.contains("\n") { .None } else { .Some(image_block(data.clone(), url["data:".len()..end].clone())) }
+}
+
+fn routed_image(image: std.json.Value) -> str {
+    "{\"type\":\"image_url\",\"image_url\":{\"url\":${litellm_json_string(data_url(image))}}}"
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouter
+// ---------------------------------------------------------------------------
+
+/// Each picture costs, so a request that failed isn't sent again.
+fn openrouter_call(path: str) -> MediaCall {
+    MediaCall { label: "OpenRouter Images", path: path.clone(), retries: 0, says_label: false }
+}
+
+/// What an `error` in an answer says, if it says anything.
+fn router_error(error: std.json.Value) -> Option<str> {
+    let message = (field_text(error, "message") ?? "").trim()
+    if !message.is_empty() {
+        return .Some(message.clone())
+    }
+    let code = inside(error, "code")
+    let shown = if code.as_str() is .Some(text) { text.trim().clone() } else if code.as_f64().is_some() { code.encode() } else { "" }
+    if shown.is_empty() { .None } else { .Some("Provider error ($shown)") }
+}
+
+/// `bare_cost`: a cost without a word on whose key it was is the bill too.
+fn router_usage(model: MediaModel, value: std.json.Value, bare_cost: bool) -> Option<Usage> {
+    if !is_object(value) {
+        return .None
+    }
+    let prompt = media_count(value, "prompt_tokens")
+    let details = inside(value, "prompt_tokens_details")
+    let cached = media_count(details, "cached_tokens")
+    let cache_write = media_count(details, "cache_write_tokens")
+    // What was just written counts as cached too.
+    let cache_read = if cached > cache_write { cached - cache_write } else { 0 }
+    let output = media_count(value, "completion_tokens")
+    let split = inside(value, "completion_tokens_details")
+    let input = if prompt > cache_read + cache_write { prompt - cache_read - cache_write } else { 0 }
+    let usage = model.priced(Usage {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        reasoning: .Some(media_count(split, "reasoning_tokens")),
+        image_output: reported_count(split, "image_tokens"),
+        total_tokens: std.num.max<u64>(input + output + cache_read + cache_write, media_count(value, "total_tokens")),
+    })
+    if field_flag(value, "is_byok").is_some() {
+        // Also at an address that isn't OpenRouter's own.
+        return .Some(billed_by_router(Model { provider: "openrouter", ..model.as_chat() }, usage, value))
+    }
+    if bare_cost && charge(value, "cost") is .Some(total) {
+        usage.cost = UsageCost { total, total_from_provider: true, ..usage.cost }
+    }
+    .Some(usage)
+}
+
+fn openrouter_images(model: MediaModel, context: std.json.Value, options: MediaOptions, run: std.tasks.CancelToken, mut out: MediaResult) needs { Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoResult } {
+    let texts: Vec<str> = []
+    let references: Vec<str> = []
+    for block in litellm_list_items(inside(context, "input")) {
+        if field_text(block, "type") == .Some("text") {
+            texts.push(field_text(block, "text") ?? "")
+        } else {
+            references.push(routed_image(block))
+        }
+    }
+    let joined = std.text.join(texts, "\n\n")
+    let prompt = joined.trim()
+    if prompt.is_empty() {
+        fail NoResult { why: "Image generation request requires a text prompt" }
+    }
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("prompt", litellm_json_string(prompt))
+    body.set("response_format", "\"b64_json\"")
+    if options.aspect_ratio is .Some(ratio) {
+        body.set("aspect_ratio", litellm_json_string(ratio))
+    }
+    if options.size is .Some(size) {
+        body.set("resolution", litellm_json_string(size))
+    }
+    if !references.is_empty() {
+        body.set("input_references", litellm_json_array(references))
+    }
+    let answer = object_or(media_post(openrouter_call("images"), model, body.text(), options, run)?, "Provider returned an unexpected response")?
+    out.usage = router_usage(model, inside(answer, "usage"), true)
+    if router_error(inside(answer, "error")) is .Some(why) {
+        fail NoResult { why: why.clone() }
+    }
+    let pictures = litellm_list_items(inside(answer, "data"))
+    if pictures.is_empty() {
+        fail NoResult { why: "Provider returned no images" }
+    }
+    let made: Vec<std.json.Value> = []
+    for picture in pictures {
+        let data = field_text(picture, "b64_json") ?? ""
+        if data.is_empty() {
+            continue
+        }
+        if picture_in(data) is .Some(block) {
+            made.push(block.clone())
+            continue
+        }
+        // OpenRouter leaves the kind out when it can't tell. A guess could be wrong.
+        let kind = (field_text(picture, "media_type") ?? "").trim().clone()
+        if kind.is_empty() {
+            fail NoResult { why: "Provider returned an image without a media type" }
+        }
+        made.push(image_block(data, kind))
+    }
+    if made.is_empty() {
+        fail NoResult { why: "Provider returned no inline image data" }
+    }
+    out.output = made
+}
+
+fn openrouter_chat_images(model: MediaModel, context: std.json.Value, options: MediaOptions, run: std.tasks.CancelToken, mut out: MediaResult) needs { Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoResult } {
+    let parts: Vec<str> = []
+    for block in litellm_list_items(inside(context, "input")) {
+        parts.push(if field_text(block, "type") == .Some("text") { text_block(field_text(block, "text") ?? "").encode() } else { routed_image(block) })
+    }
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("messages", "[{\"role\":\"user\",\"content\":${litellm_json_array(parts)}}]")
+    body.set("stream", "false")
+    body.set("modalities", if model.writes_text { "[\"image\",\"text\"]" } else { "[\"image\"]" })
+    let wishes = ObjBuilder {}
+    if options.aspect_ratio is .Some(ratio) {
+        wishes.set("aspect_ratio", litellm_json_string(ratio))
+    }
+    if options.size is .Some(size) {
+        wishes.set("image_size", litellm_json_string(size))
+    }
+    if !wishes.entries.is_empty() {
+        body.set("image_config", wishes.text())
+    }
+    let answer = object_or(media_post(openrouter_call("chat/completions"), model, body.text(), options, run)?, "Provider returned an unexpected response")?
+    out.response_id = field_text(answer, "id").filter { id => !id.is_empty() }
+    out.usage = router_usage(model, inside(answer, "usage"), false)
+    let whole_error = router_error(inside(answer, "error"))
+    let choices = litellm_list_items(inside(answer, "choices"))
+    if choices.is_empty() || !is_object(choices[0]) {
+        fail NoResult { why: whole_error ?? "Provider returned no choices" }
+    }
+    if either_of(router_error(inside(choices[0], "error")), whole_error) is .Some(why) {
+        fail NoResult { why: why.clone() }
+    }
+    let end = field_text(choices[0], "finish_reason") ?? ""
+    if !end.is_empty() && end != "stop" && end != "end" {
+        let native = field_text(choices[0], "native_finish_reason") ?? ""
+        let more = if native.is_empty() || native == end { "" } else { " (native_finish_reason: $native)" }
+        fail NoResult { why: "Provider finish_reason: $end$more" }
+    }
+    let message = inside(choices[0], "message")
+    let text = field_text(message, "content") ?? ""
+    if !text.is_empty() {
+        out.output.push(text_block(text))
+    }
+    for image in litellm_list_items(inside(message, "images")) {
+        let place = inside(image, "image_url")
+        if picture_in(place.as_str() ?? (field_text(place, "url") ?? "")) is .Some(block) {
+            out.output.push(block.clone())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pi's own protocol, for gateways
+// ---------------------------------------------------------------------------
+
+fn pi_image(model: MediaModel, context: std.json.Value, options: MediaOptions, run: std.tasks.CancelToken, mut out: MediaResult) needs { Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoResult } {
+    let label = "Pi Image"
+    let input = inside(context, "input")
+    if !model.reads_images && litellm_list_items(input).any({ block => field_text(block, "type") == .Some("image") }) {
+        fail NoResult { why: "$label model ${model.id} does not support image input" }
+    }
+    let wishes = ObjBuilder {}
+    for (name, wish) in [("aspectRatio", options.aspect_ratio.clone()), ("size", options.size.clone()), ("sessionId", options.session_id.clone())] {
+        if wish is .Some(text) {
+            wishes.set(name, litellm_json_string(text))
+        }
+    }
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("context", "{\"input\":${input.encode()}}")
+    if !wishes.entries.is_empty() {
+        body.set("options", wishes.text())
+    }
+    let odd = "$label returned an unexpected response"
+    let answer = object_or(media_post(MediaCall { label: label.clone(), path: "image" }, model, body.text(), options, run)?, odd)?
+    out.response_id = field_text(answer, "responseId").filter { id => !id.is_empty() }
+    out.usage = gateway_usage(model, inside(answer, "usage"))
+    let .Some(.List { items }) = answer.get_view("output") else { fail NoResult { why: odd } }
+    let made: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        let block = object_or(items[i], "$label returned an invalid output block at index $i")?
+        match field_text(block, "type") ?? "" {
+            "text" => made.push(text_block(field_text(block, "text") ?? fail NoResult { why: "$label returned an invalid text block at index $i" })),
+            "image" => {
+                let data = field_text(block, "data") ?? ""
+                let kind = field_text(block, "mimeType") ?? ""
+                if data.is_empty() || kind.is_empty() {
+                    fail NoResult { why: "$label returned an invalid image block at index $i" }
+                }
+                made.push(parsed_object("{\"type\":\"image\",\"data\":${litellm_json_string(data)},\"mimeType\":${litellm_json_string(kind)}}"))
+            },
+            _ => fail NoResult { why: "$label returned an unknown output block type at index $i" },
+        }
+    }
+    out.output = made
+}

@@ -1,0 +1,230 @@
+/// `ctx.modelRegistry`. `judges.ts` ran in real pi as well, and these are its words.
+namespace serum
+
+const OWN_JUDGES: str = r#"{"providers":{"fake":{"baseUrl":"https://fake.test/v1","api":"openai-completions","apiKey":"k","headers":{"x-own":"all"},"models":[{"id":"eye","contextWindow":900000,"maxTokens":4000,"reasoning":true},{"id":"judge","type":"classifier","api":"typesafe-system-one","contextWindow":9,"cost":{"input":2,"output":4,"cacheRead":0,"cacheWrite":0}},{"id":"painter","type":"image","api":"pi-image","input":["text","image"]}]},"locked":{"baseUrl":"https://locked.test/v1","apiKey":"$NOT_THERE","models":[{"id":"shut","type":"classifier","api":"pi-decision","contextWindow":9}]},"only":{"baseUrl":"https://only.test/v1","apiKey":"k","models":[{"id":"alone","type":"classifier","api":"pi-decision","contextWindow":9}]}}}"#
+
+/// What `judges.ts` says when `prompt` is typed, and the requests to chat models.
+fn judges_run(prompt: str, turns: Vec<Vec<str>>, rpc: bool = false, extension: str = "judges.ts", models: str = OWN_JUDGES) -> (str, Vec<serum.ai.WireRequest>) needs { RpcInput, std.sys.Stdio, std.sys.Stdio.CaptureControl, serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let script = serum.ai.wire_script_turns(turns.clone())
+    defer std.sync.Shared.release_mutex(move script)
+    let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let home = std.r#test.TempDir.with_prefix("serum-judges")?
+    defer { let _ = try home.close() }
+    std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+    std.sys.write_text("${home.path()}/.serum/agent/models.json", models)?
+    let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?
+    let options = RunOptions { prompt: prompt.clone(), mode: "json", no_mcp: true, overrides: LiteLLMConfig { model: "fake/eye" }, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$extension"] }
+    let told = provide { std.sys.Env.Fixed(env), std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Canned([serum.ai.Fetched { status: 200, body: r#"{"id":"r1","answers":{"q":{"type":"noul","noul":0.25}},"usage":{"input_tokens":100,"output_tokens":10}}"# }], asked.share()), serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig { model: "fake/eye" }) } {
+        if rpc {
+            std.sys.Stdio.Capture.feed_text("{\"type\":\"prompt\",\"message\":${json_string(prompt)}}\n")
+            let _ = run_rpc(TalkArgs { no_session: true, no_mcp: true, model: "fake/eye", extension: options.extensions.clone() })?
+        } else {
+            let _ = run(options)?
+        }
+        std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+    }
+    (told, script.with_mutex { state => state.requests.clone() })
+}
+
+/// The line that starts with `name`.
+fn told_of(told: str, name: str) -> str {
+    for line in told.lines() {
+        if line.starts_with("$name: ") { return line[name.len() + 2..line.len()].clone() }
+    }
+    "no $name in: $told"
+}
+
+test "models for extensions: they are found, asked and answered, in a run and over RPC" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for rpc in [false, true] {
+            let (told, _) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { judges_run("go", [canned_text_turn()], rpc)? }
+            for (name, want) in [
+                ("lists", r#"[["fake/judge","locked/shut","only/alone"],["fake/judge","only/alone"],1,1,1]"#),
+                ("keys", r#"[true,false,"OpenAI","fake"]"#),
+                ("asked", r#"{"api":"typesafe-system-one","provider":"fake","model":"judge","answers":{"q":{"type":"bool","probability":0.25}},"stopReason":"stop","timestamp":0,"responseId":"r1","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":110,"cost":{"input":0.00019999999999999998,"output":0.00004,"cacheRead":0,"cacheWrite":0,"total":0.00023999999999999998,"totalFromProvider":false}}}"#),
+                ("wrong", r#"["Model fake/judge is not an image model","Model fake/eye is not a classifier model"]"#),
+                ("given", r#"[{"ok":true,"apiKey":"k","headers":{"x-own":"all"}},"k",null,null,"k",true,false]"#),
+                ("again", r#"["fake/painter"]"#),
+                ("together", r#"[["stop","stop","stop","stop","stop","stop"],true]"#),
+            ] {
+                std.test.assert_eq_str("$name $rpc", told_of(told, name), want)
+            }
+        }
+    }
+}
+
+test "models for extensions: they talk with a model" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let call = calling([("look", "{\"at\":\"x\"}")])
+        let (told, sent) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { judges_run("/talks", [canned_text_turn(), canned_text_turn(), call.clone(), canned_text_turn("length"), call, canned_text_turn()])? }
+        std.test.assert_eq_str("effort", told_of(told, "effort"), "stop")
+        std.test.assert_eq_str("events", told_of(told, "events"), r#"[{"type":"start","partial":0},{"type":"toolcall_start","contentIndex":0,"partial":1},{"type":"toolcall_delta","contentIndex":0,"delta":"{\"at\":\"x\"}","partial":1},{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"c0","name":"look","arguments":{"at":"x"}},"partial":1},"done"]"#)
+        std.test.assert_eq_str("last", told_of(told, "last"), r#"[{"type":"toolCall","id":"c0","name":"look","arguments":{"at":"x"}}]"#)
+        std.test.assert_eq_str("went on", told_of(told, "went on"), r#"[{"type":"thinking","thinking":"thinking ","thinkingSignature":"reasoning_content"},{"type":"text","text":"Hi there!"}]"#)
+        std.test.assert_eq_str("no chat", told_of(told, "no chat"), "Model fake/judge is not a chat model")
+        std.test.assert_eq_str("unknown", told_of(told, "unknown"), "Provider is not configured: nobody")
+        assert told_of(told, "reply").contains("\"stopReason\":\"stop\"") && told_of(told, "failed").contains("\"stopReason\":\"length\"")
+        for (at, what) in [
+            (0u64, r#""content":"Be short.""#),
+            (0, r#""max_completion_tokens":50"#),
+            (0, r#""temperature":0.5"#),
+            (1, r#""reasoning_effort":"high""#),
+            (1, r#""top_k":3"#),
+            (2, r#""reasoning_effort":"low""#),
+            (2, r#""name":"look""#),
+            (2, r#""tool_choice":"auto""#),
+            (5, r#""tool_call_id":"t1""#),
+        ] {
+            assert sent[at].url == "https://fake.test/v1/chat/completions" && sent[at].api_key == "k"
+            if !sent[at].body.contains(what) { std.test.assert_eq_str("request $at", sent[at].body, what) }
+        }
+    }
+}
+
+const KEYS: str = r#"{"providers":{"fake":{"baseUrl":"http://127.0.0.1:9/v1","api":"openai-completions","apiKey":"k","models":[{"id":"eye"}]},"only":{"baseUrl":"https://only.test/v1","apiKey":"kay","headers":{"x-all":"1"},"models":[{"id":"alone","type":"classifier","api":"pi-decision","contextWindow":9,"headers":{"x-one":"2"}},{"id":"second","type":"classifier","api":"pi-decision","contextWindow":9,"baseUrl":"https://other.test/v1"}]},"both":{"baseUrl":"https://both.test/v1","api":"openai-completions","apiKey":"bee","headers":{"x-all":"1"},"models":[{"id":"eye","headers":{"x-eye":"3"},"baseUrl":"https://eye.test/v1"},{"id":"same"},{"id":"judge","type":"classifier","api":"pi-decision","contextWindow":9,"headers":{"x-judge":"4"}},{"id":"same","type":"classifier","api":"pi-decision","contextWindow":9,"baseUrl":"https://same.test/v1"}]},"none":{"baseUrl":"https://none.test/v1","apiKey":"$NOT_THERE","models":[{"id":"shut","type":"classifier","api":"pi-decision","contextWindow":9}]}}}"#
+
+test "models for extensions: each gets its own headers, and a provider only what goes to all of its models" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (told, _) = provide { std.sys.Stdio.Capture, RpcInput.Captured } { judges_run("go", [canned_text_turn()], false, "keys.ts", KEYS)? }
+        // The last of a model says whether the address is its own.
+        for (name, want) in [
+            ("only", r#"[{"apiKey":"kay","headers":{"x-all":"1"}},"kay",true]"#),
+            ("both", r#"[{"apiKey":"bee","headers":{"x-all":"1"}},"bee",true]"#),
+            ("none", r#"[null,null,false]"#),
+            ("classifier only/alone", r#"[true,"kay",{"x-all":"1","x-one":"2"},true]"#),
+            ("classifier only/second", r#"[true,"kay",{"x-all":"1"},true]"#),
+            ("classifier both/judge", r#"[true,"bee",{"x-all":"1","x-judge":"4"},true]"#),
+            ("classifier both/same", r#"[true,"bee",{"x-all":"1"},true]"#),
+            ("chat both/eye", r#"[true,"bee",{"x-all":"1","x-eye":"3"},true]"#),
+            ("chat both/same", r#"[true,"bee",{"x-all":"1"},true]"#),
+            ("none/shut", "false"),
+        ] {
+            std.test.assert_eq_str(name, told_of(told, name), want)
+        }
+    }
+}
+
+/// What `asks-models.ts` says with the models of [[Models.Two]], and what they were asked.
+fn asked_two(no_images: bool) -> str needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let asking = std.sync.Shared.new_mutex(Asking {})
+    defer std.sync.Shared.release_mutex(move asking)
+    let script = serum.ai.wire_script_turns([canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    let leaving = std.tasks.CancelSource.new()
+    defer leaving.close()
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Models.Two(asking), Config.Fixed(small_config()), Show.Afterwards } {
+        try {
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/asks-models.ts"] })?
+            let interrupt = Interrupt.watch()?
+            let (extensions, gone) = (talk.extensions.clone(), leaving.token())
+            scope {
+                let judging = fork { answer_extensions(extensions, no_images, gone) }
+                talk.start()
+                talk.submit("go", mut interrupt)
+                leaving.cancel()
+                judging.join_ok()
+            }
+            let _ = interrupt.close()?
+        } catch {
+            _ => std.sys.Stdio.eprintln("no conversation"),
+        }
+        let said = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()).trim().clone()
+        // They were asked at the same time, so either may come first.
+        let asked = asking.with_mutex { all => all.asked.clone() }
+        asked.sort()
+        "$said | ${std.text.join(asked, ",")}"
+    }
+}
+
+test "models for extensions: a signal ends the wait, and blocked pictures stay here" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let began = std.sys.Clock.now()
+        // Nobody is asked for the last one, which was over before it began.
+        std.test.assert_eq_str("sent", asked_two(false), "saw a picture; stop; aborted; aborted; a key | judge   ,judge   at 2.5")
+        std.test.assert_eq_str("blocked", asked_two(true), "saw none; No pictures are sent: images.blockImages in settings.json is on; aborted; aborted; a key | judge   ")
+        // The one that waits would take 20 s.
+        assert std.sys.Clock.now() - began < 15_000_000_000
+    }
+}
+
+test "models for extensions: nobody waits for a list from the network at the start" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs, Fetch.Silent, serum.ai.Wire.Canned(serum.ai.wire_script_turns([])) } {
+            provide { serum.extensions.Engine.None, Models.Live(LiteLLMConfig { api_base: "https://gateway.example.com/v1", api_key: "k" }, serum.extensions.no_extensions(), std.sys.EnvMap.from([("HOME", "/nowhere")])?) } {
+                let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/judges.ts"])
+                let began = std.sys.Clock.now()
+                show_models(loaded.extensions)
+                assert std.sys.Clock.now() - began < 4_000_000_000
+            }
+        }
+    }
+}
+
+test "models for extensions: they can be asked in the chat" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let (shown, _) = served([.Prompt("go")], .None, "asks-models.ts")
+        std.test.assert_eq_str("shown", std.text.join(shown, ", "), "Provider is not configured: litellm; Serum doesn't know the model scorer/judge; error; aborted; no key, user: go, reply: Hi there!")
+    }
+}
+
+/// `models.json` is another one each time someone reads it.
+layer Fs.Changing(reads: std.sync.Shared<std.sync.Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        if !path.ends_with("/models.json") {
+            return std.sys.Fs.read_text(path)?
+        }
+        let nth = reads.with_mutex { mut n =>
+            n += 1
+            n
+        }
+        "{\"providers\":{\"house\":{\"baseUrl\":\"https://h$nth.example.com/v1\",\"api\":\"openai-completions\",\"apiKey\":\"k$nth\",\"models\":[{\"id\":\"talker\"},{\"id\":\"judge\",\"type\":\"classifier\",\"api\":\"pi-decision\",\"contextWindow\":9}]}}}"
+    }
+
+    ..
+}
+
+test "models for extensions: a key and its address come from one look at models.json" {
+    let reads = std.sync.Shared.new_mutex(0u64)
+    defer std.sync.Shared.release_mutex(move reads)
+    let script = serum.ai.wire_script_turns([canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, serum.ai.Fetch.Offline, serum.ai.Wire.Canned(script.share()) } {
+            provide { Fs.Changing(reads) } {
+                provide { serum.extensions.Engine.None, Models.Live(LiteLLMConfig {}, serum.extensions.no_extensions(), std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+                    for (model, kind) in [("judge", "classifier"), ("talker", "chat")] {
+                        let own = Models.key("house", model, kind, run.token()) ?? OwnKey {}
+                        assert own.key.starts_with("k")
+                        std.test.assert_eq_str(model, own.address, "https://h${own.key[1..]}.example.com/v1")
+                    }
+                    let events: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+                    defer std.sync.Channel.release(move events)
+                    let sink = events.sink()
+                    let _ = Models.talk(ChatAsk { provider: "house", model: "talker", context: serum.ai.TranscriptContext { messages: [] } }, run, sink)
+                    std.sync.Sink.release(move sink)
+                    let sent = script.with_mutex { state => state.requests.clone() }
+                    assert sent.len() == 1
+                    std.test.assert_eq_str("sent", sent[0].url, "https://h${sent[0].api_key[1..]}.example.com/v1/chat/completions")
+                }
+            }
+        }
+    }
+}
+
+test "models for --models: a key and its address come from one look at models.json" {
+    let reads = std.sync.Shared.new_mutex(0u64)
+    defer std.sync.Shared.release_mutex(move reads)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, serum.ai.Fetch.Offline, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+            provide { Fs.Changing(reads) } {
+                let scope = named_scope(LiteLLMConfig {}, .Some("house/talker"), [])
+                let config = if first_in_scope(LiteLLMConfig {}, scope, .None, "") is .Some(first) { first.config } else { LiteLLMConfig {} }
+                assert config.own.key.starts_with("k")
+                std.test.assert_eq_str("talker", config.api_base, "https://h${config.own.key[1..]}.example.com/v1")
+            }
+        }
+    }
+}

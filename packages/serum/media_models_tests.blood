@@ -1,0 +1,277 @@
+/// Decision and image models in `models.json`. `test_data/pi_media_files.jsonl` has files put together at random, the
+/// models that real pi makes of them, and what a call to each sends.
+namespace serum
+
+fn member_in(value: std.json.Value, name: str) -> str {
+    serum.ai.field_text(value, name) ?? ""
+}
+
+fn file_text(case: std.json.Value) -> str {
+    member_in(case, "text")
+}
+
+fn same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    let (ours, theirs) = (serum.ai.members_of(a), serum.ai.members_of(b))
+    if ours.is_empty() && theirs.is_empty() {
+        return a == b || a.as_f64().is_some() && a.as_f64() == b.as_f64()
+    }
+    ours.len() == theirs.len() && ours.all { one => b.get_view(one.0) is .Some(other) && same_json(one.1, other) }
+}
+
+fn list_in(value: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let list = value.get(name) ?? std.json.Value.Null
+    let out: Vec<std.json.Value> = []
+    for at in 0..list.len() {
+        out.push(list.at(at) ?? std.json.Value.Null)
+    }
+    out
+}
+
+test "media: models.json makes the decision and image models that pi makes of it, and calls send the same" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("packages/serum/test_data/pi_media_files.jsonl")? }
+    let place = [("HOME", "/home/me"), ("MEDIA_VAR", "from-env"), ("CLOUDFLARE_ACCOUNT_ID", "acc"), ("CLOUDFLARE_API_KEY", "cf-key"), ("TYPESAFE_API_KEY", "ts-key"), ("OPENCODE_API_KEY", "oc-key")]
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from(place)?), std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let wrong: Vec<str> = []
+        for line in text.trim().split("\n") {
+            let case = std.json.Value.parse(line)?
+            let file = file_of(file_text(case))
+            let said = member_in(case, "error")
+            let why = if file.problems.is_empty() { "" } else { file.problems[0].replace("Provider \"${member_in(case, "provider")}\": ", "") }
+            // With a mistake in each of two models, pi names the first one in the file.
+            let has_one = !file_text(case).contains("},{\"type\"") && !file_text(case).contains("},{\"id\"")
+            if said.is_empty() != why.is_empty() || has_one && !said.contains(why) {
+                wrong.push("${file_text(case)}\n  ours $why\n  pi's $said")
+            }
+            let all = file.media()
+            for theirs in list_in(case, "models") {
+                let found = all.filter { model => model.provider == member_in(case, "provider") && model.kind == member_in(theirs, "type") && model.id == member_in(theirs, "id") }
+                if found.len() != 1 || !same_json(found[0].entry, theirs) {
+                    wrong.push("${file_text(case)}\n  ours ${if found.is_empty() { "nothing" } else { found[0].entry.encode() }}\n  pi's ${theirs.encode()}")
+                }
+            }
+            // Serum leaves a provider with a mistake out. pi still sends its headers and key.
+            if !said.is_empty() { continue }
+            for call in list_in(case, "calls") {
+                let found = all.filter { model => model.provider == member_in(case, "provider") && model.kind == member_in(call, "kind") && model.id == member_in(call, "id") }
+                if found.len() != 1 { continue }
+                let model = found[0].clone()
+                let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+                defer std.sync.Shared.release_mutex(move asked)
+                let result = provide { serum.ai.Fetch.Canned([serum.ai.Fetched { status: 400, body: "{}" }], asked.share()) } {
+                    file.ask_media(model, std.json.Value.parse("{\"state\":{\"n\":1},\"questions\":{},\"input\":[{\"type\":\"text\",\"text\":\"x\"}]}")?, serum.ai.MediaOptions {}, run.token())
+                }
+                let sent = asked.with_mutex { all => all.clone() }
+                let wanted = list_in(call, "sent")
+                let seen = ["${file.is_ready_for(model)} ${result.error ?? ""}"].to_vec()
+                let want = ["${serum.ai.field_flag(call, "ready") ?? false} ${member_in(call, "error")}"].to_vec()
+                for one in sent {
+                    let headers = one.headers.filter({ header => ["x-own", "x-other", "x-more"].to_vec().contains(std.text.lower(header.0)) }).map { header => "${std.text.lower(header.0)}=${header.1}" }
+                    headers.sort()
+                    seen.push("${one.url} ${std.text.join(headers, " ")} ${one.api_key}")
+                }
+                for one in wanted {
+                    let given = one.get("headers") ?? std.json.Value.Null
+                    let headers = serum.ai.members_of(given).filter({ header => header.0 != "authorization" }).map { header => "${header.0}=${header.1.as_str() ?? ""}" }
+                    headers.sort()
+                    // pi only fills the account in for the API it expects there.
+                    want.push("${member_in(one, "url").replace("%7BCLOUDFLARE_ACCOUNT_ID%7D", "acc")} ${std.text.join(headers, " ")} ${member_in(given, "authorization").replace("Bearer ", "")}")
+                }
+                if seen != want {
+                    wrong.push("${file_text(case)}\n  ${model.id}\n  ours ${std.text.join(seen, " | ")}\n  pi's ${std.text.join(want, " | ")}")
+                }
+            }
+        }
+        std.test.assert_eq_str("first of ${wrong.len()}", std.text.join(if wrong.len() > 4 { wrong.slice(0, 4) } else { wrong.clone() }, "\n"), "")
+    } }
+}
+
+test "media: a decision or image model is never one to talk with, and TypeSafe's key brings no chat model" {
+    let models = r#"{"providers":{"house":{"baseUrl":"https://h.example.com/v1","api":"openai-completions","apiKey":"k","models":[{"id":"judge","type":"classifier","api":"pi-decision","contextWindow":9},{"id":"brush","type":"image","api":"pi-image"},{"id":"both"},{"id":"both","type":"image","api":"pi-image"}]}}}"#
+    provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("TYPESAFE_API_KEY", "k")])?), serum.ai.Fetch.Offline } {
+        let folder = agent_dir() ?? ""
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "models.json"), models)?
+        let names: Vec<str> = []
+        for catalog in load_catalogs(LiteLLMConfig {}, Refresh.Never) {
+            assert catalog.provider != "typesafe"
+            for model in catalog.models { names.push("${catalog.provider}/${model.id}") }
+        }
+        assert names == ["house/both"]
+        for name in ["house/judge", "house/brush"] {
+            // As in pi, a name that a provider's chat models don't have is tried there anyway, with a warning.
+            assert choose_run_model(LiteLLMConfig {}, ModelAsk { model: name.clone() })?.warning.is_some()
+        }
+        assert (try choose_run_model(LiteLLMConfig {}, ModelAsk { model: "typesafe/jev-latest" })).is_err()
+    }
+}
+
+/// Asks the model `kind` `name` with what is saved in `auth` and written in `models`: where the request went, with
+/// which key, headers and permissions, or why it didn't go.
+fn media_request(auth: str, models: str, kind: str, name: str) -> str needs { std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("CLOUDFLARE_ACCOUNT_ID", "env-account"), ("TYPESAFE_API_KEY", "ts")])?) } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        std.sys.write_text("/home/me/.serum/agent/auth.json", auth)?
+        std.sys.write_text("/home/me/.serum/agent/models.json", models)?
+        let file = read_models_file()
+        let model = file.media().filter { one => one.kind == kind && "${one.provider}/${one.id}" == name }
+        if model.is_empty() {
+            return "no such model"
+        }
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+        defer std.sync.Shared.release_mutex(move asked)
+        let context = std.json.Value.parse("{\"state\":{},\"questions\":{},\"input\":[{\"type\":\"text\",\"text\":\"x\"}]}") ?? std.json.Value.Null
+        let result = provide { serum.ai.Fetch.Canned([serum.ai.Fetched { status: 400, body: "no" }], asked.share()) } {
+            file.ask_media(model[0], context, serum.ai.MediaOptions {}, run.token())
+        }
+        let sent = asked.with_mutex { all => all.clone() }
+        if sent.is_empty() {
+            return result.error ?? ""
+        }
+        let headers = sent[0].headers.map { header => "${header.0}=${header.1}" }
+        "${sent[0].url} ${sent[0].api_key} [${std.text.join(headers, " ")}] ${sent[0].allow_http} ${sent[0].allow_private_ips}"
+    }
+}
+
+test "media: a key only goes where it was meant to go" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let saved = r#"{"typesafe":{"type":"api_key","key":"mine","origins":["https://api.typesafe.ai"]},"cloudflare-workers-ai":{"type":"api_key","key":"cf","env":{"CLOUDFLARE_ACCOUNT_ID":"saved-account"}}}"#
+        let usual = "https://api.typesafe.ai/v1/systemone mine [] false false"
+        for (auth, models, kind, name, want) in [
+            (saved.clone(), "{}", "classifier", "typesafe/jev-latest", usual),
+            // The settings that were saved with a key go before the environment's.
+            (saved.clone(), "{}", "classifier", "cloudflare-workers-ai/@cf/cloudflare/clef", "https://api.cloudflare.com/client/v4/accounts/saved-account/ai/run cf [] false false"),
+            // An entry for a decision model that leads elsewhere takes the saved key back.
+            (saved.clone(), r#"{"providers":{"typesafe":{"models":[{"id":"jev-latest","type":"classifier","contextWindow":9,"baseUrl":"https://else.example.com/v1"}]}}}"#, "classifier", "typesafe/jev-latest", "Provider is not configured: typesafe"),
+            ("{}", r#"{"providers":{"typesafe":{"models":[{"id":"jev-latest","type":"classifier","contextWindow":9,"baseUrl":"https://else.example.com/v1"}]}}}"#, "classifier", "typesafe/jev-latest", "https://else.example.com/v1/systemone ts [] false true"),
+            ("{}", "{}", "image", "openrouter/black-forest-labs/flux.2-pro", "Provider is not configured: openrouter"),
+            // An address someone wrote down may be on their own network, and without TLS.
+            ("{}", HOUSE.replace("\"models\":[", "\"headers\":{\"X-One\":\"1\"},\"models\":[{\"id\":\"brush\",\"type\":\"image\",\"api\":\"pi-image\",\"headers\":{\"x-one\":\"2\"}},"), "image", "house/brush", "http://10.0.0.5:8000/v1/image none [x-one=2] true true"),
+            ("{}", HOUSE, "image", "house/small", "no such model"),
+        ] {
+            std.test.assert_eq_str("$name ${models.len()}", media_request(auth, models, kind, name)?, want)
+        }
+    }
+}
+
+test "media: an override of one limit on images keeps the others" {
+    let file = models_in(r#"{"providers":{"house":{"baseUrl":"https://h.example.com/v1","api":"openai-completions","apiKey":"k","models":[{"id":"judge","type":"classifier","api":"pi-decision","contextWindow":9,"input":["text","image"],"inputLimits":{"images":{"maxPerRequest":3,"resize":{"maxWidth":10,"maxHeight":20}}}}],"classifierModelOverrides":{"judge":{"inputLimits":{"images":{"resize":{"maxWidth":5}}}}}}}}"#, "models.json")
+    let judge = file.media().filter { one => one.id == "judge" }
+    std.test.assert_eq_str("limits", member_of(judge[0].entry, "inputLimits").encode(), r#"{"images":{"maxPerRequest":3,"resize":{"maxWidth":5,"maxHeight":20}}}"#)
+}
+
+test "media: the key of the command line counts for its provider" {
+    // Both have a model called `judge`, and no key of their own.
+    let entry = "\"baseUrl\":\"https://h.example.com/v1\",\"apiKey\":\"$$NOT_THERE\",\"models\":[{\"id\":\"judge\",\"type\":\"classifier\",\"api\":\"pi-decision\",\"contextWindow\":9}]"
+    let config = LiteLLMConfig { run_key: RunKey { key: "given", provider: "house" } }
+    let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, serum.ai.Fetch.Canned([serum.ai.Fetched { status: 200, body: "{\"answers\":{}}" }], asked.share()), serum.ai.Wire.Canned(serum.ai.wire_script_turns([])) } {
+    provide { serum.extensions.Engine.None, Models.Live(config, serum.extensions.no_extensions(), std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        std.sys.write_text("/home/me/.serum/agent/models.json", "{\"providers\":{\"locked\":{$entry},\"house\":{$entry}}}")?
+        let ready = Models.media(true, run.token()).filter({ one => one.id == "judge" }).map { one => one.provider.clone() }
+        std.test.assert_eq_str("ready", std.text.join(ready, ","), "house")
+        let why: Vec<str> = []
+        for model in Models.media(false, run.token()) {
+            if model.id == "judge" { why.push((Models.ask(model, json("{\"state\":{},\"questions\":{}}"), serum.ai.MediaOptions {}, run.token()).error ?? "answered").clone()) }
+        }
+        std.test.assert_eq_str("asked", std.text.join(why, ", "), "Provider is not configured: locked, answered")
+        assert asked.with_mutex { all => all.len() == 1 && all[0].api_key == "given" }
+    }
+    }
+    }
+}
+
+test "media: who gives up doesn't wait for a command that gets the key" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let file = models_in(HOUSE.replace("\"none\"", "\"!sleep 8; echo k\"").replace("\"models\":[", "\"models\":[{\"id\":\"brush\",\"type\":\"image\",\"api\":\"pi-image\"},"), "models.json")
+        let model = file.media().filter { one => one.id == "brush" }
+        let run = std.tasks.CancelSource.new()
+        defer run.close()
+        let token = run.token()
+        let began = std.sys.Clock.now()
+        let result = provide { serum.ai.Fetch.Offline } {
+            scope {
+                let stopping = fork {
+                    let _ = token.wait_timeout(100_000_000)
+                    run.cancel()
+                }
+                let result = file.ask_media(model[0], json("{\"input\":[{\"type\":\"text\",\"text\":\"x\"}]}"), serum.ai.MediaOptions {}, token)
+                stopping.join_ok()
+                result
+            }
+        }
+        std.test.assert_eq_str("why", result.error ?? "", "Failed to resolve API key for provider \"house\": its shell command failed or printed nothing")
+        assert result.stop == serum.ai.StopReason.Aborted
+        assert std.sys.Clock.now() - began < 4_000_000_000
+    }
+}
+
+test "media: a changed models.json never pairs the new key with the old address" {
+    let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, serum.ai.Fetch.Canned([serum.ai.Fetched { status: 200, body: "{\"answers\":{}}" }], asked.share()), serum.ai.Wire.Canned(serum.ai.wire_script_turns([])) } {
+    provide { serum.extensions.Engine.None, Models.Live(LiteLLMConfig {}, serum.extensions.no_extensions(), std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        std.sys.Fs.make_dir_all("/home/me/.serum/agent")?
+        for name in ["old", "new"] {
+            std.sys.write_text("/home/me/.serum/agent/models.json", "{\"providers\":{\"house\":{\"baseUrl\":\"https://$name.example.com/v1\",\"apiKey\":\"$name-key\",\"models\":[{\"id\":\"judge\",\"type\":\"classifier\",\"api\":\"pi-decision\",\"contextWindow\":9}]}}}")?
+            if name == "old" {
+                let before = Models.media(true, run.token()).filter { one => one.provider == "house" }
+                std.sys.write_text("/home/me/found", before[0].base_url)?
+            }
+        }
+        let stale = serum.ai.MediaModel { kind: serum.ai.DECISIONS, provider: "house", id: "judge", api: "pi-decision", base_url: std.sys.Fs.read_text("/home/me/found")? }
+        std.test.assert_eq_str("found before", stale.base_url, "https://old.example.com/v1")
+        let context = json("{\"state\":{},\"questions\":{}}")
+        assert Models.ask(stale, context, serum.ai.MediaOptions {}, run.token()).error.is_none()
+        let sent = asked.with_mutex { all => all.clone() }
+        assert sent.len() == 1 && sent[0].url.starts_with("https://new.example.com/v1/") && sent[0].api_key == "new-key"
+        std.sys.write_text("/home/me/.serum/agent/models.json", "{}")?
+        std.test.assert_eq_str("gone", Models.ask(stale, context, serum.ai.MediaOptions {}, run.token()).error ?? "", "house/judge isn't in models.json any more")
+        assert asked.with_mutex { all => all.len() } == 1
+    }
+    }
+    }
+}
+
+/// Answers nobody, until who asked gives up. Long enough to notice when nobody does.
+layer Fetch.Silent: serum.ai.Fetch needs { std.sys.Clock, std.tasks.Tasks } {
+    fn get(request: serum.ai.FetchRequest, cancel: Option<std.tasks.CancelToken>) -> serum.ai.Fetched {
+        if cancel is .Some(token) { let _ = token.wait_timeout(8_000_000_000) } else { std.sys.Clock.sleep(std.time.millis(8000)) }
+        serum.ai.Fetched { failure: .Some("nobody answered") }
+    }
+}
+
+test "media: who gives up doesn't wait for a list of chat models" {
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    let token = run.token()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, Fetch.Silent, serum.ai.Wire.Canned(serum.ai.wire_script_turns([])) } {
+    provide { serum.extensions.Engine.None, Models.Live(LiteLLMConfig { api_base: "https://gateway.example.com/v1", api_key: "k" }, serum.extensions.no_extensions(), std.sys.EnvMap.from([("HOME", "/home/me")])?) } {
+        let began = std.sys.Clock.now()
+        scope {
+            let stopping = fork {
+                let _ = token.wait_timeout(200_000_000)
+                run.cancel()
+            }
+            let _ = Models.chat(token)
+            stopping.join_ok()
+        }
+        let took = std.sys.Clock.now() - began
+        // It was really asking when it was stopped.
+        assert took >= 150_000_000 && took < 4_000_000_000
+    }
+    }
+    }
+}

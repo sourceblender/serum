@@ -1,0 +1,243 @@
+/// Okapi BM25 over a tool's name, description, parameters and namespace (pi `packages/codemode/src/ranking.ts`).
+/// Chinese, Japanese, Thai, Lao and Khmer are written without spaces: each character there is a word.
+/// Adapted from pi-blood at `29ad5c4`.
+namespace serum.discovery
+
+const K1: f64 = 1.2;
+const B: f64 = 0.75;
+/// A name match beats any number of mentions in the text, which weigh at most `K1 + 1`.
+const NAME_WEIGHT: f64 = 3.0;
+const NAMESPACE_WEIGHT: f64 = 0.5;
+const STOP: str = " a an and are as at be by for from in is it of on or that the this to with ";
+
+/// A tool as the ranker sees it. `space` is the text of its namespace.
+pub struct Document { name: str, text: str, space: str = "" }
+
+/// The accented letter a base and a combining accent spell, for the accents Latin text uses.
+fn compose(s: str) -> str {
+    if !s.contains("\u{300}") && !s.contains("\u{301}") && !s.contains("\u{302}") && !s.contains("\u{303}") &&
+        !s.contains("\u{308}") && !s.contains("\u{327}") { return s.clone() }
+    let out: str = s.clone()
+    let pairs: Vec<(str, str, str)> = [
+        ("\u{300}", "aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
+        ("\u{301}", "aeiouyAEIOUY", "áéíóúýÁÉÍÓÚÝ"),
+        ("\u{302}", "aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
+        ("\u{303}", "anoANO", "ãñõÃÑÕ"),
+        ("\u{308}", "aeiouyAEIOU", "äëïöüÿÄËÏÖÜ"),
+        ("\u{327}", "cC", "çÇ"),
+    ]
+    for (accent, bases, composed) in pairs {
+        if !out.contains(accent) { continue }
+        for i in 0..bases.len() {
+            out = std.text.replace(out, "${bases[i..i + 1]}$accent", composed[i * 2..i * 2 + 2].clone())
+        }
+    }
+    out
+}
+
+fn upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+fn small(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+/// Splits `listIssues` and `HTTPServer` at their humps.
+fn humps(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if i > 0 && upper(c) {
+            let p = s.byte(i - 1)
+            let after_word = small(p) || (p >= '0' && p <= '9')
+            if after_word || (upper(p) && i + 1 < s.len() && small(s.byte(i + 1))) { out.push_byte(' ') }
+        }
+        out.push_byte(c)
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The naive singular, so `issues` matches `issue`.
+fn stem(w: str) -> str {
+    if w.len() > 4 && w.ends_with("ies") { return "${w[0..w.len() - 3]}y" }
+    if w.len() > 4 && (w.ends_with("ches") || w.ends_with("shes") || w.ends_with("sses") || w.ends_with("xes") || w.ends_with("zes")) {
+        return w[0..w.len() - 2].clone()
+    }
+    if w.len() > 3 && w.ends_with("s") && !w.ends_with("ss") { return w[0..w.len() - 1].clone() }
+    w.clone()
+}
+
+/// Words of a text: identifier humps split, English stop words dropped, plurals folded.
+pub fn tokenize(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let low = std.text.lower(humps(compose(text)))
+    let m = regex.Matcher.compile(r#"[\p{L}\p{M}\p{N}]+"#, regex.CompileOptions {}) ?? return out
+    let data = std.bytes.of_str(low)
+    let from: u64 = 0
+    while m.find_bytes_at(data.view_of(), from) is .Some(span) {
+        from = span.hi
+        for word in split_unspaced(std.text.from_utf8_lossy(data.view_of()[span.lo..span.hi])) {
+            if STOP.contains(" $word ") { continue }
+            let ascii = true
+            for i in 0..word.len() { if word.byte(i) >= 0x80 { ascii = false } }
+            out.push(if ascii { stem(word) } else { word.clone() })
+        }
+    }
+    out
+}
+
+fn split_unspaced(word: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for (from, to) in runs(word) {
+        if from > at { out.push(word[at..from].clone()) }
+        let i = from
+        while i < to {
+            let n = std.text.scalar_len(word.byte(i))
+            out.push(word[i..i + n].clone())
+            i += n
+        }
+        at = to
+    }
+    if at < word.len() { out.push(word[at..].clone()) }
+    out
+}
+
+/// Lowercase with characters invalid in identifiers as `_`, so `dev-radius` matches `dev_radius`.
+fn plain_name(name: str) -> str {
+    let low = std.text.lower(name.trim())
+    let out = std.bytes.Bytes.new()
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        if c >= 0x80 && c < 0xC0 { continue }
+        out.push_byte(if small(c) || (c >= '0' && c <= '9') || c == '_' || c == '$' { c } else { '_' })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+struct Indexed { name: str, in_name: Vec<str>, local: Vec<str>, text: Vec<str>, space: Vec<str> }
+
+fn index(d: Document) -> Indexed {
+    let segments = d.name.split("__")
+    let last: str = if segments.len() > 0 { segments[segments.len() - 1].clone() } else { "" }
+    Indexed { name: d.name.clone(), in_name: tokenize(d.name), local: tokenize(last), text: tokenize(d.text), space: tokenize(d.space) }
+}
+
+fn holds(d: Indexed, term: str) -> bool { d.in_name.contains(term) || d.text.contains(term) || d.space.contains(term) }
+
+struct Hit { at: u64, score: f64, covered: u64, exact: bool }
+
+fn log(x: f64) -> f64 { x.ln() }
+
+/// The positions of the best matches, best first. Matching more query terms wins over any score.
+pub fn rank(query: str, documents: Vec<Document>, limit: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let terms: Vec<str> = []
+    for t in tokenize(query) { if !terms.contains(t) { terms.push(t.clone()) } }
+    if terms.len() == 0 || documents.len() == 0 || limit == 0 { return out }
+    let indexed: Vec<Indexed> = []
+    for i in 0..documents.len() { indexed.push(index(documents[i])) }
+    let total: u64 = 0
+    for d in indexed { total += d.text.len() }
+    let average = total.to_f64() / indexed.len().to_f64()
+    if average == 0.0 { average = 1.0 }
+    let idf: Vec<f64> = []
+    let bonus = 0.0
+    for t in terms {
+        let n: u64 = 0
+        for d in indexed { if holds(d, t) { n += 1 } }
+        let w = log(1.0 + (indexed.len().to_f64() - n.to_f64() + 0.5) / (n.to_f64() + 0.5))
+        idf.push(w)
+        bonus += w
+    }
+    let asked = plain_name(query)
+    let hits: Vec<Hit> = []
+    for i in 0..indexed.len() {
+        let d = indexed[i]
+        let norm = K1 * (1.0 - B + (B * d.text.len().to_f64()) / average)
+        let score = 0.0
+        let covered: u64 = 0
+        for j in 0..terms.len() {
+            let t = terms[j]
+            let count: u64 = 0
+            for w in d.text { if w == t { count += 1 } }
+            let c = count.to_f64()
+            let weight = (if d.in_name.contains(t) { NAME_WEIGHT } else { 0.0 }) +
+                (if d.space.contains(t) { NAMESPACE_WEIGHT } else { 0.0 }) +
+                (c * (K1 + 1.0)) / (c + norm)
+            if weight > 0.0 { covered += 1 }
+            score += idf[j] * weight
+        }
+        if score == 0.0 { continue }
+        if d.local.len() > 0 && d.local.find_index({ t => !terms.contains(t) }) is .None { score += bonus }
+        let name = plain_name(d.name)
+        hits.push(Hit { at: i, score, covered, exact: name == asked || name.ends_with("__$asked") })
+    }
+    // Insertion sort keeps document order on ties.
+    let order: Vec<Hit> = []
+    for h in hits {
+        let at = order.len()
+        while at > 0 && better(h, order[at - 1]) { at -= 1 }
+        let _ = try order.insert(at, Hit { at: h.at, score: h.score, covered: h.covered, exact: h.exact })
+    }
+    for h in order { if out.len() < limit { out.push(h.at) } }
+    out
+}
+
+fn better(a: Hit, b: Hit) -> bool {
+    if a.exact != b.exact { return a.exact }
+    if a.covered != b.covered { return a.covered > b.covered }
+    a.score > b.score
+}
+
+/// The description and the parameters' names and descriptions, following local references once each.
+pub fn search_text(about: str, input: str) -> str {
+    let parts: Vec<str> = [about.clone()]
+    let root = std.json.Value.parse(input) ?? std.json.Value.Null
+    let seen: Vec<str> = ["#"]
+    schema_text(root, root, mut parts, mut seen)
+    let kept: Vec<str> = []
+    for p in parts { if !p.trim().is_empty() { kept.push(p.clone()) } }
+    std.text.join(kept, " ")
+}
+
+fn schema_text(schema: std.json.Value, root: std.json.Value, mut parts: Vec<str>, mut seen: Vec<str>) {
+    if !schema.is_object() { return }
+    if str_at(schema, "$$ref") is .Some(ref) && !seen.contains(ref) {
+        if resolve_ref(ref, root) is .Some(target) {
+            seen.push(ref.clone())
+            schema_text(target, root, mut parts, mut seen)
+        }
+    }
+    if str_at(schema, "description") is .Some(d) { parts.push(d.clone()) }
+    let properties = entries(schema, "properties")
+    for i in 0..properties.keys.len() {
+        parts.push(properties.keys[i].clone())
+        schema_text(properties.values[i], root, mut parts, mut seen)
+    }
+    if has(schema, "items") { schema_text(member(schema, "items"), root, mut parts, mut seen) }
+    let keywords: Vec<str> = ["anyOf", "oneOf", "allOf"]
+    for k in keywords { for v in elements(schema, k) { schema_text(v, root, mut parts, mut seen) } }
+}
+
+/// Whether words of this character's script are written without spaces between them.
+fn unspaced(c: u32) -> bool {
+    (c >= 0x0E00 && c <= 0x0EFF) || (c >= 0x1780 && c <= 0x17FF) || (c >= 0x3040 && c <= 0x30FF) ||
+    (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) ||
+    (c >= 0x20000 && c <= 0x3ffff)
+}
+
+/// The byte spans of the runs of such characters.
+fn runs(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    let from: u64 = 0
+    let inside = false
+    while i < text.len() {
+        let n = std.text.scalar_len(text.byte(i))
+        // No script of these starts below U+0E00, whose first byte is 0xE0.
+        let held = text.byte(i) >= 0xE0 && unspaced(std.text.scalar_at(text, i))
+        if held && !inside { from = i; inside = true }
+        if !held && inside { out.push((from, i)); inside = false }
+        i += n
+    }
+    if inside { out.push((from, text.len())) }
+    out
+}

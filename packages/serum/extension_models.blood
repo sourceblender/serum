@@ -1,0 +1,185 @@
+/// Models for extensions: what `ctx.modelRegistry` finds, and the answers of those that decide and those that draw (pi
+/// `core/model-registry.ts`). Serum asks for them, so an extension needs no key. It can have one.
+namespace serum
+
+/// How often to look for questions, with some open and without.
+const ASKED_LOOK_NS: i64 = 10_000_000
+const UNASKED_LOOK_NS: i64 = 40_000_000
+
+/// Every model as JSON, and the providers with a key. `run` ends a look at the network.
+fn models_for_extensions(run: std.tasks.CancelToken) -> str needs { Models } {
+    let chat = Models.chat(run)
+    let ready: std.Map<str, bool> = std.Map.new()
+    for model in chat { ready.insert(model.provider.clone(), true) }
+    for model in Models.media(true, run) { ready.insert(model.provider.clone(), true) }
+    // pi lists them too, and says that they aren't available.
+    chat.append_cloned(Models.locked())
+    let names = Obj {}
+    for provider in serum.ai.providers() { names.set(provider.id, json_string(provider.name)) }
+    let out = Obj {}
+    out.set("chat", json_array(chat.map(model_for_extensions)))
+    out.set("media", json_array(Models.media(false, run).map(media_for_extensions)))
+    out.set("ready", json_array(ready.keys_view().to_vec().map(json_string)))
+    out.set("names", names.text())
+    let levels = Obj {}
+    for model in chat { levels.set("${model.provider}/${model.id}", levels_json(model)) }
+    out.set("levels", levels.text())
+    out.text()
+}
+
+/// The levels that `model` can think at.
+fn levels_json(model: serum.ai.Model) -> str {
+    json_array(serum.ai.supported_thinking_levels(model).map { level => json_string(level) })
+}
+
+/// Shows them to `extensions`, as the saved lists have them. Nobody waits for the network here: `refresh()` does.
+fn show_models(extensions: serum.extensions.Extensions) needs { serum.extensions.Engine, Models, std.tasks.Tasks } {
+    if !extensions.are_there() {
+        return
+    }
+    let offline = std.tasks.CancelSource.new()
+    defer offline.close()
+    offline.cancel()
+    extensions.show_models(models_for_extensions(offline.token()))
+}
+
+/// Answers what extensions ask about models, each in its own time, until `over`. They may ask whenever they run, also
+/// while no reply is being written.
+fn answer_extensions(extensions: serum.extensions.Extensions, no_images: bool, over: std.tasks.CancelToken) needs { serum.extensions.Engine, Models, std.sys.Clock, std.tasks.Tasks } {
+    if !extensions.are_there() {
+        return
+    }
+    let unwanted = std.sync.Shared.new_mutex<Vec<u64>>([])
+    defer std.sync.Shared.release_mutex(move unwanted)
+    let open = std.sync.Shared.new_mutex<u64>(0)
+    defer std.sync.Shared.release_mutex(move open)
+    let jobs: std.sync.Channel<serum.extensions.ModelQuestion> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move jobs)
+    scope {
+        let handles = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while !over.is_cancelled() {
+            let (asked, gone) = extensions.model_questions()
+            unwanted.with_mutex { mut all => all.append_cloned(gone) }
+            for question in asked {
+                open.with_mutex { mut count => count += 1 }
+                let _ = jobs.try_send(question.clone())
+                handles.push_linear(fork {
+                    answer_question(extensions, jobs, unwanted, no_images, over)
+                    open.with_mutex { mut count => count -= 1 }
+                })
+            }
+            let ns = if open.with_mutex({ count => count > 0 }) { ASKED_LOOK_NS } else { UNASKED_LOOK_NS }
+            std.tasks.sleep(std.time.Duration { ns }) catch { std.tasks.Cancelled => break }
+        }
+        handles.drain_with { move handle => handle.join_ok() }
+    }
+}
+
+fn answer_question(extensions: serum.extensions.Extensions, jobs: std.sync.Channel<serum.extensions.ModelQuestion>, unwanted: std.sync.Shared<std.sync.Mutex<Vec<u64>>>, no_images: bool, over: std.tasks.CancelToken) needs { serum.extensions.Engine, Models, std.sys.Clock, std.tasks.Tasks } {
+    let .Ok(question) = jobs.try_recv() else { return }
+    let (own, answered) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
+    defer std.tasks.CancelSource.close(move own)
+    defer std.tasks.CancelSource.close(move answered)
+    let (stop, done) = (own.token(), answered.token())
+    let json = scope {
+        let watching = fork {
+            while !done.is_cancelled() {
+                if over.is_cancelled() || unwanted.with_mutex({ all => all.contains(question.id) }) {
+                    own.cancel()
+                    break
+                }
+                let _ = done.wait_timeout(ASKED_LOOK_NS.to_u64())
+            }
+        }
+        let json = if question.what == "chat" {
+            reply_to(extensions, question, no_images, own)
+        } else {
+            answer_to(question, no_images, stop)
+        }
+        answered.cancel()
+        watching.join_ok()
+        json
+    }
+    unwanted.with_mutex { mut all => all = all.filter { id => id != question.id } }
+    extensions.answer_tool(question.id, json)
+}
+
+/// The reply of a chat model. What comes of it on the way is handed over as well.
+fn reply_to(extensions: serum.extensions.Extensions, question: serum.extensions.ModelQuestion, no_images: bool, run: std.tasks.CancelSource) -> str needs { serum.extensions.Engine, Models, std.tasks.Tasks } {
+    let (given, options) = (question.context.clone(), question.options.clone())
+    let tools = saved_items(given, "tools").map { tool => serum.ai.Tool { name: saved_text(tool, "name"), description: saved_text(tool, "description"), parameters: saved_field(tool, "parameters") ?? std.json.Value.Null } }
+    let said = serum.ai.normalize_context(serum.ai.Context { system_prompt: serum.ai.field_text(given, "systemPrompt"), messages: model_messages(saved_items(given, "messages")), tools })
+    let messages = provide { serum.agent.Hooks.None, serum.tools.Hooks.Pictured(no_images) } { serum.agent.Hooks.transform_context(said.messages) }
+    let usual = serum.ai.Patience {}
+    let time = (saved_field(options, "timeoutMs") ?? std.json.Value.Null).as_u64()
+    let ask = ChatAsk {
+        provider: question.provider.clone(),
+        model: question.model.clone(),
+        context: serum.ai.TranscriptContext { messages },
+        request: serum.ai.RequestOptions {
+            session_id: serum.ai.field_text(options, "sessionId"),
+            one_off: saved_text(options, "cacheRetention") == "none",
+            max_tokens: (saved_field(options, "maxTokens") ?? std.json.Value.Null).as_u64() ?? 0,
+            temperature: (saved_field(options, "temperature") ?? std.json.Value.Null).as_f64(),
+            sampling: serum.ai.members_of(saved_field(options, "samplingParams") ?? std.json.Value.Null),
+            tool_choice: saved_field(options, "toolChoice"),
+            reasoning_effort: serum.ai.field_text(options, "reasoning"),
+        },
+        patience: serum.ai.Patience {
+            headers_ms: time ?? usual.headers_ms,
+            idle_ms: time ?? usual.idle_ms,
+            max_retries: (saved_field(options, "maxRetries") ?? std.json.Value.Null).as_u64() ?? 0,
+            max_retry_delay_ms: (saved_field(options, "maxRetryDelayMs") ?? std.json.Value.Null).as_u64() ?? usual.max_retry_delay_ms,
+        },
+    }
+    let events: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move events)
+    let sink = events.sink()
+    let message = scope {
+        let asking = fork {
+            let message = Models.talk(ask, run, sink)
+            // Ends the loop below.
+            std.sync.Sink.close(sink)
+            message
+        }
+        loop {
+            let event = events.recv() catch { std.sync.ChannelClosed => break }
+            let json = if event is .Start { partial } { "{\"type\":\"start\",\"partial\":${assistant_message_json(partial)}}" } else { assistant_event_json(event) }
+            if !json.is_empty() { extensions.answer_tool(question.id, "{\"partial\":$json}") }
+        }
+        asking.join_ok()
+    }
+    std.sync.Sink.release(move sink)
+    assistant_message_json(message)
+}
+
+/// The answer as pi gives it, or `{ why }` when there is nobody to ask.
+fn answer_to(question: serum.extensions.ModelQuestion, no_images: bool, stop: std.tasks.CancelToken) -> str needs { Models, std.sys.Clock, std.tasks.Tasks } {
+    if question.what == "refresh" {
+        let all = models_for_extensions(stop)
+        return if stop.is_cancelled() { "{}" } else { "{\"models\":$all}" }
+    }
+    if question.what == "key" {
+        let .Some(own) = Models.key(question.provider, question.model, serum.ai.field_text(question.options, "type") ?? "chat", stop) else { return "null" }
+        let (out, headers) = (Obj {}, Obj {})
+        for (name, value) in own.headers { headers.set(name, json_string(value)) }
+        if !own.key.is_empty() { out.set("apiKey", json_string(own.key)) }
+        if !own.headers.is_empty() { out.set("headers", headers.text()) }
+        if !own.address.is_empty() { out.set("baseUrl", json_string(own.address)) }
+        if !own.trouble.is_empty() { out.set("trouble", json_string(own.trouble)) }
+        return out.text()
+    }
+    let found = Models.media(false, stop).filter { model => model.kind == question.what && model.provider == question.provider && model.id == question.model }
+    if found.is_empty() {
+        return "{\"why\":${json_string("Serum doesn't know the model ${question.provider}/${question.model}")}}"
+    }
+    let options = serum.ai.MediaOptions {
+        session_id: serum.ai.field_text(question.options, "sessionId"),
+        aspect_ratio: serum.ai.field_text(question.options, "aspectRatio"),
+        size: serum.ai.field_text(question.options, "size"),
+        temperature: (saved_field(question.options, "temperature") ?? std.json.Value.Null).as_f64(),
+        max_retries: (saved_field(question.options, "maxRetries") ?? std.json.Value.Null).as_u64(),
+        max_retry_delay_ms: (saved_field(question.options, "maxRetryDelayMs") ?? std.json.Value.Null).as_u64() ?? 60_000,
+    }
+    media_result_json(found[0], ask_media_model(found[0], question.context, options, no_images, stop), serum.agent.now_ms())
+}

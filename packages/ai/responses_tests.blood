@@ -15,6 +15,11 @@ fn responses_case_model(m: std.json.Value) -> Model {
         responses_compat: ResponsesCompat {
             developer_role: case_bool(quirks, "supportsDeveloperRole") ?? true,
             strict_tools: case_bool(quirks, "supportsStrictMode") ?? false,
+            grammar_tools: case_bool(quirks, "supportsOpenAIGrammarTools") ?? false,
+            later_messages: case_bool(quirks, "supportsMidConvoSystemMessages") ?? false,
+            additional_tools: case_bool(quirks, "supportsAdditionalTools") ?? false,
+            tool_search: case_bool(quirks, "supportsToolSearch") ?? false,
+            effort_updates: case_bool(quirks, "supportsMidConvoEffort") ?? false,
             max_output_tokens: case_bool(quirks, "supportsMaxOutputTokens") ?? true,
             prompt_cache_key: case_text(quirks, "promptCacheKeyMode") != "disabled",
             session_headers: case_session(quirks),
@@ -27,6 +32,22 @@ test "responses: requests, events and replies are pi's" {
     provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
         assert replies_as_pi("pi_responses.jsonl")?
     }
+}
+
+test "responses: a call keeps the namespace it came with, for the model that made it" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        assert replies_as_pi("pi_namespaces.jsonl")?
+    }
+}
+
+/// The `body` of a request with its tools listed as they are without a plan.
+fn out_of_the_group(body: str) -> str {
+    let parts = body.split("{\"type\":\"namespace\",\"name\":\"serum\",\"description\":\"The tools of this session.\",\"tools\":[")
+    if parts.len() != 2 {
+        return body.clone()
+    }
+    let rest = parts[1].split("]}]")
+    "${parts[0]}${rest[0]}]${std.text.join(rest[1..rest.len()].to_vec(), "]}]")}"
 }
 
 /// Whether each case in pi's `file` has the same request, events and reply here. Prints what differs.
@@ -68,11 +89,23 @@ fn replies_as_pi(file: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.C
                 }
             }
         }
+        let (body, sent) = (case_text(pi, "body"), request.body.clone())
+        if is_chatgpt_token(model, case_text(asked, "key")) {
+            // With a ChatGPT plan OpenAI refuses `system`, which pi sends for a model that doesn't think, and tools
+            // outside a namespace, and a search for tools.
+            body = body.replace("{\"role\":\"system\"", "{\"role\":\"developer\"")
+            sent = out_of_the_group(sent)
+            if body.contains("\"tool_search_call\"") {
+                assert !sent.contains("tool_search")
+                sent = body.clone()
+            }
+        }
         for found in [
             differs("url", request.url, case_text(pi, "url")),
             differs("headers", headers.text(), inside(pi, "headers").encode()),
-            differs("body", request.body, case_text(pi, "body")),
+            differs("body", sent, body),
             differs("events", case_events(run.events), inside(pi, "events").encode()),
+            differs("effort", run.message.sent_effort ?? "", case_text(pi, "effort")),
             differs("reply", case_reply(details_in_order(run.message)), inside(pi, "reply").encode()),
         ] {
             if found is .Some(text) {
@@ -117,16 +150,20 @@ test "responses: every OpenAI, xAI and Meta model has pi's prices, limits, level
     provide { std.sys.Host } {
         let lists = std.json.Value.parse(std.sys.Fs.read_text("packages/ai/test_data/responses_models.json")?)?
         let ours: Vec<str> = []
+        let grammars: u64 = 0
         for name in ["openai", "xai", "meta"] {
             for provider in providers().filter({ provider => provider.id == name }) {
                 for model in provider_models(provider, ProviderLists { models: inside(lists, name).encode() })? {
                     assert model.api == "openai-responses" && model.base_url == provider.base_url
+                    assert takes_grammars(model) == is_gpt_with_grammars(model)
+                    grammars += if takes_grammars(model) { 1 } else { 0 }
                     ours.push(shown_responses_model(model))
                 }
             }
         }
         let pis = std.sys.Fs.read_text("packages/ai/test_data/pi_responses_models.txt")?.lines()
         assert ours.len() == pis.len() && ours.len() == 49
+        assert grammars > 20
         for i in 0..pis.len() {
             std.test.assert_eq_str(pis[i], ours[i], pis[i])
         }
@@ -198,4 +235,77 @@ test "estimate: the provider's count, then a guess for what came after it" {
     assert estimate_context_tokens([said_at("x", 1), counted_reply(500, 2), said_at("1234567", 3)]) == ContextEstimate { tokens: 502, counted: 500, guessed: 2, counted_at: Option.Some(1) }
     // A summary written after the reply stands before it: the count is of the longer prompt.
     assert estimate_context_tokens([said_at("1234567", 9), counted_reply(500, 2)]) == ContextEstimate { tokens: 2, guessed: 2 }
+    // The cases of pi's context-estimate.test.ts, with the room they leave for the answer.
+    let model = Model { context_window: .Some(10_000), max_tokens: .Some(8_000), ..plain_responses_model() }
+    let (x, y) = (std.text.join(Vec.filled(3_500, "x"), ""), std.text.join(Vec.filled(4_000, "x"), ""))
+    let grown: Vec<Message> = [counted_reply(2_000, 100), said_at(x, 200)]
+    assert estimate_context_tokens(grown) == ContextEstimate { tokens: 3_000, counted: 2_000, guessed: 1_000, counted_at: Option.Some(0) }
+    assert fit_answer(model, grown, 8_000) == 2_904
+    let prompt = Message.System(SystemMessage { content: "system" })
+    let summarised: Vec<Message> = [prompt, said_at("summary", 200), Message.Assistant(AssistantMessage { content: [AssistantContent.Text { text: "kept" }], usage: Usage { total_tokens: 9_500 }, timestamp: 100 }), said_at(y, 300)]
+    assert estimate_context_tokens(summarised) == ContextEstimate { tokens: 1_149, guessed: 1_149 }
+    assert fit_answer(model, summarised, 8_000) == 4_755
+}
+
+test "responses: what a ChatGPT plan pays for has only what OpenAI takes then, whatever the settings say" {
+    let plain = Tool { name: "look", description: "d", parameters: std.json.Value.parse("{\"type\":\"object\",\"properties\":{}}")? }
+    let context = TranscriptContext { messages: [
+        Message.System(SystemMessage { content: "Be brief.", tools_added: [plain.clone()] }), said_at("hi", 1),
+        Message.System(SystemMessage { content: "Be kind.", tools_added: [Tool { name: "late", ..plain.clone() }] }), said_at("and now?", 2),
+    ] }
+    let wishes: Vec<(str, std.json.Value)> = NOT_ON_A_PLAN.to_vec().map { name => (name.clone(), std.json.Value.Bool { value: true }) }
+    wishes.append_cloned([("store", std.json.Value.Bool { value: true }), ("stream", std.json.Value.Bool { value: false }), ("top_k", std.json.Value.Bool { value: true })])
+    for thinks in [true, false] {
+        for search in [true, false] {
+            let model = Model {
+                abilities: Abilities { reasoning: .Some(thinks) },
+                max_tokens: .Some(5_000),
+                sampling: wishes.clone(),
+                level_sampling: [("high", [("top_p", std.json.Value.Bool { value: false })])],
+                responses_compat: ResponsesCompat { tool_search: search, developer_role: thinks, later_messages: true },
+                ..plain_responses_model()
+            }
+            for key in ["serum-login:openai", "eyJ.a.b"] {
+                let body = std.json.Value.parse(build_responses_body(model, context, RequestOptions { api_key: key.clone(), temperature: .Some(0.5), reasoning_effort: if thinks { .Some("high") } else { .None }, long_cache: true, max_tokens: 99, sampling: [("user", std.json.Value.Bool { value: true })] }))?
+                for name in NOT_ON_A_PLAN {
+                    assert body.get_view(name).is_none()
+                }
+                let text = body.encode()
+                assert body.get("store")?.encode() == "false" && body.get("stream")?.encode() == "true" && body.get("top_k")?.encode() == "true"
+                assert !text.contains("\"system\"") && !text.contains("tool_search") && !text.contains("defer_loading")
+                assert text.contains("\"role\":\"developer\"") && text.contains("\"late\"") && text.contains("Be kind.")
+            }
+            // A key pays for everything.
+            let paid = std.json.Value.parse(build_responses_body(model, context, RequestOptions { api_key: "sk-1" }))?
+            for name in NOT_ON_A_PLAN {
+                assert paid.get_view(name).is_some()
+            }
+            let text = paid.encode()
+            std.test.assert_eq_str(text, "${paid.get("store")?.encode()} ${text.contains("tool_search_call")} ${text.contains("\"role\":\"system\"")}", "true $search ${!thinks}")
+        }
+    }
+}
+
+test "responses: a ChatGPT plan gets its tools in a namespace, or in additional_tools" {
+    let plain = Tool { name: "look", description: "d", parameters: std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}},\"required\":[\"a\"]}")? }
+    let code = Tool { name: "code", grammar: .Some(Grammar { lark: "start: /x+/" }), ..plain.clone() }
+    let context = TranscriptContext { messages: [Message.System(SystemMessage { content: "Be brief.", tools_added: [plain, code] }), said_at("hi", 1)] }
+    for in_place in [true, false] {
+        let model = Model { responses_compat: ResponsesCompat { grammar_tools: true, later_messages: in_place, additional_tools: in_place }, ..plain_responses_model() }
+        let (plan, paid) = (
+            std.json.Value.parse(build_responses_body(model, context, RequestOptions { api_key: "eyJ.a.b" }))?,
+            std.json.Value.parse(build_responses_body(model, context, RequestOptions { api_key: "sk-1" }))?,
+        )
+        if in_place {
+            assert plan.get_view("tools").is_none() && plan.encode().contains("\"additional_tools\"") && !plan.encode().contains("\"namespace\"")
+            continue
+        }
+        let groups = case_list(plan, "tools")
+        assert groups.len() == 1 && case_text(groups[0], "type") == "namespace" && !case_text(groups[0], "name").is_empty() && !case_text(groups[0], "description").is_empty()
+        std.test.assert_eq_str("kinds", std.text.join(case_list(groups[0], "tools").map { tool => "${case_text(tool, "type")} ${case_text(tool, "name")}" }, ","), "function look,custom code")
+        // With a key they are as they were.
+        assert inside(groups[0], "tools").encode() == inside(paid, "tools").encode()
+    }
+    // Without tools there is no empty group.
+    assert !build_responses_body(plain_responses_model(), TranscriptContext { messages: [said_at("hi", 1)] }, RequestOptions { api_key: "eyJ.a.b" }).contains("\"tools\"")
 }

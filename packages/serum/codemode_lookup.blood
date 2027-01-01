@@ -1,0 +1,151 @@
+/// What scripts can find out about the tools they reach, and what the model is told about those (pi
+/// `extensions/codemode/tool.ts` and `index.ts`).
+namespace serum
+
+/// The names the lookup goes by in a script.
+const LOOKUPS: str = "api searchTools describeTool describeNamespace"
+
+const CODEMODE_DESCRIPTION: str = r#"Run JavaScript in a sandbox: the input is the raw body of an async function (not JSON, no code fence). Tools are `await tools.<name>(args)`: the tools you are offered, and the tools and namespaces in the `codemode` section. Calls resolve to JSON values, or text for tools without an output type, and reject on failure, unless a tool with an output type resolves with a value reporting it (check its fields). Only what you `return` or `text()` comes back, so filter, join and count inside the script. The sandbox is plain JavaScript without Node or browser APIs (no `process`, `require`, `fs`, `fetch` or timers): reach files, commands and the network through tools.
+Before first use, `return await api(...)` shows APIs: a namespace (signatures, or its tool names when it is large), tools by name (with their whole documentation), or `{ query: "what you want to do", namespace? }` to search. Ask for everything you need in one call; "…" marks text cut short.
+Also: `console.log()`, `image(dataUrlOrImageBlock)`, `exit()`, `store(key, value)`/`load(key)` across calls, an optional first line `// @options: {"max_output_tokens": 10000, "timeout_ms": 60000}`.
+`models`: classifiers and image generation, described in the same file. When a script does not work as described: https://raw.githubusercontent.com/sourceblender/serum/main/docs/USING.md."#
+
+/// The tools a script can call, and the groups they belong to.
+fn script_catalog(tools: Vec<serum.agent.AgentTool>) -> serum.discovery.Catalog {
+    let listed = tools.filter { tool => tool.name != CODEMODE }
+    serum.discovery.Catalog { tools: listed.map { tool => script_declaration(tool) }, spaces: script_spaces(listed) }
+}
+
+/// A tool as scripts see it: with its rules, which the system prompt only has for the tools the model is offered.
+fn script_declaration(tool: serum.agent.AgentTool) -> serum.discovery.Tool {
+    let rules: Vec<str> = []
+    for rule in tool.guidelines {
+        if !rule.trim().is_empty() {
+            rules.push("- ${rule.trim()}")
+        }
+    }
+    serum.discovery.Tool {
+        name: tool.name.clone(),
+        about: if rules.is_empty() { tool.description.clone() } else { "${tool.description.trim()}\n\n${std.text.join(rules, "\n")}" },
+        input: if tool.parameters.is_null() { "" } else { tool.parameters.encode() },
+        output: output_type(tool),
+        space: if tool.space is .Some(space) { space.name.clone() } else { "" },
+    }
+}
+
+/// A tool that doesn't say what it resolves to resolves to its text.
+fn output_type(tool: serum.agent.AgentTool) -> str {
+    if tool.output_schema is .Some(schema) { schema.encode() } else { "{\"type\":\"string\"}" }
+}
+
+/// The groups of `tools`, each once. `describeNamespace("docs")` finds `mcp__docs`.
+fn script_spaces(tools: Vec<serum.agent.AgentTool>) -> Vec<serum.discovery.Space> {
+    let spaces: Vec<serum.discovery.Space> = []
+    for tool in tools {
+        if tool.space is .Some(own) && !spaces.any({ space => space.name == own.name }) {
+            spaces.push(serum.discovery.Space {
+                name: own.name.clone(),
+                about: own.description.clone(),
+                instructions: own.instructions.clone(),
+                aliases: own.aliases.clone(),
+            })
+        }
+    }
+    spaces
+}
+
+/// What the system prompt says about what only scripts reach (pi `createCodemodeSection`). Of `tools` it has a line for
+/// each group, also for servers that are still `starting`, and the names of those that aren't `deferred`, or their
+/// declarations as far as `budget` goes. Those in `hidden` are meant for the model, and are always declared. Empty
+/// without any.
+fn script_section(tools: Vec<serum.agent.AgentTool>, starting: Vec<serum.discovery.Space>, hidden: Vec<str>, budget: f64) -> str {
+    let listed = tools.filter { tool => tool.is_for_scripts() || hidden.contains(tool.name) }
+    let named = listed.filter({ tool => tool.exposure != serum.agent.Exposure.Deferred }).map { tool => script_declaration(tool) }
+    let spaces = script_spaces(listed)
+    for space in starting {
+        if !spaces.any({ one => one.name == space.name }) { spaces.push(space.clone()) }
+    }
+    // What a declaration costs is whole, so a part of a token doesn't matter.
+    serum.discovery.section(serum.discovery.Catalog { tools: named, spaces }, budget.to_u64(), hidden)
+}
+
+/// `tools` as the model is offered them while it can write scripts: those that don't resolve to text say what a
+/// script gets. With `only` the model doesn't see them, and they stay as they are.
+fn offered_with_scripts(tools: Vec<serum.agent.AgentTool>, only: bool) -> Vec<serum.agent.AgentTool> {
+    if only || !reaches_with(tools, CODEMODE) {
+        return tools.clone()
+    }
+    tools.map { tool => if tool.exposure == serum.agent.Exposure.ModelOnly { tool.clone() } else { described_for_scripts(tool) } }
+}
+
+/// `tools` with what extensions say about them instead.
+fn redescribed(tools: Vec<serum.agent.AgentTool>, descriptions: Vec<(str, str)>) -> Vec<serum.agent.AgentTool> {
+    tools.map { tool =>
+        let said = tool.description.clone()
+        for (name, text) in descriptions {
+            if name == tool.name { said = text.clone() }
+        }
+        serum.agent.AgentTool { description: said, ..tool.clone() }
+    }
+}
+
+fn described_for_scripts(tool: serum.agent.AgentTool) -> serum.agent.AgentTool {
+    match serum.discovery.describe_output(tool.name, output_type(tool)) {
+        .Some(kind) => serum.agent.AgentTool {
+            description: "${tool.description.trim()}\n\nCodemode: `tools.${serum.discovery.ident(tool.name)}(args)` resolves to $kind.",
+            ..tool.clone()
+        },
+        .None => tool.clone(),
+    }
+}
+
+/// Answers a lookup of a script.
+fn look_up(catalog: serum.discovery.Catalog, call: serum.extensions.ScriptCall) -> std.Result<Option<str>, str> {
+    let args = std.json.Value.parse(call.args ?? "[]") ?? std.json.Value.Null
+    let reply = serum.discovery.answer(catalog, call.name, args)
+    if !reply.error.is_empty() {
+        return .Err(reply.error.clone())
+    }
+    .Ok(if reply.value.is_empty() { .None } else { .Some(reply.value.clone()) })
+}
+
+/// Leaves out of each request what only scripts shall call. It stays on, and in the saved conversation. And tells a model
+/// that calls one of those it doesn't have to do it from a script. "Tool X not found" would leave it guessing.
+layer Hooks.Scripts(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>): serum.agent.Hooks needs { serum.agent.Hooks } {
+    fn transform_context(messages: Vec<serum.ai.Message>) -> Vec<serum.ai.Message> {
+        without_declarations(serum.agent.Hooks.transform_context(messages), room.with_mutex { shared => shared.hidden.clone() })
+    }
+
+    fn missing_tool_error(tool_name: str) -> Option<str> {
+        let is_reached = room.with_mutex { shared =>
+            reaches_with(shared.tools, CODEMODE) && shared.reached.any({ tool => tool.name == tool_name })
+        }
+        if !is_reached {
+            return serum.agent.Hooks.missing_tool_error(tool_name)
+        }
+        .Some(only_from_scripts(tool_name))
+    }
+
+    ..
+}
+
+/// `messages` as if the tools in `hidden` had never come or gone.
+fn without_declarations(messages: Vec<serum.ai.Message>, hidden: Vec<str>) -> Vec<serum.ai.Message> {
+    if hidden.is_empty() {
+        return messages.clone()
+    }
+    messages.map { message =>
+        match message {
+            serum.ai.Message.System(system) => serum.ai.Message.System(serum.ai.SystemMessage {
+                tools_added: system.tools_added.filter { tool => !hidden.contains(tool.name) },
+                tools_removed: system.tools_removed.filter { tool => !hidden.contains(tool.name) },
+                ..system.clone()
+            }),
+            other => other.clone(),
+        }
+    }
+}
+
+fn only_from_scripts(tool_name: str) -> str {
+    "Tool $tool_name is not available as a direct tool call: call it from a codemode script, as `await tools.${serum.discovery.ident(tool_name)}(args)`"
+}

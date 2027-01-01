@@ -18,6 +18,8 @@ linear struct Interrupt {
     got: Option<(std.sys.Signal, u64)>,
     /// The run has been told to stop.
     stopped: bool = false,
+    /// An extension did that. It ends only the run that goes on, not those after it.
+    by_extension: bool = false,
 }
 
 /// What stops a run.
@@ -30,10 +32,15 @@ enum StopOn {
 
 fn Interrupt.watch(on: StopOn = StopOn.Signals) -> Interrupt needs { std.sys.Signals } fails { std.sys.IoError } {
     if on is StopOn.Token { token } {
-        return Interrupt { watcher: .None, asked: .Some(token), run: std.tasks.CancelSource.new(), got: .None }
+        return Interrupt.for_token(move token)
     }
     let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
     Interrupt { watcher: .Some(move watcher), asked: .None, run: std.tasks.CancelSource.new(), got: .None }
+}
+
+/// A request controlled by an input reader that watches signals separately.
+fn Interrupt.for_token(move token: std.tasks.CancelToken) -> Interrupt {
+    Interrupt { watcher: .None, asked: .Some(move token), run: std.tasks.CancelSource.new(), got: .None }
 }
 
 /// Cancels the run at the first signal. Exits at the second, or when the run doesn't finish in time.
@@ -56,10 +63,33 @@ fn Interrupt.look(mut i: Interrupt) needs { std.sys.Clock, std.sys.Process, std.
     }
 }
 
+/// Cancelled when someone stops the run. With signals that's seen at the next look.
+fn Interrupt.token(i: Interrupt) -> std.tasks.CancelToken {
+    i.asked ?? i.run.token()
+}
+
 /// Cancels the run for someone who pressed Ctrl+C where it is a key and no signal.
 fn Interrupt.stop(mut i: Interrupt) {
     i.stopped = true
     i.run.cancel()
+}
+
+/// Cancels the run for an extension that called `ctx.abort()`.
+fn Interrupt.stop_run(mut i: Interrupt) {
+    if !i.stopped {
+        i.by_extension = true
+        i.stop()
+    }
+}
+
+/// The run is over. When only an extension stopped it, the next one starts as if nothing had been.
+fn Interrupt.run_ended(mut i: Interrupt) {
+    if i.by_extension && i.got.is_none() {
+        let old = std.mem.replace(mut i.run, std.tasks.CancelSource.new())
+        std.tasks.CancelSource.close(move old)
+        i.stopped = false
+    }
+    i.by_extension = false
 }
 
 /// Waits for `ms`. Returns early, and `false`, when a signal comes.
@@ -79,7 +109,7 @@ fn Interrupt.wait(mut i: Interrupt, ms: u64) -> bool needs { std.sys.Clock, std.
 
 /// Stops watching. The exit code to use when a signal ended the run.
 fn Interrupt.close(move i: Interrupt) -> Option<u8> needs { std.sys.Signals } fails { std.sys.IoError } {
-    let Interrupt { watcher, asked: _, run, got, stopped: _ } = move i
+    let Interrupt { watcher, asked: _, run, got, stopped: _, by_extension: _ } = move i
     std.tasks.CancelSource.close(move run)
     match move watcher {
         .Some(open) => std.sys.Signals.close(move open)?,

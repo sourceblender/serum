@@ -2,12 +2,12 @@
 namespace serum
 
 /// What `serum run` writes to stderr and sends, with the extension in `file`.
-fn extended(file: str, turns: Vec<Vec<str>>, prompt: str = "go", mode: str = "json", retry: serum.ai.RetryPolicy = serum.ai.RetryPolicy { base_delay_ms: 1 }) -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+fn extended(file: str, turns: Vec<Vec<str>>, prompt: str = "go", mode: str = "json", settings: Settings = Settings { retry: serum.ai.RetryPolicy { base_delay_ms: 1 } }, tools: serum.ToolSelection = ToolSelection {}) -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let script = serum.ai.wire_script_turns(turns.clone())
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
-    let err = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Web.Offline, Config.Fixed(config) } {
+    let err = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config) } {
         let code = try {
-            run(RunOptions { prompt: prompt.clone(), mode: mode.clone(), retry: retry.clone(), session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"] })?
+            run(RunOptions { prompt: prompt.clone(), mode: mode.clone(), settings: .Some(settings.clone()), session: SessionAsk { unsaved: true }, tool_selection: tools.clone(), extensions: ["packages/extensions/fixtures/$file"] })?
         } catch {
             std.sys.IoError { .. } => 99u8,
         }
@@ -130,14 +130,15 @@ layer Show.Troubles(all: std.sync.Shared<std.sync.Mutex<str>>): Show {
     }
 }
 
-/// Like `extended`, for several prompts in one conversation. One that starts with "slow" is stopped.
-fn chatted(file: str, turns: Vec<Vec<str>>, prompts: Vec<str>, tools: serum.ToolSelection = ToolSelection {}, keep: u64 = KEEP_TOKENS) -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+/// Like `extended`, for several prompts in one conversation. One that starts with "slow" is stopped
+/// before it begins, and one that starts with "stop" a moment later.
+fn chatted(file: str, turns: Vec<Vec<str>>, prompts: Vec<str>, tools: serum.ToolSelection = ToolSelection {}, keep: u64 = 20_000) -> (str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let script = serum.ai.wire_script_turns(turns.clone())
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
     let troubles = std.sync.Shared.new_mutex<str>("")
-    let logs = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Config.Fixed(config), Show.Troubles(troubles) } {
+    let logs = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Models.None, Config.Fixed(config), Show.Troubles(troubles) } {
         try {
-            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], tool_selection: tools.clone(), keep_tokens: keep })?
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], tool_selection: tools.clone(), settings: .Some(Settings { compaction: CompactionSettings { limits: CompactionLimits { keep } } }) })?
             talk.start()
             for prompt in prompts {
                 let stop = std.tasks.CancelSource.new()
@@ -146,7 +147,23 @@ fn chatted(file: str, turns: Vec<Vec<str>>, prompts: Vec<str>, tools: serum.Tool
                     stop.cancel()
                 }
                 let interrupt = Interrupt.watch(StopOn.Token { token: stop.token() })?
-                talk.submit(prompt, mut interrupt)
+                let (extensions, gone) = (talk.extensions.clone(), std.tasks.CancelSource.new())
+                defer { std.tasks.CancelSource.close(move gone) }
+                let over = gone.token()
+                scope {
+                    let stopping = fork {
+                        if prompt.starts_with("stop") {
+                            let _ = try std.tasks.sleep(std.time.Duration { ns: 500_000_000 })
+                            stop.cancel()
+                        }
+                    }
+                    // Their timers go on, as in the program.
+                    let going = fork { extensions.keep_going(over) }
+                    talk.submit(prompt, mut interrupt)
+                    gone.cancel()
+                    going.join_ok()
+                    stopping.join_ok()
+                }
                 let _ = interrupt.close()?
             }
         } catch {
@@ -155,6 +172,7 @@ fn chatted(file: str, turns: Vec<Vec<str>>, prompts: Vec<str>, tools: serum.Tool
         std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
     }
     let err = "$logs${troubles.with_mutex { said => said.clone() }}"
+    if script.with_mutex({ state => state.unstoppable }) > 0 { err.push("a request that nobody can stop") }
     let sent = script.with_mutex { state => state.requests.clone() }
     std.sync.Shared.release_mutex(move troubles)
     std.sync.Shared.release_mutex(move script)
@@ -203,12 +221,12 @@ test "extensions: what the model is told changes for one run, and the tools stay
 
 test "the tools an extension may turn on are those the command line leaves" {
     for (selection, want) in [
-        (ToolSelection {}, 7u64),
+        (ToolSelection {}, 9u64),
         (ToolSelection { tools: .Some("read,gr*") }, 2),
-        (ToolSelection { tools: .Some("+grep,-read"), exclude: "b*" }, 6),
+        (ToolSelection { tools: .Some("+grep,-read"), exclude: "b*" }, 8),
         (ToolSelection { no_tools: true }, 0),
         (ToolSelection { no_tools: true, tools: .Some("+ls") }, 1),
-        (ToolSelection { no_builtin_tools: true }, 7),
+        (ToolSelection { no_builtin_tools: true }, 9),
     ] {
         assert allowed_tools(selection, []).len() == want
     }
@@ -219,9 +237,11 @@ test "extensions: one can write the summary, refuse it, or hear how it went" {
         let bash = canned_bash_turns("echo asked")
         for (words, asks, want) in [
             // The model isn't asked, and sees what the extension wrote.
-            ("mine", false, "after manual true true true MY SUMMARY {\"by\":\"me\"}"),
-            ("cancel", false, "failed manual true undefined false false"),
+            ("mine", false, "after manual true true true MY SUMMARY {\"by\":\"me\"} idle false"),
+            ("cancel", false, "failed manual true undefined false false idle true"),
+            ("stop", false, "failed manual true undefined false false idle true"),
             ("odd", false, "failed manual false Compaction failed: the extension's `compaction` has no `summary` true false"),
+            ("headers", false, "failed manual true undefined false false idle true"),
             ("broken", true, "no summary today"),
             ("plain", true, "after manual false false true "),
         ] {
@@ -233,13 +253,17 @@ test "extensions: one can write the summary, refuse it, or hear how it went" {
             }
             let (err, sent) = chatted("summaries.ts", turns, ["first", "second", "/compact $words", "third"], ToolSelection {}, 1)
             assert sent.len() == turns.len()
-            assert err.contains("before manual false user,assistant,toolResult,assistant 1 true") && err.contains("keep 1 false")
+            assert err.contains("before manual false user,assistant,toolResult,assistant 1 true") && err.contains("keep 1 false idle false")
             assert err.contains(want)
             // Nobody is asked after one that cancels.
             assert err.contains("second $words") == (words != "cancel")
             let last = sent[sent.len() - 1].body
-            assert last.contains("MY SUMMARY") == (words == "mine") && last.contains("echo asked") == (words == "cancel" || words == "odd")
+            assert last.contains("MY SUMMARY") == (words == "mine") && last.contains("echo asked") == (words == "cancel" || words == "odd" || words == "stop" || words == "headers")
         }
+        // While it waits to ask for the summary again.
+        let turns = [bash[0].clone(), bash[1].clone(), canned_text_turn(), ["fail: overloaded"].to_vec(), canned_text_turn()].to_vec()
+        let (late, sent) = chatted("summaries.ts", turns, ["first", "second", "/compact timer", "third"], ToolSelection {}, 1)
+        assert late.contains("failed manual true undefined false false idle true") && sent.len() == 5
         let (err, _) = chatted("summaries.ts", [canned_text_turn()], ["first", "/compact"])
         assert err.contains("failed manual false Compaction failed: Nothing to compact (session too small) false false")
     }
@@ -283,7 +307,7 @@ test "extensions: no key is shown, and it goes with the request all the same" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
         let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/requests.ts"])
         for name in ["Authorization", "x-api-key", "api-key", "X-Goog-Api-Key", "cf-aig-authorization"] {
-            let (sent, _) = with_their_headers(loaded.extensions, serum.ai.WireRequest { headers: [(name.clone(), "sk-secret")] }, .None)
+            let (sent, _, _) = with_their_headers(loaded.extensions, serum.ai.WireRequest { headers: [(name.clone(), "sk-secret")] }, .None)
             assert header_sent(sent, std.text.lower(name)) == "sk-secret"
         }
         let seen = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
@@ -315,7 +339,7 @@ test "extensions: of Claude's stream they hear the message, and a changed reques
 test "extensions: the request for a summary tells of its headers only" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         let (err, sent) = chatted("requests.ts", [canned_text_turn()], ["first", "second", "/compact"], ToolSelection {}, 1)
-        assert sent.len() > 2 && times(err, "headers {") == sent.len()
+        assert sent.len() > 2 && times(err, "headers {") == sent.len() && !err.contains("nobody can stop")
         assert times(err, "request test-model") == 2 && times(err, "response 200") == 2
     }
 }
@@ -324,7 +348,7 @@ test "extensions: a header they set replaces ours, one they set to null goes, an
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
         let loaded = serum.extensions.load_extensions(["packages/extensions/fixtures/requests.ts"])
         let ours = serum.ai.WireRequest { headers: [("X-Model", "yes"), ("x-two", "a"), ("x-api-key", "sk-secret"), ("x-three", "c")] }
-        let (sent, wrong) = with_their_headers(loaded.extensions, ours, .None)
+        let (sent, wrong, _) = with_their_headers(loaded.extensions, ours, .None)
         assert wrong.is_empty() && !std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()).contains("sk-secret")
         assert sent.headers.len() == 3 && header_sent(sent, "x-two") == "b" && header_sent(sent, "x-api-key") == "theirs" && header_sent(sent, "x-three") == "c"
     } }

@@ -1,0 +1,173 @@
+/// A file with one JSON object that one Serum at a time writes. The logins of MCP servers and the keys of model providers
+/// are in such files, which only their owner can read (pi `core/auth-storage.ts`), and so are the user's settings.
+namespace serum.mcp
+
+/// How long to wait for another Serum that writes the file.
+const WRITE_WAIT_MS: i64 = 5_000
+
+pub struct JsonFile {
+    pub path: str,
+    /// What is in it, for messages.
+    pub what: str,
+    /// Only its owner may read it. Any other file stays as open as it is.
+    pub is_secret: bool = true,
+}
+
+/// The file can't be read or written.
+pub struct LoginTrouble {
+    pub why: str,
+}
+
+/// Sets what `key` stands for, or removes it. Nobody else writes in between. Gives back whether it was there.
+pub fn JsonFile.set(file: JsonFile, key: str, value: Option<std.json.Value>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
+    let held = file.hold()?
+    defer held.release()
+    let all = file.read()?
+    let was_there = has(all, key)
+    if was_there || value.is_some() {
+        file.write(with_member(all, key, value))?
+    }
+    was_there
+}
+
+/// The same for a member of the object called `section`, which is made when it's missing. All else in the file stays.
+/// `trouble` looks at all that is in the file, and when it finds a reason against the change, nothing is written. Nobody
+/// can add anything between that look and the change.
+pub fn JsonFile.set_within(file: JsonFile, section: str, key: str, value: Option<std.json.Value>, trouble: (std.json.Value) -> Option<str>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
+    let held = file.hold()?
+    defer held.release()
+    let all = file.read()?
+    let inner = match all.get_view(section) {
+        .Some(found) => found.to_owned(),
+        .None => std.json.Value.Null,
+    }
+    if has(all, section) && !inner.is_object() {
+        fail LoginTrouble { why: "\"$section\" isn't an object" }
+    }
+    if trouble(all) is .Some(why) {
+        fail LoginTrouble { why }
+    }
+    let was_there = has(inner, key)
+    if was_there || value.is_some() {
+        file.write(with_member(all, section, .Some(with_member(inner, key, value))))?
+    }
+    was_there
+}
+
+/// Puts what `change` makes of the member `key` in its place, or leaves it when that is `None`. Nobody else writes in
+/// between. Gives back what is there afterwards.
+pub fn JsonFile.change(file: JsonFile, key: str, change: (Option<std.json.Value>) -> Option<std.json.Value>) -> Option<std.json.Value> needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
+    let held = file.hold()?
+    defer held.release()
+    let all = file.read()?
+    let now: Option<std.json.Value> = if all.get_view(key) is .Some(found) { .Some(found.to_owned()) } else { .None }
+    let .Some(new) = change(now) else { return now }
+    file.write(with_member(all, key, .Some(new.clone())))?
+    .Some(new)
+}
+
+fn JsonFile.hold(file: JsonFile) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs } fails { LoginTrouble } {
+    lock_within(file.path, WRITE_WAIT_MS, file.what)?
+}
+
+fn lock_within(path: str, wait_ms: i64, what: str) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs } fails { LoginTrouble } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.lock_path_within(path, std.time.millis(wait_ms))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail LoginTrouble {
+            why: if kind == std.sys.IoKind.TimedOut { "another Serum is busy with $what" } else { "can't lock $path" },
+        }
+    }
+}
+
+/// A file that is there but makes no sense is never taken for an empty one: writing would lose everything in it.
+/// `Null` stands for an empty file.
+pub fn JsonFile.read(file: JsonFile) -> std.json.Value needs { std.sys.Fs } fails { LoginTrouble } {
+    let path = file.path
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == std.sys.IoKind.NotFound {
+                return std.json.Value.Null
+            }
+            fail LoginTrouble { why: "can't read $path" }
+        }
+        std.Malformed { .. } => fail LoginTrouble { why: "$path isn't text" }
+    }
+    // Some editors put a mark before the text.
+    let plain = if text.starts_with("\u{feff}") { text[3..] } else { text[0..] }
+    if plain.trim().is_empty() {
+        return std.json.Value.Null
+    }
+    let all = std.json.Value.parse(plain) catch { std.json.Bad { .. } => fail LoginTrouble { why: "$path isn't valid JSON" } }
+    if all.kind() != std.json.Kind.Object {
+        fail LoginTrouble { why: "$path doesn't hold an object" }
+    }
+    all
+}
+
+/// Writes beside the file first, so a crash leaves the old one whole. A secret is never readable by others, not even then.
+fn JsonFile.write(file: JsonFile, all: std.json.Value) needs { std.sys.Fs, std.sys.Random } fails { LoginTrouble } {
+    let path = file.path
+    let plain = std.json.format_pretty_with(all.encode(), std.json.PrettyOptions { indent: 1 }) catch { std.json.Bad { .. } => fail LoginTrouble { why: "can't write $path" } }
+    let text = indented(plain, indent_of(std.sys.Fs.read_text(path) ?? ""))
+    let id = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => fail LoginTrouble { why: "can't write $path: there are no random numbers" } }
+    // A link stays one: what it leads to is replaced, or made.
+    let target = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => fail LoginTrouble { why: "can't write $path" } }
+    let beside = "$target.${std.enc.hex_str(id)}"
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(beside), std.sys.OpenHow.CreateNew, if file.is_secret { 0o600 } else { 0o644 })?
+        let written: std.Result<(), std.sys.IoError> = try {
+            // A mode of 0 is a file system that has none.
+            let mode: u16 = if !file.is_secret && std.sys.Fs.exists(target)? { std.sys.Fs.stat(target)?.mode } else { 0 }
+            if mode != 0 {
+                std.sys.set_file_mode(fd, mode.to_u32() & 0o777)?
+            }
+            std.sys.Fs.write_all(fd, std.bytes.of_str("$text\n"))?
+        }
+        std.sys.Fs.close_quiet(move fd)
+        written?
+        std.sys.Fs.rename(beside, target)?
+    } catch {
+        std.sys.IoError { .. } => {
+            let _: std.Result<(), std.sys.IoError> = try std.sys.Fs.remove(beside)
+            fail LoginTrouble { why: "can't write $path" }
+        }
+    }
+}
+
+/// What the first indented line begins with, or two spaces.
+fn indent_of(text: str) -> str {
+    for line in text.lines() {
+        let depth = depth_of(line)
+        if depth > 0 && depth < line.len() {
+            return line[0..depth].clone()
+        }
+    }
+    "  "
+}
+
+/// How many spaces and tabs a line begins with.
+fn depth_of(line: str) -> u64 {
+    let depth: u64 = 0
+    while depth < line.len() && (line.byte(depth) == ' ' || line.byte(depth) == '\t') {
+        depth += 1
+    }
+    depth
+}
+
+/// `text` is indented by one space for each level. A line break inside a string is written as `\n`, so no line begins
+/// in the middle of one.
+fn indented(text: str, by: str) -> str {
+    let lines: Vec<str> = []
+    for line in text.lines() {
+        let depth = depth_of(line)
+        let out = ""
+        for _ in 0..depth {
+            out.push(by)
+        }
+        out.push(line[depth..])
+        lines.push(out)
+    }
+    std.text.join(lines, "\n")
+}

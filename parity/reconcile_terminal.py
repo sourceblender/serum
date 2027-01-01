@@ -1,0 +1,191 @@
+"""Compare terminal checklist behaviors through real Pi and Serum PTYs."""
+
+import argparse
+import fcntl
+import http.server
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import tempfile
+import termios
+import threading
+import time
+
+KEYS = {
+    "left": (b"ac\x1b[Db\r", "abc"), "ctrl+b": (b"ac\x02b\r", "abc"),
+    "right": (b"ac\x1b[D\x1b[Db\x1b[Cx\r", "baxc"), "ctrl+f": (b"ac\x02\x02b\x06x\r", "baxc"),
+    "home": (b"bc\x1b[Ha\r", "abc"), "ctrl+a": (b"bc\x01a\r", "abc"),
+    "end": (b"ab\x01\x1b[Fc\r", "abc"), "ctrl+e": (b"ab\x01\x05c\r", "abc"),
+    "backspace": (b"abx\x7fc\r", "abc"), "shift+backspace": (b"abx\x1b[127;2uc\r", "abc"),
+    "delete": (b"abxc\x01\x1b[C\x1b[C\x1b[3~\r", "abc"),
+    "shift+delete": (b"abxc\x01\x1b[C\x1b[C\x1b[3;2~\r", "abc"),
+    "ctrl+d": (b"abxc\x01\x1b[C\x1b[C\x04\r", "abc"),
+    "ctrl+w": (b"abc wrong\x17right\r", "abc right"),
+    "alt+backspace": (b"abc wrong\x1b\x7fright\r", "abc right"),
+    "ctrl+u": (b"wrongabc\x01\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x15\r", "abc"),
+    "ctrl+k": (b"abcwrong\x01\x1b[C\x1b[C\x1b[C\x0b\r", "abc"),
+    "ctrl+y": (b"abc\x15\x19\r", "abc"),
+    "multiline home": (b"older\x0abcd\x1b[Ha\r", "older\nabcd"),
+    "multiline end": (b"older\x0aabc\x01\x1b[Fd\r", "older\nabcd"),
+    "multiline ctrl+a": (b"older\x0abcd\x01a\r", "older\nabcd"),
+    "multiline ctrl+e": (b"older\x0aabc\x01\x05d\r", "older\nabcd"),
+    "multiline ctrl+u": (b"older\x0awrongabc\x01\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x15\r", "older\nabc"),
+    "multiline ctrl+k": (b"abc\x0adef\x1b[A\x05\x0b\r", "abcdef"),
+    "history up": (b"\x1b[A\r", "abcdef"),
+}
+
+def wait_screen(fd, timeout):
+    stop = time.monotonic() + timeout
+    seen = bytearray()
+    while time.monotonic() < stop:
+        readable, _, _ = select.select([fd], [], [], max(0, min(0.04, stop - time.monotonic())))
+        if readable:
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                return bytes(seen), False
+            if not data:
+                return bytes(seen), False
+            seen.extend(data)
+    return bytes(seen), True
+
+def exercise(kind, binary, output):
+    requests = []
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+        def do_GET(self):
+            self.send_error(404)
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for delta, finish in [({"content": "fixture answer"}, None), ({}, "stop")]:
+                c = {"id": "fixture", "object": "chat.completion.chunk", "model": body["model"],
+                     "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                self.wfile.write(("data: " + json.dumps(c) + "\n\n").encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, tempfile.TemporaryDirectory() as path:
+        root = Path(path)
+        agent = root / "agent"
+        agent.mkdir()
+        (agent / "prompts").mkdir()
+        (agent / "prompts" / "hello-template.md").write_text("Say the fixture greeting.\n")
+        (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
+            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "api": "openai-completions", "apiKey": "fixture-only",
+            "models": [{"id": "fixture-model", "contextWindow": 128000, "maxTokens": 8192}]}}}))
+        env = {"PATH": os.environ["PATH"], "HOME": str(root), "TERM": "xterm-256color",
+               "PI_CODING_AGENT_DIR": str(agent), "SERUM_CODING_AGENT_DIR": str(agent)}
+        cmd = ([binary] if kind == "pi" else [binary, "chat"]) + ["--model", "fixture/fixture-model"]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        traces = {}
+        matched = {"home", "ctrl+a", "end", "ctrl+e", "ctrl+u", "ctrl+k",
+                   "multiline home", "multiline end", "multiline ctrl+a", "multiline ctrl+e",
+                   "multiline ctrl+u", "multiline ctrl+k"}
+        children = {}
+        def start():
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.chdir(root)
+                os.execve(cmd[0], cmd, env)
+            children[pid] = fd
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 0, 0))
+            seen, alive = wait_screen(fd, 0.8)
+            return pid, fd, bytearray(seen), alive
+        def finish(pid, fd):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            for _ in range(20):
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    break
+                wait_screen(fd, 0.05)
+            else:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+            os.close(fd)
+            children.pop(pid)
+        def send(fd, data, trace, seconds=0.4):
+            os.write(fd, data)
+            seen, alive = wait_screen(fd, seconds)
+            trace.extend(seen)
+            return alive
+        try:
+            pid, fd, trace, alive = start()
+            assert alive, trace
+            for name, (data, expected) in KEYS.items():
+                count = len(requests)
+                alive = send(fd, data, trace)
+                actual = None if len(requests) == count else [
+                    m["content"] for m in requests[-1]["messages"] if m["role"] == "user"
+                ][-1]
+                if isinstance(actual, list):
+                    actual = actual[0]["text"]
+                print(kind, name, repr(actual), "pass" if actual == expected else "different")
+                if name in matched:
+                    assert actual == expected, (kind, name, actual)
+                if not alive:
+                    break
+                if actual is None:
+                    send(fd, b"\x03", trace, 0.15)
+            if alive:
+                alive = send(fd, b"\x04", trace)
+                print(kind, "empty ctrl+d", "live" if alive else "exit")
+            finish(pid, fd)
+            traces["keys"] = trace
+            for command in ("/resume", "/hello-template", "/quit"):
+                pid, fd, trace, alive = start()
+                assert alive, trace
+                if alive:
+                    count = len(requests)
+                    alive = send(fd, (command+"\r").encode(), trace, 0.8)
+                    print(kind, command, "live" if alive else "exit", "requests", len(requests) - count)
+                    if command == "/resume":
+                        picker = b"Resume Session" if kind == "pi" else b"Resume a conversation"
+                        assert alive and picker in trace and len(requests) == count
+                        send(fd, b"\r", trace)
+                        send(fd, b"resumed followup\r", trace)
+                        assert len(requests) - count == 1
+                        tail = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"][-2:]
+                        tail = [content[0]["text"] if isinstance(content, list) else content for content in tail]
+                        assert tail == ["abcdef", "resumed followup"]
+                        print(kind, "resume replay", tail)
+                    elif command == "/hello-template":
+                        assert len(requests) == count + 1
+                        content = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"][-1]
+                        assert content == [{"type": "text", "text": "Say the fixture greeting.\n"}]
+                        print(kind, "template prompt", content)
+                finish(pid, fd)
+                traces[command[1:]] = trace
+        finally:
+            for pid, fd in list(children.items()):
+                finish(pid, fd)
+            server.shutdown()
+            if output is not None:
+                for key, trace in traces.items():
+                    (output / f"pty-{kind}-{key}.txt").write_bytes(trace)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pi", required=True, type=lambda path: str(Path(path).resolve()))
+    parser.add_argument("--serum", required=True, type=lambda path: str(Path(path).resolve()))
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.output is not None:
+        args.output.mkdir(parents=True, exist_ok=True)
+    exercise("pi", args.pi, args.output)
+    exercise("serum", args.serum, args.output)
+
+
+if __name__ == "__main__":
+    main()

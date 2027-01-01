@@ -1,0 +1,78 @@
+/// What extensions hear of a move in the conversation's tree, and what they can change. All of it was compared with pi 1.12.0.
+namespace serum
+
+/// Asks twice and goes to the message `target` (0 is the first question, 3 the last answer). Gives what the extension noted, and what came of it.
+fn moving(target: u64, leaving: Leaving) -> (str, str, Vec<serum.ai.WireRequest>) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    let script = serum.ai.wire_script_turns([reply_turn("one", 10), reply_turn("two", 10), reply_turn("THE SUM", 10)])
+    defer std.sync.Shared.release_mutex(move script)
+    let lines = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move lines)
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let (noted, came) = provide {
+        std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/nowhere"), ("PATH", "/usr/bin:/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()),
+        serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.None, Config.Fixed(small_config()),
+    } {
+        provide { Show.Noted(lines, stop) } {
+            let talk = open_talk(RunOptions { overrides: small_config(), no_mcp: true, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/branches.ts"] })?
+            talk.start()
+            let interrupt = Interrupt.watch()?
+            talk.submit("first", mut interrupt)
+            talk.submit("second", mut interrupt)
+            let said = talk.record.session.branch_of(talk.record.session.leaf).filter { entry => ["user", "assistant"].to_vec().contains(field_str(field_value(entry.value, "message"), "role")) }
+            let came = try { "text ${talk.go_to(said[target].id, leaving, mut interrupt)?.text ?? "none"}" } catch {
+                NoSummary { message, stopped } => "$message $stopped",
+                serum.sessions.SessionError { message } => message.clone(),
+            }
+            let _ = interrupt.close()?
+            let names = talk.record.session.branch_of(talk.record.session.leaf).map { entry => if entry.kind == "message" { field_str(field_value(entry.value, "message"), "role") } else { entry.kind.clone() } }
+            (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), "$came: ${std.text.join(names, ",")}")
+        }
+    }
+    let troubles = lines.with_mutex({ all => all.clone() }).filter({ line => line.contains("branches.ts") })
+    (noted.trim(), if troubles.is_empty() { came } else { "$came; ${std.text.join(troubles.map({ line => "${line[line.find("branches.ts") ?? 0..line.len()]}" }), "; ")}" }, script.with_mutex { state => state.requests.clone() })
+}
+
+test "extensions: they hear of every move, can stop it, and can write the summary" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let sum = Leaving { summarize: true }
+        let none = "undefined undefined undefined"
+        let back = "before user assistant assistant [user,assistant]"
+        let files = "{\"readFiles\":[],\"modifiedFiles\":[]} 0 false false"
+        let start = "model_change,thinking_level_change,system"
+        let stayed = "$start,user,assistant,user,assistant"
+        for (target, leaving, wanted, outcome) in [
+            (2u64, Leaving {}, "$back false $none true false false\nsecond undefined\nafter assistant undefined true true undefined undefined true", "text second: $start,user,assistant"),
+            (2, sum.clone(), "$back true $none true false false\nsecond undefined\nafter branch_summary undefined true true \n\nTHE SUM false $files true", "text second: $start,user,assistant,branch_summary"),
+            (2, Leaving { focus: .Some("mine"), label: .Some("ours"), ..sum.clone() }, "$back true mine undefined ours true false false\nsecond mine\nafter label theirs true true MY BRANCH true {\"by\":\"me\"} 2 false true true", "text second: $start,user,assistant,branch_summary,label"),
+            (0, Leaving { focus: .Some("mine"), ..sum.clone() }, "before user assistant system [user,assistant,user,assistant] true mine undefined undefined true false false\nsecond mine\nafter label theirs true true MY BRANCH true {\"by\":\"me\"} 2 false true true", "text first: $start,branch_summary,label"),
+            (2, Leaving { focus: .Some("mine") }, "$back false mine undefined undefined true false false\nsecond mine\nafter label theirs true true undefined undefined true", "text second: $start,user,assistant,label"),
+            (2, Leaving { focus: .Some("empty"), ..sum.clone() }, "$back true empty undefined undefined true false false\nsecond empty\nafter assistant undefined true true undefined undefined true", "text second: $start,user,assistant"),
+            (2, Leaving { focus: .Some("null"), ..sum.clone() }, "$back true null undefined undefined true false false\nsecond null\nafter branch_summary undefined true true \n\nTHE SUM false $files true", "text second: $start,user,assistant,branch_summary"),
+            (2, Leaving { focus: .Some("cancel"), ..sum.clone() }, "$back true cancel undefined undefined true false false", "Navigation cancelled false: $stayed"),
+            (2, Leaving { focus: .Some("stop"), ..sum.clone() }, "$back true stop undefined undefined true false false\nsecond stop", "Navigation cancelled false: $stayed"),
+            (2, Leaving { focus: .Some("stop") }, "$back false stop undefined undefined true false false\nsecond stop\nafter assistant undefined true true undefined undefined true", "text second: $start,user,assistant"),
+            (2, Leaving { focus: .Some("broken"), replace: true, ..sum.clone() }, "$back true broken true undefined true false false\nsecond broken\nafter branch_summary undefined true true \n\nTHE SUM false $files true", "text second: $start,user,assistant,branch_summary; branches.ts): no move today"),
+            (2, Leaving { focus: .Some("other"), ..sum.clone() }, "$back true other undefined undefined true false false\nsecond other\nafter branch_summary undefined true true \n\nTHE SUM false $files true", "text second: $start,user,assistant,branch_summary"),
+            (2, Leaving { focus: .Some("both"), ..sum.clone() }, "$back true both undefined undefined true false false\nsecond both\nafter label last true true \n\nTHE SUM false $files true", "text second: $start,user,assistant,branch_summary,label"),
+            (1, Leaving { focus: .Some("name") }, "before assistant assistant assistant [user,assistant] false name undefined undefined true false false\nsecond name\nafter label named true true undefined undefined true", "text none: $start,user,assistant,label"),
+            (3, sum.clone(), "", "text none: $stayed"),
+        ] {
+            let (noted, came, sent) = moving(target, leaving)?
+            let focus = leaving.focus ?? ""
+            if sent.len() > 2 {
+                let (asked, usual) = (conversation(sent[2]), "Create a structured summary of this conversation branch")
+                assert asked.contains("</conversation>\n\n$usual") == ["", "both", "null"].to_vec().contains(focus)
+                let ending = match focus {
+                    "broken" => "</conversation>\n\nbroken",
+                    "other" => "</conversation>\n\nOnly the colors",
+                    "both" | "null" => "\n\nAdditional focus: $focus",
+                    _ => "error messages.",
+                }
+                std.test.assert_eq_str(focus, asked.trim()[asked.trim().len() - ending.len()..asked.trim().len()], ending)
+            }
+            assert (sent.len() == 3) == (leaving.summarize && target == 2 && !["mine", "empty", "cancel", "stop"].to_vec().contains(focus))
+            std.test.assert_eq_str("noted", "$noted\n$came", "$wanted\n$outcome")
+        }
+    }
+}
