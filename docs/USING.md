@@ -236,6 +236,9 @@ pi.registerCommand("review", {
 `ctx.sessionManager` reads the conversation, and `pi.appendEntry("my-notes", { any: "data" })` keeps something in it that
 the model doesn't see. it's still there when you go on with the conversation later.
 
+`pi.sendMessage({ customType: "my-tool", content: "the build is red", display: true })` is for what the model should
+see. add `{ triggerTurn: true }` to have it answered.
+
 `setTimeout`, `AbortController` and `console.log` work too. what you log goes to stderr, so it never ends up in
 the answer. so far extensions can't import node's modules, and `serum chat` doesn't load them.
 
