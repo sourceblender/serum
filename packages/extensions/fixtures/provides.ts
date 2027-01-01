@@ -1,5 +1,5 @@
 // Brings providers of models, changes them and takes them back. `/go` says after each step what is there, at once and again
-// after a refresh. `/move`, `/new`, `/less`, `/drop` and `/bare` are for what is sent then.
+// after a refresh. `/move`, `/new`, `/less`, `/drop`, `/bare` and `/both` are for what is sent then.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const m = (id: string, more: any = {}) => ({ id, name: id, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096, ...more });
@@ -13,17 +13,24 @@ export default async function (pi: ExtensionAPI) {
 	on("gone", { baseUrl: "https://gone.test", apiKey: "k", api, models: [m("g")] });
 	off("gone");
 
-	const command = (name: string, handler: () => void) => pi.registerCommand(name, { handler: async () => handler() });
+	const command = (name: string, handler: () => unknown) => pi.registerCommand(name, { handler: async () => handler() });
 	command("move", () => on("ext", { baseUrl: "https://ext.test/b", apiKey: "new", headers: { "x-e": "2" } }));
 	command("new", () => on("later", { baseUrl: "https://later.test", apiKey: "lk", api, models: [m("born")] }));
 	command("less", () => on("ext", { baseUrl: "https://ext.test/c", api, models: [m("else")], headers: { "x-e": "3" } }));
 	command("drop", () => off("ext"));
 	command("lend", () => on("groq", { apiKey: "lent" }));
 	command("back", () => off("groq"));
+	// Brings a provider and goes on with its model right away.
+	const both = () => {
+		on("later", { baseUrl: "https://later.test", apiKey: "lk", api, models: [m("born")] });
+		return pi.setModel({ ...m("born"), provider: "later", api, baseUrl: "https://later.test" } as any);
+	};
+	command("both", both);
 	// The same from a tool, while the reply is being written.
-	const tool = (name: string, run: () => void) => pi.registerTool({ name, label: name, description: name, parameters: { type: "object", properties: {} } as any, execute: async () => { run(); return { content: [{ type: "text", text: "done" }], details: {} }; } });
+	const tool = (name: string, run: () => unknown) => pi.registerTool({ name, label: name, description: name, parameters: { type: "object", properties: {} } as any, execute: async () => { await run(); return { content: [{ type: "text", text: "done" }], details: {} }; } });
 	tool("shift", () => on("ext", { baseUrl: "https://ext.test/b", apiKey: "new", headers: { "x-e": "2" } }));
 	tool("leave", () => off("ext"));
+	tool("jump", both);
 
 	pi.registerCommand("go", {
 		handler: async (_args, ctx) => {

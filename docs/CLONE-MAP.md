@@ -656,7 +656,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
-    `getThinkingLevel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
+    `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
     `hasPendingMessages`, `shutdown`, `scopedModels`, a
     silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
@@ -1234,6 +1234,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   for a request before it's sent, a summary's too; and for ending `rpc` at once, later, after the answer and with a prompt that waits.
   - As in pi, when a message of an extension starts another run after this one, that one's reply decides how `serum run` ends.
   - Different: a stopped run ends with "Request was aborted", pi's with "This operation was aborted". It was that way before.
+- 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/model_switch.blood`, **extensions change the model and how much it
+  thinks** (`pi.setModel`, `pi.setThinkingLevel`), from pi's `setModel` and `setThinkingLevel` in `core/agent-session.ts` at
+  `65caf26a5a`. Compared with pi 1.12.0 in a command and at five events of a run with a tool, and with `--mode json`: to a model that
+  thinks, one that doesn't, one without a key and one of another provider with its own level in the settings. What the
+  extension hears and when, the entries of the session, the system prompts and the requests agree.
+  - Different: a model that Serum doesn't know is refused with an error. pi takes any object that looks like one.
+  - Different: image limits and the options of `tools` stay those of the model that a run began with, until the next prompt.
   - Not there yet: `abort()` in a chat leaves waiting messages where they are, and pi puts them back into the prompt.
     `pi.sendUserMessage` outside of a command and a run, with pictures, or with `expandPromptTemplates` during a run.
 - 2027-01-01 · `packages/ai/responses.blood`, **the namespace of a tool call** (`AssistantContent.ToolCall.family`, `namespace` in a saved

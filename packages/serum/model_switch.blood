@@ -7,11 +7,15 @@ fn Talk.select_model(mut t: Talk, chosen: RunModel) needs { std.sys.Clock, std.s
     let model = chosen.model.clone()
     let wanted = if chosen.thinking.is_empty() { t.shortening.settings.levels.level_for(model) ?? t.level_name() } else { chosen.thinking.clone() }
     let _ = t.record.session.add_model(model.provider, model.id)?
-    t.model = model.clone()
-    t.config = chosen.config.clone()
-    t.loop_config.model = model.clone()
-    t.shortening.model = model
+    t.use_model(chosen)
     t.select_level(wanted)?
+}
+
+fn Talk.use_model(mut t: Talk, chosen: RunModel) {
+    t.model = chosen.model.clone()
+    t.config = chosen.config.clone()
+    t.loop_config.model = chosen.model.clone()
+    t.shortening.model = chosen.model.clone()
 }
 
 /// The same for a level. The model may not have it, and then it's the nearest one.
@@ -21,6 +25,11 @@ fn Talk.select_level(mut t: Talk, wanted: str) needs { std.sys.Clock, std.sys.Fs
     if t.record.session.context().thinking_level != name {
         let _ = t.record.session.add_thinking_level(name)?
     }
+    t.use_level(level)
+}
+
+fn Talk.use_level(mut t: Talk, level: serum.agent.ThinkingLevel) {
+    let name = effort_of(level, t.model) ?? "off"
     t.loop_config.thinking_level = level
     t.shortening.level = level
     if t.shell.session is .Some(facts) {
@@ -28,8 +37,71 @@ fn Talk.select_level(mut t: Talk, wanted: str) needs { std.sys.Clock, std.sys.Fs
     }
 }
 
+/// Goes on with the model and the level that an extension chose since the last time (pi `pi.setModel`,
+/// `pi.setThinkingLevel`), and with the providers they have by now: the model may be one of those. The session has them
+/// already, and the extensions have heard of it.
+fn Talk.take_model(mut t: Talk) needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    t.renew_providers()
+    t.record.save_notes(t.extensions)
+    let (model, level) = (std.mem.take(mut t.record.waiting.model), std.mem.take(mut t.record.waiting.level))
+    if model is .Some((provider, id)) && !is_model(t.model, provider, id) {
+        // They choose from what the saved lists have, so nobody waits for the network.
+        let offline = std.tasks.CancelSource.new()
+        defer offline.close()
+        offline.cancel()
+        if Models.reach(provider, id, offline.token()) is .Some(chosen) {
+            t.use_model(chosen)
+            Show.show(TalkEvent.ModelChanged { provider: provider.clone(), id: id.clone() })
+        } else {
+            Show.show(TalkEvent.Trouble { message: "$provider/$id, which an extension chose, isn't there any more" })
+        }
+    }
+    let wanted = level ?? t.level_name()
+    t.use_level(level_of(serum.ai.clamp_thinking_level(t.model, wanted)))
+}
+
+/// What the requests of a run go by. Extensions may change it between two of them.
+struct RunChoice {
+    model: serum.ai.Model,
+    level: serum.agent.ThinkingLevel,
+    config: LiteLLMConfig,
+}
+
+fn Talk.choice(t: Talk) -> RunChoice {
+    RunChoice { model: t.model.clone(), level: t.loop_config.thinking_level, config: LiteLLMConfig { thinking_budgets: t.shortening.settings.budgets, ..t.config.clone() } }
+}
+
+/// What is chosen, and what the request that goes on was given of it: model, level, address and key belong together, whatever
+/// an extension changes until it's sent.
+struct RunChoices {
+    now: RunChoice,
+    sent: RunChoice,
+}
+
+fn RunChoices.at_first(choice: RunChoice) -> RunChoices {
+    RunChoices { now: choice.clone(), sent: choice.clone() }
+}
+
+/// Has each request go to the model that is chosen by then. In pi a handler of `turn_start` still decides for that turn.
+layer Hooks.Chosen(extensions: serum.extensions.Extensions, chosen: std.sync.Shared<std.sync.Mutex<RunChoices>>, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks } {
+    fn prepare_request(context: serum.agent.AgentContext, model: serum.ai.Model, thinking_level: serum.agent.ThinkingLevel) -> serum.agent.RequestUpdate {
+        let update = serum.agent.Hooks.prepare_request(context, model, thinking_level)
+        if !extensions.are_there() {
+            return update
+        }
+        catch_up(asks, answers)
+        let now = chosen.with_mutex { mut choices =>
+            choices.sent = choices.now.clone()
+            choices.sent.clone()
+        }
+        serum.agent.RequestUpdate { model: .Some(now.model.clone()), thinking_level: .Some(now.level), ..update }
+    }
+
+    ..
+}
+
 /// Goes on with the model the user chose, and says so. `source` is how they did, for the extensions.
-fn Talk.change_model(mut t: Talk, chosen: RunModel, mut interrupt: Interrupt, source: str = "set") needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
+fn Talk.change_model(mut t: Talk, chosen: RunModel, mut interrupt: Interrupt, source: str = "set") needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
     let (before, level_before) = (t.model.clone(), t.level_name())
     t.select_model(chosen)?
     t.tell_level(level_before, mut interrupt)
@@ -41,13 +113,15 @@ fn Talk.change_model(mut t: Talk, chosen: RunModel, mut interrupt: Interrupt, so
         event.set("source", json_string(source))
         t.tell("model_select", event.text(), mut interrupt)
     }
+    t.take_model()
 }
 
 /// Goes on with the level the user chose, or the nearest one the model has, and says so.
-fn Talk.change_level(mut t: Talk, wanted: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
+fn Talk.change_level(mut t: Talk, wanted: str, mut interrupt: Interrupt) needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
     let before = t.level_name()
     t.select_level(wanted)?
     t.tell_level(before, mut interrupt)
+    t.take_model()
 }
 
 /// What extensions know of the model and level, and that the level isn't `before` any more.
@@ -67,7 +141,7 @@ fn Talk.tell_level(mut t: Talk, before: str, mut interrupt: Interrupt) needs { s
 
 /// Goes on with the model after this one, or the one before it: among those the user wants to choose between, or else all
 /// they have a key for. False if there's no other.
-fn Talk.cycle_model(mut t: Talk, back: bool, mut interrupt: Interrupt) -> bool needs { serum.ai.Fetch, std.sys.Env, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
+fn Talk.cycle_model(mut t: Talk, back: bool, mut interrupt: Interrupt) -> bool needs { Models, serum.ai.Fetch, std.sys.Env, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
     let all = provide { serum.ai.Fetch.Until(interrupt.token()) } { all_run_models(t.base_config) }
     interrupt.look()
     if interrupt.stopped {
@@ -102,7 +176,7 @@ fn Talk.cycle_model(mut t: Talk, back: bool, mut interrupt: Interrupt) -> bool n
 }
 
 /// Goes on with the next level the model has, and after the last with the first. False if it has only one.
-fn Talk.cycle_level(mut t: Talk, mut interrupt: Interrupt) -> bool needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
+fn Talk.cycle_level(mut t: Talk, mut interrupt: Interrupt) -> bool needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
     let levels = serum.ai.supported_thinking_levels(t.model)
     if levels.len() < 2 {
         return false
@@ -129,7 +203,7 @@ fn is_model(model: serum.ai.Model, provider: str, id: str) -> bool {
 const MODEL_COMMANDS: [str; 6] = ["set_model", "cycle_model", "get_available_models", "set_thinking_level", "cycle_thinking_level", "get_available_thinking_levels"]
 
 /// Does one of `MODEL_COMMANDS`, and answers it.
-fn rpc_model_command(mut talk: Talk, request: RpcRequest, mut interrupt: Interrupt) -> str needs { serum.ai.Fetch, std.sys.Env, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+fn rpc_model_command(mut talk: Talk, request: RpcRequest, mut interrupt: Interrupt) -> str needs { Models, serum.ai.Fetch, std.sys.Env, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     try {
         let data: Option<str> = match request.command {
             "set_model" => {

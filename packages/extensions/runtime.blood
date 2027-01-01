@@ -276,9 +276,32 @@ const RUNTIME: str = r##"(function (send) {
 	// The models as Serum last said, in JSON until somebody looks: most extensions never do.
 	let models = { text: "{}" };
 	const lists = { asked: 0, seen: 0 };
-	const catalog = () => models.text === undefined ? models : (models = { chat: [], media: [], ready: [], names: {}, ...JSON.parse(models.text) });
+	const catalog = () => models.text === undefined ? models : (models = { chat: [], media: [], ready: [], names: {}, levels: {}, ...JSON.parse(models.text) });
 	const ofType = (type, provider) => (type === "chat" ? catalog().chat : catalog().media.filter((model) => model.type === type)).filter((model) => provider === undefined || model.provider === provider);
 	const findModel = (type, provider, id) => ofType(type, provider).find((model) => model.id === id);
+	// How much the model thinks from now on: as asked, or the nearest it can. Serum reads the entry before its next request.
+	const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+	const think = (wanted) => {
+		const can = facts.levels ?? [], at = LEVELS.indexOf(wanted), before = facts.level;
+		const level = at < 0 ? can[0] : LEVELS.slice(at).concat(LEVELS.slice(0, at).reverse()).find((one) => can.includes(one));
+		if (level === undefined || level === before) return;
+		facts.level = level;
+		write("thinking_level_change", {}, { thinkingLevel: level });
+		void hear({ type: "thinking_level_select", level, previousLevel: before });
+	};
+	const changeModel = async (wanted) => {
+		// As in pi it isn't done yet when the call returns.
+		await null;
+		if (!catalog().ready.includes(wanted.provider)) return false;
+		const model = findModel("chat", wanted.provider, wanted.id), before = facts.model, name = `${wanted.provider}/${wanted.id}`;
+		if (!model) throw new Error(`Serum doesn't know the model ${name}`);
+		Object.assign(facts, { model, levels: catalog().levels[name] });
+		write("model_change", {}, { provider: model.provider, modelId: model.id });
+		think(facts.own?.[name] ?? (model.reasoning ? facts.usual : undefined) ?? facts.level);
+		if (before?.provider !== model.provider || before?.id !== model.id)
+			await hear({ type: "model_select", model, previousModel: before, source: "set" });
+		return true;
+	};
 	// Serum asks, with its own keys, so an extension never needs one. `ends` are the signals that end it. Resolves to `undefined` when nobody can answer.
 	const askSerum = (what, args, ends, onPart) => new Promise((resolve) => {
 		const signals = ends.filter(Boolean);
@@ -397,12 +420,15 @@ const RUNTIME: str = r##"(function (send) {
 		const said = JSON.stringify({ ...options, model: undefined });
 		if (isNew || said !== basis.said) Object.assign(basis, { said, options });
 	};
+	const modelNow = (otherwise) => {
+		const { id, name, provider } = facts.model ?? otherwise;
+		return { id, name, provider };
+	};
 	// The system prompt of the run that goes on, or else of the next one. It always names the model of the next request.
 	const promptNow = () => {
 		const { options, ours } = run ?? basis;
 		if (!options) return "";
-		const { id, name, provider } = facts.model ?? options.model;
-		return __prompt.text({ ...options, model: { id, name, provider } }, ours);
+		return __prompt.text({ ...options, model: modelNow(options.model) }, ours);
 	};
 
 	// Only commands have these in pi, and an extension may look whether they're there.
@@ -665,6 +691,8 @@ const RUNTIME: str = r##"(function (send) {
 		setSessionName(name) { ready(path); write("session_info", {}, { name: name.replace(/[\r\n]+/g, " ").trim() }); tell({ type: "session_info_changed", name: nameOf() }); },
 		getSessionName() { ready(path); return nameOf(); },
 		getThinkingLevel() { ready(path); return facts.level; },
+		setThinkingLevel(level) { ready(path); think(level); },
+		setModel(model) { ready(path); return changeModel(model); },
 		getActiveTools() { ready(path); return [...loadout.active]; },
 		// Tools named `<namespace.name>__…` are still coming, until `coming` settles. A later one of the same name counts instead.
 		registerPendingNamespace(namespace, coming) {
@@ -966,6 +994,8 @@ const RUNTIME: str = r##"(function (send) {
 	};
 	// For what an extension itself set off. It doesn't wait for those who hear of it.
 	const tell = (event) => void each((...message) => { for (const { said } of calls.values()) return said.push(message); }, event.type, (ask) => ask(event));
+	// The same, and what goes wrong is always reported. Resolves when all have heard it.
+	const hear = (event) => each((_what, trouble) => report(trouble), event.type, (ask) => ask(event));
 	// A prompt during a run. The handlers of `input` see it first.
 	const UNTIMED = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
 	const queue = async (text, deliverAs) => {
@@ -1079,7 +1109,7 @@ const RUNTIME: str = r##"(function (send) {
 			const active = options.selectedTools.slice();
 			// A command changed something. Which tools are on is still up to `setActiveTools`, but the handlers see it.
 			if (basis.isGiven) options = { ...options, ...JSON.parse(JSON.stringify(basis.options)), hiddenTools: options.hiddenTools, model: options.model };
-			const before = options.selectedTools.slice(), model = { ...options.model }, messages = [];
+			const before = options.selectedTools.slice(), messages = [];
 			if (trigger.messageType === "user") trigger.images = undefined;
 			const getSystemPrompt = () => __prompt.text(options, ours);
 			await each(post, type, async (ask) => {
@@ -1097,7 +1127,7 @@ const RUNTIME: str = r##"(function (send) {
 			const edited = options.selectedTools.length !== before.length || options.selectedTools.some((name, at) => name !== before[at]);
 			const wanted = new Set(edited ? options.selectedTools : left);
 			const tools = [...new Set([...active.filter((name) => wanted.has(name)), ...wanted])].filter((name) => known.includes(name) || loadout.grown && isOwn(name));
-			Object.assign(options, { selectedTools: tools, model });
+			Object.assign(options, { selectedTools: tools, model: modelNow(options.model) });
 			Object.assign(loadout, { active: tools, changed: false });
 			run = { options, ours };
 			try { return { messages, tools, theirs: news(), active: left, edited, sections: __prompt.sections(options, ours), forced: options.forceSystemPrompt }; }
@@ -1132,7 +1162,7 @@ const RUNTIME: str = r##"(function (send) {
 			if (busy(own)) throw new Error("Serum can't wait for a prompt in a command yet");
 		}, getSystemPromptOptions() {
 			basis.isGiven = true;
-			if (basis.options && facts.model) { const { id, name, provider } = facts.model; basis.options.model = { id, name, provider }; }
+			if (basis.options) basis.options.model = modelNow(basis.options.model);
 			return basis.options;
 		} });
 		try { await found.handler(args, ctx); }
@@ -1309,7 +1339,7 @@ const RUNTIME: str = r##"(function (send) {
 		prompt(selectedTools, hiddenTools, about) {
 			const sections = { ...run.options.sections };
 			for (const name of ["codemode", "mcp_servers"]) Object.hasOwn(about, name) ? sections[name] = about[name] : delete sections[name];
-			let options = { ...run.options, selectedTools, hiddenTools, sections };
+			let options = { ...run.options, selectedTools, hiddenTools, sections, model: modelNow(run.options.model) };
 			// As in pi, the first request has nothing yet on those that a handler of `before_agent_start` registered.
 			if (run.isSent) options = withLateTools(options);
 			Object.assign(run, { options, isSent: true });
