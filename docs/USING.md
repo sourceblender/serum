@@ -716,6 +716,7 @@ serum install npm:@me/tool@1.2.3        # this version, which no update changes
 serum install git:github.com/me/kit@v1  # a tag, branch or commit. Leave it out for the main branch
 serum install ./kit                     # a folder, used where it is
 serum list
+serum update --extensions               # all of them. Or name one: serum update npm:@me/tool
 serum remove npm:@me/tool
 ```
 
@@ -730,7 +731,8 @@ set up a git credential helper, or use ssh: `serum install git:git@github.com:me
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
 
-serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet, and `serum update` only updates serum.
+serum uses a package's extensions, skills and prompt files. its themes aren't loaded yet.
+`serum update --all` updates serum as well. an update leaves a project's packages alone unless you've trusted the project.
 `-ne` starts without extensions, for when one of them breaks.
 
 ## ask other models from a script

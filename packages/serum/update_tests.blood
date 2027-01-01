@@ -24,7 +24,7 @@ struct Tried { code: u8 = 0, newer: Option<str> = .None, out: str, err: str, ran
 /// What the releases page answers, and how `serum update` is run.
 struct Trial {
     answers: Vec<serum.ai.Fetched>,
-    args: UpdateArgs = UpdateArgs { target: "", itself: false, force: false },
+    args: UpdateArgs = UpdateArgs {},
     vars: Vec<(str, str)> = [],
     marker: str = INSTALL_MARKER,
     /// How the installer ends.
@@ -33,7 +33,7 @@ struct Trial {
     at_start: bool = false,
 }
 
-fn try_update(t: Trial) -> Tried needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+fn try_update(t: Trial) -> Tried needs { std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let asked = std.sync.Shared.new_mutex<Vec<serum.ai.FetchRequest>>([])
     defer std.sync.Shared.release_mutex(move asked)
     let ran = std.sync.Shared.new_mutex<Vec<std.sys.Command>>([])
@@ -46,7 +46,7 @@ fn try_update(t: Trial) -> Tried needs { std.sys.Process, std.tasks.Tasks } fail
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
         let newer = if t.at_start { newer_release(stop.token()) } else { Option<str>.None }
-        let ended = if t.at_start { 0u8 } else { update(t.args)? }
+        let ended = if t.at_start { 0u8 } else { update(t.args, "/work")? }
         Tried {
             code: ended, newer,
             out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()?,
@@ -78,7 +78,7 @@ test "update: the newest version is in the address that GitHub answers with" {
 }
 
 test "update: a newer release is installed by the script of this one" {
-    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let tried = try_update(Trial { answers: [released("v99.0.0")] })?
         assert tried.code == 0 && tried.out.contains("Updated serum from $VERSION to 99.0.0")
         assert tried.ran.len() == 1 && tried.ran[0].program == "/bin/sh"
@@ -87,7 +87,7 @@ test "update: a newer release is installed by the script of this one" {
 }
 
 test "update: nothing runs when this is the newest, or none is known" {
-    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let same = try_update(Trial { answers: [released("v$VERSION")] })?
         assert same.code == 0 && same.ran.is_empty() && same.out.contains("already up to date")
         let silent = try_update(Trial { answers: [serum.ai.Fetched { failure: .Some("no route") }] })?
@@ -98,21 +98,21 @@ test "update: nothing runs when this is the newest, or none is known" {
 }
 
 test "update: a transient failure is asked again" {
-    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let tried = try_update(Trial { answers: [serum.ai.Fetched { failure: .Some("reset") }, serum.ai.Fetched { status: 503 }, released("v99.0.0")] })?
         assert tried.code == 0 && tried.asked == 3 && tried.ran.len() == 1
     }
 }
 
 test "update: a failed one says that the old version is still there" {
-    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let tried = try_update(Trial { answers: [released("v99.0.0")], code: 1 })?
-        assert tried.code == 1 && tried.err.contains("$VERSION is still here") && tried.out.is_empty()
+        assert tried.code == 1 && tried.err.contains("$VERSION is still here") && tried.out == "Extensions are skipped. Run serum update --extensions to update extensions.\n"
     }
 }
 
 test "update: a serum that the installer didn't put there doesn't touch itself" {
-    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let tried = try_update(Trial { answers: [released("v99.0.0")], marker: "" })?
         assert tried.code == 1 && tried.ran.is_empty() && tried.asked == 0 && tried.err.contains("didn't come from the installer")
         let other = try_update(Trial { answers: [released("v99.0.0")], marker: "{\"kind\":\"somebody-else\"}" })?
@@ -120,17 +120,45 @@ test "update: a serum that the installer didn't put there doesn't touch itself" 
     }
 }
 
-test "update: --force and other targets are refused" {
-    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
-        let forced = try_update(Trial { answers: [released("v99.0.0")], args: UpdateArgs { target: "self", itself: false, force: true } })?
-        assert forced.code == 1 && forced.ran.is_empty() && forced.err.contains("Run the installer again")
-        let other = try_update(Trial { answers: [released("v99.0.0")], args: UpdateArgs { target: "npm:thing", itself: false, force: false } })?
-        assert other.code == 1 && other.ran.is_empty()
+test "update: --force is refused" {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let forced = try_update(Trial { answers: [released("v99.0.0")], args: UpdateArgs { target: "self", force: true } })?
+        assert forced.code == 1 && forced.ran.is_empty() && forced.err.contains("run the installer again")
+    }
+}
+
+test "update: packages, Serum or both, as the arguments say" {
+    let some = Option.Some("npm:a")
+    let cases: Vec<(UpdateArgs, str)> = [
+        (UpdateArgs {}, "serum"),
+        (UpdateArgs { target: "self" }, "serum"),
+        (UpdateArgs { target: "serum", extensions: true }, "serum, packages"),
+        (UpdateArgs { itself: true }, "serum"),
+        (UpdateArgs { itself: true, extensions: true }, "serum, packages"),
+        (UpdateArgs { extensions: true }, "packages"),
+        (UpdateArgs { all: true }, "serum, packages"),
+        (UpdateArgs { target: "npm:a" }, "packages npm:a"),
+        (UpdateArgs { extension: some.clone() }, "packages npm:a"),
+        (UpdateArgs { all: true, itself: true }, "--all cannot be combined with --self, --extensions, or --extension"),
+        (UpdateArgs { all: true, target: "self" }, "--all cannot be combined with a positional source"),
+        (UpdateArgs { extension: some.clone(), extensions: true }, "--extension cannot be combined with --self, --extensions, or --all"),
+        (UpdateArgs { extension: some.clone(), target: "npm:b" }, "--extension cannot be combined with a positional source"),
+        (UpdateArgs { target: "npm:a", itself: true }, "positional update targets cannot be combined with --self, --extensions, or --all"),
+    ]
+    for (args, want) in cases {
+        let got = try {
+            let plan = args.plan()?
+            let parts: Vec<str> = []
+            if plan.itself { parts.push("serum") }
+            if plan.packages { parts.push("packages${if plan.only is .Some(one) { " $one" } else { "" }}") }
+            std.text.join(parts, ", ")
+        } catch { NoPlan { why } => why }
+        std.test.assert_eq_str("plan", got, want)
     }
 }
 
 test "update: a chat asks once, and only an install that wants to know" {
-    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.Process.Test, std.tasks.Tasks.Deterministic, std.sys.Clock.Test, std.sys.Random.Fixed } {
         assert try_update(Trial { answers: [released("v99.0.0")], at_start: true })?.newer == .Some("99.0.0")
         assert try_update(Trial { answers: [released("v$VERSION")], at_start: true })?.newer.is_none()
         let failed = try_update(Trial { answers: [serum.ai.Fetched { failure: .Some("reset") }], at_start: true })?
