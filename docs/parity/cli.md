@@ -263,21 +263,21 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C191 | todo | `agent_start` marks the start of a low-level run. | json.md:50, json.md:31 | ca/suite/agent-session-retry-events | - |
+| C191 | matched | `agent_start` marks the start of a low-level run. | json.md:50, json.md:31 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: run start. |
 | C192 | matched | `agent_end` carries the run's messages and `willRetry`, and may be followed by retries or queued work. | json.md:50, json.md:31 | ca/suite/agent-session-retry-events, ca/suite/agent-session-boundaries | Serum: `serum/retries_tests.blood` |
 | C193 | todo | `agent_settled` carries `aborted` and is sent once when no automatic work remains. | json.md:50, json.md:31 | ca/suite/regressions/6363-agent-settled-event | - |
-| C194 | todo | `turn_start` marks the start of one assistant turn. | json.md:50 | ca/suite/agent-session-retry-events | - |
-| C195 | todo | `turn_end` carries the assistant message and its tool results. | json.md:50 | ca/suite/agent-session-retry-events | - |
+| C194 | matched | `turn_start` marks the start of one assistant turn. | json.md:50 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: turn boundaries. |
+| C195 | matched | `turn_end` carries the assistant message and its tool results. | json.md:50 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: assistant message and ordered tool results. |
 | C196 | todo | `message_start` carries the message that began. | json.md:62 | ca/suite/agent-session-retry-events | - |
-| C197 | todo | `message_update` carries only a delta plus cumulative usage, never a growing snapshot, so stream size stays linear. | json.md:62, json.md:70, json.md:198 | ca/suite/regressions/7290-json-stream-linear, ca/suite/regressions/7911-json-stream-usage | - |
-| C198 | todo | `message_end` carries the authoritative final message. | json.md:62 | ca/suite/agent-session-retry-events, ca/agent-session-concurrent | - |
-| C199 | todo | `text_start`, `text_delta` and `text_end` stream a text block by contentIndex, ending with the full content. | json.md:70 | ca/suite/agent-session-retry-events | - |
-| C200 | todo | `thinking_start`, `thinking_delta` and `thinking_end` stream a thinking block the same way. | json.md:70 | ca/suite/agent-session-retry-events | - |
-| C201 | todo | `toolcall_start` carries the call ID and tool name, `toolcall_delta` argument text, and `toolcall_end` the complete call. | json.md:70, json.md:198 | ca/suite/regressions/7925-toolcall-start-metadata, ca/suite/agent-session-retry-events | - |
-| C202 | todo | Provider-level `start`, `done` and `error` appear as message_start and message_end rather than as message_update. | json.md:70 | - | - |
-| C203 | todo | `tool_execution_start` carries the call ID, tool name and arguments. | json.md:101 | ca/suite/agent-session-retry-events | - |
+| C197 | matched | `message_update` carries only a delta plus cumulative usage, never a growing snapshot, so stream size stays linear. | json.md:62, json.md:70, json.md:198 | ca/suite/regressions/7290-json-stream-linear, ca/suite/regressions/7911-json-stream-usage | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: 64 and 256 deltas produce about 4× the JSON update bytes in each CLI, with cumulative usage and no snapshots; usage can advance on different events. |
+| C198 | matched | `message_end` carries the authoritative final message. | json.md:62 | ca/suite/agent-session-retry-events, ca/agent-session-concurrent | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: final text, thinking, tool call and tool-result messages. |
+| C199 | matched | `text_start`, `text_delta` and `text_end` stream a text block by contentIndex, ending with the full content. | json.md:70 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: text block lifecycle and full final text. |
+| C200 | matched | `thinking_start`, `thinking_delta` and `thinking_end` stream a thinking block the same way. | json.md:70 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: thinking block lifecycle and full final thinking. |
+| C201 | matched | `toolcall_start` carries the call ID and tool name, `toolcall_delta` argument text, and `toolcall_end` the complete call. | json.md:70, json.md:198 | ca/suite/regressions/7925-toolcall-start-metadata, ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: call ID, name, argument delta and completed call. |
+| C202 | matched | Provider-level `start`, `done` and `error` appear as message_start and message_end rather than as message_update. | json.md:70 | - | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: normal and HTTP error stream lifecycle. |
+| C203 | matched | `tool_execution_start` carries the call ID, tool name and arguments. | json.md:101 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: tool call ID, name and arguments. |
 | C204 | todo | `tool_execution_update` carries the latest partial result. | json.md:101 | - | - |
-| C205 | todo | `tool_execution_end` carries the result, isError and durationMs, the latter absent when the tool did not run. | json.md:101 | ca/suite/agent-session-retry-events | - |
+| C205 | matched | `tool_execution_end` carries the result, isError and durationMs, the latter absent when the tool did not run. | json.md:101 | ca/suite/agent-session-retry-events | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: successful read and failed or skipped calls; duration appears only on the successful read. |
 | C206 | todo | `queue_update` carries the complete steering and follow-up queues. | json.md:117 | ca/rpc-prompt-response-semantics, ca/agent-session-concurrent | - |
 | C207 | todo | `entry_appended` carries a custom entry added by an extension. | json.md:117 | ca/suite/print-mode-session-start-events, ca/suite/regressions/10470-rpc-session-replacement-start-once | - |
 | C208 | todo | `session_info_changed` carries the new session name, absent when cleared. | json.md:117 | ca/suite/regressions/3686-session-name-event, ca/suite/regressions/5996-session-name-newlines | Newlines are removed from names |
