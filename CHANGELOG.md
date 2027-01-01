@@ -35,6 +35,15 @@ nothing has been released yet, so everything is under "Unreleased", including us
   `Page Down` scroll the transcript with four rows of overlap.
 - Bracketed pastes stay together across terminal reads. Undo removes the whole paste,
   and pasted text leaves autocomplete closed. Empty pastes leave the editor unchanged.
+- Pastes over 10 lines or 1,000 characters appear as numbered markers. Sending the draft
+  includes the full pasted text.
+- Move over or delete a paste marker in one keystroke. Undo restores the full paste,
+  even when deleting an earlier marker renumbers the rest.
+- Up and Down remember the prompt column across short lines and wrapped rows.
+- Word movement and deletion stop between Latin text, Han characters and katakana.
+  Combining marks and joined emoji stay together.
+- Long prompts scroll with the cursor. The top and bottom borders show how many
+  rows are hidden on each side.
 - Remap or disable chat editor and completion menu shortcuts in
   `~/.serum/agent/keybindings.json`. [#186](https://github.com/sourceblender/serum/pull/186)
 - Serum updates 59 legacy shortcut names in `keybindings.json` on startup. If both
