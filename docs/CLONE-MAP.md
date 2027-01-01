@@ -789,10 +789,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 — `tool_search` (`packages/serum/tool_search.blood`; pi `extensions/tool-search/tool.ts` and
   `ensureDiscoveryActive` in `extensions/mcp/index.ts`): the model finds tools it wasn't offered, and has them from its
   next request on. Tools can now change in the middle of a reply, which pi does in `prepareNextTurnWithContext`
-  (`agent-session.ts`); a `direct` server that comes late uses it too. What was found is read back from the saved
-  conversation, so it holds for a branch, and after coming back. Six conversations of two prompts, with servers that were
-  quick, slow, missing or two at once, gave the same requests and answers as pi 1.12.0 up to the end of the first
-  prompt. Only tools that match equally well come in the order of `mcp.json`, and in pi in that of connecting.
+  (`agent-session.ts`); a `direct` server that comes late uses it too. Its tools also join when an extension had picked
+  the tools for that run, as in pi, where a new tool turns itself on. An extension that wants to keep one from running
+  blocks it in `tool_call`. What was found is read back from the saved conversation, so it holds for a branch, and after
+  coming back. Six conversations of two prompts, with servers that were quick, slow, missing or two at once, gave the
+  same requests and answers as pi 1.12.0 up to the end of the first prompt. Only tools that match equally well come in the order of `mcp.json`, and in pi in that of connecting.
 - 2026-12-31 — `serum.mcp.logins` and `serum.mcp.sign_in_service` (`packages/mcp/`): **saved logins of MCP servers**, from
   pi's `mcp/src/oauth/` (`discovery.ts`, `flow.ts`, `auth-provider.ts`) and `extensions/mcp/oauth.ts`, started from
   pi-blood's `oauth.blood` at `29ad5c4`. A login in `~/.serum/agent/mcp-auth.json` goes along with every message, and
