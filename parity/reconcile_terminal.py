@@ -31,6 +31,7 @@ KEYS = {
     "alt+d": (b"wrong right\x01\x1bdx\r", "x right"),
     "alt+delete": (b"wrong right\x01\x1b[3;3~x\r", "x right"),
     "alt+y": (b"first\x15second\x15\x19\x1by\r", "first"),
+    "boundary kill": (b"abc def\x01\x1b[C\x1b[C\x1b[C\x17\x17\x1bd\x19\r", "abc def"),
     "consecutive kills": (b"one two three\x17\x17\x17\x19\r", "one two three"),
     "ctrl+y": (b"abc\x15\x19\r", "abc"),
     "multiline home": (b"older\x0abcd\x1b[Ha\r", "older\nabcd"),
@@ -94,7 +95,7 @@ def exercise(kind, binary, output):
         traces = {}
         matched = {"left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
                    "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
-                   "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "consecutive kills", "ctrl+y",
+                   "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "boundary kill", "consecutive kills", "ctrl+y",
                    "home", "ctrl+a", "end", "ctrl+e", "ctrl+u", "ctrl+k",
                    "multiline home", "multiline end", "multiline ctrl+a", "multiline ctrl+e",
                    "multiline ctrl+u", "multiline ctrl+k"}
