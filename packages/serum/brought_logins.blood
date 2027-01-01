@@ -12,17 +12,64 @@ fn StoredKeys.leave_to_extension(mut stored: StoredKeys, id: str) {
     }
 }
 
-/// `config` with the key itself, if it's an extension's login that has one.
+/// Leaves the key of `id`, a whole provider with these `settings`, to its extension, if it can have one. What is saved goes
+/// first, then the key of `models.json`, and then what the extension finds by itself (pi `composeApiKeyAuth`).
+fn StoredKeys.ask_whole(mut stored: StoredKeys, id: str, settings: std.json.Value, written: std.json.Value, environment: Vec<(str, str)>) {
+    let saved = stored.of(id)
+    let raw = serum.ai.field_text(written, "apiKey")
+    let (takes_key, signs_in) = (saved_flag(settings, "takesKey") || raw.is_some(), settings.get_view("oauth").is_some())
+    let is_saved = saved.is_account || !saved.key.is_empty() || !saved.settings.is_empty()
+    let is_ready = if is_saved {
+        if saved.is_account { signs_in } else { saved.trouble.is_empty() && takes_key }
+    } else if !saved.trouble.is_empty() { false } else if raw is .Some(key) { can_fill(key, environment) } else { saved_flag(settings, "isReady") }
+    let now = if is_ready {
+        StoredKey { key: as_written("$THEIR_MARK$id"), settings: saved.settings, is_account: saved.is_account }
+    } else if !saved.trouble.is_empty() { saved } else {
+        // Nor does Serum's own provider of this name lend its key.
+        StoredKey { is_settled: true }
+    }
+    stored.all = stored.all.filter { one => one.0 != id }
+    stored.all.push((id.clone(), now))
+}
+
+/// What an extension says to send for its provider.
+struct TheirWord {
+    key: str = "",
+    headers: Vec<(str, str)> = [],
+    /// Where to, or nothing when the model knows.
+    address: str = "",
+    settings: Vec<(str, str)> = [],
+}
+
+/// `config` with the key itself, if it's an extension's login that has one, and with what else a whole provider says.
 fn signed(config: LiteLLMConfig, extensions: serum.extensions.Extensions, environment: std.sys.EnvMap, stop: Option<std.tasks.CancelToken>) -> LiteLLMConfig needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let out = config.clone()
     if config.own.key.starts_with(THEIR_MARK) {
         let provider = config.own.key[THEIR_MARK.len()..config.own.key.len()].clone()
-        out.own.key = as_written(their_key(extensions, provider, folder_in(environment), stop) catch {
+        let word = their_word(extensions, provider, config.own.for_whole, environment, stop) catch {
             NoToken { why } => {
                 out.refusal = why
                 return out
             }
-        })
+        }
+        out.own.key = as_written(word.key)
+        // What `models.json` has of the same name goes over it.
+        let headers = word.headers.map { one => (one.0.clone(), as_written(one.1)) }
+        for (name, value) in config.own.headers { headers = with_header(headers, name, value) }
+        out.own.headers = headers
+        if !word.address.is_empty() { out.api_base = word.address.clone() }
+        out.told_settings = word.settings
+    }
+    out
+}
+
+/// The same for one that decides or draws: the file with the key of `provider` in it, and the rest of what is sent.
+fn ModelsFile.with_their_word(file: ModelsFile, extensions: serum.extensions.Extensions, provider: str, environment: std.sys.EnvMap, stop: std.tasks.CancelToken) -> ModelsFile needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+    if !file.stored.of(provider).key.starts_with(THEIR_MARK) { return file.clone() }
+    let word = their_word(extensions, provider, file.settings_for_id(provider, "", "chat", []).for_whole, environment, .Some(stop))?
+    let out = file.clone()
+    for (id, entry) in mut out.stored.all {
+        if id == provider { entry = StoredKey { key: as_written(word.key), settings: word.settings.clone(), is_settled: true, told_headers: word.headers.clone(), told_address: word.address.clone() } }
     }
     out
 }
@@ -31,16 +78,44 @@ fn folder_in(environment: std.sys.EnvMap) -> str {
     provide { std.sys.Env.Fixed(environment.clone()) } { agent_dir() ?? "" }
 }
 
-/// The key that the login with `provider` is good for now. `stop` only ends the wait for another Serum: a renewal that has
-/// begun may have used the old login up, so its result is saved in any case.
-fn their_key(extensions: serum.extensions.Extensions, provider: str, folder: str, stop: Option<std.tasks.CancelToken>) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
-    let file = key_file(folder)
+/// What to send for `provider` now. `for_whole` is as in [[OwnSettings]]. `stop` only ends the wait for another Serum: a
+/// renewal that has begun may have used the old login up, so its result is saved in any case.
+fn their_word(extensions: serum.extensions.Extensions, provider: str, for_whole: Option<str>, environment: std.sys.EnvMap, stop: Option<std.tasks.CancelToken>) -> TheirWord needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+    let file = key_file(folder_in(environment))
+    if for_whole is .Some(raw) {
+        let saved = (file.read() catch { serum.mcp.LoginTrouble { why } => fail NoToken { why: "auth.json error: $why" } }).get(provider) ?? std.json.Value.Null
+        if serum.ai.field_text(saved, "type") != .Some("oauth") {
+            let vars = provide { std.sys.Env.Fixed(environment.clone()) } { std.sys.Env.vars() }
+            let credential = key_credential(provider, saved, raw, vars, stop)?
+            let heard = extensions.token_of(provider, value_json(credential), false, stop) { _ => }
+            if heard.failed ?? saved_word(heard.value, "why") is .Some(why) { fail NoToken { why } }
+            return told_word(heard.value)
+        }
+    }
     let before = their_login(file, provider)?
-    if !is_ending(before) { return their_word(extensions, provider, before, false, file)? }
-    let held = turn_to_renew(folder, stop, provider, provider)?
+    if !is_ending(before) { return told_word(their_answer(extensions, provider, before, false, file)?) }
+    let held = turn_to_renew(folder_in(environment), stop, provider, provider)?
     defer held.release()
     let now = their_login(file, provider)?
-    their_word(extensions, provider, now, is_ending(now), file)?
+    told_word(their_answer(extensions, provider, now, is_ending(now), file)?)
+}
+
+fn told_word(value: std.json.Value) -> TheirWord {
+    TheirWord { key: saved_text(value, "key"), headers: headers_in(value), address: saved_text(value, "baseUrl"), settings: serum.ai.members_of(member_of(value, "env")).map { one => (one.0.clone(), one.1.as_str() ?? "") } }
+}
+
+/// The key that the user saved for `provider`, or else `raw`, the one of `models.json`, filled in. Null without one.
+fn key_credential(provider: str, saved: std.json.Value, raw: str, vars: Vec<(str, str)>, stop: Option<std.tasks.CancelToken>) -> std.json.Value needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoToken } {
+    let (stored, out) = (stored_key(provider, saved), Obj {})
+    if !saved.is_null() && !stored.trouble.is_empty() { fail NoToken { why: "auth.json: $provider: ${stored.trouble}" } }
+    let key = if saved.is_null() { raw } else { stored.key.clone() }
+    if saved.is_null() && raw.is_empty() { return std.json.Value.Null }
+    out.set("type", "\"api_key\"")
+    if !key.is_empty() {
+        out.set("key", json_string(serum.mcp.filled_setting(key, "API key for provider \"$provider\"", stored.over(vars), stop) catch { serum.mcp.Unfilled { why } => fail NoToken { why } }))
+    }
+    if !stored.settings.is_empty() { out.set("env", headers_json(stored.settings)) }
+    std.json.Value.parse(out.text()) catch { std.json.Bad { .. } => std.json.Value.Null }
 }
 
 fn is_ending(login: std.json.Value) -> bool needs { std.sys.Clock } {
@@ -56,7 +131,7 @@ fn their_login(file: serum.mcp.JsonFile, provider: str) -> std.json.Value needs 
     login
 }
 
-fn their_word(extensions: serum.extensions.Extensions, provider: str, login: std.json.Value, is_old: bool, file: serum.mcp.JsonFile) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+fn their_answer(extensions: serum.extensions.Extensions, provider: str, login: std.json.Value, is_old: bool, file: serum.mcp.JsonFile) -> std.json.Value needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
     let (trouble, is_replaced) = ("", false)
     let limit = std.tasks.CancelSource.new()
     defer limit.close()
@@ -89,9 +164,8 @@ fn their_word(extensions: serum.extensions.Extensions, provider: str, login: std
     if why is .Some(why) {
         fail NoToken { why: "Your $provider login couldn't be ${if is_old { "renewed" } else { "used" }}: $why" }
     }
-    let key = saved_text(heard.value, "key")
-    if key.is_empty() { fail NoToken { why: "The extension gave no key for your $provider login." } }
-    key
+    if saved_text(heard.value, "key").is_empty() && headers_in(heard.value).is_empty() { fail NoToken { why: "The extension gave no key for your $provider login." } }
+    heard.value
 }
 
 /// Signs in with `provider` in the chat, and saves what comes of it. Whether someone is signed in now, and what to say.
@@ -133,8 +207,11 @@ fn OwnKey.with_their_token(own: OwnKey, extensions: serum.extensions.Extensions,
     let (mark, parts) = ("$THEIR_MARK$provider", header_values(own.headers))
     parts.push(own.key.clone())
     if !parts.any({ part => part.contains(mark) }) { return own.clone() }
-    let key = their_key(extensions, provider, folder_in(environment), .Some(stop)) catch { NoToken { why } => return OwnKey { trouble: why } }
-    OwnKey { key: own.key.replace(mark, key), headers: own.headers.map { header => (header.0.clone(), header.1.replace(mark, key)) }, ..own.clone() }
+    let word = their_word(extensions, provider, own.for_whole, environment, .Some(stop)) catch { NoToken { why } => return OwnKey { trouble: why } }
+    let headers = word.headers.clone()
+    // `Authorization` with no key in it would put the extension's own out.
+    for (name, value) in own.headers.filter({ one => !word.key.is_empty() || !one.1.contains(mark) }) { headers = with_header(headers, name, value.replace(mark, word.key)) }
+    OwnKey { key: own.key.replace(mark, word.key), headers, address: if word.address.is_empty() { own.address.clone() } else { word.address.clone() } }
 }
 
 /// Whether an extension's login pays for the model in use, and calls itself a plan.

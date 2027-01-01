@@ -561,11 +561,13 @@ const RUNTIME: str = r##"(function (send) {
 	// How the code for media models is called, by the type of the model, and the field of a provider that brings it.
 	const MAKERS = { image: ["images", "generateImages"], classifier: ["classifiers", "classify"] };
 	let waitingProviders = [], rules, registrations = 0;
+	// What was registered by name before. Nothing of a whole provider is kept, as in pi.
+	const byName = (name) => providers.get(name)?.native ? undefined : providers.get(name);
 	const checkProvider = (name, config) => {
 		const bad = (why) => { throw new Error(`Provider ${name}: ${why}`); };
 		if (name.toLowerCase() === "litellm") bad("this is the gateway. What it offers is set up in LiteLLM, and its address with LITELLM_API_BASE.");
 		if (config.streamSimple && !config.api) bad('"api" is required when registering streamSimple.');
-		const before = providers.get(name), ownApi = config.streamSimple || before?.stream ? config.api ?? before?.config.api : undefined;
+		const before = byName(name), ownApi = config.streamSimple || before?.stream ? config.api ?? before?.config.api : undefined;
 		const missing = NOT_YET.filter((field) => config[field] !== undefined);
 		if (missing.length) bad(`Serum doesn't support ${missing.join(", ")} yet.`);
 		// It would otherwise only come out once someone signs in, or much later.
@@ -614,7 +616,7 @@ const RUNTIME: str = r##"(function (send) {
 			list[kind] = [...list[kind].filter((model) => model.provider !== name), ...now];
 		}
 		list.ready = list.ready.filter((one) => one !== name);
-		if (rules.saved.includes(name) || (config?.oauth && rules.logins?.includes(name)) || (config?.apiKey === undefined ? before.ready : canFill(config.apiKey))) list.ready.push(name);
+		if (rules.saved.includes(name) || (config?.oauth && rules.logins?.includes(name)) || (providers.get(name)?.native ? rules.file[name]?.hasKey ?? providers.get(name).isReady : config?.apiKey === undefined ? before.ready : canFill(config.apiKey))) list.ready.push(name);
 		putVirtuals(list);
 		lists.seen = lists.asked;
 	};
@@ -676,14 +678,14 @@ const RUNTIME: str = r##"(function (send) {
 		return { model: target, thinkingLevel: route.thinkingLevel, state: route.state };
 	};
 	// `ownStream` is the API whose models the extension talks to by itself, and `ownMedia` those whose media models it asks.
-	const tellProviders = () => say("providers", JSON.stringify([...providers.values()].map(({ name, path, registration, stream, media, refresh, found, config }) => ({ name, path, config: { ...config, registration, images: undefined, classifiers: undefined, ownMedia: { image: Object.keys(media.image), classifier: Object.keys(media.classifier) }, ...(found && { models: found }), ...(stream && { ownStream: config.api }), ...(refresh && { refreshModels: true }) } }))));
+	const tellProviders = () => say("providers", JSON.stringify([...providers.values()].map(({ name, path, registration, native, isReady, stream, media, refresh, found, config }) => ({ name, path, config: { ...config, registration, images: undefined, classifiers: undefined, ownMedia: { image: Object.keys(media.image), classifier: Object.keys(media.classifier) }, ...(native && { native: true, isReady }), ...(found && { models: found }), ...(stream && { ownStream: config.api }), ...(refresh && { refreshModels: true }) } }))));
 	// What it says goes over what the same provider was registered with before.
 	const addProvider = (name, config, path, isStart) => {
 		checkProvider(name, config);
-		const before = providers.get(name), stream = config.streamSimple ? (...args) => config.streamSimple(...args) : before?.stream;
+		const before = byName(name), stream = config.streamSimple ? (...args) => config.streamSimple(...args) : before?.stream;
 		const media = Object.fromEntries(Object.entries(MAKERS).map(([type, [field]]) => [type, config[field] ?? before?.media[type] ?? {}]));
 		// A search that goes on was for the one before, as in pi.
-		before?.finding?.abort();
+		providers.get(name)?.finding?.abort();
 		providers.set(name, { name, path, registration: ++registrations, stream, media, oauth: config.oauth ?? before?.oauth, refresh: config.refreshModels ? (...args) => config.refreshModels(...args) : before?.refresh, config: { ...before?.config, ...JSON.parse(JSON.stringify(config)) } });
 		tellProviders();
 		showProvider(name, providers.get(name).config);
@@ -691,6 +693,76 @@ const RUNTIME: str = r##"(function (send) {
 		if (!isStart && providers.get(name).refresh) modelRegistry.refresh({ allowNetwork: false, providers: [name] });
 		else relist();
 	};
+	// A complete provider (pi's `Provider`, and `registerNativeProvider`). Everything about it is asked of itself. What
+	// `models.json` says goes over it.
+	const MODEL_KINDS = { chat: "chatApis", image: "imageApis", classifier: "classifierApis" };
+	const modelsOf = (native) => {
+		const all = native.getAllModels?.() ?? native.getModels();
+		if (!Array.isArray(all)) throw new Error(`Provider ${native.id}: its models must be a list.`);
+		return all.filter((model) => Object.hasOwn(MODEL_KINDS, model.type ?? "chat"));
+	};
+	const nativeConfig = (native) => {
+		const models = modelsOf(native), { name, baseUrl, headers, auth: { oauth } } = native;
+		const apisOf = (kind) => [...new Set([...native[MODEL_KINDS[kind]] ?? [], ...models.filter(({ type = "chat" }) => type === kind).map(({ api }) => api)])];
+		return JSON.parse(JSON.stringify({
+			name, baseUrl, headers, models: models.map(({ provider, ...model }) => model), ownStreams: apisOf("chat"),
+			media: { image: native.generateImages ? apisOf("image") : [], classifier: native.classify ? apisOf("classifier") : [] },
+			...(oauth && { oauth: { name: oauth.name, isSubscription: oauth.isSubscription } }),
+		}));
+	};
+	const authContext = {
+		env: async (name) => modules["node:process"].env[name] || undefined,
+		fileExists: async (path) => modules["node:fs"].existsSync(path.replace(/^~(?=$|\/)/, modules["node:os"].homedir())),
+	};
+	// Whether it can be used without anything saved (pi `Models.checkAuth`).
+	const isReachable = async ({ auth: { apiKey } }) => {
+		const input = { ctx: authContext, signal: AbortSignal.timeout(15_000) };
+		try { return !!(apiKey && await (apiKey.check ? apiKey.check(input) : apiKey.resolve(input))); }
+		catch { return false; }
+	};
+	let reaching = [];
+	const addNative = (native, path, isStart) => {
+		const name = native.id;
+		if (typeof name !== "string" || !name.trim()) throw new Error("Provider id must not be empty.");
+		if (name.toLowerCase() === "litellm") throw new Error(`Provider ${name}: this is the gateway. What it offers is set up in LiteLLM, and its address with LITELLM_API_BASE.`);
+		if (!native.auth?.apiKey && !native.auth?.oauth) throw new Error(`Provider ${name}: no authentication method configured.`);
+		const { media, ...config } = { ...nativeConfig(native), takesKey: !!native.auth.apiKey }, { oauth } = native.auth;
+		const made = (kind, how) => Object.fromEntries(media[kind].map((api) => [api, { [how]: (...args) => native[how](...args) }]));
+		providers.get(name)?.finding?.abort();
+		const one = {
+			name, path, native, isReady: false, registration: ++registrations, config, stream: (...args) => native.streamSimple(...args),
+			media: { image: made("image", "generateImages"), classifier: made("classifier", "classify") },
+			oauth: oauth && {
+				login: (told) => oauth.login(interactionOf(told)), refreshToken: (...args) => oauth.refresh(...args), toAuth: (login) => oauth.toAuth(login),
+			},
+			refresh: native.refreshModels && (async (context) => {
+				await native.refreshModels(native.refreshModelsAuth === "configured" ? { ...context, credential: undefined } : context);
+				return nativeConfig(native).models;
+			}),
+		};
+		providers.set(name, one);
+		tellProviders();
+		showProvider(name, one.config);
+		reaching.push(isReachable(native).then((isReady) => {
+			if (providers.get(name) !== one || !isReady) return;
+			one.isReady = true;
+			tellProviders();
+			showProvider(name, { ...one.config, models: one.found ?? one.config.models });
+			if (!isStart) relist();
+		}));
+		if (!isStart && one.refresh) modelRegistry.refresh({ allowNetwork: false, providers: [name] });
+		else relist();
+	};
+	// The questions of a whole provider's sign-in, asked like those of one by name.
+	const interactionOf = ({ onAuth, onDeviceCode, onProgress, onPrompt, onManualCodeInput, onSelect, signal }) => ({
+		signal,
+		notify(event) {
+			if (event.type === "auth_url") onAuth(event);
+			else if (event.type === "device_code") onDeviceCode(event);
+			else onProgress([event.message, ...(event.links ?? []).map(({ url, label }) => label ? `${label}: ${url}` : url)].join("\n"));
+		},
+		prompt: (ask) => ask.type === "select" ? onSelect(ask) : ask.type === "manual_code" ? onManualCodeInput(ask) : onPrompt(ask),
+	});
 	const isTexts = (value) => isRecord(value) && Object.values(value).every((one) => typeof one === "string");
 	const EXPOSURES = ["codemode", "deferred", "direct", "hidden"], OWN_HOST = String.raw`(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?`;
 	const isSafe = (url) => typeof url === "string" && new RegExp(`^(?:https://[^\\s/?#]+|http://${OWN_HOST})(?:[/?#]|$)`, "i").test(url);
@@ -802,7 +874,7 @@ const RUNTIME: str = r##"(function (send) {
 		},
 		registerProvider(name, config) {
 			alive(path, life);
-			if (typeof name !== "string") throw new Error("Serum can't take a complete provider yet. Use registerProvider(name, config).");
+			if (typeof name !== "string") return change(life, () => waitingProviders ? void waitingProviders.push({ name: name.id, native: name, path }) : addNative(name, path));
 			if (!config) throw new Error("Provider config is required when registering by name");
 			change(life, () => waitingProviders ? void waitingProviders.push({ name, config, path }) : addProvider(name, config, path));
 		},
@@ -1471,12 +1543,22 @@ const RUNTIME: str = r##"(function (send) {
 	// The key for a request out of a login, with the login renewed first if Serum says it's time. A renewed one is told
 	// before anything else can fail: the old one may be used up.
 	const tokenOf = async (post, name, credential, isOld) => {
-		const { oauth } = providers.get(name) ?? {};
+		const { oauth, native } = providers.get(name) ?? {};
 		try {
+			if (native && credential?.type !== "oauth") {
+				const own = native.auth.apiKey;
+				// Without a way of its own for keys, one from `models.json` is sent as it is.
+				const found = own ? await own.resolve({ ctx: authContext, signal: post.signal, ...(credential && { credential }) }) : credential?.key && { auth: { apiKey: credential.key } };
+				return post("done", found ? { ...found.auth, key: found.auth.apiKey ?? "", env: { ...credential?.env, ...found.env } } : { why: `Provider is not configured: ${name}` });
+			}
 			if (!oauth) throw new Error(`There is no sign-in for ${name}`);
 			if (isOld) {
 				credential = { ...(await oauth.refreshToken(credential, post.signal)), type: "oauth" };
 				post("update", { credential });
+			}
+			if (native) {
+				const auth = await oauth.toAuth(credential);
+				return post("done", { ...auth, key: auth.apiKey ?? "" });
 			}
 			post("done", { key: String(oauth.getApiKey(credential)) });
 		} catch (error) { post("done", { why: error?.message ?? String(error) }); }
@@ -1484,6 +1566,12 @@ const RUNTIME: str = r##"(function (send) {
 	// The models that a provider finds by itself (pi `refreshModels`). They take the place of those it was registered with,
 	// until somebody registers it again or asks anew. What it wants to keep for the next start is told as `{ persist }`.
 	// `registration` says which one the address and the credential belong to. Another one never gets them.
+	// Once the extensions are there, Serum waits until it's known which of their providers can be used.
+	const settle = async (post) => {
+		await Promise.all(reaching);
+		reaching = [];
+		post("done", {});
+	};
 	const findModels = async (post, name, { baseUrl, turn, registration, ...known }) => {
 		const one = providers.get(name);
 		if (!one?.refresh || one.registration !== registration || turn < one.turn) return post("done", {});
@@ -1502,7 +1590,7 @@ const RUNTIME: str = r##"(function (send) {
 			if (isOver()) return post("done", {});
 			if (found) {
 				if (!Array.isArray(found)) throw new Error("refreshModels must return a list of models.");
-				checkProvider(name, { ...one.config, oauth: one.oauth, models: found });
+				if (!one.native) checkProvider(name, { ...one.config, oauth: one.oauth, models: found });
 				one.waiting = { turn, found: JSON.parse(JSON.stringify(found)) };
 			}
 			post("done", { found: !!found });
@@ -1631,7 +1719,7 @@ const RUNTIME: str = r##"(function (send) {
 		post.signal = controller.signal;
 		post.id = id;
 		say("call", id);
-		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, make, relay, signIn, tokenOf, findModels, keepFound })[what](post, ...rest).catch((error) => post("failed", about(error)))
+		({ load, execute, prepare, emit, session, command, shortened, moved, route, speak, make, relay, signIn, tokenOf, settle, findModels, keepFound })[what](post, ...rest).catch((error) => post("failed", about(error)))
 			.finally(() => { call.over = true; stuck.delete(id); });
 	};
 	const direct = {
@@ -1794,8 +1882,8 @@ const RUNTIME: str = r##"(function (send) {
 			rules = given;
 			const waited = waitingProviders, problems = [];
 			waitingProviders = undefined;
-			for (const { name, config, path } of waited) {
-				try { addProvider(name, config, path, true); }
+			for (const { name, config, native, path } of waited) {
+				try { native ? addNative(native, path, true) : addProvider(name, config, path, true); }
 				catch (error) { problems.push(`Extension "${path}" error: ${error.message}`); }
 			}
 			const held = waitingVirtuals;
