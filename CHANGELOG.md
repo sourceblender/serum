@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
+  lists again.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
