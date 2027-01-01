@@ -568,6 +568,9 @@ if the server doesn't take it, `serum auth login litellm` saves another one.
 the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
 nothing up: a script that calls a tool of theirs waits for them, a minute at most, and so does `tool_search`.
+a server misbehaves? what it writes for its log is in `~/.serum/agent/mcp.log`, each message as soon as it comes, along
+with why it couldn't connect. past 5 MB the file moves to `mcp.log.1`.
+
 a server runs as you, with your files. only add ones you trust.
 
 ## ask other models from a script
