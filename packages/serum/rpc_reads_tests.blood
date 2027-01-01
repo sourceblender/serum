@@ -1,0 +1,188 @@
+/// A client can look at the conversation at any time, and gets what pi 1.12.0 answers.
+namespace serum
+
+/// The replies in short, and `session_info_changed`. Entries have the number of their place.
+fn reads_in(out: str) -> str fails { std.json.Bad } {
+    let rows = out.lines().map { line => std.json.Value.parse(line)? }
+    let ids: Vec<str> = []
+    for row in rows {
+        for entry in saved_items((row.get_view("data") ?? std.json.Value.Null).to_owned(), "entries") {
+            if !ids.contains(saved_text(entry, "id")) { ids.push(saved_text(entry, "id")) }
+        }
+    }
+    let heard: Vec<str> = []
+    for row in rows {
+        let kind = saved_text(row, "type")
+        if kind == "session_info_changed" { heard.push("named ${serum.ai.field_text(row, "name") ?? "-"}") }
+        if kind != "response" { continue }
+        let data = (row.get_view("data") ?? std.json.Value.Null).to_owned()
+        let leaf = number_of_entry(ids, saved_text(data, "leafId"))
+        let what: str = match saved_text(row, "command") {
+            "get_state" => {
+                let words = ["isStreaming", "isCompacting", "steeringMode", "followUpMode", "sessionName", "autoCompactionEnabled", "messageCount", "pendingMessageCount", "thinkingLevel"].to_vec().map { name => if data.get_view(name) is .Some(value) { value.as_str() ?? value.encode() } else { "-" } }
+                std.text.join(words, " ")
+            }
+            "get_messages" => std.text.join(saved_items(data, "messages").map({ one => "${saved_text(one, "role")[..1]}:${words_said(one)}" }), ","),
+            "get_entries" if row.get_view("error").is_none() => "${std.text.join(saved_items(data, "entries").map({ one => "${number_of_entry(ids, saved_text(one, "id"))}${saved_text(one, "type")}" }), ",")} at $leaf",
+            "get_tree" => "${std.text.join(saved_items(data, "tree").map({ one => tree_shape(one, ids) }), ",")} at $leaf",
+            "get_fork_messages" => std.text.join(saved_items(data, "messages").map({ one => "${number_of_entry(ids, saved_text(one, "entryId"))}:${saved_text(one, "text")}" }), ","),
+            "get_last_assistant_text" => serum.ai.field_text(data, "text") ?? "-",
+            _ => serum.ai.field_text(row, "error") ?? "",
+        }
+        heard.push("${saved_text(row, "command")} $what")
+    }
+    std.text.join(heard, "\n")
+}
+
+/// Where an entry is in the file, `-` for one that wasn't listed.
+fn number_of_entry(ids: Vec<str>, id: str) -> str {
+    if ids.find_index({ one => one == id }) is .Some(at) { "$at" } else { "-" }
+}
+
+fn tree_shape(node: std.json.Value, ids: Vec<str>) -> str {
+    let id = saved_text((node.get_view("entry") ?? std.json.Value.Null).to_owned(), "id")
+    let mark = if serum.ai.field_text(node, "label") is .Some(label) && serum.ai.field_text(node, "labelTimestamp").is_some() { "($label)" } else { "" }
+    let children = saved_items(node, "children").map { one => tree_shape(one, ids) }
+    "${number_of_entry(ids, id)}$mark${if children.len() == 0 { "" } else if children.len() == 1 { " ${children[0]}" } else { " [${std.text.join(children, "|")}]" }}"
+}
+
+fn wants(id: u64, kind: str, after: str, more: str = "") -> (str, str) {
+    (after.clone(), "{\"id\":$id,\"type\":${json_string(kind)}$more}")
+}
+
+test "RPC: a client sees the conversation, its tree and its state, also while the model answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let begun = "{\"type\":\"agent_start\""
+        let over = "{\"type\":\"agent_settled\""
+        for (name, steps, wanted) in [
+            ("nothing said", [wants(1, "get_state", ""), wants(2, "get_messages", ""), wants(3, "get_fork_messages", ""), wants(4, "get_last_assistant_text", ""), wants(5, "get_entries", replied_to(4)), wants(6, "get_tree", replied_to(5))].to_vec(),
+                "get_state false false one-at-a-time one-at-a-time - true 0 0 off\nget_messages \nget_fork_messages \nget_last_assistant_text -\nget_entries 0model_change,1thinking_level_change at 1\nget_tree 0 1 at 1"),
+            ("two branches", [sends(1, "prompt", "a", ""), sends(2, "prompt", "/mark", over), sends(3, "prompt", "/back 0", replied_to(2)), wants(4, "get_last_assistant_text", replied_to(3)), wants(5, "get_entries", replied_to(4)), wants(6, "get_tree", replied_to(5)), wants(7, "get_fork_messages", replied_to(6)), wants(8, "get_messages", replied_to(7))].to_vec(),
+                "prompt \nprompt \nprompt \nget_last_assistant_text -\nget_entries 0model_change,1thinking_level_change,2message,3message,4message,5label at 2\nget_tree 0 1 2 3(here) 4 5 at 2\nget_fork_messages 3:a\nget_messages s:"),
+            ("while it answers", [sends(1, "prompt", "hold", ""), sends(2, "steer", "s", begun), wants(3, "get_state", replied_to(2)), wants(4, "get_messages", replied_to(3)), wants(5, "get_fork_messages", replied_to(4)), wants(6, "set_steering_mode", replied_to(5), ",\"mode\":\"all\""), wants(7, "set_session_name", replied_to(6), ",\"name\":\" N \""), wants(8, "get_state", replied_to(7)), wants(9, "get_last_assistant_text", replied_to(8))].to_vec(),
+                "prompt \nsteer \nget_state true false one-at-a-time one-at-a-time - true 2 1 off\nget_messages s:,u:hold\nget_fork_messages -:hold\nset_steering_mode \nnamed N\nset_session_name \nget_state true false all one-at-a-time N true 2 1 off\nget_last_assistant_text -"),
+            ("names", [wants(1, "set_session_name", "", ",\"name\":\"  two\\nlines \""), wants(2, "set_session_name", replied_to(1), ",\"name\":\"  \""), wants(3, "set_session_name", replied_to(2)), sends(4, "prompt", "/call other", replied_to(3)), wants(5, "get_state", replied_to(4)), sends(6, "prompt", "/call", replied_to(5)), wants(7, "get_state", replied_to(6)), wants(8, "get_entries", replied_to(7))].to_vec(),
+                "named two lines\nset_session_name \nset_session_name Session name cannot be empty\nset_session_name name has to be text\nnamed other\nprompt \nget_state false false one-at-a-time one-at-a-time other true 0 0 off\nnamed -\nprompt \nget_state false false one-at-a-time one-at-a-time - true 0 0 off\nget_entries 0model_change,1thinking_level_change,2session_info,3custom,4session_info,5custom,6session_info,7custom at 7"),
+            ("no such entry", [wants(1, "get_entries", "", ",\"since\":\"nope\""), wants(2, "get_entries", replied_to(1), ",\"since\":null")].to_vec(), "get_entries Entry not found: nope\nget_entries Entry not found: null"),
+        ] {
+            let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move asked)
+            let home = std.r#test.TempDir.with_prefix("serum-reads")?
+            defer { let _ = try home.close() }
+            let heard = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path())])?), std.sys.Stdio.Capture, RpcInput.Once(steps, true), std.sys.Signals.Test, serum.ai.Wire.Held(asked), serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+                assert run_rpc(TalkArgs { no_session: true, no_mcp: true, extension: ["packages/extensions/fixtures/renames.ts"] })? == 0
+                reads_in(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()))?
+            }
+            std.test.assert_eq_str(name, heard, wanted)
+        }
+    }
+}
+
+test "RPC: what can be typed after a slash, and where that is from" {
+    assert source_json("/a/skills/x/SKILL.md", "local", "/a", "/w") == "{\"path\":\"/a/skills/x/SKILL.md\",\"source\":\"auto\",\"scope\":\"user\",\"origin\":\"top-level\",\"baseDir\":\"/a\"}"
+    assert source_json("/w/.serum/prompts/p.md", "local", "/a", "/w") == "{\"path\":\"/w/.serum/prompts/p.md\",\"source\":\"auto\",\"scope\":\"project\",\"origin\":\"top-level\",\"baseDir\":\"/w/.serum\"}"
+    assert source_json("/x/p.md", "extension:e", "/a", "/w") == "{\"path\":\"/x/p.md\",\"source\":\"extension:e\",\"scope\":\"temporary\",\"origin\":\"top-level\"}"
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let temp = std.r#test.TempDir.with_prefix("serum-commands")?
+        defer { let _ = try temp.close() }
+        let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move asked)
+        let fix = std.path.join(temp.path(), "fix.md")
+        std.sys.write_text(fix, "---\ndescription: Fixes it\n---\nFix $$1")?
+        let heard = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", temp.path())])?), std.sys.Stdio.Capture, RpcInput.Once([wants(1, "get_commands", "")].to_vec(), true), std.sys.Signals.Test, serum.ai.Wire.Held(asked), serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+            assert run_rpc(TalkArgs { no_session: true, no_mcp: true, no_skills: true, no_prompt_templates: true, prompt_template: [fix.clone()], extension: ["packages/extensions/fixtures/renames.ts"] })? == 0
+            std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        }
+        let data = (std.json.Value.parse(heard.trim())?.get_view("data") ?? std.json.Value.Null).to_owned()
+        let all = saved_items(data, "commands").map { one => "${saved_text(one, "source")} ${saved_text(one, "name")}: ${saved_text(one, "description")}" }
+        std.test.assert_eq_str("listed", std.text.join(all, ", "), "extension mark: Marks the first prompt, extension back: , extension call: , prompt fix: Fixes it")
+    }
+}
+
+fn a_message(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(text)?
+}
+
+fn ids_after(all: Vec<serum.sessions.Entry>, id: str) -> Vec<str> {
+    if entries_after(all, id) is .Some(rest) { rest.map { one => one.id.clone() } } else { ["none"].to_vec() }
+}
+
+test "RPC: the tree, what follows an entry, and what there is to go back to" {
+    provide { std.sys.Host } {
+        let session = serum.sessions.memory_session("/w", serum.sessions.NewSession {}, [])?
+        let first = session.add_message(a_message(r#"{"role":"user","content":"a"}"#)?)?
+        let second = session.add_message(a_message(r#"{"role":"user","content":[{"type":"text","text":"b"},{"type":"image","data":"","mimeType":"image/png"},{"type":"text","text":"c"}]}"#)?)?
+        session.go_to(.Some(first.clone()))?
+        // One without words is nothing to go back to.
+        let third = session.add_message(a_message(r#"{"role":"user","content":[{"type":"image","data":"","mimeType":"image/png"}]}"#)?)?
+        let _ = session.set_label(second.clone(), .Some("here"))?
+        let all = session.all()
+        assert ids_after(all, first.clone()).slice(0, 2) == [second.clone(), third.clone()].to_vec()
+        assert ids_after(all, all[all.len() - 1].id.clone()).is_empty()
+        assert ids_after(all, "nope") == ["none"].to_vec()
+        let said = fork_messages(session).map { one => std.json.Value.parse(one)? }
+        assert said.map { one => "${saved_text(one, "entryId")} ${saved_text(one, "text")}" } == ["$first a", "$second bc"].to_vec()
+        let tree = std.json.Value.parse("{\"tree\":${tree_json(session.tree())}}")?
+        let root = saved_items(tree, "tree")[0]
+        let after = saved_items(root, "children")
+        assert after.map { one => saved_text((one.get_view("entry") ?? std.json.Value.Null).to_owned(), "id") } == [second, third].to_vec()
+        assert saved_text(after[0], "label") == "here" && saved_text(after[0], "labelTimestamp").contains("T")
+        assert tree_json(serum.sessions.Tree { nodes: [], roots: [] }) == "[]"
+    }
+}
+
+test "RPC: the last reply is one with words, or none when the last one ended without" {
+    let silent = r#"{"role":"assistant","content":[],"stopReason":"#
+    for (rows, wanted) in [
+        ([r#"{"role":"assistant","content":[{"type":"text","text":" x "},{"type":"text","text":"y "}],"stopReason":"stop"}"#, r#"{"role":"user","content":"z"}"#].to_vec(), Option<str>.Some("x y")),
+        ([r#"{"role":"assistant","content":"old","stopReason":"stop"}"#, "$silent\"aborted\"}"].to_vec(), Option<str>.Some("old")),
+        ([r#"{"role":"assistant","content":"old","stopReason":"stop"}"#, "$silent\"stop\"}"].to_vec(), Option<str>.None),
+    ] {
+        assert last_reply_text(rows.map { row => a_message(row)? }) == wanted
+    }
+}
+
+/// What is left to do, with `~` before what only waits, and how many messages the next answer finds.
+fn desk_after(typed: Vec<str>, is_stopped: bool) -> str fails { BadRpc } {
+    let mail = std.sync.Shared.new_mutex<Vec<Typed>>([])
+    defer std.sync.Shared.release_mutex(move mail)
+    let desk = RpcDesk { is_answering: true }
+    for line in typed {
+        let request = rpc_request("{\"type\":${json_string(line)},\"message\":\"m\",\"streamingBehavior\":\"steer\"}")?
+        if request.command == "prompt" { let _ = desk.take_prompt(request, mail) } else { desk.take_typed(request, mail) }
+    }
+    if is_stopped { let _ = desk.take_abort(rpc_request("{\"type\":\"abort\"}")?) }
+    let stopped = desk.settle(mail)
+    let work = desk.work.map { one => "${if one.only_waits { "~" } else { "" }}${one.command}" }
+    "${std.text.join(work, " ")}, ${mail.with_mutex { all => all.len() }} wait, ${stopped.len()} stopped, ${if desk.is_answering { "goes on" } else { "rests" }}"
+}
+
+test "RPC: what came too late for an answer isn't lost" {
+    assert desk_after([], false)? == ", 0 wait, 0 stopped, rests"
+    // A prompt begins the next answer, and that one looks at the others.
+    assert desk_after(["steer", "prompt", "follow_up", "prompt"], false)? == "prompt, 3 wait, 0 stopped, goes on"
+    assert desk_after(["steer", "clear_queue"], false)? == "~steer ~clear_queue, 0 wait, 0 stopped, rests"
+    // Who stops the answer doesn't want another one.
+    assert desk_after(["steer", "prompt"], true)? == "~steer ~prompt, 0 wait, 1 stopped, rests"
+    assert desk_after(["get_state", "steer", "set_session_name"], false)? == "get_state ~steer set_session_name, 0 wait, 0 stopped, rests"
+}
+
+test "what a stop leaves alone ends when the run has to" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Clock.Test, std.sys.Signals.Test } {
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let run = Interrupt.for_token(stop.token())
+        defer { let _ = run.close() catch { std.sys.IoError { .. } => .None } }
+        let calm = run.patient()
+        defer { let _ = calm.close() catch { std.sys.IoError { .. } => .None } }
+        stop.cancel()
+        calm.look()
+        assert !calm.stopped
+        std.sys.Clock.sleep(std.time.nanos(STOP_GRACE_NS - 1))
+        calm.look()
+        assert !calm.stopped
+        std.sys.Clock.sleep(std.time.nanos(1))
+        calm.look()
+        assert calm.stopped
+    } }
+}

@@ -1335,7 +1335,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
     don't, as no answer goes on yet.
   - Different: `input` handlers don't see a prompt that is refused because the answer is being stopped. In pi they do.
   - Different: a message that isn't text is refused in other words.
-  - Not there yet: `pendingMessageCount`, which comes with `get_state`.
+- 2027-01-01 · `packages/serum/rpc_reads.blood`, **looking at the conversation over RPC** (`get_state`, `get_messages`, `get_entries`,
+  `get_tree`, `get_fork_messages`, `get_last_assistant_text`, `get_commands`, `set_session_name`), from pi's
+  `modes/rpc/rpc-mode.ts` and `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 13 conversations: unsaved and
+  saved, before the first prompt, after an answer, while the model answers, during a tool, with messages that wait, with branches
+  and labels, back at the start, after a refusal, and with names. The answers are the same but for what follows. Like in pi, these
+  and the two queue modes don't wait for an answer that goes on.
+  - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
+  - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
+  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
+    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the

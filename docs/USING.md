@@ -846,6 +846,21 @@ made smaller first, and the text then says so.
 `queue_update` lists what waits, each time that changes. `clear_queue` takes it all back and gives you the texts. `abort`
 doesn't: what waits goes out with your next prompt.
 
+look at the conversation whenever you like. these are answered at once, also while an answer goes on:
+
+| `type` | what you get |
+| --- | --- |
+| `get_state` | the model, how much it thinks, whether it's busy, the session's file, ID and name, and how many messages there are and wait |
+| `get_messages` | what the model knows of the conversation |
+| `get_entries` | everything in the session's file. with `"since": "<id>"` only what came after that |
+| `get_tree` | the same as a tree, with its branches and labels |
+| `get_fork_messages` | what you said, with the entries to go back to |
+| `get_last_assistant_text` | the last reply |
+| `get_commands` | what can be typed after a slash: commands of extensions, prompt files and skills, and where each is from |
+
+`set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
+chose it.
+
 when something goes wrong in an extension, that's an event of its own, and the conversation goes on:
 
 ```json
