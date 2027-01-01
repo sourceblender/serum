@@ -223,8 +223,8 @@ See [README.md](README.md) for how to read and update a row.
 | W148 | matched | HTML export handles very long sessions without running out of stack | - | ca/export-html-deep-tree | `serum/export_page_tests.blood` "a conversation deeper than the call stack" |
 | W149 | todo | `/import` copies a JSONL session in and opens it | sessions.md:5 | ca/interactive-mode-import-command, ca/suite/agent-session-runtime | - |
 | W150 | todo | `/share` uploads the session as a Radius artifact when logged in, otherwise as a private GitHub gist | sessions.md:72 | ca/session-share, ca/export-jsonl-share | needs an account; `sessionShareDestination` forces one |
-| W151 | todo | `/bug` builds a report with the transcript included, omitted or summarized, and uploads it or saves a zip | sessions.md:78 | ca/bug-report | upload uses pi.dev and needs no login |
-| W152 | todo | Bug reports redact credentials, URL passwords and secret query parameters | sessions.md:78 | ca/bug-report | - |
+| W151 | different | `/bug` builds a report with the transcript included, omitted or summarized, and uploads it or saves a zip | sessions.md:78 | ca/bug-report | serum/bug_report_tests. Only the zip file |
+| W152 | matched | Bug reports redact credentials, URL passwords and secret query parameters | sessions.md:78 | ca/bug-report | As C136: serum/redaction_tests |
 | W153 | matched | `/copy` works after an aborted or failed response by using the last one with text | - | ca/suite/regressions/12119-copy-after-abort-or-error | `reply_copy_tests` "copy skips empty interrupted replies and joins only assistant text", as in T18 |
 
 ## Session storage

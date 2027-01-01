@@ -1,0 +1,253 @@
+/// `/bug`: a zip file with what helps to find a fault in Serum (pi `core/bug-report.ts` and
+/// `modes/interactive/bug-report.ts`, adapted from pi-blood's `bug.blood`, see NOTICE).
+///
+/// Pi can send it to its developers. Serum sends the file nowhere: the user passes it on. Only a summary, if they want one,
+/// takes the conversation to the model.
+namespace serum
+
+const BUG_STOPPED: str = "Bug report cancelled"
+const YES_TRANSCRIPT: str = "Yes, include the transcript"
+const YES_SUMMARY: str = "Yes, generate a summary"
+const EXPORT_ZIP: str = "Export as Zip"
+
+const BUG_INTRO: str = "Report a bug\n\nThis makes a zip file in the current folder. Serum sends it to nobody: you choose who gets it. It has your Serum version, operating system, the current model and provider (without API keys), settings, warnings, and which replies failed.\n\nWhat went wrong? (optional)"
+const TRANSCRIPT_NOTE: str = "The transcript contains your messages, model output, tool calls and their results, including file contents and command output read during this session.\n\nWithout it the report leaves out error messages too, since they can quote the conversation."
+
+const BUG_SYSTEM: str = "You are helping a user file a bug report about Serum, the coding agent they are talking to. You will be shown the conversation transcript. Write a report for the Serum developers describing what the user was doing and what went wrong.\n\nDo NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the report."
+const BUG_TASK: str = "Write the bug report in Markdown with these sections:\n\n## What the user was doing\nOne short paragraph.\n\n## What went wrong\nConcrete description of the failure: wrong output, errors, hangs, tool failures, unexpected behavior. Quote error messages and tool output verbatim where they exist.\n\n## Steps to reproduce\nNumbered list, as specific as the transcript allows.\n\n## Relevant details\nTool calls involved, files touched, model behavior, anything else that helps a developer reproduce or locate the problem.\n\nDo not include file contents, secrets, or credentials from the transcript; refer to files by path only. Keep the report factual and concise."
+
+/// The entry that says in the session that there was a report.
+const BUG_ENTRY: str = "serum.bug-report"
+
+struct BugReport {
+    id: str,
+    at_ms: i64,
+    /// What the user wrote.
+    said: str = "",
+    with_transcript: bool = false,
+    summary: str = "",
+}
+
+/// Asks what goes into a report and writes it. `hint` is what was typed after `/bug`. Gives what to say, and whether there
+/// is a report.
+fn Talk.report_bug(mut t: Talk, hint: str, mut interrupt: Interrupt) -> (bool, str) needs { Inquiry, serum.extensions.Engine, Models, serum.ai.Wire, Show, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let .Line(typed) = Inquiry.ask(.Lines { title: BUG_INTRO.clone(), text: hint.clone() }, false, mut interrupt) else { return (false, BUG_STOPPED) }
+    let said = typed.replace("\r\n", "\n").replace("\r", "\n").trim().clone()
+    let .Some(transcript) = choose_one("Include the session transcript?\n\n$TRANSCRIPT_NOTE", [YES_TRANSCRIPT, "No"], mut interrupt) else { return (false, BUG_STOPPED) }
+    let (writer, sums_up) = (if t.model.name.is_empty() { t.model.id.clone() } else { t.model.name.clone() }, false)
+    if transcript == 1 && t.lacks_model.is_none() && !t.record.session.context().messages.is_empty() {
+        let about = "Attach a summary written by $writer instead?\n\nFor that the conversation is sent to ${t.model.provider}, with your credentials and tokens. Only the generated summary goes into the zip file."
+        let .Some(choice) = choose_one(about, [YES_SUMMARY, "No"], mut interrupt) else { return (false, BUG_STOPPED) }
+        sums_up = choice == 0
+    }
+    let about = "Bug report\n\nDescription: ${if said.is_empty() { "none" } else { said.clone() }}\nTranscript: ${if transcript == 0 { "included" } else { "not included" }}\nSummary: ${if sums_up { "written by $writer, for which the conversation is sent to ${t.model.provider}" } else { "none" }}"
+    if choose_one(about, [EXPORT_ZIP, "Cancel"], mut interrupt) != .Some(0) { return (false, BUG_STOPPED) }
+    let report = BugReport { id: (std.Uuid.v7() ?? std.Uuid.nil()).text(), at_ms: serum.agent.now_ms(), said, with_transcript: transcript == 0 }
+    if sums_up {
+        report.summary = t.sum_up_bug(report.said, mut interrupt) catch {
+            NoSummary { stopped: true, .. } => return (false, "$BUG_STOPPED. The conversation may have been sent to ${t.model.provider} already."),
+            NoSummary { message, .. } => return (false, "Failed to write bug report summary: $message\nThe conversation may have been sent to ${t.model.provider} already."),
+        }
+    }
+    let path = std.path.join(t.place.cwd, "serum-bug-report-${report.id}.zip")
+    let archive = try t.bug_archive(report)
+    let .Ok(bytes) = archive else { return (false, "Failed to write bug report: it doesn't fit in a zip file") }
+    write_private(path, bytes) catch { std.sys.IoError { .. } => return (false, "Failed to write bug report: can't write $path") }
+    clear_crashes(t.agent)
+    let entry = Obj {}
+    entry.set("id", json_string(report.id))
+    entry.set("createdAt", json_string(serum.sessions.iso_time(report.at_ms)))
+    entry.set("hint", some_text(report.said))
+    entry.set("sessionIncluded", "${report.with_transcript}")
+    entry.set("summaryIncluded", "${!report.summary.is_empty()}")
+    entry.set("delivery", json_string("zip"))
+    entry.set("path", json_string(path))
+    let _ = try t.record.session.add_custom(BUG_ENTRY, .Some(parsed(entry.text())))
+    let sent = if sums_up { "The conversation was sent to ${t.model.provider} for the summary. The zip file was sent to nobody." } else { "Nothing was sent." }
+    (true, "Bug report exported to: $path\nReport ID: ${report.id}\n$sent Look at what's in it before you pass it on.")
+}
+
+/// Lets the model describe the fault from the end of the conversation, as much of it as fits.
+fn Talk.sum_up_bug(mut t: Talk, said: str, mut interrupt: Interrupt) -> str needs { serum.extensions.Engine, Models, serum.ai.Wire, Show, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoSummary } {
+    let keys = std.sync.Shared.new_mutex(t.said_keys.clone())
+    defer {
+        t.said_keys = keys.with_mutex { said => said.clone() }
+        std.sync.Shared.release_mutex(move keys)
+    }
+    provide { serum.ai.Wire.Patient(t.shortening.settings.patience, interrupt.run.share()), Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Routed(t.extensions, t.shortening.settings.patience, t.config, keys) } {
+        let how = t.shortening.routed(mut t.record, mut interrupt)?
+        how.system = BUG_SYSTEM
+        let limit = input_limit(how.model) ?? 0
+        let prompt = bug_prompt(t.record.session.context().messages, said, (if limit > 0 { limit } else { USUAL_CONTEXT }) / 10 * 6)
+        let (text, _) = how.ask(prompt, "Bug report summary", .None, mut t.record, mut interrupt)?
+        if text.trim().is_empty() { fail NoSummary { message: "Bug report summary was empty" } }
+        text.trim().clone()
+    }
+}
+
+/// What the model is asked, with the last messages that are `most` tokens together, or else the last one.
+fn bug_prompt(messages: Vec<std.json.Value>, said: str, most: u64) -> str {
+    let (from, tokens) = (messages.len(), 0u64)
+    while from > 0 {
+        tokens += serum.sessions.message_tokens(messages[from - 1])
+        if from < messages.len() && tokens > most { break }
+        from -= 1
+    }
+    let parts: Vec<str> = []
+    if from > 0 { parts.push("Note: only the last ${messages.len() - from} of ${messages.len()} messages are shown.") }
+    parts.push("<conversation>\n${conversation_text(model_messages(messages.slice(from, messages.len())))}\n</conversation>")
+    if !said.is_empty() { parts.push("<user-report>\n$said\n</user-report>") }
+    parts.push(BUG_TASK.clone())
+    std.text.join(parts, "\n\n")
+}
+
+fn Talk.bug_archive(t: Talk, report: BugReport) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { zip.Error } {
+    let out = zip.Archive.new()
+    for (name, text) in t.bug_files(report) { out.put(name, std.bytes.of_str(text), .Deflated)? }
+    out.to_bytes()
+}
+
+fn Talk.bug_files(t: Talk, report: BugReport) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = [("report.json", pretty(t.about_bug(report))), ("diagnostics.json", pretty(bug_diagnostics(t.record.session, read_crashes(t.agent), report.with_transcript)))]
+    if report.with_transcript { out.push(("session.jsonl", t.record.session.branch_lines(report.at_ms))) }
+    if !report.summary.is_empty() { out.push(("summary.md", "${report.summary}\n")) }
+    out
+}
+
+fn pretty(text: str) -> str { "${std.json.format_pretty(text) ?? text.clone()}\n" }
+
+fn some_text(text: str) -> str { if text.is_empty() { "null" } else { json_string(text) } }
+
+fn Talk.about_bug(t: Talk, report: BugReport) -> str needs { std.sys.Env, std.sys.Fs } {
+    let out = Obj {}
+    out.set("schemaVersion", "1")
+    out.set("id", json_string(report.id))
+    out.set("createdAt", json_string(serum.sessions.iso_time(report.at_ms)))
+    out.set("hint", some_text(report.said))
+    out.set("environment", bug_environment())
+    let session = Obj {}
+    session.set("id", json_string(t.record.session.id))
+    session.set("included", "${report.with_transcript}")
+    session.set("summaryIncluded", "${!report.summary.is_empty()}")
+    session.set("messageCount", "${t.record.session.context().messages.len()}")
+    if report.with_transcript { session.set("cwd", json_string(t.place.cwd)) }
+    out.set("session", session.text())
+    let model = Obj {}
+    model.set("provider", json_string(t.model.provider))
+    model.set("id", json_string(t.model.id))
+    model.set("name", json_string(t.model.name))
+    model.set("api", json_string(t.model.api))
+    model.set("baseUrl", json_string(redacted_address(t.model.base_url)))
+    model.set("contextWindow", if t.model.context_window is .Some(tokens) { "$tokens" } else { "null" })
+    model.set("maxTokens", if t.model.max_tokens is .Some(tokens) { "$tokens" } else { "null" })
+    // Only what they're called.
+    model.set("headerNames", json_array(t.model.headers.map { one => json_string(one.0) }))
+    out.set("model", if t.lacks_model.is_some() { "null" } else { model.text() })
+    out.set("thinkingLevel", json_string(t.level_name()))
+    out.set("extensions", "${t.extensions.are_there()}")
+    out.set("extensionCommands", json_array(t.extensions.command_names.map { name => json_string(name) }))
+    out.set("extensionTools", json_array(t.extension_tools.map { tool => json_string(tool.name) }))
+    out.set("warnings", json_array(t.warnings.map { warning => json_string(warning) }))
+    let settings = Obj {}
+    settings.set("global", redacted(written_settings(std.path.join(t.agent, "settings.json"))))
+    settings.set("project", if t.trusted { redacted(written_settings(std.path.join(t.place.cwd, ".serum/settings.json"))) } else { "null" })
+    out.set("settings", settings.text())
+    out.text()
+}
+
+fn written_settings(path: str) -> std.json.Value needs { std.sys.Fs } {
+    std.json.Value.parse(std.sys.Fs.read_text(path) ?? "null") ?? std.json.Value.Null
+}
+
+fn bug_environment() -> str needs { std.sys.Env } {
+    let out = Obj {}
+    out.set("version", json_string(VERSION))
+    out.set("platform", json_string(if std.os.target() == .MacOs { "macos" } else { "linux" }))
+    out.set("arch", if std.os.uname_arch() is .Some(arch) { json_string(if arch == .Aarch64 { "aarch64" } else { "x86_64" }) } else { "null" })
+    let shell = std.sys.Env.var("SHELL") ?? ""
+    out.set("shell", some_text(std.path.file_name(shell) ?? ""))
+    let screen = Obj {}
+    for (key, name) in [("term", "TERM"), ("program", "TERM_PROGRAM"), ("programVersion", "TERM_PROGRAM_VERSION"), ("colorterm", "COLORTERM")] { screen.set(key, some_text(std.sys.Env.var(name) ?? "")) }
+    screen.set("tmux", "${has_var("TMUX")}")
+    screen.set("ssh", "${has_var("SSH_CONNECTION") || has_var("SSH_CLIENT") || has_var("SSH_TTY")}")
+    screen.set("ci", "${has_var("CI")}")
+    out.set("terminal", screen.text())
+    // Their values stay here.
+    let names = std.sys.Env.vars().map({ one => one.0.clone() }).filter { name => name.starts_with("SERUM_") }
+    names.sort()
+    out.set("serumEnvironmentVariables", json_array(names.map { name => json_string(name) }))
+    out.text()
+}
+
+/// What a provider or a program wrote itself. It can quote a message, or a key.
+const ERROR_WORDS: [str; 2] = ["rawStopReason", "errorMessage"]
+
+/// The replies that failed, without what was said, and the crashes. The words of the errors only go `with_words`.
+fn bug_diagnostics(session: serum.sessions.Session, crashes: Vec<std.json.Value>, with_words: bool) -> str {
+    let (replies, failed): (u64, Vec<str>) = (0, [])
+    for entry in session.all() {
+        let .Some(message) = saved_field(entry.value, "message") else { continue }
+        if entry.kind != "message" || saved_text(message, "role") != "assistant" { continue }
+        replies += 1
+        let (stop, error, notes) = (saved_text(message, "stopReason"), saved_text(message, "errorMessage"), saved_items(message, "diagnostics"))
+        if stop != "error" && stop != "aborted" && error.is_empty() && notes.is_empty() { continue }
+        let one = Obj {}
+        one.set("entryId", json_string(entry.id))
+        one.set("timestamp", json_string(entry.timestamp))
+        let keys: Vec<str> = ["provider", "model", "api", "stopReason"]
+        if with_words { for key in ERROR_WORDS { keys.push(key.clone()) } }
+        for key in keys {
+            if serum.ai.field_text(message, key) is .Some(text) { one.set(key, json_string(text)) }
+        }
+        if with_words { one.set("diagnostics", json_array(notes.map { note => note.encode() })) }
+        failed.push(one.text())
+    }
+    let out = Obj {}
+    out.set("schemaVersion", "1")
+    out.set("errorMessagesIncluded", "$with_words")
+    out.set("sessionId", json_string(session.id))
+    out.set("entryCount", "${session.all().len()}")
+    out.set("assistantMessageCount", "$replies")
+    out.set("assistant", json_array(failed))
+    out.set("crashes", json_array(crashes.map { one => crash_to_pass_on(one, with_words).encode() }))
+    out.text()
+}
+
+/// The crash may be of another conversation, in another folder.
+fn crash_to_pass_on(crash: std.json.Value, with_words: bool) -> std.json.Value {
+    let out = serum.mcp.with_member(crash, "notified", .None)
+    if !with_words { for key in ["message", "stack", "sessionFile", "cwd"] { out = serum.mcp.with_member(out, key, .None) } }
+    out
+}
+
+/// Writes a new file that only its owner can read.
+fn write_private(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 0o600)?
+    let written: std.Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close_quiet(move fd)
+    written?
+}
+
+// ---------------------------------------------------------------------------
+// When to suggest it
+// ---------------------------------------------------------------------------
+
+const BUG_HINT: str = "If this looks like a Serum bug, /bug makes a report of it."
+
+/// Once in each conversation, after such a reply.
+fn ChatScreen.suggest_bug(mut s: ChatScreen) {
+    let rows = s.transcript.rows.len()
+    if s.bug_suggested || rows == 0 { return }
+    if s.transcript.rows[rows - 1] is .Message(.Assistant(reply)) && may_be_bug(reply) {
+        s.bug_suggested = true
+        s.transcript.rows.push(TranscriptRow.Note(BUG_HINT))
+    }
+}
+
+/// Whether a reply failed in a way that may be Serum's fault: not one that may pass, and not because somebody stopped it.
+fn may_be_bug(reply: serum.ai.AssistantMessage) -> bool {
+    if reply.stop_reason != serum.ai.StopReason.Error || serum.ai.is_retryable(reply) { return false }
+    let words = " ${std.text.lower(reply.error_message ?? "")} "
+    for mark in [".", ",", ":", ";", "(", ")", "\"", "'", "\n", "!"] { words = words.replace(mark, " ") }
+    !["abort", "aborted", "cancel", "canceled", "cancelled"].to_vec().any { word => words.contains(" $word ") }
+}
