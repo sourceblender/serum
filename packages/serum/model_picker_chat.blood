@@ -1,0 +1,148 @@
+namespace serum
+
+// Resolve the address and credentials on the worker, never in the view.
+struct ModelSnapshot {
+    models: Vec<serum.ai.Model> = [],
+    failures: Vec<str> = [],
+}
+
+fn model_snapshot(config: LiteLLMConfig, refresh: Refresh) -> ModelSnapshot needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let result = ModelSnapshot {}
+    for catalog in load_catalogs(config, refresh) {
+        result.models.append_cloned(catalog.models)
+        if catalog.failure.is_some() { result.failures.push(catalog.provider.clone()) }
+    }
+    result
+}
+
+fn ModelSnapshot.note(s: ModelSnapshot) -> str {
+    if s.failures.is_empty() { return "" }
+    "Could not refresh ${std.text.join(s.failures, ", ")}. Showing cached models."
+}
+
+fn ModelSnapshot.entries(s: ModelSnapshot, scope: Vec<ScopedModel>) -> Vec<ModelEntry> {
+    let rows = s.models.map { m => model_entry(m) }
+    for item in scope {
+        let m = item.model
+        if !rows.any({ row => row.provider == m.provider && row.id == m.id }) { rows.push(model_entry(m)) }
+    }
+    rows
+}
+
+fn ModelSnapshot.exact(s: ModelSnapshot, scope: Vec<ScopedModel>, name: str) -> Option<RunModel> {
+    if name.is_empty() { return .None }
+    let candidates: Vec<RunModel> = []
+    if scope.is_empty() {
+        for m in s.models { candidates.push(RunModel { model: m.clone(), config: LiteLLMConfig {} }) }
+    } else {
+        for item in scope { candidates.push(RunModel { model: item.model.clone(), config: LiteLLMConfig {} }) }
+    }
+    let found = model_from_choices(candidates, name) catch { NoSuchModel { .. } => return .None }
+    .Some(found)
+}
+
+fn Settings.save_default(s: Settings, mut scope: Vec<ScopedModel>, model: serum.ai.Model) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let extend = !scope.is_empty() && !scope.any({ item => item.model.provider == model.provider && item.model.id == model.id })
+    if extend { scope.push(ScopedModel { model: model.clone() }) }
+    let .Some(path) = s.file.clone() else { return .Some("there is no home folder") }
+    let file = serum.mcp.JsonFile { path, what: "the settings", is_secret: false }
+    let reference = "${model.provider}/${model.id}"
+    // Read the latest patterns under the lock so a save retains concurrent edits.
+    file.migrate({ old =>
+        let pair = Obj {}
+        pair.set("defaultProvider", json_string(model.provider))
+        pair.set("defaultModel", json_string(model.id))
+        if extend {
+            let look = SettingsLook {}
+            let names = look.names(old, "enabledModels", "model names") ?? []
+            if !names.is_empty() && !names.any({ name => std.text.lower(name) == std.text.lower(reference) }) {
+                names.push(reference.clone())
+                pair.set("enabledModels", json_array(names.map { name => json_string(name) }))
+            }
+        }
+        .Some(merged(old, object_in(pair.text())))
+    }) catch { serum.mcp.LoginTrouble { why } => return .Some(why) }
+    .None
+}
+
+fn Talk.choose_entry(mut t: Talk, model: serum.ai.Model, level: str, save: bool, mut interrupt: Interrupt) -> ChatEvent needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, std.sys.Env } {
+    let config = with_providers(t.base_config, t.extensions)
+    let choice = reach(model, config, level, models_file_of(config))
+    interrupt.look()
+    if interrupt.stopped { return .ModelFailed("Model selection cancelled") }
+    t.change_model(choice, mut interrupt) catch { serum.sessions.SessionError { message } => return .ModelFailed(message) }
+    let notice = if save {
+        if read_settings().save_default(mut t.scope, model) is .Some(why) { "Model changed for this session. Could not save default: $why" }
+        else { "Default model: ${model.provider}/${model.id}" }
+    } else { "Model: ${model.provider}/${model.id}" }
+    .ModelChosen { provider: t.model.provider.clone(), id: t.model.id.clone(), notice }
+}
+
+fn model_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
+    let panel = std.mem.replace(mut screen.model_panel, .None)
+    let .Some(picker) = move panel else { return .None }
+    let action = picker.edit(screen.bindings, event, input)
+    if action is .Stay {
+        screen.model_panel = .Some(move picker)
+        return .Redraw
+    }
+    cancel_chat(active)
+    release_chat(active)
+    screen.notice = ""
+    if action is .Pick { entry, save } {
+        if start_chat_command(.PickModel { provider: entry.provider.clone(), id: entry.id.clone(), save }, prompts, active) {
+            screen.editing = false
+            screen.notice = "Choosing model…"
+        }
+    }
+    .Redraw
+}
+
+fn Talk.open_models(mut t: Talk, name: str, mut snapshot: ModelSnapshot, mut interrupt: Interrupt, cancel: std.tasks.CancelSource, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker) -> ChatEvent needs { Models, serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, std.sys.Env, serum.ai.Fetch, terminal.TermWakeSys } {
+    let cached = model_snapshot(with_providers(t.base_config, t.extensions), .Never)
+    snapshot = cached.clone()
+    if cached.exact(t.scope, name) is .Some(found) {
+        return t.choose_entry(found.model, found.thinking, false, mut interrupt)
+    }
+    let current = "${t.model.provider}/${t.model.id}"
+    let saved = if read_settings().start_model is .Some(m) { "${m.provider}/${m.id}" } else { "" }
+    let scope = t.scope.map { item => "${item.model.provider}/${item.model.id}" }
+    let show_now = name.is_empty() || !scope.is_empty()
+    if show_now {
+        send_chat_event(.ModelList { entries: cached.entries(t.scope), scope: scope.clone(), current: current.clone(), saved: saved.clone(), query: name.clone(), refreshing: true, status: "Refreshing model catalogs…" }, output, waker)
+    }
+    let (fresh, timed_out) = scope {
+        let done = std.tasks.CancelSource.new()
+        defer done.close()
+        let timer = fork {
+            let source = cancel.share()
+            defer source.close()
+            let late = !done.token().wait_timeout(15_000_000_000)
+            if late { source.cancel() }
+            late
+        }
+        let failed = Models.find(ModelSearch { turn: t.extensions.model_turn() }, interrupt.token())
+        let fresh = provide { serum.ai.Fetch.Until(interrupt.token()) } {
+            model_snapshot(with_providers(t.base_config, t.extensions), if is_offline() || cancel.is_cancelled() { Refresh.Never } else { Refresh.WhenOld })
+        }
+        done.cancel()
+        for (provider, _) in failed { if !fresh.failures.contains(provider) { fresh.failures.push(provider.clone()) } }
+        (fresh, timer.join_ok())
+    }
+    if timed_out {
+        let status = "Model refresh timed out. Showing cached models."
+        if show_now { return .ModelsUpdated { entries: cached.entries(t.scope), status } }
+        return .ModelList { entries: cached.entries(t.scope), scope, current, saved, query: name.clone(), refreshing: false, status }
+    }
+    interrupt.look()
+    if interrupt.stopped {
+        if show_now { return .ModelsUpdated { entries: cached.entries(t.scope), status: "Refresh cancelled" } }
+        return .ModelFailed("Model selection cancelled")
+    }
+    snapshot = fresh.clone()
+    if show_now { return .ModelsUpdated { entries: fresh.entries(t.scope), status: fresh.note() } }
+    if fresh.exact(t.scope, name) is .Some(found) {
+        return t.choose_entry(found.model, found.thinking, false, mut interrupt)
+    }
+    .ModelList { entries: fresh.entries(t.scope), scope, current, saved, query: name.clone(), refreshing: false, status: fresh.note() }
+}
