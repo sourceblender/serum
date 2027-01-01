@@ -139,7 +139,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   prompt-cache, `sanitizeSurrogates`, context clamping, OpenRouter extras, opaque reasoning replay.
 - 2026-12-31 — `serum`: env → `Config` service; `serum run` forks the loop and prints its events
   as they arrive, in both modes (thinking on stderr).
-- 2026-12-31 — `serum` JSONL: no `session`/`agent_settled` events; no `durationMs`/`thinkingLevel`;
+- 2026-12-31 — `serum` JSONL: no `session`/`agent_settled` events; no `durationMs`/`thinkingLevel` (both there since);
   `totalFromProvider` only post-usage-chunk. Diff harness masks these classes.
   *(Superseded by the 2026-12-31 live-demo entries below for `session`/`agent_settled` and the
   system message event pair.)*
@@ -1168,11 +1168,27 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: what `publish` is to keep is written when the search is over, because the login can change until then. `publish`
     says yes before that. When writing fails, it's in `errors`, and a search that is stopped keeps nothing.
   - Not there yet: `/model` doesn't start a search. `getDefaultModelId` is still refused.
+- 2027-01-01 · `addNative` and `tokenOf` in `packages/extensions/runtime.blood`, `over_whole` in
+  `packages/serum/extension_providers.blood`, and `their_word` in `packages/serum/brought_logins.blood`: **complete providers**
+  (`registerProvider(provider)`, `createProvider`, `envApiKeyAuth`), from pi's `core/provider-composer.ts`, `ai/src/models.ts` and
+  `ai/src/auth/`. `whole_providers.ts` ran in real pi 1.12.0 and here in 24 situations, with the same variables and files. Keys, addresses, headers,
+  variables and the lists of models were the same, but for what follows.
+  - Different: when one provider fails to say whether it has a key, only that one isn't available. In pi none of them is.
+  - Different: one without any way to sign in is refused, and what had its name stays. pi takes it, says nothing, and can't use it.
+  - Different: a model without a key can't be chosen at the start. pi starts, and says so at the first prompt.
+  - Different: Serum says when a saved login is for a provider that has no sign-in. pi is silent.
+  - Different: one that hasn't said within 15 seconds whether it has a key counts as not having one.
+  - Different: the gateway's name, `litellm`, is refused, as everywhere.
+  - Different: a model in use that the provider doesn't list any more loses the headers of its own. pi keeps them.
+  - A key, like a request, is only asked of the registration that it's for.
+  - Not there yet: `auth.apiKey.login`, so `/login` asks for a key in the usual way; `getDefaultModelId`; `fetchDeferred`.
+  - Different: a key that the provider's code finds, or makes of a login, is thrown away when another provider took the name meanwhile,
+    or none has it any more. pi sends it. A login that was renewed is saved all the same, since it belongs to the name.
 - 2027-01-01 · `packages/serum/extension_providers.blood`, and `registerProvider` and `unregisterProvider` in
   `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
   `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
   before and after a change went to the same places with the same keys and headers.
-  - Not there yet: a complete `Provider`, `images` and `classifiers`. Serum says so and changes nothing.
+  - Complete providers, and `images` and `classifiers`, have entries of their own above and below.
   - Different: `apiKey: ""` is no key, as in `models.json`. pi sends such requests without one.
   - Different: a provider that loses its key stops being available at once. pi offers its models until it next looks.
   - Different: `getAll()` leaves out the built-in providers without a key. Those of `models.json` and extensions are in it.
@@ -1370,7 +1386,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   and the two queue modes don't wait for an answer that goes on.
   - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
   - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
-  - Not there yet: a reply has no `durationMs`.
+  - 2027-01-01: a reply has its `durationMs`, in all modes and in the session's file. `ReplyTimer` in `packages/serum/run.blood` measures
+    it as `AssistantMessageEventStream` in pi's `utils/event-stream.ts` does. One that an extension took from elsewhere, and that began
+    before it was asked for, has none.
 - 2027-01-01 · `packages/serum/rpc.blood` (`rpc_compact`, `change_setting`) and `Talk.lend` in `packages/serum/queued.blood`,
   **`compact`, `set_auto_compaction`, `set_auto_retry` and `abort_retry` over RPC**, from pi's `modes/rpc/rpc-mode.ts` and
   `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 19 cases: with and without words of the client's own, twice,
@@ -1381,8 +1399,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `enabled` has to be true or false. Pi saves whatever it gets.
   - Different: when a second `compact` stops the first, the first one's reply comes before the second begins. In pi it comes after.
   - Different: the reply to `abort_retry` comes before `auto_retry_end`, not after. The wait is over within 50 ms.
-  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
-    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
+  - Not there yet: while Serum sums up the conversation, or waits before it asks again, a request is answered when that's over, so
+    `isCompacting` is always `false`. In pi it's answered at once.
 - 2027-01-01 · `packages/serum/rpc_bash.blood`, `packages/serum/tools/user_shell.blood` and `user_bash` in
   `packages/extensions/runtime.blood`, **shell commands of the user** (`bash` and `abort_bash` over RPC, and the event `user_bash`), from
   pi's `core/bash-executor.ts`, `core/agent-session.ts`, `core/extensions/runner.ts`, `utils/ansi.ts`, `utils/shell.ts` and
@@ -1596,6 +1614,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T148. Serum routes OSC 8 clicks through its existing web launcher, which accepts
   HTTP and HTTPS only. Pi passes the target to the platform opener. Extension results may
   contain untrusted text, so a link in them cannot launch a local file or custom protocol.
+- 2027-01-01 · `packages/serum/chat_theme.blood` and `chat_rows.blood`, **Markdown and themes in the chat**, from pi's
+  `modes/interactive/theme/theme-controller.ts`, `getMarkdownTheme` in `theme.ts`, and `components/{assistant-message,user-message,
+  tool-execution}.ts` at `65caf26a5a`. It asks with OSC 10, 11 and 4, and again when the terminal says that it turned light or dark.
+  - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
+  - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
+    each time, where pi draws only its changed blocks.
+  - Not there yet: the theme in `/settings`, `/reload` and changes to a theme file, themes of packages and of the `themes` setting,
+    Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.
 - 2027-01-01 · `packages/serum/command_line.blood`, `run.blood`, `terminal_chat.blood`: **one command, as in pi**, from pi's
   `cli/args.ts`, `main.ts`, `cli/initial-message.ts` and `cli/file-processor.ts` at `65caf26a5a`. Plain `serum` is the chat,
   messages and `@files` follow it, and `-p`, a pipe or `--mode json` answer without one. `chat`, `run`, `rpc` and

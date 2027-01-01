@@ -13,7 +13,7 @@ export default function (pi: any) {
 	pi.on("before_agent_start", ({ prompt }: any) => { isHeard ||= prompt.endsWith(" heard"); });
 	const streamSimple = (model: any, context: any, options: any) => {
 		const stream = createAssistantMessageEventStream();
-		const out = { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, stopReason: "stop", timestamp: 1,
+		const out = { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, stopReason: "stop", timestamp: Date.now(),
 			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } as unknown as AssistantMessage;
 		const last = context.messages.at(-1), users = context.messages.filter((one: any) => one.role === "user");
 		const words = users.at(-1).content, prompt = (typeof words === "string" ? words : words[0].text).split(" ")[0];
