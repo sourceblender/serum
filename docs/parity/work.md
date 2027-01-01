@@ -168,11 +168,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W111 | todo | Messages sent while the agent works can be queued as steering (delivered after the current tool calls) or follow-up (delivered when the agent would stop) | extensions.md:1651 | ca/suite/agent-session-queue, agent/agent, ca/agent-session-concurrent | Steering between tool calls and follow-ups at the end: `extension_events_tests "extensions: each message they send arrives when pi delivers it"`, `rpc_beside_tests`. RPC has `streamingBehavior`, not yet the `steer` and `follow_up` commands |
+| W111 | matched | Messages sent while the agent works can be queued as steering (delivered after the current tool calls) or follow-up (delivered when the agent would stop) | extensions.md:1651 | ca/suite/agent-session-queue, agent/agent, ca/agent-session-concurrent | Pi 1.12.0 and Serum side by side in 27 conversations: the model is asked the same in each. serum/queued_tests. Over RPC; the keys for it in the chat are C18 and C19 |
 | W112 | matched | Steering and follow-up queues each deliver one message at a time by default, or all at once | - | agent/agent, ca/suite/agent-session-queue | "messages that wait go one by one, or all at once"; by `steeringMode` and `followUpMode` |
 | W113 | todo | Queued messages can be listed and cleared, and clearing returns their text | - | ca/suite/agent-session-queue, agent/agent | - |
-| W114 | todo | Queued messages keep their attached images | - | ca/agent-session-queued-images | RPC prompts take text only so far |
-| W115 | todo | A prompt template or skill command queued during a run is expanded; an extension command cannot be queued | - | ca/suite/agent-session-queue, ca/suite/agent-session-prompt | Templates and skills are filled in: `rpc_beside_tests "RPC: templates and skills are filled in, also in the queue, and a refused request isn't answered twice"`. The refusal belongs to the missing `steer` and `follow_up` commands |
+| W114 | todo | Queued messages keep their attached images | - | ca/agent-session-queued-images | - |
+| W115 | todo | A prompt template or skill command queued during a run is expanded; an extension command cannot be queued | - | ca/suite/agent-session-queue, ca/suite/agent-session-prompt | - |
 | W116 | todo | A slash command that an extension queues as a follow-up is sent as plain text, not run | - | ca/suite/regressions/2023-queued-slash-command-followup | - |
 | W117 | todo | Messages queued during automatic compaction are delivered after it | - | ca/agent-session-auto-compaction-queue, ca/suite/agent-session-compaction | - |
 | W118 | todo | A prompt sent while manual compaction runs is rejected | - | ca/suite/regressions/7150-rpc-prompt-during-compaction, ca/suite/agent-session-prompt | - |

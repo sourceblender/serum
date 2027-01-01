@@ -1,0 +1,140 @@
+// Search selection and reveal follow pi-blood screen_search.blood at 29ad5c4.
+namespace serum
+
+struct TranscriptSearch {
+    open: bool = false,
+    field: tui.TextInputState = tui.TextInputState.single_line(),
+    index: serum.find.Index = serum.find.Index {},
+    selected: u64 = 0,
+    reveal: bool = false,
+    buttons: u64 = 0,
+}
+
+fn TranscriptSearch.step(mut x: TranscriptSearch, previous: bool) {
+    let n = x.index.matches.len()
+    if n == 0 { return }
+    x.selected = (x.selected + if previous { n - 1 } else { 1 }) % n
+    x.reveal = true
+}
+
+fn ChatScreen.search_event(mut s: ChatScreen, event: terminal.Event, input: [u8]) -> bool {
+    if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return false }
+    if s.bindings.matches("tui.altScreen.search", event) || (s.finder.open && s.bindings.matches("tui.altScreen.searchClose", event)) {
+        s.finder = TranscriptSearch { open: !s.finder.open }
+        return true
+    }
+    if !s.finder.open { return false }
+    if event is .Mouse { kind, button, col, row, .. } {
+        let x = col.to_u64()
+        let start = s.finder.buttons
+        if kind != terminal.MOUSE_PRESS || button != 0 || row != 1 || start == 0 || (x != start && x != start + 2) { return false }
+        s.finder.step(x == start)
+        return true
+    }
+    if event is .Paste { span } {
+        paste_lines(mut s.finder.field, span.off.to_u64(), span.len.to_u64(), input)
+        return true
+    }
+    let terminal.Event.Key { code, mods, kind } = event else { return false }
+    if s.bindings.matches("tui.altScreen.searchNext", event) { s.finder.step(false) }
+    else if s.bindings.matches("tui.altScreen.searchPrevious", event) { s.finder.step(true) }
+    else if s.bindings.matches("tui.altScreen.pageUp", event) || s.bindings.matches("tui.altScreen.pageDown", event) {
+        if s.menu.items.is_empty() { let _ = s.page_key(event) }
+    }
+    else { let _ = s.finder.field.handle_key(tui.KeyEvent { code, mods, kind }) }
+    true
+}
+
+fn TranscriptSearch.refresh(mut x: TranscriptSearch, lines: Vec<str>, top: u64, height: u64) -> u64 {
+    let query = x.field.text()
+    let edited = query != x.index.query
+    let prior = if x.selected < x.index.matches.len() { x.index.matches[x.selected].segments[0].row } else { top }
+    let key = if !edited && x.selected < x.index.matches.len() { serum.find.match_key(x.index.matches[x.selected]) } else { "" }
+    if x.index.search(lines, query) {
+        let n = x.index.matches.len()
+        if edited {
+            x.selected = 0
+            for i in 0..n {
+                if x.index.matches[i].segments[0].row >= prior { x.selected = i; break }
+            }
+            x.reveal = true
+        } else {
+            if x.selected >= n { x.selected = if n == 0 { 0 } else { n - 1 } }
+            for i in 0..n {
+                if serum.find.match_key(x.index.matches[i]) == key { x.selected = i; break }
+            }
+        }
+    }
+    if !x.reveal { return top }
+    x.reveal = false
+    if x.index.matches.is_empty() { return top }
+    let spans = x.index.matches[x.selected].segments
+    let first = spans[0].row
+    if first < top || spans[spans.len() - 1].row >= top + height { first - std.num.min(first, height / 3) } else { top }
+}
+
+fn TranscriptSearch.header(mut x: TranscriptSearch, mut view: tui.View<ChatEvent>, width: u64) {
+    let n = x.index.matches.len()
+    let result = if x.field.is_empty() { "" } else if n == 0 { "No matches" } else { "${x.selected + 1}/$n" }
+    let controls = if width >= 5 { "↑ ↓" } else { "" }
+    let count = if width >= 6 + cells(result) { "$result " } else { "" }
+    let room = width - cells(count) - cells(controls)
+    x.buttons = if controls.is_empty() { 0 } else { width - 2 }
+    let text = x.field.text()
+    let caret = x.field.caret()
+    let left = caret
+    let used = 1u64
+    while left > 0 {
+        let prior = std.text.prev_grapheme(text, left)
+        let size = cells(text[prior..left])
+        if used + size > room { break }
+        used += size
+        left = prior
+    }
+    let before = text[left..caret].clone()
+    let next = if caret == text.len() { caret } else { std.text.next_grapheme(text, caret) }
+    let cursor = if next == caret || cells(text[caret..next]) + cells(before) > room { " " } else { text[caret..next].clone() }
+    let rest = if text.is_empty() { "Find in transcript" } else { text[next..].clone() }
+    let free = room - cells(before) - cells(cursor)
+    let tail = cut_to(rest, free, "")
+    view.rich(.{}) { mut row =>
+        row.span(before)
+        row.span(cursor, .{ reverse: true })
+        row.span(tail, .{ dim: text.is_empty() })
+        row.span("${" ".repeat(free - cells(tail))}$count$controls")
+    }
+}
+
+// Preserve extension colors and links on both sides of each hit.
+fn TranscriptSearch.highlight(x: TranscriptSearch, at: u64, text: str, styled: Option<RenderLine>) -> Option<RenderLine> {
+    let spans: Vec<(serum.find.Span, bool)> = []
+    for i in 0..x.index.matches.len() {
+        let hit = x.index.matches[i]
+        if hit.segments[0].row > at { break }
+        for segment in hit.segments {
+            if segment.row == at { spans.push((segment, i == x.selected)) }
+        }
+    }
+    if spans.is_empty() { return styled.clone() }
+    let source = styled.clone() ?? RenderLine { spans: [RenderSpan { text: text.clone(), style: tui.Style {} }] }
+    let out = RenderLine { text: text.clone() }
+    let offset = 0u64
+    for part in source.spans {
+        let start = offset
+        let end = start + part.text.len()
+        for (seg, current) in spans {
+            if seg.end <= offset || seg.start >= end { continue }
+            if seg.start > offset {
+                out.spans.push(RenderSpan { text: text[offset..seg.start].clone(), style: part.style, link: part.link.clone() })
+                offset = seg.start
+            }
+            let stop = std.num.min(end, seg.end)
+            let style = tui.Style { reverse: true, bold: current, underline: current, ..part.style }
+            out.spans.push(RenderSpan { text: text[offset..stop].clone(), style, link: part.link.clone() })
+            offset = stop
+        }
+        if offset < end { out.spans.push(RenderSpan { text: text[offset..end].clone(), style: part.style, link: part.link.clone() }) }
+        offset = end
+    }
+    .Some(move out)
+}
