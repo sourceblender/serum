@@ -163,3 +163,93 @@ test "a named pipe isn't read, which would wait for ever" {
         })?
     }
 }
+
+fn told(ask: ResourceAsk) -> Instructions needs { std.sys.Fs } {
+    loaded(ask).instructions
+}
+
+fn paths(told: Instructions) -> str {
+    std.text.join(told.files.map({ one => one.path.clone() }), " ")
+}
+
+test "context files come from the user's folder and from every folder above the work" {
+    provide { std.sys.MemFs } {
+        keep("$WORK/AGENTS.md", "\u{FEFF}app")?
+        keep("$HOME/code/CLAUDE.md", "code")?
+        keep("$HOME/.serum/agent/AGENTS.md", "mine")?
+        assert paths(told(ResourceAsk {})) == "$HOME/.serum/agent/AGENTS.md $HOME/code/CLAUDE.md $WORK/AGENTS.md"
+        assert told(ResourceAsk {}).files[2].text == "app"
+        // It stands in for its own folder's file only.
+        keep("$WORK/AGENTS.override.md", "instead")?
+        assert paths(told(ResourceAsk {})) == "$HOME/.serum/agent/AGENTS.md $HOME/code/CLAUDE.md $WORK/AGENTS.override.md"
+        assert told(ResourceAsk { no_context_files: true }).files.is_empty()
+    }
+}
+
+test "a worktree inside its repository has the repository's file once" {
+    provide { std.sys.MemFs } {
+        let git = "$HOME/code/.git"
+        keep("$git/HEAD", "ref: refs/heads/main\n")?
+        keep("$git/worktrees/app/HEAD", "ref: refs/heads/app\n")?
+        keep("$WORK/.git", "gitdir: $git/worktrees/app\n")?
+        keep("$HOME/code/AGENTS.md", "of main")?
+        keep("$WORK/AGENTS.md", "of the worktree")?
+        // Without a word of where the repository is, that's a folder above like any other.
+        assert paths(told(ResourceAsk {})) == "$HOME/code/AGENTS.md $WORK/AGENTS.md"
+        keep("$git/worktrees/app/commondir", "../..\n")?
+        assert paths(told(ResourceAsk {})) == "$WORK/AGENTS.md"
+        // A folder can also point at the repository itself.
+        keep("$HOME/code/tool/.git", "gitdir: ../.git\n")?
+        keep("$HOME/code/tool/AGENTS.md", "of the tool")?
+        let place = serum.tools.Place { cwd: "$HOME/code/tool", home: HOME }
+        assert paths(load_resources(ResourceAsk {}, place, WORK, .None).instructions) == "$HOME/code/tool/AGENTS.md"
+        // Another name speaks for something else.
+        keep("$HOME/code/AGENTS.override.md", "only here")?
+        assert paths(told(ResourceAsk {})) == "$HOME/code/AGENTS.override.md $WORK/AGENTS.md"
+    }
+}
+
+test "the prompt and what's added to it come from flags, or else from files" {
+    provide { std.sys.MemFs } {
+        for (path, text) in [("$HOME/.serum/agent/SYSTEM.md", "mine"), ("$HOME/.serum/agent/APPEND_SYSTEM.md", "more"), ("$WORK/.serum/SYSTEM.md", "project's"), ("$WORK/.serum/APPEND_SYSTEM.md", "project's more"), ("$WORK/p.txt", "from a file")] {
+            keep(path, text)?
+        }
+        for (ask, prompt, addendum) in [
+            (ResourceAsk {}, "mine", "more"),
+            // The project's own can tell the model what to do.
+            (ResourceAsk { trusted: true }, "project's", "project's more"),
+            (ResourceAsk { system_prompt: "p.txt", append_system_prompt: ["one", "p.txt"] }, "from a file", "one\n\nfrom a file"),
+            (ResourceAsk { system_prompt: "be nice", append_system_prompt: [""] }, "be nice", ""),
+        ] {
+            let found = told(ask)
+            std.test.assert_eq_str("prompt", found.prompt, prompt)
+            std.test.assert_eq_str("addendum", found.addendum, addendum)
+        }
+        // A folder has no text.
+        let odd = loaded(ResourceAsk { system_prompt: ".serum" })
+        assert odd.instructions.prompt == ".serum" && odd.warnings == ["Could not read system prompt file .serum"]
+    }
+}
+
+test "a pipe is read when the user names it, and never when it's just there" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("serum-instructions", { folder =>
+            let (own, work, git) = ("$folder/own", "$folder/repo/tree", "$folder/repo/.git/worktrees/tree")
+            for dir in [own.clone(), work.clone(), git.clone()] {
+                std.sys.Fs.make_dir_all(dir)?
+            }
+            std.sys.write_text("$work/.git", "gitdir: $git\n")?
+            std.sys.write_text("$git/HEAD", "ref: refs/heads/x\n")?
+            std.sys.write_text("$work/AGENTS.md", "read me")?
+            let named = "$folder/named"
+            let _ = std.sys.Process.run(std.sys.Command { args: ["$own/SYSTEM.md", "$own/APPEND_SYSTEM.md", "$git/commondir", named.clone()], ..std.sys.command("mkfifo") })?
+            let place = serum.tools.Place { cwd: work.clone(), home: folder.clone() }
+            let found = load_instructions(ResourceAsk {}, place, place, .Some(own.clone()))
+            assert found.warnings == ["Could not read system prompt file $own/SYSTEM.md", "Could not read append system prompt file $own/APPEND_SYSTEM.md"]
+            assert found.files.len() == 1 && found.files[0].text == "read me"
+            // As `--system-prompt <(command)` is.
+            let _ = std.sys.Process.run(std.sys.Command { args: ["-c", "printf 'from the pipe' > \"$$0\" 2> /dev/null &", named.clone()], ..std.sys.command("/bin/sh") })?
+            assert load_instructions(ResourceAsk { system_prompt: named.clone(), append_system_prompt: ["x"] }, place, place, .None).prompt == "from the pipe"
+        })?
+    }
+}

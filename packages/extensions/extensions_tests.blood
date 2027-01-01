@@ -1,0 +1,573 @@
+/// Pi's own example extensions run here as they are.
+namespace serum.extensions
+
+fn loaded(files: Vec<(str, str)>) -> Loaded needs { Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/x")?
+    let paths: Vec<str> = []
+    for (name, code) in files {
+        std.sys.write_text("/x/$name", code)?
+        paths.push("/x/$name")
+    }
+    load_extensions(paths)
+}
+
+/// What the tool `name` answers, its updates before it, or what it threw.
+fn answered(all: Loaded, name: str, args: str) -> str needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(vm) = all.extensions.vm else { return "no VM" }
+    let partials: std.sync.Channel<std.json.Value> = std.sync.Channel.unbounded()
+    let sink = partials.sink()
+    let answer: std.Result<Answer, Threw> = try vm.ask_with("execute", [text_json(name), text_json("c1"), args.clone()], .None, sink)
+    std.sync.Sink.release(move sink)
+    let said = std.sync.Channel.into_vec(move partials).map { partial => serum.ai.user_block_text(result_from(partial).content) }
+    let answer = match answer {
+        .Ok(given) => given.clone(),
+        .Err(threw) => return "threw: ${threw.text}",
+    }
+    said.push(serum.ai.user_block_text(result_from(answer.value).content))
+    std.text.join(said, "|")
+}
+
+test "extensions: pi's hello.ts loads as it is, and its tool answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = load_extensions(["packages/extensions/fixtures/hello.ts"])
+        assert all.problems.is_empty() && all.tools.len() == 1
+        std.test.assert_eq_str("name", all.tools[0].name, "hello")
+        std.test.assert_eq_str("schema", all.tools[0].parameters.encode(), r#"{"type":"object","required":["name"],"properties":{"name":{"type":"string","description":"Name to greet"}}}"#)
+        std.test.assert_eq_str("text", answered(all, "hello", r#"{"name":"Mary"}"#), "Hello, Mary!")
+    }
+}
+
+test "extensions: one that can't load says why, and the others still do" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let good = "export default async (pi: any) => { await 0; pi.registerTool({ name: 'good', parameters: {}, execute: async () => ({ content: [] }) }); }"
+        let cases = [
+            ("syntax.ts", "export default function (", "Error transforming /x/syntax.ts: Unexpected token (1:26)"),
+            ("nothing.ts", "export const a = 1;", "Extension does not export a valid factory function: /x/nothing.ts"),
+            ("half.ts", "export default (pi: any) => { pi.registerTool({ name: 'half', parameters: {} }); throw new Error('no'); }", "no"),
+            ("schema.ts", "export default (pi: any) => pi.registerTool({ name: 'a' });", "Tool \"a\" registered by extension \"/x/schema.ts\" must define an object parameter schema."),
+            ("node.ts", "import fs from 'node:fs'; export default () => fs;", "Serum can't import \"node:fs\" yet"),
+            ("later.ts", "export default (pi: any) => pi.somethingNew();", "Serum doesn't have `pi.somethingNew` yet"),
+            ("stuck.ts", "export default () => new Promise(() => {});", "It waits for something Serum doesn't have yet"),
+        ]
+        let files = cases.to_vec().map { case => (case.0.clone(), case.1.clone()) }
+        files.push(("good.ts", good.clone()))
+        files.push(("again.ts", good))
+        let all = loaded(files)?
+        assert all.tools.len() == 1 && all.tools[0].name == "good" && all.problems.len() == 8
+        for i in 0..cases.len() {
+            let (name, _, why) = cases[i]
+            std.test.assert_eq_str(name, all.problems[i], "Failed to load extension \"/x/$name\": $why")
+        }
+        std.test.assert_eq_str("again.ts", all.problems[7], "Failed to load extension \"/x/again.ts\": Tool \"good\" conflicts with /x/good.ts")
+    }
+}
+
+test "extensions: a tool's updates, errors and endless recursion stay with that call" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", """
+            const text = (text: string) => ({ content: [{ type: "text", text }] });
+            let late: any;
+            export default (pi: any) => {
+                const add = (name: string, execute: any) => pi.registerTool({ name, parameters: {}, execute });
+                add("steps", async (_id: string, _args: any, _signal: any, update: any) => { late = update; update(text("one")); await 0; update(text("two")); return text("done"); });
+                add("late", async () => { late(text("from before")); return text(import.meta.filename); });
+                add("throws", async () => { throw new Error("broken"); });
+                add("refuses", async () => ({ ...text("not today"), isError: true }));
+                add("deep", async () => { const down = (n: number): number => 1 + down(n + 1); return text(String(down(0))); });
+            };
+            """)])?
+        assert all.problems.is_empty()
+        let .Some(vm) = all.extensions.vm else { assert false; return }
+        let refused = result_from(vm.ask("execute", [text_json("refuses"), text_json("c1"), "null"], .None)?.value)
+        assert refused.is_error && serum.ai.user_block_text(refused.content) == "not today"
+        for (name, wanted) in [
+            ("steps", "one|two|done"), ("late", "/x/t.ts"), ("throws", "threw: broken"),
+            ("deep", "threw: Maximum call stack size exceeded"), ("steps", "one|two|done"),
+        ] {
+            std.test.assert_eq_str(name, answered(all, name, "{}"), wanted)
+        }
+    }
+}
+
+test "extensions: calls from many threads take turns" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = load_extensions(["packages/extensions/fixtures/hello.ts"])
+        let deep = provide { std.sys.MemFs } { loaded([("d.ts", "export default (pi: any) => pi.registerTool({ name: 'deep', parameters: {}, execute() { return this.execute(); } });")])? }
+        let wrong = 0u64
+        scope {
+            let handles = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+            for i in 0..8 {
+                handles.push_linear(fork {
+                    let bad = 0u64
+                    for _ in 0..25 {
+                        let said = answered(all, "hello", "{\"name\":\"$i\"}")
+                        let threw = answered(deep, "deep", "{}")
+                        if said != "Hello, $i!" || !threw.starts_with("threw: Maximum call stack") {
+                            bad += 1
+                        }
+                    }
+                    bad
+                })
+            }
+            handles.drain_with { move handle => wrong += std.tasks.Task.join_ok(move handle) }
+        }
+        assert wrong == 0
+    }
+}
+
+/// What `extensions` make of `event`, as JSON, after what went wrong.
+fn made(extensions: Extensions, name: str, event: str) -> str needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let heard = extensions.emit(name, event, .None)
+    if heard.failed is .Some(why) {
+        return "failed: $why"
+    }
+    let said = heard.troubles.map { trouble => trouble.clone() }
+    said.push(heard.value.encode())
+    std.text.join(said, "|")
+}
+
+test "events: pi's permission-gate.ts stops a dangerous command and lets others through" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = load_extensions(["packages/extensions/fixtures/permission-gate.ts"])
+        assert all.problems.is_empty() && all.extensions.hears("tool_call") && !all.extensions.hears("tool_result")
+        for (command, wanted) in [
+            ("sudo ls", r#"{"block":true,"reason":"Dangerous command blocked (no UI for confirmation)","terminate":false,"input":{"command":"sudo ls"}}"#),
+            ("ls", r#"{"block":false,"terminate":false,"input":{"command":"ls"}}"#),
+        ] {
+            std.test.assert_eq_str(command, made(all.extensions, "tool_call", "{\"type\":\"tool_call\",\"toolName\":\"bash\",\"toolCallId\":\"c\",\"input\":{\"command\":\"$command\"}}"), wanted)
+        }
+    }
+}
+
+test "events: each handler sees what the one before it changed, and one that throws is only reported" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([
+            ("a.ts", """
+                export default (pi: any) => {
+                    pi.on("tool_call", (e: any) => { e.input.n += 1; });
+                    pi.on("tool_result", () => { throw new Error("oops"); });
+                    pi.on("tool_result", (e: any) => ({ content: [...e.content, "a"] }));
+                    pi.on("context", (e: any) => { e.messages.pop(); });
+                    pi.on("turn_end", (e: any) => { throw new Error("turn " + e.turnIndex); });
+                    pi.on("turn_start", () => {});
+                    pi.on("message_end", () => new Promise(() => {}));
+                    pi.on("session_start", (_e: any, ctx: any) => { ctx.ui.notify("hi"); throw new Error(ctx.mode + " " + ctx.cwd + " " + ctx.hasUI + " " + ctx.signal); });
+                    pi.on("agent_start", (_e: any, ctx: any) => ctx.compact());
+                };
+                """),
+            ("b.ts", """
+                export default (pi: any) => {
+                    pi.on("tool_call", (e: any) => { if (e.input.n > 2) throw new Error("too many"); return { block: e.input.n === 2, reason: "two" }; });
+                    pi.on("tool_result", (e: any) => ({ content: [...e.content, "b"], isError: true }));
+                    pi.on("context", (e: any) => ({ messages: [{ role: "user", content: "new" }, ...e.messages] }));
+                };
+                """),
+        ])?
+        assert all.problems.is_empty()
+        all.extensions.session(r#"{"cwd":"/w","mode":"print"}"#)
+        for (name, event, wanted) in [
+            ("tool_call", r#""input":{"n":0}"#, r#"{"block":false,"reason":"two","terminate":false,"input":{"n":1}}"#),
+            ("tool_call", r#""input":{"n":1}"#, r#"{"block":true,"reason":"two","terminate":false,"input":{"n":2}}"#),
+            ("tool_call", r#""input":{"n":2}"#, "failed: too many"),
+            ("tool_result", r#""content":[],"structuredContent":1,"isError":false"#, r#"Extension error (/x/a.ts): oops|{"type":"tool_result","content":["a","b"],"isError":true}"#),
+            ("context", r#""messages":[{"role":"user","content":"1"},{"role":"user","content":"2"}]"#, r#"[{"role":"user","content":"new"},0]"#),
+            ("agent_start", r#""x":0"#, "Extension error (/x/a.ts): Serum doesn't have `compact` from \"ctx\" yet|null"),
+            ("turn_end", r#""x":0"#, "Extension error (/x/a.ts): turn 0|null"),
+            ("turn_end", r#""x":0"#, "Extension error (/x/a.ts): turn 1|null"),
+            ("message_end", r#""x":0"#, "failed: It waits for something Serum doesn't have yet"),
+            ("session_start", r#""reason":"startup""#, "Extension error (/x/a.ts): print /w false undefined|null"),
+            ("agent_end", r#""x":0"#, "null"),
+        ] {
+            std.test.assert_eq_str(event, made(all.extensions, name, "{\"type\":\"$name\",$event}"), wanted)
+        }
+    }
+}
+
+test "extensions: what a failed exchange had sent doesn't reach the next caller" {
+    provide { std.sys.Host, JsSys, Engine.QuickJs } {
+        let vm = Engine.start([("t.js", "globalThis.__recv = (text) => { __send(text); if (text === 'fails') throw new Error('no'); }")])?
+        let why = Engine.exchange(vm, "fails") catch { Threw { text, .. } => [text].to_vec() }
+        assert why == ["Error: no"].to_vec()
+        assert Engine.exchange(vm, "works")? == ["works"].to_vec()
+    }
+}
+
+/// A tool that gives back what `body` returns. `signal` is the call's.
+fn tool_of(body: str) -> str {
+    "export default (pi: any) => pi.registerTool({ name: 't', parameters: {}, execute: async (_id: any, _p: any, signal: any) => { const r = await (async () => { $body })(); return { content: [{ type: 'text', text: JSON.stringify(r) }] }; } });"
+}
+
+test "exec: runs a program as pi does, and says how it ended" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        for (body, wanted) in [
+            ("return pi.exec('sh', ['-c', 'echo out; echo err >&2; exit 3'])", r#"{"stdout":"out\n","stderr":"err\n","code":3,"killed":false,"truncated":false}"#),
+            ("return pi.exec('sh', ['-c', 'pwd'], { cwd: '/' })", r#"{"stdout":"/\n","stderr":"","code":0,"killed":false,"truncated":false}"#),
+            ("return pi.exec('no-such-program', [])", r#"{"stdout":"","stderr":"spawn no-such-program ENOENT","code":1,"killed":false,"truncated":false}"#),
+            ("return pi.exec('sleep', ['30'], { timeout: 50 })", r#"{"stdout":"","stderr":"","code":143,"killed":true,"truncated":false}"#),
+            ("return pi.exec('sh', ['-c', 'kill -9 $$$$'])", r#"{"stdout":"","stderr":"","code":137,"killed":false,"truncated":false}"#),
+            ("const r = await pi.exec('printf', ['abcd'], { maxBuffer: 3 }); return [r.stdout, r.killed, r.truncated, r.code > 0]", r#"["abc",true,true,true]"#),
+            // The cut falls inside the second character.
+            ("return pi.exec('sh', ['-c', 'printf éé; exec sleep 30'], { maxBuffer: 3 })", r#"{"stdout":"é","stderr":"","code":143,"killed":true,"truncated":true}"#),
+            ("const c = new AbortController(); setTimeout(() => c.abort(), 50); return pi.exec('sleep', ['30'], { signal: c.signal })", r#"{"stdout":"","stderr":"","code":143,"killed":true,"truncated":false}"#),
+            ("return pi.exec('sh', ['-c', 'sleep 30 & echo started'])", r#"{"stdout":"started\n","stderr":"","code":0,"killed":false,"truncated":false}"#),
+            ("try { await pi.exec('ls', [], { maxBuffer: -1 }); } catch (e) { return e.name; }", r#""RangeError""#),
+        ] {
+            let all = loaded([("t.ts", tool_of(body))])?
+            let timer = std.time.Timer.start()
+            std.test.assert_eq_str(body, answered(all, "t", "{}"), wanted)
+            assert timer.elapsed_ms() < 10000
+        }
+    }
+}
+
+test "exec: two programs run at the same time, and the clock runs on beside them" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        // Each waits for a file that the other makes, so one after the other they'd never end.
+        let all = loaded([("t.ts", tool_of("const d = (await pi.exec('mktemp', ['-d'])).stdout.trim(); const one = (a, b) => pi.exec('sh', ['-c', 'touch ' + a + '; while [ ! -e ' + b + ' ]; do sleep 0.01; done; sleep 0.1'], { cwd: d, timeout: 8000 }); const ticks = []; const t = setInterval(() => ticks.push(1), 5); const r = await Promise.all([one('a', 'b'), one('b', 'a')]); clearInterval(t); await pi.exec('rm', ['-r', d]); return [r.map((x) => x.code), ticks.length > 0]"))])?
+        std.test.assert_eq_str("codes", answered(all, "t", "{}"), "[[0,0],true]")
+    }
+}
+
+test "timers: they fire in order, can be cleared, and what never comes is still given up" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        for (body, wanted) in [
+            ("const s = []; setTimeout(() => s.push('b'), 20); setTimeout((x) => s.push(x), 1, 'a'); const c = setTimeout(() => s.push('no'), 5); clearTimeout(c); await new Promise((r) => setTimeout(r, 40)); return s", r#"["a","b"]"#),
+            ("let n = 0; await new Promise((r) => { const t = setInterval(() => { if (++n === 3) { clearInterval(t); r(0); } }, 1); }); return n", "3"),
+            ("setTimeout(() => {}, 60000).unref(); return new Promise(() => {})", "threw: It waits for something Serum doesn't have yet"),
+            ("const s = AbortSignal.timeout(5); await new Promise((r) => { s.onabort = r; setTimeout(() => {}, 1000); }); return s.reason.name", r#""TimeoutError""#),
+        ] {
+            let all = loaded([("t.ts", tool_of(body))])?
+            std.test.assert_eq_str(body, answered(all, "t", "{}"), wanted)
+        }
+    }
+}
+
+test "a tool hears that the run was stopped" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", tool_of("const r = await pi.exec('sleep', ['30'], { signal }); return [r.killed, signal.aborted]"))])?
+        let .Some(vm) = all.extensions.vm else { return }
+        let source = std.tasks.CancelSource.new()
+        source.cancel()
+        let answer = vm.ask("execute", ["\"t\"", "\"c\"", "{}"], .Some(source.token())) catch { Threw { .. } => Answer { value: std.json.Value.Null } }
+        std.tasks.CancelSource.close(move source)
+        assert serum.ai.user_block_text(result_from(answer.value).content) == "[true,true]"
+    }
+}
+
+/// Calls the tool `t` with `args` and stops the run after `stop_ms`. Its text, and how many ms it took.
+fn stopped_after(all: Loaded, args: str, stop_ms: i64) -> (str, u64) needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(vm) = all.extensions.vm else { return ("no VM", 0) }
+    let source = std.tasks.CancelSource.new()
+    let token = source.token()
+    let started = std.sys.Clock.now()
+    let answer: std.Result<Answer, Threw> = scope {
+        let stopping = fork {
+            std.sys.Clock.sleep(std.time.Duration { ns: stop_ms * 1_000_000 })
+            token.cancel()
+            0u64
+        }
+        let answer: std.Result<Answer, Threw> = try vm.ask("execute", ["\"t\"", "\"c\"", args.clone()], .Some(token))
+        let _ = std.tasks.Task.join_ok(move stopping)
+        answer
+    }
+    let took = (std.sys.Clock.now() - started) / 1_000_000
+    std.tasks.CancelSource.close(move source)
+    match answer {
+        .Ok(given) => (serum.ai.user_block_text(result_from(given.value).content), took),
+        .Err(threw) => (threw.text.clone(), took),
+    }
+}
+
+test "exec: a stopped run leaves no program behind, and there is time to clean up" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        // It ignores SIGTERM.
+        let stubborn = "pi.exec('sh', ['-c', 'trap \"\" TERM; while :; do sleep 0.05; done']"
+        for (body, wanted) in [
+            ("const r = await $stubborn, { signal }); return [r.code, r.killed]", "[137,true]"),
+            // This one was never told of the signal.
+            ("const r = await $stubborn); return [r.code, r.killed]", "[137,true]"),
+            // Longer than a program has that ran before.
+            ("await pi.exec('sleep', ['30'], { signal }); const r = await pi.exec('sh', ['-c', 'sleep 1.2; echo cleaned']); return r.stdout", r#""cleaned\n""#),
+        ] {
+            let all = loaded([("t.ts", tool_of(body))])?
+            let (said, took) = stopped_after(all, "{}", 200)
+            std.test.assert_eq_str(body, said, wanted)
+            // Serum ends two seconds after Ctrl+C.
+            std.test.assert_msg(took < 2000, "$took ms: $body")
+        }
+    }
+}
+
+test "exec: a tool that is done doesn't wait for the program of another" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        // The quick call wakes the slow one, so the slow one's request is made during the quick call.
+        let all = loaded([("t.ts", """
+            export default (pi: any) => {
+                let go: any, waits = false;
+                const gate = new Promise((r) => { go = r; });
+                pi.registerTool({ name: "slow", parameters: {}, execute: async () => { waits = true; await gate; await pi.exec("sleep", ["3"]); return { content: [] }; } });
+                pi.registerTool({ name: "quick", parameters: {}, execute: async () => { while (!waits) await new Promise((r) => setTimeout(r, 1)); go(); return { content: [] }; } });
+            };
+            """)])?
+        let took = scope {
+            let slow = fork { answered(all, "slow", "{}") }
+            let started = std.sys.Clock.now()
+            let _ = answered(all, "quick", "{}")
+            let took = (std.sys.Clock.now() - started) / 1_000_000
+            let _ = std.tasks.Task.join_ok(move slow)
+            took
+        }
+        std.test.assert_msg(took < 1500, "$took ms")
+    }
+}
+
+test "exec: a cancelled program ends even when the tool didn't wait for it" {
+    // The tool is done as soon as its signal fires. One program ends at SIGTERM, the other has to be killed.
+    for trap in ["exit 0", ""] {
+        provide { std.sys.Host, std.tasks.PoolTasks } {
+            let dir = std.r#test.TempDir.with_prefix("serum-exec")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let file = std.path.join(dir.path(), "pid")
+            let script = "trap '$trap' TERM; echo $$$$ > $file; while :; do sleep 0.05; done"
+            let took = provide { std.sys.MemFs, JsSys, Engine.QuickJs } {
+                let all = loaded([("t.ts", tool_of("pi.exec('sh', ['-c', ${std.json.encode(script)}], { signal }); await new Promise((r) => signal.addEventListener('abort', r)); return 'left'"))])?
+                let (said, took) = stopped_after(all, "{}", 400)
+                std.test.assert_eq_str("said", said, "\"left\"")
+                took
+            }
+            std.test.assert_msg(took < 1500, "$took ms")
+            let pid = std.num.parse_u64(std.sys.Fs.read_text(file)?.trim())?
+            std.test.assert_msg((try std.sys.Process.kill(pid, 0)).is_err(), "it still runs, trap '$trap'")
+        }
+    }
+}
+
+test "commands: the last of one extension counts, and those of two are numbered" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([
+            ("a.ts", """
+                export default (pi: any) => {
+                    pi.registerCommand("same", { handler: () => { throw new Error("replaced"); } });
+                    pi.registerCommand("same", { handler: (args: string) => pi.sendUserMessage("a" + args) });
+                    pi.registerCommand("same:2", { handler: () => pi.sendUserMessage([{ type: "text", text: "x" }, { type: "text", text: "y" }], { expandPromptTemplates: true }) });
+                    pi.registerCommand("bad", { handler: () => { pi.sendUserMessage("still"); throw new Error("oops"); } });
+                    pi.registerCommand("names", { handler: () => pi.sendUserMessage(pi.getCommands().map((c: any) => c.name + "/" + c.source).join(" ")) });
+                    pi.registerCommand("late", { handler: async (_a: any, ctx: any) => { await ctx.waitForIdle(); ctx.newSession(); } });
+                    pi.on("agent_start", () => pi.sendUserMessage("no"));
+                };
+                """),
+            ("b.ts", "export default (pi: any) => pi.registerCommand('same', { handler: () => pi.sendUserMessage('b') });"),
+            ("early.ts", "export default (pi: any) => pi.getCommands();"),
+            ("none.ts", "export default (pi: any) => pi.registerCommand('x', {});"),
+        ])?
+        assert all.problems.len() == 2 && all.problems[0].contains("cannot be called during extension loading") && all.problems[1].contains("Command \"/x\" registered by extension \"/x/none.ts\" must define handler().")
+        all.extensions.session(r#"{"cwd":"/w","mode":"print","commands":[{"name":"skill:s","description":"","source":"skill","path":"/s"}]}"#)
+        for (typed, wanted) in [
+            ("/same", "no command"),
+            ("/same:1  b c", "a b c"),
+            ("/same:3", "b"),
+            ("/same:2", "x\ny (more)"),
+            ("/bad", "Extension error (command:bad): oops|still"),
+            ("/names", "same:1/extension same:2/extension bad/extension names/extension late/extension same:3/extension skill:s/skill"),
+            ("/late", "Extension error (command:late): Serum doesn't have `newSession` from \"ctx\" yet"),
+        ] {
+            let said: Vec<str> = []
+            if all.extensions.command(typed, .None) is .Some(ran) {
+                for trouble in ran.troubles { said.push(trouble.clone()) }
+                for (text, more) in ran.prompts { said.push(if more { "$text (more)" } else { text.clone() }) }
+            } else {
+                said.push("no command")
+            }
+            std.test.assert_eq_str(typed, std.text.join(said, "|"), wanted)
+        }
+        std.test.assert_eq_str("event", made(all.extensions, "agent_start", r#"{"type":"agent_start"}"#), "Extension error (/x/a.ts): Serum can only use `pi.sendUserMessage` in a command so far|null")
+    }
+}
+
+test "commands: none runs while one that Serum gave up on could wake up" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        // It wakes up before or after the next command speaks, and says when its message is meant, or doesn't.
+        for (order, how) in [("before", ""), ("after", ""), ("before", ", { deliverAs: 'followUp' }"), ("after", ", { deliverAs: 'followUp' }")] {
+            let all = loaded([("t.ts", """
+                export default (pi: any) => {
+                    let release: any;
+                    const speak = () => pi.sendUserMessage("wanted");
+                    pi.registerCommand("park", { handler: async () => { pi.sendUserMessage("lost"); await new Promise((r) => { release = r; }); pi.sendUserMessage("stale"$how); } });
+                    pi.registerCommand("next", { handler: async () => { if ("$order" === "after") speak(); release(); await Promise.resolve(); await Promise.resolve(); if ("$order" === "before") speak(); } });
+                    pi.registerCommand("fine", { handler: () => speak() });
+                    pi.on("agent_end", () => release());
+                };
+                """)])?
+            let .Some(parked) = all.extensions.command("/park", .None) else { fail std.NotFound {} }
+            assert parked.prompts.is_empty() && parked.troubles.len() == 1 && parked.troubles[0].contains("It waits for something")
+            for typed in ["/next", "/fine"] {
+                let .Some(refused) = all.extensions.command(typed, .None) else { fail std.NotFound {} }
+                std.test.assert_eq_str(typed, std.text.join(refused.troubles, "|"), "Extension error (command:${typed[1..5]}): Serum can't run it, because /park never finished")
+                assert refused.prompts.is_empty()
+            }
+            // Once it is through, commands run again, and its message went nowhere.
+            let _ = made(all.extensions, "agent_end", r#"{"type":"agent_end"}"#)
+            let .Some(ran) = all.extensions.command("/fine", .None) else { fail std.NotFound {} }
+            assert ran.troubles.is_empty() && ran.prompts.len() == 1 && ran.prompts[0].0 == "wanted"
+        }
+    }
+}
+
+test "commands: a handler that Serum gave up on keeps them from running too" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", """
+            export default (pi: any) => {
+                pi.on("agent_start", () => new Promise(() => {}));
+                pi.registerCommand("ask", { handler: () => pi.sendUserMessage("a") });
+            };
+            """)])?
+        let _ = all.extensions.emit("agent_start", r#"{"type":"agent_start"}"#, .None)
+        let .Some(refused) = all.extensions.command("/ask", .None) else { fail std.NotFound {} }
+        assert refused.prompts.is_empty() && refused.troubles.len() == 1 && refused.troubles[0].contains("because another handler never finished")
+    }
+}
+
+test "commands: a second message has to say when it is meant, as in pi" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let refused = "Extension error (<runtime>): Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
+        for (body, wanted) in [
+            ("pi.sendUserMessage('a'); pi.sendUserMessage('b')", "a|$refused"),
+            ("pi.sendUserMessage('a'); pi.sendUserMessage('b', { deliverAs: 'followUp' }); pi.sendUserMessage('c', { deliverAs: 'steer' })", "a|b|c"),
+            ("pi.sendUserMessage('/t', { expandPromptTemplates: true }); pi.sendUserMessage('b')", "/t|b"),
+            // As plain text it is for the model.
+            ("pi.sendUserMessage('/t'); pi.sendUserMessage('b')", "/t|$refused"),
+            ("const before = ctx.isIdle(); pi.sendUserMessage('' + before); pi.sendUserMessage('' + ctx.isIdle(), { deliverAs: 'steer' })", "true|false"),
+        ] {
+            let all = loaded([("t.ts", "export default (pi: any) => pi.registerCommand('t', { handler: async (_args: any, ctx: any) => { $body } });")])?
+            let .Some(ran) = all.extensions.command("/t", .None) else { fail std.NotFound {} }
+            let said = ran.prompts.map({ prompt => prompt.0.clone() })
+            for trouble in ran.troubles { said.push(trouble.clone()) }
+            std.test.assert_eq_str(body, std.text.join(said, "|"), wanted)
+        }
+    }
+}
+
+fn entry(id: str, parent: str, rest: str) -> str {
+    "{\"id\":\"$id\",\"parentId\":$parent,\"timestamp\":\"2026-01-01T00:00:00.000Z\",$rest}"
+}
+
+test "history: extensions see what Serum shows them, and what they added themselves" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", """
+            export default (pi: any) => {
+                const ids = (entries: any[]) => entries.map((e) => e.customType ?? e.id).join(",");
+                pi.registerCommand("t", { handler: (args: string, ctx: any) => {
+                    const s = ctx.sessionManager;
+                    if (args) pi.appendEntry(args, { n: 1 });
+                    pi.sendUserMessage([ids(s.getEntries()), ids(s.getBranch()), ids(s.getBranch("b")), s.getLeafEntry().parentId, s.getLabel("a"), pi.getSessionName(), s.getTree().length].join(" "));
+                } });
+            };
+            """)])?
+        assert all.extensions.history
+        // `b` and `c` both follow `a`, and `c` is where the conversation goes on.
+        all.extensions.remember("{}", 0, [entry("a", "null", r#""type":"message""#), entry("b", r#""a""#, r#""type":"label","targetId":"a","label":"L""#)], .Some("b"), [])?
+        all.extensions.remember("{}", 2, [entry("c", r#""a""#, r#""type":"session_info","name":"N""#)], .Some("c"), [])?
+        for (typed, wanted) in [("/t", "a,b,c a,c a,b a L N 1"), ("/t new", "a,b,c,new a,c,new a,b c L N 1")] {
+            let .Some(ran) = all.extensions.command(typed, .None) else { fail std.NotFound {} }
+            std.test.assert_eq_str(typed, ran.prompts[0].0, wanted)
+        }
+        let unsaved = all.extensions.unsaved()
+        assert unsaved.len() == 1 && field(unsaved[0], "parentId").as_str() == .Some("c") && field(field(unsaved[0], "data"), "n").as_u64() == .Some(1)
+        assert all.extensions.unsaved().is_empty()
+    }
+}
+
+test "history: one that doesn't use it costs nothing, and loading is too early" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        assert !loaded([("t.ts", "export default (pi: any) => pi.on('agent_start', () => {});")])?.extensions.history
+        let all = loaded([("t.ts", "export default (pi: any) => pi.appendEntry('x');")])?
+        assert all.problems.len() == 1 && all.problems[0].contains("cannot be called during extension loading")
+    }
+}
+
+test "history: a note can be saved while its tool still runs, and while another computes" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", """
+            export default (pi: any) => {
+                const tool = (name: string, execute: any) => pi.registerTool({ name, parameters: {}, execute });
+                tool("waits", async () => { pi.appendEntry("n"); await new Promise((r) => setTimeout(r, 1500)); return { content: [] }; });
+                tool("computes", async () => { for (const end = Date.now() + 1500; Date.now() < end;); return { content: [] }; });
+            };
+            """)])?
+        let (found, slowest) = scope {
+            let waits = fork { answered(all, "waits", "{}") }
+            let started = std.sys.Clock.now()
+            let found = 0u64
+            while found == 0 && std.sys.Clock.now() - started < 1_000_000_000 {
+                found += all.extensions.unsaved().len()
+            }
+            let computes = fork { answered(all, "computes", "{}") }
+            let slowest = 0u64
+            while std.sys.Clock.now() - started < 1_200_000_000 {
+                let before = std.sys.Clock.now()
+                found += all.extensions.unsaved().len()
+                slowest = std.num.max(slowest, std.sys.Clock.now() - before)
+            }
+            let _ = std.tasks.Task.join_ok(move waits)
+            let _ = std.tasks.Task.join_ok(move computes)
+            (found, slowest)
+        }
+        assert found == 1 && all.extensions.unsaved().is_empty()
+        std.test.assert_msg(slowest < 500_000_000, "it waited ${slowest / 1_000_000} ms")
+    }
+}
+
+fn many_notes(all: Loaded) needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    for _ in 0..25 {
+        let _ = answered(all, "notes", "{}")
+    }
+}
+
+test "history: notes of parallel tools stay in the order they were made" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", """
+            let n = 0;
+            export default (pi: any) => pi.registerTool({ name: "notes", parameters: {}, async execute() {
+                // Every other one prints, which takes time. The next must not get ahead meanwhile.
+                if (++n % 2) for (let i = 0; i < 50; i++) console.log(".");
+                pi.appendEntry("n", n);
+                return { content: [] };
+            } });
+            """)])?
+        scope {
+            let t0 = fork { many_notes(all) }
+            let t1 = fork { many_notes(all) }
+            let t2 = fork { many_notes(all) }
+            let t3 = fork { many_notes(all) }
+            let t4 = fork { many_notes(all) }
+            let t5 = fork { many_notes(all) }
+            let t6 = fork { many_notes(all) }
+            let t7 = fork { many_notes(all) }
+            let _ = std.tasks.Task.join_ok(move t0)
+            let _ = std.tasks.Task.join_ok(move t1)
+            let _ = std.tasks.Task.join_ok(move t2)
+            let _ = std.tasks.Task.join_ok(move t3)
+            let _ = std.tasks.Task.join_ok(move t4)
+            let _ = std.tasks.Task.join_ok(move t5)
+            let _ = std.tasks.Task.join_ok(move t6)
+            let _ = std.tasks.Task.join_ok(move t7)
+        }
+        let noted = all.extensions.unsaved()
+        assert noted.len() == 200
+        for i in 0..noted.len() {
+            assert field(noted[i], "data").as_u64() == .Some(i + 1)
+        }
+    }
+}
+
+test "history: a note made just before its tool never stops computing is kept" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemStdio, std.tasks.PoolTasks, JsSys, Engine.QuickJs } {
+        let all = loaded([("t.ts", """
+            export default (pi: any) => pi.registerTool({ name: "stuck", parameters: {}, async execute() {
+                pi.appendEntry("n"); throw_away(); } });
+            const throw_away = () => { let s = "x"; for (;;) s += s; };
+            """)])?
+        let _ = answered(all, "stuck", "{}")
+        assert all.extensions.unsaved().len() == 1
+    }
+}

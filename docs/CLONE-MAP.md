@@ -469,7 +469,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error is worded as it is for the other providers.
   - The SDK's own `user-agent` and `x-goog-api-client` headers aren't sent.
   - A call the provider gave no id is named after its time and place in the reply; pi counts calls instead.
-  - Not here yet: Vertex, Google AI Ultra, strict tools (Gemini's validated calling), `tool_choice`, and
+  - Not here yet: Google AI Ultra, strict tools (Gemini's validated calling), `tool_choice`, and
     budgets of your own for thinking.
   - A tool call keeps pi's `thoughtSignature`, also in saved chats. Gemini wants it back with the call.
 
@@ -522,6 +522,44 @@ What is left, row by row: [docs/parity/](parity/README.md).
     had, the OpenAI and Claude models are still listed, with a warning. pi reads both when it's built.
   - Not here yet: an account saved at sign-in, a key of OpenAI's or Anthropic's for the gateway to pass on (it
     goes in `models.json`), the Workers binding, and Cloudflare's classifiers.
+- 2026-12-31 — `serum.extensions`: **extensions**, the first part (pi `core/extensions/loader.ts`). An extension is
+  the same TypeScript file pi takes. QuickJS runs it, Sucrase takes the types out, and TypeBox is the real one.
+  `engine.blood`, `vendor/quickjs/serum_js.c` and the QuickJS beside it are adapted from
+  [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4` (`js.blood`, `pi_js.c`), which takes plain
+  JavaScript; the lock around the VM is ours. pi's `hello.ts` runs unchanged, also with a live model. Notes:
+  - Different on purpose: pi runs extensions in Node. Here they have only what Serum gives them.
+  - A `prepareArguments` that throws leaves the arguments as they were. pi ends the call with the error.
+  - Events (pi `core/extensions/runner.ts`, `core/agent-session.ts`): session, agent, turn, message and tool
+    events, `tool_call`, `tool_result` and `context`. The same extension in pi 1.12.0 and Serum, against the same
+    scripted model, heard the same 19 events in the same order. pi's `permission-gate.ts` runs unchanged. The loop
+    waits for earlier events to be heard before it asks for a tool call, a result or a request, as pi does.
+  - `pi.exec` (pi `core/exec.ts`), timers, `AbortController`, `console` and the `signal` of a tool and of `ctx`. Twelve
+    calls in pi 1.12.0 and Serum gave the same answers, but for a missing program: Node says `EACCES` when a folder
+    of `PATH` can't be read, and Serum always `ENOENT`.
+  - The VM never waits. It says what it waits for, and the calls that wait sleep until the next timer and look
+    after all programs. None belongs to a call, so a tool that is done never waits for another's.
+  - Something that waits for nothing that can still come is given up at once and reported. pi waits for it.
+  - Commands (pi `runner.ts` `resolveRegisteredCommands`, `agent-session.ts` `_tryExecuteExtensionCommand`): the
+    names, the arguments, errors and exit codes are those of pi 1.12.0, side by side.
+  - Different: `getCommands` also lists `llama` and `mcp` in pi, its two built-in extensions.
+  - As in pi, a second message from a command needs `deliverAs`, or it is refused.
+  - Different: when a command or handler waits for something Serum doesn't have, Serum gives up on it and runs no
+    command until it is through. pi would run the next one, and mix up the messages of the two.
+  - Different: what a command asks with `pi.sendUserMessage` is sent when the command is done, one after another, and
+    `serum run` waits for the answers. `pi -p` ends at once, and pi 1.12.0 never sent the request.
+  - Different: `pi.exec` keeps 32 MiB of output at most, pi 256. When the run is stopped,
+    the programs it started have one second to end, pi gives them five, because Serum itself ends after two. What an
+    extension starts after that, to clean up, isn't hurried. Timers only run during a call, so one can't tick
+    between two prompts.
+  - The conversation (pi `session-manager.ts`): extensions have a copy in the VM, because pi's calls answer at once.
+    Serum sends what is new before they run, and saves what they add while they still run. The copy is only kept when one
+    of them names `sessionManager` or a call that needs it. What handlers, tools and commands see, and the saved
+    file, are those of pi 1.12.0, side by side.
+  - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
+    handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
+    `registerCommand`, `getCommands`, `appendEntry`, `setLabel`, `setSessionName`, `getSessionName` and
+    `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `hasUI`, `signal`, `sessionManager` and a
+    silent `ui`, Node's modules, npm packages, folders, `.serum/extensions`, and `serum chat`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
   Chat Completions code. From the same models.dev file pi and Serum make the same 40 models, and all 214
@@ -529,3 +567,69 @@ What is left, row by row: [docs/parity/](parity/README.md).
   pi's own functions. Notes:
   - A proxy's address with a `?` in it keeps that after the path, for both APIs, as pi does.
   - Not here yet: a Foundry model of your own (it goes in `models.json`) and OpenAI's grammar tools.
+- 2026-12-31 — `serum.ai` (`packages/ai/mistral.blood`): **Mistral**, with an API of its own (pi
+  `api/mistral-conversations.ts` and `catalog/providers/mistral.ts`). The call ids, tool results and thinking
+  settings follow pi-blood's [`mistral.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/mistral.blood)
+  at `29ad5c4`; the stream is on our own stream state. From the same models.dev file pi and Serum make the same
+  24 models, and all 53 requests to them, at every thinking level, are the same. 12,000 random conversations and
+  answers went through both: requests, events and replies are the same. Notes:
+  - An HTTP error reads as it does for our other providers, `HTTP 429 from the provider: …`. pi has a wording of
+    its own here.
+  - Serum waits up to 120 seconds for an answer to begin, as with every provider. pi gives Mistral 60.
+  - Not here yet: strict tools and a tool choice.
+- 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
+  system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
+  of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
+  and 3,000 changes between them are pi's word for word, but for the two texts below. 600 random folder trees, with
+  worktrees, bare repositories, submodules and links, give the same files as pi's own loader. Notes:
+  - Different on purpose: it says "inside Serum", and where pi names the docs installed beside it, Serum gives the
+    addresses of ours on GitHub. Serum is one file and brings no docs.
+  - `SYSTEM.md` and `APPEND_SYSTEM.md` of a project are read once it's trusted, and nothing can trust one yet.
+  - Not here yet: a prompt forced by an extension, tools hidden from the list, sections of an extension's own, and
+    the flags in `serum chat`, which has the prompt itself. `--mode rpc` doesn't run prompts yet.
+- 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
+  pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
+  The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
+  and `eu` addresses, the token address, and what is signed. AWS-LC reads a service account's key and signs
+  with it, through a small C file: Blood's own bindings have no RS256. It's the library TLS already links.
+  So `serum.ai` links C code now, though its TLS is still `main`'s to provide. Compared with pi over 11,470 random conversations, without a difference. 31 addresses, sign-ins
+  and sets of headers are the same too, signatures included.
+  Different on purpose:
+  - A token is kept until five minutes before it runs out, and thrown away when Google refuses it. pi gets a
+    new one for every request.
+  - A token only counts in an answer that says it worked (a status from 200 to 299).
+  - A login that doesn't work says which file it came from and what to do.
+  - Without a key, or a login with a project and a location, Vertex isn't offered. pi says so when a prompt is
+    sent, if a placeholder stands where the key would be.
+  - `CLOUDSDK_CONFIG` also counts when serum looks for a login. pi only looks in the home folder, though
+    Google's library then reads the other one.
+  - In a proxy's address the query stays behind the path, and extra slashes at the end go.
+  - Not here yet: logins of the kinds `external_account`, `impersonated_service_account` and
+    `gdch_service_account`, `GOOGLE_CLOUD_QUOTA_PROJECT`, a sign-in screen, strict tools and `tool_choice`.
+- 2026-12-31 — `serum.ai` (`packages/ai/bedrock.blood`, `packages/ai/aws.blood`): **Amazon Bedrock**, from pi's
+  `api/bedrock-converse-stream.ts` and `providers/amazon-bedrock.ts`. pi leaves the signing, the sign-ins and the
+  frames to Amazon's library for JavaScript. Here they are ours, checked against that library: 3,000 signatures,
+  4,498 made-up sets of settings and files with what each asks for and which keys it gives, and its frames. The HMAC of a signature
+  is AWS-LC's; plain hashes of what is sent anyway are Blood's own. 9,000 random conversations went through pi and
+  through Serum. Requests, events and replies are the same but for two, where a stream used the number of an open block again: we keep the
+  thinking that was in it. All 211 models and 1,074 requests to them are the same too.
+  Adapted from [pi-blood](https://github.com/arhen/pi-blood) at `29ad5c4`: `aws.blood`, `sigv4.blood`,
+  `eventstream.blood` and `bedrock.blood`.
+  Different on purpose:
+  - An address that ends in `/` gets one slash before `model`. pi's gets two.
+  - A reply that stops inside a tool call is an error. The call isn't run.
+  - An HTTP error reads as it does for our other providers.
+  - The request says which kind of answer it takes (`accept`).
+  - A sign-in without a region says so, where Amazon's library fails with a `TypeError`.
+  - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine, a sign-in screen (so a profile only comes from
+    `AWS_PROFILE`), a proxy for the sign-in, the error's request id, strict tools and `tool_choice`.
+- 2026-12-31 — `serum.mcp` (`packages/mcp/config.blood`, `packages/mcp/names.blood`): **reading `mcp.json`** and the
+  names of MCP tools, from pi's `mcp/src/config.ts`, `mcp/src/naming.ts`, `core/mcp-servers.ts` and
+  `extensions/mcp/config.ts`. Written with [pi-blood](https://github.com/arhen/pi-blood)'s `mcp_config.blood` and
+  `mcp.blood` at `29ad5c4` alongside. 6,000 random files for all projects and for one went through pi's loader and
+  through ours: the servers, every setting, each tool's exposure and every complaint are the same. So are 2,001 names
+  of tools and servers. Nothing in the program calls it yet: connecting comes next.
+  Different on purpose:
+  - `oauth.clientRegistration: "cimd"` is refused. pi points servers at documents on pi.dev that say it's pi. Those
+    don't speak for Serum, which has none yet.
+  - A file that isn't JSON is reported in one sentence, without the parser's own words.

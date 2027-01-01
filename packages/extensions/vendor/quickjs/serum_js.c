@@ -1,0 +1,232 @@
+/* The whole surface between Blood and QuickJS: evaluate code, call one global function with a
+ * JSON string, and collect the strings JS passes to __send(). No other host access exists in the VM. */
+#include "quickjs.h"
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+typedef SRWLOCK Lock;
+#define lock_init(l) InitializeSRWLock(l)
+#define lock_take(l) AcquireSRWLockExclusive(l)
+#define lock_give(l) ReleaseSRWLockExclusive(l)
+#else
+#include <pthread.h>
+typedef pthread_mutex_t Lock;
+#define lock_init(l) pthread_mutex_init(l, NULL)
+#define lock_take(l) pthread_mutex_lock(l)
+#define lock_give(l) pthread_mutex_unlock(l)
+#endif
+
+typedef struct Msg {
+    struct Msg *next;
+    size_t len;
+    char data[];
+} Msg;
+
+typedef struct {
+    Lock lock;             /* held for one whole exchange */
+    JSRuntime *rt;
+    JSContext *ctx;
+    Msg *head, *tail;
+    size_t queued, max_queued;
+    uint64_t deadline_ms; /* 0: none */
+    atomic_int aborted;    /* set from another thread */
+    Msg *error;            /* the last exception, "text\x01stack" */
+} Vm;
+
+static uint64_t now_ms(void) {
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+#endif
+}
+
+static int on_interrupt(JSContext *ctx, void *opaque) {
+    (void)ctx;
+    Vm *vm = opaque;
+    return atomic_load(&vm->aborted) || (vm->deadline_ms && now_ms() >= vm->deadline_ms);
+}
+
+static int push(Vm *vm, const char *s, size_t len) {
+    if (len > vm->max_queued - vm->queued) return -1;
+    Msg *m = malloc(sizeof(Msg) + len);
+    if (!m) return -1;
+    m->next = NULL;
+    m->len = len;
+    memcpy(m->data, s, len);
+    if (vm->tail) vm->tail->next = m; else vm->head = m;
+    vm->tail = m;
+    vm->queued += len;
+    return 0;
+}
+
+static JSValue js_send(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    size_t len;
+    const char *s = argc ? JS_ToCStringLen(ctx, &len, argv[0]) : NULL;
+    if (!s) return JS_EXCEPTION;
+    /* A lone NUL ends the script: whatever it still runs is interrupted. */
+    if (len == 1 && !s[0]) {
+        atomic_store(&((Vm *)JS_GetContextOpaque(ctx))->aborted, 1);
+        JS_FreeCString(ctx, s);
+        return JS_UNDEFINED;
+    }
+    int bad = push(JS_GetContextOpaque(ctx), s, len);
+    JS_FreeCString(ctx, s);
+    if (bad) return JS_ThrowRangeError(ctx, "output limit exceeded");
+    return JS_UNDEFINED;
+}
+
+/* Keeps the pending exception apart from the queue, so the caller can report it. */
+static int32_t fail(Vm *vm) {
+    JSContext *ctx = vm->ctx;
+    JSValue e = JS_GetException(ctx);
+    size_t len = 0, stack_len = 0;
+    const char *s = JS_ToCStringLen(ctx, &len, e);
+    if (!s) JS_FreeValue(ctx, JS_GetException(ctx));
+    JSValue st = JS_IsObject(e) ? JS_GetPropertyStr(ctx, e, "stack") : JS_UNDEFINED;
+    const char *stack = JS_IsString(st) ? JS_ToCStringLen(ctx, &stack_len, st) : NULL;
+    free(vm->error);
+    vm->error = malloc(sizeof(Msg) + len + 1 + stack_len);
+    if (vm->error) {
+        vm->error->next = NULL;
+        vm->error->len = len + 1 + stack_len;
+        if (s) memcpy(vm->error->data, s, len);
+        vm->error->data[len] = 1;
+        if (stack) memcpy(vm->error->data + len + 1, stack, stack_len);
+    }
+    if (s) JS_FreeCString(ctx, s);
+    if (stack) JS_FreeCString(ctx, stack);
+    JS_FreeValue(ctx, st);
+    JS_FreeValue(ctx, e);
+    return -1;
+}
+
+static int32_t settle(Vm *vm, JSValue v) {
+    if (JS_IsException(v)) return fail(vm);
+    JS_FreeValue(vm->ctx, v);
+    JSContext *c;
+    int r;
+    while ((r = JS_ExecutePendingJob(vm->rt, &c)) > 0) {}
+    return r < 0 ? fail(vm) : 0;
+}
+
+void serum_js_free(uint64_t h) {
+    Vm *vm = (Vm *)(uintptr_t)h;
+    if (!vm) return;
+    if (vm->ctx) JS_FreeContext(vm->ctx);
+    if (vm->rt) JS_FreeRuntime(vm->rt);
+    while (vm->head) {
+        Msg *m = vm->head;
+        vm->head = m->next;
+        free(m);
+    }
+    free(vm->error);
+    free(vm);
+}
+
+uint64_t serum_js_new(uint64_t memory, uint64_t max_queued) {
+    Vm *vm = calloc(1, sizeof *vm);
+    if (!vm) return 0;
+    lock_init(&vm->lock);
+    vm->max_queued = max_queued;
+    vm->rt = JS_NewRuntime();
+    vm->ctx = vm->rt ? JS_NewContext(vm->rt) : NULL;
+    if (!vm->ctx) {
+        serum_js_free((uint64_t)(uintptr_t)vm);
+        return 0;
+    }
+    JS_SetMemoryLimit(vm->rt, memory);
+    /* Stay well inside a thread's stack. */
+    JS_SetMaxStackSize(vm->rt, 4 * 1024 * 1024);
+    JS_SetInterruptHandler(vm->rt, on_interrupt, vm);
+    JS_SetContextOpaque(vm->ctx, vm);
+    JSValue g = JS_GetGlobalObject(vm->ctx);
+    JS_SetPropertyStr(vm->ctx, g, "__send", JS_NewCFunction(vm->ctx, js_send, "__send", 1));
+    JS_FreeValue(vm->ctx, g);
+    return (uint64_t)(uintptr_t)vm;
+}
+
+/* Milliseconds from now; 0 clears it. */
+void serum_js_deadline(uint64_t h, uint64_t ms) {
+    Vm *vm = (Vm *)(uintptr_t)h;
+    vm->deadline_ms = ms ? now_ms() + ms : 0;
+}
+
+int32_t serum_js_eval(uint64_t h, const char *code, size_t len, const char *name, size_t name_len) {
+    Vm *vm = (Vm *)(uintptr_t)h;
+    JS_UpdateStackTop(vm->rt);
+    /* JS_Eval needs both strings NUL-terminated. */
+    char *src = malloc(len + 1), *file = malloc(name_len + 1);
+    int32_t r = -1;
+    if (src && file) {
+        memcpy(src, code, len);
+        src[len] = 0;
+        memcpy(file, name, name_len);
+        file[name_len] = 0;
+        r = settle(vm, JS_Eval(vm->ctx, src, len, file, JS_EVAL_TYPE_GLOBAL));
+    }
+    free(src);
+    free(file);
+    return r;
+}
+
+/* Calls globalThis.__recv(text) and runs every job it unblocks. */
+int32_t serum_js_recv(uint64_t h, const char *text, size_t len) {
+    Vm *vm = (Vm *)(uintptr_t)h;
+    JS_UpdateStackTop(vm->rt);
+    JSValue g = JS_GetGlobalObject(vm->ctx);
+    JSValue f = JS_GetPropertyStr(vm->ctx, g, "__recv");
+    JSValue a = JS_NewStringLen(vm->ctx, text, len);
+    JSValue v = JS_IsException(a) ? JS_EXCEPTION : JS_Call(vm->ctx, f, g, 1, &a);
+    JS_FreeValue(vm->ctx, a);
+    JS_FreeValue(vm->ctx, f);
+    JS_FreeValue(vm->ctx, g);
+    return settle(vm, v);
+}
+
+/* Whoever sends something holds the lock until they've read what came back. */
+void serum_js_lock(uint64_t h) {
+    lock_take(&((Vm *)(uintptr_t)h)->lock);
+}
+
+void serum_js_unlock(uint64_t h) {
+    lock_give(&((Vm *)(uintptr_t)h)->lock);
+}
+
+/* Puts the last exception at the head of the queue. */
+void serum_js_failure(uint64_t h) {
+    Vm *vm = (Vm *)(uintptr_t)h;
+    Msg *m = vm->error;
+    if (!m) return;
+    vm->error = NULL;
+    m->next = vm->head;
+    vm->head = m;
+    if (!vm->tail) vm->tail = m;
+    vm->queued += m->len;
+}
+
+/* Length of the oldest queued message, or -1 when there is none. */
+int64_t serum_js_next(uint64_t h) {
+    Vm *vm = (Vm *)(uintptr_t)h;
+    return vm->head ? (int64_t)vm->head->len : -1;
+}
+
+/* Copies and removes the oldest message; `cap` must be at least its length. */
+int32_t serum_js_take(uint64_t h, char *out, size_t cap) {
+    Vm *vm = (Vm *)(uintptr_t)h;
+    Msg *m = vm->head;
+    if (!m || cap < m->len) return -1;
+    memcpy(out, m->data, m->len);
+    vm->head = m->next;
+    if (!vm->head) vm->tail = NULL;
+    vm->queued -= m->len;
+    free(m);
+    return 0;
+}
