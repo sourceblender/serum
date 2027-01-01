@@ -467,7 +467,7 @@ See [README.md](README.md) for how to read and update a row.
 | M367 | todo | /mcp saves changes to the defining file without replacing other content | mcp.md:89 | ca/config-schemas | - |
 | M368 | todo | /mcp can enable or disable a user server for one trusted project | mcp.md:89 | - | - |
 | M369 | todo | Outside the TUI /mcp prints status, and /mcp login, logout and reconnect act directly | mcp.md:89 | ca/suite/agent-session-mcp-oauth | - |
-| M370 | todo | Servers connect in the background at session start; only direct-tool servers hold the first prompt, up to 10 seconds | mcp.md:97 | ca/suite/agent-session-mcp | - |
+| M370 | matched | Servers connect in the background at session start; only direct-tool servers hold the first prompt, up to 10 seconds | mcp.md:97 | ca/suite/agent-session-mcp | Serum: `only the first prompt waits for a server`, `a script waits for a server that is still starting` |
 | M371 | todo | A script's call to a tool of a connecting server waits for it, and a call to a failed server says why | mcp.md:97 | ca/suite/agent-session-mcp | - |
 | M372 | todo | Startup reports configuration errors, failed connections and needed sign-ins once | mcp.md:97 | - | - |
 | M373 | todo | Server log messages are appended to ~/.pi/agent/mcp.log, rotated past 5 MB | mcp.md:97 | ca/mcp-extension | rotation not seen in tests |
@@ -534,7 +534,7 @@ See [README.md](README.md) for how to read and update a row.
 | M419 | todo | codemode-deferred is accepted as an alias for codemode | mcp.md:218 | ca/mcp-extension, ca/config-schemas | - |
 | M420 | matched | toolExposure overrides exposure per tool by exact name, then by the first matching * pattern | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: `serum/mcp_talk_tests.blood`, `mcp/config_tests.blood` |
 | M421 | matched | A direct tool with parameter names providers reject is reached from codemode instead, with a notice | mcp.md:218 | mcp/input-schema, ca/suite/agent-session-mcp | Serum: `a direct tool whose arguments providers refuse is left to scripts, and the user is told` |
-| M422 | todo | The system prompt lists servers in an mcp_servers section, appended rather than rewritten when it changes | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | - |
+| M422 | matched | The system prompt lists servers in an mcp_servers section, appended rather than rewritten when it changes | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: `the prompt names servers whose tools nobody can call now`. Until there is a tool_search, `deferred` servers stand there as `codemode` |
 | M423 | todo | Pi activates codemode or tool_search when a connected server needs it | mcp.md:218 | ca/suite/agent-session-mcp | Serum: codemode comes on for `deferred` tools too; tool_search isn't there yet |
 | M424 | todo | autoEnableCodemode false stops the automatic activation; the project value wins | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: reads the user's file; projects aren't read yet |
 | M425 | matched | Pi warns once when non-direct tools cannot be reached | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `codemode stays off when the settings or the chosen tools leave it out, and the user is told` |

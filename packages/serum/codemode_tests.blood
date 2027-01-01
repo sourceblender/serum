@@ -107,3 +107,74 @@ test "codemode: Ctrl+C stops a script that computes, and one that waits for a co
         }
     }
 }
+
+/// What the script and the server below wait for of each other.
+struct Timing { looks: u64 = 0, has_ended: bool = false, readied: u64 = 0 }
+
+/// A script that asks for one tool and is over as soon as its caller has looked whether the server is there.
+layer Engine.Leaving(timing: std.sync.Shared<std.sync.Mutex<Timing>>): serum.extensions.Engine needs { serum.extensions.Engine, std.sys.Clock } {
+    fn play_script(source: serum.extensions.Source, reach: serum.extensions.Reach, steps: std.sync.Sink<serum.extensions.ScriptStep>, answers: std.sync.Channel<Vec<serum.extensions.ScriptAnswer>>) {
+        let _ = steps.try_send(serum.extensions.ScriptStep.Asks { calls: [serum.extensions.ScriptCall { id: 1, name: "mcp__docs__add", args: .Some("{}") }] })
+        while timing.with_mutex({ shared => shared.looks < 2 }) { std.sys.Clock.sleep(std.time.millis(1)) }
+        let _ = steps.try_send(serum.extensions.ScriptStep.Ended { said: [], end: serum.extensions.ScriptEnd {} })
+        timing.with_mutex { mut shared => shared.has_ended = true }
+    }
+
+    ..
+}
+
+/// A server that is still starting when the script begins, and when its caller first looks. Then the script ends, and
+/// with the next look the server is there.
+layer Fleet.Arriving(timing: std.sync.Shared<std.sync.Mutex<Timing>>): serum.mcp.Fleet needs { serum.mcp.Fleet, std.sys.Clock } {
+    fn states() -> Vec<serum.mcp.ServerState> {
+        let looks = timing.with_mutex { mut shared => shared.looks += 1; shared.looks }
+        while looks > 1 && timing.with_mutex({ shared => !shared.has_ended }) { std.sys.Clock.sleep(std.time.millis(1)) }
+        [serum.mcp.ServerState { server: "docs", is_connected: looks > 2, was_tried: looks > 2 }]
+    }
+
+    fn tools() -> Vec<serum.mcp.ServedTool> {
+        if timing.with_mutex({ shared => shared.looks < 3 }) { return [] }
+        [serum.mcp.ServedTool { server: "docs", tool: "add", name: "mcp__docs__add", description: "Adds", parameters: json("{\"type\":\"object\"}"), output_schema: json("{}"), exposure: serum.mcp.Exposure.Codemode, prefix: "mcp__docs", about: "" }]
+    }
+
+    ..
+}
+
+/// Counts the calls that are made ready to run. Whether one then gets to run is a race with the end of the script.
+layer Tools.Counted(timing: std.sync.Shared<std.sync.Mutex<Timing>>): serum.agent.Tools needs { serum.agent.Tools } {
+    fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
+        timing.with_mutex { mut shared => shared.readied += 1 }
+        []
+    }
+
+    ..
+}
+
+fn calls_told(outcome: serum.agent.ToolCallOutcome) -> str {
+    let details = outcome.result.details
+    std.text.join(list_items(field_value(details, "calls")).map({ call => "${field_str(call, "name")} ${field_str(call, "status")}" }), ", ")
+}
+
+test "codemode: a script that is over starts no tool, also when the server it waited for comes just then" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.Engine.None, serum.mcp.Fleet.None, serum.agent.Tools.None, serum.agent.Hooks.None, serum.tools.McpOutputFiles("/tmp") } {
+        let timing = std.sync.Shared.new_mutex(Timing {})
+        defer std.sync.Shared.release_mutex(move timing)
+        let room = std.sync.Shared.new_mutex(ScriptRoom {})
+        defer std.sync.Shared.release_mutex(move room)
+        let asks: std.sync.Channel<LoopAsk> = std.sync.Channel.unbounded()
+        let ask_sink = asks.sink()
+        let found = serum.mcp.Servers {}
+        serum.mcp.read_servers("{\"mcpServers\":{\"docs\":{\"command\":\"x\"}}}", "mcp.json", false, mut found)
+        let late = LateServers { servers: found.all }
+        let call = serum.agent.ToolCall { id: "c", name: CODEMODE, arguments: json("{\"code\":\"return 1\"}") }
+        let outcome = provide { Engine.Leaving(timing), Fleet.Arriving(timing), Tools.Counted(timing), Tools.Scripted([codemode_tool()], [], late, room, ask_sink) } {
+            serum.agent.run_tool_call(call, serum.agent.RunToolCallOptions { tools: [codemode_tool()] })
+        }
+        std.sync.Sink.release(move ask_sink)
+        std.sync.Channel.release(move asks)
+        let (looks, readied) = timing.with_mutex { shared => (shared.looks, shared.readied) }
+        assert looks >= 2 && !outcome.is_error
+        std.test.assert_eq_str("calls", calls_told(outcome), "mcp__docs__add cancelled")
+        std.test.assert_eq_str("made ready", "$readied", "0")
+    }
+}

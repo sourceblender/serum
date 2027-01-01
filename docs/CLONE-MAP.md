@@ -25,7 +25,7 @@ LOC counts are pi's `src/**/*.ts`, for scale, not for translation.
 | `durable` | ~38k | — | Deferred. If wanted later, maps to Blood `sql`/`bsqlite` + a commit log; big divergence candidate. |
 | `env` | ~3.9k | — | Deferred; remote-exec is a harness decision we haven't made. |
 | `chord` | ~87k | — | **Not implementing.** Distributed-object framework; our harness needs are served by `std.tasks` + channels. Revisit only if multi-process UI appears. |
-| `codemode` | ~4.3k | — | **In scope since 2026-12-31** (rows in `docs/parity/work.md`). The tool runs and looks tools up; `models`, waiting for a server that still connects, and the chat's view of it are still to come. |
+| `codemode` | ~4.3k | — | **In scope since 2026-12-31** (rows in `docs/parity/work.md`). The tool runs and looks tools up; `models` and the chat's view of it are still to come. |
 | `evals` | ~1.4k | — | Port as `packages/serum` tests + property tests (`blood test --fuzz`) rather than a framework. |
 | `apps/roam*` | — | — | Out of scope. |
 
@@ -775,15 +775,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   conversation uses it yet, and where the files go is up to whoever does.
 - 2026-12-31 — `serum.mcp_talk` (`packages/serum/mcp_talk.blood`): **the model uses MCP tools in a conversation**, from
   pi's `extensions/mcp/index.ts` and `tools.ts`. `serum run` and `serum chat` connect to the servers in the background,
-  and the first prompt waits up to ten seconds for those with tools set to `direct`. A tool is turned on when it first
+  and the first prompt waits up to ten seconds for those with tools set to `direct`. Scripts wait for the others
+  (`packages/serum/codemode_wait.blood`; pi `createPendingCalls` in `extensions/codemode/execute.ts`), and the
+  `mcp_servers` section names those nobody can reach now (`packages/mcp/prompt.blood`). A tool is turned on when it first
   comes, and then stays as an extension may have left it. Calls show their progress, and `--no-mcp` leaves all of it out.
   Different on purpose:
   - There is no `tool_search` yet, so `codemode` is turned on for `deferred` tools too.
-  - The first prompt also waits for servers whose tools only scripts reach. pi lets the script wait instead.
   - Servers aren't started when `--tools` or `--no-tools` leaves out all their tools.
   - The tools of a server that took longer than that come with the next prompt. pi adds them in the middle of a reply.
-  Not here yet: `--mode rpc`, the list of servers in the system prompt, the tools for resources, following changed
-  tools, `/mcp`, signing in, and the servers of a project.
+  Not here yet: `--mode rpc`, the tools for resources, following changed tools, `/mcp`, signing in, and the servers of a
+  project.
 - 2026-12-31 — `serum.mcp.logins` and `serum.mcp.sign_in_service` (`packages/mcp/`): **saved logins of MCP servers**, from
   pi's `mcp/src/oauth/` (`discovery.ts`, `flow.ts`, `auth-provider.ts`) and `extensions/mcp/oauth.ts`, started from
   pi-blood's `oauth.blood` at `29ad5c4`. A login in `~/.serum/agent/mcp-auth.json` goes along with every message, and
