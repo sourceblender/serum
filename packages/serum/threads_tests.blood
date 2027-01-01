@@ -1,0 +1,42 @@
+/// serum — a conversation with Claude goes on in its thread at Anthropic.
+namespace serum
+
+test "a conversation with Claude sends only what is new, and starts again with another model" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("serum-threads")?
+        defer { let _ = try temp.close() }
+        let home = temp.path().clone()
+        let folder = std.path.join(home, ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "auth.json"), r#"{"anthropic":{"type":"api_key","key":"sk-ant-k"}}"#)?
+        std.sys.write_text(std.path.join(folder, "models.json"), r#"{"providers":{"gate":{"baseUrl":"https://gate.example.com","api":"anthropic-messages","apiKey":"k","models":[{"id":"m"}]}}}"#)?
+        // Each answer has its own id, and is from the model that was asked.
+        let turns: Vec<Vec<str>> = []
+        for (id, model) in [("m1", "claude-opus-5-5"), ("m2", "claude-opus-5-5"), ("m3", "m"), ("m4", "m")].to_vec() {
+            turns.push(canned_claude_turn().map { line => line.replace("\"id\":\"m\",\"model\":\"b\"", "\"id\":\"$id\",\"model\":\"$model\"") })
+        }
+        let script = serum.ai.wire_script_turns(turns)
+        defer std.sync.Shared.release_mutex(move script)
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/bin:/usr/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), Fetch.BothLists, serum.extensions.Engine.None, serum.mcp.Fleet.None, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards } {
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, no_mcp: true, overrides: LiteLLMConfig { model: "anthropic/claude-opus-5-5" } })?
+            talk.start()
+            let gate = model_from_choices(all_run_models(talk.base_config), "gate/m")?
+            let interrupt = Interrupt.watch()?
+            let _ = talk.say("one", mut interrupt)
+            let _ = talk.say("two", mut interrupt)
+            assert (try talk.select_model(gate)).is_ok()
+            let _ = talk.say("three", mut interrupt)
+            let _ = talk.say("four", mut interrupt)
+            let _ = interrupt.close()?
+        }
+        let sent: Vec<str> = []
+        for request in script.with_mutex({ state => state.requests.clone() }) {
+            let body = std.json.Value.parse(request.body)?
+            let whole = body.get_view("system").is_some() && body.get_view("tools").is_some()
+            let beta = request.headers.any { header => header.0 == "anthropic-beta" && header.1.contains("message-threads-2026-08-12") }
+            let thread = if body.get_view("thread") is .Some(given) { given.encode() } else { "none" }
+            sent.push("$thread ${if whole { "whole" } else { "rest" }} ${list_in(body, "messages").len()} $beta")
+        }
+        std.test.assert_eq_str("sent", std.text.join(sent, "\n"), "{\"type\":\"create\"} whole 1 true\n{\"type\":\"continue\",\"previous_message_id\":\"m1\"} rest 1 true\nnone whole 5 false\nnone whole 7 false")
+    }
+}
