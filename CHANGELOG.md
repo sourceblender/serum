@@ -14,6 +14,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
+- In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
+  Custom wheel counts stay available as you cycle through the choices.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
   model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
@@ -22,6 +24,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Serum's own parts can be turned off by name: `"extensions": ["-builtin:mcp"]` in settings, and the same for `codemode`,
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
+- Page through `/settings` with Page Up and Page Down. Settings and the theme menu show your configured selection keys.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
@@ -101,6 +104,12 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `serum rpc` answers most of what Pi's RPC mode does: reading the conversation and its tree, queued messages, pictures,
   choosing the model and how hard it thinks, summing up, retries, shell commands of your own, and changing to
   another session. It opens without a model too.
+- `/bug` makes a zip file with what helps to find a fault in Serum, without your keys. You choose whether the conversation
+  goes in, or a summary of it, and who gets the file: Serum sends it to nobody.
+  Only for a summary the conversation goes to your model. Without the conversation the words of errors stay out too.
+- When the chat crashed, was killed or lost its terminal, the next start says so.
+- `/debug` or Shift+Ctrl+D writes every row of the chat and the messages to `~/.serum/agent/serum-debug.log`.
+  `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
 
 ### Fixed
 
