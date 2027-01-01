@@ -1,0 +1,117 @@
+/// Amazon Bedrock, against pi. `test_data/pi_bedrock.jsonl` holds random conversations, the requests pi's own
+/// code and Amazon's library made of them, answers, and what pi read in those.
+namespace serum.ai
+
+fn bedrock_case_model(m: std.json.Value) -> Model {
+    let headers: Vec<(str, str)> = []
+    for name in ["X-A", "Authorization", "x-amz-date", "Host", "X-B"] {
+        if inside(m, "headers").get_view(name) is .Some(value) {
+            headers.push((name.clone(), value.as_str() ?? ""))
+        }
+    }
+    Model {
+        headers,
+        name: case_text(m, "name"),
+        bedrock_compat: BedrockCompat { replays_thinking: case_bool(inside(m, "compat"), "supportsReasoningReplay") ?? true },
+        ..messages_case_model(m)
+    }
+}
+
+/// Goes through the cases in `file`, and prints what differs.
+fn bedrock_as_pi(file: str) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let count: u64 = 0
+    let wrong: u64 = 0
+    for line in std.sys.Fs.read_text(file)?.lines() {
+        let case = std.json.Value.parse(line)?
+        let (pi, asked) = (inside(case, "pi"), inside(case, "options"))
+        let run = run_provider(
+            [case_text(case, "sse")],
+            bedrock_case_model(inside(case, "model")),
+            TranscriptContext { messages: case_list(case, "messages").map { message => case_message(message) } },
+            RequestOptions {
+                api_key: case_text(asked, "key"),
+                session_id: case_str(asked, "session"),
+                one_off: case_bool(asked, "oneOff") ?? false,
+                reasoning_effort: case_str(asked, "reasoning"),
+                temperature: inside(asked, "temperature").as_f64(),
+                max_tokens: case_number(asked, "maxTokens") ?? 0,
+            },
+        )
+        let headers = ObjBuilder {}
+        let url = ""
+        let body = ""
+        if run.requests.len() > 0 {
+            let request = run.requests[0].clone()
+            url = request.url.clone()
+            body = request.body.clone()
+            headers.set("authorization", litellm_json_string("Bearer ${request.api_key}"))
+            for name in ["x-a", "x-b", "x-amz-date"] {
+                for header in request.headers {
+                    if header.0 == name {
+                        headers.set(name, litellm_json_string(header.1))
+                    }
+                }
+            }
+        }
+        for found in [
+            differs("url", url, case_text(pi, "url")),
+            differs("headers", headers.text(), inside(pi, "headers").encode()),
+            differs("body", body, case_text(pi, "body")),
+            differs("events", case_events(run.events), inside(pi, "events").encode()),
+            differs("reply", case_reply(run.message), inside(pi, "reply").encode()),
+        ] {
+            if found is .Some(text) {
+                if wrong < 400 {
+                    std.sys.Stdio.eprintln("case ${count}: ${text}")
+                }
+                wrong += 1
+            }
+        }
+        count += 1
+    }
+    std.sys.Stdio.eprintln("${wrong} differences in ${count}")
+    if wrong == 0 { count } else { 0 }
+}
+
+test "bedrock: requests, events and replies are pi's" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        assert bedrock_as_pi("packages/ai/test_data/pi_bedrock.jsonl")? > 0
+    }
+}
+
+fn bedrock_models() -> Vec<Model> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, DiscoveryFailed } {
+    let provider = providers().filter({ provider => provider.id == "amazon-bedrock" })[0].clone()
+    provider_models(provider, ProviderLists {
+        models: std.sys.Fs.read_text("packages/ai/test_data/bedrock_models.json")?,
+        claude: std.sys.Fs.read_text("packages/ai/test_data/claude_models.json")?,
+    })?
+}
+
+test "bedrock: every model has pi's prices, limits and levels, and is asked as pi asks it" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let models = bedrock_models()?
+        assert same_lines(models.map { model => shown_host_model(model) }, "pi_bedrock_models.txt")?
+        assert asked_as_pi(models, "pi_bedrock_requests.jsonl")? > 40
+    }
+}
+
+test "bedrock: what can't be sent or isn't whole is an error" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let model = Model { id: "amazon.nova-pro", api: BEDROCK_API, provider: "amazon-bedrock", base_url: "https://proxy.test/", abilities: Abilities { images: Option.Some(true) } }
+        let start = "event: messageStart\ndata: {\"role\":\"assistant\"}\n\n"
+        let call = "event: contentBlockStart\ndata: {\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c\",\"name\":\"rm\"}}}\n\nevent: contentBlockDelta\ndata: {\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"{\\\"path\\\":\\\"/a\"}}}\n\n"
+        let said = user_context("hi")
+        let key = RequestOptions { api_key: "k" }
+        // One slash, where pi sends two.
+        let cut = run_provider(["$start$call"], model, said, key)
+        assert cut.requests[0].url == "https://proxy.test/model/amazon.nova-pro/converse-stream"
+        assert cut.message.stop_reason == StopReason.Error
+        // Half a call is never one to run.
+        assert run_provider(["$start${call}event: messageStop\ndata: {\"stopReason\":\"tool_use\"}\n\n"], model, said, key).message.stop_reason == StopReason.Error
+        assert run_provider([start.clone()], model, said, RequestOptions {}).requests.is_empty()
+        let picture = TranscriptContext { messages: [Message.User(UserMessage { content: UserContent.Blocks([UserBlock.Image { data: "AAAA", mime_type: "image/tiff" }]) })] }
+        let odd = run_provider([start], model, picture, key)
+        assert odd.requests.is_empty()
+        std.test.assert_eq_str("picture", odd.message.error_message ?? "", "Unknown image type: image/tiff")
+    }
+}
