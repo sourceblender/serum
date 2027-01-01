@@ -528,17 +528,19 @@ fn Talk.prepare_say(mut t: Talk, typed: str, mut interrupt: Interrupt, as_is: bo
         }
     }
     let .Some(prompt) = t.input(typed, from, "", mut interrupt) else { return PreparedSay.Handled }
-    if !as_is {
-        prompt = serum.resources.with_skill(prompt, t.resources.skills.skills) catch {
-            std.sys.IoError { .. } => {
-                Show.show(TalkEvent.Trouble { message: "the skill's file can't be read, so the prompt goes as it is" })
-                prompt.clone()
-            }
-        }
-        prompt = serum.resources.with_prompt_file(prompt, t.resources.prompts.prompts)
-    }
-
+    if !as_is { prompt = t.expanded(prompt) }
     PreparedSay.Prompt { text: prompt }
+}
+
+/// With the text of the skill or the prompt file that it names.
+fn Talk.expanded(t: Talk, typed: str) -> str needs { Show, std.sys.Fs } {
+    let prompt = serum.resources.with_skill(typed, t.resources.skills.skills) catch {
+        std.sys.IoError { .. } => {
+            Show.show(TalkEvent.Trouble { message: "the skill's file can't be read, so the prompt goes as it is" })
+            typed.clone()
+        }
+    }
+    serum.resources.with_prompt_file(prompt, t.resources.prompts.prompts)
 }
 
 fn Talk.finish_say(mut t: Talk, prepared: PreparedSay, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Models, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
@@ -552,10 +554,7 @@ fn Talk.finish_say(mut t: Talk, prepared: PreparedSay, mut interrupt: Interrupt)
             t.run_waiting(mut all, mut interrupt)
             return all
         },
-        PreparedSay.Prompt { text: prompt } => t.run(serum.ai.Message.User(serum.ai.UserMessage {
-            content: serum.ai.UserContent.Blocks { blocks: [serum.ai.UserBlock.Text { text: prompt.clone() }] },
-            timestamp: serum.agent.now_ms(),
-        }), mut interrupt),
+        PreparedSay.Prompt { text: prompt } => t.run(user_prompt(prompt), mut interrupt),
     }
 }
 
@@ -704,6 +703,8 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
     let queues = t.shortening.settings.queues
     // A loop that a waiting message began doesn't ask for the next one at once. That one has its own turn.
     let began_by_steering = false
+    // What's typed once the run has begun is for the model's next reply, and not for the first one.
+    let asked_first = false
     let retries = Retries { policy: t.shortening.settings.retry.clone(), limit: input_limit(t.model) }
     t.shortening.recovered = false
     // What was said so far, without the replies that failed and were asked for again.
@@ -732,7 +733,8 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
         // After a turn the loop asks for the conversation before it goes on, and extensions make it ask more.
         // Messages of extensions that the loop doesn't know of, because they wait for no reply.
         let quiet = false
-        let asks_often = extensions.are_there()
+        // Something may come in beside the answer.
+        let listens = extensions.are_there() || interrupt.typed.is_some()
         let between_turns = false
         let asked: Option<LoopAsk> = .None
         let retry: Option<Retry> = .None
@@ -754,7 +756,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                     Tools.Reaching(extensions, ask_sink, answers),
                     serum.agent.Hooks.None,
                     Hooks.Shortened(ask_sink, answers),
-                    Hooks.Extended(extensions, cancel, ask_sink, answers, forced),
+                    Hooks.Extended(extensions, cancel, ask_sink, answers, forced, listens),
                     serum.tools.Hooks.Sized(images),
                     serum.tools.Hooks.Pictured(no_images),
                     Hooks.Scripts(room),
@@ -794,10 +796,11 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                 if asked.is_none() {
                     asked = asks.try_recv().ok()
                 }
-                let received = events.recv_timeout(if between_turns || asks_often { ASK_NS } else { LOOK_NS })
+                let received = events.recv_timeout(if between_turns || listens { ASK_NS } else { LOOK_NS })
                 // A tool that never ends says nothing more, and its notes have to be there when Serum does end.
                 t.record.stop_if_asked(t.extensions, mut interrupt)
                 interrupt.look()
+                if asked_first { t.take_typed(mut interrupt) }
                 if received is .Err(_) && asked.is_some() {
                     match std.mem.take(mut asked) ?? LoopAsk.CaughtUp {
                         LoopAsk.BetweenTurns => {
@@ -839,6 +842,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                             t.record.save_notes(t.extensions)
                             let next = if began_by_steering { [] } else { next_of(mut t.record.waiting.steering, queues.all_steering) }
                             began_by_steering = false
+                            asked_first = true
                             let _ = answers.try_send(.Some(next))
                         }
                         LoopAsk.FollowUps => {
@@ -862,6 +866,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                 }
                 if received is .Ok(event) {
                     between_turns = event is serum.agent.AgentEvent.TurnEnd { .. }
+                    if event is serum.agent.AgentEvent.MessageStart { message } { t.record.leaves_queue(message) }
                     let heard = t.extensions.hears(serum.agent.event_name(event))
                     if heard {
                         t.record.share(t.extensions, mut interrupt)
@@ -928,7 +933,8 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, keys:
                 break
             }
             if !ask_again {
-                // What a handler sent when the loop had already ended.
+                // What a handler sent, or somebody typed, when the loop had already ended.
+                t.take_typed(mut interrupt)
                 prompts = next_of(mut t.record.waiting.steering, queues.all_steering)
                 began_by_steering = !prompts.is_empty()
                 if prompts.is_empty() {

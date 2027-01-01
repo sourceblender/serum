@@ -1,0 +1,89 @@
+/// What a client types while an answer is being given waits for its moment in the same run, as in pi.
+namespace serum
+
+/// Answers `hold` once line 9 of the client has its reply, or the answer is stopped, and everything else at once.
+layer serum.ai.Wire.Held(asked: std.sync.Channel<str>): serum.ai.Wire needs { std.sys.Stdio.CaptureControl, std.sys.Clock, std.tasks.Tasks } {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let _ = asked.try_send(request.body.clone())
+        on_head(serum.ai.WireHead { status: 200 })
+        while request.body.contains("hold") && !std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).contains(replied_to(9)) {
+            if stop is .Some(token) && token.is_cancelled() { return serum.ai.WireOutcome { status: 0, failure: .Some("aborted") } }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        for chunk in canned_text_turn() {
+            let _ = on_event(http.SseEvent { data: chunk.replace("data: ", "").trim() })
+        }
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+/// What the client hears: `[a,b;c]` is the queue, `+a` a message that goes to the model, and `/` a new turn.
+fn heard_of_queue(out: str) -> str fails { std.json.Bad } {
+    let heard: Vec<str> = []
+    for line in out.lines() {
+        let row = std.json.Value.parse(line)?
+        match serum.ai.field_text(row, "type") ?? "" {
+            "turn_start" => heard.push("/"),
+            "agent_settled" => heard.push("over"),
+            "queue_update" => heard.push(queue_words(row)),
+            "message_start" => {
+                let message = (row.get_view("message") ?? std.json.Value.Null).to_owned()
+                if serum.ai.field_text(message, "role") == .Some("user") && model_message(message) is .Some(serum.ai.Message.User(user)) { heard.push("+${prompt_text(user)}") }
+            }
+            "response" => {
+                let data = row.get_view("data") ?? std.json.Value.Null
+                let how = if data.get_view("steering").is_some() { queue_words(data.to_owned()) } else { serum.ai.field_text(data.to_owned(), "disposition") ?? serum.ai.field_text(row, "error") ?? "ok" }
+                heard.push("${(row.get_view("id") ?? std.json.Value.Null).encode()} $how")
+            }
+            _ => (),
+        }
+    }
+    std.text.join(heard, " | ")
+}
+
+fn queue_words(row: std.json.Value) -> str {
+    let all: Vec<str> = []
+    for name in ["steering", "followUp"] {
+        all.push(std.text.join(saved_items(row, name).map({ one => one.as_str() ?? "" }), ","))
+    }
+    "[${std.text.join(all, ";")}]"
+}
+
+fn sends(id: u64, kind: str, text: str, after: str) -> (str, str) {
+    (after.clone(), "{\"id\":$id,\"type\":${json_string(kind)},\"message\":${json_string(text)}}")
+}
+
+test "RPC: what waits in the queue goes into the run that is going on, and can be taken back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let begun = "{\"type\":\"agent_start\""
+        let hold = sends(1, "prompt", "hold", "")
+        // pi 1.12.0 asked the model for the same, and said the same of each.
+        for (name, steps, wanted, requests) in [
+            ("one at a time", [hold.clone(), sends(2, "follow_up", "f", begun), sends(3, "steer", "s", replied_to(2)), sends(9, "steer", "t", replied_to(3))].to_vec(),
+                "1 started | / | +hold | [;f] | 2 queued | [s;f] | 3 queued | [s,t;f] | 9 queued | / | [t;f] | +s | / | [;f] | +t | / | [;] | +f | over", "4"),
+            ("taken back", [hold.clone(), sends(2, "follow_up", "f", begun), sends(3, "steer", "s", replied_to(2)), sends(4, "clear_queue", "", replied_to(3)), sends(9, "steer", "t", replied_to(4))].to_vec(),
+                "1 started | / | +hold | [;f] | 2 queued | [s;f] | 3 queued | [;] | 4 [s;f] | [t;] | 9 queued | / | [;] | +t | over", "2"),
+            ("handled by an extension, and a command", [hold.clone(), sends(2, "steer", "eat", begun), sends(3, "follow_up", "/quick now", replied_to(2)), sends(9, "steer", "/nope", replied_to(3))].to_vec(),
+                "1 started | / | +hold | 2 handled | 3 Extension command \"/quick\" cannot be queued. Use prompt() or execute the command when not streaming. | [/nope;] | 9 queued | / | [;] | +/nope | over", "2"),
+            ("the same text twice", [hold.clone(), sends(2, "follow_up", "x", begun), sends(9, "steer", "x", replied_to(2))].to_vec(),
+                "1 started | / | +hold | [;x] | 2 queued | [x;x] | 9 queued | / | [;x] | +x | / | [;] | +x | over", "3"),
+            ("kept when the answer is stopped", [hold.clone(), sends(2, "follow_up", "f", begun), sends(3, "steer", "s", replied_to(2)), sends(4, "abort", "", replied_to(3)), sends(9, "prompt", "b", replied_to(4))].to_vec(),
+                "1 started | / | +hold | [;f] | 2 queued | [s;f] | 3 queued | over | 4 ok | 9 started | / | +b | [;f] | +s | / | [;] | +f | over", "3"),
+            ("sent when nothing goes on", [sends(1, "steer", "s", ""), sends(2, "follow_up", "f", replied_to(1)), sends(9, "prompt", "b", replied_to(2))].to_vec(),
+                "[s;] | 1 queued | [s;f] | 2 queued | 9 started | / | +b | [;f] | +s | / | [;] | +f | over", "2"),
+            ("no message", [("", "{\"id\":1,\"type\":\"steer\"}"), sends(9, "clear_queue", "", replied_to(1))].to_vec(),
+                "1 Expected steer message to be a string | [;] | 9 [;]", "0"),
+        ] {
+            let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move asked)
+            let heard = provide { std.sys.Stdio.Capture, RpcInput.Once(steps, true), std.sys.Signals.Test, serum.ai.Wire.Held(asked), serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+                assert run_rpc(TalkArgs { no_session: true, no_mcp: true, extension: ["packages/extensions/fixtures/beside.ts"] })? == 0
+                heard_of_queue(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()))?
+            }
+            std.test.assert_eq_str(name, heard, wanted)
+            let times: u64 = 0
+            while asked.recv_timeout(0) is .Ok(_) { times += 1 }
+            std.test.assert_eq_str("requests: $name", "$times", requests)
+        }
+    }
+}
