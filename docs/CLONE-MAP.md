@@ -1154,7 +1154,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     nonce. OpenAI's documentation asks for both, pi does neither.
   - Different: what a plan doesn't take is left out of a request at the very end. pi leaves out some of it, and then a model's
     `samplingParams` can put it back. `store` and `stream` stay as OpenAI wants them, the prompt is always from the `developer`, and
-    later tools never come by way of a search.
+    later tools never come by way of a search. Tools are in `additional_tools`, or else in one namespace, `serum`. OpenAI's
+    documentation asks for that, and pi sends them bare.
   - Different: when port 1455 is taken, another one is used.
   - Different: the login is read, and renewed if need be, just before each request is sent. Until then there is only a mark in
     its place, and the login never goes anywhere but to `https://api.openai.com`. An extension that looks at the headers sees the mark. One
