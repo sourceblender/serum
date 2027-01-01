@@ -31,6 +31,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
 - Press `Ctrl+]` or `Ctrl+Alt+]`, then type a character to jump to its next or previous
   occurrence in the draft. Press Escape or either shortcut again to cancel.
   During a jump, legacy Backspace cancels and Kitty Backspace deletes as usual.
+- Use `Ctrl+Home` and `Ctrl+End` to jump to either end of the transcript. Bind
+  half-page and single-line scrolling in `keybindings.json`.
 - Move through a long draft with `Ctrl+Page Up` and `Ctrl+Page Down`. Plain `Page Up` and
   `Page Down` scroll the transcript with four rows of overlap.
 - Bracketed pastes stay together across terminal reads. Undo removes the whole paste,
