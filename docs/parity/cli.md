@@ -549,8 +549,8 @@ See [README.md](README.md) for how to read and update a row.
 | C429 | todo | PI_OFFLINE disables startup requests to pi.dev, and also package installs and update checks. | environment-variables.md:75, packages.md:7 | ca/package-manager, ca/package-command-paths | - |
 | C430 | todo | PI_SKIP_VERSION_CHECK disables only the version check at start, not explicit `pi update` checks. | environment-variables.md:75 | ca/version-check, ca/package-command-paths | - |
 | C431 | todo | PI_SELF_UPDATE_COMMAND sets the update command, split on whitespace, above the setting. | environment-variables.md:75 | ca/config, ca/package-command-paths | - |
-| C432 | todo | PI_CODEMODE_MAX_WORKERS limits codemode workers alive at once, default 2, ignoring invalid values and queueing the rest. | environment-variables.md:75 | ca/codemode-worker-admission | - |
-| C433 | todo | PI_CACHE_RETENTION=long asks for extended prompt caching where supported. | environment-variables.md:75 | ai/cache-retention, ca/cache-warmer | Some of the tests need provider keys |
+| C432 | matched | PI_CODEMODE_MAX_WORKERS limits codemode workers alive at once, default 2, ignoring invalid values and queueing the rest. | environment-variables.md:75 | ca/codemode-worker-admission | `SERUM_CODEMODE_MAX_WORKERS`, W448 |
+| C433 | matched | PI_CACHE_RETENTION=long asks for extended prompt caching where supported. | environment-variables.md:75 | ai/cache-retention, ca/cache-warmer | `SERUM_CACHE_RETENTION`, M516 |
 | C434 | todo | PI_SHARE_VIEWER_URL overrides the /share viewer address. | environment-variables.md:75 | - | Default https://pi.dev/session/ |
 | C435 | todo | PI_RADIUS_GATEWAY overrides the gateway used by /bug uploads. | environment-variables.md:75 | - | - |
 | C436 | todo | PI_CLEAR_ON_SHRINK=1 clears empty rows on shrink, below the setting. | environment-variables.md:75 | - | - |

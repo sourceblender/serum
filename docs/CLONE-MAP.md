@@ -1093,6 +1093,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Control characters are spelled out (`\x1b`), so that looking at the log doesn't change the terminal.
   - Only its owner can read the file. One that others could read is closed to them before anything is added.
   - One Serum at a time moves the file, so that two can't lose what was in it. pi looks once more before it moves it, without a lock.
+- 2027-01-01, the long cache (`SERUM_CACHE_RETENTION`), `promptCacheKeyMode`, `supportsLongCacheRetention`,
+  `supportsExplicitPromptCacheMode`, `openRouterRouting`, `vercelGatewayRouting` and `vllmPriority`: from the five APIs in
+  pi's `packages/ai/src/api` that have them. 165 requests made by pi's own code are in `test_data/pi_cache.jsonl`, and the
+  916 models that pi 1.12.0 and Serum both list have the same settings.
+  - The variable has Serum's name. `PI_CACHE_RETENTION` isn't read.
+  - Different: a request that nothing follows, such as the one for a summary, never names its session. Pi names it to Azure.
+  - Different: `supportsLongCacheRetention: false` holds on Bedrock too. Pi only has it for the other APIs, and asks for the hour.
 - 2027-01-01 · `packages/serum/extension_models.blood` and `ctx.modelRegistry` in `packages/extensions/runtime.blood`: **models
   for extensions**, from pi's `core/model-registry.ts` and `core/model-runtime.ts`. The extension `judges.ts` ran in real pi 1.12.0
   and here: lists, keys, results, stream events and requests came out alike.
