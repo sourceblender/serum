@@ -392,7 +392,7 @@ See [README.md](README.md) for how to read and update a row.
 | W272 | todo | Extension modules are cached for repeated loads in one folder until a reload, while the extension function runs again each time | - | ca/suite/regressions/extension-factory-cache | - |
 | W273 | matched | An extension that fails to load is reported, its registrations are undone, and the others still load | extensions.md:3293 | ca/extensions-discovery, ca/suite/regressions/8423-extension-factory-failure | Serum: `one that can't load says why, and the others still do`. As in pi, the program then stops with code 1 |
 | W274 | todo | SDK users can pass extension functions directly, with an optional display name | - | ca/suite/regressions/6260-inline-extension-naming | - |
-| W275 | todo | Installed extension packages can show their changelog after an update | extensions.md:1826 | ca/interactive-mode-extension-changelog | - |
+| W275 | matched | Installed extension packages can show their changelog after an update | extensions.md:1826 | ca/interactive-mode-extension-changelog | As T301 |
 | W276 | todo | The bundled example extensions load and work | extensions.md:3316 | ca/git-merge-and-resolve-extension, ca/input-transform-streaming-example, ca/plan-mode-extension, ca/plan-mode-utils, ca/subagent-extension, ca/suite/regressions/8261-subagent-project-trust, ca/jev-router-example, ca/tool-renderer-examples, ca/trigger-compact-extension, ca/compaction-extensions-example | examples are TypeScript |
 
 ## Extension events

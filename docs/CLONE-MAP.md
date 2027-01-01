@@ -1764,6 +1764,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi also notes redraws for lines that changed above the screen. Serum has the whole screen to itself, so only the first
     drawing and a new size count. Rows can't be too wide either (pi's crash dump), since the grid of cells cuts them.
   - Not there yet: `PI_TUI_WRITE_LOG`. Blood's `tui` writes to the terminal itself and gives nobody a copy.
+- 2027-01-01 · `packages/serum/changelog.blood`: **`/changelog` and the news after an update**, adapted from `changelog.blood` of
+  pi-blood at `29ad5c4`, and from pi's `utils/changelog.ts` and `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
+  - Different: Serum reads the changelog that lies next to an installed release. Built from source it has none: `/changelog` gives
+    the address, and the settings aren't touched.
+  - Different: the keys in `extensionChangelogVersions` are `user` or `project` and the package, without a password in its address.
+  - Not there yet: Markdown transformers of extensions (T278) for this text.
 - 2027-01-01 · `packages/serum/clipboard.blood` and `clipboard_paste.blood`: **copying to and pasting from the clipboard**,
   from pi's `utils/clipboard.ts`, `clipboard-command.ts`, `clipboard-image.ts`, `wsl.ts`, `components/auth-url.ts` and
   `handleClipboardPaste` at `65caf26a5a`, by way of pi-blood's `clipboard.blood`, `images.blood` and `tui.blood` at

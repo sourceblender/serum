@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `/changelog` shows what changed in each release. After an update of Serum or an extension package, the next new conversation
+  shows what's new, once. With `"collapseChangelog": true` in the settings that's one line.
 - `/bug` makes a zip file with what helps to find a fault in Serum, without your keys. You choose whether the conversation
   goes in, or a summary of it, and who gets the file: Serum sends it to nobody.
   Only for a summary the conversation goes to your model. Without the conversation the words of errors stay out too.
