@@ -57,6 +57,8 @@ fn find_models_of(config: LiteLLMConfig, extensions: serum.extensions.Extensions
     let login = kept_in(key_file(folder), provider)?
     let about = Obj {}
     about.set("turn", "${search.turn}")
+    // The address and the key below are for this one, and the extension may register another at any time.
+    about.set("registration", value_json(models_file_of(config).brought_for(provider).get("registration") ?? std.json.Value.Null))
     let own = serum.ai.providers().filter { one => one.id == provider }
     let address = models_file_of(config).address_of(provider, "", "chat")
     if address.is_empty() && !own.is_empty() { address = own[0].base_url.clone() }
@@ -64,13 +66,13 @@ fn find_models_of(config: LiteLLMConfig, extensions: serum.extensions.Extensions
     let first = Obj { entries: about.entries.clone() }
     first.set("allowNetwork", "false")
     if !login.is_null() { first.set("credential", value_json(login)) }
-    look_once(extensions, provider, first, folder, stop)?
+    look_once(extensions, provider, first, login, folder, stop)?
     if !(search.online ?? !is_offline()) || stop.is_cancelled() { return }
-    let .Some(credential) = key_to_look(config, extensions, provider, login, folder, keys, stop)? else { return }
+    let .Some((credential, used)) = key_to_look(config, extensions, provider, login, folder, keys, stop)? else { return }
     about.set("allowNetwork", "true")
     about.set("credential", credential)
     if search.force { about.set("force", "true") }
-    look_once(extensions, provider, about, folder, stop)?
+    look_once(extensions, provider, about, used, folder, stop)?
 }
 
 fn kept_in(file: serum.mcp.JsonFile, name: str) -> std.json.Value needs { std.sys.Fs } fails { NoToken } {
@@ -78,15 +80,16 @@ fn kept_in(file: serum.mcp.JsonFile, name: str) -> std.json.Value needs { std.sy
     all.get(name) ?? std.json.Value.Null
 }
 
-/// Asks once, and keeps what the provider wants to have the next time.
-fn look_once(extensions: serum.extensions.Extensions, provider: str, about: Obj, folder: str, stop: std.tasks.CancelToken) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+/// Asks once, and keeps what it finds and what the provider wants to have the next time. Nothing stays of it when `login`,
+/// what was saved for the provider when it got the key, isn't there any more: the models may not be for the user now.
+fn look_once(extensions: serum.extensions.Extensions, provider: str, about: Obj, login: std.json.Value, folder: str, stop: std.tasks.CancelToken) needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
     let file = found_file(folder)
     let known = Obj { entries: about.entries.clone() }
     let stored = kept_in(file, provider)?
     if !stored.is_null() { known.set("stored", value_json(stored)) }
     let trouble = ""
     let heard = extensions.find_models(provider, known.text(), .Some(stop)) { part =>
-        if part.get_view("persist") is .Some(entry) {
+        if part.get_view("persist") is .Some(entry) && is_still(login, folder, provider) {
             let _ = file.set(provider, if entry.is_null() { .None } else { .Some(entry.to_owned()) }) catch {
                 serum.mcp.LoginTrouble { why } => {
                     trouble = why
@@ -99,16 +102,26 @@ fn look_once(extensions: serum.extensions.Extensions, provider: str, about: Obj,
     let why = if heard.failed is .Some(why) { Option.Some(why) } else { saved_word(heard.value, "why") }
     if why is .Some(why) { fail NoToken { why } }
     if !trouble.is_empty() { fail NoToken { why: trouble } }
+    if saved_flag(heard.value, "found") && is_still(login, folder, provider) {
+        let _ = extensions.keep_found(provider, known.text(), .Some(stop))
+    }
 }
 
-/// What the provider gets to ask the network with, as JSON like an entry of `auth.json`. `None` when the user has neither
+/// Whether `login` is what `auth.json` has for `provider`. A file that can't be read says nothing of it.
+fn is_still(login: std.json.Value, folder: str, provider: str) -> bool needs { std.sys.Fs } {
+    let now = kept_in(key_file(folder), provider) catch { NoToken { .. } => return false }
+    value_json(now) == value_json(login)
+}
+
+/// What the provider gets to ask the network with, as JSON like an entry of `auth.json`, and the entry it came with. `None` when the user has neither
 /// a key for it nor a login. A login that is ending is renewed first.
-fn key_to_look(config: LiteLLMConfig, extensions: serum.extensions.Extensions, provider: str, login: std.json.Value, folder: str, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, stop: std.tasks.CancelToken) -> Option<str> needs { serum.extensions.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
+fn key_to_look(config: LiteLLMConfig, extensions: serum.extensions.Extensions, provider: str, login: std.json.Value, folder: str, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, stop: std.tasks.CancelToken) -> Option<(str, std.json.Value)> needs { serum.extensions.Engine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { NoToken } {
     let file = models_file_of(config)
     if serum.ai.field_text(login, "type") == .Some("oauth") {
         if file.brought_for(provider).get_view("oauth").is_none() { return .None }
         if is_ending(login) { let _ = their_key(extensions, provider, folder, .Some(stop))? }
-        return .Some(value_json(their_login(key_file(folder), provider)?))
+        let now = their_login(key_file(folder), provider)?
+        return .Some((value_json(now), now))
     }
     let way = reach(serum.ai.Model { provider: provider.clone() }, config, "", file).config
     let environment = file.stored.of(provider).over(std.sys.Env.vars())
@@ -117,7 +130,7 @@ fn key_to_look(config: LiteLLMConfig, extensions: serum.extensions.Extensions, p
     let out = Obj {}
     out.set("type", json_string("api_key"))
     out.set("key", json_string(if filled.key.is_empty() { way.api_key } else { filled.key }))
-    .Some(out.text())
+    .Some((out.text(), login.clone()))
 }
 
 /// The answer for an extension that asked: who failed, and why.

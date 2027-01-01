@@ -4,8 +4,30 @@ namespace serum
 
 const FINDS: str = "packages/extensions/fixtures/finds_models.ts"
 const LISTS: str = "get_available_models"
+/// Stands for a login in the chat that is over by now.
+const LOGS_IN: str = "logs in"
 const SHELF_OFFLINE: str = "shelf offline {\"baseUrl\":\"https://shelf.test/v1\"}"
 const SHELF_ONLINE: str = "shelf online {\"by\":{\"type\":\"api_key\",\"key\":\"k1\"},\"baseUrl\":\"https://shelf.test/v1\"}"
+
+/// A search of `shelf` with the network, as the extension has it registered now.
+fn search_of(extensions: serum.extensions.Extensions, turn: u64) -> Obj needs { serum.extensions.Engine } {
+    let out = Obj {}
+    out.set("allowNetwork", "true")
+    out.set("turn", "$turn")
+    for (name, config) in with_providers(LiteLLMConfig {}, extensions).brought {
+        if name == "shelf" { out.set("registration", value_json(config.get("registration") ?? std.json.Value.Null)) }
+    }
+    out
+}
+
+/// The models of `shelf` that Serum knows.
+fn on_shelf(extensions: serum.extensions.Extensions) -> str needs { serum.extensions.Engine } {
+    let out: Vec<str> = []
+    for (name, config) in with_providers(LiteLLMConfig {}, extensions).brought {
+        if name == "shelf" { for one in saved_items(config, "models") { out.push(serum.ai.field_text(one, "id") ?? "") } }
+    }
+    std.text.join(out, ",")
+}
 
 /// What `finds_models.ts` says when somebody types `prompts`, one part for what came before them and one for each. Then
 /// what the providers kept, and what was saved in `auth.json`. `vars` and `files` are there from the start.
@@ -40,11 +62,12 @@ fn shelf_says(prompts: Vec<str>, vars: Vec<(str, str)> = [], files: Vec<(str, st
                 for prompt in prompts {
                     if prompt == LISTS {
                         // A search that ends between two commands of RPC, without a prompt after it.
-                        let _ = talk.extensions.find_models("shelf", "{\"allowNetwork\":true,\"turn\":9}", .None, { _ => () })
+                        let folder = agent_dir() ?? ""
+                        look_once(talk.extensions, "shelf", search_of(talk.extensions, 9), std.json.Value.Null, folder, screen.token()) catch { NoToken { why } => parts.push(why) }
                         parts.push(rpc_model_command(mut talk, RpcRequest { id: .None, command: LISTS, value: std.json.Value.Null }, mut interrupt))
                         continue
                     }
-                    talk.submit(prompt, mut interrupt)
+                    if prompt == LOGS_IN { talk.accounts_changed("shelf") } else { talk.submit(prompt, mut interrupt) }
                     let now = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
                     parts.push(now[seen..now.len()].clone())
                     seen = now.len()
@@ -143,15 +166,55 @@ test "a later search ends an earlier one, which changes and keeps nothing any mo
     }
 }
 
-test "a search that arrives after a later one asks nobody" {
+test "a search that arrives after a later one, or was for an earlier registration, asks nobody" {
     provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
         let loaded = serum.extensions.load_extensions([FINDS], provider_rules())
         for (turn, asked) in [(2u64, 1u64), (1, 1), (3, 2)] {
-            let _ = loaded.extensions.find_models("shelf", "{\"allowNetwork\":false,\"turn\":$turn}", .None, { _ => () })
+            let _ = loaded.extensions.find_models("shelf", search_of(loaded.extensions, turn).text(), .None, { _ => () })
             let said = std.sys.Stdio.Capture.stderr_text()?
-            std.test.assert_msg(times(said, "shelf offline") == asked, "$turn: $said")
+            std.test.assert_msg(times(said, "shelf online") == asked, "$turn: $said")
+        }
+        // The address and the key in it were for another one.
+        let before = search_of(loaded.extensions, 4)
+        before.set("registration", "0")
+        let _ = loaded.extensions.find_models("shelf", before.text(), .None, { _ => () })
+        std.test.assert_msg(times(std.sys.Stdio.Capture.stderr_text()?, "shelf online") == 2, std.sys.Stdio.Capture.stderr_text()?)
+    } }
+}
+
+test "a search ends when its provider is registered again or removed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        for (command, there) in [("swap", "old old"), ("remove", "- old")] {
+            let (said, kept, _) = shelf_says(["/$command"], [("SHELF_KEY", "k1")])?
+            std.test.assert_msg(said[1].contains("late true false") && said[1].contains("$command $there") && !said[1].contains("updated late"), said[1])
+            assert !kept.contains("late")
+        }
+    }
+}
+
+test "what was found with a login that is gone or another one isn't kept" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide { std.sys.Stdio.Capture, serum.extensions.Engine.QuickJs } {
+        let home = std.r#test.TempDir.with_prefix("serum-shelf-login")?
+        defer { let _ = try home.close() }
+        let source = std.tasks.CancelSource.new()
+        defer source.close()
+        let old = std.json.Value.parse("{\"type\":\"api_key\",\"key\":\"old\"}")?
+        for (now, models) in [("{}", "old"), ("{\"shelf\":{\"type\":\"api_key\",\"key\":\"new\"}}", "old"), ("{\"shelf\":${value_json(old)}}", "shelf-found")] {
+            let loaded = serum.extensions.load_extensions([FINDS], provider_rules())
+            std.sys.write_text(key_file(home.path()).path, now)?
+            look_once(loaded.extensions, "shelf", search_of(loaded.extensions, 1), old, home.path(), source.token())?
+            std.test.assert_eq_str(now, on_shelf(loaded.extensions), models)
+            assert std.sys.Fs.exists(found_file(home.path()).path)? == (models != "old")
         }
     } }
+}
+
+test "a login or logout in the chat asks that provider anew, without the network" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (said, _, _) = shelf_says([LOGS_IN, "/searched"], [("SHELF_KEY", "k1")])?
+        let all = "${said[1]}${said[2]}"
+        std.test.assert_msg(times(all, "shelf offline") == 1 && !all.contains("club offline") && !all.contains("online {"), all)
+    }
 }
 
 fn club_login(left_ms: i64) -> str needs { std.sys.Clock } {
