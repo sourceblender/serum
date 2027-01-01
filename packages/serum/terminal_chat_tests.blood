@@ -2,7 +2,7 @@
 namespace serum
 
 /// What the worker of a chat with the extension `file` puts on the screen and, after that, writes to stderr.
-fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts") -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts", user: Option<Vec<Option<serum.extensions.Reply>>> = .None) -> (Vec<str>, str) needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
     let script = serum.ai.wire_script_turns([canned_text_turn()])
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
     let wake = terminal.WakeChannel.open()
@@ -14,25 +14,30 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts"
     let output = inbox.sink()
     let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.Some(std.tasks.CancelSource.new()))
     let hurry = std.tasks.CancelSource.new()
+    let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
     for command in asked {
         let _ = prompt_sink.try_send(command.clone())
     }
     std.sync.Channel.close(prompts)
+    let answers = replies.sink()
+    let script_of_user = user ?? []
+    let (after, events) = scope {
+    let person = fork { answer_all(inbox, answers, script_of_user, active) }
     let after = provide { std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, Config.Fixed(config), Show.Screen(output, waker) } {
         try {
-            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], mode: "tui" })?
-            serve_chat(mut talk, prompts, output, waker, active, came_from, hurry)
+            let talk = open_talk(RunOptions { session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/$file"], mode: "tui", dialogs: user.is_some() })?
+            serve_chat(mut talk, prompts, output, waker, active, came_from, hurry, replies)
         } catch {
             _ => std.sys.Stdio.eprintln("no conversation"),
         }
         std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
     }
     std.sync.Channel.close(inbox)
+    (after, std.tasks.Task.join_ok(move person))
+    }
     let screen = ChatScreen { notice: STARTING }
     let shown: Vec<str> = []
-    loop {
-        let next = try { Option.Some(inbox.recv()?) } catch { std.sync.ChannelClosed => .None }
-        let .Some(event) = next else { break }
+    for event in events {
         if event is .Begun {
             shown.push("begun")
         }
@@ -46,7 +51,7 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts"
         if event is .Stays(why) {
             shown.push(why.clone())
         }
-        let _ = show_tree_event(mut screen, event, active)
+        let _ = show_tree_event(mut screen, event.clone(), active)
     }
     for row in screen.transcript.rows {
         match row {
@@ -56,6 +61,8 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts"
             _ => (),
         }
     }
+    std.sync.Sink.release(move answers)
+    std.sync.Channel.release(move replies)
     std.tasks.CancelSource.close(move hurry)
     release_chat(active)
     std.sync.Shared.release_mutex_with(move active, |move source| {
@@ -67,6 +74,40 @@ fn served(asked: Vec<ChatCommand>, came_from: Option<str>, file: str = "chat.ts"
     std.sync.Channel.release(move prompts)
     std.sync.Shared.release_mutex(move script)
     (shown, after)
+}
+
+/// Gives the answers in `script`, one to each question; `None` leaves it unanswered. With no answer left, the run is
+/// stopped. Returns all that came, with what was asked as a line that says so.
+fn answer_all(inbox: std.sync.Channel<ChatEvent>, answers: std.sync.Sink<(str, serum.extensions.Reply)>, script: Vec<Option<serum.extensions.Reply>>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> Vec<ChatEvent> {
+    let events: Vec<ChatEvent> = []
+    let asked: Vec<str> = []
+    loop {
+        let next = try { Option.Some(inbox.recv()?) } catch { std.sync.ChannelClosed => .None }
+        let .Some(event) = next else { break }
+        if event is .Asked(question) {
+            let text = match question.ask {
+                .Choose { title, options } => "$title ${std.text.join(options, "/")}",
+                .Confirm { title, message } => "$title $message",
+                .Line { title, placeholder } => "$title $placeholder",
+            }
+            events.push(ChatEvent.Printed("${question.extension} asks: ${text.trim()}"))
+            if asked.len() >= script.len() {
+                cancel_chat(active)
+            } else if script[asked.len()] is .Some(reply) {
+                let _ = answers.try_send(("999999", serum.extensions.Reply.Yes))
+                let _ = answers.try_send((question.id.clone(), reply.clone()))
+                let _ = answers.try_send((question.id.clone(), serum.extensions.Reply.Cancelled))
+            }
+            asked.push(question.id.clone())
+            continue
+        }
+        if event is .Withdrawn(id) {
+            events.push(ChatEvent.Printed(if asked.contains(id) { "withdrawn" } else { "withdrawn by mistake" }))
+            continue
+        }
+        events.push(event.clone())
+    }
+    events
 }
 
 fn user_text(user: serum.ai.UserMessage) -> str {
@@ -178,5 +219,62 @@ test "chat: extensions hear of a changed model and thinking level, and not of th
         }
         let model = "{\"id\":\"thinker\",\"name\":\"thinker\",\"provider\":\"litellm\",\"baseUrl\":\"https://litellm.example.com\",\"input\":[\"text\",\"image\"],\"cost\":{\"input\":1.5,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"api\":\"openai-completions\",\"reasoning\":true,\"thinkingLevelMap\":{\"max\":null,\"high\":\"hard\"},\"contextWindow\":1000,\"maxTokens\":100}"
         std.test.assert_eq_str("heard", log, "level off>high litellm/thinker high=high\nmodel test-model>thinker set litellm/thinker high=high\nlevel high>low litellm/thinker low=low\nstart litellm/thinker low=low $model\n")
+    }
+}
+
+/// What the chat shows when the user types `command` and answers like `user`.
+fn questioned(command: str, user: Vec<Option<serum.extensions.Reply>>) -> str needs { std.test.Asserts, serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+    let (shown, after) = served([ChatCommand.Prompt(command.clone())], .None, "asks.ts", .Some(user.clone()))
+    // The screen is gone by then, so nobody is asked.
+    std.test.assert_eq_str("after", after, "[\"end\",false]\nbye\n")
+    // Questions come another way than what is printed, so only the order within each is sure.
+    let asked = shown.filter { line => line == "withdrawn" || line.contains(" asks: ") }
+    let printed = shown.filter { line => line != "withdrawn" && !line.contains(" asks: ") }
+    "${std.text.join(asked, "|")}|${std.text.join(printed, "|")}"
+}
+
+test "questions: the answer comes back as pi gives it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let no = Option.Some(serum.extensions.Reply.Cancelled)
+        let choose = "asks asks: Which one? red/blue|"
+        std.test.assert_eq_str("chosen", questioned("/choose", [.Some(.Chosen("blue"))]), "$choose\"blue\"")
+        std.test.assert_eq_str("none chosen", questioned("/choose", [no.clone()]), "${choose}undefined")
+        let confirm = "asks asks: Delete it? This can't be undone.|"
+        std.test.assert_eq_str("yes", questioned("/confirm", [.Some(.Yes)]), "${confirm}true")
+        std.test.assert_eq_str("no", questioned("/confirm", [.Some(.No)]), "${confirm}false")
+        std.test.assert_eq_str("neither", questioned("/confirm", [no.clone()]), "${confirm}false")
+        let line = "asks asks: Your name? Ada|"
+        std.test.assert_eq_str("line", questioned("/line", [.Some(.Line("Grace \"G\""))]), "$line\"Grace \\\"G\\\"\"")
+        std.test.assert_eq_str("empty line", questioned("/line", [.Some(.Line(""))]), "$line\"\"")
+        std.test.assert_eq_str("no line", questioned("/line", [no.clone()]), "${line}undefined")
+        std.test.assert_eq_str("two at once", questioned("/both", [.Some(.Chosen("1")), .Some(.Line("b"))]), "asks asks: First? 1|asks asks: Second?|[\"1\",\"b\"]")
+    }
+}
+
+test "questions: a time limit, the extension and the end of the run take them back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        std.test.assert_eq_str("time", questioned("/soon", [.None]), "asks asks: Quick?|withdrawn|false")
+        std.test.assert_eq_str("abort", questioned("/abort", [.None]), "asks asks: Still there?|withdrawn|undefined|undefined")
+        std.test.assert_eq_str("stopped", questioned("/both", [.None]), "asks asks: First? 1|asks asks: Second?|withdrawn|withdrawn|[null,null]")
+    }
+}
+
+test "questions: one can decide about /resume, and is taken back when the user stops that" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let ask: Vec<ChatCommand> = [ChatCommand.Switch("/s/ask")]
+        let (yes, _) = served(ask, .None, "asks.ts", .Some([.Some(.Yes)]))
+        std.test.assert_eq_str("yes", std.text.join(yes, "|"), "may switch /s/ask|asks asks: Leave?")
+        let (no, _) = served(ask, .None, "asks.ts", .Some([.Some(.No)]))
+        std.test.assert_eq_str("no", std.text.join(no, "|"), "An extension keeps this conversation open|asks asks: Leave?")
+        let (stopped, _) = served(ask, .None, "asks.ts", .Some([]))
+        std.test.assert_eq_str("stopped", std.text.join(stopped, "|"), "Cancelled|asks asks: Leave?|withdrawn")
+    }
+}
+
+test "questions: without a screen nobody is asked, and notices are shown in a chat" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        let (shown, after) = served([ChatCommand.Prompt("/confirm"), ChatCommand.Prompt("/notices")], .None, "asks.ts")
+        std.test.assert_eq_str("shown", std.text.join(shown, "|"), "false|plain|Warning: careful|Error: broken")
+        std.test.assert_eq_str("after", after, "bye\n")
     }
 }

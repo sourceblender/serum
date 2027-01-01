@@ -445,7 +445,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | W316 | todo | `ctx.ui` gives access to dialogs, status and editor functions | extensions.md:1167 | ca/extensions-runner | - |
 | W317 | todo | `ctx.mode` says whether Pi runs as `tui`, `rpc`, `json` or `print` | extensions.md:1171, extensions.md:3303 | ca/extensions-runner | - |
-| W318 | todo | `ctx.hasUI` is true only in interactive and RPC mode | extensions.md:1175 | ca/extensions-runner | - |
+| W318 | todo | `ctx.hasUI` is true only in interactive and RPC mode | extensions.md:1175 | ca/extensions-runner | Serum: true in `serum chat`, `rpc` is missing |
 | W319 | matched | `ctx.cwd` is the session's working folder | extensions.md:1179 | ca/tools | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W320 | todo | `ctx.isProjectTrusted()` reports the trust decision in effect | extensions.md:1197 | ca/extensions-runner, ca/project-trust-saved-decision | - |
 | W321 | different | `ctx.sessionManager` gives read-only access to entries, the branch, the leaf and the session file | extensions.md:1163, extensions.md:1203 | - | Serum: `history: extensions see what Serum shows them, and what they added themselves` and side by side with pi 1.12.0. `buildContextEntries` and `buildSessionProjection` are missing |
@@ -540,12 +540,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W393 | todo | `ctx.ui.select()` asks the user to pick from a list | extensions.md:2846, extensions.md:2852 | ca/extension-selector, ca/interactive-mode-extension-dialogs | - |
-| W394 | todo | `ctx.ui.confirm()` asks a yes or no question | extensions.md:2852 | ca/interactive-mode-extension-dialogs | - |
-| W395 | todo | `ctx.ui.input()` asks for one line of text | extensions.md:2852 | ca/startup-ui-program-status | - |
+| W393 | matched | `ctx.ui.select()` asks the user to pick from a list | extensions.md:2846, extensions.md:2852 | ca/extension-selector, ca/interactive-mode-extension-dialogs | Serum: `questions: the answer comes back as pi gives it` |
+| W394 | matched | `ctx.ui.confirm()` asks a yes or no question | extensions.md:2852 | ca/interactive-mode-extension-dialogs | Serum: `questions: the answer comes back as pi gives it` |
+| W395 | matched | `ctx.ui.input()` asks for one line of text | extensions.md:2852 | ca/startup-ui-program-status | Serum: `questions: the answer comes back as pi gives it` |
 | W396 | todo | `ctx.ui.editor()` asks for multi-line text | extensions.md:2852 | ca/extension-editor | - |
-| W397 | todo | `ctx.ui.notify()` shows a message without waiting | extensions.md:2852 | ca/suite/regressions/5943-session-start-notify | levels: info, warning, error |
-| W398 | todo | Dialogs can time out with a visible countdown or be closed by a signal, returning no answer or false | extensions.md:2852 | ca/interactive-mode-extension-dialogs | tests cover the signal only |
+| W397 | different | `ctx.ui.notify()` shows a message without waiting | extensions.md:2852 | ca/suite/regressions/5943-session-start-notify | levels: info, warning, error. Serum: `questions: without a screen nobody is asked, and notices are shown in a chat`. Each notice stays; in pi an `info` one takes the place of the last |
+| W398 | todo | Dialogs can time out with a visible countdown or be closed by a signal, returning no answer or false | extensions.md:2852 | ca/interactive-mode-extension-dialogs | tests cover the signal only. Serum: both work, the countdown is missing |
 | W399 | todo | Dialogs report Pi as blocked on a question, permission or login to the terminal | extensions.md:2852 | ca/interactive-mode-extension-dialogs, ca/startup-ui-program-status | terminal escape OSC 7501 |
 | W400 | todo | Several dialogs opened at once are stacked and all get answered | - | ca/interactive-mode-extension-dialogs | - |
 | W401 | todo | `ctx.ui.setStatus()` shows a keyed text in the footer | extensions.md:2932 | - | - |
