@@ -1009,4 +1009,4 @@ What is left, row by row: [docs/parity/](parity/README.md).
   the chat also holds for the next session you open in it, apart from the options that choose or name a session. RPC loads
   extensions once, before it reads the first command, and a file that can't be loaded ends it with exit code 1.
   - Different: in pi, RPC without a model ends at once. Serum goes on and answers with why, so a program can choose one
-    with `set_model`.
+    with `set_model`. Whose the `--api-key` is, the command line says, and a model chosen later doesn't change it.
