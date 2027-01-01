@@ -1332,3 +1332,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · Editor pages (T58–59). Adapted row breaks and column accounting from
   pi-blood’s editor.blood and words.blood at 29ad5c4. Page targets use Pi’s visual rows
   and terminal height. The Blood text field still scrolls long lines horizontally.
+- 2027-01-01 · Legacy keybindings (T41). The 59 aliases from pi-blood’s
+  keybindings_migration.blood at 29ad5c4 agree with Pi’s core/keybindings.ts at
+  65caf26a5a. Serum keeps the file’s key order and indentation when migrating
+  to minimize diffs. Pi sorts known actions first and indents with two spaces.
+  Renaming an action does not imply its handler is implemented (T34).

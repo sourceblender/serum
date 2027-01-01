@@ -296,6 +296,21 @@ def exercise(kind, binary, output):
             recalled(fd, trace, b"", "Say the fixture greeting.\n")
             finish(pid, fd)
             traces["confirm"] = trace
+            bindings = agent / "keybindings.json"
+            bindings.write_text("\ufeff" + json.dumps({
+                "cursorLeft": ["f2"], "expandTools": "ctrl+x",
+                "cursorRight": "f3", "tui.editor.cursorRight": [],
+                "custom.action": ["ctrl+a"],
+            }))
+            pid, fd, trace, alive = start()
+            assert alive, trace
+            assert json.loads(bindings.read_text()) == {
+                "tui.editor.cursorLeft": ["f2"], "app.tools.expand": "ctrl+x",
+                "tui.editor.cursorRight": [], "custom.action": ["ctrl+a"],
+            }, (kind, bindings.read_text())
+            recalled(fd, trace, b"ab\x1bOQ\x1bORx", "axb")
+            finish(pid, fd)
+            traces["legacy-bindings"] = trace
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)
