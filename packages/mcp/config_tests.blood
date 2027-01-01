@@ -1,0 +1,148 @@
+/// `mcp.json` files and tool names, side by side with Pi: `test_data/pi_mcp_files.jsonl` is what Pi's own
+/// loader made of them.
+namespace serum.mcp
+
+fn q(text: str) -> str {
+    std.json.encode(text)
+}
+
+fn pairs_text(pairs: Vec<(str, str)>) -> str {
+    let all: Vec<str> = []
+    for (name, value) in pairs {
+        all.push("[${q(name)},${q(value)}]")
+    }
+    "[${std.text.join(all, ",")}]"
+}
+
+/// A server in the words of the fixture.
+fn server_text(server: Server, tools: Vec<str>) -> str {
+    let out = "{\"name\":${q(server.name)},\"file\":${q(server.file)},\"changed\":${q(server.changed_in)}"
+    out.push(",\"enabled\":${server.enabled},\"description\":${q(server.description)}")
+    out.push(",\"timeout\":${server.timeout_ms},\"stateless\":${server.stateless}")
+    match server.reach {
+        .Address { url, headers, oauth, provider } => {
+            out.push(",\"url\":${q(url)},\"headers\":${pairs_text(headers)},\"provider\":${q(provider)}")
+            out.push(",\"oauth\":[${q(oauth.client_id)},${q(oauth.client_secret)},${q(oauth.client_name)}")
+            out.push(",${oauth.callback_port},${q(oauth.callback_url)},${q(oauth.scope)}")
+            out.push(",${q(oauth.metadata_url)},${q(oauth.registration)}]")
+        }
+        .Program { command, args, env, cwd } => {
+            let quoted: Vec<str> = []
+            for arg in args {
+                quoted.push(q(arg))
+            }
+            out.push(",\"command\":${q(command)},\"args\":[${std.text.join(quoted, ",")}]")
+            out.push(",\"env\":${pairs_text(env)},\"cwd\":${q(cwd)}")
+        }
+    }
+    let exposures: Vec<str> = []
+    for tool in tools {
+        exposures.push(match exposure_of(server, tool) {
+            .Codemode => "\"codemode\"",
+            .Deferred => "\"deferred\"",
+            .Direct => "\"direct\"",
+            .Hidden => "\"hidden\"",
+        })
+    }
+    out.push(",\"exposures\":[${std.text.join(exposures, ",")}]}")
+    out
+}
+
+test "mcp: files give the servers, settings and complaints Pi gives" {
+    provide { std.sys.Host } {
+        let tools = ["search", "get_item", "get-item", "a.b", "list_all", "x", "", "aXb*"].to_vec()
+        let files: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("packages/mcp/test_data/pi_mcp_files.jsonl")?.split("\n") {
+            if line.is_empty() {
+                continue
+            }
+            let case = std.json.Value.parse(line)?
+            if case.get_view("g") is .None {
+                continue
+            }
+            files += 1
+            let found = Servers {}
+            read_servers(text_at(case, "g"), "G", false, mut found)
+            if is_text(case, "p") {
+                read_servers(text_at(case, "p"), "P", true, mut found)
+            }
+            let problems: Vec<str> = []
+            for problem in found.problems {
+                problems.push(q(problem))
+            }
+            let servers: Vec<str> = []
+            for server in found.all {
+                servers.push(server_text(server, tools))
+            }
+            let auto = match found.auto_codemode {
+                .Some(on) => "$on",
+                .None => "null",
+            }
+            let ours = "$auto\n[${std.text.join(problems, ",")}]\n[${std.text.join(servers, ",")}]"
+            let pis = "${case.get("auto")?.encode()}\n${case.get("errors")?.encode()}\n${case.get("servers")?.encode()}"
+            if ours != pis {
+                wrong += 1
+                if wrong <= 6 {
+                    dbg("G ${text_at(case, "g")}\nP ${text_at(case, "p")}\nours $ours\npi's $pis\n")
+                }
+            }
+        }
+        dbg("$wrong differences in $files files")
+        assert files > 50
+        assert wrong == 0
+    }
+}
+
+test "mcp: tools and servers go by the names Pi gives them" {
+    provide { std.sys.Host } {
+        let names: u64 = 0
+        for line in std.sys.Fs.read_text("packages/mcp/test_data/pi_mcp_files.jsonl")?.split("\n") {
+            if line.is_empty() {
+                continue
+            }
+            let case = std.json.Value.parse(line)?
+            if !is_text(case, "tool") {
+                continue
+            }
+            names += 1
+            let server = text_at(case, "server")
+            let taken: Vec<str> = []
+            let list = case.get("taken")?
+            for i in 0..list.len() {
+                taken.push(list.at(i)?.as_str() ?? "")
+            }
+            std.test.assert_eq_str(line, tool_name(server, text_at(case, "tool"), taken), text_at(case, "name"))
+            std.test.assert_eq_str(line, namespace_of(server), text_at(case, "space"))
+            std.test.assert_eq_str(line, summary(text_at(case, "d"), text_at(case, "n")), text_at(case, "summary"))
+        }
+        assert names > 20
+    }
+}
+
+test "mcp: Serum doesn't sign in with Pi's documents" {
+    let found = Servers {}
+    read_servers(r#"{"mcpServers":{"a":{"url":"https://a.test","oauth":{"clientRegistration":"cimd"}}}}"#, "G", false, mut found)
+    assert found.all.is_empty()
+    std.test.assert_eq_str("", std.text.join(found.problems, "|"), "G: server \"a\": oauth.clientRegistration \"cimd\" is not supported: there are no Client ID Metadata Documents")
+}
+
+test "mcp: a project's entry replaces the one for all projects" {
+    let found = Servers {}
+    read_servers(r#"{"mcpServers":{"a":{"command":"old","cwd":"x"},"b":{"command":"b"}}}"#, "G", false, mut found)
+    read_servers(r#"{"mcpServers":{"a":{"command":"new"}}}"#, "P", true, mut found)
+    assert found.all.len() == 2
+    assert found.all[0].is_project
+    std.test.assert_eq_str("", found.all[0].file, "P")
+    let said = match found.all[0].reach {
+        .Program { command, cwd, .. } => "$command|$cwd",
+        .Address { url, .. } => url.clone(),
+    }
+    std.test.assert_eq_str("", said, "new|")
+}
+
+test "mcp: the two ends of a pattern don't share letters" {
+    assert !fits("ab*ba", "aba")
+    assert fits("ab*ba", "abba")
+    assert fits("get*", "get")
+}
