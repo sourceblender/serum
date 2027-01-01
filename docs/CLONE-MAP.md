@@ -1148,8 +1148,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `core/provider-composer.ts`, and `models.ts`, `utils/` and `api/` of its `packages/ai`. `own_streams.ts` ran in real pi 1.12.0
   and here, 18 runs with the same events, results and requests (`test_data/pi_own_streams.txt`).
   - Different: a stream that is closed with neither `done` nor `error` ends the reply with an error. pi waits for ever.
-  - Different: when a stream that was told to stop just closes, what there is of the reply is kept as an aborted one. Serum waits for
-    that too. A second Ctrl+C leaves the chat.
+  - Different: what came of a reply is kept when its last word doesn't come: the result never does, or fails, or the stream breaks.
+    It's an aborted reply after a stop, and one with an error otherwise. pi waits for ever, or ends with an empty reply.
   - Different: only the first `start` counts, and nothing before it. pi shows a second one as another message.
   - Different: the options are those that pi documents. In pi the loop's own ones (`afterToolCall`, `identity`, …) are in there, too.
   - Different: a request that an extension makes through `ctx.modelRegistry` has a `signal`, `headers` and time limits as well.
