@@ -1,0 +1,85 @@
+/// What helps to find a fault in how the chat is drawn: `/debug` (also Shift+Ctrl+D), from pi's `handleDebugCommand`, and the
+/// redraws that `PI_TUI_DEBUG_REDRAW=1` notes, from its `tui-main-screen.ts`.
+namespace serum
+
+/// More rows than this take too much memory to draw at once. The last ones count.
+const MOST_DEBUG_ROWS: u64 = 10_000
+
+/// Writes every row of the chat and the messages of its session to a file in the folder `agent`, and says where.
+fn ChatScreen.write_debug_log(mut s: ChatScreen, agent: str) needs { std.sys.Clock, std.sys.Fs } {
+    let path = std.path.join(agent, "serum-debug.log")
+    let lines = s.every_row()
+    let text = debug_text((s.cols, s.rows), lines, saved_messages(s.session_file), serum.agent.now_ms())
+    let said = try {
+        std.sys.Fs.make_dir_all(agent)?
+        // A new file each time, since an old one may be open to others.
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        write_private(path, std.bytes.of_str(text))?
+        "✓ Debug log written\n$path\nIt has the whole conversation in it, so look before you share it."
+    } catch {
+        std.sys.IoError { kind, .. } => "Could not write $path: ${kind.message()}",
+    }
+    s.transcript.rows.push(TranscriptRow.Note(said))
+}
+
+/// The chat as it would look on a screen that is tall enough for all of it.
+fn ChatScreen.every_row(mut s: ChatScreen) -> Vec<str> {
+    let (cols, rows) = (s.cols, s.rows)
+    if cols == 0 || rows == 0 { return [] }
+    let back = s.lines_back
+    s.lines_back = 0
+    let tall = std.num.min<u64>(rows.to_u64() + s.available_back, MOST_DEBUG_ROWS).to_u16()
+    let runtime = tui.Runtime.new<ChatEvent>(cols, tall, ui.tokens.Theme.Dark, terminal.Caps {}, tui.RunConfig {})
+    let _ = runtime.render(0, { mut view => draw_chat(mut s, mut view) })
+    let out: Vec<str> = []
+    for row in 0..tall.to_u64() { out.push(runtime.capture_row(row)) }
+    s.lines_back = back
+    out
+}
+
+/// What the model gets to read of the session in `file`. Nothing before it's saved for the first time.
+fn saved_messages(file: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    if file.is_empty() || !(std.sys.Fs.exists(file) ?? false) { return [] }
+    let session = serum.sessions.open_session(file, serum.sessions.Folders { cwd: "/", agent: "" }, .None) catch { _ => return [] }
+    session.context().messages
+}
+
+fn debug_text(size: (u16, u16), lines: Vec<str>, messages: Vec<std.json.Value>, at_ms: i64) -> str {
+    let out = "Debug output at ${serum.sessions.iso_time(at_ms)}\nTerminal: ${size.0}x${size.1}\nTotal lines: ${lines.len()}\n\n=== All rendered lines with visible widths ===\n"
+    for i in 0..lines.len() {
+        out.push("[$i] (w=${std.text.str_width(lines[i])}) ${json_string(lines[i])}\n")
+    }
+    out.push("\n=== Agent messages (JSONL) ===\n")
+    for message in messages { out.push("${message.encode()}\n") }
+    out
+}
+
+/// Notes why everything is drawn again. Without a file nothing is noted.
+struct RedrawLog {
+    file: str = "",
+    cols: u16 = 0,
+    rows: u16 = 0,
+}
+
+fn RedrawLog.from_variables(agent: str) -> RedrawLog needs { std.sys.Env } {
+    RedrawLog { file: if std.sys.Env.var("PI_TUI_DEBUG_REDRAW") == .Some("1") { std.path.join(agent, "pi-tui-debug.log") } else { "" } }
+}
+
+fn RedrawLog.note(mut r: RedrawLog, cols: u16, rows: u16) needs { std.sys.Clock, std.sys.Fs } {
+    if r.file.is_empty() || (cols == r.cols && rows == r.rows) { return }
+    let why = if r.cols == 0 { "first render" }
+        else if cols != r.cols { "terminal width changed (${r.cols} -> $cols)" }
+        else { "terminal height changed (${r.rows} -> $rows)" }
+    r.cols = cols
+    r.rows = rows
+    // A log that can't be written is no reason to stop drawing.
+    let _ = try append_line(r.file, "[${serum.sessions.iso_time(serum.agent.now_ms())}] fullRender: $why (height=$rows)\n")
+}
+
+fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    let written: std.Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, std.bytes.of_str(line))
+    std.sys.Fs.close_quiet(move fd)
+    written?
+}
