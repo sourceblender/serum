@@ -1,0 +1,274 @@
+/// Tests for the clipboard (pi `test/clipboard.test.ts`, `clipboard-command.test.ts`, `clipboard-image.test.ts`,
+/// `clipboard-image-bmp-conversion.test.ts` and `wsl.test.ts`). None of them touches the clipboard of this machine.
+namespace serum
+
+/// Answers with the first of `answers` whose beginning fits the command line. `{file}` as the answer to `powershell.exe`
+/// puts `picture` where `wslpath` was told. What ran goes into `ran`, with what it was given after ` < `.
+layer ClipboardPrograms.Scripted(answers: Vec<(str, Vec<u8>)>, picture: Vec<u8>, move ran: std.sync.Shared<std.sync.Mutex<Vec<str>>>): ClipboardPrograms needs { std.sys.Fs } {
+    let file: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    fn run(name: str, args: Vec<str>, input: Option<str>, timeout_ms: u64) -> Option<Vec<u8>> {
+        let line = "$name ${std.text.join(args, " ")}".trim()
+        let given = if input is .Some(text) { " < $text" } else if name == "wslpath" { " < ${std.sys.Fs.read_text(args[1]) ?? "?"}" } else { "" }
+        let shown = if name == "wslpath" { "wslpath -w" } else { line.clone() }
+        ran.with_mutex { mut all => all.push("$shown$given ($timeout_ms)") }
+        if name == "wslpath" { file.with { mut path => path = args[1].clone() } }
+        for (start, answer) in answers {
+            if !line.starts_with(start) { continue }
+            if name == "powershell.exe" && !picture.is_empty() { let _ = try std.sys.Fs.write(file.with { path => path.clone() }, picture) }
+            return .Some(answer.clone())
+        }
+        .None
+    }
+}
+
+/// What is asked of the clipboard, and where.
+struct ClipboardTry {
+    macos: bool = false,
+    /// `NAME=value`, with spaces between them.
+    vars: str = "",
+    answers: Vec<(str, Vec<u8>)> = [],
+    /// Copied. Without it the clipboard is read.
+    text: Option<str> = .None,
+    /// What `/proc/version` says.
+    version: str = "Linux version 6.8.0-45-generic",
+    picture: Vec<u8> = [],
+}
+
+struct ClipboardRun {
+    /// What came of it.
+    said: str,
+    ran: str,
+    /// What went to the terminal.
+    sent: str,
+    /// Files that stayed in the folder for such.
+    left: u64,
+}
+
+fn said_of(found: ClipboardFind) -> str {
+    match found {
+        .Files(paths) => "files ${std.text.join(paths, "|")}",
+        .Picture(picture) => "${picture.mime_type} ${std.enc.hex_str(picture.bytes[..std.num.min<u64>(4, picture.bytes.len())])}",
+        .Text(text) => "text $text",
+        .Failed(why) => "failed $why",
+    }
+}
+
+fn ClipboardTry.go(one: ClipboardTry) -> ClipboardRun needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from(one.vars.split(" ").filter({ word => word.contains("=") }).map { word => (word.split("=")[0].clone(), word.split("=")[1].clone()) })?), std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        std.sys.Fs.make_dir_all("/proc")?
+        std.sys.write_text("/proc/version", one.version)?
+        let ran = std.sync.Shared.new_mutex<Vec<str>>([])
+        let said = provide { ClipboardPrograms.Scripted(one.answers.clone(), one.picture.clone(), ran.share()) } {
+            if one.text is .Some(text) { copy_on(one.macos, text) ?? "copied" } else { said_of(read_clipboard(one.macos)) }
+        }
+        let all = ran.with_mutex { lines => std.text.join(lines, "\n") }
+        std.sync.Shared.release_mutex(move ran)
+        ClipboardRun { said, ran: all, sent: std.sys.Stdio.Capture.stdout_text()?, left: std.sys.Fs.list("/tmp")?.len() }
+    }
+}
+
+fn program_answer(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+const PBCOPY: str = "/usr/bin/env LC_ALL=en_US.UTF-8 pbcopy"
+const HELLO_OSC52: str = "\u{1b}]52;c;aGVsbG8=\u{7}"
+
+/// The beginning of a PNG, as in Pi's tests.
+fn png_start() -> Vec<u8> { [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52] }
+
+/// One red pixel, 24 bits deep (pi `createTinyBmp1x1Red24bpp`).
+fn red_bmp() -> Vec<u8> {
+    let out = Vec.filled<u8>(58, 0)
+    for (at, byte) in [(0u64, 0x42u8), (1, 0x4D), (2, 58), (10, 54), (14, 40), (18, 1), (22, 1), (26, 1), (28, 24), (34, 4), (56, 0xFF)] { out[at] = byte }
+    out
+}
+
+test "a copy goes to the program of the system, and to the terminal as well when someone is far away" {
+    provide { std.sys.MemFs } {
+        let done = ClipboardTry { macos: true, text: .Some("hello"), answers: [(PBCOPY, [])] }.go()?
+        std.test.assert_eq_str("macOS", "${done.said}|${done.ran}|${done.sent}", "copied|$PBCOPY < hello (5000)|")
+        // Regression tests for pi #10826, #10835 and #10114: clients far away that leave no SSH variables.
+        for name in ["SSH_CONNECTION", "SSH_CLIENT", "MOSH_CONNECTION", "PI_CLIPBOARD_OSC52"] {
+            for macos in [true, false] {
+                let run = ClipboardTry { macos, vars: "$name=1 DISPLAY=:99", text: .Some("hello"), answers: [(PBCOPY, []), ("xclip", [])] }.go()?
+                std.test.assert_eq_str(name, "${run.said}|${run.ran}|${run.sent}", "copied|${if macos { PBCOPY } else { "xclip -selection clipboard" }} < hello (5000)|$HELLO_OSC52")
+            }
+        }
+        // Only 1 turns it on.
+        assert ClipboardTry { macos: true, vars: "PI_CLIPBOARD_OSC52=0", text: .Some("hello"), answers: [(PBCOPY, [])] }.go()?.sent.is_empty()
+        // The terminal alone is enough when the program fails.
+        let far = ClipboardTry { macos: true, vars: "SSH_CONNECTION=client-server", text: .Some("hello") }.go()?
+        std.test.assert_eq_str("far", "${far.said}|${far.sent}", "copied|$HELLO_OSC52")
+        assert ClipboardTry { macos: true, text: .Some("hello") }.go()?.said == "Clipboard unavailable"
+    }
+}
+
+test "Linux tries its programs in turn, and says which one to install" {
+    provide { std.sys.MemFs } {
+        // Pi #12374: with a type of its own choice Klipper drops it.
+        std.test.assert_eq_str("type", ClipboardTry { vars: "WAYLAND_DISPLAY=wayland-0", text: .Some("def foo"), answers: [("wl-copy", [])] }.go()?.ran, "wl-copy -t text/plain < def foo (5000)")
+        let last = ClipboardTry { vars: "WAYLAND_DISPLAY=wayland-0 DISPLAY=:0", text: .Some("hello"), answers: [("xsel", [])] }.go()?
+        std.test.assert_eq_str("last", "${last.said}|${last.ran}|${last.sent}", "copied|wl-copy -t text/plain < hello (5000)\nxclip -selection clipboard < hello (5000)\nxsel --clipboard --input < hello (5000)|")
+        // Pi #9618: what the terminal was sent can't be checked, so here it isn't called a success.
+        for (vars, want) in [
+            ("DISPLAY=:0", "Clipboard unavailable: install `xclip` or `xsel`, or check X11 access"),
+            ("WAYLAND_DISPLAY=wayland-0 DISPLAY=:0", "Clipboard unavailable: install `wl-clipboard` (`wl-copy`) or check Wayland access"),
+            // Pi #10391.
+            ("TERMUX_VERSION=0.119", "Clipboard unavailable: install the Termux:API app and `termux-api` package"),
+        ] {
+            let failed = ClipboardTry { vars: vars.clone(), text: .Some("hello") }.go()?
+            std.test.assert_eq_str("says", "${failed.said}|${failed.sent}", "$want|")
+        }
+        std.test.assert_eq_str("Termux", ClipboardTry { vars: "TERMUX_VERSION=0.119", text: .Some("hello"), answers: [("termux-clipboard-set", [])] }.go()?.ran, "termux-clipboard-set < hello (5000)")
+        // Pi #9688: a container without a display has only the terminal.
+        let bare = ClipboardTry { text: .Some("hello") }.go()?
+        std.test.assert_eq_str("bare", "${bare.said}|${bare.ran}|${bare.sent}", "copied||$HELLO_OSC52")
+    }
+}
+
+test "a text too long for the terminal isn't sent there" {
+    provide { std.sys.MemFs } {
+        let long = ClipboardTry { macos: true, vars: "SSH_CONNECTION=far", text: .Some("x".repeat(75001)) }.go()?
+        std.test.assert_eq_str("long", "${long.said}|${long.sent}", "Clipboard unavailable: text exceeds the OSC 52 size limit|")
+        // 100,000 characters in base64 are still fine.
+        assert ClipboardTry { macos: true, vars: "SSH_CONNECTION=far", text: .Some("x".repeat(75000)) }.go()?.sent.len() == 100008
+        // It's on the clipboard here all the same.
+        assert ClipboardTry { macos: true, vars: "SSH_CONNECTION=far", text: .Some("x".repeat(75001)), answers: [(PBCOPY, [])] }.go()?.said == "copied"
+    }
+}
+
+test "without a display WSL copies through Windows" {
+    provide { std.sys.MemFs } {
+        let answers = [("wslpath", program_answer("C:\\Users\\O'Hare\\clip.txt\n")), ("powershell.exe", program_answer(""))].to_vec()
+        let set = "powershell.exe -NoProfile -Command Set-Clipboard -Value ([System.IO.File]::ReadAllText('C:\\Users\\O\'\'Hare\\clip.txt', [System.Text.Encoding]::UTF8)) (5000)"
+        let run = ClipboardTry { vars: "WSL_DISTRO_NAME=Ubuntu", text: .Some("héllo"), answers: answers.clone() }.go()?
+        std.test.assert_eq_str("PowerShell", "${run.said}|${run.ran}|${run.sent}|${run.left}", "copied|wslpath -w < héllo (1000)\n$set||0")
+        // Started by a service it has none of the variables.
+        assert ClipboardTry { version: "Linux version 6.6.87.2-microsoft-standard-WSL2", text: .Some("héllo"), answers: answers.clone() }.go()?.ran == run.ran
+        let no_way = ClipboardTry { vars: "WSL_DISTRO_NAME=Ubuntu", text: .Some("hello") }.go()?
+        std.test.assert_eq_str("no interop", "${no_way.said}|${no_way.ran}|${no_way.sent}", "copied|wslpath -w < hello (1000)|$HELLO_OSC52")
+        for vars in ["WSL_DISTRO_NAME=Ubuntu WT_SESSION=session", "WSL_DISTRO_NAME=Ubuntu WT_SESSION=session SSH_CONNECTION=far"] {
+            let quick = ClipboardTry { vars: vars.clone(), text: .Some("hello"), answers: answers.clone() }.go()?
+            std.test.assert_eq_str("once", "${quick.said}|${quick.ran}|${quick.sent}", "copied||$HELLO_OSC52")
+        }
+        let long = ClipboardTry { vars: "WSL_DISTRO_NAME=Ubuntu WT_SESSION=session", text: .Some("x".repeat(80000)), answers: answers.clone() }.go()?
+        assert long.said == "copied" && long.ran.contains("powershell.exe") && long.sent.is_empty()
+        assert ClipboardTry { vars: "WSL_DISTRO_NAME=Ubuntu WAYLAND_DISPLAY=wayland-0", text: .Some("hello"), answers: [("wl-copy", [])] }.go()?.ran == "wl-copy -t text/plain < hello (5000)"
+        // macOS and Windows itself can have the variables too.
+        assert ClipboardTry { macos: true, vars: "WSL_DISTRO_NAME=Ubuntu", text: .Some("hello") }.go()?.said == "Clipboard unavailable"
+    }
+}
+
+test "text comes from the first program that answers, even with nothing" {
+    provide { std.sys.MemFs } {
+        let types = ("wl-paste --list-types", program_answer("text/plain\n"))
+        let targets = ("xclip -selection clipboard -t TARGETS", program_answer("text/plain\n"))
+        // Pi #7248: an empty Wayland clipboard doesn't bring back what X11 still has.
+        for text in ["clipboard text", ""] {
+            for (vars, answers, last) in [
+                ("WAYLAND_DISPLAY=wayland-0 DISPLAY=:0", [types.clone(), ("wl-paste --no-newline", program_answer(text)), ("xclip", program_answer("stale"))].to_vec(), "wl-paste --no-newline --type text (5000)"),
+                ("DISPLAY=:0", [targets.clone(), ("xclip", program_answer(text)), ("xsel", program_answer("stale"))].to_vec(), "xclip -selection clipboard -out (5000)"),
+                ("DISPLAY=:0", [("xsel", program_answer(text))].to_vec(), "xclip -selection clipboard -out (5000)\nxsel --clipboard --output (5000)"),
+                ("TERMUX_VERSION=0.119", [("termux-clipboard-get", program_answer(text))].to_vec(), "termux-clipboard-get (5000)"),
+            ] {
+                let run = ClipboardTry { vars: vars.clone(), answers: answers.clone() }.go()?
+                std.test.assert_eq_str(last, run.said, "text $text")
+                std.test.assert_msg(run.ran.ends_with(last), run.ran)
+            }
+        }
+        let other = ClipboardTry { vars: "WAYLAND_DISPLAY=wayland-0 DISPLAY=:0", answers: [("xclip -selection clipboard -out", program_answer("X11 text"))] }.go()?
+        std.test.assert_eq_str("X11", other.said, "text X11 text")
+        // A picture there can be on Termux isn't asked for.
+        std.test.assert_eq_str("Termux", ClipboardTry { vars: "TERMUX_VERSION=0.119 WAYLAND_DISPLAY=wayland-0" }.go()?.ran, "termux-clipboard-get (5000)\nwl-paste --no-newline --type text (5000)")
+    }
+}
+
+test "a picture is asked for by the best of the types there are" {
+    provide { std.sys.MemFs } {
+        let first = ClipboardTry { vars: "WAYLAND_DISPLAY=wayland-0 DISPLAY=:0", answers: [("wl-paste --list-types", program_answer("text/plain\nimage/gif\nImage/PNG; x=1\n")), ("wl-paste --type", png_start())] }.go()?
+        std.test.assert_eq_str("Wayland", "${first.said}|${first.ran}", "image/png 89504e47|wl-paste --list-types (1000)\nwl-paste --type Image/PNG; x=1 --no-newline (3000)")
+        let second = ClipboardTry { vars: "WAYLAND_DISPLAY=wayland-0", answers: [("xclip -selection clipboard -t TARGETS", program_answer("image/png\n")), ("xclip -selection clipboard -t image/png -o", png_start())] }.go()?
+        std.test.assert_eq_str("X11", "${second.said}|${second.ran}", "image/png 89504e47|wl-paste --list-types (1000)\nxclip -selection clipboard -t TARGETS -o (1000)\nxclip -selection clipboard -t image/png -o (3000)")
+        // Pi #9786: a type that isn't there is never asked for.
+        for answers in [[("xclip -selection clipboard -out", program_answer("hello"))].to_vec(), [("xclip -selection clipboard -t TARGETS", program_answer("image/png\n")), ("xclip -selection clipboard -out", program_answer("hello"))].to_vec()] {
+            let run = ClipboardTry { vars: "DISPLAY=:0", answers: answers.clone() }.go()?
+            assert run.said == "text hello" && !run.ran.contains("image/jpeg")
+        }
+    }
+}
+
+test "WSL gets the pictures of Windows through PowerShell" {
+    provide { std.sys.MemFs } {
+        let answers = [("wslpath", program_answer("C:\\Users\\O'Hare\\clip.png\n")), ("powershell.exe", program_answer("ok\n"))].to_vec()
+        let run = ClipboardTry { vars: "WSL_DISTRO_NAME=Ubuntu", answers: answers.clone(), picture: png_start() }.go()?
+        std.test.assert_eq_str("picture", "${run.said} ${run.left}", "image/png 89504e47 0")
+        std.test.assert_msg(run.ran.contains("$$path = 'C:\\Users\\O''Hare\\clip.png'"), run.ran)
+        answers[1] = ("powershell.exe", program_answer("empty\n"))
+        std.test.assert_eq_str("none", ClipboardTry { vars: "WSL_DISTRO_NAME=Ubuntu", answers }.go()?.said, "text ")
+    }
+}
+
+test "BMP becomes PNG" {
+    provide { std.sys.MemFs } {
+        let bmp = red_bmp()
+        let linux = ClipboardTry { vars: "WAYLAND_DISPLAY=wayland-0", answers: [("wl-paste --list-types", program_answer("image/bmp\n")), ("wl-paste --type image/bmp", bmp.clone())] }.go()?
+        std.test.assert_eq_str("Linux", linux.said, "image/png 89504e47")
+        let data = std.enc.base64_str(bmp, std.enc.Base64.Standard)
+        std.test.assert_eq_str("macOS", ClipboardTry { macos: true, answers: [("osascript", program_answer("{\"png\":\"$data\"}"))] }.go()?.said, "image/png 89504e47")
+        let .Some(png) = serum.tools.as_png(bmp) else { fail std.Malformed { at: 0 } }
+        let pixel = image.decode(png, image.Caps {}) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => fail std.Malformed { at: 1 } }
+        assert pixel.w == 1 && pixel.h == 1
+        // What can't be read is no picture, and the text is pasted.
+        std.test.assert_eq_str("broken", ClipboardTry { macos: true, answers: [("osascript", program_answer("{\"text\":\"words\",\"png\":\"AAAA\"}"))] }.go()?.said, "text words")
+    }
+}
+
+test "macOS answers with files before a picture before text, or why not" {
+    provide { std.sys.MemFs } {
+        for (printed, want) in [
+            (r#"{"files":["/tmp/screenshot.png","/tmp/My Photos/photo.png"]}"#, "files /tmp/screenshot.png|/tmp/My Photos/photo.png"),
+            ("{\"text\":\"both\",\"png\":\"${std.enc.base64_str(png_start(), std.enc.Base64.Standard)}\"}", "image/png 89504e47"),
+            ("{\"text\":\"héllo\\n日本\"}\n", "text héllo\n日本"),
+            (r#"{"text":""}"#, "text "),
+            (r#"{"failed":"Clipboard does not contain an image"}"#, "failed Clipboard does not contain an image"),
+            ("not JSON", "failed the clipboard can't be read"),
+        ] {
+            let run = ClipboardTry { macos: true, answers: [("osascript -l JavaScript -e", program_answer(printed))] }.go()?
+            std.test.assert_eq_str(printed, run.said, want)
+            // One program reads all of it, so it can't change in between.
+            assert run.ran.split("(5000)").len() == 2
+        }
+        // An error is told. Nothing else is tried.
+        let broken = ClipboardTry { macos: true, answers: [("pbpaste", program_answer("stale"))] }.go()?
+        std.test.assert_eq_str("error", broken.said, "failed the clipboard can't be read")
+    }
+}
+
+fn shell(script: str, input: Option<str>, limit: u64) -> Option<Vec<u8>> needs { ClipboardPrograms } {
+    ClipboardPrograms.run("sh", ["-c", script.clone()], input, limit)
+}
+
+test "programs of the clipboard run on their own, and not for too long" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ClipboardPrograms.Live(.None) } {
+        assert shell("printf '\\000\\377\\n'", .None, 3000) == .Some([0, 255, 10])
+        assert shell("", .None, 3000) == .Some([])
+        assert shell("exit 1", .None, 3000).is_none()
+        assert ClipboardPrograms.run("serum-clipboard-command-does-not-exist", [], .None, 3000).is_none()
+        assert shell("test \"$$(cat)\" = 'café 日本語'", .Some("café 日本語"), 3000) == .Some([])
+        assert shell("pwd", .None, 3000) == .Some(program_answer("/\n"))
+        // Pi #11179: Ctrl+Z doesn't stop the one that owns the selection.
+        let theirs = std.text.from_utf8_lossy(shell("ps -o pgid= -p $$$$", .None, 3000) ?? []).trim()
+        let ours = std.text.from_utf8_lossy(ClipboardPrograms.run("ps", ["-o", "pgid=", "-p", "${std.sys.Process.pid()}"], .None, 3000) ?? []).trim()
+        assert !theirs.is_empty() && !ours.is_empty() && theirs != ours
+        let began = std.sys.Clock.now()
+        assert shell("sleep 20", .None, 200).is_none()
+        // One that never reads what it's given.
+        assert shell("sleep 20", .Some("x".repeat(1000000)), 200).is_none()
+        assert std.sys.Clock.now() - began < 10_000_000_000
+        // A writer that leaves someone behind is done when it ends itself.
+        assert shell("cat >/dev/null; sleep 20 & exit 0", .Some("text"), 5000) == .Some([])
+        assert std.sys.Clock.now() - began < 15_000_000_000
+        assert shell("head -c 60000000 /dev/zero", .None, 20000).is_none()
+    }
+}

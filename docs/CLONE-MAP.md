@@ -686,7 +686,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a message changed during `message_start` or `message_update` stays as it was. In pi it is the run's own.
   - Different: a reply that a handler builds without a `stopReason` ends with `stop`. Pi leaves it out. Keys that pi
     doesn't know are dropped.
-  - Not here yet: the other events, turns added at `turn_end`, adding a
+  - 2027-01-01 · `turn_end` and `agent_before_settle` (pi `_dispatchTurnEndBoundary` and `_runBeforeSettleBoundary` in
+    `agent-session.ts`, `emitBoundary` in `extensions/runner.ts`, the checks of `SessionManager`): drafts of entries, previews of
+    the context, and one more reply. `boundaries_tests.blood` replays 39 runs of `fixtures/boundaries.ts` recorded from pi
+    1.12.0, and 78 more were compared side by side.
+  - Different: `sendUserMessage` in such a handler is in `pendingMessages` for the next handler already. In pi it may come later.
+  - Not here yet: the other events, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
     `getThinkingLevel`, `setThinkingLevel`, `setModel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
@@ -1736,6 +1741,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
   confirmations. Serum keeps No as the default and requires the Yes label to be visible
   before a mouse click can accept it. Hidden answer fields expose no cursor targets.
+- 2027-01-01 · `packages/serum/clipboard.blood` and `clipboard_paste.blood`: **copying to and pasting from the clipboard**,
+  from pi's `utils/clipboard.ts`, `clipboard-command.ts`, `clipboard-image.ts`, `wsl.ts`, `components/auth-url.ts` and
+  `handleClipboardPaste` at `65caf26a5a`, by way of pi-blood's `clipboard.blood`, `images.blood` and `tui.blood` at
+  `29ad5c4` (MIT). `parity/reconcile_clipboard.py` compares both in terminals, on a pasteboard of its own.
+  - Different: macOS is asked through `osascript` and `pbcopy`. pi has a module in C for it. A paste takes about 0.2
+    seconds, and the keys work meanwhile.
+  - Different: the file with a pasted picture is `serum-clipboard-*`, and only you can read it. pi's is `pi-clipboard-*`
+    with the usual permissions.
+  - Different: when a prompt is sent, cleared or replaced before the clipboard answers, nothing is pasted. pi puts it
+    into the next one.
+  - Different: the hint at a sign-in says "to copy the address", next to what the other keys do.
+  - Not there: pi's reading of X11 without a program (`xclip` or `xsel` has to be installed), pasting with the right
+    mouse button on Windows, and `alt+v` as the key on WSL.
+  - Not there yet: Ctrl+V while an answer is being written, since the prompt is closed then. The sign-ins that
+    extensions bring don't show their address, so there is nothing to copy.
+  - Not tried: real WSL, Termux, Wayland and X11. The tests have their programs answer from a list.
 - 2027-01-01 · `packages/serum/export_colors.blood`, **exported pages in the theme's colors**, from `generateThemeVars` in pi's
   `core/export-html/index.ts` at `65caf26a5a`. `pi_page_colors.jsonl` has what pi gives its own themes, made-up terminals and made-up files.
   - Different: without a theme and a word of the terminal about its colors, as in `serum rpc`, pi's page is

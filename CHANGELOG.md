@@ -21,6 +21,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
+- Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
@@ -30,11 +31,14 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - Serum tells terminals that show it whether it works, waits for you, is done or has failed. `PI_PROGRAM_STATUS` forces that or
   turns it off. `terminal.showTerminalProgress` shows progress in the tab, and the window's title has the session and the folder.
+- Extensions can add to the conversation when a turn ends or before Serum goes idle, and ask for one more answer.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
+- Ctrl+V in the chat pastes files you copied, a picture or text. A picture is saved to a file, and its path goes in your prompt.
+- Ctrl+X copies the address while you sign in somewhere, and a whole entry in `/tree` in any terminal.
 - Pages from `/export` and `export_html` have the colors of the theme, and a theme file can name their backgrounds under `export`.
 - Leaving the chat prints the command that brings the session back.
 - The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
@@ -85,6 +89,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- A broken `models.json` is reported once over RPC when no model can be used, not twice.
 - Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model

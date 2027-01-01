@@ -158,13 +158,23 @@ has used: tokens in (↑) and out (↓), from the cache (R) and into it (W), how
 the cache (CH), the cost, and how full the context is. That turns yellow above 70% and red above 90%. Send
 `/session` between responses for the whole list, with the session's file.
 
+### copy and paste
+
+Ctrl+V pastes what is on the clipboard: the paths of files you copied, else a picture, else text. A picture is saved
+as a file in the temporary folder, and its path goes into your prompt. In a command that starts with `!` paths with
+spaces get quotes. Another key goes into `keybindings.json` as `app.clipboard.pasteImage`.
+
+`/copy` copies the last answer. Over SSH it also goes to your own computer, when your terminal can do that (OSC 52) and
+the answer is under 75,000 bytes. `PI_CLIPBOARD_OSC52=1` does the same where serum can't tell that you are far away.
+
+While serum waits for you to sign in somewhere, Ctrl+X copies the address.
+
 ### branch a conversation
 
 Send `/tree` between responses to browse the saved conversation. Type to search,
 use the arrow keys to move, and press Enter to select a point. Alt+Left and
 Alt+Right fold and unfold branches, and Ctrl+O cycles the filters. Shift+L edits
-the selected entry’s label. Ctrl+X copies the entry in terminals with clipboard
-support.
+the selected entry’s label. Ctrl+X copies the whole entry.
 
 Choose whether to summarize the branch you are leaving. Selecting an earlier
 user message brings its prompt back into the editor, where you can edit it
@@ -438,6 +448,23 @@ pi.on("before_agent_start", ({ systemPromptOptions }) => {
 
 return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
 both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
+
+`turn_end` comes after each answer and its tools, and `agent_before_settle` when there's nothing left to do. both can add
+to the conversation and ask for one more answer:
+
+```ts
+let asked = false;
+pi.on("agent_before_settle", ({ entries, outcome }) => {
+  if (asked || outcome !== "completed") return;
+  asked = true;
+  const content = "read your own diff once more before you call it done";
+  return { entries: [...entries, { type: "custom_message", customType: "nag", content, display: true }], continue: true };
+});
+```
+
+`entries` takes messages (`custom_message`), data the model never sees (`custom`), a `context_edit` that replaces or removes what an
+earlier message told the model, and a `compaction` with a summary of your own. if one of them can't be used, none is.
+`event.context` shows what the model would see now. keep count, like `asked` does, or the two of them never stop talking.
 
 `user_bash` gets the shell commands that you run yourself, with `!` in the chat or over RPC. Say what came of it, run it somewhere else, or return nothing
 and it runs here:
