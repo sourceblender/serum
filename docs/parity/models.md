@@ -13,20 +13,20 @@ See [README.md](README.md) for how to read and update a row.
 | M3 | todo | The login list puts preferred partners (Radius, OpenRouter) first with a star, then the rest alphabetically | - | ai/preferred-providers, ca/oauth-selector | - |
 | M4 | todo | The login list shows each provider's status: stored, environment, models.json key or command, or not configured | - | ca/oauth-selector, ca/model-registry | - |
 | M5 | todo | /login offers "Sign in with an account" for providers with OAuth and "Sign in with an API key" for providers with a key flow | subscriptions.md:12, subscriptions.md:22 | ca/oauth-selector, ca/model-runtime-auth-options | - |
-| M6 | todo | Browser sign-in catches the redirect on a loopback callback server, checks the state value and shows a sign-in result page | subscriptions.md:12 | ai/oauth-callback-server, ai/anthropic-oauth | Node-only flow; needs a local HTTP listener |
-| M7 | todo | On a remote machine the final redirect URL or the code can be pasted back into Pi instead of the browser callback | providers.md:12, subscriptions.md:12, models.md:278 | ai/oauth-callback-server, ai/anthropic-oauth, ai/openrouter-oauth, ca/suite/regressions/5433-extension-oauth-prompt-input | - |
+| M6 | matched | Browser sign-in catches the redirect on a loopback callback server, checks the state value and shows a sign-in result page | subscriptions.md:12 | ai/oauth-callback-server, ai/anthropic-oauth | `sign_in_tests`, `openrouter_sign_in_tests`; Node-only flow; needs a local HTTP listener |
+| M7 | matched | On a remote machine the final redirect URL or the code can be pasted back into Pi instead of the browser callback | providers.md:12, subscriptions.md:12, models.md:278 | ai/oauth-callback-server, ai/anthropic-oauth, ai/openrouter-oauth, ca/suite/regressions/5433-extension-oauth-prompt-input | `sign_in_tests`, `openrouter_sign_in_tests` |
 | M8 | todo | When the preferred callback port is taken, sign-in falls back to a free port (Anthropic) or to the pasted URL (Codex) | - | ai/anthropic-oauth, ai/openai-codex-oauth | - |
 | M9 | todo | Device-code sign-in shows a code, polls until approval, honours slow_down and stops on expiry, denial or cancel | subscriptions.md:12 | ai/oauth-device-code, ai/kimi-coding-oauth, ai/xai-oauth, ai/github-copilot-oauth | - |
 | M10 | todo | Pressing Enter in the device-code dialog opens the login URL and copies the code; a provider can disable either action | custom-provider.md:126 | ca/login-dialog-device-code | - |
 | M11 | todo | A key in the login dialog copies the sign-in URL to the clipboard | - | ca/auth-url-copy | - |
-| M12 | todo | Sign-in only opens http(s) URLs and strips control characters from displayed URLs | - | ca/login-dialog-device-code, ai/github-copilot-oauth, ai/xai-oauth | - |
+| M12 | matched | Sign-in only opens http(s) URLs and strips control characters from displayed URLs | - | ca/login-dialog-device-code, ai/github-copilot-oauth, ai/xai-oauth | `mcp_login_tests` |
 | M13 | todo | OAuth credentials are refreshed automatically before they expire, and concurrent refreshes are serialised so a rotated token is used once | subscriptions.md:12 | ai/models-runtime, ai/oauth-auth, ca/auth-storage | - |
 | M14 | todo | A failed OAuth refresh keeps the stored credential and reports an error instead of falling back to an environment key | - | ai/models-runtime, ca/auth-storage | packages/ai/README.md, Credential Store |
 | M15 | todo | Shutting down or replacing a session waits until an OAuth refresh in flight has been saved | - | ca/suite/regressions/11692-dispose-waits-for-oauth-refresh | - |
 | M16 | todo | After login Pi refreshes the catalog (at most 15 seconds) and selects a suitable model, preferring a saved choice | - | ca/suite/regressions/7027-credential-refresh-hang | - |
 | M17 | todo | /logout removes the stored credential only; environment variables, models.json auth and provider-side access stay | providers.md:12, models.md:17, subscriptions.md:12 | ca/auth-logout, ai/models-runtime | - |
-| M18 | todo | pi auth login <provider> signs in from the shell and requires an interactive terminal | - | ca/auth-login, ca/auth-terminal | command documented in cli.md (other lane) |
-| M19 | todo | pi auth login --no-browser uses a sign-in method that opens no browser; --api-key stores an API key instead | - | ca/auth-login | - |
+| M18 | matched | pi auth login <provider> signs in from the shell and requires an interactive terminal | - | ca/auth-login, ca/auth-terminal | `auth_login_tests`; command documented in cli.md (other lane) |
+| M19 | matched | pi auth login --no-browser uses a sign-in method that opens no browser; --api-key stores an API key instead | - | ca/auth-login | `auth_login_tests` |
 | M20 | matched | pi auth logout <provider> removes one stored credential and succeeds when nothing is stored | - | ca/auth-logout | `auth_login_tests` |
 | M21 | todo | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | - |
 | M22 | todo | Credential print commands output the resolved API key or bearer token, refreshing expired OAuth first | - | ca/credential-print | prints secrets by design |
@@ -84,7 +84,7 @@ See [README.md](README.md) for how to read and update a row.
 | M64 | todo | Provider nvidia: API key (NVIDIA_API_KEY) | providers.md:22 | ai/stream, ai/identity | needs an account |
 | M65 | todo | Provider opencode (Zen, pay per use): API key (OPENCODE_API_KEY) | providers.md:22, subscriptions.md:91 | ai/zen, ai/opencode-provider-headers | needs an account |
 | M66 | todo | Provider opencode-go (plan): the same OPENCODE_API_KEY | providers.md:22, subscriptions.md:91, subscriptions.md:28 | ai/zen, ai/openai-completions-tool-choice | needs a plan |
-| M67 | todo | Provider openrouter: API key (OPENROUTER_API_KEY), or browser sign-in that mints a permanent API key | providers.md:122, providers.md:22 | ai/openrouter-oauth, ai/stream | needs an account |
+| M67 | matched | Provider openrouter: API key (OPENROUTER_API_KEY), or browser sign-in that mints a permanent API key | providers.md:122, providers.md:22 | ai/openrouter-oauth, ai/stream | `openrouter_sign_in_tests`, `auth_login_tests`; not tried with a real account; needs an account |
 | M68 | todo | Provider qwen-token-plan (Team): plan API key (QWEN_TOKEN_PLAN_TEAM_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | needs a plan |
 | M69 | todo | Provider qwen-token-plan-cn (Team, China): plan API key (QWEN_TOKEN_PLAN_TEAM_CN_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | needs a plan |
 | M70 | todo | Provider qwen-token-plan-individual: plan API key (QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY) | providers.md:22, subscriptions.md:99, subscriptions.md:28 | ai/qwen-token-plan-models, ai/stream | needs a plan |
