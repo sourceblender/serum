@@ -46,6 +46,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
 - `--list-models` and gateway model discovery cached under `~/.serum/agent`.
 - Built-in tools: `read`, `bash`, `edit` and `write` by default, plus `grep`, `find`
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.
+- `/export` in `serum chat` saves the conversation as an HTML page, or the current branch as JSONL. `export_html`
+  does the page in RPC.
 - `--mode rpc` (or `serum rpc`) takes prompts, `abort`, and changes of model and thinking level as JSONL.
 - CI that installs Blood 0.0.28 and runs `blood test`, `blood check`, and
   `blood lint`.
