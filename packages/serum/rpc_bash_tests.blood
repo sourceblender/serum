@@ -1,0 +1,108 @@
+/// A client runs commands for the user, and hears what pi 1.12.0 says of them.
+namespace serum
+
+/// Replies, what commands print (`1 ~text`), and who has spoken, in the order in which the client hears of them.
+fn heard_of_shells(out: str) -> Vec<str> fails { std.json.Bad } {
+    let heard: Vec<str> = []
+    for line in out.lines() {
+        let row = std.json.Value.parse(line)?
+        let id = (row.get_view("id") ?? std.json.Value.Null).encode()
+        let data = (row.get_view("data") ?? std.json.Value.Null).to_owned()
+        match saved_text(row, "type") {
+            "agent_settled" => heard.push("over"),
+            "extension_error" => heard.push("${saved_text(row, "event")}: ${saved_text(row, "error")}"),
+            "bash_execution_update" => heard.push("$id ~${json_string(saved_text(row, "delta"))}"),
+            "response" => {
+                let how = if serum.ai.field_text(row, "error") is .Some(why) { why } else if data.get_view("messages") is .Some(_) {
+                    let roles: Vec<str> = []
+                    for message in saved_items(data, "messages") { roles.push(saved_text(message, "role")) }
+                    std.text.join(roles, " ")
+                } else if data.get_view("output").is_some() { data.encode() } else { serum.ai.field_text(data, "disposition") ?? "ok" }
+                heard.push("$id $how")
+            }
+            _ => (),
+        }
+    }
+    heard
+}
+
+fn runs(id: u64, command: str, after: str, more: str = "") -> (str, str) {
+    wants(id, "bash", after, ",\"command\":${json_string(command)}$more")
+}
+
+/// What the client hears, and what the model was sent.
+fn shelling(steps: Vec<(str, str)>, settings: str = "{}") -> (Vec<str>, Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, serum.extensions.JsSys } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let home = std.r#test.TempDir.with_prefix("serum-shells")?
+    defer { let _ = try home.close() }
+    let agent = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(agent)?
+    std.sys.write_text(std.path.join(agent, "settings.json"), settings)?
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asked)
+    let heard = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin")])?), std.sys.Stdio.Capture, RpcInput.Once(steps, true), std.sys.Signals.Test, serum.ai.Wire.Held(asked), serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+        assert run_rpc(TalkArgs { no_session: true, no_mcp: true, extension: ["packages/extensions/fixtures/shells.ts"] })? == 0
+        heard_of_shells(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()))?
+    }
+    let sent: Vec<str> = []
+    while asked.try_recv() is .Ok(body) { sent.push(body) }
+    (heard, sent)
+}
+
+const FINE: str = r#""cancelled":false,"truncated":false}"#
+
+test "RPC: a command of the user runs beside an answer, is kept after it, and reaches the model with the next prompt" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let over = "{\"type\":\"agent_settled\""
+        let steps = [runs(1, "printf '\\033[31mred\\033[0m\\r\\n'; echo $$X; exit 3", ""), runs(2, "echo secret", replied_to(1), ",\"excludeFromContext\":true"), sends(3, "prompt", "hold", replied_to(2)),
+            runs(4, "echo mid", replied_to(3)), wants(5, "get_messages", replied_to(4)), wants(9, "get_state", replied_to(5)), wants(6, "get_messages", over), sends(7, "prompt", "go on", replied_to(6))].to_vec()
+        let (heard, sent) = shelling(steps, "{\"shellCommandPrefix\":\"X=before\"}")?
+        // The first may come in one piece or in two.
+        let first = std.text.join(heard, "\n")
+        let at = first.find("1 {") ?? 0
+        assert first[..at].contains("red\\n") && first[..at].contains("before\\n")
+        std.test.assert_eq_str("heard", first[at..], "1 {\"output\":\"red\\nbefore\\n\",\"exitCode\":3,$FINE\n2 ~\"secret\\n\"\n2 {\"output\":\"secret\\n\",\"exitCode\":0,$FINE\n3 started\n4 ~\"mid\\n\"\n4 {\"output\":\"mid\\n\",\"exitCode\":0,$FINE\n5 bashExecution bashExecution system user\n9 ok\nover\n6 bashExecution bashExecution system user assistant bashExecution\n7 started\nover")
+        assert sent.len() == 2 && !sent[1].contains("secret")
+        assert sent[0].contains("red\\nbefore\\n") && sent[0].contains("Command exited with code 3") && !sent[0].contains("X=before")
+        assert sent[1].contains("Ran `echo mid`")
+    }
+}
+
+test "RPC: a command of the user is kept at once while the conversation is summed up" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        // The summary is written once the client has reply 9.
+        let steps = [sends(1, "prompt", "a", ""), wants(2, "compact", "{\"type\":\"agent_settled\"", ",\"customInstructions\":\"hold\""), runs(3, "echo mid", "{\"type\":\"compaction_start\""),
+            wants(4, "get_messages", replied_to(3)), wants(9, "get_state", replied_to(4)), wants(5, "get_state", replied_to(2))].to_vec()
+        let (heard, _) = shelling(steps, "{\"compaction\":{\"keepRecentTokens\":1}}")?
+        std.test.assert_eq_str("heard", std.text.join(heard.filter { line => !line.starts_with("2 ") }, "\n"), "1 started\nover\n3 ~\"mid\\n\"\n3 {\"output\":\"mid\\n\",\"exitCode\":0,$FINE\n4 system user assistant bashExecution\n9 ok\n5 ok")
+    }
+}
+
+test "RPC: commands of the user are stopped together, and end with Serum" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let sign = r#""delta":"b\n""#
+        for (name, steps, wanted) in [
+            ("both", [runs(1, "echo a; sleep 300", ""), runs(2, "echo b; sleep 300", r#""delta":"a\n""#), wants(3, "abort", sign), wants(4, "abort_bash", replied_to(3)), runs(5, "echo c", replied_to(4)), wants(6, "get_state", replied_to(5)), wants(7, "get_state", replied_to(1)), wants(8, "get_state", replied_to(2))].to_vec(),
+                "1 {\"output\":\"a\\n\",\"cancelled\":true,\"truncated\":false}\n1 ~\"a\\n\"\n2 {\"output\":\"b\\n\",\"cancelled\":true,\"truncated\":false}\n2 ~\"b\\n\"\n3 ok\n4 ok\n5 {\"output\":\"c\\n\",\"exitCode\":0,$FINE\n5 ~\"c\\n\"\n6 ok\n7 ok\n8 ok"),
+            ("none", [wants(1, "abort_bash", "")].to_vec(), "1 ok"),
+            ("the end", [runs(1, "echo b; sleep 300", ""), wants(2, "abort_bash", "never")].to_vec()[0..1].to_vec(), ""),
+            ("not commands", [wants(1, "bash", ""), runs(2, "echo a", replied_to(1), ",\"excludeFromContext\":1")].to_vec(), "1 command has to be text\n2 excludeFromContext has to be true or false"),
+        ] {
+            let (heard, _) = shelling(steps)?
+            // Who of the stopped ones is first is open, and so is whether one prints anything before Serum ends.
+            heard.sort()
+            std.test.assert_eq_str(name, std.text.join(if name == "the end" { heard.filter { line => !line.starts_with("1 ~") } } else { heard }, "\n"), wanted)
+        }
+        let (gone, _) = shelling([runs(1, "echo a", "")].to_vec(), "{\"shellPath\":\"/nowhere/sh\"}")?
+        assert gone.len() <= 1 && (gone.is_empty() || gone[0] == "1 Custom shell path not found: /nowhere/sh")
+    }
+}
+
+test "RPC: an extension runs a command of the user elsewhere, knows what it comes to, or keeps it from running" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let steps = [runs(1, "known", "", ",\"excludeFromContext\":true"), runs(2, "no", replied_to(1)), runs(3, "nothing", replied_to(2)), runs(11, "null", replied_to(3)), runs(4, "far away", replied_to(11)), runs(5, "far off", replied_to(4)),
+            runs(6, "far slow", replied_to(5)), wants(7, "abort_bash", "{\"type\":\"bash_execution_update\",\"id\":6,"), runs(8, "echo here", replied_to(6)), wants(10, "get_messages", replied_to(8))].to_vec()
+        let (heard, _) = shelling(steps, "{\"shellCommandPrefix\":\"first=1\"}")?
+        let invalid = "Invalid user_bash handler result: return undefined for local execution or exactly one valid { operations } or { result } object"
+        std.test.assert_eq_str("heard", std.text.join(heard, "\n"), "1 {\"output\":\"kept true\",\"exitCode\":7,$FINE\nuser_bash: not here\n2 not here\nuser_bash: $invalid\n3 $invalid\nuser_bash: $invalid\n11 $invalid\n4 ~\"there: first=1\\nfar away!\"\n4 {\"output\":\"there: first=1\\nfar away!\",$FINE\n5 ~\"there: first=1\\nfar off!\"\n5 lost\n6 ~\"there: first=1\\nfar slow!\"\n7 ok\n6 {\"output\":\"there: first=1\\nfar slow!\",\"cancelled\":true,\"truncated\":false}\n8 ~\"here\\n\"\n8 {\"output\":\"here\\n\",\"exitCode\":0,$FINE\n10 bashExecution bashExecution bashExecution bashExecution")
+    }
+}

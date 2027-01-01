@@ -76,10 +76,10 @@ def exercise(kind, binary, case, output):
         (agent / "models.json").write_text(json.dumps(config))
         env = {key: os.environ[key] for key in ["PATH", "TERM"] if key in os.environ}
         env.update(HOME=str(root), PI_CODING_AGENT_DIR=str(agent), SERUM_CODING_AGENT_DIR=str(agent))
-        cmd = ([binary] if kind == "pi" else [binary, "run"]) + [
+        cmd = [binary,
             "--model", "fixture/fixture-model", "--mode", "json"]
         def run(*args, cwd=root):
-            return subprocess.run(cmd + list(args), cwd=cwd, env=env, capture_output=True, text=True, timeout=15)
+            return subprocess.run(cmd + list(args), cwd=cwd, env=env, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
         try:
             if case == "session":
                 def files():

@@ -68,8 +68,8 @@ See [README.md](README.md) for how to read and update a row.
 | W43 | todo | Commands started by the packaged Bun binary get the user's original environment back | - | ca/restore-sandbox-env | only for the Bun binary under a sandbox |
 | W44 | different | Bash commands receive PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL | extensions.md:2387 | ca/tools | `exposeSessionEnvironment: false` turns this off. Serum's are `SERUM_*`: `a command can see which session and model it's part of` |
 | W45 | todo | Bash output is wrapped to the display width and shortened in the collapsed view | - | ca/bash-execution-width, ca/truncate-to-width | terminal rendering |
-| W46 | todo | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | - |
-| W47 | todo | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | `!!` results are excluded from the model context |
+| W46 | matched | User `!` commands run through the same executor, which strips colour codes and keeps only the last 50KB of output with a temp file for the rest | - | ca/bash-executor-truncation | Pi 1.12.0 and Serum side by side. serum/tools/user_shell_tests, serum/rpc_bash_tests |
+| W47 | matched | User `!` command results are saved in the session, and those run during a response are held until the turn can accept them | session-format.md:43 | ca/suite/agent-session-bash-persistence | Pi 1.12.0 and Serum side by side: over RPC in 29 conversations, also during an answer, and with `!` and `!!` in a real terminal. serum/rpc_bash_tests, serum/chat_shell_tests |
 
 ## Tool powershell
 
@@ -159,7 +159,7 @@ See [README.md](README.md) for how to read and update a row.
 | W104 | todo | The agent sends session and client identity headers with requests when configured | - | agent/agent, ca/sdk-stream-options | packages/agent/README.md |
 | W105 | matched | Changes to the active tools or system prompt mid-session are sent as system message updates instead of rewriting the start of the conversation | session-format.md:78 | ca/system-prompt-updates, ca/agent-session-dynamic-tools, agent/agent-loop | side by side with pi; `run_session_tests`, `tool_switch_tests` |
 | W106 | todo | Closing a session while a tool runs saves the aborted turn before disconnecting | - | ca/suite/regressions/9124-runtime-dispose-tool-settlement | - |
-| W107 | todo | The first prompt combines piped stdin, `@file` contents and the first command-line message | - | ca/initial-message | CLI lane owns the flags |
+| W107 | matched | The first prompt combines piped stdin, `@file` contents and the first command-line message | - | ca/initial-message | As C52: serum/command_line_tests |
 | W108 | todo | Print mode exits with an error code when the model fails or its answer was cut off | - | ca/print-mode | - |
 | W109 | todo | Warnings are reported once, not again after each session replacement | - | ca/agent-session-runtime-diagnostics | - |
 | W110 | todo | Text typed before startup finishes is kept and sent as the first prompt | - | ca/interactive-mode-startup-input | interactive mode only |
@@ -201,7 +201,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | W127 | matched | Every conversation is saved automatically unless Pi runs with `--no-session` | sessions.md:5 | ca/session-manager/file-operations, ca/sdk-session-manager | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: automatic save and an ephemeral --no-session run. |
 | W128 | matched | `--continue` reopens the most recent session of the current folder | sessions.md:5 | ca/session-manager/file-operations | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: most recent session in same folder, with an older local session and a newer one in another folder. |
-| W129 | todo | `--resume` and `/resume` open a picker of saved sessions | sessions.md:5 | ca/session-selector-search | - |
+| W129 | matched | `--resume` and `/resume` open a picker of saved sessions | sessions.md:5 | ca/session-selector-search | serum/terminal_resume "resume picker searches saved conversation text and selects without sending". Tab for other folders is C71 |
 | W130 | todo | `/new` starts a fresh session | sessions.md:5 | ca/suite/agent-session-runtime | - |
 | W131 | matched | `--session` opens a session by file path or ID, and `--fork` copies one into a new session in the current folder | sessions.md:5 | ca/session-manager/custom-session-id | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: path and ID resume, and fork preserves the source file. |
 | W132 | todo | A session keeps the folder it was started in; resuming or importing it works in that folder | sessions.md:5 | ca/session-cwd, ca/suite/agent-session-runtime | Resuming by path: `run_session_tests "a session opened by its path works in its own folder, and not at all when that is gone"`. There is no `/import` yet |
@@ -435,8 +435,8 @@ See [README.md](README.md) for how to read and update a row.
 | W310 | matched | `tool_call` can change a tool's arguments, block it with a reason, or end the run | extensions.md:971 | ca/suite/agent-session-model-extension, ca/suite/regressions/5998-blocked-tool-terminate, ca/suite/regressions/1717-2113-agent-session-event-settlement | Serum: `every event comes in pi's order, and changes reach the tool and the model`, and side by side with pi 1.12.0. Serum: `pi's permission-gate.ts keeps the model's sudo from running` |
 | W311 | matched | If a `tool_call` handler throws, the tool is blocked | extensions.md:971, extensions.md:3293 | - | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
 | W312 | matched | `tool_result` can change a tool's content, details or error state, field by field | extensions.md:971 | ca/extensions-runner, ca/suite/agent-session-model-extension, ca/suite/agent-session-codemode | Serum: `each handler sees what the one before it changed, and one that throws is only reported` |
-| W313 | todo | `user_bash` can run a user's `!` command elsewhere or supply its result | extensions.md:1076 | ca/extensions-runner, ca/suite/regressions/9068-user-bash-fail-closed | - |
-| W314 | todo | If a `user_bash` handler throws or returns an invalid result, the command does not run | extensions.md:1076 | ca/suite/regressions/9068-user-bash-fail-closed, ca/extensions-runner | - |
+| W313 | matched | `user_bash` can run a user's `!` command elsewhere or supply its result | extensions.md:1076 | ca/extensions-runner, ca/suite/regressions/9068-user-bash-fail-closed | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests. Over RPC; `!` in the chat is T234 |
+| W314 | matched | If a `user_bash` handler throws or returns an invalid result, the command does not run | extensions.md:1076 | ca/suite/regressions/9068-user-bash-fail-closed, ca/extensions-runner | Pi 1.12.0 and Serum side by side in 29 conversations. serum/rpc_bash_tests. Over RPC; `!` in the chat is T234 |
 | W315 | matched | `input` can pass on, rewrite or fully handle user input before commands and templates expand | extensions.md:1110 | ca/extensions-input-event, ca/suite/agent-session-model-extension, ca/input-transform-streaming-example | Side by side with pi 1.12.0, also with images. Serum: `extensions: what the user typed can be changed or dealt with before the model sees it`, `RPC: a prompt can have images` |
 
 ## Extension context

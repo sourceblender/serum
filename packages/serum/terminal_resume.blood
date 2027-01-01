@@ -49,7 +49,7 @@ fn draw_resume(mut screen: ResumeScreen, notice: str, mut view: tui.View<ChatEve
     view.col(tui.Box { padding: .all(1) }) { mut body =>
         body.text("Resume a conversation", .{ bold: true })
         screen.mouse.search(mut body, screen.query, "Search: ")
-        if screen.visible.is_empty() { body.text("No matching sessions", .{ dim: true }) }
+        if screen.visible.is_empty() { body.text(if screen.sessions.is_empty() { "No sessions in this folder yet" } else { "No matching sessions" }, .{ dim: true }) }
         for position in first..end {
             let info = screen.sessions[screen.visible[position]]
             let title = info.name ?? info.first_message
@@ -89,6 +89,85 @@ fn edit_resume(mut screen: ResumeScreen, event: terminal.Event, input: [u8]) -> 
         if search != before { screen.search() }
     }
     .Stay
+}
+
+/// A session to start with, chosen before there is a conversation. None when the user leaves.
+struct FirstPick {
+    screen: ResumeScreen,
+    path: Option<str> = .None,
+}
+
+fn FirstPick.key(mut pick: FirstPick, event: terminal.Event, input: [u8]) -> tui.Action {
+    match edit_resume(mut pick.screen, event, input) {
+        .Close => .Quit,
+        .Select(path) => {
+            pick.path = .Some(path)
+            .Quit
+        },
+        .Stay => .Redraw,
+    }
+}
+
+/// Shows `sessions` on a screen of their own.
+fn pick_saved(sessions: Vec<serum.sessions.SessionInfo>) -> Option<str> needs { std.os.Libc, std.os.ExitCleanup, std.sys.Env, terminal.HostSys, terminal.TermWakeCtlSys } {
+    let display = tui.RunConfig { title: "Serum" }
+    let runtime = tui.Runtime.new<ChatEvent>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), display)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    if !wake.is_open() { return .None }
+    let inbox = std.sync.Channel.unbounded<ChatEvent>()
+    defer std.sync.Channel.release(move inbox)
+    let pick = FirstPick { screen: resume_screen(sessions) }
+    let _ = tui.run(mut runtime, mut pick, display, wake, inbox,
+        { mut shown, mut view => draw_resume(mut shown.screen, "", mut view) },
+        { mut _shown, move _event => tui.Action.None },
+        { mut shown, event, input => shown.key(event, input) },
+    )
+    pick.path.clone()
+}
+
+/// What to type to go on with `session` later, or `None` while it has no file (pi `getResumeArgs`).
+fn resume_command(session: serum.sessions.Session) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(file) = session.file else { return .None }
+    if !(std.sys.Fs.exists(file)?) { return .None }
+    let folder = session.folder ?? ""
+    let words: Vec<str> = ["serum"]
+    if folder != serum.sessions.default_folder(session.cwd, agent_dir() ?? "") {
+        words.push("--session-dir")
+        words.push(shell_word(folder))
+    }
+    words.push("--session")
+    // An ID is only looked for in the session folder. A file from elsewhere may have one that can't be typed, or reads as a path.
+    let inside = file.starts_with("$folder/") && !file[folder.len() + 1..].contains("/") && !session.id.ends_with(".jsonl")
+        && (try { serum.sessions.check_session_id(session.id)?; true } catch { serum.sessions.SessionError { .. } => false })
+    words.push(if inside { session.id.clone() } else { shell_word(file) })
+    .Some(std.text.join(words, " "))
+}
+
+/// `word` as a shell reads it back, in quotes only where it needs them.
+fn shell_word(word: str) -> str {
+    let plain = !word.is_empty()
+    for byte in std.bytes.of_str(word) {
+        if !std.text.is_ascii_alnum(byte) && !"_-./~:@".contains(std.text.from_utf8_lossy([byte])) { plain = false }
+    }
+    if plain { word.clone() } else { "'${word.replace("'", "'\\''")}'" }
+}
+
+test "resume command: names the session by its ID, or by its file when that is elsewhere" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let session = serum.sessions.Session { id: "abc", cwd: "/work", file: .Some("/my talks/one.jsonl"), folder: .Some("/my talks") }
+        assert resume_command(session)?.is_none()
+        std.sys.Fs.make_dir_all("/my talks")?
+        std.sys.write_text("/my talks/one.jsonl", "{}\n")?
+        std.test.assert_eq_str("by ID", resume_command(session)? ?? "", "serum --session-dir '/my talks' --session abc")
+        for odd in ["two words", "", "-x", "a.jsonl"] {
+            session.id = odd.clone()
+            std.test.assert_eq_str("by file: '$odd'", resume_command(session)? ?? "", "serum --session-dir '/my talks' --session '/my talks/one.jsonl'")
+        }
+        session.folder = .Some(serum.sessions.default_folder("/work", agent_dir() ?? ""))
+        std.test.assert_eq_str("by file", resume_command(session)? ?? "", "serum --session '/my talks/one.jsonl'")
+    }
+    std.test.assert_eq_str("quote", shell_word("it's"), "'it'\\''s'")
 }
 
 test "resume picker searches saved conversation text and selects without sending" {

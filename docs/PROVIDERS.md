@@ -383,6 +383,20 @@ when only the address or the key is special, hand over to one of serum's own:
 `openAICompletionsApi().streamSimple({ ...model, baseUrl }, context, { ...options, apiKey })`, or `anthropicMessagesApi()`,
 `openAIResponsesApi()` and the rest, from `@earendil-works/pi-ai/compat`.
 
+models that make images or decide work the same way. name the API in the model, and bring the code that asks it:
+
+```ts
+pi.registerProvider("studio", {
+  baseUrl: "https://studio.example.com", apiKey: "$STUDIO_KEY",
+  models: [{ type: "image", id: "painter", name: "Painter", api: "studio-images", input: ["text"], output: ["image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+  images: { "studio-images": { async generateImages(model, context, options) { /* gives back the result */ } } },
+  // classifiers: { "studio-judge": { async classify(model, context, options) {} } },
+});
+```
+
+`options` has the key, the headers and a `signal`. scripts and `ctx.modelRegistry` use these models like any other.
+
 ### llama.cpp
 
 a [llama.cpp](https://github.com/ggml-org/llama.cpp) server in router mode knows its own models, so there's nothing
