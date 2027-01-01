@@ -57,7 +57,7 @@ fn loaded_result(found: Vec<serum.mcp.ServedTool>) -> serum.agent.AgentToolResul
 
 /// Runs `tool_search`, and hands on the other calls. `active` are the tools the model had when the run began; those it
 /// gets on the way are in the `room`.
-layer Tools.Searched(active: Vec<str>, selection: ToolSelection, room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>): serum.agent.Tools needs { serum.agent.Tools, serum.mcp.Fleet, std.sys.Clock, std.tasks.Tasks } {
+layer Tools.Searched(selection: ToolSelection, room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>): serum.agent.Tools needs { serum.agent.Tools, serum.mcp.Fleet, std.sys.Clock, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
         serum.agent.Tools.prepare_arguments(tool_name, args)
     }
@@ -97,7 +97,7 @@ layer Tools.Searched(active: Vec<str>, selection: ToolSelection, room: std.sync.
         let all = serum.mcp.Fleet.tools()
         // Two searches can run side by side.
         let found = room.with_mutex { mut shared =>
-            let taken = active.clone()
+            let taken = shared.tools.map { tool => tool.name.clone() }
             for tool in shared.added {
                 taken.push(tool.name.clone())
             }
@@ -109,42 +109,30 @@ layer Tools.Searched(active: Vec<str>, selection: ToolSelection, room: std.sync.
     }
 }
 
-/// `tools` with those that came on the way, as the model is offered them.
-fn with_added(tools: Vec<serum.agent.AgentTool>, added: Vec<serum.mcp.ServedTool>) -> Vec<serum.agent.AgentTool> {
-    let writes_scripts = tools.any { tool => tool.name == CODEMODE }
-    let all = tools.clone()
-    for tool in added {
-        if !all.any({ one => one.name == tool.name }) {
-            all.push(if writes_scripts { described_for_scripts(served_tool(tool)) } else { served_tool(tool) })
-        }
-    }
-    all
-}
-
-/// Gives the model what came since the last request, also the `direct` tools of a server that is there only now.
-layer Hooks.Grown(late: LateServers, room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>): serum.agent.Hooks needs { serum.agent.Hooks, serum.mcp.Fleet } {
+/// Gives the model the tools that [[Talk.settle_tools]] put into `room` between two turns, and what the system prompt
+/// says about them.
+layer Hooks.Grown(room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>): serum.agent.Hooks needs { serum.agent.Hooks, serum.mcp.Fleet, std.sys.Clock } {
     fn prepare_next_turn(turn: serum.agent.TurnContext) -> serum.agent.TurnUpdate {
         let update = serum.agent.Hooks.prepare_next_turn(turn)
-        let new = late.arrived().filter { tool => tool.exposure == serum.mcp.Exposure.Direct }
-        let added = room.with_mutex { mut shared =>
-            for tool in new {
-                if !shared.added.any({ one => one.name == tool.name }) {
-                    shared.added.push(tool.clone())
-                }
-            }
-            shared.added.clone()
-        }
+        let (tools, sections) = room.with_mutex { mut shared => (shared.tools.clone(), std.mem.take(mut shared.sections)) }
         let context = update.context ?? turn.context.clone()
-        let tools = with_added(context.tools, added)
-        if tools.len() == context.tools.len() {
-            return update
+        let messages = update.messages.clone()
+        if !sections.is_empty() {
+            messages.push(serum.ai.Message.System(serum.ai.SystemMessage { sections, timestamp: serum.agent.now_ms() }))
         }
-        serum.agent.TurnUpdate { context: .Some(serum.agent.AgentContext { messages: context.messages.clone(), tools }), ..update }
+        serum.agent.TurnUpdate {
+            context: .Some(serum.agent.AgentContext { messages: context.messages.clone(), tools: offered_with_scripts(tools) }),
+            messages,
+            ..update
+        }
     }
 
     fn missing_tool_error(tool_name: str) -> Option<str> {
+        let (is_coming, late) = room.with_mutex { shared =>
+            (shared.added.any({ tool => tool.name == tool_name }) || shared.tools.any({ tool => tool.name == tool_name }), shared.late.clone())
+        }
         // Calls that run one after another: a search just before found it, and the next request has it.
-        if room.with_mutex({ shared => shared.added.any({ tool => tool.name == tool_name }) }) {
+        if is_coming {
             return .None
         }
         // Its server wasn't there yet when the prompt was sent.

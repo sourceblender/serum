@@ -21,6 +21,8 @@ struct Talk {
     servers: TalkServers,
     /// Those and the others that an extension may turn on.
     known_tools: Vec<serum.agent.AgentTool>,
+    /// What extensions were last told about the tools.
+    shown_tools: str = "",
     extensions: serum.extensions.Extensions,
     /// The tools that are the extensions'.
     extension_tools: Vec<serum.agent.AgentTool>,
@@ -131,6 +133,10 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         }),
         ..serum.tools.ShellOptions.from_env()
     }
+    let known_tools = allowed_tools(selection, loaded.tools)
+    if selection.follows_usual() && tools_of_branch(record, tools, known_tools, selection.changes()) is .Some(left) {
+        tools = left
+    }
     Talk {
         base_config: config.clone(),
         config: chosen.config.clone(),
@@ -138,7 +144,7 @@ fn open_talk(options: RunOptions, opened: Option<serum.sessions.Session> = .None
         tools,
         selection: selection.clone(),
         servers,
-        known_tools: allowed_tools(selection, loaded.tools),
+        known_tools,
         extensions: loaded.extensions.clone(),
         extension_tools: loaded.tools,
         place,
@@ -196,6 +202,7 @@ fn Talk.start(mut t: Talk) needs { serum.extensions.Engine, Show, std.sys.Clock,
     t.record.settings(t.model, t.level_name(), t.level_asked)
     Show.show(TalkEvent.Started { header: t.record.session.header() })
     t.introduce()
+    t.show_tools()
 }
 
 fn Talk.level_name(t: Talk) -> str {
@@ -262,7 +269,14 @@ fn Talk.submit(mut t: Talk, typed: str, mut interrupt: Interrupt) needs { serum.
 /// Goes on from the entry `id` of the session tree, chosen in a [[serum.sessions.TreeView]].
 fn Talk.go_to(mut t: Talk, id: str, leaving: Leaving, mut interrupt: Interrupt) -> Moved needs { serum.extensions.Engine, serum.ai.Wire, Show, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { NoSummary, serum.sessions.SessionError } {
     provide { Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config) } {
-        t.shortening.go_to(mut t.record, id, leaving, mut interrupt)?
+        let moved = t.shortening.go_to(mut t.record, id, leaving, mut interrupt)?
+        // What an extension chose before was for the other branch.
+        let _ = t.take_choice()
+        if tools_of_branch(t.record, t.tools, t.known_tools, []) is .Some(left) {
+            t.tools = left
+        }
+        t.show_tools()
+        moved
     }
 }
 
@@ -330,7 +344,9 @@ fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt
     provide { Wire.ToldHeaders(t.extensions, interrupt.run.share()), Stream.Completions(t.config) } {
         let _ = t.shortening.settle(mut t.record, true, mut interrupt)
     }
-    t.take_tools(mut interrupt)
+    let chosen = t.take_choice()
+    t.take_tools(chosen, mut interrupt)
+    t.show_tools()
     let start: Result<RunStart, NoRun> = try t.start_of_run(message, mut interrupt)
     // Sent while this was about to start: pi puts them before it.
     let _ = t.record.put_waiting()
@@ -341,6 +357,8 @@ fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt
             return Answer { refused: why.clone() }
         }
     }
+    let level = t.level_name()
+    t.record.keep_level(t.model, level)
     let prompts: Vec<serum.ai.Message> = Vec.new()
     // The whole prompt the first time, and later what's different: another model, say, or a changed AGENTS.md.
     let sections = prompt_changes(model_messages(t.record.session.context().messages), start.sections)
@@ -354,7 +372,7 @@ fn Talk.run_one(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt
     for added in start.messages {
         prompts.push(added.clone())
     }
-    let answer = t.answer(prompts, start.forced, mut interrupt)
+    let answer = t.answer(prompts, start, mut interrupt)
     // Of a server that failed while a script, or nobody, waited for it.
     t.tell_server_troubles()
     answer
@@ -384,25 +402,17 @@ fn Answer.add(mut all: Answer, one: Answer) {
 }
 
 /// Sends `prompts` and stays until the reply is there, or there won't be one. The model sees the system prompt
-/// `forced` when there is one.
-fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
+/// that `start` forces when there is one.
+fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, start: RunStart, mut interrupt: Interrupt) -> Answer needs { serum.extensions.Engine, serum.ai.Wire, serum.mcp.Fleet, Show, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.sys.Stdio } {
     let prompts = first.clone()
     let cancel = interrupt.run.share()
     let token = cancel.token()
     // The loop runs on a thread of its own, while this one saves what it says.
-    let (config, tools, place) = (t.config.clone(), t.tools.clone(), t.place.clone())
+    let (config, place, forced) = (t.config.clone(), t.place.clone(), start.forced.clone())
     let (shell, loop_config, files) = (t.shell.clone(), t.loop_config.clone(), t.shell.temp_folder.clone())
     let (extensions, extension_tools) = (t.extensions.clone(), t.extension_tools.map { tool => tool.name.clone() })
-    let for_scripts = t.script_tools()
     let served = t.servers.offered.clone()
-    served.append_cloned(for_scripts)
-    let callable = tools.clone()
-    for tool in for_scripts {
-        callable.push(served_tool(tool))
-    }
-    let late = t.late_servers()
-    let only_scripts = for_scripts.map { tool => tool.name.clone() }
-    let offered = offered_with_scripts(tools)
+    served.append_cloned(t.servers.scripted)
     let finished: Vec<serum.agent.AgentEvent> = Vec.new()
     let truncated = false
     let images = serum.tools.image_options(t.model)
@@ -413,10 +423,21 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
     // What was said so far, without the replies that failed and were asked for again.
     let transcript = model_messages(t.record.session.context().messages)
     let started = false
-    let active = tools.map { tool => tool.name.clone() }
     let selection = t.selection.clone()
     let room = std.sync.Shared.new_mutex(ScriptRoom { kept: kept_values(t.record.session.branch_of(t.record.session.leaf)) })
+    let tries: u64 = 0
     loop {
+        t.settle_tools(room)
+        if tries > 0 && !started && t.extensions.tools {
+            let sections = prompt_changes(transcript, t.sections_now(start))
+            if !sections.is_empty() {
+                let all = [serum.ai.Message.System(serum.ai.SystemMessage { sections, timestamp: serum.agent.now_ms() })].to_vec()
+                all.append_cloned(prompts)
+                prompts = all
+            }
+        }
+        tries += 1
+        let offered = offered_with_scripts(t.tools)
         let events: std.sync.Channel<serum.agent.AgentEvent> = std.sync.Channel.unbounded()
         let event_sink = events.sink()
         let asks: std.sync.Channel<LoopAsk> = std.sync.Channel.unbounded()
@@ -425,7 +446,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
         // After a turn the loop asks for the conversation before it goes on, and extensions make it ask more.
         // Messages of extensions that the loop doesn't know of, because they wait for no reply.
         let quiet = false
-        let asks_often = extensions.hears("tool_call") || extensions.hears("tool_result") || extensions.hears("context") || hears_requests(extensions) || extensions.history
+        let asks_often = extensions.hears("tool_call") || extensions.hears("tool_result") || extensions.hears("context") || hears_requests(extensions) || extensions.history || extensions.tools
         let between_turns = false
         let asked: Option<LoopAsk> = .None
         let retry: Option<Retry> = .None
@@ -434,7 +455,7 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
         scope {
             let handle: std.tasks.Task<Vec<serum.ai.Message>, std.tasks.NoError> = fork {
                 let event_out = event_sink.share()
-                let context = serum.agent.AgentContext { messages: transcript.clone(), tools: with_added(offered, room.with_mutex({ shared => shared.added.clone() })) }
+                let context = serum.agent.AgentContext { messages: transcript.clone(), tools: offered.clone() }
                 let messages = provide {
                     Wire.Told(extensions, cancel, ask_sink, answers, loop_config.model, no_images),
                     Stream.Completions(config),
@@ -447,10 +468,10 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
                     Hooks.Extended(extensions, cancel, ask_sink, answers, forced),
                     serum.tools.Hooks.Sized(images),
                     serum.tools.Hooks.Pictured(no_images),
-                    Hooks.Scripts(only_scripts),
-                    Hooks.Grown(late, room),
-                    Tools.Searched(active, selection, room),
-                    Tools.Scripted(callable, served, late, room, ask_sink),
+                    Hooks.Scripts(room),
+                    Hooks.Grown(room),
+                    Tools.Searched(selection, room),
+                    Tools.Scripted(room, ask_sink),
                 } {
                     if !started {
                         serum.agent.run_agent_loop(prompts.clone(), context, loop_config.clone(), event_out, .Some(token))
@@ -494,11 +515,17 @@ fn Talk.answer(mut t: Talk, first: Vec<serum.ai.Message>, forced: Option<str>, m
                             if shorter is .Some(messages) {
                                 said = messages.clone()
                             }
+                            t.settle_tools(room)
+                            if t.extensions.tools {
+                                let sections = prompt_changes(said, t.sections_now(start))
+                                room.with_mutex { mut shared => shared.sections = sections }
+                            }
                             let _ = answers.try_send(if quiet { .Some(said.clone()) } else { shorter })
                             quiet = false
                         }
                         LoopAsk.CaughtUp => {
                             t.record.share(t.extensions, mut interrupt)
+                            t.settle_tools(room)
                             let _ = answers.try_send(.None)
                         }
                         LoopAsk.Steering => {

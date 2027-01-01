@@ -1,0 +1,199 @@
+/// serum — which tools are on: what extensions choose, and what the conversation had when it was left
+/// (pi `_applyToolLoadout` and `_restoreToolsFromTranscript` in `core/agent-session.ts`).
+namespace serum
+
+/// Those of `known` that `names` has, in the order of `names`.
+fn tools_named(names: Vec<str>, known: Vec<serum.agent.AgentTool>) -> Vec<serum.agent.AgentTool> {
+    let out: Vec<serum.agent.AgentTool> = []
+    for name in names {
+        if known.filter({ tool => tool.name == name }).get_cloned(0) is .Some(tool) && !out.any({ one => one.name == name }) {
+            out.push(tool)
+        }
+    }
+    out
+}
+
+/// The tools that the branch `record` is on left on, or None when it never had any. Those of extensions and servers
+/// that it knows nothing of are new, and on. Those that are on `now` keep their places. `change` is what the user added
+/// and took out with `--tools`.
+fn tools_of_branch(record: Record, now: Vec<serum.agent.AgentTool>, known: Vec<serum.agent.AgentTool>, change: Vec<str>) -> Option<Vec<serum.agent.AgentTool>> {
+    // Also what was said before a compaction.
+    let said: Vec<std.json.Value> = []
+    for entry in record.session.branch_of(record.session.leaf) {
+        if entry.kind == "message" && saved_field(entry.value, "message") is .Some(message) && saved_text(message, "role") == "system" {
+            said.push(message)
+        }
+    }
+    if said.is_empty() {
+        return .None
+    }
+    let messages = model_messages(said)
+    let names = serum.ai.current_tools(messages).map { tool => tool.name.clone() }
+    let mentioned: Vec<str> = []
+    for message in messages {
+        if message is serum.ai.Message.System(system) {
+            mentioned.append_cloned(system.tools_added.map({ tool => tool.name.clone() }))
+            mentioned.append_cloned(system.tools_removed.map({ tool => tool.name.clone() }))
+        }
+    }
+    let ours = all_with([]).map { tool => tool.name.clone() }
+    for tool in known {
+        if !mentioned.contains(tool.name) && !ours.contains(tool.name) && !tool.name.starts_with("mcp__") {
+            names.push(tool.name.clone())
+        }
+    }
+    let wanted = with_tool_changes(names, change)
+    let all = now.map({ tool => tool.name.clone() }).filter { name => wanted.contains(name) }
+    all.append_cloned(wanted)
+    .Some(tools_named(all, known))
+}
+
+/// Takes over the tools that an extension chose since the last time, and returns their names if one did.
+fn Talk.take_choice(mut t: Talk) -> Option<Vec<str>> needs { serum.extensions.Engine, Show } {
+    let chosen = t.extensions.chosen_tools() catch {
+        serum.extensions.Threw { text, .. } => {
+            Show.show(TalkEvent.Trouble { message: "Extensions can't switch tools: $text" })
+            return .None
+        }
+    }
+    if chosen is .Some(names) {
+        t.tools = tools_named(names, t.known_tools)
+        t.shown_tools = ""
+    }
+    chosen
+}
+
+/// Shows extensions the tools there are, when something about them is new.
+fn Talk.show_tools(mut t: Talk) needs { serum.extensions.Engine, Show } {
+    if !t.extensions.tools {
+        return
+    }
+    // In pi's order: Serum's and the extensions', then these two, then those of servers.
+    let all: Vec<serum.agent.AgentTool> = []
+    for at in 0..3 {
+        for tool in t.known_tools {
+            let place = if t.servers.all.any({ one => one.name == tool.name }) { 2 } else if tool.name == CODEMODE || tool.name == TOOL_SEARCH { 1 } else { 0 }
+            if place == at {
+                all.push(tool.clone())
+            }
+        }
+    }
+    let active = t.tools.map { tool => tool.name.clone() }
+    let text = json_array(all.map { tool => tool_info(tool, t.servers.all.filter({ one => one.name == tool.name }).get_cloned(0), t.extension_tools.any({ one => one.name == tool.name })) })
+    let now = "${std.text.join(active, ",")}\n$text"
+    if now == t.shown_tools {
+        return
+    }
+    t.extensions.show_tools(text, active) catch {
+        serum.extensions.Threw { text: why, .. } => {
+            Show.show(TalkEvent.Trouble { message: "Extensions can't see the tools: $why" })
+            return
+        }
+    }
+    t.shown_tools = now
+}
+
+/// A tool as `pi.getAllTools()` gives it (pi `ToolInfo`). The VM adds where a tool of an extension is from.
+fn tool_info(tool: serum.agent.AgentTool, served: Option<serum.mcp.ServedTool>, is_theirs: bool) -> str {
+    let out = Obj {}
+    out.set("name", json_string(tool.name))
+    out.set("description", json_string(tool.description))
+    out.set("parameters", value_json(tool.parameters))
+    if tool.output_schema is .Some(schema) {
+        out.set("outputSchema", value_json(schema))
+    }
+    if !tool.guidelines.is_empty() {
+        out.set("promptGuidelines", json_array(tool.guidelines.map { rule => json_string(rule) }))
+    }
+    let reaches = !is_theirs && (tool.name == CODEMODE || tool.name == TOOL_SEARCH)
+    let source = tool.name.clone()
+    if served is .Some(one) {
+        source = "mcp"
+        // pi calls both of the others so.
+        out.set("exposure", json_string(if one.exposure == serum.mcp.Exposure.Direct { "direct" } else { "deferred" }))
+        let space = Obj {}
+        space.set("name", json_string(one.prefix))
+        space.set("aliases", json_array([json_string(one.server)]))
+        if !one.about.is_empty() {
+            space.set("description", json_string(one.about))
+        }
+        if !one.instructions.is_empty() {
+            space.set("instructions", json_string(one.instructions))
+        }
+        out.set("namespace", space.text())
+        if !one.hints.is_empty() {
+            let hints = Obj {}
+            for (name, value) in one.hints {
+                hints.set(name, if value { "true" } else { "false" })
+            }
+            out.set("annotations", hints.text())
+        }
+    } else {
+        out.set("exposure", json_string(if reaches { "model-only" } else { "direct" }))
+    }
+    if reaches {
+        // For the VM, which makes a function of it.
+        out.set("reaches", json_string(if tool.name == TOOL_SEARCH { "all" } else { "these" }))
+        source = tool.name.replace("_", "-")
+    }
+    if !is_theirs {
+        out.set("sourceInfo", "{\"path\":${json_string("builtin:$source")},\"source\":\"builtin\",\"scope\":\"temporary\",\"origin\":\"top-level\"}")
+    }
+    out.text()
+}
+
+/// Brings together, while a reply is on its way, what changed about the tools: a search found some, a server came, or an
+/// extension chose. What came first counts first. `room` then has them for the next request and for scripts.
+fn Talk.settle_tools(mut t: Talk, room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>) needs { serum.extensions.Engine, serum.mcp.Fleet, Show } {
+    let new = t.late_servers().arrived().filter { tool =>
+        tool.exposure == serum.mcp.Exposure.Direct && !t.servers.offered.any({ one => one.name == tool.name })
+    }
+    t.servers.offered.append_cloned(new)
+    t.servers.all = serum.mcp.Fleet.tools()
+    let found = room.with_mutex { mut shared => std.mem.take(mut shared.added) }
+    // An extension chose before these came, or it would have been shown them.
+    let _ = t.take_choice()
+    for tool in t.loadable_tools() {
+        if !t.known_tools.any({ one => one.name == tool.name }) {
+            t.known_tools.push(served_tool(tool))
+        }
+    }
+    new.append_cloned(found)
+    for tool in new {
+        if !t.known_tools.any({ one => one.name == tool.name }) {
+            t.known_tools.push(served_tool(tool))
+        }
+        if !t.has_tool(tool.name) {
+            t.tools.push(served_tool(tool))
+        }
+    }
+    t.show_tools()
+    let (tools, scripted, late) = (t.tools.clone(), t.script_tools(), t.late_servers())
+    let served = t.servers.offered.clone()
+    served.append_cloned(scripted)
+    room.with_mutex { mut shared =>
+        shared.tools = tools
+        shared.scripted = scripted
+        shared.served = served
+        shared.late = late
+    }
+}
+
+/// The system prompt of a run that began with `start`, for the tools that are on now.
+fn Talk.sections_now(t: Talk, start: RunStart) -> Vec<serum.ai.PromptSection> needs { serum.extensions.Engine, Show } {
+    if start.was_heard {
+        // Extensions may have changed it for this run.
+        let said = t.extensions.run_prompt(t.tools.map({ tool => tool.name.clone() })) catch {
+            serum.extensions.Threw { text, .. } => {
+                Show.show(TalkEvent.Trouble { message: "The system prompt stays as it was: $text" })
+                return start.sections.clone()
+            }
+        }
+        return heard_sections(said)
+    }
+    let sections = prompt_sections(t.resources, t.tools, t.model, t.place.cwd)
+    for (name, text) in start.about_servers {
+        add_section(mut sections, name, text)
+    }
+    sections
+}

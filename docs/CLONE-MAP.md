@@ -786,6 +786,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
     because the prompt is sent before the server is back.
   Not here yet: `--mode rpc`, the tools for resources, following changed tools, `/mcp`, signing in, and the servers of a
   project.
+- 2027-01-01 — **extensions switch tools** (`packages/serum/tool_switch.blood`; pi `_applyToolLoadout`,
+  `_restoreToolsFromTranscript`, `_recordThinkingLevel` and `_installAgentNextTurnRefresh` in `core/agent-session.ts`):
+  `pi.getActiveTools`, `getAllTools` and `setActiveTools`. The next request has the chosen tools and a system prompt that
+  fits them, also in the middle of a reply. A conversation that goes on, or moves in its tree, has the tools of its
+  branch. Thirteen conversations of three prompts, with and without a server, were compared with pi 1.12.0. Different:
+  - As before, the prompt waits for a server with `direct` tools before extensions hear of it, and for servers whose
+    tools were found when the conversation was left. So `getActiveTools` can have these a little earlier than in pi.
+  - When an extension turns `codemode` off just as a run starts, and a server brings it back, the prompt describes that
+    server in its `codemode` section. In pi it is in `mcp_servers` for that run.
+  - `getAllTools` has no `powershell`, and with `--tools` that names no server tool it leaves out those of servers. pi
+    lists them, but they can't be turned on there either.
+  Not here yet: `defaultActive` and `exposure` of an extension's own tools, and `/reload`.
 - 2027-01-01 — `tool_search` (`packages/serum/tool_search.blood`; pi `extensions/tool-search/tool.ts` and
   `ensureDiscoveryActive` in `extensions/mcp/index.ts`): the model finds tools it wasn't offered, and has them from its
   next request on. Tools can now change in the middle of a reply, which pi does in `prepareNextTurnWithContext`
