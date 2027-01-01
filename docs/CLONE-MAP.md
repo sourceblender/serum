@@ -1095,7 +1095,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - One Serum at a time moves the file, so that two can't lose what was in it. pi looks once more before it moves it, without a lock.
 - 2027-01-01, the long cache (`SERUM_CACHE_RETENTION`), `promptCacheKeyMode`, `supportsLongCacheRetention`,
   `supportsExplicitPromptCacheMode`, `openRouterRouting`, `vercelGatewayRouting` and `vllmPriority`: from the five APIs in
-  pi's `packages/ai/src/api` that have them. 159 requests made by pi's own code are in `test_data/pi_cache.jsonl`, and the
+  pi's `packages/ai/src/api` that have them. 165 requests made by pi's own code are in `test_data/pi_cache.jsonl`, and the
   916 models that pi 1.12.0 and Serum both list have the same settings.
   - The variable has Serum's name. `PI_CACHE_RETENTION` isn't read.
   - Different: a request that nothing follows, such as the one for a summary, never names its session. Pi names it to Azure.
