@@ -71,6 +71,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
+  A missing entry no longer makes a partial selection count as all models. Enabling every available model
+  lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
+
 - Starting in a folder that was deleted says so, where it ended without a word.
 
 ## [0.1.0] - 2027-01-01
