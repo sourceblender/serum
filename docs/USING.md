@@ -806,6 +806,10 @@ a server of your own may take the key you have for a model provider. name that p
 `"auth": { "provider": "litellm" }`. the key goes along with every message to the server's `url`, as it is at that moment.
 if the server doesn't take it, `serum auth login litellm` saves another one.
 
+in the chat, `/mcp` lists your servers and how they're doing. pick one to sign in or out, connect again, see its tools, turn
+it off or change its exposure. that's saved in the file the server is in. "Disable in this project" goes into the
+project's `.serum/mcp.json` instead. a server that an extension brought changes until you leave the conversation.
+
 the first prompt waits up to ten seconds for a server with `direct` tools, or with tools the conversation had found.
 after that serum goes ahead without it and says so, and its `direct` tools join when it's there. other servers hold
 nothing up: a script that calls a tool of theirs waits for them, a minute at most, and so does `tool_search`.
