@@ -116,6 +116,8 @@ struct RpcLines {
     eof: bool = false,
     /// Commands read while an answer is running, to be handled after it settles.
     pending: Vec<str> = [],
+    /// Prompts already acknowledged as queued, so starting one does not answer twice.
+    accepted: Vec<str> = [],
 }
 
 fn RpcLines.next(mut r: RpcLines, mut interrupt: Interrupt, finished: Option<std.tasks.CancelToken> = .None, queued: bool = true) -> Option<str> needs { RpcInput, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
@@ -185,6 +187,10 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
         if request.value.get_view("images") is .Some(images) && images.encode() != "[]" {
             write_out("${rpc_error(request.id, request.command, "RPC prompts currently accept text only")}\n")?
             continue
+        }
+        if !input.accepted.is_empty() && input.accepted[0] == line {
+            let _ = input.accepted.remove(0) ?? ""
+            request.announced = true
         }
         return .Some(request)
     }
@@ -258,7 +264,7 @@ fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std
     let starting = true
     loop {
         let is_prompt = work.command == "prompt"
-        if is_prompt {
+        if is_prompt && !work.announced {
             let reply = rpc_response(work.id, "prompt", true)
             reply.set("data", r#"{"disposition":"started"}"#)
             write_out("${reply.text()}\n")?
@@ -325,6 +331,12 @@ fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, gate: vi
             if request.command == "abort" {
                 stopped.cancel()
                 aborts.push(request)
+                let held = std.mem.replace(mut input.pending, [])
+                for queued in held {
+                    let next = rpc_request(queued) catch { BadRpc { .. } => continue }
+                    if next.command != "prompt" { input.pending.push(queued.clone()) }
+                }
+                input.accepted = []
             } else if request.command == "prompt" {
                 let behavior = serum.ai.field_text(request.value, "streamingBehavior") ?? ""
                 if behavior.is_empty() {
@@ -332,7 +344,13 @@ fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, gate: vi
                         error => { read_error = .Some(error); break },
                     }
                 } else {
-                    input.pending.push(line)
+                    let reply = rpc_response(request.id, "prompt", true)
+                    reply.set("data", r#"{"disposition":"queued"}"#)
+                    rpc_write(gate, "${reply.text()}\n") catch { error => { read_error = .Some(error); break } }
+                    if !stopped.token().is_cancelled() {
+                        input.accepted.push(line.clone())
+                        input.pending.push(line)
+                    }
                 }
             } else {
                 input.pending.push(line)
@@ -357,6 +375,7 @@ struct RpcRequest {
     id: Option<str>,
     command: str,
     value: std.json.Value,
+    announced: bool = false,
 }
 
 struct BadRpc {
