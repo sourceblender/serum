@@ -24,8 +24,9 @@ pub struct Fetched {
     pub failure: Option<str> = Option.None,
 }
 
-pub shareable service Fetch {
-    fn get(request: FetchRequest) -> Fetched;
+pub service Fetch {
+    /// `cancel` ends the request early. What comes back is then a failure.
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched;
 }
 
 const FORM_TYPE: str = "application/x-www-form-urlencoded"
@@ -42,8 +43,8 @@ const FETCH_RETRIES: u64 = 2
 /// The real network. A redirect is an answer like any other: it's never followed, so the key goes
 /// only to the address it was given for.
 /// Each call gets its own TLS state so catalog refresh can run off the terminal thread.
-pub layer Fetch.Live: Fetch needs { tls.Tls, std.sys.TlsRoots, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
-    fn get(request: FetchRequest) -> Fetched {
+pub layer Fetch.Live: Fetch needs { tls.Tls, std.sys.TlsRoots, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, http.HostLookup } {
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
         provide { http.tls.Live } { try {
             let call = if request.form.is_empty() {
                 http.ClientRequest.get(request.url.clone())
@@ -62,15 +63,23 @@ pub layer Fetch.Live: Fetch needs { tls.Tls, std.sys.TlsRoots, std.sys.Random, s
                 total_ms: FETCH_ATTEMPT_MS,
                 idle_ms: FETCH_ATTEMPT_MS,
             }
-            let stream = http.HttpStream.open(call.with_timeout(limit), http.StreamConfig {
+            let config = http.StreamConfig {
                 allow_http: request.allow_http,
                 allow_private_ips: request.allow_private_ips,
                 max_body_bytes: Option.Some(FETCH_BODY_MAX),
-            })?
+            }
+            let stream = match cancel {
+                .Some(token) => http.HttpStream.open_with_cancel(call.with_timeout(limit), config, token)?,
+                .None => http.HttpStream.open(call.with_timeout(limit), config)?,
+            }
             defer http.HttpStream.close(move stream)
             let status = stream.status()
             let etag = stream.header("etag") ?? ""
-            Fetched { status, body: stream.read_all_text()?, etag }
+            let body = match cancel {
+                .Some(token) => stream.read_all_text_with_cancel(token)?,
+                .None => stream.read_all_text()?,
+            }
+            Fetched { status, body, etag }
         } catch {
             http.InvalidHeader.EmptyName
                 | http.InvalidHeader.BadNameByte { .. }
@@ -81,9 +90,18 @@ pub layer Fetch.Live: Fetch needs { tls.Tls, std.sys.TlsRoots, std.sys.Random, s
     }
 }
 
+/// Like the one around it, until someone cancels `until`: that ends the request under way, and those after it fail at once.
+pub layer Fetch.Until(until: std.tasks.CancelToken): Fetch needs { Fetch } {
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
+        let _ = cancel
+        Fetch.get(request, Option.Some(until))
+    }
+}
+
 /// No network: every request fails at once.
 pub layer Fetch.Offline: Fetch {
-    fn get(request: FetchRequest) -> Fetched {
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
+        let _ = cancel
         let _ = request
         Fetched { failure: Option.Some("offline") }
     }
@@ -95,7 +113,8 @@ pub layer Fetch.Canned(
     move answers: Vec<Fetched>,
     move asked: std.sync.Shared<std.sync.Mutex<Vec<FetchRequest>>>,
 ): Fetch {
-    fn get(request: FetchRequest) -> Fetched {
+    fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
+        let _ = cancel
         let index = asked.with_mutex { seen =>
             seen.push(request.clone())
             seen.len() - 1
@@ -116,12 +135,12 @@ fn worth_retrying(answer: Fetched) -> bool {
 /// Asks with pi's bounded immediate retry. Only for requests that can be sent twice, such as a GET or one
 /// for a token.
 pub fn fetch_with_retry(request: FetchRequest) -> Fetched needs { Fetch } {
-    let answer = Fetch.get(request)
+    let answer = Fetch.get(request, Option.None)
     for _ in 0..FETCH_RETRIES {
         if !worth_retrying(answer) {
             return answer
         }
-        answer = Fetch.get(request)
+        answer = Fetch.get(request, Option.None)
     }
     answer
 }
