@@ -1070,3 +1070,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   headers with pi 1.12.0 and here, also when the key changed between two calls.
   - Different: when the server turns the key down, serum names `serum auth login <provider>`. Pi names `/login`, which
     the chat here doesn't have yet.
+- 2027-01-01, `serum mcp add` and `remove`: `packages/serum/mcp_add.blood` and `JsonFile.set_within`, from `cli.ts` and
+  `config.ts` in pi's `extensions/mcp`. Forty command lines and files wrote the same bytes with pi 1.12.0 and here,
+  tabs included, apart from these differences:
+  - A new `mcp.json` can be read by its owner only, since a header may hold a key. One that was there keeps its mode.
+  - A name that clashes with another one (`a-b` and `a_b`) is refused. Pi writes it and complains when it reads the file.
+  - An empty file counts as one without servers. Pi stops at it.
+  - `--env` and `--header` without a name aren't shown again when they're wrong, as they may hold a key.
+  - `-l` for the project's file isn't there yet: serum doesn't read that file.
