@@ -352,8 +352,39 @@ const RUNTIME: str = r##"(function (send) {
 		loaded.add(path);
 		post("done", { tools: added, events: heard.map((entry) => entry.event) });
 	};
-	const execute = async (post, name, callId, args) =>
-		post("done", await tools.get(name).tool.execute(callId, args, post.signal, (partial) => post("update", partial), contextOf(tools.get(name).path, post.signal, post.signal)));
+	// Runs another tool for the call `callId`. It never fails: what goes wrong is in the result.
+	const callTool = (post, callId, name, args, options) => new Promise((resolve) => {
+		const id = ++lastAsk, signal = options?.signal ?? post.signal, toolCall = { type: "toolCall", id: `${callId}/?`, name, arguments: args ?? {} };
+		const failed = (text) => ({ toolCall, result: { content: [{ type: "text", text }], details: {} }, isError: true });
+		if (!calls.has(post.id)) return resolve(failed(`${callId} is over, so it can't call ${name}`));
+		const stop = () => say("untool", id);
+		const finish = (value) => { signal?.removeEventListener("abort", stop); resolve(value?.toolCall ? value : failed("Its result doesn't fit")); };
+		finish.partial = (value) => { try { options?.onUpdate?.(value); } catch (error) { complain(error); } };
+		waiting.set(id, finish);
+		say("tool", id, callId, String(name), args ?? {});
+		if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
+	});
+	// The tools that `ctx.executeTool` can call.
+	const callable = (post, callId, ctx) => loadout.all.filter(({ name, exposure }) => exposure === "codemode" || exposure === "deferred" || ((exposure ?? "direct") === "direct" && loadout.active.includes(name))).map(({ name, description, parameters }) => {
+		const own = tools.get(name)?.tool;
+		return {
+			name, label: own?.label ?? name, description, parameters, outputSchema: own?.outputSchema, constrainedSampling: own?.constrainedSampling, executionMode: own?.executionMode, prepareArguments: own?.prepareArguments,
+			async execute(id, args, signal, onUpdate) {
+				if (own) return own.execute(id, args, signal, onUpdate, ctx);
+				const { result, isError } = await callTool(post, callId, name, args, { signal, onUpdate });
+				if (isError) throw new Error(result.content.map(({ text }) => text ?? "").join("\n"));
+				return result;
+			},
+		};
+	});
+	const execute = async (post, name, callId, args) => {
+		const { tool, path } = tools.get(name), ctx = contextOf(path, post.signal, post.signal);
+		Object.defineProperties(ctx, {
+			tools: { enumerable: true, configurable: true, get: () => callable(post, callId, ctx) },
+			executeTool: { enumerable: true, configurable: true, value: (other, input, options) => callTool(post, callId, other, input, options) },
+		});
+		post("done", await tool.execute(callId, args, post.signal, (partial) => post("update", partial), ctx));
+	};
 	const prepare = async (post, name, args) => post("done", tools.get(name).tool.prepareArguments?.(args) ?? args);
 
 	// Handlers run one after another, and each sees what the one before it changed (pi `runner.ts`).
@@ -594,7 +625,12 @@ const RUNTIME: str = r##"(function (send) {
 			catch (error) { say("refused", about(error)); }
 		},
 		stop(id) { calls.get(id)?.controller.abort(); },
-		answer(id, value) { const resolve = waiting.get(id); waiting.delete(id); resolve?.(value); },
+		answer(id, value) {
+			const resolve = waiting.get(id);
+			if (value?.partial && resolve?.partial) return resolve.partial(value.partial);
+			waiting.delete(id);
+			resolve?.(value);
+		},
 	};
 	globalThis.__recv = (text) => {
 		const [what, ...rest] = JSON.parse(text);
