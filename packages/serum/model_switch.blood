@@ -56,6 +56,7 @@ fn Talk.take_model(mut t: Talk) needs { Models, serum.extensions.Engine, Show, s
             Show.show(TalkEvent.Trouble { message: "$provider/$id, which an extension chose, isn't there any more" })
         }
     }
+    t.know_real_models()
     let wanted = level ?? t.level_name()
     t.use_level(level_of(serum.ai.clamp_thinking_level(t.model, wanted)))
 }
@@ -76,6 +77,8 @@ fn Talk.choice(t: Talk) -> RunChoice {
 struct RunChoices {
     now: RunChoice,
     sent: RunChoice,
+    /// The failed reply that the next request asks for again. A virtual model wants to know.
+    failed: Option<serum.ai.Message> = .None,
 }
 
 fn RunChoices.at_first(choice: RunChoice) -> RunChoices {
@@ -83,16 +86,34 @@ fn RunChoices.at_first(choice: RunChoice) -> RunChoices {
 }
 
 /// Has each request go to the model that is chosen by then. In pi a handler of `turn_start` still decides for that turn.
-layer Hooks.Chosen(extensions: serum.extensions.Extensions, chosen: std.sync.Shared<std.sync.Mutex<RunChoices>>, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks } {
+layer Hooks.Chosen(extensions: serum.extensions.Extensions, run: std.tasks.CancelSource, chosen: std.sync.Shared<std.sync.Mutex<RunChoices>>, asks: std.sync.Sink<LoopAsk>, answers: std.sync.Channel<Option<Vec<serum.ai.Message>>>): serum.agent.Hooks needs { serum.agent.Hooks, Models, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     fn prepare_request(context: serum.agent.AgentContext, model: serum.ai.Model, thinking_level: serum.agent.ThinkingLevel) -> serum.agent.RequestUpdate {
         let update = serum.agent.Hooks.prepare_request(context, model, thinking_level)
         if !extensions.are_there() {
             return update
         }
         catch_up(asks, answers)
-        let now = chosen.with_mutex { mut choices =>
+        let (now, failed) = chosen.with_mutex { mut choices =>
             choices.sent = choices.now.clone()
-            choices.sent.clone()
+            (choices.sent.clone(), std.mem.take(mut choices.failed))
+        }
+        if is_virtual(now.model) {
+            let routed: std.Result<RunChoice, serum.extensions.Threw> = try now.routed(extensions, context.messages, failed, run.token())
+            // What the router noted belongs before the reply.
+            catch_up(asks, answers)
+            let sent = match routed {
+                .Ok(choice) => choice.clone(),
+                .Err(serum.extensions.Threw { text, .. }) => RunChoice { config: LiteLLMConfig { refusal: text.clone(), ..now.config.clone() }, ..now.clone() },
+            }
+            chosen.with_mutex { mut choices => choices.sent = sent.clone() }
+            let replaced = update.context.clone()
+            if routed.is_ok() {
+                let _ = asks.try_send(LoopAsk.Routed { model: sent.model.clone() })
+                if (answers.recv() catch { std.sync.ChannelClosed => .None }) is .Some(messages) {
+                    replaced = .Some(serum.agent.AgentContext { messages, tools: context.tools.clone() })
+                }
+            }
+            return serum.agent.RequestUpdate { model: .Some(sent.model.clone()), thinking_level: .Some(sent.level), context: replaced, ..update }
         }
         serum.agent.RequestUpdate { model: .Some(now.model.clone()), thinking_level: .Some(now.level), ..update }
     }
