@@ -456,14 +456,14 @@ See [README.md](README.md) for how to read and update a row.
 | W326 | todo | `ctx.shutdown()` asks Pi to exit once it is idle; it does nothing in print mode | extensions.md:1259 | ca/rpc-prompt-response-semantics | - |
 | W327 | matched | `ctx.getContextUsage()` returns used tokens and share of the window | extensions.md:1277 | ca/agent-session-stats, ca/trigger-compact-extension | side by side with pi 1.12.0, at every event of a run and after `--continue`; `exports_tests` |
 | W328 | todo | `ctx.compact()` starts compaction with optional instructions and result callbacks | extensions.md:1288 | ca/trigger-compact-extension | - |
-| W329 | todo | `ctx.getSystemPrompt()` returns the current system prompt with earlier handlers' changes | extensions.md:1304 | ca/extensions-runner, ca/suite/regressions/6162-extension-active-tools-next-turn | - |
+| W329 | matched | `ctx.getSystemPrompt()` returns the current system prompt with earlier handlers' changes | extensions.md:1304 | ca/extensions-runner, ca/suite/regressions/6162-extension-active-tools-next-turn | side by side with pi 1.12.0, at every event of a run and after a command changed them; `shown_prompt_tests` |
 
 ## Extension command context
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | W330 | todo | Command handlers get extra session controls that event handlers do not have | extensions.md:1320 | ca/extensions-runner | - |
-| W331 | todo | `ctx.getSystemPromptOptions()` returns the inputs used to build the system prompt | extensions.md:1324 | ca/suite/agent-session-model-extension | - |
+| W331 | matched | `ctx.getSystemPromptOptions()` returns the inputs used to build the system prompt | extensions.md:1324 | ca/suite/agent-session-model-extension | side by side with pi 1.12.0, at every event of a run and after a command changed them; `shown_prompt_tests` |
 | W332 | todo | `ctx.waitForIdle()` waits until the agent is fully settled | extensions.md:1337 | ca/suite/regressions/6363-agent-settled-event | - |
 | W333 | todo | `ctx.newSession()` starts a new session, optionally with a parent and starting entries | extensions.md:1350 | ca/agent-session-runtime-events, ca/suite/print-mode-session-start-events, ca/suite/regressions/2860-replaced-session-context | - |
 | W334 | todo | `ctx.fork()` forks before or at an entry | extensions.md:1383 | ca/extensions-runner, ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | - |
