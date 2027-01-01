@@ -493,7 +493,7 @@ See [README.md](README.md) for how to read and update a row.
 | M388 | matched | Accepts servers that negotiate an older protocol version | mcp.md:107 | mcp/client | packages/mcp/README.md, Supported protocol surface; Serum: `mcp/connection_tests.blood` |
 | M389 | todo | Answers workspace-roots requests and fails calls that need elicitation or sampling | mcp.md:107 | mcp/client | - |
 | M390 | todo | Follows tool changes of stateless servers on a subscription stream and reopens it when it ends | mcp.md:107 | mcp/client, ca/mcp-extension | - |
-| M391 | todo | Mirrors tool parameters marked x-mcp-header into HTTP headers on the stateless revision | - | mcp/http-headers, mcp/client | packages/mcp/README.md, Protocol versions |
+| M391 | matched | Mirrors tool parameters marked x-mcp-header into HTTP headers on the stateless revision | - | mcp/http-headers, mcp/client | packages/mcp/README.md, Protocol versions. Serum: `mcp/marks_tests.blood` |
 | M392 | matched | Resumes a dropped HTTP response stream with Last-Event-ID | - | mcp/streamable-http | packages/mcp/README.md, Supported protocol surface. Serum: `mcp/web_tests.blood` |
 | M393 | matched | Cancels aborted and timed-out requests | - | mcp/client | Serum: `mcp/connection_tests.blood` |
 | M394 | matched | Limits message size and drops an oversized message while keeping the connection | - | mcp/lines, mcp/pipe, mcp/streamable-http | Serum: `mcp/program_tests.blood` |
@@ -515,8 +515,8 @@ See [README.md](README.md) for how to read and update a row.
 | M405 | matched | oauth.callbackPort and callbackUrl set a loopback redirect; a missing port is filled in | mcp.md:128 | ca/suite/agent-session-mcp-oauth, ca/mcp-extension | Serum: `mcp/sign_in_tests.blood` |
 | M406 | matched | oauth.scope adds scopes to request | mcp.md:128 | ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood` |
 | M407 | matched | oauth.clientName changes the registered name (default pi) | mcp.md:128 | ca/suite/agent-session-mcp-oauth | Serum: `mcp/sign_in_tests.blood`; the default is `serum` |
-| M408 | todo | oauth.clientRegistration auto, dcr or cimd chooses dynamic registration or the pi.dev client document | mcp.md:128 | mcp/sign-in, ca/mcp-oauth-refresh | the documents are hosted on pi.dev |
-| M409 | todo | oauth.authServerMetadataUrl uses a given metadata document instead of discovery; HTTPS except on loopback | mcp.md:128 | mcp/oauth, ca/mcp-oauth-refresh | - |
+| M408 | different | oauth.clientRegistration auto, dcr or cimd chooses dynamic registration or the pi.dev client document | mcp.md:128 | mcp/sign-in, ca/mcp-oauth-refresh | the documents are hosted on pi.dev, so Serum refuses `cimd`. Serum: `mcp/config_tests.blood`, `mcp/sign_in_tests.blood` |
+| M409 | matched | oauth.authServerMetadataUrl uses a given metadata document instead of discovery; HTTPS except on loopback | mcp.md:128 | mcp/oauth, ca/mcp-oauth-refresh | Serum: `mcp/config_tests.blood` with the files of pi, `mcp/sign_in_service_tests.blood` |
 | M410 | matched | Sign-in rejects a response from another issuer or with another state | mcp.md:128 | mcp/oauth, mcp/sign-in, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_tests.blood` |
 | M411 | todo | auth.provider sends a Pi provider's current credential as a bearer token, looked up for each call | mcp.md:204 | ca/mcp-extension, ca/mcp-command | - |
 | M412 | todo | auth.provider is accepted only in the user mcp.json and with HTTPS except on loopback | mcp.md:204 | ca/mcp-extension | - |
