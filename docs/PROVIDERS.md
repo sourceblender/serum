@@ -356,7 +356,8 @@ export default function (pi) {
 - `models` takes the place of all models that provider had. without it they stay.
 - it can wait for something first: `export default async function`. serum starts when it's done.
 - a command may do it too, and the next prompt goes there. `pi.unregisterProvider("groq")` puts back what was there.
-- a provider's own sign-in doesn't work yet.
+- a provider can bring its own sign-in, `oauth` with `name`, `login`, `refreshToken` and `getApiKey`. it's in `/login`, and serum
+  renews and saves it. `modifyModels` doesn't work yet.
 - `serum --list-models -e house.ts` lists them.
 
 a server that speaks its own language needs `streamSimple`: your code asks it, and tells serum what comes back.
@@ -450,7 +451,7 @@ providers we haven't wired up. for now these need a gateway in front of them:
 | `google-ai-ultra` | `google-interactions` |
 | `github-copilot` | `openai-completions`, `openai-responses`, `anthropic-messages` |
 
-subscription sign-in (OAuth) isn't here yet either. the [models checklist](parity/models.md) has every
+the [models checklist](parity/models.md) has every
 row.
 
 ## for whoever ports the next one

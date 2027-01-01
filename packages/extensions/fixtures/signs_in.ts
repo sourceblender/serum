@@ -23,12 +23,20 @@ export default function (pi: ExtensionAPI) {
 		},
 		getApiKey: (now: any) => `${now.team}:${now.access}`,
 	};
-	pi.registerProvider("corp", { name: "Corp", baseUrl: "https://corp.test/v1", api: "openai-completions", models: [model("m")], oauth } as any);
+	const corp = { name: "Corp", baseUrl: "https://corp.test/v1", api: "openai-completions", models: [model("m")], oauth } as any;
+	pi.registerProvider("corp", corp);
 	pi.registerProvider("both", { name: "Both Ways", baseUrl: "https://both.test/v1", apiKey: "$BOTH_KEY", api: "openai-completions", models: [model("n")], oauth: { ...oauth, name: "Both Plan" } } as any);
 	pi.registerCommand("corp-key", {
 		handler: async (_args, ctx) => {
 			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.modelRegistry.find("corp", "m") as any) as any;
 			console.error(`key ${auth.ok ? auth.apiKey : auth.error}`);
+		},
+	});
+	// Registers it once more, and says at once whether it can be used.
+	pi.registerCommand("corp-again", {
+		handler: async (_args, ctx) => {
+			pi.registerProvider("corp", corp);
+			console.error(`again: ${ctx.modelRegistry.hasConfiguredAuth(ctx.modelRegistry.find("corp", "m") as any)}`);
 		},
 	});
 }
