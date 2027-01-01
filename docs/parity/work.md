@@ -136,12 +136,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W84 | todo | The agent runs model turns and tool calls until a response has no tool calls | - | agent/agent-loop, agent/e2e, ca/test-harness | packages/agent/README.md |
+| W84 | matched | The agent runs model turns and tool calls until a response has no tool calls | - | agent/agent-loop, agent/e2e, ca/test-harness | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: a read followed by a final answer. |
 | W85 | todo | Tool calls in one response run in parallel by default, and results are returned in the order the model asked for them | extensions.md:971 | agent/agent-loop, ca/nested-tool-calls, ca/suite/regressions/8935-parallel-preflight-abort | - |
 | W86 | todo | Tool execution can be set to sequential for the whole agent or for one tool | extensions.md:2251 | agent/agent-loop, ca/nested-tool-calls | - |
-| W87 | todo | Tool arguments are validated and coerced before execution, and failures go back to the model as error results | extensions.md:172 | agent/agent-loop | - |
-| W88 | todo | Calling an unknown tool returns an error result instead of stopping the run | - | agent/agent-loop, ca/suite/agent-session-tool-orchestration | `missingToolError` customises the text; packages/agent/README.md |
-| W89 | todo | Tool calls in a response cut off by the output limit are not executed and return an error | - | agent/agent-loop | - |
+| W87 | matched | Tool arguments are validated and coerced before execution, and failures go back to the model as error results | extensions.md:172 | agent/agent-loop | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: invalid and coerced read arguments. |
+| W88 | matched | Calling an unknown tool returns an error result instead of stopping the run | - | agent/agent-loop, ca/suite/agent-session-tool-orchestration | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: unknown tool returns an error and the next turn runs. |
+| W89 | matched | Tool calls in a response cut off by the output limit are not executed and return an error | - | agent/agent-loop | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: length stop skips execution and returns an error; the wording differs by quotes around the tool name. |
 | W90 | todo | A run ends after a tool batch only when every tool result in it asks to terminate | extensions.md:2251 | agent/agent-loop, ca/suite/regressions/5998-blocked-tool-terminate | - |
 | W91 | todo | Aborting stops the current response, marks it aborted, and settles running tools | - | agent/agent, agent/e2e, ca/agent-session-concurrent, ca/suite/regressions/8409-aborted-tool-auth-setup | - |
 | W92 | todo | A second prompt while the agent is running is refused unless it is queued | - | agent/agent, ca/agent-session-concurrent | - |
@@ -155,7 +155,7 @@ See [README.md](README.md) for how to read and update a row.
 | W100 | todo | Tool definitions infer their argument types from a TypeBox schema | - | agent/agent-tool-typebox | compile-time TypeScript feature |
 | W101 | todo | `streamProxy` sends model requests through an application's own HTTP server and rebuilds the stream locally | - | agent/proxy | packages/agent/README.md |
 | W102 | todo | `runToolCall` executes one tool call through the same validation and hooks as the loop | - | agent/agent-loop | packages/agent/README.md |
-| W103 | todo | Tool results record how long the tool ran | extensions.md:613 | agent/agent-loop | `durationMs` |
+| W103 | matched | Tool results record how long the tool ran | extensions.md:613 | agent/agent-loop | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: successful read records durationMs. |
 | W104 | todo | The agent sends session and client identity headers with requests when configured | - | agent/agent, ca/sdk-stream-options | packages/agent/README.md |
 | W105 | matched | Changes to the active tools or system prompt mid-session are sent as system message updates instead of rewriting the start of the conversation | session-format.md:78 | ca/system-prompt-updates, ca/agent-session-dynamic-tools, agent/agent-loop | side by side with pi; `run_session_tests`, `tool_switch_tests` |
 | W106 | todo | Closing a session while a tool runs saves the aborted turn before disconnecting | - | ca/suite/regressions/9124-runtime-dispose-tool-settlement | - |
@@ -199,11 +199,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W127 | todo | Every conversation is saved automatically unless Pi runs with `--no-session` | sessions.md:5 | ca/session-manager/file-operations, ca/sdk-session-manager | - |
-| W128 | todo | `--continue` reopens the most recent session of the current folder | sessions.md:5 | ca/session-manager/file-operations | - |
+| W127 | matched | Every conversation is saved automatically unless Pi runs with `--no-session` | sessions.md:5 | ca/session-manager/file-operations, ca/sdk-session-manager | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: automatic save and an ephemeral --no-session run. |
+| W128 | matched | `--continue` reopens the most recent session of the current folder | sessions.md:5 | ca/session-manager/file-operations | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: most recent session in same folder, with an older local session and a newer one in another folder. |
 | W129 | todo | `--resume` and `/resume` open a picker of saved sessions | sessions.md:5 | ca/session-selector-search | - |
 | W130 | todo | `/new` starts a fresh session | sessions.md:5 | ca/suite/agent-session-runtime | - |
-| W131 | todo | `--session` opens a session by file path or ID, and `--fork` copies one into a new session in the current folder | sessions.md:5 | ca/session-manager/custom-session-id | flags are in the CLI lane |
+| W131 | matched | `--session` opens a session by file path or ID, and `--fork` copies one into a new session in the current folder | sessions.md:5 | ca/session-manager/custom-session-id | Pi 1.12.0 and Serum 0647003, `parity/reconcile_core.py`: path and ID resume, and fork preserves the source file. |
 | W132 | todo | A session keeps the folder it was started in; resuming or importing it works in that folder | sessions.md:5 | ca/session-cwd, ca/suite/agent-session-runtime | - |
 | W133 | todo | If a session's folder is gone, interactive mode offers to continue here, fork here or cancel | sessions.md:5 | ca/interactive-mode-resume-missing-cwd, ca/session-cwd | continuing does not save the new folder |
 | W134 | todo | If a session's folder is gone in print or RPC mode, Pi exits with an error | sessions.md:5 | ca/session-cwd | - |
