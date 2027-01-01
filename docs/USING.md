@@ -700,6 +700,18 @@ pi.registerCommand("fix", {
 });
 ```
 
+`pi.registerFlag` adds an option to the command line, and `pi.getFlag` says what somebody typed:
+
+```ts
+pi.registerFlag("plan", { description: "Look, don't touch", type: "boolean", default: false });
+pi.registerFlag("color", { description: "Paint it", type: "string" });
+pi.on("session_start", () => { if (pi.getFlag("plan")) pi.setActiveTools(["read", "grep", "find", "ls"]); });
+```
+
+that's `serum --plan --color red`, and `serum --help` lists both. while the extension loads, `getFlag` only has the default. put
+your prompt before the options, or after `--`: in `serum --plan "fix it"` the prompt would be the option's value, so Serum
+stops and says so.
+
 `ctx.isIdle()` says whether anything is being answered or summed up. `ctx.abort()` stops that, and `ctx.shutdown()` ends the
 chat or `serum --mode rpc` once it's done. during a run, `pi.sendUserMessage("also this", { deliverAs: "steer" })` puts a message
 before the next request, and `"followUp"` after the last answer. `ctx.hasPendingMessages()` says whether one still waits.

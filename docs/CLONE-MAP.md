@@ -1684,7 +1684,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `-p` and one message the answer is printed as it comes. pi waits for its end, as Serum does with several.
   - Different: in print mode the messages after one that failed aren't sent. pi sends them.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
-  - Not there yet: `--verbose`, `--tui-mode` and options of extensions.
+  - Not there yet: `--verbose` and `--tui-mode`.
 - 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
   as it was drawn last, or only the command that resumes it (`fullscreenExitOutput`), from pi's `tui-alt-screen.ts` and
   `interactive-mode.ts`. It isn't printed when the chat goes on with another session.
@@ -1722,3 +1722,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: another program's changes to the same settings in the meantime stay. A file of settings that isn't JSON is left alone.
   - Different: clicks and the wheel work, without a terminal it's refused, and there are no lines above and below.
   - Not there yet: built-in extensions in the list. What pi has as those (MCP, code mode, tool search and llama.cpp) is part of Serum.
+- 2027-01-01 · `packages/serum/extension_options.blood` and `registerFlag` in `packages/extensions/runtime.blood`: **options that
+  extensions add to the command line**, from pi's `cli/args.ts`, `core/agent-session-services.ts` and `core/extensions/loader.ts`
+  in the npm package of 1.12.0. The tests want what pi answers to the same extension and words.
+  - Different: a word after an option that takes no value is an error. pi drops it without a word, also when it was the prompt.
+  - Different: of two extensions with the same option the second doesn't load, as with tools. pi loads both, and stops as well.
+  - Different: an option's default that changed in the file counts after the extensions load again. pi keeps the earlier one.
+  - Different: `-p --help` prints on stdout. pi prints that on stderr too, as both do with `--mode json`.

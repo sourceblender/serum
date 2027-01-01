@@ -107,6 +107,7 @@ fn FirstArgs.apply(first: FirstArgs) -> bool needs { serum.environ.Sys, std.sys.
 pub enum Start {
     Chat(ChatArgs),
     Print(RunOptions),
+    Help(HelpArgs),
     Rpc(TalkArgs),
     ListModels(ListModelsArgs),
     Export { from: str, to: Option<str> },
@@ -141,8 +142,28 @@ fn ask_spec() -> cli.Spec {
     cli.with_after_help(cli.with_usage_lines(cli.with_version(cli.describe<AskArgs>("serum"), VERSION), ["serum [options] [--] [@files...] [prompts...]"]), MORE_HELP)
 }
 
-/// `typed` the way the parser reads it. A few options of pi's work in ways that it doesn't know.
-fn for_parser(typed: Vec<str>) -> Vec<str> {
+/// Whether `word` is an option that Serum doesn't have, which an extension may have.
+fn is_for_extensions(spec: cli.Spec, word: str) -> bool {
+    if !word.starts_with("--") { return false }
+    let name = word.split("=").get_cloned(0) ?? ""
+    if ["--", "--help", "--help-all", "--version", "--completions"].to_vec().contains(name) { return false }
+    name == "--given-to-extensions" || spec.find_option(cli.ROOT_CMD, name).is_none()
+}
+
+/// The help, in which `options` are those of extensions. `word` is what asked for it.
+fn full_help(word: str, options: Vec<serum.extensions.ExtensionOption>) -> str {
+    let spec = ask_spec()
+    for one in options {
+        let role: cli.ArgRole = if one.takes_value { .Option { long: one.name.clone(), value_name: "value" } } else { .Flag { long: one.name.clone() } }
+        let _ = cli.arg(mut spec, cli.ROOT_CMD, one.name.clone(), if one.takes_value { .One } else { .Flag }, cli.Attrs { role, help: one_line(one.help), section: "Options from extensions" })
+    }
+    let _ = cli.parse_spec<AskArgs>(spec, [word.clone()]) catch { told => return tidy_help(told.message) }
+    ""
+}
+
+/// `typed` the way the parser reads it. A few options of pi's work in ways that it doesn't know. `asks_help` is the word that
+/// asks for help, if that's there, and is left out.
+fn for_parser(typed: Vec<str>, mut asks_help: str) -> Vec<str> {
     let spec = ask_spec()
     let out: Vec<str> = []
     let at: u64 = 0
@@ -155,7 +176,15 @@ fn for_parser(typed: Vec<str>) -> Vec<str> {
             out.append_cloned(typed.slice(at, typed.len()))
             return out
         }
-        if word == "-v" {
+        if word == "-h" || word == "--help" {
+            asks_help = word
+        } else if is_for_extensions(spec, word) {
+            // As in pi, the next word is its value unless it's an option or a file.
+            let has_value = !word.contains("=") && next is .Some(value) && !value.starts_with("-") && !value.starts_with("@")
+            out.push("--given-to-extensions")
+            out.push("${word[2..]}${if has_value { "=${next ?? ""}" } else { "" }}")
+            if has_value { at += 1 }
+        } else if word == "-v" {
             out.push("--version")
         } else if word == "--list-models" && next is .Some(search) && !search.is_empty() && !search.starts_with("-") && !search.starts_with("@") {
             out.push("--list-models=$search")
@@ -224,8 +253,17 @@ pub fn read_command_line(args: Vec<str>, typing: bool, watching: bool) -> Start 
     if COMMANDS.to_vec().contains(args.get_cloned(0) ?? "") {
         return .Do(parse_command(args)?)
     }
-    let asked = cli.parse_spec<AskArgs>(ask_spec(), for_parser(without_old_names(args))) catch {
-        told => fail if told.kind is .Help { .. } { cli.Usage { message: tidy_help(told.message), ..told } } else if told.code == 0 { told } else { misused_to_parser(told) },
+    let asks_help: str = ""
+    let asked = cli.parse_spec<AskArgs>(ask_spec(), for_parser(without_old_names(args), mut asks_help)) catch {
+        told => {
+            // Whoever asks for help may have the rest wrong.
+            if !asks_help.is_empty() { return .Help(HelpArgs { options: RunOptions {}, word: asks_help }) }
+            fail if told.code == 0 { told } else { misused_to_parser(told) }
+        },
+    }
+    if !asks_help.is_empty() {
+        let mode = asked.mode ?? "text"
+        return .Help(HelpArgs { options: asked.talk.options(), word: asks_help, aside: mode == "json" || mode == "rpc" })
     }
     let start = asked.start(typing, watching)?
     // `serum run` never read stdin, and a script may keep that open while it waits for the answer.
@@ -251,6 +289,7 @@ fn AskArgs.start(asked: AskArgs, typing: bool, watching: bool) -> Start fails { 
             search: if search == "*" { "" } else { search.clone() },
             api_base: talk.api_base, api_key: talk.api_key, allow_http: talk.allow_http, allow_private: talk.allow_private,
             extension: talk.extension, no_extensions: talk.no_extensions, trust: asked.talk.options().trust,
+            extension_options: asked.talk.options().extension_options,
         })
     }
     let mode = asked.mode ?? "text"
