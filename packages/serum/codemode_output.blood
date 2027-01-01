@@ -1,0 +1,174 @@
+/// What the model gets of a script (pi `extensions/codemode/execute.ts`).
+namespace serum
+
+const CHARS_PER_TOKEN: u64 = 4
+const DEFAULT_OUTPUT_TOKENS: u64 = 10_000
+const ARGS_PREVIEW: u64 = 200
+const ERROR_PREVIEW: u64 = 500
+
+/// A call a script made, as the chat shows it and a failure lists it (pi `CodemodeNestedCall`).
+@derive(std.Show, Eq)
+struct NestedCall {
+    id: str,
+    name: str,
+    args: str = "",
+    /// `running`, `ok`, `error` or `cancelled`.
+    status: str = "running",
+    duration_ms: Option<u64> = .None,
+    error: Option<str> = .None,
+}
+
+/// How long JavaScript says a character is.
+fn js_width(c: u32) -> u64 {
+    if c > 0xFFFF { 2 } else { 1 }
+}
+
+fn js_length(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() {
+        n += js_width(c)
+    }
+    n
+}
+
+/// At most the first `units` of it, in JavaScript's count. No character is cut in two.
+fn js_head(text: str, units: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        n += js_width(c)
+        if n > units {
+            break
+        }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+/// At most the last `units` of it.
+fn js_tail(text: str, units: u64) -> str {
+    let skip = js_length(text)
+    let out = ""
+    for c in text.chars() {
+        if skip <= units {
+            std.text.push_char(mut out, c)
+        }
+        skip -= js_width(c)
+    }
+    out
+}
+
+fn shortened(text: str, units: u64) -> str {
+    if js_length(text) > units { "${js_head(text, units - 3)}..." } else { text.clone() }
+}
+
+/// The items in the order the model reads them: what the script said with `text()`, numbered when there are several,
+/// its images between, and the console last.
+fn script_blocks(said: Vec<serum.extensions.ScriptItem>) -> Vec<serum.ai.UserBlock> {
+    let total = said.filter({ item => item is serum.extensions.ScriptItem.Text { console, .. } && !console }).len()
+    let blocks: Vec<serum.ai.UserBlock> = []
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    for item in said {
+        match item {
+            .Image { data, mime_type } => blocks.push(serum.ai.UserBlock.Image { data: data.clone(), mime_type: mime_type.clone() }),
+            .Text { text, console } => {
+                if console {
+                    lines.push(text.clone())
+                } else {
+                    at += 1
+                    blocks.push(text_block(if total > 1 { "==> text $at/$total <==\n$text" } else { text.clone() }))
+                }
+            }
+        }
+    }
+    if !lines.is_empty() {
+        blocks.push(text_block("<console_output>\n${std.text.join(lines, "\n")}\n</console_output>"))
+    }
+    blocks
+}
+
+fn text_block(text: str) -> serum.ai.UserBlock {
+    serum.ai.UserBlock.Text { text: text.clone() }
+}
+
+fn texts_of(blocks: Vec<serum.ai.UserBlock>) -> Vec<str> {
+    let out: Vec<str> = []
+    for block in blocks {
+        if block is serum.ai.UserBlock.Text { text, .. } {
+            out.push(text.clone())
+        }
+    }
+    out
+}
+
+/// Texts that follow each other become one, each part on a line of its own.
+fn joined_texts(blocks: Vec<serum.ai.UserBlock>) -> Vec<serum.ai.UserBlock> {
+    let out: Vec<serum.ai.UserBlock> = []
+    let open: Option<str> = .None
+    for block in blocks {
+        if block is serum.ai.UserBlock.Text { text, .. } {
+            let whole = open ?? ""
+            if !whole.is_empty() && !whole.ends_with("\n") {
+                whole.push("\n")
+            }
+            whole.push(text)
+            open = .Some(whole)
+        } else {
+            if std.mem.take(mut open) is .Some(whole) {
+                out.push(text_block(whole))
+            }
+            out.push(block.clone())
+        }
+    }
+    if open is .Some(whole) {
+        out.push(text_block(whole))
+    }
+    out
+}
+
+/// Keeps the start and the end when it is longer than `tokens` allow. The whole text goes to a file.
+fn within_tokens(blocks: Vec<serum.ai.UserBlock>, tokens: u64) -> (Vec<serum.ai.UserBlock>, Option<str>) needs { serum.mcp.OutputFiles } {
+    let texts = texts_of(blocks)
+    let whole = std.text.join(texts, "\n")
+    let length = js_length(whole)
+    let budget = tokens * CHARS_PER_TOKEN
+    if texts.is_empty() || length <= budget {
+        return (blocks.clone(), .None)
+    }
+    let first = budget / 2
+    let last = budget - first
+    let removed = (length - budget + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN
+    let text = "Warning: truncated output (original token count: ${(length + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN})\nTotal output lines: ${whole.split("\n").len()}\n\n${js_head(whole, first)}…$removed tokens truncated…${js_tail(whole, last)}"
+    let path: Option<str> = .None
+    match try serum.mcp.OutputFiles.save(std.bytes.of_str(whole).view_of(), ".txt") {
+        .Ok(saved) => {
+            text.push("\n\n[Full output: $saved (read with offset/limit)]")
+            path = .Some(saved.clone())
+        }
+        .Err(failed) => text.push("\n\n[Could not save the full output: ${failed.why}]"),
+    }
+    let out = [text_block(text)].to_vec()
+    for block in blocks {
+        if block is serum.ai.UserBlock.Image { .. } {
+            out.push(block.clone())
+        }
+    }
+    (out, path)
+}
+
+fn script_error(failure: serum.extensions.ScriptFailure, calls: Vec<NestedCall>) -> str {
+    let head = match failure {
+        .Script { name, message, stack } => if !stack.is_empty() { stack.clone() } else { "${if name.is_empty() { "Error" } else { name }}: $message" },
+        .Timeout { ms } => "Script timed out: Execution timed out after $ms ms",
+        .Aborted => "Script aborted: Execution aborted",
+        .Sandbox { message } => "Script sandbox failed: $message",
+    }
+    let made = calls.map { call => "${call.name} (${call.status})" }
+    let summary = if made.is_empty() {
+        "No tool calls were made."
+    } else {
+        "Tool calls made before the failure (they are not undone): ${std.text.join(made, ", ")}"
+    }
+    "$head\n\n$summary"
+}

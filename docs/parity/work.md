@@ -575,33 +575,33 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| W423 | todo | The optional `codemode` tool runs a JavaScript script that can call other tools and returns only what the script outputs | codemode.md:5 | ca/suite/agent-session-codemode | inactive by default |
-| W424 | todo | The script is the body of an async function and may start with a `// @options:` line | codemode.md:5 | codemode/source, ca/suite/agent-session-codemode | - |
-| W425 | todo | `max_output_tokens` (default 10000) limits output, keeping start and end and saving the full text to a temp file | codemode.md:5, codemode.md:248 | ca/suite/agent-session-codemode | - |
-| W426 | todo | `timeout_ms` stops a script after a set time; there is no default timeout | codemode.md:5, codemode.md:248 | ca/suite/agent-session-codemode, codemode/sandbox | - |
-| W427 | todo | Invalid options are rejected before the script runs | codemode.md:5 | codemode/source, ca/suite/agent-session-codemode | - |
-| W428 | todo | A failing script returns `Script error:` with the output so far and the calls that ran | codemode.md:5 | ca/suite/agent-session-codemode | - |
-| W429 | todo | Tool calls still running when the script ends are cancelled | codemode.md:5 | codemode/sandbox | - |
-| W430 | todo | `text()`, `image()`, `console` and `return` produce output; `exit()` ends the script early | codemode.md:20 | codemode/sandbox, ca/suite/agent-session-codemode | - |
-| W431 | todo | Scripts have no file system, network, process or module access of their own | codemode.md:20 | codemode/sandbox | runs in the QuickJS engine |
+| W423 | matched | The optional `codemode` tool runs a JavaScript script that can call other tools and returns only what the script outputs | codemode.md:5 | ca/suite/agent-session-codemode | inactive by default; `--tools +codemode` |
+| W424 | matched | The script is the body of an async function and may start with a `// @options:` line | codemode.md:5 | codemode/source, ca/suite/agent-session-codemode | - |
+| W425 | matched | `max_output_tokens` (default 10000) limits output, keeping start and end and saving the full text to a temp file | codemode.md:5, codemode.md:248 | ca/suite/agent-session-codemode | - |
+| W426 | matched | `timeout_ms` stops a script after a set time; there is no default timeout | codemode.md:5, codemode.md:248 | ca/suite/agent-session-codemode, codemode/sandbox | - |
+| W427 | matched | Invalid options are rejected before the script runs | codemode.md:5 | codemode/source, ca/suite/agent-session-codemode | - |
+| W428 | matched | A failing script returns `Script error:` with the output so far and the calls that ran | codemode.md:5 | ca/suite/agent-session-codemode | - |
+| W429 | matched | Tool calls still running when the script ends are cancelled | codemode.md:5 | codemode/sandbox | - |
+| W430 | matched | `text()`, `image()`, `console` and `return` produce output; `exit()` ends the script early | codemode.md:20 | codemode/sandbox, ca/suite/agent-session-codemode | - |
+| W431 | matched | Scripts have no file system, network, process or module access of their own | codemode.md:20 | codemode/sandbox | runs in the QuickJS engine; 77 scripts recorded from pi's sandbox |
 | W432 | todo | Scripts call tools as `tools.name(args)`, in parallel if wanted, with names that tolerate case and punctuation | codemode.md:38 | ca/suite/agent-session-codemode, codemode/declarations, ca/suite/agent-session-mcp | - |
-| W433 | todo | Bash calls from scripts resolve to output, exit code, truncation and run time, and do not fail on a non-zero exit | codemode.md:38 | ca/suite/agent-session-codemode, ca/tools | output up to 1 MiB |
-| W434 | todo | Read calls from scripts resolve to text or an image block | codemode.md:38 | ca/suite/agent-session-codemode | - |
-| W435 | todo | Failed tool calls reject inside the script and can be caught | codemode.md:38 | codemode/sandbox, ca/suite/agent-session-codemode | - |
-| W436 | todo | Script tool calls pass through extension hooks like normal calls | codemode.md:38 | ca/suite/agent-session-codemode | - |
+| W433 | matched | Bash calls from scripts resolve to output, exit code, truncation and run time, and do not fail on a non-zero exit | codemode.md:38 | ca/suite/agent-session-codemode, ca/tools | output up to 1 MiB |
+| W434 | matched | Read calls from scripts resolve to text or an image block | codemode.md:38 | ca/suite/agent-session-codemode | - |
+| W435 | matched | Failed tool calls reject inside the script and can be caught | codemode.md:38 | codemode/sandbox, ca/suite/agent-session-codemode | - |
+| W436 | matched | Script tool calls pass through extension hooks like normal calls | codemode.md:38 | ca/suite/agent-session-codemode | - |
 | W437 | todo | Scripts can look up tools with `api()`, `ALL_TOOLS`, `searchTools()`, `describeTool()` and `describeNamespace()` | codemode.md:51 | codemode/discovery, ca/suite/agent-session-mcp | - |
 | W438 | todo | Tool search ranks by keyword relevance, splits compound names and handles non-English text | codemode.md:51 | codemode/ranking | BM25; returns 8 results by default |
 | W439 | todo | The system prompt lists script tools within `codemode.inlineBudget`, by default names only | codemode.md:51 | codemode/discovery, ca/suite/agent-session-codemode | - |
 | W440 | todo | Calls to tools of a server that is still connecting wait for it, up to a minute | codemode.md:51 | ca/suite/agent-session-codemode, ca/suite/agent-session-mcp | - |
 | W441 | todo | `codemode.mode` `only` lets the model reach other tools through scripts alone | codemode.md:38 | ca/suite/agent-session-codemode | default is `on` |
-| W442 | todo | `store()` and `load()` keep JSON values between scripts of a session, per branch, saved only when the script succeeds | codemode.md:67 | ca/suite/agent-session-codemode, codemode/sandbox | 256 KiB per value, 1 MiB in total |
+| W442 | matched | `store()` and `load()` keep JSON values between scripts of a session, per branch, saved only when the script succeeds | codemode.md:67 | ca/suite/agent-session-codemode, codemode/sandbox | 256 KiB per value, 1 MiB in total |
 | W443 | todo | `models` lists available models and lets scripts call them, at most 4 requests at once | codemode.md:73 | ca/suite/agent-session-codemode | needs a provider login |
 | W444 | todo | `models.classify()` answers choice, score and yes/no questions about text or images | codemode.md:110 | ca/suite/agent-session-codemode | needs a classifier model |
 | W445 | todo | `models.generateImages()` creates images that the script shows with `image()` | codemode.md:201 | ca/suite/agent-session-codemode | needs an image model |
 | W446 | todo | Provider errors come back as results, wrong arguments throw, and the cost is added to the session | codemode.md:73, codemode.md:110, codemode.md:201 | ca/suite/agent-session-codemode | - |
-| W447 | todo | Scripts are limited to 256 MB of memory | codemode.md:248 | ca/suite/agent-session-codemode, codemode/sandbox | - |
+| W447 | matched | Scripts are limited to 256 MB of memory | codemode.md:248 | ca/suite/agent-session-codemode, codemode/sandbox | - |
 | W448 | todo | At most two scripts run at once per process, and others wait up to 60 seconds | codemode.md:248 | ca/codemode-worker-admission | `PI_CODEMODE_MAX_WORKERS` changes the limit |
-| W449 | todo | A script waiting on something that can never finish fails at once | codemode.md:248 | codemode/sandbox | - |
+| W449 | matched | A script waiting on something that can never finish fails at once | codemode.md:248 | codemode/sandbox | - |
 | W450 | todo | Codemode finds its worker file in source, bundled and binary installs | - | ca/codemode-worker-config | packaging detail of the JavaScript build |
 | W451 | todo | The chat shows a script's output, running time and model cost, shortened until expanded | - | ca/codemode-renderer | terminal rendering |
 
