@@ -51,11 +51,18 @@ pub layer Person.Elsewhere(errands: std.sync.Channel<Errand>, typed: std.sync.Ch
 /// The person stopped the sign-in, or took too long.
 pub struct GaveUp {}
 
+/// How the browser that is waited for can be told from any other.
+struct Awaited {
+    redirect: str,
+    /// Comes back with the answer. Empty for a service that sends none: its address here can't be guessed then, and
+    /// the bare code may be pasted as well.
+    state: str = "",
+}
+
 /// A sign-in that waits for the browser.
 struct Step {
     url: str,
-    redirect: str,
-    state: str,
+    awaited: Awaited,
     verifier: str,
     scope: str,
     found: Found,
@@ -97,7 +104,7 @@ pub fn Client.sign_in(client: Client, challenge: str, limit_ms: u64, stop: std.t
         Person.show(step.url)
         let arrival = {
             defer Person.done()
-            porch.wait(step, ends, stop)?
+            porch.wait(step.awaited, ends, stop)?
         }
         let code = arrival.code.clone()
         let iss = arrival.iss.clone()
@@ -150,7 +157,7 @@ fn Client.prepare(client: Client, login: Login, challenge: Challenge, redirect: 
     }
     let verifier = std.enc.base64_str(random_bytes()?.view_of(), std.enc.Base64.UrlNoPad)
     let state = std.enc.hex_str(random_bytes()?.view_of())
-    let proof = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier).view_of()), std.enc.Base64.UrlNoPad)
+    let proof = proof_of(verifier)
     let fields: Vec<(str, str)> = [
         ("response_type", "code"),
         ("client_id", who.id.clone()),
@@ -169,7 +176,7 @@ fn Client.prepare(client: Client, login: Login, challenge: Challenge, redirect: 
             url = longer
         }
     }
-    Step { url, redirect: redirect.clone(), state, verifier, scope, found, who, client: registered }
+    Step { url, awaited: Awaited { redirect: redirect.clone(), state }, verifier, scope, found, who, client: registered }
 }
 
 /// `url` without the `name` it may bring along, since nothing may be said twice.
@@ -232,7 +239,7 @@ fn Client.finish(client: Client, step: Step, code: str, iss: str) needs { Desk, 
     if (promised || !iss.is_empty()) && iss != issuer {
         fail Failed { reason: Reason.Broken, why: "OAuth issuer mismatch: expected \"$issuer\", received \"$iss\"" }
     }
-    let fields: Vec<(str, str)> = [("grant_type", "authorization_code"), ("code", code.clone()), ("code_verifier", step.verifier.clone()), ("redirect_uri", step.redirect.clone())]
+    let fields: Vec<(str, str)> = [("grant_type", "authorization_code"), ("code", code.clone()), ("code_verifier", step.verifier.clone()), ("redirect_uri", step.awaited.redirect.clone())]
     try {
         // An answer that names no rights gives the ones that were asked for.
         let tokens = with_default(ask_for_tokens(step.found, client.url, step.who, fields)?, "scope", step.scope)
@@ -313,7 +320,7 @@ fn Porch.close(move porch: Porch) needs { std.sys.Net } {
 }
 
 /// Waits for the browser, or for the address it was sent to, pasted by the person.
-fn Porch.wait(porch: Porch, step: Step, ends: u64, stop: std.tasks.CancelToken) -> Arrival needs { Person, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Failed, GaveUp } {
+fn Porch.wait(porch: Porch, awaited: Awaited, ends: u64, stop: std.tasks.CancelToken) -> Arrival needs { Person, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Failed, GaveUp } {
     loop {
         if is_over(ends, stop) {
             fail GaveUp {}
@@ -322,7 +329,7 @@ fn Porch.wait(porch: Porch, step: Step, ends: u64, stop: std.tasks.CancelToken) 
             .Nothing => (),
             .GaveUp => fail GaveUp {},
             .Line { text } => {
-                let (code, iss) = read_pasted(text, step)?
+                let (code, iss) = read_pasted(text, awaited)?
                 return Arrival { code, iss, browser: .None }
             }
         }
@@ -337,7 +344,7 @@ fn Porch.wait(porch: Porch, step: Step, ends: u64, stop: std.tasks.CancelToken) 
             send_page(move browser, "400 Bad Request", "Serum no longer waits for this sign-in. You can close this window.")
             fail GaveUp {}
         }
-        match read_knock(line, step) {
+        match read_knock(line, awaited) {
             .Stray { status, text } => send_page(move browser, status, text),
             .No { why } => {
                 send_page(move browser, "400 Bad Request", "The sign-in failed: $why. You can close this window.")
@@ -376,18 +383,18 @@ fn asked_by(browser: std.os.Fd, wait_ends: u64, stop: std.tasks.CancelToken) -> 
     ""
 }
 
-fn read_knock(line: str, step: Step) -> Knock {
+fn read_knock(line: str, awaited: Awaited) -> Knock {
     let words = line.split(" ")
     if words.len() < 2 || !words[1].starts_with("/") {
         return Knock.Stray { status: "400 Bad Request", text: "Bad request." }
     }
-    let here = address("${at_root(step.redirect, "")}${words[1]}")
-    let home = address(step.redirect)
+    let here = address("${at_root(awaited.redirect, "")}${words[1]}")
+    let home = address(awaited.redirect)
     if words[0] != "GET" || here.is_none() || home.is_none() || path_in(here) != path_in(home) {
         return Knock.Stray { status: "404 Not Found", text: "Nothing is here." }
     }
     let query = query_in(here)
-    if field_in(query, "state") != step.state {
+    if !awaited.state.is_empty() && field_in(query, "state") != awaited.state {
         return Knock.Stray { status: "400 Bad Request", text: "This sign-in isn't the one Serum waits for. It may be an old one." }
     }
     read_answer(query)
@@ -425,16 +432,19 @@ fn field_in(query: str, name: str) -> str {
     std.url.query_param(query, name) ?? ""
 }
 
-fn read_pasted(text: str, step: Step) -> (str, str) fails { Failed } {
+fn read_pasted(text: str, awaited: Awaited) -> (str, str) fails { Failed } {
     let given = address(text.trim())
     if given.is_none() {
+        if awaited.state.is_empty() {
+            return (bare_code(text.trim()), "")
+        }
         fail Failed { reason: Reason.Broken, why: "that isn't the whole address the browser was sent to" }
     }
-    if at_root(text.trim(), "") != at_root(step.redirect, "") || path_in(given) != path_in(address(step.redirect)) {
+    if at_root(text.trim(), "") != at_root(awaited.redirect, "") || path_in(given) != path_in(address(awaited.redirect)) {
         fail Failed { reason: Reason.Broken, why: "that address isn't the one this sign-in comes back to" }
     }
     let query = query_in(given)
-    if field_in(query, "state") != step.state {
+    if !awaited.state.is_empty() && field_in(query, "state") != awaited.state {
         fail Failed { reason: Reason.Broken, why: "that address belongs to a different sign-in" }
     }
     match read_answer(query) {
@@ -442,6 +452,12 @@ fn read_pasted(text: str, step: Step) -> (str, str) fails { Failed } {
         .No { why } => fail Failed { reason: Reason.Broken, why },
         .Stray { text, .. } => fail Failed { reason: Reason.Broken, why: text },
     }
+}
+
+/// The code itself, or the end of an address with it.
+fn bare_code(text: str) -> str {
+    let field = field_in(text, "code")
+    if field.is_empty() { text.clone() } else { field }
 }
 
 /// Tells the waiting browser how it went. `trouble` is empty when all is well.
@@ -463,6 +479,11 @@ fn send_page(move browser: std.os.Fd, status: str, text: str) needs { std.sys.Ne
     let whole = "HTTP/1.1 $status\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: ${page.len()}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n$page"
     // It fits into the socket's buffer. A browser that has gone needs no page.
     let _ = try std.sys.Net.send(browser, std.bytes.of_str(whole).view_of())
+}
+
+/// What PKCE shows of `verifier` before the sign-in (S256).
+fn proof_of(verifier: str) -> str {
+    std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier).view_of()), std.enc.Base64.UrlNoPad)
 }
 
 fn random_bytes() -> Vec<u8> needs { std.sys.Random } fails { Failed } {

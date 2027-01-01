@@ -1,0 +1,64 @@
+/// Signing in to OpenRouter (pi `ai/src/auth/oauth/openrouter.ts`). Any program may do this without being registered.
+/// It ends with a key of the user's own, which stays good until they delete it at OpenRouter.
+namespace serum.mcp
+
+const OPENROUTER_PAGE: str = "https://openrouter.ai/auth"
+const OPENROUTER_KEYS: str = "https://openrouter.ai/api/v1/auth/keys"
+
+/// Waits for the person to allow it in the browser, and gives the key. Nothing is saved here.
+pub fn openrouter_key(limit_ms: u64, stop: std.tasks.CancelToken) -> str needs { Desk, Person, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { Failed, GaveUp } {
+    let ends = std.sys.Clock.now() + limit_ms * 1_000_000
+    try {
+        let verifier = std.enc.base64_str(random_bytes()?.view_of(), std.enc.Base64.UrlNoPad)
+        // OpenRouter sends no `state` back, so nobody else may know the path.
+        let porch = open_door(OAuth { callback_url: "http://127.0.0.1/oauth/callback/${std.enc.hex_str(random_bytes()?.view_of())}" }, 0)?
+        defer porch.close()
+        let url = OPENROUTER_PAGE.clone()
+        for (name, value) in [("callback_url", porch.redirect.clone()), ("code_challenge", proof_of(verifier)), ("code_challenge_method", "S256")].to_vec() {
+            let longer = ""
+            std.url.push_with_query(mut longer, url, name, value)
+            url = longer
+        }
+        Person.show(url)
+        let arrival = {
+            defer Person.done()
+            porch.wait(Awaited { redirect: porch.redirect.clone() }, ends, stop)?
+        }
+        let done = try key_for_code(arrival.code, verifier, stop)
+        arrival.tell(match done {
+            .Ok(_) => "",
+            .Err(Failed { why, .. }) => why.clone(),
+        })
+        done?
+    } catch {
+        GaveUp {} => fail GaveUp {},
+        // What is cut short by Ctrl+C fails in many ways.
+        Failed { reason, why, is_passing, .. } => if stop.is_cancelled() { fail GaveUp {} } else { fail Failed { reason, why, is_passing } },
+    }
+}
+
+fn key_for_code(code: str, verifier: str, stop: std.tasks.CancelToken) -> str needs { Desk } fails { Failed } {
+    let body = "{\"code\":${std.json.encode(code)},\"code_verifier\":${std.json.encode(verifier)},\"code_challenge_method\":\"S256\"}"
+    let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/json")]
+    let reply = Desk.send(Ask { url: OPENROUTER_KEYS, headers, body, limit_ms: DESK_MS * 2 }, stop)?
+    let said = json_in(reply.body)
+    if !is_fine(reply) {
+        let detail = key_trouble(said)
+        fail Failed { reason: Reason.Broken, why: "OpenRouter gave no key: status ${reply.status}${if detail.is_empty() { "" } else { ", $detail" }}" }
+    }
+    let key = text_at(said, "key")
+    if key.is_empty() {
+        fail Failed { reason: Reason.Broken, why: "OpenRouter's answer has no key in it" }
+    }
+    key
+}
+
+/// What an error answer says, in one of the shapes it comes in.
+fn key_trouble(said: std.json.Value) -> str {
+    for text in [text_at(said, "error_description"), text_at(said, "message"), text_at(said, "error"), text_at(member(said, "error"), "message")] {
+        if !text.is_empty() {
+            return text[..text.floor_char_boundary(std.num.min(text.len(), 500))].clone()
+        }
+    }
+    ""
+}
