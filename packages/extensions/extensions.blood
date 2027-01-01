@@ -13,6 +13,8 @@ pub struct Extensions {
     pub history: bool = false,
     /// One of them looks at the tools or switches them.
     pub tools: bool = false,
+    /// One of them may call other tools from its own.
+    pub calls_tools: bool = false,
 }
 
 /// What the handlers of an event made of it. `null` when they changed nothing.
@@ -287,10 +289,12 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Clock,
     let events: Vec<str> = []
     let history = false
     let uses_tools = false
+    let calls_tools = false
     for path in files {
         let why = try {
             let code = std.sys.Fs.read_text(path)?
-            uses_tools = uses_tools || ["ActiveTools", "getAllTools"].any({ word => code.contains(word) })
+            uses_tools = uses_tools || ["ActiveTools", "getAllTools", "ctx.tools", "executeTool"].any({ word => code.contains(word) })
+            calls_tools = calls_tools || code.contains("executeTool") || code.contains("ctx.tools")
             history = history || ["sessionManager", "appendEntry", "setLabel", "SessionName", "sendMessage"].any({ word => code.contains(word) })
             let added = vm.ask("load", [text_json(path), text_json(code)], .None)?.value
             for tool in elements(field(added, "tools")) {
@@ -315,7 +319,7 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Clock,
             events.push(event.clone())
         }
     }
-    Loaded { extensions: Extensions { vm: .Some(vm), events, history, tools: uses_tools }, tools, problems }
+    Loaded { extensions: Extensions { vm: .Some(vm), events, history, tools: uses_tools, calls_tools }, tools, problems }
 }
 
 /// Runs the tools in `names` in their extension, and every other as before. A built-in one with the same
@@ -553,6 +557,71 @@ fn hints_from(value: std.json.Value) -> Vec<(str, bool)> {
     hints
 }
 
+/// What a tool says that it used itself.
+fn usage_from(value: std.json.Value) -> Option<serum.ai.Usage> {
+    if value.is_null() {
+        return .None
+    }
+    let cost = field(value, "cost")
+    .Some(serum.ai.Usage {
+        input: field(value, "input").as_u64() ?? 0,
+        output: field(value, "output").as_u64() ?? 0,
+        cache_read: field(value, "cacheRead").as_u64() ?? 0,
+        cache_write: field(value, "cacheWrite").as_u64() ?? 0,
+        cache_write_1h: field(value, "cacheWrite1h").as_u64(),
+        reasoning: field(value, "reasoning").as_u64(),
+        image_output: field(value, "imageOutput").as_u64(),
+        total_tokens: field(value, "totalTokens").as_u64() ?? 0,
+        cost: serum.ai.UsageCost {
+            input: field(cost, "input").as_f64() ?? 0.0,
+            output: field(cost, "output").as_f64() ?? 0.0,
+            cache_read: field(cost, "cacheRead").as_f64() ?? 0.0,
+            cache_write: field(cost, "cacheWrite").as_f64() ?? 0.0,
+            total: field(cost, "total").as_f64() ?? 0.0,
+            total_from_provider: field(cost, "totalFromProvider").as_bool() ?? false,
+        },
+    })
+}
+
+/// A call of a tool that the running call `caller` asks for (pi `ctx.executeTool()`).
+pub struct ToolAsk {
+    pub id: u64,
+    pub caller: str,
+    pub name: str,
+    pub args: std.json.Value,
+}
+
+/// Those since the last time, and the ids of earlier ones that nobody wants any more.
+pub fn Extensions.tool_asks(extensions: Extensions) -> (Vec<ToolAsk>, Vec<u64>) needs { Engine } {
+    let asks: Vec<ToolAsk> = []
+    let unwanted: Vec<u64> = []
+    let .Some(vm) = extensions.vm else { return (asks, unwanted) }
+    for text in Engine.tool_asks(vm) {
+        let parts = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
+        let id = parts[1].as_u64() ?? 0
+        if parts.len() == 2 {
+            unwanted.push(id)
+        } else {
+            asks.push(ToolAsk { id, caller: parts[2].as_str() ?? "", name: parts[3].as_str() ?? "", args: parts[4].clone() })
+        }
+    }
+    (asks, unwanted)
+}
+
+/// Hands over `json`: how the call of the ask `id` ended, or something of it before that, as `{ partial }`.
+pub fn Extensions.answer_tool(extensions: Extensions, id: u64, json: str) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        Engine.reply(vm, id, json)
+    }
+}
+
+/// Waits no longer for what runs below the tool call `id`. An extension may go on with it, but nobody hears of it again.
+pub fn Extensions.leave(extensions: Extensions, id: str) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = try Engine.exchange(vm, "[\"leave\",${text_json(id)}]")
+    }
+}
+
 fn result_from(value: std.json.Value) -> serum.agent.AgentToolResult {
     let content: Vec<serum.ai.UserBlock> = []
     for block in elements(field(value, "content")) {
@@ -568,5 +637,6 @@ fn result_from(value: std.json.Value) -> serum.agent.AgentToolResult {
         structured_content: present(field(value, "structuredContent")),
         is_error: field(value, "isError").as_bool() ?? false,
         terminate: field(value, "terminate").as_bool() ?? false,
+        usage: usage_from(field(value, "usage")),
     }
 }

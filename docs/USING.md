@@ -323,6 +323,19 @@ a tool with the name of a server's tool, or of `codemode` or `tool_search`, take
 many tools? give those that belong together the same `namespace: { name, description, instructions, aliases }`. the
 prompt then has one line for all of them, and a script reads the rest with `api("name")`.
 
+a tool can call other tools. `execute` gets a `ctx` as its last argument:
+
+```ts
+async execute(id, args, signal, onUpdate, ctx) {
+  const { result, isError } = await ctx.executeTool("bash", { command: "git log --oneline -5" });
+  return { content: isError ? [{ type: "text", text: "no git here" }] : result.content, details: {} };
+}
+```
+
+that call is checked like one the model makes, your `tool_call` and `tool_result` handlers see it, and it never throws.
+`ctx.tools` lists what you can call. the model only sees what your tool returns. wait for the calls you make: one that
+still runs when your tool is done is stopped.
+
 when a conversation gets too long, its older part becomes a summary. `session_before_compact` lets you write it
 yourself, without asking the model:
 

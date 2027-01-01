@@ -305,7 +305,7 @@ See [README.md](README.md) for how to read and update a row.
 | C225 | todo | User messages hold text or text and image blocks. | message-types.md:109 | ca/suite/agent-session-prompt | Timestamps are Unix milliseconds |
 | C226 | todo | Assistant messages record api, provider, model, usage and a stopReason of pending, stop, length, toolUse, error, aborted or deferred. | message-types.md:119 | - | pending is never saved to the session file |
 | C227 | todo | A deferred assistant message carries a handle with provider, model, ID, expiry and poll delay. | message-types.md:119 | - | - |
-| C228 | todo | Tool results carry details, isError, optional nested usage and bounded records of nested tool calls. | message-types.md:161 | ca/agent-session-stats | - |
+| C228 | matched | Tool results carry details, isError, optional nested usage and bounded records of nested tool calls. | message-types.md:161 | ca/agent-session-stats | `packages/serum/nested_calls.blood` |
 | C229 | todo | bashExecution messages hold command, output, exit code and truncation details, and become user text unless excludeFromContext is set. | message-types.md:200 | ca/rpc, ca/output-file-failures | rpc.test.ts needs an Anthropic key |
 | C230 | todo | custom messages from extensions reach the model as user content, with `display` controlling rendering and `details` kept local. | message-types.md:221 | - | - |
 | C231 | todo | branchSummary messages are built from saved branch_summary entries. | message-types.md:238 | - | - |
