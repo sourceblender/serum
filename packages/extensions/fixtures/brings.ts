@@ -14,5 +14,5 @@ export default function (pi: any) {
 		twice: () => { pi.registerPendingNamespace({ name: "lab" }, later(50).then(() => { throw new Error("the first"); })); ways.comes(); },
 	};
 	pi.registerCommand("soon", { description: "Brings them", handler: async () => ways.comes() });
-	pi.registerTool({ name: "bring", description: "Brings them", parameters: { type: "object", properties: {} }, async execute(_id: string, input: any) { ways[input.how]?.(); return text(listed()); } });
+	pi.registerTool({ name: "bring", description: "Brings them", parameters: { type: "object", properties: {} }, async execute(_id: string, input: any) { ways[input.how]?.(); if (input.how === "twice") await later(100); return text(listed()); } });
 }
