@@ -37,6 +37,7 @@ nothing has been released yet, so everything is under "Unreleased", including us
   includes the full pasted text.
 - Move over or delete a paste marker in one keystroke. Undo restores the full paste,
   even when deleting an earlier marker renumbers the rest.
+- Up and Down remember the prompt column across short lines and wrapped rows.
 - Remap or disable chat editor and completion menu shortcuts in
   `~/.serum/agent/keybindings.json`. [#186](https://github.com/sourceblender/serum/pull/186)
 - Serum updates 59 legacy shortcut names in `keybindings.json` on startup. If both
