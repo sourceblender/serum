@@ -1,0 +1,112 @@
+/// Replies that the user stops halfway, and requests with the provider's cache turned off.
+namespace serum
+
+/// Gives what the provider had sent by then, and is stopped.
+layer Wire.StoppedAfter(sent: Vec<std.json.Value>, move source: std.tasks.CancelSource): serum.ai.Wire {
+    defer std.tasks.CancelSource.close(move source)
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        on_head(serum.ai.WireHead { status: 200 })
+        for one in sent {
+            let parts = list_items(one)
+            let _ = on_event(http.SseEvent { event: parts[0].as_str() ?? "", data: parts[1].as_str() ?? "" })
+        }
+        std.tasks.CancelSource.cancel(source)
+        serum.ai.WireOutcome { status: 200, failure: .Some("The connection is gone") }
+    }
+}
+
+fn stopped_block(block: std.json.Value) -> str {
+    let kind = saved_text(block, "type")
+    if kind == "toolCall" {
+        // Gemini's calls have no name of their own.
+        let id = saved_text(block, "id")
+        let name = if id.starts_with("ls_") { "ls_ID_1" } else { id }
+        return "call $name ${saved_text(block, "name")} ${value_json(saved_field(block, "arguments") ?? std.json.Value.Null)}${if block.get_view("argumentsError").is_some() { " broken" } else { "" }}"
+    }
+    let signed = !saved_text(block, "textSignature").is_empty() || !saved_text(block, "thinkingSignature").is_empty()
+    "$kind ${saved_word(block, "text") ?? saved_text(block, "thinking")}${if signed { " signed" } else { "" }}"
+}
+
+/// `pi_stopped.jsonl` has 43 replies that were stopped in real pi 1.12.0: what had come by then, the events a program
+/// heard, and the message that was left, with its tokens and its cost in billionths of a dollar.
+test "a stopped reply keeps what came, its tokens and its cost, as in pi, at all six APIs" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("packages/serum/test_data/pi_stopped.jsonl")?.lines() {
+            let row = std.json.Value.parse(line)?
+            let (api, name) = (saved_text(row, "api"), "${saved_text(row, "api")} ${saved_text(row, "case")}")
+            let provider = serum.ai.Provider { id: "p", name: "", base_url: "https://p.test", key_vars: [], listed_as: "", api: api.clone() }
+            let model = with_entries([], provider, std.json.Value.parse(r#"{"models":[{"id":"m","reasoning":true,"maxTokens":9000,"cost":{"input":1,"output":10,"cacheRead":0.5,"cacheWrite":2}}]}"#)?)[0].clone()
+            let source = std.tasks.CancelSource.new()
+            let channel: std.sync.Channel<serum.ai.AssistantEvent> = std.sync.Channel.unbounded()
+            let sink = channel.sink()
+            let message = provide { Wire.StoppedAfter(saved_items(row, "sent"), source.share()) } {
+                let context = serum.ai.TranscriptContext { messages: [serum.ai.Message.User(serum.ai.UserMessage { content: serum.ai.UserContent.Plain { text: "go" }, timestamp: 0 })] }
+                serum.ai.stream_reply(model, context, serum.ai.RequestOptions { api_key: "k", reasoning_effort: .Some("low"), signal: .Some(source.token()) }, sink)
+            }
+            std.sync.Sink.release(move sink)
+            std.tasks.CancelSource.close(move source)
+            let heard: Vec<str> = []
+            for event in std.sync.Channel.into_vec(move channel) {
+                let kind = saved_text(std.json.Value.parse(assistant_event_json(event)) catch { std.json.Bad { .. } => std.json.Value.Null }, "type")
+                if !kind.is_empty() && kind != "start" && kind != "error" { heard.push(kind) }
+            }
+            std.test.assert_eq_str("$name events", std.text.join(heard, " "), saved_text(row, "events"))
+            let left = std.json.Value.parse(assistant_message_json(message))?
+            std.test.assert_eq_str("$name content", std.text.join(saved_items(left, "content").map { block => stopped_block(block) }, "|"), std.text.join(saved_items(row, "content").map { one => one.as_str() ?? "" }, "|"))
+            assert message.stop_reason == serum.ai.StopReason.Aborted
+            let usage = message.usage
+            std.test.assert_eq_str("$name tokens", "[${usage.input},${usage.output},${usage.cache_read},${usage.cache_write},${usage.total_tokens}] ${(usage.cost.total * 1_000_000_000.0 + 0.5).to_u64()}", "${value_json(saved_field(row, "tokens") ?? std.json.Value.Null)} ${saved_count(row, "cost") ?? 0}")
+            count += 1
+        }
+        assert count == 43
+    }
+}
+
+layer Wire.Refusing(move log: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.WireRequest>>>): serum.ai.Wire {
+    fn send(request: serum.ai.WireRequest, stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        log.with_mutex { mut all => all.push(request.clone()) }
+        serum.ai.WireOutcome { status: 400, failure: .Some("400: no") }
+    }
+}
+
+/// What a request says about the cache.
+fn caching_line(request: serum.ai.WireRequest, choice: str) -> str fails { std.json.Bad } {
+    let body = std.json.Value.parse(request.body)?
+    let top: Vec<str> = []
+    for (name, value) in serum.ai.members_of(body) {
+        if name.starts_with("prompt_cache") { top.push("$name=${value_json(value)}") }
+    }
+    top.sort()
+    let names: Vec<str> = []
+    for (name, value) in request.headers { if value.contains("sssss") { names.push(std.text.lower(name)) } }
+    names.sort()
+    let marks = request.body.split("\"cache_control\"").len() + request.body.split("\"cachePoint\"").len() - 2
+    "${request.url.split("/")[3]} $choice | ${std.text.join(top, " ")} | marks $marks, hours ${request.body.split("\"ttl\":\"1h\"").len() - 1} | ${std.text.join(names, " ")}"
+}
+
+/// `caching.ts` asked nineteen kinds of model with each choice in real pi 1.12.0. That is in `pi_caching.txt`.
+test "a model that an extension asks gets the cache it asks for, or else the user's choice, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let home = std.r#test.TempDir.with_prefix("serum-caching")?
+        defer { let _ = try home.close() }
+        std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+        std.sys.write_text("${home.path()}/.serum/agent/models.json", std.sys.Fs.read_text("packages/serum/test_data/caching_models.json")?)?
+        let got: Vec<str> = []
+        for kept in ["", "long"] {
+            let log: std.sync.Shared<std.sync.Mutex<Vec<serum.ai.WireRequest>>> = std.sync.Shared.new_mutex([])
+            defer std.sync.Shared.release_mutex(move log)
+            let env = std.sys.EnvMap.from([("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin"), ("SERUM_CACHE_RETENTION", kept.clone())])?
+            provide { std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, Wire.Refusing(log.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+                let _ = run(RunOptions { prompt: "go", no_mcp: true, overrides: LiteLLMConfig { model: "c-plain/m" }, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/caching.ts"] })?
+            }
+            got.push("# $kept")
+            let sent = log.with_mutex { all => all.clone() }
+            // The last one is the prompt's.
+            for at in 0..sent.len() - 1 { got.push(caching_line(sent[at], ["-", "short", "long", "none"][at % 4])?) }
+        }
+        let want = std.sys.Fs.read_text("packages/serum/test_data/pi_caching.txt")?.lines()
+        for at in 0..std.num.min<u64>(got.len(), want.len()) { std.test.assert_eq_str("line ${at + 1}", got[at], want[at]) }
+        assert got.len() == want.len()
+    }
+}
