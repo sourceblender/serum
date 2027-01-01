@@ -21,6 +21,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `-e` takes folders too, and `-ne` leaves the others out.
 - Search the transcript with `Ctrl+Shift+F`. Use Enter, Shift+Enter or the arrows
   to cycle through matches. Escape returns to the draft.
+- Drag across the visible prompt to copy text without moving the cursor. Use Ctrl+X when automatic copying is off.
 - Click in a prompt to position the cursor, or click an autocomplete row to insert it without submitting.
 - Click a web link in an extension result to open it. Drag across the link to select its text.
 - Drag across the transcript to select text. Double-click a word or triple-click a line.
@@ -86,6 +87,7 @@ the first one you can install. it's early pre-alpha: flags and file formats will
 - Serum updates 59 legacy shortcut names in `keybindings.json` on startup. If both
   `cursorLeft` and `tui.editor.cursorLeft` are present, the namespaced setting wins.
   The tool expansion shortcut also follows your binding while an answer is streaming.
+- In `/settings`, click to edit the search, scroll to select a row and click a setting to change it.
 - Search `/settings` to toggle skill suggestions, adjust editor padding or change how many
   autocomplete items appear at once. [#189](https://github.com/sourceblender/serum/pull/189)
 - `--model` and `--provider` pick a model by name, from the gateway or from any of 39

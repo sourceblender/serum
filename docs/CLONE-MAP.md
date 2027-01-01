@@ -1199,6 +1199,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: without a key it says "Provider is not configured", as for every model here. pi names the variable.
   - Different: `usage.cost` always says whether the total came from the provider (`totalFromProvider`).
   - Not there yet: a provider's own login (`oauth`) for these models. A key works.
+  - A provider that is registered again while a request is on its way: the request ends with an error, and the new code never
+    gets the old address, key or headers. The same goes for `streamSimple`.
 - 2027-01-01 · `packages/serum/own_streams.blood`, `packages/extensions/pi_ai.blood`, and `streamSimple` and the built-in APIs in
   `packages/extensions/runtime.blood`: **providers that talk to their models by themselves**, from pi's
   `core/provider-composer.ts`, and `models.ts`, `utils/` and `api/` of its `packages/ai`. `own_streams.ts` ran in real pi 1.12.0
