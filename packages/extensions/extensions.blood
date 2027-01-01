@@ -9,14 +9,6 @@ pub struct Extensions {
     priv vm: Option<Vm> = Option.None,
     /// The events that something listens to.
     priv events: Vec<str> = [],
-    /// One of them reads the conversation or adds to it.
-    pub history: bool = false,
-    /// One of them looks at the tools or switches them.
-    pub tools: bool = false,
-    /// One of them may call other tools from its own.
-    pub calls_tools: bool = false,
-    /// One of them may change what the model sees of the tools.
-    pub shapes_tools: bool = false,
 }
 
 /// What the handlers of an event made of it. `null` when they changed nothing.
@@ -31,6 +23,11 @@ pub struct Heard {
 /// For a conversation without any.
 pub fn no_extensions() -> Extensions {
     Extensions {}
+}
+
+/// Whether there are any. What they may do isn't read out of their source: that can be written in many ways.
+pub fn Extensions.are_there(extensions: Extensions) -> bool {
+    extensions.vm.is_some()
 }
 
 /// Whether anything listens to `event`.
@@ -175,10 +172,14 @@ pub fn Extensions.remember(extensions: Extensions, facts: str, from: u64, entrie
 }
 
 /// Shows extensions which tools there are: `all` is a JSON list as `pi.getAllTools()` gives it, and `active` are the
-/// names of those the model has. A choice that [[Extensions.chosen_tools]] didn't give yet stays.
-pub fn Extensions.show_tools(extensions: Extensions, all: str, active: Vec<str>) needs { Engine } fails { Threw } {
+/// names of those the model has. A choice that [[Extensions.chosen_tools]] didn't give yet stays. Names have to fit one
+/// of the patterns in `only`, if there are any, and none in `except`. `restored` are the names that a conversation had
+/// when it was left, the first time after it was opened.
+pub fn Extensions.show_tools(extensions: Extensions, all: str, active: Vec<str>, only: Option<Vec<str>> = .None, except: Vec<str> = [], restored: Option<Vec<str>> = .None) needs { Engine } fails { Threw } {
     let .Some(vm) = extensions.vm else { return }
-    let _ = Engine.exchange(vm, "[\"tools\",$all,[${std.text.join(active.map { name => text_json(name) }, ",")}]]")?
+    let limits = if only is .Some(names) { texts_json(names) } else { "null" }
+    let had = if restored is .Some(names) { texts_json(names) } else { "null" }
+    let _ = Engine.exchange(vm, "[\"tools\",$all,${texts_json(active)},$limits,${texts_json(except)},$had]")?
 }
 
 /// How extensions change what the model sees of the tools.
@@ -271,16 +272,33 @@ pub fn Extensions.run_prompt(extensions: Extensions, names: Vec<str>, hidden: Ve
     std.json.Value.Null
 }
 
-/// The names of the tools that extensions want on, if one chose since the last time.
-pub fn Extensions.chosen_tools(extensions: Extensions) -> Option<Vec<str>> needs { Engine } fails { Threw } {
-    if !extensions.tools {
+/// Says that a run begins. Tools that the conversation had and that nobody registered so far are only on again when an
+/// extension says so.
+pub fn Extensions.run_begins(extensions: Extensions) needs { Engine } {
+    if extensions.vm is .Some(vm) {
+        let _ = try Engine.exchange(vm, "[\"begins\"]")
+    }
+}
+
+/// What extensions did to the tools.
+pub struct ToolChoice {
+    /// The names of those they want on.
+    pub names: Vec<str>,
+    /// All tools of theirs, when one was registered after loading.
+    pub theirs: Option<Vec<serum.agent.AgentTool>> = .None,
+}
+
+/// What an extension chose since the last time, if one did.
+pub fn Extensions.chosen_tools(extensions: Extensions) -> Option<ToolChoice> needs { Engine } fails { Threw } {
+    if !extensions.are_there() {
         return .None
     }
     let .Some(vm) = extensions.vm else { return .None }
     for text in Engine.exchange(vm, "[\"chosen\"]")? {
         let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
-        if said.len() == 2 && said[0].as_str() == .Some("chosen") {
-            return .Some(elements(said[1]).map { name => name.as_str() ?? "" })
+        if said.len() >= 2 && said[0].as_str() == .Some("chosen") {
+            let names = elements(said[1]).map { name => name.as_str() ?? "" }
+            return .Some(ToolChoice { names, theirs: if said.len() == 3 { registered_tools(said[2]) } else { .None } })
         }
     }
     .None
@@ -358,18 +376,9 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Clock,
     let tools: Vec<serum.agent.AgentTool> = []
     let problems: Vec<str> = []
     let events: Vec<str> = []
-    let history = false
-    let uses_tools = false
-    let calls_tools = false
-    let shapes_tools = false
     for path in files {
         let why = try {
             let code = std.sys.Fs.read_text(path)?
-            let shapes = code.contains("prepareLoadout") || code.contains("directCallError")
-            shapes_tools = shapes_tools || shapes
-            uses_tools = uses_tools || shapes || ["ActiveTools", "getAllTools", "ctx.tools", "executeTool"].any({ word => code.contains(word) })
-            calls_tools = calls_tools || code.contains("executeTool") || code.contains("ctx.tools")
-            history = history || ["sessionManager", "appendEntry", "setLabel", "SessionName", "sendMessage"].any({ word => code.contains(word) })
             let added = vm.ask("load", [text_json(path), text_json(code)], .None)?.value
             for tool in elements(field(added, "tools")) {
                 tools.push(tool_from(tool))
@@ -393,14 +402,25 @@ pub fn load_extensions(files: Vec<str>) -> Loaded needs { Engine, std.sys.Clock,
             events.push(event.clone())
         }
     }
-    Loaded { extensions: Extensions { vm: .Some(vm), events, history, tools: uses_tools, calls_tools, shapes_tools }, tools, problems }
+    Loaded { extensions: Extensions { vm: .Some(vm), events }, tools, problems }
 }
 
-/// Runs the tools in `names` in their extension, and every other as before. A built-in one with the same
-/// name is replaced.
-pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.Tools needs { serum.agent.Tools, Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+/// The tools in a list from the VM. None when it isn't one.
+pub fn registered_tools(value: std.json.Value) -> Option<Vec<serum.agent.AgentTool>> {
+    if value is .List { .. } { .Some(elements(value).map { tool => tool_from(tool) }) } else { .None }
+}
+
+/// Whether an extension has the tool `name` now.
+fn Extensions.has_tool(extensions: Extensions, name: str) -> bool needs { Engine } {
+    let .Some(vm) = extensions.vm else { return false }
+    let all = Engine.exchange(vm, "[\"has\",${text_json(name)}]") catch { Threw { .. } => return false }
+    all.contains("[\"has\",true]")
+}
+
+/// Runs the tools of extensions there, and every other as before. A built-in one with the same name is replaced.
+pub layer Tools.Extended(extensions: Extensions): serum.agent.Tools needs { serum.agent.Tools, Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
-        if extensions.vm is .Some(vm) && names.contains(tool_name) {
+        if extensions.vm is .Some(vm) && extensions.has_tool(tool_name) {
             // One that throws leaves them as they came, and the schema says what's wrong.
             try { vm.ask("prepare", [text_json(tool_name), args.encode()], .None)?.value } catch { Threw { .. } => args.clone() }
         } else {
@@ -409,7 +429,7 @@ pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.T
     }
 
     fn changed_files(tool_name: str, args: std.json.Value) -> Vec<str> {
-        if names.contains(tool_name) { [] } else { serum.agent.Tools.changed_files(tool_name, args) }
+        if extensions.has_tool(tool_name) { [] } else { serum.agent.Tools.changed_files(tool_name, args) }
     }
 
     fn execute(
@@ -418,7 +438,7 @@ pub layer Tools.Extended(extensions: Extensions, names: Vec<str>): serum.agent.T
         signal: Option<std.tasks.CancelToken>,
         updates: serum.agent.ToolUpdates,
     ) -> serum.agent.AgentToolResult fails { serum.agent.ToolError } {
-        if extensions.vm is .Some(vm) && names.contains(call.name) {
+        if extensions.vm is .Some(vm) && extensions.has_tool(call.name) {
             let partials: std.sync.Channel<std.json.Value> = std.sync.Channel.unbounded()
             let sink = partials.sink()
             let answer: std.Result<Answer, Threw> = scope {
@@ -664,6 +684,8 @@ pub struct ToolAsk {
     pub caller: str,
     pub name: str,
     pub args: std.json.Value,
+    /// Extensions registered or switched tools, and Serum hasn't heard of it yet.
+    pub is_late: bool = false,
 }
 
 /// Those since the last time, and the ids of earlier ones that nobody wants any more.
@@ -677,7 +699,7 @@ pub fn Extensions.tool_asks(extensions: Extensions) -> (Vec<ToolAsk>, Vec<u64>) 
         if parts.len() == 2 {
             unwanted.push(id)
         } else {
-            asks.push(ToolAsk { id, caller: parts[2].as_str() ?? "", name: parts[3].as_str() ?? "", args: parts[4].clone() })
+            asks.push(ToolAsk { id, caller: parts[2].as_str() ?? "", name: parts[3].as_str() ?? "", args: parts[4].clone(), is_late: parts[5].as_bool() ?? false })
         }
     }
     (asks, unwanted)
