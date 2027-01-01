@@ -506,8 +506,8 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | M397 | todo | A server that rejects an anonymous connection is shown as needing sign-in, through /mcp or pi mcp login | mcp.md:128 | ca/suite/agent-session-mcp-oauth, mcp/oauth | - |
 | M398 | todo | Sign-in uses PKCE with a loopback callback, or a pasted redirect URL | mcp.md:128 | mcp/loopback, mcp/oauth, ca/suite/agent-session-mcp-oauth | - |
-| M399 | todo | Tokens are stored in ~/.pi/agent/mcp-auth.json per server name and URL | mcp.md:128 | ca/mcp-oauth-store | - |
-| M400 | todo | Access tokens are refreshed when expired or rejected, once across processes | mcp.md:128 | mcp/auth-provider, mcp/oauth, ca/mcp-oauth-refresh | - |
+| M399 | matched | Tokens are stored in ~/.pi/agent/mcp-auth.json per server name and URL | mcp.md:128 | ca/mcp-oauth-store | Serum: `mcp/logins_tests.blood`, in `~/.serum/agent/mcp-auth.json` |
+| M400 | matched | Access tokens are refreshed when expired or rejected, once across processes | mcp.md:128 | mcp/auth-provider, mcp/oauth, ca/mcp-oauth-refresh | Serum: `mcp/sign_in_service_tests.blood`, `mcp/web_tests.blood` |
 | M401 | todo | A request for more scope asks for sign-in again and keeps the scope already granted | mcp.md:128 | mcp/sign-in, mcp/oauth, ca/mcp-oauth-refresh | - |
 | M402 | todo | Signing out deletes the stored credentials | mcp.md:128 | ca/mcp-oauth-store, ca/suite/agent-session-mcp-oauth | - |
 | M403 | todo | pi mcp login gives up after --timeout | - | ca/suite/agent-session-mcp-oauth | - |

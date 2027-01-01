@@ -133,13 +133,21 @@ struct Visit {
     said: str,
     requests: Vec<str>,
     took_ms: u64,
+    /// What is saved for the server at the end.
+    login: Login,
 }
 
 /// Connects, lists the tools, calls one and leaves. With `calls`, a fleet makes that many at once. `stop_ms` presses Ctrl+C after so long.
-fn visit(rules: Vec<Rule>, stateless: bool = false, timeout_ms: u64 = 5_000, stop_ms: u64 = 0, call: bool = true, calls: u64 = 0) -> Visit needs { std.sys.Host, std.tasks.Tasks, Web } fails { std.sys.IoError } {
+fn visit(rules: Vec<Rule>, stateless: bool = false, timeout_ms: u64 = 5_000, stop_ms: u64 = 0, call: bool = true, calls: u64 = 0, login: Option<Login> = .None, host: str = "127.0.0.1") -> Visit needs { std.sys.Host, std.tasks.Tasks, Web } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
+    let dir = std.r#test.TempDir.with_prefix("serum-web")?
+    defer dir.close_quiet()
+    let client = Client { logins: Logins { folder: dir.path() }, name: "s", url: "http://$host:$port/mcp" }
+    if login is .Some(before) {
+        let _ = try client.logins.change(client.name, client.url, { _ => before.clone() })
+    }
     let seen: std.sync.Channel<str> = std.sync.Channel.unbounded()
     let over = std.tasks.CancelSource.new()
     defer over.close()
@@ -155,7 +163,7 @@ fn visit(rules: Vec<Rule>, stateless: bool = false, timeout_ms: u64 = 5_000, sto
                 person.cancel()
             }
         }
-        let site = Site { url: "http://127.0.0.1:$port/mcp", headers: [("X-Key", "k"), ("Accept", "mine")] }
+        let site = Site { url: client.url.clone(), headers: [("X-Key", "k"), ("Accept", "mine")], client: if login.is_some() { .Some(client.clone()) } else { .None } }
         let said = if calls > 0 { go_together(site, timeout_ms, calls) } else { go(site, stateless, timeout_ms, call, person.token()) }
         over.cancel()
         let _ = server.join()
@@ -163,7 +171,8 @@ fn visit(rules: Vec<Rule>, stateless: bool = false, timeout_ms: u64 = 5_000, sto
         said.replace("Reason.", "")
     }
     let took_ms = (std.sys.Clock.now() - started) / 1_000_000
-    Visit { said, requests: std.sync.Channel.into_vec(move seen), took_ms }
+    let kept: Result<Login, LoginTrouble> = try client.logins.load(client.name, client.url)
+    Visit { said, requests: std.sync.Channel.into_vec(move seen), took_ms, login: kept.unwrap_or(Login {}) }
 }
 
 fn go(site: Site, stateless: bool, timeout_ms: u64, call: bool, signal: std.tasks.CancelToken) -> str needs { std.sys.Host, std.tasks.Tasks, Web } {
@@ -181,6 +190,10 @@ fn go(site: Site, stateless: bool, timeout_ms: u64, call: bool, signal: std.task
 fn go_together(site: Site, timeout_ms: u64, calls: u64) -> str needs { std.sys.Host, std.tasks.Tasks, Web } {
     let server = Server {
         reach: Reach.Address { url: site.url.clone(), headers: site.headers.clone(), oauth: OAuth {}, provider: "" },
+        logins: match site.client {
+            .Some(client) => client.logins.folder.clone(),
+            .None => "",
+        },
         timeout_ms,
         ..program("s", "", "")
     }
@@ -218,7 +231,7 @@ fn at_call(say: str) -> Vec<Rule> {
 }
 
 test "mcp web: a server at an address is greeted, listed, called and left" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let hello = answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO)
         let v = visit([
             Rule { on: "\"initialize\"", say: hello },
@@ -244,7 +257,7 @@ test "mcp web: a server at an address is greeted, listed, called and left" {
 }
 
 test "mcp web: a server without sessions" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let refusal = answer("400 Bad Request", "content-type: application/json\r\n", r#"{"jsonrpc":"2.0","id":ID,"error":{"code":-32022,"message":"old"}}"#)
         let rules: Vec<Rule> = [
             Rule { on: "\"initialize\"", say: refusal },
@@ -264,7 +277,7 @@ test "mcp web: a server without sessions" {
 }
 
 test "mcp web: what goes wrong is said plainly" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let cases: Vec<(str, str)> = [
             (answer("401 Unauthorized", "", "x"), "SignIn: the server wants you to sign in"),
             (answer("403 Forbidden", "www-authenticate: Bearer error=\"insufficient_scope\"\r\n", ""), "SignIn: the server wants you to sign in"),
@@ -290,7 +303,7 @@ test "mcp web: what goes wrong is said plainly" {
 }
 
 test "mcp web: a session the server forgot" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let rules = at_call(answer("404 Not Found", "", "?"))
         rules[0] = Rule { on: "\"initialize\"", say: answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO) }
         std.test.assert_eq_str("", visit(rules)?.said, "a, Expired: the server has forgotten this session")
@@ -298,7 +311,7 @@ test "mcp web: a session the server forgot" {
 }
 
 test "mcp web: a redirect on the same server keeps the message" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let rules = at_call(json(DONE))
         rules.insert(0, Rule { on: "POST /mcp HTTP", say: answer("307 Go", "location: http://127.0.0.1:PORT/mcp/\r\n", "") })?
         let v = visit(rules)?
@@ -308,7 +321,7 @@ test "mcp web: a redirect on the same server keeps the message" {
 }
 
 test "mcp web: a stream that broke off is picked up where it ended" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let rules = at_call(events("retry: 10\nid: e1\ndata:\n\n"))
         rules.push(Rule { on: "last-event-id: e1", say: events("id: e2\ndata:\n\n") })
         rules.push(Rule { on: "last-event-id: e2", say: answer("503 Busy", "", ""), turns: 3 })
@@ -350,7 +363,7 @@ test "mcp web: a stream that broke off is picked up where it ended" {
 }
 
 test "mcp web: a busy server gets two more chances, but a call is never repeated" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let rules = at_call(answer("503 Busy", "", ""))
         rules.insert(0, Rule { on: "\"initialize\"", say: answer("503 Busy", "", ""), turns: 2 })?
         let v = visit(rules)?
@@ -360,7 +373,7 @@ test "mcp web: a busy server gets two more chances, but a call is never repeated
 }
 
 test "mcp web: a server can't hold anyone up" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let drip = std.text.join(Vec.filled(40, ": still here\n\n"), "PAUSE")
         for say in ["HANG", events("HANG"), events(drip), json(std.text.join(Vec.filled(40, " "), "PAUSE")), answer("500 Oh", "", "xHANG")] {
             let slow = visit(at_call(say), false, 400)?
@@ -398,7 +411,7 @@ test "mcp web: a server can't hold anyone up" {
 }
 
 test "mcp web: news that says the work goes on moves the end" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let step = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1,\"progress\":1}}\n\n"
         let v = visit(at_call(events("${std.text.join(Vec.filled(8, step), "PAUSE")}data: $DONE\n\n")), false, 400)?
         std.test.assert_eq_str("", v.said, "a, 1 blocks, error false")
@@ -441,7 +454,7 @@ test "mcp web: a name that can't stand in a header goes as Base64" {
 }
 
 test "mcp web: calls side by side, and a session that is forgotten while they run" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Web.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
         let hello = Rule { on: "\"initialize\"", say: answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO), turns: 1 }
         // One that asks for our folders and then doesn't listen holds up nobody else.
         let rules = [hello.clone(), Rule { on: "\"roots\":[", say: "HANG" }, Rule { on: "{\"n\":0}", say: events("data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"roots/list\"}\n\nHANG") }].to_vec()
@@ -486,5 +499,114 @@ test "mcp web: calls side by side, and a session that is forgotten while they ru
         let lost = visit(hopeless, false, 5_000, 0, true, 1)?
         std.test.assert_eq_str("", lost.said, "Expired: the server has forgotten this session")
         assert how_often(lost, "tools/call") == 2
+    }
+}
+
+/// A server that only knows the token `new`, and signs people in itself.
+fn guarded() -> Vec<Rule> {
+    let hello = answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO)
+    [
+        Rule { on: "GET /.well-known/", say: answer("404 Not Found", "", "") },
+        Rule { on: "refresh_token=r-old", say: json(r#"{"access_token":"new","token_type":"Bearer","refresh_token":"r-new","expires_in":3600}"#), turns: 1 },
+        Rule { on: "POST /token", say: answer("400 Bad Request", "", r#"{"error":"invalid_grant"}"#) },
+        Rule { on: "DELETE /mcp", say: answer("200 OK", "", "") },
+        Rule { on: "\"initialize\"", also: "authorization: Bearer new", say: hello },
+        Rule { on: "\"notifications/", also: "authorization: Bearer new", say: answer("202 Accepted", "", "") },
+        Rule { on: "tools/list", also: "authorization: Bearer new", say: json(TOOLS) },
+        Rule { on: "tools/call", also: "authorization: Bearer new", say: json(DONE) },
+        Rule { on: "POST /mcp", say: answer("401 Unauthorized", "www-authenticate: Bearer error=\"invalid_token\"\r\n", "") },
+    ].to_vec()
+}
+
+test "mcp web: a saved login goes along and is renewed when the server turns it down" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
+        let good = Login { tokens: json_in(r#"{"access_token":"new","token_type":"Bearer"}"#), ..signed_in() }
+        let v = visit(guarded(), false, 5_000, 0, true, 0, .Some(good))?
+        std.test.assert_eq_str("", v.said, "a, 1 blocks, error false")
+        assert how_often(v, "/token") == 0 && how_often(v, "\"initialize\"") == 1
+        // The goodbye shows the key as well.
+        assert about(v, "DELETE /mcp").contains("authorization: Bearer new")
+
+        let old = visit(guarded(), false, 5_000, 0, true, 0, .Some(signed_in()))?
+        std.test.assert_eq_str("", old.said, "a, 1 blocks, error false")
+        assert old.login.access_token() == "new" && old.login.refresh_token() == "r-new"
+        assert how_often(old, "\"initialize\"") == 2 && how_often(old, "POST /token") == 1
+
+        // It ends while eight calls are under way: one of them renews it for all.
+        let rules = guarded()
+        rules[7] = Rule { on: "tools/call", also: "authorization: Bearer new", say: json(DONE) }
+        for at in 4..7 {
+            rules[at] = Rule { also: "authorization: Bearer ", ..rules[at].clone() }
+        }
+        let many = visit(rules, false, 5_000, 0, true, 8, .Some(signed_in()))?
+        std.test.assert_eq_str("", many.said, std.text.join(Vec.filled(8, ":1"), "|"))
+        assert how_often(many, "POST /token") == 1 && how_often(many, "tools/call") > 8
+    }
+}
+
+test "mcp web: without a login that works, the person is asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Desk.Live, Web.Live } {
+        let none = visit(guarded(), false, 5_000, 0, true, 0, .Some(Login {}))?
+        std.test.assert_eq_str("", none.said, "SignIn: the server wants you to sign in")
+        assert none.requests.len() == 1 && !none.requests[0].contains("authorization")
+
+        let over = visit(guarded(), false, 5_000, 0, true, 0, .Some(Login { tokens: json_in(r#"{"access_token":"old","refresh_token":"r-gone"}"#), ..signed_in() }))?
+        std.test.assert_eq_str("", over.said, "SignIn: the server wants you to sign in")
+        assert over.login.access_token() == ""
+
+        // A server that turns down even the new one isn't asked forever.
+        let rules = guarded()
+        for at in 4..8 {
+            rules[at] = Rule { also: "nothing has this", ..rules[at].clone() }
+        }
+        let picky = visit(rules, false, 5_000, 0, true, 0, .Some(signed_in()))?
+        std.test.assert_eq_str("", picky.said, "SignIn: the server wants you to sign in")
+        assert how_often(picky, "\"initialize\"") == 2
+
+        // Renewing doesn't bring more rights.
+        rules[8] = Rule { on: "POST /mcp", say: answer("403 Forbidden", "www-authenticate: Bearer error=\"insufficient_scope\", scope=\"write\"\r\n", "") }
+        let more = visit(rules, false, 5_000, 0, true, 0, .Some(signed_in()))?
+        std.test.assert_eq_str("", more.said, "SignIn: the server wants you to sign in")
+        assert how_often(more, "POST /token") == 0 && more.login.access_token() == "old"
+    }
+}
+
+test "mcp web: a key of the settings is used alone, and blamed when it is wrong" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (name, is_signed_in) in [("X-Key", true), ("authorization", false)] {
+            let server = Server { reach: Reach.Address { url: GUARDED.clone(), headers: [(name.clone(), "k")], oauth: OAuth {}, provider: "" }, logins: "/home", ..program("s", "", "") }
+            assert site_of(server, [], .None)?.client.is_some() == is_signed_in
+            assert site_of(Server { logins: "", ..server }, [], .None)?.client is .None
+        }
+        let own = refused(401, "", "", Ask { url: GUARDED.clone(), headers: [("Authorization", "k")] })
+        assert own.reason == Reason.Broken && own.why.contains("the Authorization header in mcp.json")
+        assert refused(401, "", "", Ask { url: GUARDED.clone(), headers: [] }).reason == Reason.SignIn
+    }
+}
+
+/// Every name leads to this machine.
+layer AllHere: http.HostLookup {
+    fn resolve(_host: str) -> Vec<str> fails { http.FetchError } {
+        ["127.0.0.1"]
+    }
+}
+
+test "mcp web: a login never goes where others on the way could read it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, AllHere, tls.Disabled, Desk.Live, Web.Live } {
+        let good = Login { tokens: json_in(r#"{"access_token":"new","refresh_token":"r-old"}"#), ..signed_in() }
+        let refused = visit(guarded(), false, 5_000, 0, true, 0, .Some(good.clone()), "docs.example.com")?
+        std.test.assert_eq_str("", refused.said, "Broken: the server wants you to sign in, and Serum only sends logins over HTTPS")
+        assert refused.requests.len() == 1 && refused.login.access_token() == "new"
+
+        // A server that lets everyone in still works, and the goodbye has no key either.
+        let hello = Rule { on: "\"initialize\"", say: answer("200 OK", "content-type: application/json\r\nmcp-session-id: s1\r\n", HELLO) }
+        let rules = [hello, Rule { on: "DELETE /mcp", say: answer("200 OK", "", "") }].to_vec()
+        rules.append_move(at_call(json(DONE)))
+        let open = visit(rules, false, 5_000, 0, true, 0, .Some(good.clone()), "docs.example.com")?
+        std.test.assert_eq_str("", open.said, "a, 1 blocks, error false")
+        assert how_often(open, "DELETE /mcp") == 1 && how_often(open, "authorization") == 0 && how_often(open, "r-old") == 0
+        // On this machine it goes along.
+        let here = visit(rules, false, 5_000, 0, true, 0, .Some(good.clone()), "localhost")?
+        assert how_often(here, "authorization: Bearer new") == here.requests.len()
     }
 }

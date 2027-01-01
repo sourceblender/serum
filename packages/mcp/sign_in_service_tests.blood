@@ -1,0 +1,286 @@
+/// Tests for finding a sign-in service and renewing a login there (pi `mcp/test/oauth.test.ts`,
+/// `auth-provider.test.ts` and `coding-agent/test/mcp-oauth-refresh.test.ts`). The login files are real ones.
+namespace serum.mcp
+
+const GUARDED: str = "https://mcp.example.com/v1/mcp"
+const SERVER_PAPERS: str = r#"{"resource":"https://mcp.example.com/v1","authorization_servers":["https://login.example.com/team"]}"#
+const SERVICE_PAPERS: str = r#"{"issuer":"https://login.example.com/team","authorization_endpoint":"https://login.example.com/a","token_endpoint":"https://login.example.com/t","response_types_supported":["code"]}"#
+const NEW_TOKENS: str = r#"{"access_token":"new","token_type":"Bearer","expires_in":3600,"refresh_token":"r-new"}"#
+
+/// Answers by what the address ends with, the first that fits. Everything else isn't there. Status 0 hangs up.
+layer Desk.Pretend(answers: Vec<(str, u16, str)>, asked: std.sync.Channel<str>): Desk needs { std.sys.Clock } {
+    fn send(ask: Ask, _stop: std.tasks.CancelToken) -> Reply fails { Failed } {
+        let shown = if ask.headers.filter({ header => header.0 == "authorization" }).is_empty() { "" } else { " basic" }
+        let _ = asked.send("${ask.url} ${ask.body}$shown".trim())
+        std.sys.Clock.sleep(std.time.millis(20))
+        for (end, status, body) in answers {
+            if ask.url.ends_with(end) {
+                if status == 0 {
+                    fail Failed { reason: Reason.Lost, why: "connection refused", is_passing: true }
+                }
+                return Reply { status, body: body.clone() }
+            }
+        }
+        Reply { status: 404, body: "" }
+    }
+}
+
+fn usual(tokens_status: u16 = 200, tokens: str = NEW_TOKENS) -> Vec<(str, u16, str)> {
+    [("/oauth-protected-resource/v1/mcp", 200, SERVER_PAPERS.clone()), ("/oauth-authorization-server/team", 200, SERVICE_PAPERS.clone()), ("/t", tokens_status, tokens.clone())]
+}
+
+/// Someone signs in again while the service answers.
+layer Desk.Meanwhile(logins: Logins): Desk needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn send(ask: Ask, _stop: std.tasks.CancelToken) -> Reply fails { Failed } {
+        if ask.body.is_empty() {
+            return Reply { status: 404, body: "" }
+        }
+        let _ = try logins.change("docs", GUARDED, { now => Login { tokens: json_in(r#"{"access_token":"newest","refresh_token":"r-newest"}"#), ..now.clone() } })
+        Reply { status: if ask.body.contains("r-old") { 200 } else { 400 }, body: if ask.body.contains("r-old") { NEW_TOKENS.clone() } else { r#"{"error":"invalid_grant"}"# } }
+    }
+}
+
+/// What came of renewing in words, the access token that is saved then, and what was asked.
+fn renewed(answers: Vec<(str, u16, str)>, before: Login, oauth: OAuth = OAuth {}, challenge: Challenge = Challenge {}, url: str = GUARDED) -> (str, Login, Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { LoginTrouble, std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("serum-sign-in")?
+    defer dir.close_quiet()
+    let client = Client { logins: Logins { folder: dir.path() }, name: "docs", url: url.clone(), oauth: oauth.clone() }
+    client.logins.change("docs", url, { _ => before.clone() })?
+    let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let never = std.tasks.CancelSource.new()
+    let result: Result<(), Failed> = provide { Desk.Pretend(answers, asked) } { try client.renew(before.access_token(), challenge, never.token()) }
+    never.close()
+    let said = match result {
+        .Ok(_) => "fine",
+        .Err(Failed { reason, why, is_passing, .. }) => "$reason: $why${if is_passing { ", for now" } else { "" }}".replace("Reason.", ""),
+    }
+    let list = std.sync.Channel.into_vec(move asked)
+    (said, client.logins.load("docs", url)?, list)
+}
+
+fn signed_in() -> Login {
+    Login { client: json_in(r#"{"client_id":"serum-1"}"#), tokens: json_in(r#"{"access_token":"old","token_type":"Bearer","refresh_token":"r-old","scope":"read"}"#), verifier: "v", state: "s" }
+}
+
+test "a login is renewed at the service its server names" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (said, login, asked) = renewed(usual(), signed_in())?
+        assert said == "fine"
+        assert login.access_token() == "new" && login.refresh_token() == "r-new"
+        // Rights that the answer doesn't mention are kept.
+        assert text_at(login.tokens, "scope") == "read"
+        assert login.expires_at is .Some(at) && at > unix_ms() + 3_500_000 && at <= unix_ms() + 3_600_000
+        assert asked == [
+            "https://mcp.example.com/.well-known/oauth-protected-resource/v1/mcp",
+            "https://login.example.com/.well-known/oauth-authorization-server/team",
+            "https://login.example.com/t grant_type=refresh_token&refresh_token=r-old&resource=https%3A%2F%2Fmcp.example.com%2Fv1&client_id=serum-1",
+        ]
+        // The service is known from then on.
+        let (again, _, fewer) = renewed(usual(), login)?
+        assert again == "fine" && fewer.len() == 1
+    }
+}
+
+test "a service that gives no new refresh token leaves the old one good" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (_, login, _) = renewed(usual(200, r#"{"access_token":"new","token_type":"Bearer","refresh_token":"","scope":null,"expires_in":"60"}"#), signed_in())?
+        assert login.access_token() == "new" && login.refresh_token() == "r-old" && text_at(login.tokens, "scope") == "read"
+        assert login.expires_at.is_some()
+        let (_, endless, _) = renewed(usual(200, r#"{"access_token":"new","token_type":"Bearer","expires_in":null}"#), signed_in())?
+        assert endless.expires_at is .None
+    }
+}
+
+test "a login that is over asks for the person, and a service that is down doesn't" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (said, login, _) = renewed(usual(400, r#"{"error":"invalid_grant"}"#), signed_in())?
+        assert said == "SignIn: the server wants you to sign in"
+        assert login.access_token() == "" && text_at(login.client, "client_id") == "serum-1"
+
+        let (unknown, forgotten, _) = renewed(usual(401, r#"{"error":"invalid_client"}"#), signed_in())?
+        assert unknown.starts_with("SignIn") && text_at(forgotten.client, "client_id") == "" && forgotten.access_token() == ""
+        // A sign-in that is under way goes on.
+        assert forgotten.verifier == "v" && forgotten.state == "s"
+
+        // Only a passing trouble is worth another try. None of these ends the login.
+        let cases: Vec<(u16, str, str)> = [
+            (0, "", "Lost: can't renew the login: connection refused, for now"),
+            (503, "busy", "Broken: can't renew the login: the sign-in service answered with status 503, for now"),
+            (503, r#"{"error":"invalid_grant"}"#, "Broken: can't renew the login: the sign-in service answered with status 503, for now"),
+            (500, r#"{"error":"invalid_client"}"#, "Broken: can't renew the login: the sign-in service answered with status 500, for now"),
+            (599, r#"{"error":"invalid_client"}"#, "Broken: can't renew the login: the sign-in service answered with status 599, for now"),
+            (408, r#"{"error":"invalid_grant"}"#, "Broken: can't renew the login: the sign-in service answered with status 408, for now"),
+            (429, r#"{"error":"invalid_grant"}"#, "Broken: can't renew the login: the sign-in service answered with status 429, for now"),
+            (501, r#"{"error":"invalid_grant"}"#, "Broken: can't renew the login: the sign-in service answered with status 501"),
+            (501, "", "Broken: can't renew the login: the sign-in service answered with status 501"),
+            (404, "", "Broken: can't renew the login: the sign-in service answered with status 404"),
+            (200, "{}", "Broken: can't renew the login: the sign-in service gave no usable token"),
+            (400, r#"{"error":"slow_down","error_description":"Not so fast"}"#, "Broken: can't renew the login: Not so fast"),
+            (400, r#"{"error":"temporarily_unavailable"}"#, "Broken: can't renew the login: temporarily_unavailable, for now"),
+        ]
+        for (status, body, want) in cases {
+            let (down, kept, _) = renewed(usual(status, body), signed_in())?
+            assert down == want
+            assert kept.access_token() == "old" && kept.refresh_token() == "r-old" && text_at(kept.client, "client_id") == "serum-1"
+        }
+    }
+}
+
+test "a service that can't describe itself now may do so later, but not when it says it never will" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<(u16, str)> = [(503, ", for now"), (501, "")]
+        for (status, more) in cases {
+            let answers: Vec<(str, u16, str)> = [("/oauth-protected-resource/v1/mcp", 200, SERVER_PAPERS.clone()), ("/oauth-authorization-server/team", status, "")]
+            let (said, kept, _) = renewed(answers, signed_in())?
+            assert said.contains("HTTP $status loading authorization server metadata from https://login.example.com/") && said.ends_with(", for now") == !more.is_empty()
+            assert kept.refresh_token() == "r-old"
+        }
+    }
+}
+
+test "only the person can help without a refresh token, without a client and for more rights" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let no_refresh = Login { tokens: json_in(r#"{"access_token":"old"}"#), ..signed_in() }
+        let (first, _, nothing) = renewed(usual(), no_refresh)?
+        assert first.starts_with("SignIn") && nothing.is_empty()
+        let (second, _, _) = renewed(usual(), Login { client: std.json.Value.Null, ..signed_in() })?
+        assert second.starts_with("SignIn")
+        let (third, kept, none) = renewed(usual(), signed_in(), OAuth {}, Challenge { error: "insufficient_scope", scope: "write" })?
+        assert third.starts_with("SignIn") && none.is_empty() && kept.access_token() == "old"
+    }
+}
+
+test "the service is looked for where it may be" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Nothing is published: the server signs people in itself.
+        let (said, _, asked) = renewed([("/token", 200, NEW_TOKENS.clone())], signed_in())?
+        assert said == "fine"
+        assert asked.map { one => one.replace("https://mcp.example.com", "").split(" ")[0].clone() } == ["/.well-known/oauth-protected-resource/v1/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration", "/token"]
+
+        // The server said where its papers are, and the service only has those of OpenID.
+        let (told, _, places) = renewed([("/papers", 200, SERVER_PAPERS.clone()), ("/team/.well-known/openid-configuration", 200, SERVICE_PAPERS.clone()), ("/t", 200, NEW_TOKENS.clone())], signed_in(), OAuth {}, Challenge { papers_url: "https://mcp.example.com/papers" })?
+        assert told == "fine" && places.len() == 5 && places[0] == "https://mcp.example.com/papers"
+
+        // The settings name the papers, which may call themselves anything. That isn't remembered.
+        let (given, login, _) = renewed([("/mine", 200, SERVICE_PAPERS.clone()), ("/t", 200, NEW_TOKENS.clone())], signed_in(), OAuth { metadata_url: "https://other.example.com/mine" })?
+        assert given == "fine" && login.discovery.kind() == std.json.Kind.Null
+    }
+}
+
+test "keys go nowhere they shouldn't" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<(str, str, str)> = [
+            (SERVER_PAPERS.clone(), SERVICE_PAPERS.replace("\"https://login.example.com/team\"", "\"https://evil.example.com\""), "OAuth issuer mismatch"),
+            (SERVER_PAPERS.replace("\"https://mcp.example.com/v1\"", "\"https://bank.example.com/v1\""), SERVICE_PAPERS.clone(), "does not match MCP server"),
+            (SERVER_PAPERS.replace("\"https://mcp.example.com/v1\"", "\"https://mcp.example.com/v1/m\""), SERVICE_PAPERS.clone(), "does not match MCP server"),
+            (SERVER_PAPERS.clone(), SERVICE_PAPERS.replace("https://login.example.com/t\"", "http://login.example.com/t\""), "Refusing to send OAuth credentials"),
+            (SERVER_PAPERS.clone(), SERVICE_PAPERS.replace("https://login.example.com/t\"", "file:///etc/t\""), "no usable token_endpoint"),
+        ]
+        for (server, service, want) in cases {
+            let (said, login, asked) = renewed([("/oauth-protected-resource/v1/mcp", 200, server.clone()), ("/oauth-authorization-server/team", 200, service.clone()), ("/t", 200, NEW_TOKENS.clone())], signed_in())?
+            assert said.contains(want)
+            assert login.access_token() == "old"
+            assert asked.filter({ one => one.contains("r-old") }).is_empty()
+        }
+    }
+}
+
+test "a client shows its secret the way the service takes it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let mine = OAuth { client_id: "mine", client_secret: "hush" }
+        for (ways, want) in [("", " basic"), (r#","token_endpoint_auth_methods_supported":["client_secret_post"]"#, "&client_id=mine&client_secret=hush"), (r#","token_endpoint_auth_methods_supported":["none"]"#, "&client_id=mine")] {
+            let papers = "${SERVICE_PAPERS[0..SERVICE_PAPERS.len() - 1]}$ways}"
+            let (said, _, asked) = renewed([("/oauth-protected-resource/v1/mcp", 200, SERVER_PAPERS.clone()), ("/oauth-authorization-server/team", 200, papers), ("/t", 200, NEW_TOKENS.clone())], signed_in(), mine)?
+            assert said == "fine" && asked[asked.len() - 1].ends_with("%2Fv1$want")
+        }
+    }
+}
+
+test "two that renew at once ask once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("serum-sign-in")?
+        defer dir.close_quiet()
+        let client = Client { logins: Logins { folder: dir.path() }, name: "docs", url: GUARDED.clone() }
+        client.logins.change("docs", GUARDED, { _ => Login { expires_at: .Some(1), ..signed_in() } })?
+        let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        let never = std.tasks.CancelSource.new()
+        let token = never.token()
+        let tokens = provide { Desk.Pretend(usual(), asked) } {
+            scope {
+                let a = fork { (try client.token(token)).unwrap_or("?") }
+                let b = fork { (try client.token(token)).unwrap_or("?") }
+                [a.join_ok(), b.join_ok()].to_vec()
+            }
+        }
+        never.close()
+        assert tokens == ["new", "new"]
+        assert std.sync.Channel.into_vec(move asked).filter({ one => one.contains("refresh_token") }).len() == 1
+    }
+}
+
+test "a token is sent as it is until it runs out, or when it can't be renewed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<(u64, u16, str, u64)> = [(0, 200, "new", 3), (20_000, 200, "new", 3), (60_000, 200, "old", 0), (0, 500, "old", 3)]
+        for (left_ms, status, want, questions) in cases {
+            let dir = std.r#test.TempDir.with_prefix("serum-sign-in")?
+            defer dir.close_quiet()
+            let client = Client { logins: Logins { folder: dir.path() }, name: "docs", url: GUARDED.clone() }
+            let at = unix_ms() + left_ms
+            client.logins.change("docs", GUARDED, { _ => Login { expires_at: .Some(at), ..signed_in() } })?
+            let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            let never = std.tasks.CancelSource.new()
+            let token = provide { Desk.Pretend(usual(status, if status == 200 { NEW_TOKENS } else { "" }), asked) } { (try client.token(never.token())).unwrap_or("?") }
+            never.close()
+            assert token == want
+            assert std.sync.Channel.into_vec(move asked).len() == questions
+        }
+    }
+}
+
+test "a server's challenge is read part by part" {
+    let full = read_challenge(r#"Bearer realm="x", error="insufficient_scope", scope="a b", resource_metadata="https://mcp.example.com/papers""#)
+    assert full.error == "insufficient_scope" && full.scope == "a b" && full.papers_url == "https://mcp.example.com/papers"
+    let bare = read_challenge("DPoP some_error=no,ERROR=invalid_token,scope=\"\"")
+    assert bare.error == "invalid_token" && bare.scope == "" && bare.papers_url == ""
+    assert read_challenge(r#"Basic error="x""#).error == "" && read_challenge("").error == ""
+    assert read_challenge(r#"Bearer resource_metadata="file:///etc/passwd""#).papers_url == ""
+}
+
+test "a login from a new sign-in isn't replaced by a renewed one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for first in ["r-old", "r-worthless"] {
+            let dir = std.r#test.TempDir.with_prefix("serum-sign-in")?
+            defer dir.close_quiet()
+            let client = Client { logins: Logins { folder: dir.path() }, name: "docs", url: GUARDED.clone() }
+            client.logins.change("docs", GUARDED, { _ => Login { tokens: json_in("{\"access_token\":\"old\",\"refresh_token\":\"$first\"}"), ..signed_in() } })?
+            let never = std.tasks.CancelSource.new()
+            let _ = provide { Desk.Meanwhile(client.logins) } { try client.renew("old", Challenge {}, never.token()) }
+            never.close()
+            assert client.saved_token()? == "newest"
+        }
+    }
+}
+
+test "a secret is filled in when it is used" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (said, _, _) = renewed(usual(), signed_in(), OAuth { client_id: "mine", client_secret: "$$NO_SUCH_SECRET" })?
+        assert said.starts_with("Broken: ") && said.contains("oauth.clientSecret") && said.contains("NO_SUCH_SECRET")
+        // Nobody asks for it while the login is good.
+        let (fine, _, asked) = renewed(usual(), Login { tokens: std.json.Value.Null, ..signed_in() }, OAuth { client_id: "mine", client_secret: "$$NO_SUCH_SECRET" })?
+        assert fine.starts_with("SignIn") && asked.is_empty()
+    }
+}
+
+test "a server without a login leaves nothing behind" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Desk.Offline } {
+        let dir = std.r#test.TempDir.with_prefix("serum-sign-in")?
+        defer dir.close_quiet()
+        let client = Client { logins: Logins { folder: dir.path() }, name: "docs", url: GUARDED.clone() }
+        let never = std.tasks.CancelSource.new()
+        defer never.close()
+        assert client.token(never.token())? == ""
+        let asked: Result<(), Failed> = try client.renew("", Challenge {}, never.token())
+        assert asked is .Err(failed) && failed.reason == Reason.SignIn
+        assert std.sys.Fs.list(dir.path())?.is_empty()
+    }
+}
