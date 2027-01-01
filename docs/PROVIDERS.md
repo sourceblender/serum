@@ -250,6 +250,8 @@ these switches of `compat` have to do with it:
   or thinking level at the point where it changed, not at the top. a server of yours that understands this gets it with
   `"supportsMidConvoSystemMessages": true`, and for tools and thinking `"supportsAdditionalTools"`, `"supportsToolSearch"` and
   `"supportsMidConvoEffort"`, with `"api": "openai-responses"`.
+  the newer Claude models are told the same way. for a server with `"api": "anthropic-messages"` the switches are
+  `"supportsMidConvoSystemMessages"`, `"supportsMidConvoToolChanges"` (it needs the first one too) and `"supportsMidConvoEffort"`.
 - `promptCacheKeyMode` is for servers that find the cache by the session's name. `enabled` always sends the name,
   `disabled` never, and `auto` sends it to OpenAI, and to others with the long cache.
 
