@@ -1150,3 +1150,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `buildContextEntries`, `buildSessionProjection` and `buildSessionContext` in `core/session-manager.ts` and `getContextUsage`
   in `core/agent-session.ts` at `65caf26a5a`. `packages/sessions/test_data/pi_contexts.jsonl` has 60 sessions put together at
   random and what pi 1.12.0 makes of each. extensions get the same from it, and `Session.context_tokens` the same size.
+- 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
+  where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
+  `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
+  Which models take it is the same for all 459 that pi lists for this API, GitHub Copilot aside. Different from pi: a model of
+  your own with `supportsMidConvoEffort` but without `forceAdaptiveThinking` thinks as hard as you chose. pi asks for `high`.
