@@ -38,7 +38,7 @@ export default async function (pi: ExtensionAPI) {
 					const { ok, apiKey, headers } = await all.getApiKeyAndHeaders(one);
 					auth.push([ok, apiKey, Object.entries(headers ?? {}).sort()]);
 				}
-				return [all.getProviderDisplayName(name), list, media, ...(refreshed ? [auth] : [])];
+				return [all.getProviderDisplayName(name), all.getAll().some((one: any) => one.provider === name), list, media, ...(refreshed ? [auth] : [])];
 			};
 			const step = async (label: string, name: string, change: () => void) => {
 				let threw = null;
@@ -46,7 +46,7 @@ export default async function (pi: ExtensionAPI) {
 				console.error(`${label}: ${JSON.stringify([threw, await look(name, false), await look(name, true)])}`);
 			};
 			const none = () => {};
-			for (const name of ["ext", "gone", "groq", "file"]) await step(`start ${name}`, name, none);
+			for (const name of ["ext", "gone", "groq", "file", "shut"]) await step(`start ${name}`, name, none);
 			await step("only an address", "groq", () => on("groq", { baseUrl: "https://proxy.test/groq" }));
 			await step("only headers", "groq", () => on("groq", { headers: { "x-proxy": "$HAS", "x-word": "HAS" } }));
 			await step("own models", "groq", () => on("groq", { api, apiKey: "over", models: [m("only")] }));
@@ -64,7 +64,7 @@ export default async function (pi: ExtensionAPI) {
 			await step("wrong classifier", "late", () => on("late", { models: [{ ...judge, api }] }));
 			await step("classifier without api", "fresh", () => on("fresh", { baseUrl: "https://fresh.test", apiKey: "k", models: [{ ...judge, api: undefined }] }));
 			await step("bearer", "fresh", () => on("fresh", { baseUrl: "https://fresh.test", apiKey: "k", authHeader: true, api, models: [m("f")] }));
-			await step("no such variable", "fresh", () => on("fresh", { apiKey: "$NOT_THERE" }));
+			await step("no such variable", "unset", () => on("unset", { baseUrl: "https://unset.test", apiKey: "$NOT_THERE", api, models: [m("u")] }));
 			await step("dollars", "fresh", () => on("fresh", { apiKey: "a$$b${HAS}" }));
 			await step("over the file", "file", () => on("file", { models: [m("one", { headers: { "x-ext": "2" } }), m("three")], api, headers: { "x-file": "ext" } }));
 			await step("file moved", "file", () => on("file", { baseUrl: "https://moved.test/v1" }));

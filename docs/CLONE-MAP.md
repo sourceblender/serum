@@ -1131,6 +1131,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   before and after a change went to the same places with the same keys and headers.
   - Not there yet: a complete `Provider`, `oauth`, `streamSimple`, `refreshModels`, `images` and `classifiers`. Serum says so and
     changes nothing.
+  - Different: `apiKey: ""` is no key, as in `models.json`. pi sends such requests without one.
+  - Different: `getAll()` leaves out the built-in providers without a key. Those of `models.json` and extensions are in it.
+  - Different: `--model` with a provider whose key isn't set says "not found", where pi says "No API key found".
   - Different: `litellm` can't be registered, as in `models.json`. An unknown `api` is an error at once, where pi fails later.
   - Serum ties a saved key to an address. One that an extension gives counts as agreed to: its code can read the key anyway.
 - 2027-01-01 · `pi.events` and `pi.getSettings()` in `packages/extensions/runtime.blood`, from pi's `core/event-bus.ts` and
