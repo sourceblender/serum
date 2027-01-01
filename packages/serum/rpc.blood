@@ -1,6 +1,17 @@
 /// Pi's stdio RPC transport. Protocol replies are the only output on stdout.
 namespace serum
 
+/// Keep complete RPC records together when a prompt and the input reader speak at once.
+layer Show.RpcSerialized(gate: std.sync.Shared<std.sync.Mutex<()>>): Show needs { Show } {
+    fn show(event: TalkEvent) {
+        gate.with_mutex { _ => Show.show(event) }
+    }
+}
+
+fn rpc_write(gate: view std.sync.Shared<std.sync.Mutex<()>>, line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    gate.with_mutex { _ => write_out(line)? }
+}
+
 fn run_rpc(args: TalkArgs) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
     let settings = read_settings()
@@ -103,11 +114,17 @@ struct RpcLines {
     bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
     scanned: u64 = 0,
     eof: bool = false,
+    /// Commands read while an answer is running, to be handled after it settles.
+    pending: Vec<str> = [],
+    /// Prompts already acknowledged as queued, so starting one does not answer twice.
+    accepted: Vec<str> = [],
 }
 
-fn RpcLines.next(mut r: RpcLines, mut interrupt: Interrupt) -> Option<str> needs { RpcInput, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+fn RpcLines.next(mut r: RpcLines, mut interrupt: Interrupt, finished: Option<std.tasks.CancelToken> = .None, queued: bool = true) -> Option<str> needs { RpcInput, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+    if queued && !r.pending.is_empty() { return .Some(r.pending.remove(0) ?? "") }
     loop {
         interrupt.look()
+        if finished is .Some(token) && token.is_cancelled() { return .None }
         if interrupt.stopped || r.eof && r.bytes.is_empty() {
             return .None
         }
@@ -149,6 +166,10 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             write_out("${set_queue_mode(request, mut settings)}\n")?
             continue
         }
+        if request.command == "abort" {
+            write_out("${rpc_response(request.id, "abort", true).text()}\n")?
+            continue
+        }
         if MODEL_COMMANDS.to_vec().contains(request.command) {
             return .Some(request)
         }
@@ -159,16 +180,22 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             }
             continue
         }
-        if serum.ai.field_text(request.value, "message").is_none() {
-            write_out("${rpc_error(request.id, request.command, "Expected prompt message to be a string")}\n")?
+        if rpc_prompt_problem(request) is .Some(why) {
+            write_out("${rpc_error(request.id, request.command, why)}\n")?
             continue
         }
-        if request.value.get_view("images") is .Some(images) && images.encode() != "[]" {
-            write_out("${rpc_error(request.id, request.command, "RPC prompts currently accept text only")}\n")?
-            continue
+        if !input.accepted.is_empty() && input.accepted[0] == line {
+            let _ = input.accepted.remove(0) ?? ""
+            request.announced = true
         }
         return .Some(request)
     }
+}
+
+fn rpc_prompt_problem(request: RpcRequest) -> Option<str> {
+    if serum.ai.field_text(request.value, "message").is_none() { return .Some("Expected prompt message to be a string") }
+    if request.value.get_view("images") is .Some(images) && images.encode() != "[]" { return .Some("RPC prompts currently accept text only") }
+    .None
 }
 
 /// Holds from the next prompt on, and for conversations after this one if the file can be written.
@@ -201,8 +228,12 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
     defer std.sync.Shared.release_mutex(move lost)
     let leaving = std.tasks.CancelSource.new()
     defer leaving.close()
+    let plan = talk.servers.plan.clone()
     let (config, brought) = (talk.base_config.clone(), talk.extensions.clone())
-    provide { Show.Printed(true, lost, false), serum.mcp.Fleet.Live(talk.servers.plan.clone()), Models.Live(config, brought, std.sys.Env.snapshot()) } {
+    let gate = std.sync.Shared.new_mutex(())
+    defer std.sync.Shared.release_mutex(move gate)
+    provide { Show.Printed(true, lost, false), serum.mcp.Fleet.Live(plan), Models.Live(config, brought, std.sys.Env.snapshot()) } {
+        provide { Show.RpcSerialized(gate) } {
         scope {
             let (token, servers, bringers) = (leaving.token(), talk.servers.clone(), talk.extensions.clone())
             let connecting = fork { keep_servers(token, servers, bringers) }
@@ -211,7 +242,7 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
             let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
             let judging = fork { answer_extensions(theirs, no_images, gone) }
             let outcome = try {
-                rpc_prompts(mut input, mut talk, first, lost, mut interrupt) catch {
+                rpc_prompts(mut input, mut talk, first, lost, gate, mut interrupt) catch {
                     RpcTooLong { .. } => {
                         std.sys.Stdio.eprintln("serum: RPC record exceeds 16 MiB")
                         1u8
@@ -226,15 +257,16 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
             leave_servers(mut interrupt)
             outcome?
         }
+        }
     }
 }
 
-fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, gate: view std.sync.Shared<std.sync.Mutex<()>>, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
     let work = first.clone()
     let starting = true
     loop {
         let is_prompt = work.command == "prompt"
-        if is_prompt {
+        if is_prompt && !work.announced {
             let reply = rpc_response(work.id, "prompt", true)
             reply.set("data", r#"{"disposition":"started"}"#)
             write_out("${reply.text()}\n")?
@@ -247,7 +279,7 @@ fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std
             talk.extensions.show_settings(talk.shortening.settings.written)
         }
         if is_prompt {
-            let _ = talk.say(serum.ai.field_text(work.value, "message") ?? "", mut interrupt, false, "rpc")
+            rpc_active_prompt(mut input, mut talk, serum.ai.field_text(work.value, "message") ?? "", gate, mut interrupt)?
         } else {
             let reply = rpc_model_command(mut talk, work, mut interrupt)
             write_out("$reply\n")?
@@ -263,10 +295,93 @@ fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std
     }
 }
 
+/// Read stdin while a prompt is running. Abort stops that prompt; other commands keep their order
+/// and are handled after the session settles. The abort reply is sent only after settlement.
+fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, gate: view std.sync.Shared<std.sync.Mutex<()>>, mut interrupt: Interrupt) needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+    let stopped = std.tasks.CancelSource.new()
+    defer stopped.close()
+    let finished = std.tasks.CancelSource.new()
+    defer finished.close()
+    let aborts: Vec<RpcRequest> = []
+    scope {
+        let worker = fork {
+            let request_stop = stopped.share()
+            defer request_stop.close()
+            let announced = finished.share()
+            defer announced.close()
+            let turn_interrupt = Interrupt.for_token(request_stop.token())
+            let conversation = talk.clone()
+            let _ = conversation.say(message, mut turn_interrupt, false, "rpc")
+            let _ = turn_interrupt.close() catch { std.sys.IoError { .. } => .None }
+            announced.cancel()
+            conversation
+        }
+        let read_error: Option<std.sys.IoError> = .None
+        let too_long = false
+        loop {
+            let next = input.next(mut interrupt, .Some(finished.token()), false) catch {
+                RpcTooLong { .. } => { too_long = true; break },
+                error => { read_error = .Some(error); break },
+            }
+            let .Some(line) = next else { break }
+            let request = rpc_request(line) catch {
+                BadRpc { reply } => {
+                    rpc_write(gate, "$reply\n") catch { error => { read_error = .Some(error); break } }
+                    continue
+                }
+            }
+            if request.command == "abort" {
+                stopped.cancel()
+                aborts.push(request)
+                let held = std.mem.replace(mut input.pending, [])
+                for queued in held {
+                    let next = rpc_request(queued) catch { BadRpc { .. } => continue }
+                    if next.command != "prompt" { input.pending.push(queued.clone()) }
+                }
+                input.accepted = []
+            } else if request.command == "prompt" {
+                if rpc_prompt_problem(request) is .Some(why) {
+                    rpc_write(gate, "${rpc_error(request.id, "prompt", why)}\n") catch { error => { read_error = .Some(error); break } }
+                    continue
+                }
+                let behavior = serum.ai.field_text(request.value, "streamingBehavior") ?? ""
+                if behavior.is_empty() {
+                    rpc_write(gate, "${rpc_error(request.id, "prompt", "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.")}\n") catch {
+                        error => { read_error = .Some(error); break },
+                    }
+                } else {
+                    let reply = rpc_response(request.id, "prompt", true)
+                    reply.set("data", r#"{"disposition":"queued"}"#)
+                    rpc_write(gate, "${reply.text()}\n") catch { error => { read_error = .Some(error); break } }
+                    if !stopped.token().is_cancelled() {
+                        input.accepted.push(line.clone())
+                        input.pending.push(line)
+                    }
+                }
+            } else {
+                input.pending.push(line)
+            }
+        }
+        if interrupt.stopped || too_long || read_error.is_some() { stopped.cancel() }
+        while !finished.token().is_cancelled() {
+            interrupt.look()
+            if interrupt.stopped { stopped.cancel() }
+            std.tasks.sleep(std.time.Duration { ns: 10_000_000 }) catch { std.tasks.Cancelled => { stopped.cancel(); break } }
+        }
+        talk = worker.join_ok()
+        if too_long { fail RpcTooLong {} }
+        if move read_error is .Some(error) { fail error }
+    }
+    for request in aborts {
+        write_out("${rpc_response(request.id, "abort", true).text()}\n")?
+    }
+}
+
 struct RpcRequest {
     id: Option<str>,
     command: str,
     value: std.json.Value,
+    announced: bool = false,
 }
 
 struct BadRpc {
