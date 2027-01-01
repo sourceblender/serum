@@ -837,8 +837,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A mistake in one entry of `auth.json` only takes that provider's key. In pi it takes them all.
   - `litellm` can be saved too, with its address. Its key only goes there, and no other key does.
   - Azure's address is asked for and saved with the key.
-  - `origins` in an entry says where `models.json` sent the key when it was saved. Any other place later, and the key
-    isn't used. pi sends it along. An entry without `origins`, as pi writes them, works as in pi.
+  - `origins` in an entry says where the key went when it was saved: to the provider's usual address, to one in
+    `models.json`, or both. Anywhere else later, and the key isn't used. pi sends it along. An entry without `origins`, as pi writes them, works as in pi.
   - Something on the screen says that a key has arrived, and not how long it is.
   - An entry from a sign-in with an account isn't used, and then no other key is either.
   Not here yet: accounts, `/login`, Bedrock, Vertex AI, llama.cpp, and keeping what a `!command` said (M29).

@@ -53,8 +53,8 @@ export GROQ_API_KEY="..."    # works too
 - it's in `~/.serum/agent/auth.json`, as plain text that only you can read. it's the format of Pi's file.
 - want it somewhere safer? type `$NAME` for a variable, or `!command` for a password manager, such as
   `!op read op://vault/groq/key`. the command runs for each request. it can't be used for LiteLLM's key yet.
-- a key stays with the address it was saved for. if `models.json` sends it somewhere else later, serum says so and
-  doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
+- a key stays with the address it was saved for. if `models.json` would send it somewhere else later, or back to the
+  provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
 - saving doesn't try the key out. Bedrock, Vertex AI and llama.cpp can't be saved yet, and neither can a sign-in with
   an account.
 

@@ -61,7 +61,7 @@ test "a key is asked for without showing it, saved for its owner only, and forgo
             std.sys.write_text(path, r#"{"new":{"type":"later","x":[1]},"groq":{"type":"api_key","key":"old"}}"#)?
             std.test.assert_eq_str("settings", auth_says(log_in("cloudflare ai gateway"), ["cf\r", "acc\r", "gate\r"])?, "0 Enter Cloudflare API key: (received, not shown)|Enter Cloudflare account ID: acc|Enter Cloudflare AI Gateway ID: gate|Saved API key for Cloudflare AI Gateway. Credentials saved to $path\n")
             let all = std.json.Value.parse(std.sys.Fs.read_text(path)?)?
-            std.test.assert_eq_str("file", all.encode(), r#"{"new":{"type":"later","x":[1]},"groq":{"type":"api_key","key":"old"},"cloudflare-ai-gateway":{"type":"api_key","key":"cf","env":{"CLOUDFLARE_ACCOUNT_ID":"acc","CLOUDFLARE_GATEWAY_ID":"gate"},"origins":[]}}"#)
+            std.test.assert_eq_str("file", all.encode(), r#"{"new":{"type":"later","x":[1]},"groq":{"type":"api_key","key":"old"},"cloudflare-ai-gateway":{"type":"api_key","key":"cf","env":{"CLOUDFLARE_ACCOUNT_ID":"acc","CLOUDFLARE_GATEWAY_ID":"gate"},"origins":["https://gateway.ai.cloudflare.com"]}}"#)
 
             std.test.assert_eq_str("out", auth_says(log_out("Groq"), [])?, "0 Removed stored API key for Groq. Environment variables and models.json config are unchanged.\n")
             // Serum no longer knows this one, and it can still be forgotten.
@@ -180,27 +180,47 @@ test "a saved key doesn't follow models.json to another place" {
     provide { std.sys.MemFs, std.sys.Env.Fixed(key_for(["GROQ_API_KEY"])?) } {
         let moved = r#"{"baseUrl":"https://else.example.com/v1"}"#
         // What the key was saved for, what models.json says now, and whether the key may be used.
+        let here = r#","origins":["https://api.groq.com"]"#
+        let there = r#","origins":["https://else.example.com"]"#
+        let both = r#","origins":["https://api.groq.com","https://else.example.com"]"#
+        let one_model = r#"{"models":[{"id":"x","baseUrl":"https://else.example.com/v1"}]}"#
         let cases: Vec<(str, str, bool)> = [
-            (r#","origins":[]"#, "{\"headers\":{}}", true),
-            (r#","origins":[]"#, moved.clone(), false),
-            (r#","origins":[]"#, r#"{"models":[{"id":"x","baseUrl":"https://else.example.com/v1"}]}"#, false),
-            (r#","origins":["https://else.example.com"]"#, moved.clone(), true),
-            (r#","origins":["https://else.example.com"]"#, r#"{"baseUrl":"HTTPS://ELSE.example.com:443/v2"}"#, true),
-            (r#","origins":["https://else.example.com"]"#, r#"{"baseUrl":"https://else.example.com:8443"}"#, false),
-            (r#","origins":["https://else.example.com"]"#, r#"{"baseUrl":"http://else.example.com"}"#, false),
-            (r#","origins":["https://else.example.com"]"#, r#"{"baseUrl":"https://else.example.com.evil.org"}"#, false),
-            // Back at the provider's own address.
-            (r#","origins":["https://else.example.com"]"#, "{\"headers\":{}}", true),
+            (here.clone(), "{\"headers\":{}}", true),
+            (here.clone(), moved.clone(), false),
+            (here, one_model.clone(), false),
+            (there.clone(), moved.clone(), true),
+            (there.clone(), r#"{"baseUrl":"HTTPS://ELSE.example.com:443/v2"}"#, true),
+            (there.clone(), r#"{"baseUrl":"https://else.example.com:8443"}"#, false),
+            (there.clone(), r#"{"baseUrl":"http://else.example.com"}"#, false),
+            (there.clone(), r#"{"baseUrl":"https://else.example.com.evil.org"}"#, false),
+            // Back at the provider's usual address: for all of its models, and for all but one.
+            (there.clone(), "{\"headers\":{}}", false),
+            (there, one_model.clone(), false),
+            (both.clone(), one_model, true),
+            (both, "{\"headers\":{}}", true),
             // pi's file doesn't say, and works as in pi.
             ("", moved.clone(), true),
         ]
         for (origins, settings, want) in cases {
             let file = with_keys("{\"groq\":{\"type\":\"api_key\",\"key\":\"saved\"$origins}}", "{\"providers\":{\"groq\":$settings}}")?
             std.test.assert_eq_str("$origins $settings", "${!providers_with_keys(file).is_empty()}", "$want")
-            // Not even for a model that was picked before.
-            let config = reach(groq_models()[0], LiteLLMConfig {}, "", file).config
+            let model = groq_models()[0].clone()
+            model.base_url = serum.ai.field_text(file.settings_of("groq"), "baseUrl") ?? model.base_url
+            let config = reach(model, LiteLLMConfig {}, "", file).config
             assert config.api_key.is_empty() && config.own.key == (if want { "saved" } else { "" })
             assert file.troubles().len() == (if want { 0u64 } else { 1u64 })
         }
+        // A model from elsewhere, such as an older list, doesn't get the key either.
+        let kept = with_keys(r#"{"groq":{"type":"api_key","key":"saved","origins":["https://api.groq.com"]}}"#, NO_PROVIDERS)?
+        let usual = reach(groq_models()[0], LiteLLMConfig {}, "", kept).config
+        let astray = reach(serum.ai.Model { base_url: "https://old.example.com/v1", ..groq_models()[0].clone() }, LiteLLMConfig {}, "", kept).config
+        assert usual.own.key == "saved" && astray.own.key.is_empty() && astray.api_key.is_empty()
+        // Azure's address was typed in with the key.
+        let azure = with_keys(r#"{"azure":{"type":"api_key","key":"saved","env":{"AZURE_OPENAI_BASE_URL":"https://me.openai.azure.com"},"origins":[""]}}"#, NO_PROVIDERS)?
+        let mine = reach(serum.ai.Model { id: "gpt", provider: "azure", api: "azure-openai-responses" }, LiteLLMConfig {}, "", azure).config
+        assert mine.own.key == "saved" && mine.api_base.starts_with("https://me.openai.azure.com")
+        // A file that can't be read says nothing of the other address any more.
+        let broken = with_keys(r#"{"groq":{"type":"api_key","key":"saved","origins":["https://else.example.com"]}}"#, "{\"providers\":")?
+        assert providers_with_keys(broken).is_empty() && broken.troubles().any { trouble => trouble.contains("would now go to https://api.groq.com, ") }
     }
 }
