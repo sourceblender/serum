@@ -24,6 +24,11 @@ pub struct AuthLogoutArgs {
     pub provider: str,
 }
 
+const KEY_CUE: str = "(received, not shown)"
+
+/// Azure's address is the user's own, like the gateway's.
+const AZURE_ADDRESS: str = "AZURE_OPENAI_BASE_URL"
+
 /// Someone to have a key for.
 struct LoginProvider {
     id: str,
@@ -85,6 +90,7 @@ fn questions_for(provider: LoginProvider) -> Vec<Question> {
     match provider.id {
         // The address first: it says whose key is meant.
         "litellm" => [Question { text: "Enter LiteLLM address (https://gateway.example.com): ", setting: GATEWAY_ADDRESS }, key],
+        "azure" => [Question { text: "Enter Azure OpenAI address (https://name.openai.azure.com): ", setting: AZURE_ADDRESS }, key],
         "cloudflare-workers-ai" => [Question { text: "Enter Cloudflare API key: " }, Question { text: "Enter Cloudflare account ID: ", setting: "CLOUDFLARE_ACCOUNT_ID" }],
         "cloudflare-ai-gateway" => [
             Question { text: "Enter Cloudflare API key: " },
@@ -96,7 +102,8 @@ fn questions_for(provider: LoginProvider) -> Vec<Question> {
 }
 
 fn save_key(asked: str, folder: str) -> u8 needs { Hands, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    let all = login_providers(read_models_file())
+    let models = read_models_file()
+    let all = login_providers(models)
     let .Some(provider) = named_provider(all, asked) else {
         let ids = all.filter({ one => !SET_UP_ELSEWHERE.to_vec().any({ other => other.0 == one.id }) }).map { one => one.id.clone() }
         ids.sort()
@@ -109,6 +116,11 @@ fn save_key(asked: str, folder: str) -> u8 needs { Hands, std.sys.Clock, std.sys
             return 1
         }
     }
+    // The key is for these places. If models.json names others later, it has to be saved again.
+    let origins = own_origins(models.settings_of(provider.id))
+    if !origins.is_empty() {
+        std.sys.Stdio.eprintln("models.json sends this key to ${std.text.join(origins, ", ")}.")
+    }
     let answers = ask_all(questions_for(provider)) catch {
         NoAnswer { why, code } => {
             std.sys.Stdio.eprintln(why)
@@ -116,7 +128,7 @@ fn save_key(asked: str, folder: str) -> u8 needs { Hands, std.sys.Clock, std.sys
         }
         error => fail error,
     }
-    let entry = key_entry(answers)
+    let entry = key_entry(answers, origins)
     let file = key_file(folder)
     let _ = file.set(provider.id, .Some(entry)) catch {
         serum.mcp.LoginTrouble { why } => {
@@ -128,8 +140,8 @@ fn save_key(asked: str, folder: str) -> u8 needs { Hands, std.sys.Clock, std.sys
     0
 }
 
-/// The questions with their answers, as pi writes them down.
-fn key_entry(answers: Vec<(Question, str)>) -> std.json.Value {
+/// The questions with their answers, as pi writes them down. `origins` is our own.
+fn key_entry(answers: Vec<(Question, str)>, origins: Vec<str>) -> std.json.Value {
     let parts = ["\"type\":\"api_key\""].to_vec()
     let settings: Vec<str> = []
     for (question, answer) in answers {
@@ -142,6 +154,7 @@ fn key_entry(answers: Vec<(Question, str)>) -> std.json.Value {
     if !settings.is_empty() {
         parts.push("\"env\":{${std.text.join(settings, ",")}}")
     }
+    parts.push("\"origins\":${std.json.encode(origins)}")
     std.json.Value.parse("{${std.text.join(parts, ",")}}") catch { std.json.Bad { .. } => std.json.Value.Null }
 }
 
@@ -184,7 +197,7 @@ fn wrong_answer(question: Question, answer: str) -> str {
     if answer.is_empty() {
         return "Nothing was entered, so nothing was saved."
     }
-    if question.setting == GATEWAY_ADDRESS {
+    if [GATEWAY_ADDRESS, AZURE_ADDRESS].to_vec().contains(question.setting) {
         let lower = std.text.lower(answer)
         if !lower.starts_with("http://") && !lower.starts_with("https://") || (try std.url.parse(answer)).is_err() {
             return "The address has to start with http:// or https://. Nothing was saved."
@@ -198,6 +211,7 @@ fn ask_line(question: Question, mut interrupt: Interrupt) -> Option<str> needs {
     show_bit(question.text)
     let line = TypedLine {}
     let answer: Option<str> = .None
+    let has_cue = false
     loop {
         if !interrupt.wait(20) {
             break
@@ -220,6 +234,10 @@ fn ask_line(question: Question, mut interrupt: Interrupt) -> Option<str> needs {
         }
         if !question.setting.is_empty() {
             show_bit(shown)
+        } else if !has_cue && !line.text.is_empty() {
+            // Not how long it is, only that a paste has arrived.
+            has_cue = true
+            show_bit(KEY_CUE)
         }
         if is_over {
             break
