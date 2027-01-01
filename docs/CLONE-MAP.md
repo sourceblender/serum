@@ -1020,3 +1020,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `resolve-config-value.ts`. One in `models.json` still runs for every request, as in pi. Two things are different on
   purpose: pi keeps the key as long as the program runs, and Serum as long as the conversation is open. And pi also
   remembers that a command failed, so a locked password manager stays locked until pi is started again. Serum tries again.
+- 2027-01-01 · `Fetch.Until` in `packages/ai/fetch.blood`: **Ctrl+C stops loading the model list**, from `fetchWithRetry` in
+  pi's `utils/management-http.ts`. As there, stopping ends the request and its retries, and a try that takes too long
+  only ends that one.
