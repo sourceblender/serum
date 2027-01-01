@@ -199,7 +199,7 @@ See [README.md](README.md) for how to read and update a row.
 | M159 | matched | A models.json entry connects Ollama, LM Studio, vLLM, SGLang or any OpenAI-, Anthropic- or Google-compatible server | models.md:45, models.md:37, models.md:5 | ca/model-registry, ai/stream | serum/models_file_tests "a new provider has the models it names", "only an address of the user's own" |
 | M160 | matched | Setting only baseUrl on a built-in provider routes it through a proxy and keeps its models and auth | models.md:45 | ca/model-registry | serum/models_file_tests "a file changes a known provider's models" |
 | M161 | todo | Opening /model reloads models.json without a restart | models.md:45 | ca/suite/regressions/6999-models-json-hot-reload, ca/model-registry | - |
-| M162 | todo | A broken models.json is reported once as a warning in every mode and does not stop Pi | - | ca/models-json-error-diagnostic | - |
+| M162 | matched | A broken models.json is reported once as a warning in every mode and does not stop Pi | - | ca/models-json-error-diagnostic | As C138: serum/startup_notes_tests |
 | M163 | matched | Custom models stay hidden from /model until their credentials resolve | models.md:270 | ca/model-registry | serum/models_file_tests "a provider is there when its key can be" |
 | M164 | todo | If a compatible server rejects a request, the api type and compat fields in models.json adjust the request | models.md:282, models-configuration.md:216 | ca/model-registry, ai/compat-schema | - |
 

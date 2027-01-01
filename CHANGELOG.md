@@ -59,6 +59,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Fixed
 
 - Starting in a folder that was deleted says so, where it ended without a word.
+- The chat shows each warning about your settings, models and themes on a line of the conversation, and says it once. They used to
+  share the one line above the prompt, and came back with every session you opened.
+- Saving `/scoped-models` while `settings.json` is broken no longer makes extensions forget your settings.
 
 ## [0.1.0] - 2027-01-01
 
