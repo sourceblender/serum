@@ -1,0 +1,246 @@
+/// Themes, and the files they come from (pi `modes/interactive/theme/theme.ts` and `theme-schema.ts`).
+/// Adapted from pi-blood's `theme.blood` at `29ad5c4`.
+namespace serum.themes
+
+pub struct Theme {
+    pub name: str,
+    /// The file it's from, unless it's one of Serum's.
+    pub path: Option<str> = .None,
+    /// The background it's made for. None if its colors don't show it.
+    pub appearance: Option<Appearance> = .None,
+    /// Colors for an exported conversation, as CSS has them.
+    pub export: ExportColors = ExportColors {},
+    /// A token that isn't here is drawn in the terminal's usual color.
+    colors: Map<Token, Color> = Map.new<Token, Color>(),
+    /// Tokens that are also drawn faint.
+    faint: Vec<Token> = [],
+}
+
+@derive(std.Eq, std.Show)
+pub struct ExportColors {
+    pub page: Option<str> = .None,
+    pub card: Option<str> = .None,
+    pub info: Option<str> = .None,
+}
+
+/// None is the terminal's usual color.
+pub fn Theme.color(theme: Theme, token: Token) -> Option<Color> { theme.colors.get_cloned(token) }
+
+pub fn Theme.is_faint(theme: Theme, token: Token) -> bool { theme.faint.contains(token) }
+
+/// A color for where the terminal doesn't draw, such as a page. If the terminal didn't tell its own, this guesses.
+pub fn Theme.solid_color(theme: Theme, token: Token, terminal: TerminalColors, appearance: Appearance) -> Color {
+    let is_dark = (theme.appearance ?? appearance) == .Dark
+    let background = terminal.background ?? if is_dark { BLACK } else { WHITE }
+    let foreground = terminal.foreground ?? if is_dark { Rgb.from_hex(0xe5e5e7) } else { BLACK }
+    let color = theme.color(token) ?? .Plain(if token.is_background() { background } else { foreground })
+    if theme.is_faint(token) { color.mix(.Plain(background), 0.4) } else { color }
+}
+
+/// Every token's color by its name in theme files, as `#rrggbb`, for a page that shows a conversation.
+pub fn Theme.colors_by_name(theme: Theme, terminal: TerminalColors, appearance: Appearance) -> Vec<(str, str)> {
+    [(facts.name.clone(), theme.solid_color(facts.token, terminal, appearance).hex()) for facts in TOKENS]
+}
+
+/// `dark` or `light`.
+pub fn builtin_theme(name: str) -> Option<Theme> {
+    let text = match name {
+        "dark" => DARK,
+        "light" => LIGHT,
+        _ => return .None,
+    }
+    read_theme(name, text).ok()
+}
+
+/// A value as a file has it.
+enum Written {
+    Index(u8),
+    Text(str),
+}
+
+/// Reads a theme file. `label` says in complaints which one it is.
+pub fn read_theme(label: str, text: str) -> Result<Theme, str> {
+    let plain = if text.starts_with("\u{feff}") { text[3..] } else { text[0..] }
+    let file = std.json.Value.parse(plain) catch {
+        std.json.Bad { .. } => return .Err("Failed to parse theme $label: it isn't valid JSON"),
+    }
+    let name = text_of(file, "name")
+    if name.contains("/") {
+        return .Err("Invalid theme name \"$name\": theme names cannot contain \"/\" because it is reserved for automatic light/dark theme settings.")
+    }
+    if complaint(label, file) is .Some(why) { return .Err(why) }
+    let vars = members(file, "vars")
+    let theme = Theme { name }
+    let chosen: Vec<Token> = []
+    for (key, value) in members(file, "colors") {
+        let .Some(token) = Token.named(key) else { continue }
+        chosen.push(token)
+        match color_of(value, vars) {
+            .Ok(.Some(color)) => theme.colors.insert(token, color),
+            .Ok(.None) => (),
+            .Err(why) => return .Err(why.clone()),
+        }
+    }
+    for facts in TOKENS {
+        if chosen.contains(facts.token) { continue }
+        if facts.stand_in is .Some(other) {
+            if theme.color(other) is .Some(color) { theme.colors.insert(facts.token, color) }
+        }
+    }
+    theme.appearance = match text_of(file, "appearance") {
+        "dark" => .Some(.Dark),
+        "light" => .Some(.Light),
+        _ => theme.own_appearance(),
+    }
+    theme.export = export_colors(file, vars)
+    .Ok(theme)
+}
+
+/// A page's colors belong together: if one can't be worked out, none of them count (pi `getThemeExportColors`). The
+/// theme itself is fine without them. An empty one is only left out.
+fn export_colors(file: std.json.Value, vars: Vec<(str, Written)>) -> ExportColors {
+    let found = ExportColors {}
+    for (key, value) in members(file, "export") {
+        let .Ok(color) = css_color(value, vars) else { return ExportColors {} }
+        match key {
+            "pageBg" => found.page = color,
+            "cardBg" => found.card = color,
+            _ => found.info = color,
+        }
+    }
+    found
+}
+
+fn text_of(file: std.json.Value, name: str) -> str {
+    let value = file.get_view(name) ?? return ""
+    value.as_str() ?? ""
+}
+
+fn members(file: std.json.Value, name: str) -> Vec<(str, Written)> {
+    let found: Vec<(str, Written)> = []
+    if file.get_view(name) is .Some(.Object { keys, values }) {
+        for at in 0..keys.len() {
+            if values[at].as_str() is .Some(text) { found.push((keys[at].clone(), .Text(text))) }
+            else if values[at].as_f64() is .Some(index) { found.push((keys[at].clone(), .Index(index.to_u8()))) }
+        }
+    }
+    found
+}
+
+/// What's wrong with the shape of a file, set out as in pi.
+fn complaint(label: str, file: std.json.Value) -> Option<str> {
+    let schema = try {
+        serum.schema.Schema.compile(std.json.Value.parse(theme_schema())?, serum.schema.Options {})?
+    } catch {
+        // A test reads both of Pi's themes with it.
+        std.json.Bad { .. } => return .Some("Invalid theme \"$label\""),
+        serum.schema.SchemaError { message } => return .Some("Invalid theme \"$label\": $message"),
+    }
+    let errors = schema.errors(file)
+    if errors.is_empty() { return .None }
+    let missing: Vec<str> = []
+    let others: Vec<str> = []
+    for error in errors {
+        if error.keyword == "required" && error.path.starts_with("/colors/") {
+            missing.push("  - ${error.path["/colors/".len()..]}")
+        } else {
+            others.push("  - ${if error.path.is_empty() { "/" } else { error.path }}: ${error.message}")
+        }
+    }
+    let text = "Invalid theme \"$label\":\n"
+    if !missing.is_empty() {
+        missing.sort()
+        text.push("\nMissing required color tokens:\n${std.text.join(missing, "\n")}\n\nPlease add these colors to your theme's \"colors\" object.")
+        text.push("\nSee the built-in themes (dark.json, light.json) for reference values.")
+    }
+    if !others.is_empty() { text.push("\n\nOther errors:\n${std.text.join(others, "\n")}") }
+    .Some(text)
+}
+
+fn theme_schema() -> str {
+    let color = "{\"type\":[\"string\",\"integer\"],\"minimum\":0,\"maximum\":255}"
+    let colors = std.text.join(["\"${facts.name}\":$color" for facts in TOKENS], ",")
+    let required = std.text.join(["\"${facts.name}\"" for facts in TOKENS if facts.stand_in.is_none()], ",")
+    let parts: Vec<str> = [
+        "\"$$schema\":{\"type\":\"string\"}",
+        "\"name\":{\"type\":\"string\",\"pattern\":\"^[^/]+$$\"}",
+        "\"appearance\":{\"enum\":[\"dark\",\"light\"]}",
+        "\"vars\":{\"type\":\"object\",\"patternProperties\":{\"^.*$$\":$color}}",
+        "\"colors\":{\"type\":\"object\",\"required\":[$required],\"properties\":{$colors},\"additionalProperties\":false}",
+        "\"export\":{\"type\":\"object\",\"properties\":{\"pageBg\":$color,\"cardBg\":$color,\"infoBg\":$color},\"additionalProperties\":false}",
+    ]
+    "{\"type\":\"object\",\"required\":[\"name\",\"colors\"],\"properties\":{${std.text.join(parts, ",")}},\"additionalProperties\":false}"
+}
+
+/// A color, or none for the terminal's usual one.
+fn color_of(value: Written, vars: Vec<(str, Written)>) -> Result<Option<Color>, str> {
+    match follow(value, vars) {
+        .Ok(.Index(index)) => .Ok(.Some(.Indexed(index))),
+        .Ok(.Text(text)) => {
+            if text.is_empty() { return .Ok(.None) }
+            match Color.parse(text) {
+                .Ok(color) => .Ok(.Some(color)),
+                .Err(why) => .Err(why.clone()),
+            }
+        },
+        .Err(why) => .Err(why.clone()),
+    }
+}
+
+/// Goes from variable to variable until there's a color.
+fn follow(value: Written, vars: Vec<(str, Written)>) -> Result<Written, str> {
+    let current = value.clone()
+    let seen: Vec<str> = []
+    loop {
+        let .Text(name) = current.clone() else { return .Ok(current) }
+        let lower = std.text.lower(name)
+        if name.is_empty() || name.starts_with("#") || lower.starts_with("oklch(") || lower.starts_with("okhsl(") { return .Ok(current) }
+        if seen.contains(name) { return .Err("Circular variable reference detected: $name") }
+        let next: Option<Written> = .None
+        for (key, written) in vars {
+            if key == name { next = .Some(written.clone()) }
+        }
+        current = next ?? return .Err("Variable reference not found: $name")
+        seen.push(name)
+    }
+}
+
+/// CSS knows `oklch()`, but not `okhsl()` or a terminal's numbers. None for an empty color.
+fn css_color(value: Written, vars: Vec<(str, Written)>) -> Result<Option<str>, str> {
+    let written = match follow(value, vars) {
+        .Ok(found) => found.clone(),
+        .Err(why) => return .Err(why.clone()),
+    }
+    if written is .Text(text) {
+        if text.is_empty() { return .Ok(.None) }
+        if !std.text.lower(text).starts_with("okhsl(") { return .Ok(.Some(text.clone())) }
+    }
+    match color_of(written, []) {
+        .Ok(color) => .Ok(color.map { move found => found.hex() }),
+        .Err(why) => .Err(why.clone()),
+    }
+}
+
+/// What the theme's own colors show: it's dark if its backgrounds are darker than its text.
+fn Theme.own_appearance(theme: Theme) -> Option<Appearance> {
+    let text = theme.mean_lightness(false)
+    let panels = theme.mean_lightness(true)
+    if panels is .Some(behind) { return .Some(if behind < (text ?? 0.5) { .Dark } else { .Light }) }
+    text.map { move front => if front > 0.5 { Appearance.Dark } else { Appearance.Light } }
+}
+
+fn Theme.mean_lightness(theme: Theme, of_backgrounds: bool) -> Option<f64> {
+    let sum: f64 = 0.0
+    let count: f64 = 0.0
+    for facts in TOKENS {
+        if facts.token.is_background() != of_backgrounds { continue }
+        let color = theme.color(facts.token) ?? continue
+        // The first 16 look different in every terminal.
+        if color is .Indexed(index) {
+            if index < 16 { continue }
+        }
+        sum += color.to_oklch().l
+        count += 1.0
+    }
+    if count == 0.0 { .None } else { .Some(sum / count) }
+}

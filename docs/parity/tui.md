@@ -185,34 +185,34 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T158 | todo | Three themes are built in: `system` (default), `dark` and `light`. | themes.md:5, themes.md:26 | ca/system-theme, ca/theme-controller | - |
+| T158 | todo | Three themes are built in: `system` (default), `dark` and `light`. | themes.md:5, themes.md:26 | ca/system-theme, ca/theme-controller | `packages/themes` does it; the chat doesn't use it yet |
 | T159 | todo | `system` builds Pi's colors from the terminal's reported foreground, background and 16 ANSI colors, taking hues from the palette. | themes.md:5 | ca/system-theme, tui/terminal-colors | queried with OSC 10, 11 and 4 |
-| T160 | todo | `system` keeps body text at 4.5:1 WCAG contrast or better on the background and every panel. | themes.md:5 | ca/system-theme | - |
-| T161 | todo | When only the background is reported, `system` uses Pi's own hues placed for that background. | themes.md:5 | - | - |
-| T162 | todo | When the terminal reports no colors, `system` uses ANSI color indices, faint secondary text and no panel backgrounds. | themes.md:5 | ca/system-theme, ca/theme-controller | - |
+| T160 | todo | `system` keeps body text at 4.5:1 WCAG contrast or better on the background and every panel. | themes.md:5 | ca/system-theme | `packages/themes` does it; the chat doesn't use it yet |
+| T161 | todo | When only the background is reported, `system` uses Pi's own hues placed for that background. | themes.md:5 | - | `packages/themes` does it; the chat doesn't use it yet |
+| T162 | todo | When the terminal reports no colors, `system` uses ANSI color indices, faint secondary text and no panel backgrounds. | themes.md:5 | ca/system-theme, ca/theme-controller | `packages/themes` does it; the chat doesn't use it yet |
 | T163 | todo | Startup waits at most 100 ms for terminal colors; late replies are still applied and never typed into the editor. | themes.md:5 | ca/theme-controller, tui/terminal-colors | - |
 | T164 | todo | Colors are queried again and the theme rebuilt when the terminal switches between light and dark. | themes.md:5, themes.md:26 | ca/theme-controller, tui/terminal-colors | - |
-| T165 | todo | `system` is a reserved name: a custom theme called that is ignored. | themes.md:5, themes.md:70 | - | - |
+| T165 | todo | `system` is a reserved name: a custom theme called that is ignored. | themes.md:5, themes.md:70 | - | `packages/themes` does it; the chat doesn't use it yet |
 | T166 | todo | The theme is chosen in `/settings` > Theme, with live preview while browsing, and saved as the `theme` setting. | themes.md:26 | ca/settings-selector, ca/settings-manager, ca/theme-controller | - |
 | T167 | todo | `"theme": "light/dark"` follows the terminal appearance, light theme first, dark theme second. | themes.md:26 | ca/theme-detection, ca/theme-controller, ca/settings-manager | - |
-| T168 | todo | Terminal appearance is decided from the reported background and foreground, then the light/dark notification, then `COLORFGBG`, then dark. | themes.md:26 | ca/theme-detection, ca/theme-controller | - |
+| T168 | todo | Terminal appearance is decided from the reported background and foreground, then the light/dark notification, then `COLORFGBG`, then dark. | themes.md:26 | ca/theme-detection, ca/theme-controller | `packages/themes` does it; the chat doesn't use it yet |
 | T169 | todo | `--use-theme <name>` or `<light>/<dark>` sets the theme for one run without saving it. | themes.md:26 | ca/args, ca/theme-controller | - |
-| T170 | todo | A custom theme is a JSON file at `<agent-dir>/themes/<name>.json`, listed by its `name` field rather than the filename. | themes.md:59 | ca/theme-picker, ca/config-schemas | - |
+| T170 | todo | A custom theme is a JSON file at `<agent-dir>/themes/<name>.json`, listed by its `name` field rather than the filename. | themes.md:59 | ca/theme-picker, ca/config-schemas | `packages/themes` does it; the chat doesn't use it yet |
 | T171 | todo | The active user theme hot-reloads when its file changes, and a file-watcher error does not crash Pi. | themes.md:59 | ca/suite/regressions/2791-fswatch-error-crash | only from `<agent-dir>/themes/<name>.json`; others need `/reload`; test covers the watcher error only |
-| T172 | todo | Theme files are strict: `name` and `colors` are required, and unknown top-level fields or color tokens are rejected. | themes.md:70 | ca/resource-loader-theme, ca/config-schemas, ca/theme-style | - |
-| T173 | todo | `appearance` may declare `dark` or `light`; otherwise it is detected from the theme colors. | themes.md:70 | ca/theme-style | - |
-| T174 | todo | `vars` defines reusable colors that may reference other vars; a missing or circular reference makes the theme invalid. | themes.md:70 | ca/theme-export, ca/theme-style | tests cover resolution, not the error cases |
-| T175 | todo | Colors may be `#rgb`/`#rrggbb`, `oklch()`, `okhsl()`, a 0-255 index, a var name, or `""` for the terminal default. | themes.md:70 | tui/colors, ca/theme-style | - |
+| T172 | todo | Theme files are strict: `name` and `colors` are required, and unknown top-level fields or color tokens are rejected. | themes.md:70 | ca/resource-loader-theme, ca/config-schemas, ca/theme-style | `packages/themes` does it; the chat doesn't use it yet |
+| T173 | todo | `appearance` may declare `dark` or `light`; otherwise it is detected from the theme colors. | themes.md:70 | ca/theme-style | `packages/themes` does it; the chat doesn't use it yet |
+| T174 | todo | `vars` defines reusable colors that may reference other vars; a missing or circular reference makes the theme invalid. | themes.md:70 | ca/theme-export, ca/theme-style | tests cover resolution, not the error cases; `packages/themes` does it; the chat doesn't use it yet |
+| T175 | todo | Colors may be `#rgb`/`#rrggbb`, `oklch()`, `okhsl()`, a 0-255 index, a var name, or `""` for the terminal default. | themes.md:70 | tui/colors, ca/theme-style | `packages/themes` does it; the chat doesn't use it yet |
 | T176 | todo | Colors render as truecolor when available, otherwise as the nearest of 256 colors; OKLCH is gamut-mapped to sRGB. | themes.md:70 | ca/theme-detection, tui/colors | - |
-| T177 | todo | `export` overrides page and panel backgrounds in HTML exports, with OKHSL converted to hex; when omitted they derive from `userMessageBg`. | themes.md:70, themes.md:102 | ca/theme-export | fallback not tested |
+| T177 | todo | `export` overrides page and panel backgrounds in HTML exports, with OKHSL converted to hex; when omitted they derive from `userMessageBg`. | themes.md:70, themes.md:102 | ca/theme-export | fallback not tested; `packages/themes` does it; the chat doesn't use it yet |
 | T178 | todo | Invalid theme files are reported at startup and on `/reload`. | themes.md:70 | ca/resource-loader-theme | - |
 | T179 | todo | Color tokens cover interface, selection and fullscreen, messages, tools, Markdown, diffs, syntax, editor modes and HTML export. | themes.md:102 | ca/config-schemas, ca/syntax-highlight, ca/scrollbar-theme | - |
-| T180 | todo | `scrollbarTrack` falls back to `muted` and `scrollbarThumb` to `text`. | themes.md:102 | ca/scrollbar-theme | - |
-| T181 | todo | `searchMatchBg` falls back to `selectedBg` and `searchMatchText` to `text`. | themes.md:102 | ca/scrollbar-theme | - |
-| T182 | todo | `thinkingMax` falls back to `thinkingXhigh`. | themes.md:102 | ca/max-thinking | - |
+| T180 | todo | `scrollbarTrack` falls back to `muted` and `scrollbarThumb` to `text`. | themes.md:102 | ca/scrollbar-theme | `packages/themes` does it; the chat doesn't use it yet |
+| T181 | todo | `searchMatchBg` falls back to `selectedBg` and `searchMatchText` to `text`. | themes.md:102 | ca/scrollbar-theme | `packages/themes` does it; the chat doesn't use it yet |
+| T182 | todo | `thinkingMax` falls back to `thinkingXhigh`. | themes.md:102 | ca/max-thinking | `packages/themes` does it; the chat doesn't use it yet |
 | T183 | todo | Project themes load from `.pi/themes/` only after the project is trusted. | themes.md:132 | ca/resource-loader | - |
 | T184 | todo | Themes also load from the `themes` setting and from Pi packages. | themes.md:132 | ca/resource-loader, ca/package-manager | - |
-| T185 | todo | Duplicate theme names are reported as collisions; the project theme wins over the user theme. | themes.md:132 | ca/resource-loader | precedence shown by the test |
+| T185 | todo | Duplicate theme names are reported as collisions; the project theme wins over the user theme. | themes.md:132 | ca/resource-loader | precedence shown by the test; `packages/themes` does it; the chat doesn't use it yet |
 | T186 | todo | A missing configured theme falls back to the active default when exporting HTML. | - | ca/suite/regressions/5596-missing-theme-export | - |
 | T187 | todo | Extensions can switch the theme; a valid change is saved and an unknown name fails without saving. | - | ca/interactive-mode-status | - |
 
