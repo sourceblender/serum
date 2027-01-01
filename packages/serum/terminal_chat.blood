@@ -92,6 +92,8 @@ enum ChatEvent {
     Clipboard { draft: u64, found: ClipboardFind },
     /// Something was printed that isn't part of the conversation.
     Printed(str),
+    /// The last drawing is on the screen.
+    Painted,
     ModelChosen { provider: str, id: str, notice: str },
     ModelList { entries: Vec<ModelEntry>, scope: Vec<str>, current: str, saved: str, query: str, refreshing: bool, status: str },
     ModelsUpdated { entries: Vec<ModelEntry>, status: str },
@@ -164,6 +166,7 @@ struct ChatScreen {
     transcript: ChatTranscript = ChatTranscript {},
     questions: QuestionPanel = QuestionPanel {},
     signs: TerminalSigns = TerminalSigns {},
+    own_cursor: OwnCursor = OwnCursor {},
     model_name: str = "",
     tree: Option<TreeScreen> = .None,
     resume: Option<ResumeScreen> = .None,
@@ -1090,6 +1093,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             screen.notice = message.clone()
         },
         ChatEvent.Close => return .Quit,
+        ChatEvent.Painted => return .None,
     }
     if screen.quits && screen.editing { .Quit } else { .Redraw }
 }
@@ -1727,6 +1731,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let abilities = TerminalAbilities.find(wishes, { => tmux_passes_links() })
     abilities.tell(mut caps)
     let runtime = tui.Runtime.new<ChatEvent>(80, 24, ui.tokens.Theme.Dark, caps, display)
+    runtime.keys.cursor.options.esc_timeout_ns = escape_wait_ms() * 1_000_000
+    let (key_protocol, few_moves) = (KeyProtocol {}, in_multiplexer())
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     if !wake.is_open() { return ChatFinished { code: 1, opened: true } }
@@ -1744,6 +1750,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let ready = std.sync.Channel.unbounded<bool>()
     let ready_sink = ready.sink()
     let inbox_sink = inbox.sink()
+    let painted_sink = inbox.sink()
     let waker = wake.waker()
     let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), has_own_mcp: talk.extensions.command_names.contains("mcp"), editing: true, model_name: "${talk.model.provider}/${talk.model.id}" }
     state.bindings = EditorBindings.load(folders.agent)
@@ -1757,6 +1764,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     if resuming.token.is_some() { send_to_terminal(resuming.tell(command_for_terminal(talk.record.session, resuming.flags), now_seconds())) }
     signs.resuming = resuming.clone()
     state.signs = signs.clone()
+    state.own_cursor.wanted = wants_own_cursor(talk.shortening.settings.own_cursor)
     state.look = ChatTheme.from_talk(talk, args.use_theme, abilities, wishes)
     // Empty cells and plain text are the terminal's, whichever theme is on.
     runtime.set_theme(tui.Theme { depth: runtime.caps.color })
@@ -1835,13 +1843,24 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         let result = tui.run(mut runtime, mut state, display, wake, inbox,
             { mut screen, mut view =>
                 screen.look.ask()
+                if few_moves {
+                    few_moves = false
+                    BUTTON_MOTION.turn_on()
+                }
                 send_to_terminal(screen.signs.news(screen.questions.current()))
+                send_to_terminal(screen.own_cursor.take_back())
                 draw_chat(mut screen, mut view)
+                // The frame is sent after this, and the message is read after that.
+                if screen.own_cursor.wanted && painted_sink.try_send(ChatEvent.Painted) is .Ok(_) { let _ = waker.wake() }
                 scrolling.with_mutex { fast => fast = screen.selection.edge != 0 }
                 let pending = std.mem.replace(mut screen.render_job, .None)
                 if pending is .Some(job) { let _ = draw_sink.try_send(job) }
             },
             { mut screen, move event =>
+                if event is .Painted {
+                    send_to_terminal(screen.own_cursor.place(screen.completion_top + screen.completion_rows + 1))
+                    return tui.Action.None
+                }
                 let begun = event is .Begun
                 let settled: Option<bool> = if event is .Talk { event: TalkEvent.Settled { aborted, goes_on: false }, .. } { .Some(aborted) } else { .None }
                 if event is .Extras(.Title(text)) { send_to_terminal(title_line(text)) }
@@ -1857,6 +1876,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 action
             },
             { mut screen, event, input =>
+                let event = usual_key(event)
+                if key_protocol.hear(event) is .Some(mode) { mode.turn_on() }
                 if screen.look.hear(event) || screen.signs.answered(event, input) { return tui.Action.Redraw }
                 let legacy_del = screen.legacy_del(event, input)
                 if screen.search_event(event, input) { return tui.Action.Redraw }
@@ -2008,6 +2029,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     })
     std.sync.Shared.release_mutex(move scrolling)
     std.sync.Shared.release_mutex(move environment)
+    std.sync.Sink.release(move painted_sink)
     std.sync.Sink.release(move inbox_sink)
     std.sync.Channel.release(move inbox)
     std.sync.Sink.release(move prompt_sink)

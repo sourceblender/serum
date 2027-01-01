@@ -36,6 +36,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - Serum tells terminals that show it whether it works, waits for you, is done or has failed. `PI_PROGRAM_STATUS` forces that or
   turns it off. `terminal.showTerminalProgress` shows progress in the tab, and the window's title has the session and the folder.
+- Shift+Enter adds a line in more terminals, and in tmux. Shortcuts work on keyboard layouts without Latin letters.
+- `showHardwareCursor` shows the terminal's own cursor in the prompt, which input methods for Chinese, Japanese and Korean follow.
 - A terminal that can bring programs back after a restart is told how to open your session again, with the tools you allowed.
 - Extensions can add to the conversation when a turn ends or before Serum goes idle, and ask for one more answer.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.

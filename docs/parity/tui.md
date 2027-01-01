@@ -422,27 +422,27 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T326 | todo | Pi asks the terminal for the Kitty keyboard protocol and falls back to xterm modifyOtherKeys. | terminal-setup.md:22, terminal-setup.md:7, tmux.md:13, tmux.md:45 | tui/terminal, tui/keys, tui/stdin-buffer | Kitty needs no configuration |
+| T326 | matched | Pi asks the terminal for the Kitty keyboard protocol and falls back to xterm modifyOtherKeys. | terminal-setup.md:22, terminal-setup.md:7, tmux.md:13, tmux.md:45 | tui/terminal, tui/keys, tui/stdin-buffer | serum/terminal_keys_tests "keys: a terminal without the Kitty protocol is asked for modifyOtherKeys, once", and run in a real terminal |
 | T327 | todo | In Apple Terminal, Return with Shift held counts as `Shift+Enter`, read from the local macOS modifier state. | terminal-setup.md:42 | tui/terminal | macOS native helper; not over SSH |
-| T328 | todo | Ghostty: `Alt+Backspace` works once forwarded as ESC DEL; a `shift+enter=text:\n` mapping looks like `Ctrl+J`. | terminal-setup.md:48 | tui/editor, tui/keybindings | user configuration |
+| T328 | matched | Ghostty: `Alt+Backspace` works once forwarded as ESC DEL; a `shift+enter=text:\n` mapping looks like `Ctrl+J`. | terminal-setup.md:48 | tui/editor, tui/keybindings | run in a real terminal: ESC DEL takes out a word, and `\n` adds a line |
 | T329 | todo | iTerm2 regular mode works without configuration; slow fullscreen trackpad scrolling is fixed by an iTerm2 setting. | terminal-setup.md:26, terminal-setup.md:30 | - | user configuration |
-| T330 | todo | WezTerm: `Shift+Enter` works through xterm extended keys, or the Kitty protocol when enabled. | terminal-setup.md:70 | tui/keys | user configuration |
+| T330 | matched | WezTerm: `Shift+Enter` works through xterm extended keys, or the Kitty protocol when enabled. | terminal-setup.md:70 | tui/keys | run in a real terminal: `ESC[27;2;13~` and `ESC[13;2u` add a line |
 | T331 | todo | WezTerm and Alacritty on macOS: `Option+Enter` queues a follow-up once forwarded as `\x1b[13;3u`. | terminal-setup.md:81, terminal-setup.md:119 | - | user configuration |
-| T332 | todo | `PI_HARDWARE_CURSOR=1` or `showHardwareCursor: true` shows the terminal cursor so IME windows follow it. | terminal-setup.md:108, terminal-setup.md:199 | tui/tui-render | test covers the option, not the variable |
-| T333 | todo | VS Code 1.109.5+ works by default; older versions and Zed need `\x1b[13;2u` forwarded for `Shift+Enter`. | terminal-setup.md:132, terminal-setup.md:153 | - | user configuration |
+| T332 | matched | `PI_HARDWARE_CURSOR=1` or `showHardwareCursor: true` shows the terminal cursor so IME windows follow it. | terminal-setup.md:108, terminal-setup.md:199 | tui/tui-render | serum/terminal_keys_tests "cursor: …", and run in a real terminal. In the prompt only, lists and questions keep the drawn cursor |
+| T333 | matched | VS Code 1.109.5+ works by default; older versions and Zed need `\x1b[13;2u` forwarded for `Shift+Enter`. | terminal-setup.md:132, terminal-setup.md:153 | - | run in a real terminal: `ESC[13;2u` adds a line |
 | T334 | todo | On native Windows, Return with Shift held counts as `Shift+Enter`; not in WSL or over SSH. | terminal-setup.md:172 | tui/terminal | Windows only |
 | T335 | todo | `Alt+Enter` can replace `Ctrl+Q` for follow-ups on Windows by forwarding it and rebinding `app.message.followUp`. | terminal-setup.md:187 | - | user configuration |
-| T336 | todo | xfce4-terminal, Terminator and IntelliJ cannot report modified Enter; `Ctrl+J` still inserts a new line. | terminal-setup.md:193, terminal-setup.md:199 | tui/keybindings | terminal limits |
-| T337 | todo | Shortcuts work on non-Latin keyboard layouts and on keypads. | - | tui/keys, tui/stdin-buffer | needs the Kitty protocol |
-| T338 | todo | Split or delayed escape sequences and terminal replies are never typed as text. | - | tui/stdin-buffer, tui/tui-cell-size-input, tui/terminal-colors, tui/terminal | - |
-| T339 | todo | A lone Escape is recognised after 10 ms, or 100 ms over SSH; `PI_TUI_ESC_TIMEOUT` changes it. | - | tui/terminal, tui/stdin-buffer | - |
+| T336 | matched | xfce4-terminal, Terminator and IntelliJ cannot report modified Enter; `Ctrl+J` still inserts a new line. | terminal-setup.md:193, terminal-setup.md:199 | tui/keybindings | run in a real terminal: Ctrl+J adds a line |
+| T337 | matched | Shortcuts work on non-Latin keyboard layouts and on keypads. | - | tui/keys, tui/stdin-buffer | serum/terminal_keys_tests "keys: shortcuts work on a layout without Latin letters, and typing stays as it is", "keys: the keypad types what is on its keys", and run in a real terminal |
+| T338 | matched | Split or delayed escape sequences and terminal replies are never typed as text. | - | tui/stdin-buffer, tui/tui-cell-size-input, tui/terminal-colors, tui/terminal | run in a real terminal: keys, mouse reports and replies in pieces 50 and 100 ms apart, and replies between typed letters |
+| T339 | matched | A lone Escape is recognised after 10 ms, or 100 ms over SSH; `PI_TUI_ESC_TIMEOUT` changes it. | - | tui/terminal, tui/stdin-buffer | serum/terminal_keys_tests "keys: a lone Escape waits 10 ms, 100 ms over SSH, or as long as PI_TUI_ESC_TIMEOUT says", and run in a real terminal |
 | T340 | matched | Hyperlink, image and truecolor support is detected per terminal, including through tmux. | terminal-setup.md:210 | tui/terminal-image, ca/theme-detection | serum/terminal_abilities_tests has Pi's cases. Serum in a real terminal and in tmux with and without links, next to what Pi's code finds for the same variables. Pictures are found out but not drawn yet (T312) |
 | T341 | matched | `PI_HYPERLINKS=1\|0\|auto` or `terminal.hyperlinks` overrides hyperlink detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager | serum/terminal_abilities_tests "abilities: the variables have the say over what is found out", "abilities: the settings have the say over the variables", and run in a real terminal. The setting wins over the variable |
 | T342 | todo | `PI_IMAGE_PROTOCOL=kitty\|iterm2\|none\|auto` or `terminal.images` overrides image detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager | the setting wins over the variable |
 | T343 | matched | `PI_TRUE_COLOR=1\|0\|auto` or `terminal.trueColor` overrides truecolor detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager, ca/resource-loader-theme | serum/terminal_abilities_tests, serum/chat_theme_tests "with true color turned off, a theme only uses the terminal's 256 colors", themes/color_tests "a color finds the same one among 256 as in pi", and run in a real terminal. The setting wins over the variable |
 | T344 | matched | Under GNU screen (`TERM` starts with `screen`) Pi uses 256 colors and no hyperlinks. | terminal-setup.md:210 | tui/terminal-image | serum/terminal_abilities_tests "abilities: GNU screen gets 256 colors and no links", and run with `TERM=screen-256color` |
-| T345 | todo | Pi restores terminal modes on exit, even when the process exits without a clean stop. | terminal-setup.md:226 | tui/exit-restore, tui/tui-alt-screen | not after `kill -9`; docs give a reset sequence |
-| T346 | todo | Losing the terminal or getting SIGTERM/SIGHUP runs session cleanup with a time limit; a lost terminal exits 129. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit | - |
+| T345 | matched | Pi restores terminal modes on exit, even when the process exits without a clean stop. | terminal-setup.md:226 | tui/exit-restore, tui/tui-alt-screen | run in a real terminal: after quitting, SIGTERM, SIGHUP and a crash |
+| T346 | matched | Losing the terminal or getting SIGTERM/SIGHUP runs session cleanup with a time limit; a lost terminal exits 129. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit | run in a real terminal: an extension's `session_shutdown` ends first, one that takes too long is left after 2 seconds, and a closed terminal gives 129 |
 
 ## Program status
 
@@ -466,9 +466,9 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T355 | todo | In tmux 3.5+ with `extended-keys on` and `csi-u`, `Shift+Enter`, `Enter` and `Alt+Enter` are told apart. | tmux.md:5, tmux.md:13, tmux.md:35 | tui/keys | user configuration; restart the tmux server |
-| T356 | todo | In tmux 3.2-3.4 with `extended-keys on`, Pi reads the xterm modifyOtherKeys format. | tmux.md:45 | tui/keys | user configuration |
-| T357 | todo | Inside tmux, Zellij or screen, fullscreen asks only for button-motion mouse reports. | - | tui/tui-alt-screen | - |
+| T355 | matched | In tmux 3.5+ with `extended-keys on` and `csi-u`, `Shift+Enter`, `Enter` and `Alt+Enter` are told apart. | tmux.md:5, tmux.md:13, tmux.md:35 | tui/keys | run in tmux 3.8b with `csi-u` |
+| T356 | matched | In tmux 3.2-3.4 with `extended-keys on`, Pi reads the xterm modifyOtherKeys format. | tmux.md:45 | tui/keys | run in tmux 3.8b with `extended-keys-format xterm`, which is what 3.2 to 3.4 send |
+| T357 | matched | Inside tmux, Zellij or screen, fullscreen asks only for button-motion mouse reports. | - | tui/tui-alt-screen | serum/terminal_keys_tests "keys: tmux, Zellij and screen are told apart from a terminal", and run in a real terminal |
 | T358 | todo | tmux 3.6 can type text such as `c0c/0c0c/0c0c` into the editor at startup; the remedy is upgrading tmux. | tmux.md:57 | - | tmux bug |
 
 ## Termux
