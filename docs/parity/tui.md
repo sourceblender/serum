@@ -437,7 +437,7 @@ See [README.md](README.md) for how to read and update a row.
 | T342 | todo | `PI_IMAGE_PROTOCOL=kitty\|iterm2\|none\|auto` or `terminal.images` overrides image detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager | the setting wins over the variable |
 | T343 | todo | `PI_TRUE_COLOR=1\|0\|auto` or `terminal.trueColor` overrides truecolor detection. | terminal-setup.md:210 | tui/terminal-image, ca/settings-manager, ca/resource-loader-theme | the setting wins over the variable |
 | T344 | todo | Under GNU screen (`TERM` starts with `screen`) Pi uses 256 colors and no hyperlinks. | terminal-setup.md:210 | tui/terminal-image | - |
-| T345 | todo | Pi restores terminal modes on exit, even when the process exits without a clean stop. | terminal-setup.md:226 | tui/exit-restore, tui/tui-alt-screen | not after `kill -9`; docs give a reset sequence. In a macOS PTY, Serum leaves PENDIN set after `/quit` and Esc; Pi restores the exact prior settings. |
+| T345 | todo | Pi restores terminal modes on exit, even when the process exits without a clean stop. | terminal-setup.md:226 | tui/exit-restore, tui/tui-alt-screen | not after `kill -9`; docs give a reset sequence |
 | T346 | todo | Losing the terminal or getting SIGTERM/SIGHUP runs session cleanup with a time limit; a lost terminal exits 129. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit | - |
 
 ## Program status
