@@ -33,6 +33,15 @@ KEYS = {
     "alt+y": (b"first\x15second\x15\x19\x1by\r", "first"),
     "consecutive kills": (b"one two three\x17\x17\x17\x19\r", "one two three"),
     "ctrl+y": (b"abc\x15\x19\r", "abc"),
+    "undo": (b"hello world\x1b[45;5u\r", "hello"),
+    "undo paste": (b"hello\x1b[200~ world\x1b[201~\x1b[45;5u\r", "hello"),
+    "word left": (b"one two\x1bbx\r", "one xtwo"),
+    "word right": (b"one two\x01\x1bfx\r", "onex two"),
+    "ctrl+left": (b"one two\x1b[1;5Dx\r", "one xtwo"),
+    "ctrl+right": (b"one two\x01\x1b[1;5Cx\r", "onex two"),
+    "alt+left": (b"one two\x1b[1;3Dx\r", "one xtwo"),
+    "alt+right": (b"one two\x01\x1b[1;3Cx\r", "onex two"),
+    "backslash enter": (b"one\\\rtwo\r", "one\ntwo"),
     "multiline home": (b"older\x0abcd\x1b[Ha\r", "older\nabcd"),
     "multiline end": (b"older\x0aabc\x01\x1b[Fd\r", "older\nabcd"),
     "multiline ctrl+a": (b"older\x0abcd\x01a\r", "older\nabcd"),
@@ -92,7 +101,8 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
+        matched = {"undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
+                   "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
                    "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
                    "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "consecutive kills", "ctrl+y",
                    "home", "ctrl+a", "end", "ctrl+e", "ctrl+u", "ctrl+k",
