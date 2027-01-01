@@ -171,6 +171,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `modelThinkingLevels` | the same for one model, by `provider/id` | none |
 | `thinkingBudgets.minimal`, `.low`, `.medium`, `.high` | how many tokens a model may think with at that level, if its API takes a number. `high` is also for the levels above it. at least 1024 tokens stay free for the answer | 1024, 2048, 8192 and 16384. Gemini 2.5 has its own |
 | `sessionDir` | where conversations are kept. `--session-dir` and `SERUM_CODING_AGENT_SESSION_DIR` go first | `~/.serum/agent/sessions` |
+| `theme` | the [colors of the chat](#pick-its-colors). `--use-theme` goes first | `system` |
 | `shellPath` | the shell for commands | `/bin/bash` |
 | `shellCommandPrefix` | a line to run before each command, such as `shopt -s expand_aliases` | none |
 | `images.autoResize` | makes large pictures smaller before they're sent | `true` |
@@ -198,6 +199,28 @@ to have another set in every conversation, put it in your settings, below. the f
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
+
+## pick its colors
+
+the chat draws headings, lists, tables, code and formulas, and colors them to go with your terminal: it asks for the terminal's
+own text color, background and palette, and asks again when that turns light or dark. a terminal that doesn't answer gets
+plain colors. the background always stays yours.
+
+if you'd rather pick, put `theme` in `~/.serum/agent/settings.json`:
+
+| `"theme"` | What you get |
+|---|---|
+| `"system"`, or nothing | colors made from your terminal's |
+| `"dark"`, `"light"` | pi's two themes |
+| `"light/dark"` | the first while the terminal is light, the second while it's dark |
+| `"mine"` | your own |
+
+your own is a JSON file in `~/.serum/agent/themes`, written like
+[one of pi's](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/themes.md), and it goes by the `name`
+inside. a [trusted project](#trust-a-project) can bring some in `.serum/themes`, and they win over yours. a file that isn't a
+theme is named when the chat opens, and a theme that isn't there makes it `system`.
+
+`serum chat --use-theme light` is for one time, and nothing is saved.
 
 ## trust a project
 
@@ -847,6 +870,21 @@ made smaller first, and the text then says so.
 
 `queue_update` lists what waits, each time that changes. `clear_queue` takes it all back and gives you the texts. `abort`
 doesn't: what waits goes out with your next prompt.
+
+look at the conversation whenever you like. these are answered at once, also while an answer goes on:
+
+| `type` | what you get |
+| --- | --- |
+| `get_state` | the model, how much it thinks, whether it's busy, the session's file, ID and name, and how many messages there are and wait |
+| `get_messages` | what the model knows of the conversation |
+| `get_entries` | everything in the session's file. with `"since": "<id>"` only what came after that |
+| `get_tree` | the same as a tree, with its branches and labels |
+| `get_fork_messages` | what you said, with the entries to go back to |
+| `get_last_assistant_text` | the last reply |
+| `get_commands` | what can be typed after a slash: commands of extensions, prompt files and skills, and where each is from |
+
+`set_session_name` with a `name` names the session. a `session_info_changed` event says the new name, also when an extension
+chose it.
 
 when something goes wrong in an extension, that's an event of its own, and the conversation goes on:
 

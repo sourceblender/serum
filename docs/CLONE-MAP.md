@@ -1013,8 +1013,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `setModel`, `cycleModel`, `setThinkingLevel` and `cycleThinkingLevel`, and the six RPC commands on top of them. The
   answers are pi's, word for word, but for prices (`1.0` where pi writes `1`). Different on purpose: a level that doesn't
   exist is an error, where pi takes any text and turns thinking off. A command without `modelId` says so, where pi looks for
-  a model called `undefined`. With a gateway and no model, pi opens a conversation without one. Here `get_available_models`
-  and `set_model` work before there is a conversation, and `cycle_model` says that no model was given.
+  a model called `undefined`.
 - 2027-01-01 · `packages/serum/run_key.blood`, `--api-key`: **a key for one run**, from pi's `RuntimeCredentials`. As in pi
   it goes before every other key, is never saved and doesn't choose between providers. Different on purpose: `LITELLM_MODEL`
   counts as a model that was named, and with `--api-base` the key is the gateway's. When the gateway has an address and no
@@ -1025,8 +1024,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
   pi's `cli/args.ts`. In pi they're one command, and here they're three that share their options. As in pi, what you give
   the chat also holds for the next session you open in it, apart from the options that choose or name a session. RPC loads
   extensions once, before it reads the first command, and a file that can't be loaded ends it with exit code 1.
-  - Different: in pi, RPC without a model ends at once. Serum goes on and answers with why, so a program can choose one
-    with `set_model`. Whose the `--api-key` is, the command line says, and a model chosen later doesn't change it.
+  - RPC without a key or a model opens a conversation as in pi: everything that needs no answer works, the model is pi's
+    `unknown`, and only a prompt is refused until `set_model` chose one. Different: with a `--model` that doesn't exist pi
+    ends at once. Serum goes on, says why on stderr and to a prompt, and a program can choose another.
+    Whose the `--api-key` is, the command line says, and a model chosen later doesn't change it.
 - 2027-01-01 · `SaidKeys` in `packages/serum/stored_keys.blood`, a saved key that is a command: **it runs once**, from pi's
   `resolve-config-value.ts`. One in `models.json` still runs for every request, as in pi. Two things are different on
   purpose: pi keeps the key as long as the program runs, and Serum as long as the conversation is open. And pi also
@@ -1335,7 +1336,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
     don't, as no answer goes on yet.
   - Different: `input` handlers don't see a prompt that is refused because the answer is being stopped. In pi they do.
   - Different: a message that isn't text is refused in other words.
-  - Not there yet: `pendingMessageCount`, which comes with `get_state`.
+- 2027-01-01 · `packages/serum/rpc_reads.blood`, **looking at the conversation over RPC** (`get_state`, `get_messages`, `get_entries`,
+  `get_tree`, `get_fork_messages`, `get_last_assistant_text`, `get_commands`, `set_session_name`), from pi's
+  `modes/rpc/rpc-mode.ts` and `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 13 conversations: unsaved and
+  saved, before the first prompt, after an answer, while the model answers, during a tool, with messages that wait, with branches
+  and labels, back at the start, after a refusal, and with names. The answers are the same but for what follows. Like in pi, these
+  and the two queue modes don't wait for an answer that goes on.
+  - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
+  - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
+  - Not there yet: a reply has no `durationMs`. While Serum sums up the conversation, or waits before it asks again, a request is
+    answered when that's over, so `isCompacting` is always `false`. In pi it's answered at once.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the
@@ -1517,3 +1527,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
   Use the header for the field and arrows to avoid covering transcript rows. The initial
   selection depends on the first visible row, which can differ from Pi with a different footer.
+- 2027-01-01 · T148. Serum routes OSC 8 clicks through its existing web launcher, which accepts
+  HTTP and HTTPS only. Pi passes the target to the platform opener. Extension results may
+  contain untrusted text, so a link in them cannot launch a local file or custom protocol.
+- 2027-01-01 · `packages/serum/chat_theme.blood` and `chat_rows.blood`, **Markdown and themes in the chat**, from pi's
+  `modes/interactive/theme/theme-controller.ts`, `getMarkdownTheme` in `theme.ts`, and `components/{assistant-message,user-message,
+  tool-execution}.ts` at `65caf26a5a`. It asks with OSC 10, 11 and 4, and again when the terminal says that it turned light or dark.
+  - Different: pi waits up to 100 ms for the answers before it draws. Serum draws at once in plain colors, and again when they come.
+  - Different: what was drawn stays until its text, the width or the theme changes. A reply that's still coming in is drawn whole
+    each time, where pi draws only its changed blocks.
+  - Not there yet: the theme in `/settings`, `/reload` and changes to a theme file, themes of packages and of the `themes` setting,
+    Mermaid diagrams, `showLinkUrls`, links to files, and theme colors for the editor, the footer, the scrollbar and search.

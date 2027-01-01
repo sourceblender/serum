@@ -107,46 +107,12 @@ fn rpc_turns(session: serum.sessions.Session, options: RunOptions, loaded: serum
     let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
     let input = RpcLines { drawers: loaded.extensions.clone(), place }
     let settings = options.settings.clone() ?? read_settings()
-    let without_model = false
-    let again: Option<RpcRequest> = .None
     try {
         loop {
-            let waiting = std.mem.replace(mut again, .None)
-            let next = if waiting.is_some() { waiting } else { next_rpc_work(mut input, session, mut settings, mut interrupt)? }
-            let .Some(first) = next else { break 0u8 }
-            let now = options.clone()
-            now.settings = .Some(settings.clone())
-            // Without a model there's no conversation yet, and this is how a program chooses one.
-            if without_model {
-                let ask = ModelAsk { model: options.overrides.model.clone(), provider: options.provider.clone() }
-                let config = run_config(options.overrides, ask, false) catch {
-                    NoSuchModel { message } => {
-                        write_out("${rpc_error(first.id, first.command, message)}\n")?
-                        continue
-                    }
-                }
-                if first.command == "get_available_models" {
-                    write_out("${rpc_models(first, config)}\n")?
-                    continue
-                }
-                if first.command == "set_model" {
-                    let wanted = rpc_named_model(first, config) catch {
-                        BadRpc { reply } => {
-                            write_out("$reply\n")?
-                            continue
-                        }
-                    }
-                    now.provider = wanted.model.provider.clone()
-                    now.overrides = LiteLLMConfig { model: wanted.model.id.clone(), ..with_owner(options.overrides, config) }
-                }
-            }
+            let .Some(first) = next_rpc_work(mut input, session, mut settings, mut interrupt)? else { break 0u8 }
+            let now = RunOptions { settings: .Some(settings.clone()), may_lack_model: true, ..options.clone() }
             let talk = open_talk(now, .Some(session.clone()), .Some(loaded.clone())) catch {
                 NoTalk { message, .. } => {
-                    if !without_model && (first.command == "get_available_models" || first.command == "set_model") {
-                        without_model = true
-                        again = .Some(first)
-                        continue
-                    }
                     write_out("${rpc_error(first.id, first.command, message)}\n")?
                     continue
                 }
@@ -235,7 +201,7 @@ fn RpcLines.more(mut r: RpcLines) needs { RpcInput } fails { std.sys.IoError } {
     r.eof = added == 0
 }
 
-/// Serve idle commands until there's one for an open conversation: a prompt that can be sent, or one of `MODEL_COMMANDS`. Reading history never opens a model or MCP server.
+/// Serve idle commands until there's one for an open conversation: a prompt that can be sent, or a request about it. Reading history never opens a model or MCP server.
 fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut settings: Settings, mut interrupt: Interrupt) -> Option<RpcRequest> needs { RpcInput, serum.extensions.Engine, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
     loop {
         let .Some(line) = input.next(mut interrupt)? else { return .None }
@@ -249,6 +215,10 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             write_out("${set_queue_mode(request, mut settings)}\n")?
             continue
         }
+        if RPC_HISTORY.to_vec().contains(request.command) {
+            write_out("${rpc_history(request, session)}\n")?
+            continue
+        }
         if request.command == "abort" {
             write_out("${rpc_response(request.id, "abort", true).text()}\n")?
             continue
@@ -259,12 +229,11 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             write_out("${rpc_export(request, session, input.drawers, input.place)}\n")?
             continue
         }
-        if MODEL_COMMANDS.to_vec().contains(request.command) || RPC_QUEUE.to_vec().contains(request.command) {
+        if MODEL_COMMANDS.to_vec().contains(request.command) || RPC_QUEUE.to_vec().contains(request.command) || RPC_READS.to_vec().contains(request.command) {
             return .Some(request)
         }
         if request.command != "prompt" {
-            let messages = if request.command == "get_messages" { session.context().messages } else { [] }
-            if rpc_reply(request, messages) is .Some(reply) {
+            if rpc_reply(request) is .Some(reply) {
                 write_out("${reply}\n")?
             }
             continue
@@ -446,7 +415,7 @@ fn RpcDesk.take_back(mut d: RpcDesk, mail: view std.sync.Shared<std.sync.Mutex<V
         return
     }
     mail.with_mutex { all => all.clear() }
-    for one in std.mem.take(mut d.typed) { d.work.push(RpcRequest { only_waits: true, ..one.1.clone() }) }
+    for one in std.mem.take(mut d.typed) { d.work.push(RpcRequest { only_waits: !RPC_READS.to_vec().contains(one.1.command), ..one.1.clone() }) }
 }
 
 /// Returns whether there's an answer to stop.
@@ -558,7 +527,9 @@ fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sy
                 }
                 desk.with_mutex { d => d.take_typed(request, mail) }
             } else {
-                desk.with_mutex { d => d.work.push(request.clone()) }
+                desk.with_mutex { d =>
+                    if d.is_answering && RPC_READS.to_vec().contains(request.command) { d.take_typed(request, mail) } else { d.work.push(request.clone()) }
+                }
             }
             let _ = bell.try_send(())
         }
@@ -658,14 +629,14 @@ fn rpc_work(talk: Talk, place: serum.tools.Place, desk: view std.sync.Shared<std
             .Some(rpc_taken(request, t.queue(rpc_typed(request, 0), mut quiet)))
         } else if request.command == "abort" {
             .Some(rpc_response(request.id, "abort", true).text())
-        } else if request.command == "set_steering_mode" || request.command == "set_follow_up_mode" {
-            .Some(set_queue_mode(request, mut t.shortening.settings))
+        } else if RPC_READS.to_vec().contains(request.command) {
+            .Some(t.rpc_read(request, mut quiet))
         } else if MODEL_COMMANDS.to_vec().contains(request.command) {
             .Some(rpc_model_command(mut t, request, mut quiet))
         } else if request.command == "export_html" {
             .Some(rpc_export(request, t.record.session, t.extensions, place))
         } else {
-            rpc_reply(request, if request.command == "get_messages" { t.record.session.context().messages } else { [] })
+            rpc_reply(request)
         }
         if reply is .Some(line) { rpc_tell(gate, line, lost) }
         let _ = quiet.close() catch { std.sys.IoError { .. } => .None }
@@ -696,14 +667,18 @@ fn rpc_answer(mut t: Talk, request: Option<RpcRequest>, desk: view std.sync.Shar
     }
     if request is .Some(asked) {
         let prepared = t.prepare_say(serum.ai.field_text(asked.value, "message") ?? "", mut turn, false, "rpc", said_images(saved_items(asked.value, "images")))
+        // As in pi, what an extension makes of it comes first.
+        let refused: Option<str> = if prepared.starts_run() { t.lacks_model.clone() } else { .None }
+        if refused.is_some() { prepared = PreparedSay.Handled }
         // Nothing follows one that an extension dealt with, unless that asked for something itself.
         let aborts = if prepared.starts_run() || t.record.is_wanted() { [] } else { desk.with_mutex { d => d.settle(mail) } }
-        rpc_tell(gate, rpc_disposed(asked.id, if prepared.starts_run() { "started" } else { "handled" }), lost)
+        rpc_tell(gate, if refused is .Some(why) { rpc_error(asked.id, "prompt", why) } else { rpc_disposed(asked.id, if prepared.starts_run() { "started" } else { "handled" }) }, lost)
         rpc_stopped(aborts, gate, lost)
         provide { Show.Settling(seen, letters, outlet, missed) } { let _ = t.finish_say(prepared, mut turn) }
     } else {
         let all = Answer {}
         provide { Show.Settling(seen, letters, outlet, missed) } { t.run_waiting(mut all, mut turn) }
+        if all.refused is .Some(why) { Show.show(TalkEvent.Trouble { message: why }) }
     }
     let extensions = t.extensions.clone()
     t.record.share(extensions, mut turn)
@@ -733,7 +708,7 @@ fn rpc_typed(request: RpcRequest, ticket: u64) -> Typed {
     let follows = request.command == "follow_up" || serum.ai.field_text(request.value, "streamingBehavior") == .Some("followUp")
     Typed {
         ticket,
-        how: if request.command == "clear_queue" { TypedHow.Clear } else if follows { TypedHow.FollowUp } else { TypedHow.Steer },
+        how: if RPC_READS.to_vec().contains(request.command) { TypedHow.Ask { request: request.clone() } } else if request.command == "clear_queue" { TypedHow.Clear } else if follows { TypedHow.FollowUp } else { TypedHow.Steer },
         said: Said { text: serum.ai.field_text(request.value, "message") ?? "", images: said_images(saved_items(request.value, "images")) },
         from: "rpc",
     }
@@ -741,6 +716,7 @@ fn rpc_typed(request: RpcRequest, ticket: u64) -> Typed {
 
 fn rpc_taken(request: RpcRequest, how: Taken) -> str {
     match how {
+        Taken.Answered { reply } => reply.clone(),
         Taken.Queued => rpc_disposed(request.id, "queued", request.command),
         Taken.Handled => rpc_disposed(request.id, "handled", request.command),
         Taken.Cleared { steering, follow_ups } => {
@@ -788,16 +764,11 @@ fn rpc_request(line: str) -> RpcRequest fails { BadRpc } {
     RpcRequest { command, id, value: request }
 }
 
-fn rpc_reply(request: RpcRequest, messages: Vec<std.json.Value> = []) -> Option<str> {
+fn rpc_reply(request: RpcRequest) -> Option<str> {
     let command = request.command
     let id = request.id
     match command {
         "extension_ui_response" => .None,
-        "get_messages" => {
-            let reply = rpc_response(id, command, true)
-            reply.set("data", json_object([field("messages", json_array(messages.map({ message => message.encode() })))]))
-            .Some(reply.text())
-        }
         _ => .Some(rpc_error(id, command, "Unknown command: ${command}")),
     }
 }
