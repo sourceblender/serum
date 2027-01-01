@@ -165,7 +165,7 @@ See [README.md](README.md) for how to read and update a row.
 | T140 | todo | While an overlay, open autocomplete or a scrollable list has focus, scroll and prompt-jump keys go to it instead of the transcript; search keys keep working. | keybindings.md:47 | tui/tui-alt-screen, ca/mcp-manager-view | Autocomplete takes page keys and defers transcript jumps in `transcript_prompts_tests.blood`. Search routing still pending. |
 | T141 | todo | Fullscreen is the default screen mode; `tuiMode` "regular" (or `--tui-mode regular`) uses the terminal's own scrollback. | windows.md:100 | ca/settings-manager, ca/interactive-tui, ca/args | unsupported values fall back to fullscreen |
 | T142 | todo | The screen mode can be switched while Pi runs without losing content or focus. | - | ca/interactive-tui | - |
-| T143 | todo | The transcript scrolls while the editor and footer stay fixed; it follows new output only while at the end. | - | tui/tui-alt-screen, tui/layout | README: packages/tui/README.md Rendering modes |
+| T143 | matched | The transcript scrolls while the editor and footer stay fixed; it follows new output only while at the end. | - | tui/tui-alt-screen, tui/layout | `transcript_anchor_tests.blood` mirrors Pi layout reflow and temporary fit. `terminal_chat.blood` tests manual scroll and following output. |
 | T144 | todo | The wheel scrolls the view under the pointer; Alt moves five times as far. | tui.md:58 | tui/tui-alt-screen | factor 5 from source |
 | T145 | todo | Automatic wheel speed moves one line per event on local macOS and up to six on fast spins elsewhere; a fixed line count can be set. | - | tui/wheel-scroll, tui/tui-alt-screen | - |
 | T146 | todo | Dragging selects text, double-click a word, triple-click a line, and holding a drag at the edge scrolls. | tui.md:58 | tui/tui-alt-screen, tui/mouse-components | snaps to whole CJK and emoji characters |
@@ -177,7 +177,7 @@ See [README.md](README.md) for how to read and update a row.
 | T152 | todo | A scrollbar can be auto-hidden, always shown or hidden; it can be dragged and its track clicked. | - | tui/tui-alt-screen, tui/layout, ca/chat-viewport | - |
 | T153 | todo | While scrolled up, a clickable "Jump to latest message" label shows with its shortcut. | - | tui/tui-alt-screen, ca/interactive-tui | - |
 | T154 | todo | Transcript search finds text across wrapped rows, shows a match count, highlights matches and has clickable arrows. | - | tui/tui-alt-screen | - |
-| T155 | todo | Resizing keeps the message at the top of the view in place. | - | tui/layout | - |
+| T155 | matched | Resizing keeps the message at the top of the view in place. | - | tui/layout | `transcript_anchor_tests.blood` mirrors Pi layout reflow and temporary fit. `terminal_chat.blood` tests manual scroll and following output. |
 | T156 | todo | Leaving fullscreen prints the full transcript to the normal screen, or only a resume hint, by setting. | - | tui/tui-alt-screen, ca/interactive-tui | - |
 | T157 | todo | Right-click pastes clipboard text on Windows, except in terminals that already paste on right-click. | - | tui/tui-alt-screen, ca/interactive-tui | Windows only; VS Code and Tabby excluded |
 
