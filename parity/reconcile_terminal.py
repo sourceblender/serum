@@ -47,6 +47,12 @@ KEYS = {
     "alt+left": (b"one two\x1b[1;3Dx\r", "one xtwo"),
     "alt+right": (b"one two\x01\x1b[1;3Cx\r", "onex two"),
     "backslash enter": (b"one\\\rtwo\r", "one\ntwo"),
+    "typed folder": ((b"fix src/", b"\r"), "fix src/"),
+    "typed dot": ((b"what is in .", b"\r"), "what is in ."),
+    "tab folder": ((b"see ~/sr", b"\t\r"), "see ~/src/"),
+    "exact command": ((b"/plan", b"\r"), "Exact plan.\n"),
+    "backspace command": ((b"/plan-", b"\x7f\r"), "Exact plan.\n"),
+    "later slash": ((b"first\n/pla", b"\r"), "first\n/pla"),
     "tab file": ((b"read ./sample-no", b"\t\r"), "read ./sample-note.txt"),
     "at file": ((b"read @two", b"\t\r"), 'read "two words.txt"'),
     "undo completion": ((b"read ./sample-no", b"\t\x1b[45;5u\r"), "read ./sample-no"),
@@ -98,10 +104,15 @@ def exercise(kind, binary, output):
         root = Path(path)
         (root / "two words.txt").write_text("fixture")
         (root / "sample-note.txt").write_text("fixture")
+        (root / "src").mkdir()
+        (root / "src" / "file.txt").touch()
+        (root / ".hidden").touch()
         agent = root / "agent"
         agent.mkdir()
         (agent / "prompts").mkdir()
         (agent / "prompts" / "hello-template.md").write_text("Say the fixture greeting.\n")
+        (agent / "prompts" / "plan-all.md").write_text("All plans.\n")
+        (agent / "prompts" / "plan.md").write_text("Exact plan.\n")
         (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
             "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "api": "openai-completions", "apiKey": "fixture-only",
             "models": [{"id": "fixture-model", "contextWindow": 128000, "maxTokens": 8192}]}}}))
@@ -111,7 +122,8 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"tab file", "at file", "undo completion", "undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
+        matched = {"typed folder", "typed dot", "tab folder", "exact command", "backspace command", "later slash",
+                   "tab file", "at file", "undo completion", "undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
                    "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
                    "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
                    "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "boundary kill", "consecutive kills", "ctrl+y",
