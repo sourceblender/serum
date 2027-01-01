@@ -49,6 +49,8 @@ struct ChatScreen {
     transcript: ChatTranscript = ChatTranscript {},
     model_name: str = "",
     tree: Option<TreeScreen> = .None,
+    resume: Option<ResumeScreen> = .None,
+    next_session: Option<str> = .None,
     editing: bool = false,
     notice: str = "",
     prompt: tui.TextInputState = tui.TextInputState.multiline(),
@@ -75,6 +77,14 @@ fn append_chat_lines(mut lines: Vec<str>, text: str, width: u64) {
 }
 
 fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
+    if screen.editing && screen.resume.is_some() {
+        let panel = std.mem.replace(mut screen.resume, .None)
+        if move panel is .Some(resume) {
+            draw_resume(mut resume, screen.notice, mut view)
+            screen.resume = .Some(move resume)
+        }
+        return
+    }
     if screen.editing && screen.tree.is_some() {
         let panel = std.mem.replace(mut screen.tree, .None)
         if move panel is .Some(tree) {
@@ -306,6 +316,32 @@ fn tree_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], pro
     .Redraw
 }
 
+fn open_resume(mut screen: ChatScreen, folders: serum.sessions.Folders, typed: str) needs { std.sys.Fs } {
+    let search = if typed == "/resume" { "" } else { typed[7..typed.len()].trim() }
+    let sessions = serum.sessions.list_sessions(folders)
+    if sessions.is_empty() {
+        screen.notice = "No saved conversations in this folder"
+        return
+    }
+    screen.resume = .Some(resume_screen(sessions, search))
+    screen.prompt.clear()
+    screen.notice = ""
+}
+
+fn resume_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8]) -> tui.Action {
+    let panel = std.mem.replace(mut screen.resume, .None)
+    let .Some(resume) = move panel else { return .None }
+    match edit_resume(mut resume, event, input) {
+        .Close => screen.notice = "",
+        .Select(path) => {
+            screen.next_session = .Some(path)
+            return .Quit
+        },
+        .Stay => screen.resume = .Some(move resume),
+    }
+    .Redraw
+}
+
 /// Submit and backslash-newline behavior adapted from pi-blood's editor.blood at 29ad5c4.
 fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action needs { std.sys.Clock } {
     if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
@@ -515,7 +551,21 @@ fn model_from_choices(choices: Vec<RunModel>, name: str) -> RunModel fails { NoS
     fail NoSuchModel { message: "Model \"${name}\" is not listed. Use its full provider/id from serum --list-models." }
 }
 
+struct ChatFinished {
+    code: u8,
+    resume: Option<str> = .None,
+}
+
 pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
+    let next = args.clone()
+    loop {
+        let finished = chat_once(next)?
+        let .Some(path) = finished.resume else { return finished.code }
+        next = ChatArgs { prompt: "", continue_last: false, session: .Some(path), no_session: false, ..next.clone() }
+    }
+}
+
+fn chat_once(args: ChatArgs) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
     let talk = open_talk(RunOptions {
         overrides: LiteLLMConfig { allow_http: args.allow_http, allow_private_ips: args.allow_private },
         session: SessionAsk { continue_last: args.continue_last, open: args.session.clone(), unsaved: args.no_session },
@@ -523,15 +573,16 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
     }) catch {
         NoTalk { message, code } => {
             std.sys.Stdio.eprintln(message)
-            return code
+            return ChatFinished { code }
         },
         error => fail error,
     }
+    let folders = serum.sessions.Folders { cwd: talk.place.cwd.clone(), agent: agent_dir() ?? "", custom: talk.record.session.folder.clone() }
     let display = tui.RunConfig { title: "Serum" }
     let runtime = tui.Runtime.new<ChatEvent>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), display)
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
-    if !wake.is_open() { return 1 }
+    if !wake.is_open() { return ChatFinished { code: 1 } }
     let choices = std.sync.Shared.new_mutex<Vec<RunModel>>([])
     let source_config = talk.base_config.clone()
     let inbox = std.sync.Channel.unbounded<ChatEvent>()
@@ -557,8 +608,12 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
         }
         let watched = ready.recv() catch { std.sync.ChannelClosed => false }
         if watched && !args.prompt.is_empty() {
-            if args.prompt.starts_with("/model ") { refresh_chat_models(source_config, choices) }
-            submit_chat(mut state, args.prompt, prompt_sink, active)
+            if args.prompt == "/resume" || args.prompt.starts_with("/resume ") {
+                open_resume(mut state, folders, args.prompt)
+            } else {
+                if args.prompt.starts_with("/model ") { refresh_chat_models(source_config, choices) }
+                submit_chat(mut state, args.prompt, prompt_sink, active)
+            }
         }
         let worker = fork {
             if watched {
@@ -583,12 +638,20 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
             { mut screen, mut view => draw_chat(mut screen, mut view) },
             { mut screen, move event => show_tree_event(mut screen, move event, active) },
             { mut screen, event, input =>
+                if screen.editing && screen.resume.is_some() {
+                    return resume_chat_key(mut screen, event, input)
+                }
                 if screen.editing && screen.tree.is_some() {
                     return tree_chat_key(mut screen, event, input, prompt_sink, active)
                 }
                 let scroll = chat_key(mut screen, event)
                 if scroll is .Redraw { return scroll }
                 if screen.editing {
+                    if (screen.prompt.text().trim() == "/resume" || screen.prompt.text().trim().starts_with("/resume "))
+                        && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
+                        open_resume(mut screen, folders, screen.prompt.text().trim())
+                        return tui.Action.Redraw
+                    }
                     if screen.prompt.text().trim().starts_with("/model ")
                         && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
                         refresh_chat_models(source_config, choices)
@@ -623,7 +686,7 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
     std.sync.Channel.release(move prompts)
     std.sync.Sink.release(move ready_sink)
     std.sync.Channel.release(move ready)
-    status
+    ChatFinished { code: status, resume: state.next_session.clone() }
 }
 
 test "terminal transcript follows the last line, keeps its status, and scrolls back" {
