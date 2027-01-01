@@ -101,13 +101,27 @@ Start a prompt with `!` to run a shell command yourself, like `!git status`. The
 and its output with your next prompt. With `!!` it doesn't. Esc or Ctrl+C stops the command, and Ctrl+O shows
 all of a long output.
 
-Sessions are saved by default. When you leave, Serum prints the command that brings this one back.
+Sessions are saved by default. When you leave, the conversation stays in your terminal, with the command that brings it back.
+With `"fullscreenExitOutput": "resume-hint"` in your settings only the command is printed.
 Use `serum -c` to resume the latest session in this folder, `serum -r` to pick one from a list, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
 Send `/resume` to search this folder's saved conversations. Use the arrow keys
 to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
+
+In that list, and in the one of `serum -r`:
+
+| Key | What it does |
+|---|---|
+| `Tab` | switch between this folder's sessions and those of every folder |
+| `Ctrl+S` | sort by thread, by time, or by best match |
+| `Ctrl+N` | show only sessions with a name |
+| `Ctrl+P` | show where each session is saved |
+| `Ctrl+R` | rename the session (only in `/resume`) |
+| `Ctrl+D` | delete the session, after a yes. It goes to the trash if you have a `trash` command |
+
+Type words to search, `"a phrase"` for exactly that, or `re:` and a regular expression.
 
 `/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
 system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
