@@ -9,9 +9,9 @@ const RUNTIME: str = r##"(function (send) {
 	const handlers = new Map();
 	// Path to the commands of that extension, by name.
 	const commands = new Map();
-	// The running command, or what hears of a summary: the number of its call, and the commands it sent, which run beside
-	// it. `null` while none runs.
-	let running = null;
+	// The running commands, and what hears of a summary: each with the call it belongs to, and the commands it sent, which
+	// run beside it.
+	const running = new Set();
 	// Whether Serum answers a prompt or sums up, and the prompts of extensions that wait until it takes them. Those in
 	// `heard` were told to handlers, and aren't in the conversation yet.
 	let active = false;
@@ -26,6 +26,8 @@ const RUNTIME: str = r##"(function (send) {
 	const words = (content) => typeof content === "string" ? content : (content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
 	// The calls that Serum gave up on and that may still wake up, by number, with a name for each.
 	const stuck = new Map();
+	// Another command may still come while one runs, and wake it.
+	let more = false;
 	// What the host says about the session.
 	let facts = {}, settings = "{}";
 	// What extensions tell each other, by channel.
@@ -877,12 +879,13 @@ const RUNTIME: str = r##"(function (send) {
 			];
 		},
 		sendUserMessage(content, options) {
-			if (!running && !active && !settling) throw new Error("Serum can only use `pi.sendUserMessage` in a command or during a run so far");
+			if (running.size === 0 && !active && !settling) throw new Error("Serum can only use `pi.sendUserMessage` in a command or during a run so far");
 			const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
 			if (parts.some((part) => part.type !== "text")) throw new Error("Serum can't send images from an extension yet");
 			const text = parts.map((part) => part.text).join("\n"), expand = !!options?.expandPromptTemplates, how = options?.deliverAs;
 			// As in pi it runs at once, whatever else goes on.
-			if (expand && running && command_of(text).found) return void running.beside.push(perform(running, command_of(text)));
+			const own = [...running].at(-1);
+			if (expand && own && command_of(text).found) return void own.beside.push(perform(own, command_of(text)));
 			if (active) {
 				if (expand) throw new Error("Serum can't expand a prompt during a run yet");
 				return void queue(text, how);
@@ -1405,11 +1408,11 @@ const RUNTIME: str = r##"(function (send) {
 			post("trouble", `Extension error (command:${name}): Serum can't run it, because ${one} never finished`);
 			return post("done", true);
 		}
-		const own = running = { id: post.id, post, beside: [] };
+		const own = { id: post.id, post, beside: [] };
+		running.add(own);
 		await perform(own, { name, args, found });
 		for (const one of own.beside) await one;
-		// Serum may have given up on this one, and another may be running.
-		if (running === own) running = null;
+		running.delete(own);
 		post("done", true);
 	};
 	// Runs a command in the call `own`.
@@ -1423,7 +1426,7 @@ const RUNTIME: str = r##"(function (send) {
 			if (basis.options) basis.options.model = modelNow(basis.options.model);
 			return basis.options;
 		}, async navigateTree(id, options) {
-			if (running !== own) throw new Error("Serum can only use `ctx.navigateTree` until the command is over");
+			if (!running.has(own)) throw new Error("Serum can only use `ctx.navigateTree` until the command is over");
 			if (active || asked) throw new Error("Wait for the current response to finish before navigating the session tree.");
 			if (moves.size > 0 || shortenings.size > 0) throw new Error("Wait for the current compaction or tree navigation to finish before navigating the session tree.");
 			const { summarize, customInstructions, replaceInstructions, label } = options ?? {};
@@ -1440,7 +1443,8 @@ const RUNTIME: str = r##"(function (send) {
 	const shortened = async (post, id, result, error) => {
 		const { options, path } = shortenings.get(id);
 		shortenings.delete(id);
-		const own = running ? undefined : running = { id: post.id, post, beside: [] };
+		const own = { id: post.id, post, beside: [] };
+		running.add(own);
 		const tell = (heard) => { heard?.catch?.((wrong) => complain(wrong, path)); };
 		try {
 			if (!result) throw new Error(error);
@@ -1449,8 +1453,8 @@ const RUNTIME: str = r##"(function (send) {
 			try { tell(options?.onError?.(wrong instanceof Error ? wrong : new Error(String(wrong)))); }
 			catch (worse) { complain(worse, path); }
 		}
-		for (const one of own?.beside ?? []) await one;
-		if (own && running === own) running = null;
+		for (const one of own.beside) await one;
+		running.delete(own);
 		post("done", null);
 	};
 	// The conversation is where the one with the number `id` wanted it, or an extension or the user didn't let it, or `error`
@@ -1512,7 +1516,7 @@ const RUNTIME: str = r##"(function (send) {
 				if (message[0] === "done" || message[0] === "failed") { calls.delete(id); return; }
 			}
 			// Serum does these beside a command. Anything else that waited for them would wait for ever.
-			const alive = waiting.size > 0 || running && (active || wants !== rested) || [...timers.values()].some((entry) => !entry.idle);
+			const alive = waiting.size > 0 || running.size > 0 && (more || active || wants !== rested) || [...timers.values()].some((entry) => !entry.idle);
 			// Whoever listens for the end of this call still hears that.
 			const { signal } = calls.get(id).controller, listens = !signal.aborted && (signal.heard.size > 0 || !!signal.onabort);
 			say("wait", quiet ?? 1000, quiet === 0 || alive, listens);
@@ -1528,7 +1532,7 @@ const RUNTIME: str = r##"(function (send) {
 			const call = calls.get(id);
 			calls.delete(id);
 			if (call && !call.over) stuck.set(id, call.name);
-			if (running?.id === id) running = null;
+			for (const own of running) if (own.id === id) running.delete(own);
 		},
 		// The tool call `id` is over, and nobody waits any more for what runs below it.
 		leave(id) {
@@ -1539,6 +1543,7 @@ const RUNTIME: str = r##"(function (send) {
 				call.said.push(["failed", "Operation aborted"]);
 			}
 		},
+		more(come) { more = come; },
 		settings(text) { settings = text; },
 		// What Serum has now: `entries` come after the first `from`. Those it has `taken` are no longer our own.
 		history(about, from, entries, leaf, taken) {
@@ -1638,6 +1643,7 @@ const RUNTIME: str = r##"(function (send) {
 		},
 		// Says whether extensions have the tool `name`.
 		has(name) { say("has", tools.has(name)); },
+		knows(text) { say("knows", !!command_of(text).found); },
 		// The tools an extension chose since the last time, and all of theirs when there are new ones.
 		chosen() {
 			if (loadout.changed) say("chosen", loadout.active, news());

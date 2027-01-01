@@ -131,6 +131,8 @@ struct ChatScreen {
     history: serum.tui.PromptHistory = serum.tui.PromptHistory.new(),
     preferences: EditorSettings = EditorSettings {},
     bindings: EditorBindings = EditorBindings.parse("", "{}"),
+    pastes: Vec<str> = [],
+    markers: Vec<serum.tui.PromptMarker> = [],
     jump: Option<JumpDirection> = .None,
     backspaces: Vec<bool> = [],
     provider: serum.completion.Provider = serum.completion.Provider {},
@@ -140,9 +142,10 @@ struct ChatScreen {
     last_editor_interrupt: Option<u64> = .None,
     lines_back: u64 = 0,
     page_rows: u64 = 1,
+    prompt_scroll: u64 = 0,
     editor_page: u64 = 5,
     editor_width: u64 = 80,
-    page_column: Option<u64> = .None,
+    preferred_column: Option<u64> = .None,
     available_back: u64 = 0,
     expand_scripts: bool = false,
     now_ns: u64 = 0,
@@ -347,7 +350,11 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     screen.editor_page = std.num.max<u64>(5, rows * 3 / 10)
     let inset = std.num.max<u64>(1, screen.preferences.padding * 2)
     screen.editor_width = if cols > inset { cols - inset } else { 1 }
-    let reserved = if screen.editing { 7u64 } else { 4u64 }
+    let prompt_starts = prompt_rows(screen.prompt.text(), screen.editor_width)
+    let fixed = if screen.extras.statuses.is_empty() { 6u64 } else { 7u64 }
+    let capacity = if rows > fixed { std.num.min(screen.editor_page, rows - fixed) } else { 1u64 }
+    let shown = std.num.min(prompt_starts.len(), capacity)
+    let reserved = if screen.editing { 6u64 + shown } else { 4u64 }
     let menu_rows = if screen.editing && question.is_none() && rows > reserved { std.num.min<u64>(screen.preferences.menu_limit, std.num.min(rows - reserved, screen.menu.items.len())) } else { 0u64 }
     let reserved = reserved + menu_rows
     let reserved = if screen.extras.statuses.is_empty() { reserved } else { reserved + 1 }
@@ -462,7 +469,9 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     screen.lines_back = std.num.min<u64>(screen.lines_back, available_back)
     let end = lines.len() - screen.lines_back
     let first = if end > height { end - height } else { 0u64 }
-    view.col(tui.Box { padding: .all(1) }) { mut body =>
+    view.col(tui.Box { padding: tui.Insets { top: 1, bottom: 1 } }) { mut body =>
+        let margins = tui.Box { padding: tui.Insets { left: 1, right: 1 } }
+        let content = body.open_col(margins)
         body.text_untrusted(if screen.model_name.is_empty() { "Serum" } else { "Serum · ${screen.model_name}" })
         if question.is_none() {
             for at in first..end {
@@ -521,10 +530,12 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                     body.text_untrusted("$mark${item.label} ${item.about}")
                 }
             }
-            let pad = std.num.min<u64>(screen.preferences.padding, (width - 1) / 2)
-            screen.prompt.sync_scroll((width - 2 * pad).to_u16(), 3)
-            tui.text_input_themed(mut body, "prompt", mut screen.prompt, "Type a prompt", tui.TextInputOptions { padding: tui.Insets { left: pad.to_u8(), right: pad.to_u8() }, height: .Fixed(3) })
         }
+        body.end(move content)
+        if screen.editing && question.is_none() {
+            screen.draw_prompt(mut body, std.num.max<u64>(1, cols), prompt_starts, shown)
+        }
+        let footer = body.open_col(margins)
         for line in below {
             body.text_untrusted(line)
         }
@@ -542,6 +553,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         if !screen.extras.statuses.is_empty() {
             body.text(screen.extras.status_line(width), .{ dim: true })
         }
+        body.end(move footer)
     }
 }
 
@@ -569,6 +581,8 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
         if !tree && !scope {
             screen.stop_edit()
             screen.undo = PromptUndo {}
+            screen.markers.clear()
+            screen.pastes.clear()
             let built_in = ["/compact", "/export"].to_vec().any { name => text == name || text.starts_with("$name ") }
             if !model && !about && !account && !built_in { screen.history.record(text) }
             screen.prompt.clear()
@@ -728,7 +742,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.Asked(question) => screen.questions.ask(question),
         ChatEvent.Withdrawn(id) => screen.questions.withdraw(id),
-        ChatEvent.Extras(.PromptText(text)) => { screen.snapshot(); screen.stop_edit(); screen.prompt.set_text(text) },
+        ChatEvent.Extras(.PromptText(text)) => { screen.snapshot(); screen.stop_edit(); screen.markers.clear(); screen.prompt.set_text(text) },
         ChatEvent.Extras(.Pasted(text)) => screen.paste_prompt(text),
         ChatEvent.Extras(.Quit) => screen.quits = true,
         ChatEvent.Extras(.Redraw(_)) => screen.render_dirty = true,
@@ -848,6 +862,7 @@ fn open_resume(mut screen: ChatScreen, folders: serum.sessions.Folders, typed: s
         return
     }
     screen.stop_edit()
+    screen.markers.clear()
     screen.resume = .Some(resume_screen(sessions, search))
     screen.prompt.clear()
     screen.notice = ""
@@ -890,6 +905,7 @@ fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], promp
         screen.last_editor_interrupt = .Some(now)
         if !screen.prompt.is_empty() { screen.snapshot() }
         screen.stop_edit()
+        screen.markers.clear()
         screen.prompt = tui.TextInputState.multiline()
         return .Redraw
     }
@@ -898,7 +914,7 @@ fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], promp
             match screen.prompt_key(tui.KeyEvent { code, mods, kind }) {
                 .Cancel => return .Quit,
                 .Submit => {
-                    let draft = screen.prompt.text()
+                    let draft = screen.expanded_prompt()
                     let prompt = draft.trim().clone()
                     if prompt == "/quit" { return .Quit }
                     if !prompt.is_empty() {
@@ -1446,9 +1462,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 }
                 let event = event
                 if screen.editing && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
-                    if screen.jump_key(event, legacy_del) { screen.page_column = .None; return tui.Action.Redraw }
+                    if screen.jump_key(event, legacy_del) { screen.preferred_column = .None; return tui.Action.Redraw }
                     if screen.page_key(event) { return tui.Action.Redraw }
-                    screen.page_column = .None
                     if !screen.menu.items.is_empty() && screen.bindings.matches("tui.select.confirm", event) {
                         let submit = screen.menu.slash && screen.bindings.matches("tui.input.submit", event)
                         screen.accept_completion()

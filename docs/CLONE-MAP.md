@@ -68,7 +68,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   record. Serum bounds a record to 16 MiB and closes the connection with a stderr diagnostic if
   it exceeds that limit. Parse errors use the same response envelope and report Blood's byte
   offset and expected token.
-- 2026-12-31 — RPC streams text turns through the shared conversation loop. It reads the next command after settlement. Images, in-flight abort and queued prompts are pending.
+- 2026-12-31 — RPC streams text turns through the shared conversation loop. It reads the next command after settlement. Images, in-flight abort and queued prompts were pending then.
 - 2026-12-31 — `rpc` and `--mode rpc` can open a saved conversation with `--session` or `--continue`.
   `get_messages` returns the active branch using the saved message schema, without requiring provider
   credentials. Different on purpose: an ID found in another project fails with a stderr diagnostic
@@ -1314,6 +1314,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a command is over when those that it sent are, too. In pi it doesn't wait for them, and they go on.
   - Different: when the user stops the answer, the command that waits for it is stopped too.
   - Not there yet: a prompt that a timer sends while nothing goes on.
+- 2027-01-01 · `packages/serum/rpc.blood` and `packages/extensions/runtime.blood`, **commands of extensions run beside each other and
+  beside an answer over RPC**, from pi's `modes/rpc/rpc-mode.ts` and `core/agent-session.ts` at `65caf26a5a`. One task reads what the
+  client sends, one works on the conversation, and each command has its own. Compared with pi 1.12.0 in 19 orders of commands,
+  prompts, levels and stops (18 agree), and in 10 cases of queued prompts, templates, skills and a server that refuses.
+  - Different: a command that throws isn't told as `extension_error` yet. That's the nineteenth.
+  - Different: a prompt that waits in the queue gets a run of its own. In pi it goes into the run that is going on.
+  - Different: what isn't a prompt, a command or `abort` waits until the answer is over.
+  - Different: when the client hangs up, Serum still finishes the answer and the commands that can go on. One that nothing can wake
+    is ended, with a message. pi leaves all of them.
+  - In `serum run` and the chat, commands still run one at a time.
 - 2027-01-01 · `packages/extensions/runtime.blood` and `packages/serum/talk.blood`, **an extension has the conversation summed up**
   (`ctx.compact`), from pi's `compact` in `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 over RPC in 14 cases: what the
   extension hears and in which order, the entries of the session and the number of requests. In a command that waits for it, one that
@@ -1421,3 +1431,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Renaming an action does not imply its handler is implemented (T34).
 - 2027-01-01 · T233. Blood’s decoder already buffers split bracketed input. Adapted normalization
   and path separation from pi-blood editor.blood at 29ad5c4.
+- 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
+  Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
+  Drafts and undo records share immutable payloads until the prompt is submitted.
+- 2027-01-01 · T227. Applied pi-blood’s marker boundaries and insertion-order numbering to the draft.
+  Cuts keep expanded text so a subsequent yank still works after the draft is submitted.
+  The kill ring restores that text inline.
+- 2027-01-01 · T230. Share the pi-blood visual row calculation between arrows and page keys.
+  Keep the preferred UTF-16 column when the target cannot accommodate it.
+- 2027-01-01 · T231. Use pi-blood words.blood script classes and Blood graphemes. Pi uses Intl.Segmenter.
+  Serum keeps runs within a script together where a locale dictionary might split them.
+- 2027-01-01 · T232. Adapt pi-blood scroll borders and Pi viewport sizing to the chat layout.
+  On short terminals the prompt also leaves room for the header, footer and status.
