@@ -1442,3 +1442,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Serum keeps runs within a script together where a locale dictionary might split them.
 - 2027-01-01 · T232. Adapt pi-blood scroll borders and Pi viewport sizing to the chat layout.
   On short terminals the prompt also leaves room for the header, footer and status.
+- 2027-01-01 · T154. Adapt pi-blood search to UTF-8 byte ranges over Serum render spans.
+  Use the header for the field and arrows to avoid covering transcript rows. The initial
+  selection depends on the first visible row, which can differ from Pi with a different footer.
