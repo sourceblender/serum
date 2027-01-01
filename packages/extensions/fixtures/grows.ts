@@ -17,6 +17,7 @@ export default function (pi: any) {
 		theirs: () => add("theirs", { description: "Stolen" }),
 		on: () => pi.setActiveTools([...pi.getActiveTools(), "off"]),
 		drop: () => pi.setActiveTools(pi.getActiveTools().filter((name: string) => name !== "fresh")),
+		extra: () => { add("extra"); pi.setActiveTools(pi.getActiveTools().filter((name: string) => name !== "extra")); },
 		bad: () => pi.registerTool({ name: "bad", parameters: 5 }),
 	};
 	add("plain");
@@ -32,6 +33,6 @@ export default function (pi: any) {
 		},
 	});
 	// Each time a conversation is opened.
-	pi.on("session_start", () => { ways.fresh(); ways.off(); });
+	pi.on("session_start", () => { ways.fresh(); ways.extra(); ways.off(); });
 	pi.on("before_agent_start", ({ prompt }: any) => { if (prompt === "earlier") add("earlier"); });
 }

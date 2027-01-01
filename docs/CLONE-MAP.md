@@ -809,7 +809,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     Both say so at the start, in other words.
 - 2027-01-01 — **tools that come late** (`packages/extensions/runtime.blood`, `packages/serum/tool_switch.blood`; pi
   `_refreshToolRegistry` and `_restoreToolsFromTranscript` in `core/agent-session.ts`): `pi.registerTool` after loading,
-  from a handler, a command or a tool. 22 conversations of three prompts were compared with pi 1.12.0. Different:
+  from a handler, a command or a tool. 23 conversations of three prompts were compared with pi 1.12.0. Different:
   - A tool that is registered again brings its new `promptSnippet` and `promptGuidelines` into the prompt at once. In pi
     the old ones stay until the next prompt.
   - One that a timer registers needs a call to an extension that still runs, as timers only run then.
