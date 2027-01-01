@@ -1,0 +1,156 @@
+/// Tests for how the lists of `/login` and `/logout` say where each provider stands (pi `test/oauth-selector.test.ts`,
+/// `test/model-registry.test.ts` and `suite/regressions/12164-stored-command-key-auth-status.test.ts`).
+namespace serum
+
+fn row_said(state: LoginState, by_account: bool, is_plan: bool = false) -> (str, StateTone) {
+    let row = state_row("", state, by_account, is_plan)
+    (row.state.clone(), row.tone)
+}
+
+fn ready_from(from: str, is_account: bool = false) -> LoginState {
+    .Ready { is_account, from: from.clone() }
+}
+
+test "a row says how its way in stands" {
+    let cases: Vec<((str, StateTone), (str, StateTone))> = [
+        (row_said(.Missing, false), (" • not configured", .Quiet)),
+        (row_said(.Missing, true), (" • not configured", .Quiet)),
+        (row_said(.Unresolved, false), (" • stored key did not resolve", .Bad)),
+        (row_said(ready_from("stored"), false), (" ✓ stored", .Good)),
+        (row_said(ready_from(""), false), (" ✓ configured", .Good)),
+        (row_said(ready_from("OPENAI_API_KEY"), false), (" ✓ env: OPENAI_API_KEY", .Good)),
+        (row_said(ready_from("A_KEY, B_2"), false), (" ✓ env: A_KEY, B_2", .Good)),
+        // What is there is for the other way in.
+        (row_said(ready_from("stored", true), false, true), (" • subscription configured", .Odd)),
+        (row_said(ready_from("stored", true), false), (" • account configured", .Odd)),
+        (row_said(ready_from("GROQ_API_KEY"), true, true), (" • API key configured", .Odd)),
+    ]
+    for (said, want) in cases { assert said == want }
+    for other in ["AWS access keys", "models.json key", "2A", "A,B", "A, ", "a_KEY"] {
+        assert row_said(ready_from(other), false) == (" ✓ $other", StateTone.Good)
+    }
+}
+
+const STATES_AUTH: str = r#"{
+  "groq":{"type":"api_key","key":"sk"},
+  "mistral":{"type":"api_key","key":"$NOT_THERE"},
+  "cerebras":{"type":"api_key","key":"$HERE"},
+  "xai":{"type":"api_key","key":"!echo xai >> \"$HOME/runs\"; echo sk-cmd"},
+  "deepseek":{"type":"api_key","key":"!echo deepseek >> \"$HOME/runs\"; exit 1"},
+  "together":{"type":"api_key","key":"!true"},
+  "openrouter":{"type":"oauth","access":"sk-or","refresh":"","expires":9007199254740991},
+  "fireworks":{"type":"sock"}
+}"#
+
+const STATES_MODELS: str = r#"{"providers":{
+  "plain":{"baseUrl":"https://a.test/v1","api":"openai-completions","apiKey":"sk-here","models":[{"id":"m"}]},
+  "typed":{"baseUrl":"https://a.test/v1","api":"openai-completions","apiKey":"!exit 1","models":[{"id":"m"}]},
+  "named":{"baseUrl":"https://a.test/v1","api":"openai-completions","apiKey":"${HERE}-$ALSO-$HERE","models":[{"id":"m"}]},
+  "gone":{"baseUrl":"https://a.test/v1","api":"openai-completions","apiKey":"$HERE-$NOT_THERE","models":[{"id":"m"}]},
+  "groq":{"apiKey":"sk-under"},
+  "openai":{"apiKey":"sk-over"}
+}}"#
+
+/// How `ids` stand in `home`, one to a line. Commands are run for `asked`, and `said` keeps their keys.
+fn standing_in(home: str, vars: Vec<(str, str)>, ids: Vec<str>, asked: Vec<str>, mut said: SaidKeys, config: LiteLLMConfig = LiteLLMConfig {}) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let all: Vec<(str, str)> = [("HOME", home.clone()), ("PATH", "/usr/bin:/bin")]
+    all.append_cloned(vars)
+    let env = std.sys.EnvMap.from(all.view_of())?
+    provide { std.sys.Env.Fixed(env) } {
+        let interrupt = Interrupt.watch()?
+        let look = login_look(config)
+        look.ask_commands(asked, mut said, mut interrupt)
+        let lines = ids.map { id => "$id${state_row("", look.state_of(id), id == "openrouter", false).state}" }
+        let _ = interrupt.close()?
+        std.text.join(lines, "\n")
+    }
+}
+
+test "the list knows saved keys, those of models.json and those of the environment, in that order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-login-states")?
+        defer { let _ = try home.close() }
+        let (path, said) = (home.path().clone(), SaidKeys {})
+        let folder = std.path.join(path, ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "models.json"), STATES_MODELS)?
+        let vars: Vec<(str, str)> = [("HERE", "a"), ("ALSO", "b"), ("OPENAI_API_KEY", "sk-env"), ("GROQ_API_KEY", "sk-env"), ("MISTRAL_API_KEY", "sk-env"), ("GEMINI_API_KEY", "sk-env"), ("ANTHROPIC_API_KEY", "sk-env"), ("AWS_ACCESS_KEY_ID", "id"), ("AWS_SECRET_ACCESS_KEY", "s")]
+
+        let ids: Vec<str> = ["groq", "openai", "plain", "typed", "named", "gone", "mistral", "google", "anthropic", "amazon-bedrock", "google-vertex", "xai", "litellm", "llama.cpp", "openrouter"]
+        std.test.assert_eq_str("without saved keys", standing_in(path, vars, ids, ids, mut said)?, std.text.join([
+            "groq ✓ models.json key", "openai ✓ models.json key", "plain ✓ models.json key", "typed ✓ models.json command", "named ✓ env: HERE, ALSO", "gone • not configured",
+            "mistral ✓ env: MISTRAL_API_KEY", "google ✓ env: GEMINI_API_KEY", "anthropic ✓ env: ANTHROPIC_API_KEY", "amazon-bedrock ✓ AWS access keys", "google-vertex • not configured",
+            "xai • not configured", "litellm • not configured", "llama.cpp • not configured", "openrouter • not configured",
+        ], "\n"))
+
+        // A saved one that gives no key counts for its provider all the same, so the others don't help it.
+        std.sys.write_text(std.path.join(folder, "auth.json"), STATES_AUTH)?
+        let saved: Vec<str> = ["groq", "mistral", "cerebras", "xai", "deepseek", "together", "openrouter", "fireworks", "openai"]
+        std.test.assert_eq_str("with saved keys", standing_in(path, vars, saved, saved, mut said)?, std.text.join([
+            "groq ✓ stored", "mistral • stored key did not resolve", "cerebras ✓ stored", "xai ✓ stored", "deepseek • stored key did not resolve", "together • stored key did not resolve",
+            "openrouter ✓ stored", "fireworks • stored key did not resolve", "openai ✓ models.json key",
+        ], "\n"))
+        // One that gave its key isn't run again, one that gave none is, and nobody else's is.
+        let _ = standing_in(path, vars, saved, ["xai", "deepseek"], mut said)?
+        let _ = standing_in(path, vars, saved, ["groq"], mut said)?
+        let runs = std.sys.Fs.read_text(std.path.join(path, "runs"))?.lines()
+        runs.sort()
+        assert runs == ["deepseek", "deepseek", "xai"].to_vec()
+        assert said.all.len() == 1 && said.all[0].key == "sk-cmd"
+    }
+}
+
+test "a key of the command line, a gateway and a llama.cpp server say where they come from" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-login-given")?
+        defer { let _ = try home.close() }
+        let (said, ids): (SaidKeys, Vec<str>) = (SaidKeys {}, ["litellm", "llama.cpp", "groq"])
+        let vars: Vec<(str, str)> = [("LITELLM_API_KEY", "sk-lite"), ("LLAMA_BASE_URL", "http://127.0.0.1:8080"), ("GROQ_API_KEY", "k")]
+        let gateway = LiteLLMConfig { api_base: "https://gateway.test", api_key: "sk-lite" }
+        std.test.assert_eq_str("environment", standing_in(home.path(), vars, ids, ids, mut said, gateway)?, "litellm ✓ env: LITELLM_API_KEY\nllama.cpp ✓ env: LLAMA_BASE_URL\ngroq ✓ env: GROQ_API_KEY")
+        let given = LiteLLMConfig { api_key: "sk-other", run_key: RunKey { key: "sk-given", provider: "groq", is_settled: true }, ..gateway }
+        std.test.assert_eq_str("given", standing_in(home.path(), vars, ids, ids, mut said, given)?, "litellm ✓ --api-key\nllama.cpp ✓ env: LLAMA_BASE_URL\ngroq ✓ --api-key")
+    }
+}
+
+test "a saved command isn't run when its key wouldn't be used" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("serum-login-unused")?
+        defer { let _ = try home.close() }
+        let (path, said) = (home.path().clone(), SaidKeys {})
+        let folder = std.path.join(path, ".serum/agent")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "auth.json"), STATES_AUTH.replace("\"groq\":{\"type\":\"api_key\",\"key\":\"sk\"}", "\"llama.cpp\":{\"type\":\"api_key\",\"key\":\"!echo llama >> \\\"$$HOME/runs\\\"; echo k\"}"))?
+        let given = LiteLLMConfig { run_key: RunKey { key: "sk-given", provider: "xai", is_settled: true } }
+        let ids: Vec<str> = ["xai", "llama.cpp", "deepseek"]
+        std.test.assert_eq_str("given", standing_in(path, [], ids, ids, mut said, given)?, "xai ✓ --api-key\nllama.cpp • not configured\ndeepseek • stored key did not resolve")
+        // The one that counts is.
+        std.test.assert_eq_str("runs", std.sys.Fs.read_text(std.path.join(path, "runs"))?, "deepseek\n")
+        // Without the given key the saved one is asked after all.
+        std.test.assert_eq_str("saved", standing_in(path, [], ["xai"], ["xai"], mut said)?, "xai ✓ stored")
+        std.test.assert_eq_str("runs", std.sys.Fs.read_text(std.path.join(path, "runs"))?, "deepseek\nxai\n")
+    }
+}
+
+test "the list is drawn with its states, and says where one is when there's more" {
+    let (names, rows): (Vec<str>, Vec<PickerRow>) = ([], [])
+    for i in 0..12 {
+        names.push("Provider $i")
+        rows.push(state_row("p$i", if i == 1 { LoginState.Unresolved } else if i == 2 { ready_from("A_KEY") } else { LoginState.Missing }, false, false))
+    }
+    let (keys, look) = (EditorBindings.parse("", "{}"), ChatTheme {})
+    let picker = provider_picker("Login", names, rows)
+    let app = tui.TestApp.new<ChatEvent>(80, 24)
+    app.draw { mut view => picker.draw(keys, look, mut view) }
+    assert app.contains("› Provider 0 • not configured") && app.contains("  Provider 1 • stored key did not resolve") && app.contains("  Provider 2 ✓ env: A_KEY")
+    assert app.contains("  Provider 7") && !app.contains("Provider 8") && app.contains("(1/12)")
+    let _ = picker.edit(keys, pressed(terminal.KEY_DOWN), [])
+    for c in "p11".chars() { let _ = picker.edit(keys, pressed(c), []) }
+    app.draw { mut view => picker.draw(keys, look, mut view) }
+    assert app.contains("› Provider 11") && !app.contains("/12)")
+    // On a low screen the last line is still there.
+    for _ in 0..3 { let _ = picker.edit(keys, pressed(terminal.KEY_BACKSPACE), []) }
+    let low = tui.TestApp.new<ChatEvent>(80, 9)
+    low.draw { mut view => picker.draw(keys, look, mut view) }
+    assert low.contains("(1/12)") && low.contains("cancel") && low.contains("  Provider 2") && !low.contains("Provider 3")
+}

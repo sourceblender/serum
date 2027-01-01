@@ -51,7 +51,7 @@ See [README.md](README.md) for how to read and update a row.
 | C31 | matched | `!!command` runs a shell command without sending its output to the model. | usage.md:68 | - | Typed into Pi 1.12.0 and Serum in a real terminal; the model got the same. serum/chat_shell_tests. While an answer runs the chat has no prompt yet |
 | C32 | matched | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | `reply_copy_tests`, as in T18 and T118 |
 | C33 | todo | `/hotkeys` lists the shortcuts active in the session. | usage.md:84 | - | - |
-| C34 | todo | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | The file can contain secrets |
+| C34 | different | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | serum/debug_log_tests "the debug log has every row of the chat with its width, also those scrolled away, and the messages". Named serum-debug.log, only its owner can read it, and its rows are without colors (CLONE-MAP) |
 | C35 | todo | Prompts typed before startup finishes are kept and either queued or restored to the editor. | - | ca/interactive-mode-startup-input | - |
 
 ## Export and share
@@ -170,10 +170,10 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C133 | todo | Records an uncaught crash in crashes.json in the agent directory and tells the user once at the next start, separating a lost terminal from a crash. | - | ca/crash-log, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | - |
-| C134 | todo | Names the extensions whose files appear in a crash stack. | - | ca/crash-log, ca/interactive-mode-bug-report-hint | - |
-| C135 | todo | Suggests a bug report for unexpected errors but not for retryable provider failures or cancellations. | - | ca/interactive-mode-bug-report-hint | - |
-| C136 | todo | `/bug` reports keep pasted line breaks and redact URL credentials, secret query parameters and nested secret values. | - | ca/bug-report | Uploads go to the Radius gateway; see PI_RADIUS_GATEWAY |
+| C133 | matched | Records an uncaught crash in crashes.json in the agent directory and tells the user once at the next start, separating a lost terminal from a crash. | - | ca/crash-log, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | serum/crash_log_tests. Blood can't catch its own crash, so the next start finds the chat that ended without a word |
+| C134 | different | Names the extensions whose files appear in a crash stack. | - | ca/crash-log, ca/interactive-mode-bug-report-hint | A crash in Blood leaves no stack. Errors of an extension are caught, and name it |
+| C135 | matched | Suggests a bug report for unexpected errors but not for retryable provider failures or cancellations. | - | ca/interactive-mode-bug-report-hint | serum/bug_report_tests |
+| C136 | different | `/bug` reports keep pasted line breaks and redact URL credentials, secret query parameters and nested secret values. | - | ca/bug-report | serum/bug_report_tests, serum/redaction_tests. Saved as a zip file, and sent nowhere |
 
 ## Diagnostics
 
