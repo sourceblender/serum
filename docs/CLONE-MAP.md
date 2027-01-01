@@ -573,6 +573,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
     takes a handler that asks for exactly those again as one that changed nothing.
   - Different: an `input` handler can't add images yet, and says so.
   - As in pi, these handlers get no `signal`. A prompt that is stopped waits for them and then has no run.
+  - `session_before_compact`, `session_compact` and `session_compact_failed` (pi `agent-session.ts` `compact` and
+    `_runAutoCompaction`): an extension's own summary, one without a place to start from, a cancelled one, one that
+    throws and the model's, seven cases in all, gave the same events, saved entries and requests in pi 1.12.0 and Serum.
+  - Different: a `compaction` without a `summary` fails in both, but pi has saved an entry without text by then.
+    Serum saves nothing.
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName` and
