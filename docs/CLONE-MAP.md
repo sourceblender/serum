@@ -897,3 +897,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - **2027-01-01: half a character in text.** JSON can name one half of an emoji (`\ud83d` alone). Serum's text can't hold
   that, so it becomes U+FFFD (�) when it's read, and every later request has that mark. pi keeps the half and takes it
   out before it sends a request.
+
+- 2027-01-01 · `packages/serum/settings.blood`: **the user's `settings.json`**, from pi's `core/settings-manager.ts` and
+  `core/settings-schema.ts`. So far `defaultTools`, `compaction`, `branchSummary` and `retry`, with pi's names and defaults.
+  `serum/test_data/pi_settings.jsonl` has what pi makes of 21 files. `codemode.mode` and `codemode.inlineBudget` are read
+  too, and nothing uses them yet. Different on purpose:
+  - A setting that makes no sense is named when a conversation opens, and the usual value holds. pi doesn't check most of
+    them, and a wrong token count makes its compaction fail each time. `"defaultTools": "read"` turns every tool off there.
+  - pi says what JavaScript's parser says about a broken file. Ours only says that it isn't valid JSON.
+  Not here yet: pi's other settings, its old names, saving, and a project's own file. That one has to wait until Serum
+  asks whether a project is trusted.
