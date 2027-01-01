@@ -39,7 +39,8 @@ KEYS = {
     "multiline ctrl+e": (b"older\x0aabc\x01\x05d\r", "older\nabcd"),
     "multiline ctrl+u": (b"older\x0awrongabc\x01\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x15\r", "older\nabc"),
     "multiline ctrl+k": (b"abc\x0adef\x1b[A\x05\x0b\r", "abcdef"),
-    "history up": (b"\x1b[A\r", "abcdef"),
+    "history draft": (b"draft\x1b[A\x1b[A\x1b[Bx\r", "xdraft"),
+    "history up": (b"\x1b[A\x1b[A\r", "abcdef"),
 }
 
 def wait_screen(fd, timeout):
@@ -91,7 +92,8 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
+        matched = {"left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
+                   "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
                    "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "consecutive kills", "ctrl+y",
                    "home", "ctrl+a", "end", "ctrl+e", "ctrl+u", "ctrl+k",
                    "multiline home", "multiline end", "multiline ctrl+a", "multiline ctrl+e",

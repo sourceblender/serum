@@ -63,12 +63,12 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T46 | todo | `tui.editor.cursorUp` (`up`) moves the cursor up, and browses older prompt history from the top. | keybindings.md:47 | tui/editor | - |
-| T47 | todo | `tui.editor.cursorDown` (`down`) moves the cursor down, and browses newer prompt history from the bottom. | keybindings.md:47 | tui/editor | - |
+| T46 | matched | `tui.editor.cursorUp` (`up`) moves the cursor up, and browses older prompt history from the top. | keybindings.md:47 | tui/editor | Up at the top recalls older prompts. Pi and Serum PTYs in `parity/reconcile_terminal.py`, multiline tests in `prompt_navigation_tests.blood`. Logical lines only, wrapping tracked in T230. |
+| T47 | matched | `tui.editor.cursorDown` (`down`) moves the cursor down, and browses newer prompt history from the bottom. | keybindings.md:47 | tui/editor | Down restores the draft and cursor in `parity/reconcile_terminal.py` and `prompt_navigation_tests.blood`. Wrapping tracked in T230. |
 | T48 | todo | `tui.editor.historyPrevious` (unbound) selects the previous prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | - |
 | T49 | todo | `tui.editor.historyNext` (unbound) selects the next prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | - |
-| T50 | todo | `tui.editor.cursorLeft` (`left`, `ctrl+b`) moves the cursor left. | keybindings.md:47 | tui/editor, tui/keybindings | - |
-| T51 | todo | `tui.editor.cursorRight` (`right`, `ctrl+f`) moves the cursor right. | keybindings.md:47 | tui/editor | tests press the arrow only |
+| T50 | matched | `tui.editor.cursorLeft` (`left`, `ctrl+b`) moves the cursor left. | keybindings.md:47 | tui/editor, tui/keybindings | Arrow and Ctrl+B in `parity/reconcile_terminal.py`, Unicode movement in `prompt_navigation_tests.blood`. |
+| T51 | matched | `tui.editor.cursorRight` (`right`, `ctrl+f`) moves the cursor right. | keybindings.md:47 | tui/editor | Arrow and Ctrl+F in `parity/reconcile_terminal.py`, Unicode movement in `prompt_navigation_tests.blood`. |
 | T52 | todo | `tui.editor.cursorWordLeft` (`alt+left`, `ctrl+left`, `alt+b`) moves one word left. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
 | T53 | todo | `tui.editor.cursorWordRight` (`alt+right`, `ctrl+right`, `alt+f`) moves one word right. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
 | T54 | matched | `tui.editor.cursorLineStart` (`home`, `ctrl+a`) moves to the line start. | keybindings.md:47 | tui/editor, tui/keybindings | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Home and Ctrl+A move to the current line start, including in multiline input. |
@@ -261,7 +261,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T224 | todo | Prompt history keeps the last 100 prompts, skips empty ones and moves repeats to the newest place. | - | tui/editor | - |
+| T224 | matched | Prompt history keeps the last 100 prompts, skips empty ones and moves repeats to the newest place. | - | tui/editor | `prompt_history_tests.blood` checks blanks, duplicate ordering and the 100-entry limit. Chat recall checked in `parity/reconcile_terminal.py`. |
 | T225 | todo | Typing `\` then Enter inserts a new line, for terminals without Shift+Enter. | - | tui/editor | - |
 | T226 | todo | A paste of more than 10 lines or 1000 characters collapses to a marker like `[paste #1 +50 lines]` and is sent in full. | - | tui/editor | README: packages/tui/README.md Editor; 1000 characters is from source |
 | T227 | todo | Paste markers move, delete and undo as one unit, and their content survives an editor swap, a custom screen or restored queued messages. | - | tui/editor, ca/interactive-mode-paste, tui/word-navigation | - |
