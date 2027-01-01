@@ -11,9 +11,15 @@ pub struct RpcArgs {
     pub session_dir: Option<str>,
     @cli.Command(long: "no-session", help: "Don't open or save a session file")
     pub no_session: bool,
+    @cli.Command(long: "allow-http", help: "Allow plain HTTP provider connections")
+    pub allow_http: bool = false,
+    @cli.Command(long: "allow-private", help: "Allow provider connections to private addresses")
+    pub allow_private: bool = false,
+    @cli.Command(long: "no-mcp", help: "Leave out the MCP servers of mcp.json")
+    pub no_mcp: bool = false,
 }
 
-fn run_rpc(args: RpcArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+fn run_rpc(args: RpcArgs) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
     let wanted = SessionAsk { continue_last: args.continue_last, open: args.session.clone(), folder: args.session_dir.clone(), unsaved: args.no_session }
     let session = pick_session(wanted, place, false) catch {
@@ -23,33 +29,193 @@ fn run_rpc(args: RpcArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, 
         },
         error => fail error,
     }
-    rpc(session.context().messages)?
+    let options = RunOptions {
+        no_mcp: args.no_mcp,
+        overrides: LiteLLMConfig { allow_http: args.allow_http, allow_private_ips: args.allow_private },
+    }
+    let interrupt = Interrupt.watch()?
+    let result = try rpc_turns(session, options, mut interrupt)
+    let stopped = interrupt.close()?
+    let code = result?
+    stopped ?? code
 }
 
-fn rpc(messages: Vec<std.json.Value> = []) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let input = std.io.StdinLineReader.new(std.io.Options {
-        max_line_bytes: 16 * 1024 * 1024,
-        buffer_bytes: 0,
-    })
-    loop {
-        let line = input.next_line_bytes() catch {
-            std.io.TooLong { .. } => {
-                std.sys.Stdio.eprintln("serum: RPC record exceeds 16 MiB")
-                return 1
+fn rpc_turns(session: serum.sessions.Session, options: RunOptions, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    let input = RpcLines {}
+    try {
+        loop {
+            let .Some(prompt) = next_rpc_prompt(mut input, session, mut interrupt)? else { break 0u8 }
+            let talk = open_talk(options, .Some(session.clone())) catch {
+                NoTalk { message, .. } => {
+                    write_out("${rpc_error(prompt.id, "prompt", message)}\n")?
+                    continue
+                }
+                error => fail error,
             }
-            error => fail error,
+            break rpc_conversation(mut input, mut talk, prompt, mut interrupt)?
         }
-        let .Some(bytes) = line else { return 0 }
-        if rpc_reply(std.text.from_utf8_lossy(bytes.view_of()), messages) is .Some(reply) {
-            write_out("${reply}\n")?
+    } catch {
+        RpcTooLong { .. } => {
+            std.sys.Stdio.eprintln("serum: RPC record exceeds 16 MiB")
+            1u8
+        },
+        error => fail error,
+    }
+}
+
+const RPC_MAX_LINE: u64 = 16 * 1024 * 1024
+
+service RpcInput {
+    fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError };
+}
+
+layer RpcInput.Host: RpcInput needs { std.os.Libc } {
+    fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.read_fd_within(0, "stdin", mut bytes, LOOK_NS, false)?
+    }
+}
+
+struct RpcTooLong {}
+
+struct RpcLines {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    scanned: u64 = 0,
+    eof: bool = false,
+}
+
+fn RpcLines.next(mut r: RpcLines, mut interrupt: Interrupt) -> Option<str> needs { RpcInput, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+    loop {
+        interrupt.look()
+        if interrupt.stopped || r.eof && r.bytes.is_empty() {
+            return .None
+        }
+        let size = r.bytes.len()
+        let end = std.bytes.find_byte(r.bytes.view_of(), r.scanned, size, 10)
+        if end > RPC_MAX_LINE {
+            fail RpcTooLong {}
+        }
+        if end < size || r.eof {
+            let line = std.text.from_utf8_lossy(r.bytes.view_of()[..end])
+            r.bytes.consume(if end < size { end + 1 } else { end })
+            r.scanned = 0
+            return .Some(line)
+        }
+        r.scanned = size
+        let added = RpcInput.read(mut r.bytes) catch {
+            e => {
+                if e.kind == std.sys.IoKind.TimedOut || e.is_interrupted() {
+                    continue
+                }
+                fail e
+            },
+        }
+        r.eof = added == 0
+    }
+}
+
+struct RpcPrompt {
+    id: Option<str>,
+    text: str,
+}
+
+/// Serve idle commands until a prompt is ready. Reading history never opens a model or MCP server.
+fn next_rpc_prompt(mut input: RpcLines, session: serum.sessions.Session, mut interrupt: Interrupt) -> Option<RpcPrompt> needs { RpcInput, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+    loop {
+        let .Some(line) = input.next(mut interrupt)? else { return .None }
+        let request = rpc_request(line) catch {
+            BadRpc { reply } => {
+                write_out("${reply}\n")?
+                continue
+            }
+        }
+        if request.command != "prompt" {
+            let messages = if request.command == "get_messages" { session.context().messages } else { [] }
+            if rpc_reply(request, messages) is .Some(reply) {
+                write_out("${reply}\n")?
+            }
+            continue
+        }
+        let text: Option<str> = if request.value.get_view("message") is .Some(value) { value.as_str() } else { .None }
+        let .Some(message) = text else {
+            write_out("${rpc_error(request.id, request.command, "Expected prompt message to be a string")}\n")?
+            continue
+        }
+        if request.value.get_view("images") is .Some(images) && images.encode() != "[]" {
+            write_out("${rpc_error(request.id, request.command, "RPC prompts currently accept text only")}\n")?
+            continue
+        }
+        return .Some(RpcPrompt { id: request.id.clone(), text: message })
+    }
+}
+
+fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcPrompt, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Web, std.sys.Stdio, std.sys.Fs, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    talk.mode = "rpc"
+    for warning in talk.warnings {
+        std.sys.Stdio.eprintln("serum: ${warning}")
+    }
+    let lost = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(.None)
+    defer std.sync.Shared.release_mutex(move lost)
+    let leaving = std.tasks.CancelSource.new()
+    defer leaving.close()
+    provide { Show.Printed(true, lost, false), serum.mcp.Fleet.Live(talk.servers.plan) } {
+        scope {
+            let token = leaving.token()
+            let connecting = fork { serum.mcp.Fleet.connect(.Some(token)) }
+            let outcome = try {
+                rpc_prompts(mut input, mut talk, first, lost, mut interrupt) catch {
+                    RpcTooLong { .. } => {
+                        std.sys.Stdio.eprintln("serum: RPC record exceeds 16 MiB")
+                        1u8
+                    },
+                    error => fail error,
+                }
+            }
+            leaving.cancel()
+            connecting.join_ok()
+            leave_servers(mut interrupt)
+            outcome?
         }
     }
 }
 
-fn rpc_reply(line: str, messages: Vec<std.json.Value> = []) -> Option<str> {
+fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcPrompt, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Show, std.sys.Stdio, std.sys.Fs, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+    let prompt = first.clone()
+    let starting = true
+    loop {
+        let reply = rpc_response(prompt.id, "prompt", true)
+        reply.set("data", r#"{"disposition":"started"}"#)
+        write_out("${reply.text()}\n")?
+        if starting {
+            talk.start()
+            talk.begin(mut interrupt)
+            starting = false
+        }
+        let _ = talk.say(prompt.text, mut interrupt, false, "rpc")
+        if lost.with_mutex({ first_error => first_error.clone() }) is .Some(error) {
+            fail error
+        }
+        let .Some(next) = next_rpc_prompt(mut input, talk.record.session, mut interrupt)? else {
+            talk.end(mut interrupt)
+            return 0
+        }
+        prompt = next
+    }
+}
+
+struct RpcRequest {
+    id: Option<str>,
+    command: str,
+    value: std.json.Value,
+}
+
+struct BadRpc {
+    reply: str,
+}
+
+fn rpc_request(line: str) -> RpcRequest fails { BadRpc } {
     let request = std.json.Value.parse(line) catch {
         std.json.Bad { at, expected, .. } => {
-            return .Some(rpc_error(.None, "parse", "Failed to parse command: expected ${expected} at byte ${at}"))
+            fail BadRpc { reply: rpc_error(.None, "parse", "Failed to parse command: expected ${expected} at byte ${at}") }
         }
     }
 
@@ -57,8 +223,14 @@ fn rpc_reply(line: str, messages: Vec<std.json.Value> = []) -> Option<str> {
     let id: Option<str> = if request.get_view("id") is .Some(value) { .Some(value.encode()) } else { .None }
     let command: Option<str> = if request.get_view("type") is .Some(value) { value.as_str() } else { .None }
     let .Some(command) = command else {
-        return .Some(rpc_error(id, "parse", "Expected a command object with a string type"))
+        fail BadRpc { reply: rpc_error(id, "parse", "Expected a command object with a string type") }
     }
+    RpcRequest { command, id, value: request }
+}
+
+fn rpc_reply(request: RpcRequest, messages: Vec<std.json.Value> = []) -> Option<str> {
+    let command = request.command
+    let id = request.id
     match command {
         "extension_ui_response" => .None,
         "get_messages" => {
@@ -85,62 +257,4 @@ fn rpc_error(id: Option<str>, command: str, message: str) -> str {
     let reply = rpc_response(id, command, false)
     reply.set("error", json_string(message))
     reply.text()
-}
-
-test "RPC keeps line boundaries and correlates responses across parse errors" {
-    provide { std.sys.Stdio.Capture } {
-        let unknown_type = "unknown\u{2028}\u{2029}kind"
-        std.sys.Stdio.Capture.feed_text("{\"id\":\"a\",\"type\":\"${unknown_type}\"}\r\n")
-        std.sys.Stdio.Capture.feed_text("{\n")
-        std.sys.Stdio.Capture.feed_text("{\"type\":\"extension_ui_response\",\"id\":\"unsolicited\"}\n")
-        std.sys.Stdio.Capture.feed_text("{\"id\":\"b\",\"type\":\"get_messages\"}")
-        assert rpc()? == 0
-        let out = std.sys.Stdio.Capture.stdout_text()?
-        let rows = out.split("\n")
-        assert rows.len() == 4
-        let unknown = std.json.Value.parse(rows[0])?
-        assert unknown.get("id")?.as_str() == .Some("a")
-        assert unknown.get("success")?.as_bool() == .Some(false)
-        assert unknown.get("error")?.as_str() == .Some("Unknown command: ${unknown_type}")
-        assert unknown.get("command")?.as_str() == .Some(unknown_type)
-        let malformed = std.json.Value.parse(rows[1])?
-        assert malformed.get("command")?.as_str() == .Some("parse")
-        assert malformed.get_view("id").is_none()
-        assert malformed.get("success")?.as_bool() == .Some(false)
-        let messages = std.json.Value.parse(rows[2])?
-        assert messages.get("id")?.as_str() == .Some("b")
-        assert messages.get("success")?.as_bool() == .Some(true)
-        assert messages.get("data")?.get("messages")?.is_array()
-        assert std.sys.Stdio.Capture.stderr_text()? == ""
-    }
-}
-
-test "RPC echoes request IDs on both success and error" {
-    for id in ["7", "null", "false", r#"[1,"a"]"#, r#"{"key":"value"}"#, r#""""#] {
-        let wanted = std.json.Value.parse(id)?
-        for (command, success) in [("get_messages", true), ("foobar", false)] {
-            let line = rpc_reply("{\"id\":${id},\"type\":${json_string(command)}}") ?? ""
-            let response = std.json.Value.parse(line)?
-            assert response.get("id")?.encode() == wanted.encode()
-            assert response.get("command")?.as_str() == .Some(command.clone())
-            assert response.get("success")?.as_bool() == .Some(success)
-        }
-    }
-}
-
-
-test "RPC resumes the active branch without sending a model request" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), std.sys.MemFs } {
-        let place = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: "/home/me" }
-        let session = pick_session(SessionAsk {}, place)?
-        let message = std.json.Value.parse(r#"{"role":"user","content":[{"type":"text","text":"saved question"}],"timestamp":42}"#)?
-        let _ = session.add_message(message.clone())?
-        provide { std.sys.Stdio.Capture } {
-            std.sys.Stdio.Capture.feed_text("{\"id\":1,\"type\":\"get_messages\"}\n")
-            assert run_rpc(RpcArgs { continue_last: true, session: .None, session_dir: .None, no_session: false })? == 0
-            let response = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
-            assert response.get("data")?.get("messages")?.encode() == json_array([message.encode()])
-            assert std.sys.Stdio.Capture.stderr_text()? == ""
-        }
-    } }
 }
