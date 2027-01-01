@@ -1,0 +1,133 @@
+/// Tests for the models that extensions find by themselves (pi `ai/test/models-runtime.test.ts`,
+/// `test/model-runtime-modify-models-compat.test.ts` and `test/model-runtime-credential-sync.test.ts`).
+namespace serum
+
+const FINDS: str = "packages/extensions/fixtures/finds_models.ts"
+const SHELF_OFFLINE: str = "shelf offline {\"baseUrl\":\"https://shelf.test/v1\"}"
+const SHELF_ONLINE: str = "shelf online {\"by\":{\"type\":\"api_key\",\"key\":\"k1\"},\"baseUrl\":\"https://shelf.test/v1\"}"
+
+/// What `finds_models.ts` says when somebody types `prompts`, one part for what came before them and one for each. Then
+/// what the providers kept, and what was saved in `auth.json`. `vars` and `files` are there from the start.
+fn shelf_says(prompts: Vec<str>, vars: Vec<(str, str)> = [], files: Vec<(str, str)> = [], model: str = "shelf/old") -> (Vec<str>, str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.tasks.Tasks, serum.extensions.JsSys, std.sys.Host } fails { std.sys.IoError, std.Malformed, NoTalk } {
+    let home = std.r#test.TempDir.with_prefix("serum-shelf")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), ".serum/agent")
+    std.sys.Fs.make_dir_all(folder)?
+    for (name, text) in files { std.sys.write_text(std.path.join(folder, name), text)? }
+    let all: Vec<(str, str)> = [("HOME", home.path().clone()), ("PATH", "/usr/bin:/bin"), ("OWN_KEY", "k")]
+    all.append_cloned(vars)
+    let env = std.sys.EnvMap.from(all)?
+    let script = serum.ai.wire_script_turns([canned_text_turn()])
+    defer std.sync.Shared.release_mutex(move script)
+    let parts = provide {
+        std.sys.Env.Fixed(env.clone()), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None,
+        serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.None, Config.Fixed(LiteLLMConfig {}), Show.Afterwards,
+    } {
+        let talk = open_talk(RunOptions { overrides: LiteLLMConfig { model: model.clone() }, no_mcp: true, session: SessionAsk { unsaved: true }, extensions: [FINDS] })?
+        let (parts, seen) = ([std.sys.Stdio.Capture.stderr_text()?].to_vec(), 0u64)
+        parts[0].push("model ${talk.model.id} online ${talk.looks_online}")
+        seen = std.sys.Stdio.Capture.stderr_text()?.len()
+        provide { Models.Live(talk.base_config.clone(), talk.extensions.clone(), env) } {
+            let interrupt = Interrupt.watch()?
+            show_models(talk.extensions)
+            let theirs = talk.extensions.clone()
+            let screen = std.tasks.CancelSource.new()
+            scope {
+                let gone = screen.token()
+                let judging = fork { answer_extensions(theirs, false, gone) }
+                for prompt in prompts {
+                    talk.submit(prompt, mut interrupt)
+                    let now = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes())
+                    parts.push(now[seen..now.len()].clone())
+                    seen = now.len()
+                }
+                screen.cancel()
+                judging.join_ok()
+            }
+            screen.close()
+            let _ = interrupt.close()?
+        }
+        parts
+    }
+    let kept = std.sys.Fs.read_text(found_file(folder).path) catch { _ => "" }
+    let saved = std.sys.Fs.read_text(key_file(folder).path) catch { _ => "" }
+    (parts, kept, saved)
+}
+
+test "before a session a provider only says which models it kept, and one of them can be chosen" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let model = r#"{"id":"kept","name":"kept","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":1000,"maxTokens":100}"#
+        let (said, _, _) = shelf_says([], [("SHELF_KEY", "k1")], [("models-found.json", "{\"shelf\":{\"note\":\"mine\",\"models\":[$model]}}")], "shelf/kept")?
+        std.test.assert_msg(said[0].contains("shelf offline {\"kept\":\"mine\",\"baseUrl\"") && !said[0].contains(" online {") && said[0].contains("model kept online true"), said[0])
+        let (said, _, _) = shelf_says([], [("SHELF_KEY", "k1"), ("SERUM_OFFLINE", "1")])?
+        std.test.assert_msg(said[0].contains(SHELF_OFFLINE) && said[0].contains("model old online false"), said[0])
+    }
+}
+
+test "a search asks the network with the key, lays what it found over the models and keeps it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (said, kept, _) = shelf_says(["/look", "/look {\"providers\":[\"shelf\"],\"force\":true}", "/shelf-again"], [("SHELF_KEY", "k1")])?
+        std.test.assert_msg(said[1].contains(SHELF_OFFLINE) && said[1].contains(SHELF_ONLINE) && said[1].contains("updated\nkept true\n") && said[1].contains("done false [] shelf-found old"), said[1])
+        // Nobody is logged in to the other one.
+        std.test.assert_msg(said[1].contains("club offline") && !said[1].contains("club online"), said[1])
+        std.test.assert_msg(!said[2].contains("club") || said[2].contains("done false [] shelf-found old"), said[2])
+        std.test.assert_msg(said[2].contains("\"kept\":\"shelf\",\"force\":true") && !said[2].contains("club offline"), said[2])
+        // The offline round never hears of `force`.
+        std.test.assert_msg(said[2].contains("shelf offline {\"kept\":\"shelf\",\"baseUrl\""), said[2])
+        // Registered again, it has the models it came with, until it says what it kept.
+        std.test.assert_msg(said[3].contains("again other old") && said[3].contains("later shelf-found old") && !said[3].contains("online {"), said[3])
+        assert kept.contains("\"note\": \"shelf\"") && kept.contains("shelf-found")
+    }
+}
+
+test "without a key or when the user wants no requests, a search stays offline unless it's told to go online" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (said, kept, _) = shelf_says(["/look"], [], [], "own/m")?
+        std.test.assert_msg(said[1].contains(SHELF_OFFLINE) && !said[1].contains("online {") && said[1].contains("done false [] old old") && kept.is_empty(), said[1])
+        let (said, _, _) = shelf_says(["/look", "/look {\"allowNetwork\":true}"], [("SHELF_KEY", "k1"), ("SERUM_OFFLINE", "1")])?
+        std.test.assert_msg(!said[1].contains("online {") && said[2].contains(SHELF_ONLINE), std.text.join(said, "|"))
+        let (said, _, _) = shelf_says(["/look {\"allowNetwork\":false}", "/look {\"stop\":true}"], [("SHELF_KEY", "k1")])?
+        std.test.assert_msg(said[1].contains(SHELF_OFFLINE) && !said[1].contains("online {"), said[1])
+        std.test.assert_eq_str("given up before", said[2].trim(), "done true [] old old")
+    }
+}
+
+test "what goes wrong is told by provider, and its models stay" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let asked = ["fail", "odd", "nothing", "none", "find", "forget"].to_vec().map { mode => "/look {\"mode\":\"$mode\",\"providers\":[\"shelf\"]}" }
+        let (said, kept, _) = shelf_says(asked, [("SHELF_KEY", "k1")])?
+        std.test.assert_msg(said[1].contains("done false [\"shelf: shelf is closed\"] old old"), said[1])
+        std.test.assert_msg(said[2].contains("model odd: Serum doesn't speak the API \\\"nope\\\"") && said[2].contains("] old old"), said[2])
+        std.test.assert_msg(said[3].contains("done false [] old old"), said[3])
+        std.test.assert_msg(said[4].contains("done false [] - old"), said[4])
+        std.test.assert_msg(said[5].contains("done false [] shelf-found old"), said[5])
+        std.test.assert_msg(!kept.contains("shelf"), kept)
+        // A command that gives no key, and a file nobody can write to.
+        let (said, _, _) = shelf_says(["/look"], [], [("auth.json", r#"{"shelf":{"type":"api_key","key":"!exit 3"}}"#)])?
+        std.test.assert_msg(!said[1].contains("online {") && said[1].contains("done false [\"shelf: ") && said[1].contains("shelf offline {\"by\":{\"type\":\"api_key\",\"key\":\"!exit 3\"}"), said[1])
+        let (said, _, _) = shelf_says(["/look"], [("SHELF_KEY", "k1")], [("models-found.json", "nonsense")])?
+        std.test.assert_msg(said[1].contains("shelf: ") && said[1].contains("isn't valid JSON"), said[1])
+    }
+}
+
+test "a later search ends an earlier one, which changes and keeps nothing any more" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (said, kept, _) = shelf_says(["/look {\"mode\":\"wait\",\"providers\":[\"shelf\"]}"], [("SHELF_KEY", "k1")])?
+        std.test.assert_msg(said[1].contains("late true false\n") && !said[1].contains("updated late") && times(said[1], "done false [] shelf-found old") == 2, said[1])
+        assert !kept.contains("late") && kept.contains("shelf-found")
+    }
+}
+
+fn club_login(left_ms: i64) -> str needs { std.sys.Clock } {
+    "{\"club\":{\"type\":\"oauth\",\"access\":\"a\",\"refresh\":\"r\",\"expires\":${wall_ms().to_i64() + left_ms}}}"
+}
+
+test "a provider with a login looks with that, renewed and saved before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (said, _, _) = shelf_says(["/look"], [("SHELF_KEY", "k1")], [("auth.json", club_login(3_600_000))])?
+        std.test.assert_msg(said[1].contains("club online {\"by\":{\"type\":\"oauth\",\"access\":\"a\",\"refresh\":\"r\"}") && said[1].contains("done false [] shelf-found club-found"), said[1])
+        let (said, _, saved) = shelf_says(["/look"], [("SHELF_KEY", "k1")], [("auth.json", club_login(-1))])?
+        std.test.assert_msg(said[1].contains("club offline {\"by\":{\"type\":\"oauth\",\"access\":\"a\"") && said[1].contains("club online {\"by\":{\"type\":\"oauth\",\"access\":\"new\",\"refresh\":\"r2\"}"), said[1])
+        assert saved.contains("\"refresh\": \"r2\"")
+    }
+}
