@@ -1353,7 +1353,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   same as Node's `Intl.Segmenter` in 2.6 million texts), words and an `EventEmitter`. It starts when an extension first asks for it.
   `test_data/pi_tui.txt` is what pi 1.12.0 draws for 399 random cases, and Serum's is the same.
   - Different: Chinese, Japanese, Thai, Lao, Khmer and Burmese words need a dictionary, so each character counts as one.
-  - Different: the terminal shows no pictures.
   - Not there yet: pi's `CustomEditor` and its other components.
 - 2027-01-01 · `packages/extensions/drawing.blood`, **rows of the chat that extensions draw**, from pi's `ToolExecutionComponent`,
   `CustomMessageComponent`, `CustomEntryComponent` in `modes/interactive/components/` and `resolveToolRenderers` in
