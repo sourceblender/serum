@@ -1,0 +1,189 @@
+/// What a client wants to know of the conversation (pi `modes/rpc/rpc-mode.ts`). Like there it's answered at once, also
+/// while an answer goes on.
+namespace serum
+
+/// The requests that are answered with a look at the conversation, or change something that the answer needn't wait for.
+const RPC_READS: [str; 11] = ["get_state", "get_available_thinking_levels", "get_messages", "get_entries", "get_tree", "get_fork_messages", "get_last_assistant_text", "get_commands", "set_session_name", "set_steering_mode", "set_follow_up_mode"]
+
+/// Does one of `RPC_READS`, and answers it.
+fn Talk.rpc_read(mut t: Talk, request: RpcRequest, mut interrupt: Interrupt) -> str needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    t.record.save_notes(t.extensions)
+    if RPC_HISTORY.to_vec().contains(request.command) { return rpc_history(request, t.record.session) }
+    let data = Obj {}
+    match request.command {
+        "get_state" => t.rpc_state(mut data),
+        "get_entries" => {
+            let entries = t.record.session.all()
+            if request.value.get_view("since") is .Some(since) {
+                let wanted = since.as_str() ?? since.encode()
+                let .Some(rest) = entries_after(entries, wanted) else {
+                    return rpc_error(request.id, request.command, "Entry not found: $wanted")
+                }
+                entries = rest
+            }
+            data.set("entries", json_array(entries.map { entry => value_json(entry.value) }))
+            data.set("leafId", t.rpc_leaf())
+        }
+        "get_tree" => {
+            data.set("tree", tree_json(t.record.session.tree()))
+            data.set("leafId", t.rpc_leaf())
+        }
+        "get_available_thinking_levels" => data.set("levels", json_array(serum.ai.supported_thinking_levels(t.model).map({ level => json_string(level) }))),
+        "get_commands" => data.set("commands", json_array(t.rpc_commands())),
+        "set_session_name" => {
+            let .Some(name) = serum.ai.field_text(request.value, "name") else { return rpc_error(request.id, request.command, "name has to be text") }
+            if serum.schema.js_trimmed(name).is_empty() { return rpc_error(request.id, request.command, "Session name cannot be empty") }
+            t.rename(name, mut interrupt) catch { serum.sessions.SessionError { message } => return rpc_error(request.id, request.command, message) }
+            return rpc_response(request.id, request.command, true).text()
+        }
+        _ => return set_queue_mode(request, mut t.shortening.settings),
+    }
+    let reply = rpc_response(request.id, request.command, true)
+    reply.set("data", data.text())
+    reply.text()
+}
+
+/// The requests that no open conversation is needed for.
+const RPC_HISTORY: [str; 3] = ["get_messages", "get_fork_messages", "get_last_assistant_text"]
+
+/// Does one of `RPC_HISTORY`, and answers it.
+fn rpc_history(request: RpcRequest, session: serum.sessions.Session) -> str {
+    let data = Obj {}
+    match request.command {
+        "get_messages" => data.set("messages", json_array(session.context().messages.map { message => message.encode() })),
+        "get_fork_messages" => data.set("messages", json_array(fork_messages(session))),
+        _ => if last_reply_text(session.context().messages) is .Some(text) { data.set("text", json_string(text)) },
+    }
+    let reply = rpc_response(request.id, request.command, true)
+    reply.set("data", data.text())
+    reply.text()
+}
+
+/// Names the conversation (pi `setSessionName`).
+fn Talk.rename(mut t: Talk, name: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { serum.sessions.SessionError } {
+    let _ = t.record.session.rename(name)?
+    Show.show(TalkEvent.Renamed { name: t.record.session.name.clone() })
+    let event = Obj {}
+    event.set("type", json_string("session_info_changed"))
+    if t.record.session.name is .Some(now) { event.set("name", json_string(now)) }
+    t.tell("session_info_changed", event.text(), mut interrupt)
+}
+
+fn Talk.rpc_leaf(t: Talk) -> str {
+    if t.record.session.leaf is .Some(leaf) { json_string(leaf) } else { "null" }
+}
+
+fn Talk.rpc_state(t: Talk, mut data: Obj) {
+    let session = t.record.session.clone()
+    let queues = t.shortening.settings.queues
+    data.set("model", model_for_extensions(t.model))
+    data.set("thinkingLevel", json_string(t.level_name()))
+    data.set("isStreaming", "${t.record.waiting.running}")
+    data.set("isCompacting", "false")
+    data.set("steeringMode", json_string(if queues.all_steering { "all" } else { "one-at-a-time" }))
+    data.set("followUpMode", json_string(if queues.all_follow_ups { "all" } else { "one-at-a-time" }))
+    if session.file is .Some(file) { data.set("sessionFile", json_string(file)) }
+    data.set("sessionId", json_string(session.id))
+    if session.name is .Some(name) { data.set("sessionName", json_string(name)) }
+    data.set("autoCompactionEnabled", "${t.shortening.settings.compaction.automatic}")
+    data.set("messageCount", "${session.context().messages.len()}")
+    data.set("pendingMessageCount", "${t.record.waiting.steering_texts.len() + t.record.waiting.follow_up_texts.len()}")
+}
+
+/// What came after the entry `id`. `None` without such an entry.
+fn entries_after(entries: Vec<serum.sessions.Entry>, id: str) -> Option<Vec<serum.sessions.Entry>> {
+    let .Some(at) = entries.find_index({ entry => entry.id == id }) else { return .None }
+    .Some(entries.slice(at + 1, entries.len()))
+}
+
+/// Every entry with those that follow it. A conversation is as deep as it is long, so nothing here calls itself.
+fn tree_json(tree: serum.sessions.Tree) -> str {
+    let out = std.bytes.Bytes.new()
+    // Nodes to begin, and what to write in between.
+    let left: Vec<(Option<u64>, str)> = [(Option<u64>.None, "]")].to_vec()
+    for at in 0..tree.roots.len() {
+        let place = tree.roots.len() - 1 - at
+        left.push((.Some(tree.roots[place]), if place == 0 { "" } else { "," }))
+    }
+    out.push_str("[")
+    while (try left.pop()) is .Ok((node, before)) {
+        out.push_str(before)
+        let .Some(at) = node else { continue }
+        let one = tree.nodes[at]
+        out.push_str("{\"entry\":${value_json(one.entry.value)},\"children\":[")
+        let after = "]"
+        if one.label is .Some(label) { after.push(",\"label\":${json_string(label.text)},\"labelTimestamp\":${json_string(label.timestamp)}") }
+        after.push("}")
+        left.push((.None, after))
+        for child in 0..one.children.len() {
+            let place = one.children.len() - 1 - child
+            left.push((.Some(one.children[place]), if place == 0 { "" } else { "," }))
+        }
+    }
+    out.to_str() ?? "[]"
+}
+
+/// What the user said, on every branch, with the entries to go back to.
+fn fork_messages(session: serum.sessions.Session) -> Vec<str> {
+    let all: Vec<str> = []
+    for entry in session.all() {
+        if entry.kind != "message" { continue }
+        let message = (entry.value.get_view("message") ?? std.json.Value.Null).to_owned()
+        if saved_text(message, "role") != "user" { continue }
+        let text = words_said(message)
+        if !text.is_empty() { all.push("{\"entryId\":${json_string(entry.id)},\"text\":${json_string(text)}}") }
+    }
+    all
+}
+
+/// The text of a saved message, without what is between its parts.
+fn words_said(message: std.json.Value) -> str {
+    if serum.ai.field_text(message, "content") is .Some(text) { return text }
+    std.text.join(saved_items(message, "content").filter({ part => saved_text(part, "type") == "text" }).map({ part => saved_text(part, "text") }), "")
+}
+
+/// The last reply, unless it has no text. One that was cut short and says nothing doesn't count.
+fn last_reply_text(messages: Vec<std.json.Value>) -> Option<str> {
+    for at in 0..messages.len() {
+        let message = messages[messages.len() - 1 - at]
+        if saved_text(message, "role") != "assistant" { continue }
+        let text = serum.schema.js_trimmed(words_said(message))
+        if !text.is_empty() { return .Some(text) }
+        if saved_text(message, "stopReason") == "stop" { return .None }
+    }
+    .None
+}
+
+/// What can be typed after a slash: commands of extensions, prompt files and skills.
+fn Talk.rpc_commands(t: Talk) -> Vec<str> needs { serum.extensions.Engine } {
+    let all = t.extensions.commands()
+    for prompt in t.resources.prompts.prompts {
+        all.push(listed_command(prompt.name, prompt.description, "prompt", source_json(prompt.path, prompt.source, t.agent, t.place.cwd)))
+    }
+    for skill in t.resources.skills.skills {
+        all.push(listed_command("skill:${skill.name}", skill.description, "skill", source_json(skill.path, skill.source, t.agent, t.place.cwd)))
+    }
+    all
+}
+
+fn listed_command(name: str, description: str, source: str, info: str) -> str {
+    let command = Obj {}
+    command.set("name", json_string(name))
+    command.set("description", json_string(description))
+    command.set("source", json_string(source))
+    command.set("sourceInfo", info)
+    command.text()
+}
+
+/// Where a file was found (pi `SourceInfo`).
+fn source_json(path: str, source: str, agent: str, cwd: str) -> str {
+    let project = std.path.join(cwd, ".serum")
+    let (from, scope, base) = if !agent.is_empty() && path.starts_with("$agent/") { ("auto", "user", agent.clone()) } else if path.starts_with("$project/") { ("auto", "project", project.clone()) } else { (source.clone(), "temporary", "") }
+    let info = Obj {}
+    info.set("path", json_string(path))
+    info.set("source", json_string(from))
+    info.set("scope", json_string(scope))
+    info.set("origin", json_string("top-level"))
+    if !base.is_empty() { info.set("baseDir", json_string(base)) }
+    info.text()
+}
