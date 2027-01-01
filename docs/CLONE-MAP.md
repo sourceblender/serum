@@ -1690,3 +1690,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: `NO_COLOR` and `TERM=dumb` stay without colors.
   - Not there yet: pictures. `terminal.images`, `terminal.showImages`, `terminal.imageWidthCells` and `PI_IMAGE_PROTOCOL` are
     read for them.
+- 2027-01-01 · `packages/serum/terminal_pictures.blood` and `chat_pictures.blood`: **pictures in the results of tools**, from
+  pi's `tui/src/terminal-image.ts`, `components/image.ts`, `tui-alt-screen.ts` and the images of `tool-execution.ts` at
+  `65caf26a5a`, adapted from pi-blood's `term_image.blood` and `screen_image.blood` at `29ad5c4`. Kitty's protocol in the
+  chat, as in pi's fullscreen, and the line `[Image: [image/png] 200x100]` elsewhere. Kitty and iTerm2 both get the
+  pictures when the chat is left and the conversation is printed.
+  - Different: Blood's renderer knows only text, so pictures follow in a write of their own right after the frame, and are
+    placed once more after the next one. pi writes both at once.
+  - Different: pi cuts a picture where a menu or panel begins. Serum's panels take the whole screen, so it hides it.
+  - Different: where pictures aren't shown the line is always there. pi has it for `read` once the row is expanded.
+  - Different: data that isn't base64 of a picture that can be read never reaches the terminal. Of what an extension's `Image`
+    writes only size and data are taken, and other Kitty commands are dropped. What the file holds counts, not its type.
+  - Different: the size of a cell is asked again after the window changed.
+  - Not there yet: pictures between the text in iTerm2, which pi has only in its regular mode (T141), and pictures that aren't
+    PNG in an extension's own `Image`. Those are a line of text.
