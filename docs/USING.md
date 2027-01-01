@@ -80,8 +80,8 @@ to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
 
-`/export` turns the conversation into one HTML page you can open anywhere, offline too, light or dark to match your
-system. it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
+`/export` turns the conversation into one HTML page you can open anywhere, offline too, in the colors of
+[the chat's theme](#pick-its-colors). it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
 paths with spaces.
 `/export notes.jsonl` saves just the branch you're on, as a session that `--session` opens again. the folder's own
 session file is off limits.
