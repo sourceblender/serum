@@ -11,6 +11,8 @@ export default function (pi: any) {
 	const ways: Record<string, () => void> = {
 		comes: () => pi.registerPendingNamespace(lab, later(300).then(() => { add("run"); add("look_at"); solo(); })),
 		fails: () => pi.registerPendingNamespace(lab, later(300).then(() => { throw new Error("no power"); })),
+		// One is there soon, and the rest never comes.
+		trickles: () => { pi.registerPendingNamespace(lab, new Promise(() => {})); setTimeout(() => add("run"), 200); },
 		empty: () => pi.registerPendingNamespace(lab, later(300)),
 		// The first one fails, and only the second counts.
 		twice: () => { pi.registerPendingNamespace({ name: "lab" }, later(50).then(() => { throw new Error("the first"); })); ways.comes(); },
