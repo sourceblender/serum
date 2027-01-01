@@ -596,7 +596,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - As in pi, a prompt that replaces ours isn't saved, and a change of `selectedTools` stays for later prompts.
   - Different: in the next prompt `selectedTools` then has the tools that are really on. pi shows those of the start, and
     takes a handler that asks for exactly those again as one that changed nothing.
-  - Different: an `input` handler can't add images yet, and says so.
   - As in pi, these handlers get no `signal`. A prompt that is stopped waits for them and then has no run.
   - `session_before_compact`, `session_compact` and `session_compact_failed` (pi `agent-session.ts` `compact` and
     `_runAutoCompaction`): an extension's own summary, one without a place to start from, a cancelled one, one that
@@ -1324,7 +1323,15 @@ What is left, row by row: [docs/parity/](parity/README.md).
     don't, as no answer goes on yet.
   - Different: `input` handlers don't see a prompt that is refused because the answer is being stopped. In pi they do.
   - Different: a message that isn't text is refused in other words.
-  - Not there yet: images, and `pendingMessageCount`, which comes with `get_state`.
+  - Not there yet: `pendingMessageCount`, which comes with `get_state`.
+- 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
+  prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
+  pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the
+  model gets them, not when they are queued, and notes about that go below the text.
+  - Different: a large image is sent as PNG when that is smaller, as with `read`. Blood's PNGs are smaller than pi's.
+  - Different: when a prompt has an empty list of images, or a handler leaves none, `before_agent_start` has no `images`. In pi it has an
+    empty list, and so has `input` when the client sent one.
+  - Different: something else in place of images is refused before extensions hear of it, and in other words.
 - 2027-01-01 · `packages/extensions/extensions.blood` (`Failure`) and `packages/serum/rpc.blood`, **`extension_error` over RPC**, from
   pi's `core/extensions/runner.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0 through an extension in which
   everything throws, in nine conversations: the same paths, events and words.
@@ -1359,7 +1366,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a model that Serum doesn't know is refused with an error. pi takes any object that looks like one.
   - Different: image limits and the options of `tools` stay those of the model that a run began with, until the next prompt.
   - Not there yet: `abort()` in a chat leaves waiting messages where they are, and pi puts them back into the prompt.
-    `pi.sendUserMessage` outside of a command and a run, with pictures, or with `expandPromptTemplates` during a run.
+    `pi.sendUserMessage` outside of a command and a run, or with `expandPromptTemplates` during a run.
 - 2027-01-01 · `packages/ai/responses.blood`, **the namespace of a tool call** (`AssistantContent.ToolCall.family`, `namespace` in a saved
   session), from pi's `packages/ai/src/api/openai-responses-shared.ts` at `65caf26a5a`. It goes back to the model that made the call and to
   no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
