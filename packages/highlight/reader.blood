@@ -1,0 +1,319 @@
+/// Reads code with a grammar, as highlight.js's `_highlight` does.
+namespace serum.highlight
+
+/// A mode that is open.
+struct Frame {
+    mode: u64,
+    /// The text that ends it, if that's the one that began it.
+    same_end: str = "",
+    /// The word its begin remembered.
+    word: str = "",
+}
+
+/// Where a pattern matches next, as looked for from `from`.
+@derive(Copy)
+struct Seen { from: u64, found: Option<Range> }
+
+@derive(Copy)
+enum Event {
+    Begin(u64),
+    End,
+    Illegal,
+}
+
+/// `place` counts from the first rule that was tried.
+struct Match { place: u64, range: Range, event: Event }
+
+struct Reading {
+    at: u64 = 0,
+    frames: Vec<Frame>,
+    /// The tones of the open classes, inner ones last.
+    tones: Vec<Tone>,
+    pieces: Vec<Piece> = [],
+    /// Whether the next text starts a piece of its own.
+    cut: bool = true,
+    /// Text that was read but isn't in a piece yet.
+    held: str = "",
+    relevance: f64 = 0.0,
+    /// How far the languages inside got, for when they go on.
+    inner_frames: Map<str, Vec<Frame>> = Map.new<str, Vec<Frame>>(),
+    failed: bool = false,
+}
+
+fn Reading.tone(reading: Reading) -> Tone { reading.tones[reading.tones.len() - 1] }
+
+fn Reading.say(mut reading: Reading, text: str) {
+    if text.is_empty() { return }
+    if reading.cut { reading.pieces.push(Piece { text: text.clone(), tone: reading.tone() }) }
+    else { reading.pieces[reading.pieces.len() - 1].text.push(text) }
+    reading.cut = false
+}
+
+fn Reading.open_class(mut reading: Reading, class: str) {
+    reading.tones.push(tone_of(class) ?? reading.tone())
+    reading.cut = true
+}
+
+fn Reading.close_class(mut reading: Reading) {
+    reading.tones.truncate(reading.tones.len() - 1)
+    reading.cut = true
+}
+
+fn Reading.enter(mut reading: Reading, mode: Mode, move frame: Frame) {
+    if !mode.class.is_empty() { reading.open_class(mode.class) }
+    reading.frames.push(frame)
+}
+
+/// Says what is held, with the keywords of `mode` in it.
+fn Reading.say_keywords(mut reading: Reading, mut grammar: Grammar, mode: Mode, list: u64) {
+    let held = std.mem.take(mut reading.held)
+    let said: u64 = 0
+    let at: u64 = 0
+    while grammar.next_word(mode.word, held, at) is .Some(found) {
+        at = found.to
+        let word = held[found.from..found.to].clone()
+        let key = if grammar.ignores_case { std.text.lower(word) } else { word.clone() }
+        let (class, relevance) = keyword_class(grammar.keywords[list], key) ?? continue
+        reading.relevance += relevance
+        if class.starts_with("_") { continue }
+        reading.say(held[said..found.from].clone())
+        reading.open_class(class)
+        reading.say(word)
+        reading.close_class()
+        said = found.to
+    }
+    reading.say(held[said..].clone())
+}
+
+/// Says what is held, as the language inside `mode` reads it.
+fn Reading.say_inner(mut reading: Reading, mut highlighter: Highlighter, mode: Mode) {
+    let held = std.mem.take(mut reading.held)
+    if held.is_empty() { return }
+    let inner: Option<Reading> = .None
+    if mode.language.starts_with("*") {
+        let names = if mode.language.len() > 1 { mode.language[1..].clone().split(" ") } else { guessed_languages() }
+        let best = 0.0
+        for name in names {
+            let index = highlighter.grammar(name) ?? continue
+            let guess = read(mut highlighter, index, held, false, [], reading.tone())
+            if !guess.failed && guess.relevance > best {
+                best = guess.relevance
+                inner = .Some(guess)
+            }
+        }
+    } else if highlighter.grammar(mode.language) is .Some(index) {
+        let before = reading.inner_frames.get_cloned(mode.language) ?? []
+        let whole = read(mut highlighter, index, held, true, before, reading.tone())
+        reading.inner_frames.insert(mode.language.clone(), whole.frames.clone())
+        inner = .Some(whole)
+    }
+    let .Some(inner) = inner else {
+        reading.say(held)
+        return
+    }
+    if mode.relevance > 0.0 { reading.relevance += inner.relevance }
+    for piece in inner.pieces { reading.pieces.push(piece.clone()) }
+    reading.cut = true
+}
+
+fn Reading.say_held(mut reading: Reading, mut highlighter: Highlighter, index: u64) {
+    let mode = highlighter.grammars[index].modes[reading.frames[reading.frames.len() - 1].mode].clone()
+    if !mode.language.is_empty() { reading.say_inner(mut highlighter, mode) }
+    else if mode.keywords is .Some(list) { reading.say_keywords(mut highlighter.grammars[index], mode, list) }
+    else { reading.say(std.mem.take(mut reading.held)) }
+}
+
+/// The end of the character at `at`.
+fn next_character(text: str, at: u64) -> u64 {
+    if at < text.len() { at + std.text.decode_char(text, at).len } else { at }
+}
+
+/// Whether `mode` can't begin with the match at `range`, though its pattern fits.
+fn can_not_begin(mode: Mode, code: str, range: Range) -> bool {
+    if mode.has(NOT_AFTER_DOT) && range.from > 0 && code.byte(range.from - 1) == '.' { return true }
+    if mode.has(ONLY_FIRST) && range.from != 0 { return true }
+    if mode.has(ONLY_TAG) && range.to < code.len() {
+        let next = code.byte(range.to)
+        if next == '<' || next == '>' && !code[range.to..].contains("</${code[range.from + 1..range.to]}") {
+            return true
+        }
+    }
+    mode.has(ONLY_SYMBOL) && !is_mathematica_symbol(code[range.from..range.to])
+}
+
+/// Which of the open modes ends with what matched at `at`.
+fn Reading.ending_frame(reading: Reading, mut grammar: Grammar, code: str, at: u64) -> Option<u64> {
+    let i = reading.frames.len()
+    while i > 0 {
+        i -= 1
+        let frame = reading.frames[i]
+        let mode = grammar.modes[frame.mode].clone()
+        let ends = if !frame.same_end.is_empty() { code[at..].starts_with(frame.same_end) }
+        else if mode.end is .Some(end) { grammar.starts(end, code[at..]) } else { false }
+        if ends && mode.has(SAME_WORD) && mode.any_end is .Some(end) {
+            ends = grammar.group(end, code, at) == frame.word
+        }
+        if ends {
+            while i > 0 && grammar.modes[reading.frames[i].mode].has(ENDS_PARENT) { i -= 1 }
+            return .Some(i)
+        }
+        if !mode.has(ENDS_WITH_PARENT) { return .None }
+    }
+    .None
+}
+
+/// The first match from `at` on of what can happen in `mode`, without the rules before `skipped`.
+fn next_match(mut grammar: Grammar, mode: Mode, skipped: u64, code: str, at: u64, mut seen: Vec<Option<Seen>>) -> Option<Match> {
+    let best: Option<Match> = .None
+    let least = code.len() + 1
+    let count = mode.modes.len()
+    for i in skipped..count + 2 {
+        if least == at { break }
+        let rule = if i < count { grammar.modes[mode.modes[i]].begin } else if i == count { mode.any_end } else { mode.illegal }
+        let pattern = rule ?? continue
+        let range = seen_match(mut grammar, pattern, code, at, mut seen) ?? continue
+        if range.from >= least { continue }
+        least = range.from
+        // The illegal rule takes the place of the end where there's none.
+        let place = if i > count && mode.any_end.is_none() { count } else { i }
+        let event: Event = if i < count { .Begin(mode.modes[i]) } else if i == count { .End } else { .Illegal }
+        best = .Some(Match { place: place - skipped, range, event })
+    }
+    best
+}
+
+/// Like `Grammar.find`, but doesn't look again where it has looked before.
+fn seen_match(mut grammar: Grammar, pattern: u64, code: str, at: u64, mut seen: Vec<Option<Seen>>) -> Option<Range> {
+    if seen[pattern] is .Some(last) && last.from <= at {
+        let .Some(range) = last.found else { return .None }
+        if range.from >= at { return .Some(range) }
+    }
+    let found = grammar.find(pattern, code, at)
+    seen[pattern] = .Some(Seen { from: at, found })
+    found
+}
+
+/// Reads `code` with grammar `index`, on from the modes that `before` left open. Unless it `ignores_illegal`, code that
+/// isn't in the language fails.
+fn read(mut highlighter: Highlighter, index: u64, code: str, ignores_illegal: bool, before: Vec<Frame>, around: Tone) -> Reading {
+    let reading = Reading { frames: if before.is_empty() { [Frame { mode: 0 }] } else { before.clone() }, tones: [around] }
+    for i in 1..reading.frames.len() {
+        let class = highlighter.grammars[index].modes[reading.frames[i].mode].class.clone()
+        if !class.is_empty() { reading.open_class(class) }
+    }
+    let seen: Vec<Option<Seen>> = [.None for _ in highlighter.grammars[index].patterns]
+    // The first rule to try at the same place again, after one that didn't fit.
+    let skipped: u64 = 0
+    let again = false
+    let steps: u64 = 0
+    let began_at: Option<u64> = .None
+    loop {
+        steps += 1
+        if !again { skipped = 0 }
+        again = false
+        let mode = highlighter.grammars[index].modes[reading.frames[reading.frames.len() - 1].mode].clone()
+        let found = next_match(mut highlighter.grammars[index], mode, skipped, code, reading.at, mut seen)
+        if skipped > 0 && !(if found is .Some(here) { here.range.from == reading.at } else { false }) {
+            if reading.at == code.len() { break }
+            found = next_match(mut highlighter.grammars[index], mode, 0, code, next_character(code, reading.at), mut seen)
+        }
+        let .Some(one) = found else { break }
+        let range = one.range
+        skipped += one.place + 1
+        if skipped == mode.modes.len() { skipped = 0 }
+        reading.held.push(code[reading.at..range.from])
+        let text = code[range.from..range.to].clone()
+        reading.at = range.to
+        if one.event is .End && began_at == .Some(range.from) && text.is_empty() {
+            // Nothing began and ended here, so this would go on forever.
+            if range.from == code.len() { break }
+            reading.at = next_character(code, range.from)
+            reading.held.push(code[range.from..reading.at])
+            continue
+        }
+        began_at = .None
+        match one.event {
+            .Begin(number) => {
+                began_at = .Some(range.from)
+                let begun = highlighter.grammars[index].modes[number].clone()
+                if can_not_begin(begun, code, range) {
+                    if skipped > 0 {
+                        reading.at = range.from
+                        again = true
+                        continue
+                    }
+                    if range.from == code.len() { break }
+                    reading.at = next_character(code, range.from)
+                    reading.held.push(code[range.from..reading.at])
+                    continue
+                }
+                let frame = Frame { mode: number }
+                if begun.has(KEEPS_WORD) && begun.begin is .Some(begin) {
+                    frame.word = highlighter.grammars[index].group(begin, code, range.from)
+                }
+                if begun.has(SAME_END) { frame.same_end = text.clone() }
+                if begun.has(SKIP) { reading.held.push(text) } else {
+                    if begun.has(EXCLUDE_BEGIN) { reading.held.push(text) }
+                    reading.say_held(mut highlighter, index)
+                    if !begun.has(RETURN_BEGIN | EXCLUDE_BEGIN) { reading.held = text.clone() }
+                }
+                reading.enter(begun, frame)
+                if begun.has(RETURN_BEGIN) { reading.at = range.from }
+            }
+            .End => {
+                let .Some(ending) = reading.ending_frame(mut highlighter.grammars[index], code, range.from) else {
+                    if steps > 100000 && steps > range.from * 3 {
+                        reading.failed = true
+                        break
+                    }
+                    reading.held.push(text)
+                    continue
+                }
+                if ending == 0 {
+                    reading.failed = true
+                    break
+                }
+                if mode.has(SKIP) { reading.held.push(text) } else {
+                    if !mode.has(RETURN_END | EXCLUDE_END) { reading.held.push(text) }
+                    reading.say_held(mut highlighter, index)
+                    if mode.has(EXCLUDE_END) { reading.held = text.clone() }
+                }
+                let last = Frame { mode: 0 }
+                while reading.frames.len() > ending {
+                    last = reading.frames.pop() ?? break
+                    let ended = highlighter.grammars[index].modes[last.mode].clone()
+                    if !ended.class.is_empty() { reading.close_class() }
+                    if !ended.has(SKIP) && ended.language.is_empty() { reading.relevance += ended.relevance }
+                }
+                let ended = highlighter.grammars[index].modes[last.mode].clone()
+                if ended.next is .Some(next) {
+                    let same_end = if ended.has(SAME_END) { last.same_end.clone() } else { "" }
+                    reading.enter(highlighter.grammars[index].modes[next].clone(), Frame { mode: next, same_end })
+                }
+                if mode.has(RETURN_END) { reading.at = range.from }
+            }
+            .Illegal => {
+                if !ignores_illegal {
+                    reading.failed = true
+                    break
+                }
+                if !text.is_empty() {
+                    reading.held.push(text)
+                    continue
+                }
+                if range.from == code.len() { break }
+                reading.at = next_character(code, range.from)
+                reading.held.push(code[range.from..reading.at])
+            }
+        }
+    }
+    if reading.failed {
+        // All of it stays as it is.
+        let pieces: Vec<Piece> = [Piece { text: code.clone(), tone: around }]
+        return Reading { at: code.len(), frames: reading.frames.clone(), tones: [around], pieces, failed: true }
+    }
+    reading.held.push(code[reading.at..])
+    reading.say_held(mut highlighter, index)
+    reading.relevance = reading.relevance.floor()
+    reading
+}

@@ -31,6 +31,8 @@ nothing has been released yet, so everything is under "Unreleased", including us
   During a jump, legacy Backspace cancels and Kitty Backspace deletes as usual.
 - Move through a long draft with `Ctrl+Page Up` and `Ctrl+Page Down`. Plain `Page Up` and
   `Page Down` scroll the transcript with four rows of overlap.
+- Bracketed pastes stay together across terminal reads. Undo removes the whole paste,
+  and pasted text leaves autocomplete closed. Empty pastes leave the editor unchanged.
 - Remap or disable chat editor and completion menu shortcuts in
   `~/.serum/agent/keybindings.json`. [#186](https://github.com/sourceblender/serum/pull/186)
 - Serum updates 59 legacy shortcut names in `keybindings.json` on startup. If both
