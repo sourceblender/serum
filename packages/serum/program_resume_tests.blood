@@ -1,0 +1,91 @@
+/// serum — the command that a terminal brings a session back with (pi `tui/test/program-resume.test.ts`,
+/// `coding-agent/test/program-resume-reporter.test.ts`, `getProgramResumeCommand` of `format-resume-command.test.ts` and
+/// `resumeFlags` of `args.test.ts`).
+namespace serum
+
+// Token, pid and time of the examples in the spec, whose `mac` values are the real hashes.
+const SPEC_TOKEN: str = "dummy-token-replace-me"
+const SPEC_PID: u64 = 74877
+const SPEC_TIME: u64 = 1795543200
+
+fn spec_reporter() -> ResumeReporter { ResumeReporter { token: .Some(SPEC_TOKEN), pid: SPEC_PID } }
+
+fn told_about(words: Vec<str>, cwd: str = "") -> str {
+    let reporter = spec_reporter()
+    reporter.tell(.Some(ResumeCommand { words: words.clone(), cwd: cwd.clone() }), SPEC_TIME)
+}
+
+const SPEC_CLEAR: str = "\x1b]7577;pid=74877:time=1795543200:clear=1:mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93\x1b\\"
+
+test "resume: the line is the one in the spec" {
+    std.test.assert_eq_str("neovim", told_about(["nvim", "-S", "/home/user/.local/state/nvim/sessions/8f2c1d.vim"]), "\x1b]7577;pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt:mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b\x1b\\")
+    std.test.assert_eq_str("lazygit", told_about(["lazygit"], "/home/user/src/project"), "\x1b]7577;pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:mac=35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1\x1b\\")
+    assert told_about(["serum", ""]).contains(":argv=c2VydW0=,:mac=")
+}
+
+test "resume: a command that the protocol can't carry takes the older one away" {
+    let long: str = ""
+    for _ in 0..2048 { long.push("x") }
+    let many: Vec<str> = Vec.filled(65, "x")
+    let wrong: Vec<Vec<str>> = [[], [""], ["./run.sh"], ["bin/serum"], ["-serum"], ["serum", "line\nbreak"], ["serum", "c1\u{9b}control"], many, ["serum", long]]
+    for words in wrong { std.test.assert_eq_str("no command", told_about(words), SPEC_CLEAR) }
+    std.test.assert_eq_str("no folder", told_about(["serum"], "project"), SPEC_CLEAR)
+    std.test.assert_eq_str("a strange folder", told_about(["serum"], "/tmp/\x1b"), SPEC_CLEAR)
+    assert told_about(["/usr/local/bin/serum"], "/").contains(":argv=")
+}
+
+fn session_command(id: str) -> Option<ResumeCommand> { .Some(ResumeCommand { words: ["serum", "--session", id.clone()], cwd: "/home/user/project" }) }
+
+test "resume: each command is told once, and taken back once" {
+    let reporter = spec_reporter()
+    assert reporter.waits() && reporter.tell(.None, SPEC_TIME).is_empty()
+    assert reporter.tell(session_command("a"), SPEC_TIME).contains(":argv=") && !reporter.waits()
+    assert reporter.tell(session_command("a"), SPEC_TIME + 9).is_empty()
+    assert reporter.tell(session_command("b"), SPEC_TIME).contains(":argv=")
+    std.test.assert_eq_str("no file yet", reporter.tell(.None, SPEC_TIME), SPEC_CLEAR)
+    assert reporter.waits() && reporter.tell(.None, SPEC_TIME).is_empty()
+    let nobody = ResumeReporter {}
+    assert !nobody.waits() && nobody.tell(session_command("a"), SPEC_TIME).is_empty()
+}
+
+test "resume: the token is taken out of the environment" {
+    provide { serum.environ.Sys, std.sys.Host } {
+        assert take_resume_token().is_none()
+        assert serum.environ.set(RESUME_TOKEN, "")
+        assert take_resume_token().is_none() && std.sys.Env.var(RESUME_TOKEN).is_none()
+        assert serum.environ.set(RESUME_TOKEN, "abc")
+        assert take_resume_token() == .Some("abc") && std.sys.Env.var(RESUME_TOKEN).is_none()
+    }
+}
+
+test "resume: flags for tools, resources and instructions are repeated as typed, and no others" {
+    let typed: Vec<str> = ["-t", "read,grep", "--no-extensions", "-e", "./ext.ts", "--extension", "/abs/other.ts", "--skill", "./skills", "--append-system-prompt", "Be terse", "-na"]
+    assert repeated_flags(typed) == typed
+    assert repeated_flags(["--model", "sonnet", "--thinking", "high", "--api-key", "secret", "--session", "abc", "-c", "--tools", "read", "@notes.md", "hello", "--", "--no-tools"]) == ["--tools", "read"]
+    // Serum doesn't take these two yet. Once it does, the value may also be a word of its own.
+    assert repeated_flags(["--theme=./theme", "--no-themes", "--use-theme", "dark"]) == ["--theme=./theme", "--no-themes"]
+    // Values of other flags aren't flags.
+    assert repeated_flags(["--name", "-nt", "--tools=read", "-xt", "bash"]) == ["--tools=read", "-xt", "bash"]
+    assert repeated_flags(["-tread", "-ct", "ls", "-cr"]) == ["-tread", "-t", "ls"]
+}
+
+test "resume: the command has the session and the flags, in the session's folder" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let here = std.sys.Fs.resolve(".")?
+        std.sys.Fs.make_dir_all("/talks")?
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.Fs.make_dir_all(here)?
+        let session = serum.sessions.Session { id: "abc", cwd: here.clone(), file: .Some("/talks/one.jsonl"), folder: .Some("/talks") }
+        assert command_for_terminal(session, []).is_none()
+        std.sys.write_text("/talks/one.jsonl", "{}\n")?
+        let words: Vec<str> = ["serum", "--session-dir", "/talks", "--session", "abc"]
+        assert command_for_terminal(session, []) == .Some(ResumeCommand { words: words.clone(), cwd: here.clone() })
+        let more = words.clone()
+        more.append_cloned(["-t", "read", "-e", "./ext.ts"])
+        assert command_for_terminal(session, ["-t", "read", "-e", "./ext.ts"]) == .Some(ResumeCommand { words: more, cwd: here })
+        std.test.assert_eq_str("what is printed", resume_command(session)? ?? "", "serum --session-dir /talks --session abc")
+        session.cwd = "/other"
+        assert command_for_terminal(session, ["-e", "./ext.ts"]).is_none()
+        assert command_for_terminal(session, []) == .Some(ResumeCommand { words: words.clone(), cwd: "/other" })
+    }
+}

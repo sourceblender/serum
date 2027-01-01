@@ -455,12 +455,12 @@ Pi 1.12.0 are in [the terminal harness](../../parity/reconcile_terminal.py).
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T349 | todo | When `OSC7577_TOKEN` is set, Pi tells the terminal the command that brings the session back. | terminal-setup.md:264 | tui/program-resume, ca/program-resume-reporter | terminal must support OSC 7577 |
-| T350 | todo | The reported command holds the session ID or path, non-default folders, and the restriction and resource flags as typed. | terminal-setup.md:264 | ca/format-resume-command, ca/args | - |
-| T351 | todo | The command is updated on start, resume, fork and first message, and cleared for an empty session or on quit. | terminal-setup.md:264 | ca/program-resume-reporter | - |
-| T352 | todo | With flags typed, no command is reported for a session from another folder. | terminal-setup.md:264 | ca/format-resume-command | - |
-| T353 | todo | `OSC7577_TOKEN` is removed from Pi's environment so child processes cannot use it. | terminal-setup.md:264 | tui/program-resume | - |
-| T354 | matched | Quitting prints a resume command for saved sessions, without the repeated flags; not when stopped by a signal. | terminal-setup.md:264 | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | As C117: serum/terminal_resume "resume command: names the session by its ID, or by its file when that is elsewhere" |
+| T349 | matched | When `OSC7577_TOKEN` is set, Pi tells the terminal the command that brings the session back. | terminal-setup.md:264 | tui/program-resume, ca/program-resume-reporter | serum/program_resume_tests "resume: the line is the one in the spec", and run in a real terminal |
+| T350 | matched | The reported command holds the session ID or path, non-default folders, and the restriction and resource flags as typed. | terminal-setup.md:264 | ca/format-resume-command, ca/args | serum/program_resume_tests "resume: the command has the session and the flags, in the session's folder", "resume: flags for tools, resources and instructions are repeated as typed, and no others", and run in a real terminal. `--theme` and `--no-themes` are in the list for when Serum takes them (C100, C102) |
+| T351 | matched | The command is updated on start, resume, fork and first message, and cleared for an empty session or on quit. | terminal-setup.md:264 | ca/program-resume-reporter | serum/program_resume_tests "resume: each command is told once, and taken back once", and run in a real terminal: a first message, `/resume`, an empty session, leaving, and a signal. The chat has no `/fork` yet, and `--fork` starts like any other session |
+| T352 | matched | With flags typed, no command is reported for a session from another folder. | terminal-setup.md:264 | ca/format-resume-command | serum/program_resume_tests "resume: the command has the session and the flags, in the session's folder" |
+| T353 | matched | `OSC7577_TOKEN` is removed from Pi's environment so child processes cannot use it. | terminal-setup.md:264 | tui/program-resume | serum/program_resume_tests "resume: the token is taken out of the environment", and run in a real terminal: neither an extension nor a command sees it |
+| T354 | matched | Quitting prints a resume command for saved sessions, without the repeated flags; not when stopped by a signal. | terminal-setup.md:264 | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | As C117: serum/terminal_resume "resume command: names the session by its ID, or by its file when that is elsewhere", and run in a real terminal: printed after `/quit` without the flags, not after SIGTERM |
 
 ## Tmux
 

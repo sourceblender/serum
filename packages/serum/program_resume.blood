@@ -1,0 +1,129 @@
+/// Tells the terminal the command that brings the session back after the terminal restarts (OSC 7577). Only a terminal that
+/// gave a token is told.
+///
+/// pi's `modes/interactive/program-resume-reporter.ts`, `getProgramResumeCommand` of `interactive-mode.ts`, the
+/// `resumeFlags` of `cli/args.ts`, and `program-resume.ts` of its `tui`.
+///
+/// Adapted from pi-blood's `program.blood` at `29ad5c4`.
+namespace serum
+
+const RESUME_TOKEN: str = "OSC7577_TOKEN"
+/// What every terminal takes. A longer report may be ignored, and then an older command stays.
+const RESUME_BYTES: u64 = 2048
+const RESUME_WORDS: u64 = 64
+
+/// Without these the session would come back with other tools, resources or instructions, and maybe more access. The others
+/// are kept in the session, choose it, are about looks, or are secrets.
+const REPEATED_FLAGS: [str; 30] = [
+    "--tools", "-t", "--exclude-tools", "-xt", "--no-tools", "-nt", "--no-builtin-tools", "-nbt", "--extension", "-e",
+    "--no-extensions", "-ne", "--no-mcp", "--skill", "--no-skills", "-ns", "--prompt-template", "--no-prompt-templates",
+    "-np", "--theme", "--no-themes", "--no-context-files", "-nc", "--system-prompt", "--append-system-prompt", "--approve", "-a", "--no-approve", "-na", "--models",
+]
+
+@derive(std.Eq, std.Show)
+struct ResumeCommand {
+    words: Vec<str>,
+    cwd: str,
+}
+
+/// Takes the token out of the environment, so that no program started from here can speak for Serum. None without one.
+fn take_resume_token() -> Option<str> needs { serum.environ.Sys, std.sys.Env } {
+    let .Some(token) = std.sys.Env.var(RESUME_TOKEN) else { return .None }
+    // One that can't be taken out isn't used. Then the terminal expects nothing from here.
+    if !serum.environ.unset(RESUME_TOKEN) || token.is_empty() { .None } else { .Some(token) }
+}
+
+/// The flags in `args` to repeat, with their values, as they were typed.
+fn repeated_flags(args: Vec<str>) -> Vec<str> {
+    let spec = ask_spec()
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < args.len() && args[at] != "--" {
+        let word = args[at].clone()
+        let end = std.num.min<u64>(args.len(), at + 1 + cli.next_value_words_bytes(spec, std.bytes.of_str(word).view_of()))
+        let values = args.slice(at + 1, end)
+        at = end
+        let name = word.split("=")[0].clone()
+        if !REPEATED_FLAGS.to_vec().contains(name) {
+            // Short ones can share a dash and have their value right behind: `-ct read`, `-tread`.
+            word = value_flag_in(word)
+            if word.is_empty() { continue }
+        }
+        out.push(word)
+        out.append_cloned(values)
+    }
+    out
+}
+
+/// The `-t` or `-e` at the end of short flags that share a dash, or nothing.
+fn value_flag_in(word: str) -> str {
+    if !word.starts_with("-") || word.starts_with("--") { return "" }
+    for at in 1..word.len() {
+        let byte = word.byte(at)
+        if byte == 't' || byte == 'e' { return "-${word[at..]}" }
+        if byte != 'a' && byte != 'c' && byte != 'p' && byte != 'r' { return "" }
+    }
+    ""
+}
+
+/// None while `session` has no file. Also when flags were typed in another folder than the session's: a path in them could
+/// mean something else there, and a session must not come back without its restrictions.
+fn command_for_terminal(session: serum.sessions.Session, flags: Vec<str>) -> Option<ResumeCommand> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(words) = resume_words(session) catch { std.sys.IoError { .. } => .None } else { return .None }
+    if !flags.is_empty() {
+        let here = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => return .None }
+        if (std.sys.Fs.resolve(session.cwd) catch { std.sys.IoError { .. } => return .None }) != here { return .None }
+    }
+    words.append_cloned(flags)
+    .Some(ResumeCommand { words, cwd: session.cwd.clone() })
+}
+
+fn ResumeCommand.can_be_told(command: ResumeCommand) -> bool {
+    if command.words.is_empty() || command.words.len() > RESUME_WORDS { return false }
+    let program = command.words[0].clone()
+    let is_name = !program.is_empty() && !program.starts_with("-") && !program.contains("/") && !program.contains("\\")
+    if !is_name && !program.starts_with("/") { return false }
+    if !command.cwd.is_empty() && !command.cwd.starts_with("/") { return false }
+    without_controls(command.cwd) == command.cwd && !command.words.any { word => without_controls(word) != word }
+}
+
+/// Who tells it, and what the terminal knows.
+struct ResumeReporter {
+    /// Nothing is told without one.
+    token: Option<str> = .None,
+    flags: Vec<str> = [],
+    pid: u64 = 0,
+    told: Option<ResumeCommand> = .None,
+}
+
+/// Whether the session may have a file by now. Once a command is told, only another session changes it.
+fn ResumeReporter.waits(reporter: ResumeReporter) -> bool { reporter.token.is_some() && reporter.told.is_none() }
+
+/// What to send so that the terminal knows `command`, or that there is none. Nothing when it does.
+fn ResumeReporter.tell(mut reporter: ResumeReporter, command: Option<ResumeCommand>, seconds: u64) -> str {
+    let .Some(token) = reporter.token else { return "" }
+    if command == reporter.told { return "" }
+    reporter.told = command.clone()
+    if command is .Some(now) && now.can_be_told() {
+        let line = resume_line(command, token, reporter.pid, seconds)
+        if line.len() <= RESUME_BYTES { return line }
+    }
+    // An older command must not come back in place of one that can't be told.
+    resume_line(.None, token, reporter.pid, seconds)
+}
+
+/// The token goes last into the hash and isn't a key, so that a shell script can do it with `sha256sum`.
+fn resume_line(command: Option<ResumeCommand>, token: str, pid: u64, seconds: u64) -> str {
+    let body = std.bytes.Bytes.new()
+    match command {
+        .Some(now) => {
+            let words = now.words.clone()
+            terminal.write_program_resume_body(mut body, pid, seconds, .Resume { cwd: now.cwd.clone(), argv: words.view_of() })
+        },
+        .None => terminal.write_program_resume_body(mut body, pid, seconds, .Clear),
+    }
+    let text = body.to_str() ?? ""
+    "\x1b]7577;$text:mac=${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$text:$token").view_of()))}\x1b\\"
+}
+
+fn now_seconds() -> u64 needs { std.sys.Clock } { serum.agent.now_ms().to_u64() / 1000 }
