@@ -74,8 +74,11 @@ the draft. Press Ctrl+C twice within half a second to close.
 Sessions are saved by default. Use `serum chat -c` to resume the latest session in
 this folder, `--session` to open a saved session by path or ID, or `--no-session` to
 chat without saving. Send `/compact` to summarize the older part of the conversation.
-The model comes from `LITELLM_MODEL` or the provider default. The model and tool
-selection flags are available in `serum run`.
+The model comes from `LITELLM_MODEL` or the provider default. Between answers,
+send `/model provider/id` to switch models in the same conversation. A thinking
+level can follow the ID, for example `/model groq/gpt-oss:high`. Run
+`serum --list-models` to see the models your configured providers list. The
+tool selection flags are available in `serum run`.
 
 ### branch a conversation
 
@@ -241,6 +244,19 @@ pi.on("session_before_compact", ({ preparation }) => {
 
 return `{ cancel: true }` to keep the conversation as it is, or nothing to have the model write it as usual.
 `session_compact` and `session_compact_failed` tell you how it went.
+
+the requests to the model are yours too. `before_provider_headers` changes the headers (`null` removes one), and
+`before_provider_request` the body, which looks the way that provider wants it:
+
+```ts
+pi.on("before_provider_headers", ({ headers }) => {
+  headers["X-Team"] = "night shift";
+});
+pi.on("before_provider_request", ({ payload }) => ({ ...payload, temperature: 0 }));
+```
+
+your key isn't in `headers`, but setting `Authorization` replaces it. `after_provider_response` has the status and
+headers of every answer, and `provider_stream_event` each raw piece of it.
 
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
