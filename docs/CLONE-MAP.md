@@ -1414,3 +1414,5 @@ What is left, row by row: [docs/parity/](parity/README.md).
   Keep the preferred UTF-16 column when the target cannot accommodate it.
 - 2027-01-01 · T231. Use pi-blood words.blood script classes and Blood graphemes. Pi uses Intl.Segmenter.
   Serum keeps runs within a script together where a locale dictionary might split them.
+- 2027-01-01 · T232. Adapt pi-blood scroll borders and Pi viewport sizing to the chat layout.
+  On short terminals the prompt also leaves room for the header, footer and status.
