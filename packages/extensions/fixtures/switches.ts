@@ -16,6 +16,7 @@ export default function (pi: any) {
 			options.selectedTools = ["read", "pick", "ls"];
 		}
 		if (event.prompt === "section") options.sections = { ...options.sections, mine: "Mine stays" };
+		if (event.prompt === "seen") return { systemPrompt: event.systemPrompt + "\nThat is all" };
 		if (event.prompt === "forced") return { systemPrompt: "Only this" };
 	});
 	pi.on("agent_end", () => {
