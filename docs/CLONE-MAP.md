@@ -1635,8 +1635,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi installs from an address with a password or token in it, keeps it in settings and prints it. Serum refuses
     it, for https also a name alone, which can be a token. What's in settings already is shown without it.
   - A package that can't be installed when a run starts is a warning, and the run goes on.
-  - Not there yet: themes of packages aren't loaded, and there's no
-    `serum config`.
+  - Not there yet: themes of packages aren't loaded.
 - 2027-01-01 · T226. Pi and pi-blood count UTF-16 units and prefer the line count for multiline markers.
   Serum tracks real marker ranges so typing a lookalike cannot expand a stored paste.
   Drafts and undo records share immutable payloads until the prompt is submitted.
@@ -1685,7 +1684,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: with `-p` and one message the answer is printed as it comes. pi waits for its end, as Serum does with several.
   - Different: in print mode the messages after one that failed aren't sent. pi sends them.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
-  - Not there yet: `--verbose`, `--tui-mode`, options of extensions and `serum config`.
+  - Not there yet: `--verbose`, `--tui-mode` and options of extensions.
 - 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
   as it was drawn last, or only the command that resumes it (`fullscreenExitOutput`), from pi's `tui-alt-screen.ts` and
   `interactive-mode.ts`. It isn't printed when the chat goes on with another session.
@@ -1708,3 +1707,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T3. Keep Serum's existing `/model provider/id:level` shorthand after checking
   for a literal model ID. Pi 1.12.0 searches when the full name has no exact match.
   The model picker also supports the same mouse gestures as Serum's other pickers.
+- 2027-01-01 · `packages/serum/config_screen.blood` and `packages/serum/resources/switches.blood`: **`serum config`**, from pi's
+  `cli/config-selector.ts` and `components/config-selector.ts` in the npm package of 1.12.0. `pi_config.json` is what pi shows and
+  writes when each file of eight lists is changed three times.
+  - Different: a change for the user shows at once in the project's list. pi shows it there when it's opened again.
+  - Different: another program's changes to the same settings in the meantime stay. A file of settings that isn't JSON is left alone.
+  - Different: clicks and the wheel work, without a terminal it's refused, and there are no lines above and below.
+  - Not there yet: built-in extensions in the list. What pi has as those (MCP, code mode, tool search and llama.cpp) is part of Serum.
