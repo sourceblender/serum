@@ -228,8 +228,116 @@ const RUNTIME: str = r##"(function (send) {
 		index = null;
 	};
 
+	// The models as Serum last said, in JSON until somebody looks: most extensions never do.
+	let models = { text: "{}" };
+	const catalog = () => models.text === undefined ? models : (models = { chat: [], media: [], ready: [], names: {}, ...JSON.parse(models.text) });
+	const ofType = (type, provider) => (type === "chat" ? catalog().chat : catalog().media.filter((model) => model.type === type)).filter((model) => provider === undefined || model.provider === provider);
+	const findModel = (type, provider, id) => ofType(type, provider).find((model) => model.id === id);
+	// Serum asks, with its own keys, so an extension never needs one. `ends` are the signals that end it. Resolves to `undefined` when nobody can answer.
+	const askSerum = (what, args, ends, onPart) => new Promise((resolve) => {
+		const signals = ends.filter(Boolean);
+		// Then nobody is asked at all.
+		if (signals.some((one) => one.aborted)) return resolve({ why: "Request was aborted" });
+		const id = ++lastAsk, stop = () => say("unmodel", id);
+		const finish = (value) => { for (const one of signals) one.removeEventListener("abort", stop); resolve(value ?? undefined); };
+		finish.partial = onPart;
+		waiting.set(id, finish);
+		say("model", id, what, args);
+		for (const one of signals) one.addEventListener("abort", stop, { once: true });
+	});
+	// Never rejects, as in pi.
+	const askMedia = async (type, model, context, { signal, ...options } = {}) => {
+		const failed = (why) => ({ api: model?.api, provider: model?.provider, model: model?.id, ...(type === "classifier" ? { answers: {} } : { output: [] }), stopReason: signal?.aborted ? "aborted" : "error", errorMessage: why, timestamp: Date.now() });
+		if (model?.type !== type) return failed(`Model ${model?.provider}/${model?.id} is not ${type === "image" ? "an image" : "a classifier"} model`);
+		const odd = Object.keys(options).find((name) => options[name] !== undefined && !["sessionId", "maxRetries", "maxRetryDelayMs", ...(type === "image" ? ["aspectRatio", "size"] : ["temperature"])].includes(name));
+		if (odd) return failed(`Serum doesn't have the option "${odd}" here yet`);
+		try {
+			const got = await askSerum(type, { provider: model.provider, id: model.id, context, options }, [signal]);
+			return got?.api ? got : failed(got?.why ?? "Its result doesn't fit");
+		}
+		catch (error) { return failed(about(error)); }
+	};
+	// Puts what `event` tells into `message`, so that it's always as far as the stream.
+	const follow = (message, { type, contentIndex: at, delta, content, toolCall, id, toolName }) => {
+		const block = message.content[at];
+		if (type === "text_start") message.content[at] = { type: "text", text: "" };
+		else if (type === "thinking_start") message.content[at] = { type: "thinking", thinking: "" };
+		else if (type === "toolcall_start") message.content[at] = { type: "toolCall", id, name: toolName, arguments: {} };
+		else if (type === "toolcall_end") message.content[at] = toolCall;
+		else if (type.startsWith("text_")) block.text = content ?? block.text + delta;
+		else if (type.startsWith("thinking_")) block.thinking = content ?? block.thinking + delta;
+	};
+	const CHAT_OPTIONS = ["sessionId", "cacheRetention", "maxTokens", "temperature", "samplingParams", "timeoutMs", "maxRetries", "maxRetryDelayMs"];
+	// Never throws, as in pi: what goes wrong is the last event, and the result. `level` is what the option for the thinking level is called.
+	const chat = (level) => (model, context, { signal, ...options } = {}) => {
+		const events = [], started = Date.now();
+		let wake = () => {}, over = false, partial, settle;
+		const result = new Promise((resolve) => { settle = resolve; });
+		const push = (event) => { events.push(event); wake(); };
+		const end = (message) => {
+			const failed = message.stopReason === "error" || message.stopReason === "aborted";
+			over = true;
+			settle(message);
+			push(failed ? { type: "error", reason: message.stopReason, error: message } : { type: "done", reason: message.stopReason, message });
+		};
+		const refuse = (why) => end({
+			role: "assistant", content: [], api: model?.api, provider: model?.provider, model: model?.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: signal?.aborted ? "aborted" : "error", errorMessage: why, timestamp: started,
+		});
+		const odd = Object.keys(options).find((name) => options[name] !== undefined && name !== level && !CHAT_OPTIONS.includes(name));
+		if ((model?.type ?? "chat") !== "chat") refuse(`Model ${model.provider}/${model.id} is not a chat model`);
+		else if (odd) refuse(`Serum doesn't have the option "${odd}" here yet`);
+		else {
+			const { [level]: reasoning, ...others } = options;
+			const heard = (event) => {
+				if (event.type === "start") partial = event.partial; else follow(partial, event);
+				const { id, toolName, ...told } = event;
+				push({ ...told, partial });
+			};
+			askSerum("chat", { provider: model?.provider, id: model?.id, context, options: { ...others, reasoning } }, [signal], heard)
+				.then((got) => got?.role ? end(got) : refuse(got?.why ?? "Its result doesn't fit"), (error) => refuse(about(error)));
+		}
+		return {
+			result: () => result,
+			async *[Symbol.asyncIterator]() {
+				for (;;) {
+					if (events.length > 0) yield events.shift();
+					else if (over) return;
+					else await new Promise((resolve) => { wake = resolve; });
+				}
+			},
+		};
+	};
+	const stream = chat("reasoningEffort"), streamSimple = chat("reasoning");
+	const modelRegistry = module("ctx.modelRegistry", {
+		stream, streamSimple, complete: (...args) => stream(...args).result(),
+		getAll: () => [...catalog().chat], getAvailable: () => [...catalog().chat],
+		find: (provider, id) => findModel("chat", provider, id), findOfType: findModel, getModelOfType: findModel, getModelsOfType: ofType,
+		getAvailableOfType: async (type, provider) => ofType(type, provider).filter((model) => catalog().ready.includes(model.provider)),
+		hasConfiguredAuth: (model) => catalog().ready.includes(model.provider),
+		getProviderDisplayName: (provider) => catalog().names[provider] ?? provider,
+		refresh: async ({ signal } = {}) => {
+			const now = await askSerum("refresh", {}, [signal]);
+			if (now?.models) models = { text: JSON.stringify(now.models) };
+			return { aborted: !now?.models, errors: new Map() };
+		},
+		getProviderAuthStatus: (provider) => ({ configured: catalog().ready.includes(provider) }),
+		getApiKeyForProvider: async (provider) => (await askSerum("key", { provider, id: "" }, []))?.apiKey,
+		getProviderAuth: async (provider) => {
+			const { trouble, ...auth } = await askSerum("key", { provider, id: "" }, []) ?? { trouble: "" };
+			if (trouble) throw new Error(trouble);
+			return trouble === "" ? undefined : { auth };
+		},
+		getApiKeyAndHeaders: async (model) => {
+			const { trouble, ...auth } = await askSerum("key", { provider: model.provider, id: model.id, options: { type: model.type } }, []) ?? { trouble: `No API key found for "${model.provider}"` };
+			return trouble ? { ok: false, error: trouble } : { ok: true, ...auth };
+		},
+		classify: (model, context, options) => askMedia("classifier", model, context, options),
+		generateImages: (model, context, options) => askMedia("image", model, context, options),
+	});
+
 	// `over` ends with the run. `signal` is the same, where pi has one.
-	const contextOf = (path, over, signal) => module("ctx", { ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
+	const contextOf = (path, over, signal) => module("ctx", { ui: uiOf(path, over), get hasUI() { return !!facts.dialogs; }, signal, sessionManager, modelRegistry, get cwd() { return facts.cwd; }, get mode() { return facts.mode; },
 		get model() { return facts.model; }, get thinkingLevel() { return facts.level; } });
 
 	const EVENTS = ["session_start", "session_shutdown", "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start",
@@ -810,6 +918,8 @@ const RUNTIME: str = r##"(function (send) {
 			try { say("prompt", { sections: __prompt.sections(options, run.ours) }); }
 			catch (error) { say("refused", about(error)); }
 		},
+		// What `ctx.modelRegistry` finds.
+		models(text) { models = { text }; },
 		stop(id) { calls.get(id)?.controller.abort(); },
 		answer(id, value) {
 			const resolve = waiting.get(id);

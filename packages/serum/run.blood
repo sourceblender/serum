@@ -112,44 +112,58 @@ layer Stream.Completions(config: LiteLLMConfig, keys: std.sync.Shared<std.sync.M
         options: serum.agent.StreamOptions,
         events: std.sync.Sink<serum.ai.AssistantEvent>,
     ) -> serum.ai.AssistantMessage {
-        let resolved = serum.ai.Model {
-            base_url: if model.base_url.len() > 0 {
-                model.base_url.clone()
-            } else {
-                config.api_base.clone()
-            },
-            ..model.clone()
-        }
-        let own = config.own.clone()
-        let runs_once = own.is_saved && own.key.starts_with("!")
-        if runs_once && keys.with_mutex({ said => said.of(config.own) }) is .Some(key) {
-            own.key = as_written(key)
-            runs_once = false
-        }
-        let filled = own.filled(config.api_key, resolved.headers, options.signal) catch {
-            serum.mcp.Unfilled { why } => {
-                let is_stopped = if options.signal is .Some(token) { token.is_cancelled() } else { false }
-                return serum.ai.refuse_reply(resolved, why, is_stopped, events)
-            },
-        }
-        if runs_once {
-            let one = SaidKey { provider: own.provider.clone(), command: own.key.clone(), key: filled.key.clone() }
-            keys.with_mutex { mut said => said.all.push(one.clone()) }
-        }
-        resolved.headers = filled.headers
         let request = serum.ai.RequestOptions {
-            api_key: filled.key,
-            key_is_token: config.key_is_token,
             session_id: options.session_id.clone(),
             one_off: options.one_off,
             reasoning_effort: effort_of(options.thinking_level, model),
-            thinking_budgets: config.thinking_budgets,
             signal: options.signal,
-            allow_http: config.allow_http,
-            allow_private_ips: config.allow_private_ips,
         }
-        serum.ai.stream_reply(resolved, context, request, events)
+        ask_chat_model(config, keys, model, context, request, events)
     }
+}
+
+/// The key of `config` and the headers that go with it. What a saved key's command prints is kept in `keys`.
+fn key_to_send(config: LiteLLMConfig, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, headers: Vec<(str, str)>, signal: Option<std.tasks.CancelToken>) -> FilledSettings needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { serum.mcp.Unfilled } {
+    let own = config.own.clone()
+    let runs_once = own.is_saved && own.key.starts_with("!")
+    if runs_once && keys.with_mutex({ said => said.of(config.own) }) is .Some(key) {
+        own.key = as_written(key)
+        runs_once = false
+    }
+    let filled = own.filled(config.api_key, headers, signal)?
+    if runs_once {
+        let one = SaidKey { provider: own.provider.clone(), command: own.key.clone(), key: filled.key.clone() }
+        keys.with_mutex { mut said => said.all.push(one.clone()) }
+    }
+    filled
+}
+
+/// Sends `request` to `model` with the address and the key of `config`.
+fn ask_chat_model(config: LiteLLMConfig, keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>, model: serum.ai.Model, context: serum.ai.TranscriptContext, request: serum.ai.RequestOptions, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage needs { serum.ai.Wire, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let resolved = serum.ai.Model {
+        base_url: if model.base_url.len() > 0 {
+            model.base_url.clone()
+        } else {
+            config.api_base.clone()
+        },
+        ..model.clone()
+    }
+    let filled = key_to_send(config, keys, resolved.headers, request.signal) catch {
+        serum.mcp.Unfilled { why } => {
+            let is_stopped = if request.signal is .Some(token) { token.is_cancelled() } else { false }
+            return serum.ai.refuse_reply(resolved, why, is_stopped, events)
+        },
+    }
+    resolved.headers = filled.headers
+    let full = serum.ai.RequestOptions {
+        api_key: filled.key,
+        key_is_token: config.key_is_token,
+        thinking_budgets: config.thinking_budgets,
+        allow_http: config.allow_http,
+        allow_private_ips: config.allow_private_ips,
+        ..request.clone()
+    }
+    serum.ai.stream_reply(resolved, context, full, events)
 }
 
 // ---------------------------------------------------------------------------
@@ -247,12 +261,15 @@ pub fn run(options: RunOptions) -> u8 needs { serum.extensions.Engine, serum.mcp
             let connecting = fork { keep_servers(token) }
             let (extensions, gone) = (talk.extensions.clone(), leaving.token())
             let going = fork { extensions.keep_going(gone) }
+            let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
+            let judging = fork { answer_extensions(theirs, no_images, gone) }
             talk.start()
             talk.begin(.None, mut interrupt)
             let said = talk.say(options.prompt, mut interrupt)
             talk.end(.None, mut interrupt)
             leaving.cancel()
             going.join_ok()
+            judging.join_ok()
             connecting.join_ok()
             leave_servers(mut interrupt)
             said
