@@ -30,6 +30,8 @@ struct Shortening {
     session_id: Option<str> = Option.None,
     /// A reply was already asked for again on a shortened conversation. Once is enough.
     recovered: bool = false,
+    /// They may write the summary, or keep the conversation as it is.
+    extensions: serum.extensions.Extensions = serum.extensions.no_extensions(),
 }
 
 /// What to do about the length of a conversation.
@@ -377,7 +379,7 @@ fn Shortening.summary(how: Shortening, plan: serum.sessions.CompactionPlan, focu
 // ---------------------------------------------------------------------------
 
 /// Shortens the conversation of `record` because it's too long, and says so. `false` when it stayed as it was.
-fn Shortening.run(how: Shortening, mut record: Record, reason: str, will_retry: bool, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+fn Shortening.run(how: Shortening, mut record: Record, reason: str, will_retry: bool, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
     // What couldn't be saved isn't in the session. A shorter conversation made from it would have a hole.
     if record.failed {
         return false
@@ -387,7 +389,7 @@ fn Shortening.run(how: Shortening, mut record: Record, reason: str, will_retry: 
 }
 
 /// Shortens it because the user said so, however long it is. The summary looks at `focus`.
-fn Shortening.on_demand(how: Shortening, mut record: Record, focus: Option<str>, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+fn Shortening.on_demand(how: Shortening, mut record: Record, focus: Option<str>, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
     if !record.failed && record.session.plan_compaction(how.keep) is .Some(plan) {
         return how.carry_out(plan, mut record, focus, "manual", false, mut interrupt)
     }
@@ -400,42 +402,149 @@ fn Shortening.on_demand(how: Shortening, mut record: Record, focus: Option<str>,
         "Nothing to compact (session too small)"
     }
     Show.show(TalkEvent.ShorteningStart { reason: "manual" })
-    Show.show(TalkEvent.ShorteningEnd { reason: "manual", result: .None, aborted: false, will_retry: false, error: .Some(why_not("manual", why)) })
+    how.gave_up(mut record, "manual", .Some(why_not("manual", why)), false, false, mut interrupt)
     false
 }
 
-fn Shortening.carry_out(how: Shortening, plan: serum.sessions.CompactionPlan, mut record: Record, focus: Option<str>, reason: str, will_retry: bool, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+fn Shortening.carry_out(how: Shortening, plan: serum.sessions.CompactionPlan, mut record: Record, focus: Option<str>, reason: str, will_retry: bool, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
     Show.show(TalkEvent.ShorteningStart { reason: reason.clone() })
+    let theirs = false
     let (result, aborted, error): (Option<std.json.Value>, bool, Option<str>) = try {
-        let (summary, usage) = how.summary(plan, focus, reason, mut interrupt)?
-        let details = files_json(plan.read_files, plan.modified_files)
-        let _ = record.session.add_compaction(serum.sessions.Compaction {
-            summary: summary.clone(),
-            first_kept: .Some(plan.first_kept.clone()),
-            tokens_before: plan.tokens_before,
-            details: .Some(parsed(details)),
-            usage: .Some(parsed(usage_json(usage))),
-            from_extension: .Some(false),
-        })?
+        let made = match how.ask_extensions(plan, mut record, focus, reason, will_retry, mut interrupt)? {
+            .Some(given) => {
+                theirs = true
+                given_compaction(given, plan)?
+            }
+            .None => {
+                let (summary, usage) = how.summary(plan, focus, reason, mut interrupt)?
+                serum.sessions.Compaction {
+                    summary,
+                    first_kept: .Some(plan.first_kept.clone()),
+                    tokens_before: plan.tokens_before,
+                    details: .Some(parsed(files_json(plan.read_files, plan.modified_files))),
+                    usage: .Some(parsed(usage_json(usage))),
+                    from_extension: .Some(false),
+                }
+            }
+        }
+        let id = record.session.add_compaction(made)?
         let after: u64 = 0
         for message in record.session.context().messages {
             after += serum.sessions.message_tokens(message)
         }
         let result = Obj {}
-        result.set("summary", json_string(summary))
-        result.set("firstKeptEntryId", json_string(plan.first_kept))
-        result.set("tokensBefore", json_number(plan.tokens_before))
+        result.set("summary", json_string(made.summary))
+        result.set("firstKeptEntryId", json_string(made.first_kept ?? id))
+        result.set("tokensBefore", json_number(made.tokens_before))
         result.set("estimatedTokensAfter", json_number(after))
-        result.set("usage", usage_json(usage))
-        result.set("details", details)
+        if made.usage is .Some(usage) {
+            result.set("usage", value_json(usage))
+        }
+        if made.details is .Some(details) {
+            result.set("details", value_json(details))
+        }
+        how.tell_shortened(mut record, theirs, reason, will_retry, mut interrupt)
         (.Some(parsed(result.text())), false, .None)
     } catch {
         NoSummary { message, stopped } => (.None, stopped, if stopped { .None } else { .Some(why_not(reason, message)) }),
         serum.sessions.SessionError { message } => (.None, false, .Some(why_not(reason, message))),
     }
-    let shortened = result.is_some()
-    Show.show(TalkEvent.ShorteningEnd { reason: reason.clone(), result, aborted, will_retry: shortened && will_retry, error })
-    shortened
+    if result.is_none() {
+        how.gave_up(mut record, reason, error, aborted, theirs, mut interrupt)
+        return false
+    }
+    Show.show(TalkEvent.ShorteningEnd { reason: reason.clone(), result, aborted, will_retry, error })
+    true
+}
+
+/// Asks the extensions for a summary (pi `session_before_compact`). `None` when the model has to write it.
+fn Shortening.ask_extensions(how: Shortening, plan: serum.sessions.CompactionPlan, mut record: Record, focus: Option<str>, reason: str, will_retry: bool, mut interrupt: Interrupt) -> Option<std.json.Value> needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoSummary } {
+    let name = "session_before_compact"
+    if !how.extensions.hears(name) {
+        return .None
+    }
+    let files = Obj {}
+    files.set("read", json_array(plan.touched.read.map { path => json_string(path) }))
+    files.set("written", json_array(plan.touched.written.map { path => json_string(path) }))
+    files.set("edited", json_array(plan.touched.edited.map { path => json_string(path) }))
+    let about = Obj {}
+    about.set("firstKeptEntryId", json_string(plan.first_kept))
+    about.set("messagesToSummarize", json_array(plan.to_sum_up.map { message => value_json(message) }))
+    about.set("turnPrefixMessages", json_array(plan.turn_start.map { message => value_json(message) }))
+    about.set("isSplitTurn", if plan.turn_start.is_empty() { "false" } else { "true" })
+    about.set("tokensBefore", json_number(plan.tokens_before))
+    if plan.previous is .Some(summary) {
+        about.set("previousSummary", json_string(summary))
+    }
+    about.set("fileOps", files.text())
+    about.set("settings", "{\"enabled\":true,\"reserveTokens\":${how.reserve},\"keepRecentTokens\":${how.keep}}")
+    let event = Obj {}
+    event.set("type", json_string(name))
+    event.set("preparation", about.text())
+    event.set("branchEntries", json_array(record.session.branch_of(record.session.leaf).map { entry => value_json(entry.value) }))
+    if focus is .Some(text) {
+        event.set("customInstructions", json_string(text))
+    }
+    event.set("reason", json_string(reason))
+    event.set("willRetry", if will_retry { "true" } else { "false" })
+    let text = event.text()
+    let extensions = how.extensions.clone()
+    record.share(extensions, mut interrupt)
+    let heard = while_looking(mut record, extensions, mut interrupt) { token => extensions.emit(name, text, .Some(token)) }
+    record.share(extensions, mut interrupt)
+    for trouble in troubles(heard, name) {
+        Show.show(TalkEvent.Trouble { message: trouble.clone() })
+    }
+    if interrupt.stopped || saved_flag(heard.value, "cancel") {
+        fail NoSummary { message: "Compaction cancelled", stopped: true }
+    }
+    saved_field(heard.value, "compaction")
+}
+
+/// What an extension gave as the summary. What it leaves out is as planned.
+fn given_compaction(given: std.json.Value, plan: serum.sessions.CompactionPlan) -> serum.sessions.Compaction fails { NoSummary } {
+    let .Some(summary) = saved_word(given, "summary") else { fail NoSummary { message: "the extension's `compaction` has no `summary`" } }
+    serum.sessions.Compaction {
+        summary,
+        first_kept: .Some(saved_word(given, "firstKeptEntryId") ?? plan.first_kept),
+        tokens_before: saved_count(given, "tokensBefore") ?? plan.tokens_before,
+        details: saved_field(given, "details"),
+        usage: saved_field(given, "usage"),
+        from_extension: .Some(true),
+    }
+}
+
+/// Tells the extensions that the conversation is shorter now.
+fn Shortening.tell_shortened(how: Shortening, mut record: Record, theirs: bool, reason: str, will_retry: bool, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let branch = record.session.branch_of(record.session.leaf)
+    let event = Obj {}
+    event.set("type", json_string("session_compact"))
+    event.set("compactionEntry", value_json(branch[branch.len() - 1].value))
+    event.set("fromExtension", if theirs { "true" } else { "false" })
+    event.set("reason", json_string(reason))
+    event.set("willRetry", if will_retry { "true" } else { "false" })
+    how.tell(mut record, "session_compact", event.text(), mut interrupt)
+}
+
+/// Says that the conversation stays as long as it is.
+fn Shortening.gave_up(how: Shortening, mut record: Record, reason: str, error: Option<str>, aborted: bool, theirs: bool, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    Show.show(TalkEvent.ShorteningEnd { reason: reason.clone(), result: .None, aborted, will_retry: false, error: error.clone() })
+    let event = Obj {}
+    event.set("type", json_string("session_compact_failed"))
+    event.set("reason", json_string(reason))
+    if error is .Some(message) {
+        event.set("errorMessage", json_string(message))
+    }
+    event.set("aborted", if aborted { "true" } else { "false" })
+    event.set("willRetry", "false")
+    event.set("fromExtension", if theirs { "true" } else { "false" })
+    how.tell(mut record, "session_compact_failed", event.text(), mut interrupt)
+}
+
+fn Shortening.tell(how: Shortening, mut record: Record, name: str, event: str, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    record.share(how.extensions, mut interrupt)
+    tell(mut record, how.extensions, name, event, mut interrupt)
+    record.share(how.extensions, mut interrupt)
 }
 
 fn why_not(reason: str, message: str) -> str {
@@ -447,7 +556,7 @@ fn why_not(reason: str, message: str) -> str {
 }
 
 /// Shortens the conversation when it's nearly full. `None` when it stays as it is.
-fn Shortening.between_turns(how: Shortening, mut record: Record, mut interrupt: Interrupt) -> Option<Vec<serum.ai.Message>> needs { serum.agent.Stream, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, Show, std.tasks.Tasks } {
+fn Shortening.between_turns(how: Shortening, mut record: Record, mut interrupt: Interrupt) -> Option<Vec<serum.ai.Message>> needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, Show, std.tasks.Tasks } {
     if interrupt.stopped || !how.is_full(record.session.context_size().tokens) {
         return .None
     }
@@ -457,7 +566,7 @@ fn Shortening.between_turns(how: Shortening, mut record: Record, mut interrupt: 
 
 /// Looks at the conversation before a prompt or after a run, and shortens it when it has to be. `true` when the
 /// last reply has to be asked for again.
-fn Shortening.settle(mut how: Shortening, mut record: Record, prompting: bool, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, Show, std.tasks.Tasks } {
+fn Shortening.settle(mut how: Shortening, mut record: Record, prompting: bool, mut interrupt: Interrupt) -> bool needs { serum.agent.Stream, serum.extensions.Engine, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, Show, std.tasks.Tasks } {
     match how.look(record.session, prompting) {
         Length.Fine => false,
         Length.Shorten { reason } => {
@@ -472,7 +581,7 @@ fn Shortening.settle(mut how: Shortening, mut record: Record, prompting: bool, m
             how.run(mut record, "overflow", true, mut interrupt)
         }
         Length.GiveUp { message } => {
-            Show.show(TalkEvent.ShorteningEnd { reason: "overflow", result: .None, aborted: false, will_retry: false, error: .Some(message.clone()) })
+            how.gave_up(mut record, "overflow", .Some(message.clone()), false, false, mut interrupt)
             false
         }
     }
