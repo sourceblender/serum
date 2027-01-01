@@ -1,0 +1,65 @@
+/// What extensions hear about a run that goes on, and how they stop it. All of it was compared with pi 1.12.0.
+namespace serum
+
+test "extensions: they know whether a run goes on and a prompt waits, and can stop it at every event" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let turns = tool_turns("ask", "{}")
+        turns.push(canned_text_turn())
+        let begin = "input interactive undefined true false\nbefore_agent_start false false\n"
+        let first = "agent_start false false\nturn_start false false\n"
+        let called = "heard once\nuser WORD\nreply toolUse\ntool_call false false\n"
+        let refused = "Extension error (<runtime>): Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.\n"
+        let asked = "input extension steer false false\ninput extension followUp false false\ninput extension steer false false\ninput extension undefined false false\n${refused}tool false true\n"
+        let result = "tool_result false true\nturn_end false true\nturn_start false true\n"
+        let rest = "user at once\nreply stop\nturn_end false true\nturn_start false true\nuser later\nreply stop\nturn_end false false\n"
+        let end = "agent_end false false\n"
+        let settled = "agent_settled true false\n"
+        let cut = "turn_end false false\n$end"
+        for (stop, wanted, requests) in [
+            ("go", "$begin$first$called$asked$result$rest$end$settled", 3u64),
+            // Nothing goes on any more.
+            ("agent_settled", "$begin$first$called$asked$result$rest$end${settled}stopped undefined true\n", 3),
+            ("before_agent_start", "${begin}stopped undefined false\n${first}heard once\nuser WORD\nreply aborted\n$cut$settled", 0),
+            ("turn_start", "$begin${first}stopped true false\nheard once\nuser WORD\nreply aborted\n$cut$settled", 0),
+            // The tool doesn't run any more.
+            ("tool_call", "$begin$first${called}stopped true false\nturn_end false false\nturn_start false false\nreply aborted\n$cut$settled", 1),
+            ("tool", "$begin$first$called${asked}stopped true false\n${result}user at once\nreply aborted\nturn_end false true\nagent_end false true\nagent_settled true true\n", 1),
+            ("agent_end", "$begin$first$called$asked$result$rest${end}stopped true false\n$settled", 3),
+        ] {
+            let (noted, sent) = chatted("stops.ts", turns, [stop.clone()])
+            std.test.assert_eq_str(stop, noted.replace("\n\n", "\n"), wanted.replace("WORD", stop))
+            assert sent.len() == requests
+        }
+        // The next prompt is answered as if nothing had been.
+        let (again, sent) = chatted("stops.ts", [canned_text_turn(), canned_text_turn()], ["turn_start", "go"])
+        assert again.contains("reply aborted\n") && again.trim().ends_with("user go\nreply stop\nturn_end false false\nagent_end false false\nagent_settled true false") && sent.len() == 1
+        // What a handler registered only after it had waited is there, and one that took itself off hears nothing more.
+        assert times(again, "heard once") == 1
+    }
+}
+
+test "extensions: they see the model, its level and the models to switch between" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let script = serum.ai.wire_script_turns([canned_text_turn()])
+        defer std.sync.Shared.release_mutex(move script)
+        let noted = provide {
+            std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/nowhere"), ("PATH", "/usr/bin:/bin")])?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()),
+            serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Fleet.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Models.None, Config.Fixed(small_config()), Show.Afterwards,
+        } {
+            let talk = open_talk(RunOptions { overrides: small_config(), no_mcp: true, session: SessionAsk { unsaved: true }, extensions: ["packages/extensions/fixtures/scoped.ts"] })?
+            let interrupt = Interrupt.watch()?
+            talk.scope = [
+                ScopedModel { model: serum.ai.Model { provider: "fake", id: "eye", ..talk.model.clone() }, thinking: .Some("high") },
+                ScopedModel { model: serum.ai.Model { provider: "fake", id: "ear", ..talk.model.clone() } },
+            ]
+            talk.start()
+            talk.begin(.None, mut interrupt)
+            talk.scope.clear()
+            talk.introduce()
+            talk.submit("hi", mut interrupt)
+            let _ = interrupt.close()?
+            std.sys.Stdio.Capture.stderr_text()?
+        }
+        std.test.assert_eq_str("noted", noted, "session_start ${small_config().model} off off fake/eye:high fake/ear:undefined\nturn_start ${small_config().model} off off \n")
+    }
+}

@@ -652,7 +652,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Not here yet: the other events, replacing a message at `message_end`, turns added at `turn_end`, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
-    `getThinkingLevel` and `sendUserMessage` in a command, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, a
+    `getThinkingLevel` and `sendUserMessage` in a command or a run, everything of `ctx` but `cwd`, `mode`, `model`, `thinkingLevel`, `hasUI`, `signal`, `sessionManager`, `isIdle`, `abort`,
+    `hasPendingMessages`, `shutdown`, `scopedModels`, a
     silent `ui`, `getSystemPrompt` and, in a command, `getSystemPromptOptions`, `fs.watch`, streams, `child_process` and Node's other modules, npm packages, folders and `.serum/extensions`.
 - 2026-12-31 — `serum.ai` (`packages/ai/azure.blood`): **Azure** (pi `catalog/providers/azure.ts`,
   `providers/azure.ts`, `api/azure-openai-config.ts` and `api/azure-openai-responses.ts`), on our Responses and
@@ -1155,3 +1156,12 @@ What is left, row by row: [docs/parity/](parity/README.md).
   prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
   that changes, one that is replaced and one whose tools change, and after a command changed its parts.
   - Different: the parts don't list `powershell`, which Serum doesn't have, and they name `SERUM_*` variables.
+- 2027-01-01 · `packages/extensions/runtime.blood`, **whether a run goes on, and how an extension stops it or ends the program** (`isIdle`,
+  `abort`, `hasPendingMessages`, `shutdown` and `scopedModels` of `ctx`, `pi.sendUserMessage` during a run), from pi's
+  `core/agent-session.ts`, `modes/interactive/interactive-mode.ts` and `modes/rpc/rpc-mode.ts` at `65caf26a5a`. Compared with pi 1.12.0
+  at every event of a run with a tool, stopped at each of six of them; for a compaction; and for ending `rpc` at once, later and after
+  the answer.
+  - Different: a stopped run ends with "Request was aborted", pi's with "This operation was aborted". It was that way before.
+  - Not there yet: `abort()` in a chat leaves waiting messages where they are, and pi puts them back into the prompt. A timer's
+    `abort()` doesn't stop a summary that the model is writing. `pi.sendUserMessage` outside of a command and a run, with pictures, or
+    with `expandPromptTemplates` during a run.
