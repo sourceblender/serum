@@ -1,16 +1,38 @@
-/// The real network, against an address here that takes a call and never answers.
+/// The real network, against an address here that never answers, or stops halfway.
 namespace serum.ai
 
+/// Takes one call, sends the start of an answer if it's `half`, and then nothing until `over`.
+fn half_answer(listener: std.os.Fd, over: std.tasks.CancelToken, half: bool) needs { std.sys.Net, std.tasks.Tasks } {
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    while !over.is_cancelled() {
+        let came = try std.sys.Net.accept_nonblocking(listener)
+        let .Ok(caller) = move came else {
+            let _ = over.wait_timeout(2_000_000)
+            continue
+        }
+        if half {
+            let _ = try std.sys.Net.send(caller, "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{")
+        }
+        let _ = over.wait_timeout(20_000_000_000)
+        std.sys.Net.close_quiet(move caller)
+    }
+}
+
 test "fetch: a stopped request ends at once, and isn't tried again" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Fetch.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Fetch.Live } { for half in [false, true] {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         let person = std.tasks.CancelSource.new()
         defer person.close()
         let stop = person.token()
+        // The server stays until the request is over, so it's not the one that ends it.
+        let over = std.tasks.CancelSource.new()
+        defer over.close()
+        let gone = over.token()
         let started = std.sys.Clock.now()
         scope {
+            let server = fork { half_answer(listener, gone, half) }
             let key = fork {
                 let _ = stop.wait_timeout(50_000_000)
                 person.cancel()
@@ -18,9 +40,11 @@ test "fetch: a stopped request ends at once, and isn't tried again" {
             let request = FetchRequest { url: "http://127.0.0.1:$port/models", allow_http: true, allow_private_ips: true }
             let answer = provide { Fetch.Until(stop) } { fetch_with_retry(request) }
             assert answer.failure.is_some() && answer.status == 0
+            over.cancel()
             key.join_ok()
+            server.join_ok()
         }
         // One try alone would take four seconds.
         assert std.sys.Clock.now() - started < 2_000_000_000
-    }
+    } }
 }
