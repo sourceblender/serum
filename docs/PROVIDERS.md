@@ -63,6 +63,21 @@ on another machine, paste the address the browser ends up at, or the code in it.
 forgets the key here, and it stays good until you delete it in your settings at OpenRouter, or until the end you gave it there. nobody has signed in with a
 real account this way yet: OpenRouter's page and its answer to a wrong code are as far as we got.
 
+with a ChatGPT plan you can use OpenAI's models without paying for an API key:
+
+```sh
+serum auth login openai                # opens the browser
+serum auth login openai --api-key      # asks for a key instead
+serum auth logout openai               # forgets it. do this first to change accounts
+```
+
+- the login lasts an hour. serum gets a new one before it ends, and several running serums take turns at it.
+- it only goes to `https://api.openai.com`. if `models.json` sends `openai` somewhere else, use a key.
+- while you're signed in, `OPENAI_API_KEY` isn't used, not even when a renewal fails. serum says what's wrong instead.
+- models that make decisions need a key.
+- OpenAI offers this for programs that run on your own machine. nobody has signed in with a real plan yet: OpenAI takes our sign-in page
+  and turns down a made-up login as expected, and that's as far as we got.
+
 - a saved key goes before the ones in `models.json` and the environment. `serum auth logout groq` forgets it.
 - it's in `~/.serum/agent/auth.json`, as plain text that only you can read. it's the format of Pi's file.
 - want it somewhere safer? type `$NAME` for a variable, or `!command` for a password manager, such as
@@ -71,8 +86,8 @@ real account this way yet: OpenRouter's page and its answer to a wrong code are 
   LiteLLM's key yet.
 - a key stays with the address it was saved for. if `models.json` would send it somewhere else later, or back to the
   provider's usual address, serum says so and doesn't use it until you save it again. LiteLLM's and Azure's addresses are saved with their keys.
-- saving doesn't try the key out. Bedrock, Vertex AI and llama.cpp can't be saved yet, and no account but
-  OpenRouter's can be signed in to.
+- saving doesn't try the key out. Bedrock, Vertex AI and llama.cpp can't be saved yet, and only the
+  accounts of OpenRouter and OpenAI can be signed in to.
 
 is a provider ready, and what is its key?
 
@@ -250,6 +265,8 @@ these switches of `compat` have to do with it:
   or thinking level at the point where it changed, not at the top. a server of yours that understands this gets it with
   `"supportsMidConvoSystemMessages": true`, and for tools and thinking `"supportsAdditionalTools"`, `"supportsToolSearch"` and
   `"supportsMidConvoEffort"`, with `"api": "openai-responses"`.
+  the newer Claude models are told the same way. for a server with `"api": "anthropic-messages"` the switches are
+  `"supportsMidConvoSystemMessages"`, `"supportsMidConvoToolChanges"` (it needs the first one too) and `"supportsMidConvoEffort"`.
 - `promptCacheKeyMode` is for servers that find the cache by the session's name. `enabled` always sends the name,
   `disabled` never, and `auto` sends it to OpenAI, and to others with the long cache.
 

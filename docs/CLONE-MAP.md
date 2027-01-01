@@ -1104,6 +1104,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `test_data/pi_strict.jsonl`. Beside real pi 1.12.0 against one server: the same requests, the same fallback when Claude refuses,
   and the same note on the reply (`diagnostics`).
   - Pi remembers the sessions that go without in a list for the whole program. Here an open conversation knows its own.
+- 2027-01-01 · `packages/ai/*.blood`, **tool choice** (`RequestOptions.tool_choice`, pi's `toolChoice`), at `65caf26a5a`. An extension
+  gives it as the model's API has it, and each provider passes it on as pi does: Gemini turns it into a mode, Bedrock gets no tools for
+  `none`, Claude gets a word as `{ type }`. `packages/ai/test_data/pi_tool_choice.jsonl` has what pi's own code sent for 192 cases.
+  - Different: `null` counts as no choice for every provider. pi passes `null` and `""` on to OpenAI's Responses API.
+  - Different: what Mistral has no name for goes out as it is, and Mistral can say so. pi throws on it.
 - 2027-01-01, `packages/ai/grammar.blood`: **tools with a grammar**, from pi's `constrained-sampling.ts`, `openai-responses-shared.ts`
   and `openai-completions.ts`, and the grammar of `codemode` from `packages/codemode/src/source.ts`. Requests, events and replies of
   6700 conversations are those of pi's own code. 300 of them are in `test_data/pi_grammar.jsonl`.
@@ -1146,6 +1151,20 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `65caf26a5a`. `test_data/pi_exports.txt` is what pi 1.12.0 makes of 351 cases, and Serum's is the same.
   - Different: `CONFIG_DIR_NAME` is `.serum`, `getAgentDir()` is Serum's folder, and `VERSION` is Serum's own.
   - Not there yet: `withFileMutationQueue`, `parseFrontmatter`, everything that makes tools, and everything for the screen.
+- 2027-01-01, `packages/mcp/chatgpt_sign_in.blood` and `packages/serum/account_tokens.blood`: **signing in with ChatGPT**, from pi's
+  `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `auth/resolve.ts` and `core/auth-storage.ts`, and OpenAI's own documentation. The
+  sign-in page has the same parameters in both programs, but for the name of the program.
+  - Different: a later sign-in uses the client that OpenAI made for the first one, and another account is refused until the old login is
+    forgotten. The ID token is checked: its signature, by the keys that OpenAI publishes, who it's from and for, its end and its
+    nonce. OpenAI's documentation asks for both, pi does neither.
+  - Different: what a plan doesn't take is left out of a request at the very end. pi leaves out some of it, and then a model's
+    `samplingParams` can put it back. `store` and `stream` stay as OpenAI wants them, the prompt is always from the `developer`, and
+    later tools never come by way of a search. Tools are in `additional_tools`, or else in one namespace, `serum`. OpenAI's
+    documentation asks for that, and pi sends them bare.
+  - Different: when port 1455 is taken, another one is used.
+  - Different: the login is read, and renewed if need be, just before each request is sent. Until then there is only a mark in
+    its place, and the login never goes anywhere but to `https://api.openai.com`. An extension that looks at the headers sees the mark. One
+    that asks for the key gets the real one.
 - 2027-01-01 · the same file, **what the model sees of a conversation and how many tokens that is**, from pi's
   `buildContextEntries`, `buildSessionProjection` and `buildSessionContext` in `core/session-manager.ts` and `getContextUsage`
   in `core/agent-session.ts` at `65caf26a5a`. `packages/sessions/test_data/pi_contexts.jsonl` has 60 sessions put together at
@@ -1165,8 +1184,18 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a component that fails while it's drawn is left out, and Serum draws that part. pi ends.
   - Different: for a built-in tool, `next()` in `registerToolRenderer` has nothing. pi has its own renderers there.
   - Not there yet: the chat doesn't ask for these rows, `keyHint` names pi's keys, and `ctx.ui.theme` has no colors.
+- 2027-01-01 · `packages/ai/anthropic.blood` and `claude.blood`, **Claude is told of a changed prompt, tool or thinking level
+  where it changed**, from pi's `api/anthropic-messages.ts` and `catalog/families/anthropic.ts` at `65caf26a5a`.
+  `test_data/pi_claude_later.jsonl` has 44 conversations and what pi's code sends, picked from 4,500 at random that all matched.
+  Which models take it is the same for all 459 that pi lists for this API, GitHub Copilot aside. Different from pi: a model of
+  your own with `supportsMidConvoEffort` but without `forceAdaptiveThinking` thinks as hard as you chose. pi asks for `high`.
 - 2027-01-01 · `packages/extensions/runtime.blood`, **the system prompt outside of `before_agent_start`**, from pi's
   `getSystemPrompt`, `getSystemPromptOptions` and `_baseSystemPromptOptions` in `core/agent-session.ts` at `65caf26a5a`: the
   prompt of the run that goes on, or else of the next one. Compared with pi 1.12.0 at every event, with a prompt that stays, one
   that changes, one that is replaced and one whose tools change, and after a command changed its parts.
   - Different: the parts don't list `powershell`, which Serum doesn't have, and they name `SERUM_*` variables.
+- 2027-01-01 · `packages/ai/responses.blood`, **the namespace of a tool call** (`AssistantContent.ToolCall.family`, `namespace` in a saved
+  session), from pi's `packages/ai/src/api/openai-responses-shared.ts` at `65caf26a5a`. It goes back to the model that made the call and to
+  no other. `packages/ai/test_data/pi_namespaces.jsonl` has 16 conversations as pi sends and reads them.
+  - Different: while the call is still streaming, the namespace isn't there yet (`packages/ai/assistant_fold.blood`). pi has it from
+    the first event.
