@@ -1099,6 +1099,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   916 models that pi 1.12.0 and Serum both list have the same settings.
   - The variable has Serum's name. `PI_CACHE_RETENTION` isn't read.
   - Different: a request that nothing follows, such as the one for a summary, never names its session. Pi names it to Azure.
+  - Different: `supportsLongCacheRetention: false` holds on Bedrock too. Pi only has it for the other APIs, and asks for the hour.
 - 2027-01-01 · `packages/serum/extension_models.blood` and `ctx.modelRegistry` in `packages/extensions/runtime.blood`: **models
   for extensions**, from pi's `core/model-registry.ts` and `core/model-runtime.ts`. The extension `judges.ts` ran in real pi 1.12.0
   and here: lists, keys, results, stream events and requests came out alike.
