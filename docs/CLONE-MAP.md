@@ -1182,6 +1182,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a model in use that the provider doesn't list any more loses the headers of its own. pi keeps them.
   - A key, like a request, is only asked of the registration that it's for.
   - Not there yet: `auth.apiKey.login`, so `/login` asks for a key in the usual way; `getDefaultModelId`; `fetchDeferred`.
+  - Different: a key that the provider's code finds, or makes of a login, is thrown away when another provider took the name meanwhile,
+    or none has it any more. pi sends it. A login that was renewed is saved all the same, since it belongs to the name.
 - 2027-01-01 · `packages/serum/extension_providers.blood`, and `registerProvider` and `unregisterProvider` in
   `packages/extensions/runtime.blood`: **providers from extensions**, from pi's `core/provider-composer.ts` and
   `core/model-runtime.ts`. `provides.ts` says the same in real pi 1.12.0 and here (`test_data/pi_providers.txt`), and requests
@@ -1610,6 +1612,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T148. Serum routes OSC 8 clicks through its existing web launcher, which accepts
   HTTP and HTTPS only. Pi passes the target to the platform opener. Extension results may
   contain untrusted text, so a link in them cannot launch a local file or custom protocol.
+- 2027-01-01 · `packages/serum/command_line.blood`, `run.blood`, `terminal_chat.blood`: **one command, as in pi**, from pi's
+  `cli/args.ts`, `main.ts`, `cli/initial-message.ts` and `cli/file-processor.ts` at `65caf26a5a`. Plain `serum` is the chat,
+  messages and `@files` follow it, and `-p`, a pipe or `--mode json` answer without one. `chat`, `run`, `rpc` and
+  `list-models` were commands in 0.1.0. They still work as the first word, where pi would take them for a message.
+  - Different: no prompt at all is an error with a hint. pi ends without a word. The commands such as `serum install` keep
+    the messages and exit status 2 of Blood's `cli`.
+  - Different: with `-p` and several messages every answer is printed. pi prints the last.
+  - Different: in print mode the messages after one that failed aren't sent. pi sends them.
+  - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
+  - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions, `serum config`, and Tab for
+    other folders in the list of `-r`.
 - 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
   pickers. Pi 1.12.0 uses custom lists there. Serum maps a click to the existing Enter action
   and retains its own paging and filtering.
