@@ -1730,6 +1730,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
     seconds, and the keys work meanwhile.
   - Different: the file with a pasted picture is `serum-clipboard-*`, and only you can read it. pi's is `pi-clipboard-*`
     with the usual permissions.
+  - Different: when a prompt is sent, cleared or replaced before the clipboard answers, nothing is pasted. pi puts it
+    into the next one.
   - Different: the hint at a sign-in says "to copy the address", next to what the other keys do.
   - Not there: pi's reading of X11 without a program (`xclip` or `xsel` has to be installed), pasting with the right
     mouse button on Windows, and `alt+v` as the key on WSL.
