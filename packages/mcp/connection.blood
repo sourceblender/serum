@@ -39,6 +39,8 @@ pub enum Reason {
     Stopped,
     /// It wants to know who is asking.
     SignIn,
+    /// It forgot our session, and so didn't do what was asked.
+    Expired,
     /// What came back made no sense, or what was asked couldn't be.
     Broken,
 }
@@ -113,7 +115,29 @@ fn Line.hear(mut l: Line, wait_ns: u64, heard: std.sync.Channel<Heard>) -> Heard
     }
 }
 
-/// An open connection. It does one thing at a time.
+/// A request the server hasn't answered yet, or whose answer nobody picked up yet.
+struct Waiting {
+    call: mcp.client.CallId,
+    /// When it was sent, or when the server last said that the work goes on.
+    since: u64,
+    steps: Vec<str> = [],
+    answer: Option<Answered> = Option.None,
+}
+
+enum Answered {
+    /// `None` is the answer to the greeting, which the client keeps.
+    Got { response: Option<mcp.client.Response> },
+    Not { failed: Failed },
+}
+
+/// A call that was sent, or for a server at an address, one that `ask` still has to carry there.
+struct Begun {
+    call: mcp.client.CallId,
+    ask: Option<Ask>,
+    wait_ms: u64,
+}
+
+/// An open connection.
 pub linear struct Connection {
     line: Line,
     /// What a server at an address calls our session, or empty.
@@ -131,6 +155,13 @@ pub linear struct Connection {
     pub tools_changed: bool = false,
     /// What the server sent for its log, as JSON.
     pub log: Vec<str> = [],
+    /// Whether the server ended, or forgot us. Calls that are on their way may still be answered.
+    is_gone: bool = false,
+    waiting: Vec<Waiting> = [],
+    /// Which one of the connections to this server it is.
+    number: u64 = 0,
+    /// What a server at an address still has to be told. Whoever waits for an answer sends it.
+    words: Vec<Ask> = [],
 }
 
 /// Starts a server and greets it. Every server is greeted the older way first, so that older ones see what
@@ -230,7 +261,7 @@ fn finished(move c: Connection, wait_ms: u64, signal: Option<std.tasks.CancelTok
     }
 }
 
-fn open(launch: Launch, timeout_ms: u64, stateless: bool, signal: Option<std.tasks.CancelToken>) -> Connection needs { std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+fn open(launch: Launch, timeout_ms: u64, stateless: bool, signal: Option<std.tasks.CancelToken>) -> Connection needs { std.sys.Process, std.tasks.Tasks } fails { Failed } {
     if is_stopped(signal) {
         fail Failed { reason: Reason.Stopped, why: "stopped" }
     }
@@ -267,11 +298,12 @@ fn Connection.give_up(move c: Connection, failed: Failed, signal: Option<std.tas
 /// Ends the server, and quickly once `signal` is cancelled. One at an address is told that the session is over.
 pub fn Connection.close(move c: Connection, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks, Web } {
     let version = c.client.protocol_version()
-    let Connection { line, session, .. } = move c
+    let Connection { line, session, is_gone, .. } = move c
     match move line {
         .Program { program } => program.stop(signal),
         .Site { site } => {
-            if !session.is_empty() {
+            // A session the server forgot needs no end.
+            if !session.is_empty() && !is_gone {
                 let context = mcp.client.SendContext { protocol_version: version }
                 let ask = Ask { method: http.Method.Delete, ..site.ask("", session, context) }
                 let _ = last_word(ask, signal)
@@ -383,16 +415,27 @@ pub fn Connection.tools(mut c: Connection, signal: Option<std.tasks.CancelToken>
     }
 }
 
+/// Starts calling a tool. What a program has to hear is on its way then.
+fn Connection.begin_call(mut c: Connection, tool: str, arguments: mcp.JsonObject) -> Begun needs { std.sys.Clock } fails { Failed } {
+    let options = mcp.client.RequestOptions { progress_token: .Some(.Int { value: c.next_token }) }
+    c.next_token += 1
+    let call = c.client.call_tool(tool, .Some(arguments.clone()), options) catch { e => fail from_client(e) }
+    let ask = c.begin(call, c.timeout_ms)?
+    Begun { call, ask, wait_ms: c.timeout_ms }
+}
+
 /// Calls a tool. `args` is a JSON object. What the tool itself calls an error is a result, too.
 pub fn Connection.call(mut c: Connection, tool: str, args: str, signal: Option<std.tasks.CancelToken>) -> mcp.client.ToolResult needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
     let arguments = mcp.JsonObject.parse(args) catch {
         e => fail Failed { reason: Reason.Broken, why: "the arguments of $tool aren't a JSON object: ${e.message}" }
     }
-    let options = mcp.client.RequestOptions { progress_token: .Some(.Int { value: c.next_token }) }
-    c.next_token += 1
-    let call = c.client.call_tool(tool, .Some(arguments), options) catch { e => fail from_client(e) }
-    match c.wait_for(call, c.timeout_ms, signal)? {
-        .Some(.CallTool { outcome: .Complete { result } }) => result,
+    let Begun { call, ask, wait_ms } = c.begin_call(tool, arguments)?
+    result_of(c.finish(call, ask, wait_ms, signal)?, tool)?
+}
+
+fn result_of(response: Option<mcp.client.Response>, tool: str) -> mcp.client.ToolResult fails { Failed } {
+    match response {
+        .Some(.CallTool { outcome: .Complete { result } }) => result.clone(),
         .Some(.CallTool { outcome: .InputRequired { .. } }) => fail Failed { reason: Reason.Broken, why: "$tool asks for something Serum can't give it yet" },
         _ => fail Failed { reason: Reason.Broken, why: "the server answered something else when $tool was called" },
     }
@@ -400,22 +443,40 @@ pub fn Connection.call(mut c: Connection, tool: str, args: str, signal: Option<s
 
 /// Sends what the client has to say and waits until `call` is answered.
 fn Connection.wait_for(mut c: Connection, call: mcp.client.CallId, wait_ms: u64, signal: Option<std.tasks.CancelToken>) -> Option<mcp.client.Response> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
-    let heard: std.sync.Channel<Heard> = std.sync.Channel.new(MOST_WAITING)
-    defer std.sync.Channel.release(move heard)
+    let ask = c.begin(call, wait_ms)?
+    c.finish(call, ask, wait_ms, signal)?
+}
+
+/// Sends what the client has to say. At an address, `call` itself needs someone who reads the answer, and is given back.
+fn Connection.begin(mut c: Connection, call: mcp.client.CallId, wait_ms: u64) -> Option<Ask> needs { std.sys.Clock } fails { Failed } {
+    let since = std.sys.Clock.now()
     let asked: Option<Ask> = .None
     for message in c.client.take_outbound() {
-        if c.line is .Site { site } && message.context.call == .Some(call) {
-            asked = .Some(Ask { connect_ms: wait_ms, ..site.ask(std.text.from_utf8_lossy(message.bytes), c.session, message.context) })
-        } else {
-            c.send(message, wait_ms, signal)?
+        if c.line is .Site { site } {
+            let ask = site.ask(std.text.from_utf8_lossy(message.bytes), c.session, message.context)
+            if message.context.call == .Some(call) {
+                asked = .Some(Ask { connect_ms: wait_ms, ..ask })
+            } else {
+                c.words.push(ask)
+            }
+        } else if !c.line.send(message.bytes) {
+            c.is_gone = true
+            fail Failed { reason: Reason.Lost, why: "the server ended" }
         }
     }
-    let .Some(ask) = asked else { return c.listen(call, wait_ms, signal, heard)? }
+    c.waiting.push(Waiting { call, since })
+    asked
+}
+
+fn Connection.finish(mut c: Connection, call: mcp.client.CallId, ask: Option<Ask>, wait_ms: u64, signal: Option<std.tasks.CancelToken>) -> Option<mcp.client.Response> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
+    let heard: std.sync.Channel<Heard> = std.sync.Channel.new(MOST_WAITING)
+    defer std.sync.Channel.release(move heard)
+    let .Some(question) = ask else { return c.listen(call, wait_ms, signal, heard)? }
     let over = std.tasks.CancelSource.new()
     defer over.close()
     scope {
         let token = over.token()
-        let reader = fork { Web.ask(ask, heard, token) }
+        let reader = fork { Web.ask(question, heard, token) }
         let answer: Result<Option<mcp.client.Response>, Failed> = try c.listen(call, wait_ms, signal, heard)
         over.cancel()
         // The reader may be waiting for room in there.
@@ -432,83 +493,180 @@ fn Connection.keep_session(mut c: Connection, id: str) {
     }
 }
 
-/// Carries messages until `call` is answered. News of progress starts the time anew. `None` is the answer to
-/// the greeting, which the client keeps.
-fn Connection.listen(mut c: Connection, call: mcp.client.CallId, wait_ms: u64, signal: Option<std.tasks.CancelToken>, heard: std.sync.Channel<Heard>) -> Option<mcp.client.Response> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
-    let since = std.sys.Clock.now()
+/// Carries messages until `call` is answered.
+fn Connection.listen(mut c: Connection, call: mcp.client.CallId, wait_ms: u64, signal: Option<std.tasks.CancelToken>, heard: std.sync.Channel<Heard>) -> Option<mcp.client.Response> needs { std.sys.Clock, std.tasks.Tasks, Web } fails { Failed } {
+    let untold: Option<Failed> = .None
     loop {
-        if is_stopped(signal) {
-            c.cancel(call, "Stopped", signal)
-            fail Failed { reason: Reason.Stopped, why: "stopped" }
-        }
-        let gone = std.sys.Clock.now() - since
-        let limit = wait_ms * 1_000_000
-        if gone >= limit {
-            c.cancel(call, "Request timed out", signal)
-            fail too_slow(wait_ms)
-        }
-        let line = match c.line.hear(std.num.min<u64>(LOOK_NS, limit - gone), heard) {
-            .Line { bytes } => bytes,
-            .Nothing => continue,
-            .TooLong => {
-                c.log.push("{\"level\":\"error\",\"data\":\"a message was too long and was dropped\"}")
-                continue
-            }
-            .End => fail Failed { reason: Reason.Lost, why: "the server ended" },
-            .Session { id } => {
+        for word in std.mem.take(mut c.words) {
+            let limit_ms = c.left_ms(call, wait_ms)
+            let told = tell(Ask { limit_ms, ..word.clone() }, signal)
+            if told.session is .Some(id) {
                 c.keep_session(id)
-                continue
             }
-            .Failed { failed } => {
-                // The client shouldn't wait for it either.
-                let _ = c.client.stream_ended(call)
-                fail failed
+            if told.failure is .Some(failed) {
+                untold = .Some(if c.left_ms(call, wait_ms) <= 1 { too_slow(wait_ms) } else { failed.clone() })
             }
         }
-        // What we have to say in between comes out of the same time.
-        let spent = (std.sys.Clock.now() - since) / 1_000_000
-        let left_ms = std.num.max<u64>(wait_ms - std.num.min<u64>(wait_ms, spent), 1)
-        if c.answer_folders(line, left_ms, signal) {
-            continue
-        }
-        let event = c.client.feed(line.view_of())
-        // The client may have an answer of its own for the server, to a ping for instance.
-        let flushed: Result<(), Failed> = try c.flush(left_ms, signal)
-        match event {
-            .Some(.Ready { .. }) => {
-                // The server has to know that it can begin.
-                if flushed is .Err(failed) {
-                    if std.sys.Clock.now() - since >= limit {
-                        fail too_slow(wait_ms)
-                    }
+        let left = match c.underway(call, wait_ms, signal) {
+            .Answered { response } => {
+                // After the greeting, the server has to know that it can begin.
+                if response.is_none() && untold is .Some(failed) {
                     fail failed.clone()
                 }
-                return Option.None
+                return response.clone()
             }
-            .Some(.Response { call: answered, response }) => {
-                if answered == call {
-                    return Option.Some(response)
+            .Over { failed, word } => {
+                if word is .Some(ask) {
+                    let _ = last_word(ask, signal)
                 }
+                fail failed.clone()
             }
-            .Some(.Failed { call: answered, error }) => {
-                if answered == call {
-                    fail from_client(error)
-                }
-            }
-            .Some(.Progress { call: about, .. }) => {
-                if about is .Some(which) && which == call {
-                    since = std.sys.Clock.now()
-                }
-            }
-            .Some(.ListChanged { kind: .Tools }) => c.tools_changed = true,
-            .Some(.Notification { method: "notifications/message", params: .Some(params) }) => c.log.push(params.as_str().to_owned()),
-            _ => {}
+            .Waiting { left_ns, .. } => left_ns,
+        }
+        let news = c.line.hear(std.num.min<u64>(LOOK_NS, left), heard)
+        c.take_in(news, .Some(call))
+    }
+}
+
+/// How much of its time `call` has left. At least 1, as 0 stands for no limit.
+fn Connection.left_ms(c: Connection, call: mcp.client.CallId, wait_ms: u64) -> u64 needs { std.sys.Clock } {
+    for waiting in c.waiting {
+        if waiting.call == call {
+            let spent = (std.sys.Clock.now() - waiting.since) / 1_000_000
+            return std.num.max<u64>(wait_ms - std.num.min<u64>(wait_ms, spent), 1)
+        }
+    }
+    1
+}
+
+fn tell(word: Ask, signal: Option<std.tasks.CancelToken>) -> Told needs { Web } {
+    let never = std.tasks.CancelSource.new()
+    defer never.close()
+    Web.tell(word, signal ?? never.token())
+}
+
+/// How `call` is doing. News of progress starts its time anew. Once it is answered or over, it is forgotten.
+fn Connection.underway(mut c: Connection, call: mcp.client.CallId, wait_ms: u64, signal: Option<std.tasks.CancelToken>) -> Underway needs { std.sys.Clock, std.tasks.Tasks } {
+    let .Some(at) = c.waiting.find_index({ other => other.call == call }) else {
+        return Underway.Over { failed: Failed { reason: Reason.Lost, why: "the connection to the server was lost" }, word: .None }
+    }
+    if c.waiting[at].answer is .Some(answer) {
+        let found = answer.clone()
+        c.forget(at)
+        return match found {
+            .Got { response } => Underway.Answered { response: response.clone() },
+            .Not { failed } => Underway.Over { failed: failed.clone(), word: .None },
+        }
+    }
+    let gone = std.sys.Clock.now() - c.waiting[at].since
+    let limit = wait_ms * 1_000_000
+    if is_stopped(signal) {
+        c.forget(at)
+        return Underway.Over { failed: Failed { reason: Reason.Stopped, why: "stopped" }, word: c.cancel(call, "Stopped") }
+    }
+    if gone >= limit {
+        c.forget(at)
+        return Underway.Over { failed: too_slow(wait_ms), word: c.cancel(call, "Request timed out") }
+    }
+    let steps = c.waiting[at].steps.clone()
+    c.waiting[at].steps.clear()
+    Underway.Waiting { left_ns: limit - gone, steps }
+}
+
+/// Takes in what a program said while nobody listened, or that it ended.
+fn Connection.catch_up(mut c: Connection) needs { std.sys.Clock } {
+    let none: std.sync.Channel<Heard> = std.sync.Channel.new(1)
+    // One that never stops talking is heard on while it is asked.
+    for _ in 0..MOST_WAITING {
+        if c.line is .Site { .. } || c.is_gone {
+            break
+        }
+        let news = c.line.hear(0, none)
+        if news is .Nothing {
+            break
+        }
+        c.take_in(news, .None)
+    }
+    std.sync.Channel.release(move none)
+}
+
+fn step_text(done: f64, total: Option<f64>) -> str {
+    let all = if total is .Some(n) { "/$n" } else { "" }
+    "Progress $done$all|".replace(".0/", "/").replace(".0|", "").replace("|", "")
+}
+
+fn Connection.forget(mut c: Connection, at: u64) {
+    let _: Result<Waiting, std.NotFound> = try c.waiting.remove(at)
+}
+
+fn Connection.answered(mut c: Connection, call: mcp.client.CallId, answer: Answered) {
+    for at in 0..c.waiting.len() {
+        if c.waiting[at].call == call {
+            c.waiting[at].answer = .Some(answer.clone())
         }
     }
 }
 
+/// Makes sense of what was heard. At an address, it was heard for `call`. On the line of a program it may be about any.
+fn Connection.take_in(mut c: Connection, news: Heard, call: Option<mcp.client.CallId>) needs { std.sys.Clock } {
+    let line = match news {
+        .Line { bytes } => bytes.clone(),
+        .Nothing => return,
+        .TooLong => {
+            c.log.push("{\"level\":\"error\",\"data\":\"a message was too long and was dropped\"}")
+            return
+        }
+        .End => {
+            c.is_gone = true
+            for at in 0..c.waiting.len() {
+                if c.waiting[at].answer.is_none() {
+                    c.waiting[at].answer = .Some(Answered.Not { failed: Failed { reason: Reason.Lost, why: "the server ended" } })
+                }
+            }
+            return
+        }
+        .Session { id } => return c.keep_session(id),
+        .Failed { failed } => {
+            if call is .Some(which) {
+                // The client shouldn't wait for it either.
+                let _ = c.client.stream_ended(which)
+                c.answered(which, Answered.Not { failed: failed.clone() })
+            }
+            return
+        }
+    }
+    if c.answer_folders(line) {
+        return
+    }
+    let event = c.client.feed(line.view_of())
+    // The client may have an answer of its own for the server, to a ping for instance.
+    for message in c.client.take_outbound() {
+        c.say(message)
+    }
+    match event {
+        .Some(.Ready { .. }) => {
+            if call is .Some(greeting) {
+                c.answered(greeting, Answered.Got { response: .None })
+            }
+        }
+        .Some(.Response { call: about, response }) => c.answered(about, Answered.Got { response: .Some(response.clone()) }),
+        .Some(.Failed { call: about, error }) => c.answered(about, Answered.Not { failed: from_client(error) }),
+        .Some(.Progress { call: .Some(about), progress, .. }) => {
+            for at in 0..c.waiting.len() {
+                if c.waiting[at].call == about {
+                    c.waiting[at].since = std.sys.Clock.now()
+                    c.waiting[at].steps.push(progress.message.clone() ?? step_text(progress.progress, progress.total))
+                }
+            }
+        }
+        .Some(.ListChanged { kind: .Tools }) => c.tools_changed = true,
+        .Some(.Notification { method: "notifications/message", params: .Some(params) }) => c.log.push(params.as_str().to_owned()),
+        _ => {}
+    }
+}
+
 /// Answers a server that asks which folder this is about. Blood's client leaves that out.
-fn Connection.answer_folders(mut c: Connection, line: std.bytes.Bytes, limit_ms: u64, signal: Option<std.tasks.CancelToken>) -> bool needs { std.sys.Process, std.tasks.Tasks, Web } {
+fn Connection.answer_folders(mut c: Connection, line: std.bytes.Bytes) -> bool {
     let text = std.text.from_utf8_lossy(line.view_of())
     if !text.contains("roots/list") {
         return false
@@ -532,57 +690,39 @@ fn Connection.answer_folders(mut c: Connection, line: std.bytes.Bytes, limit_ms:
         bytes: std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":{\"roots\":[$root]}}"),
         context: mcp.client.SendContext { protocol_version: c.client.protocol_version() },
     }
-    // When it's gone, listening finds out.
-    let _ = try c.send(answer, limit_ms, signal)
+    c.say(answer)
     true
 }
 
-fn Connection.cancel(mut c: Connection, call: mcp.client.CallId, why: str, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks, Web } {
+/// Takes `call` back. A program is told at once. What a server at an address should hear is given back.
+fn Connection.cancel(mut c: Connection, call: mcp.client.CallId, why: str) -> Option<Ask> {
+    let word: Option<Ask> = .None
     let _ = c.client.cancel(call, .Some(why.clone()))
     for message in c.client.take_outbound() {
         if c.line is .Site { site } {
             // Without sessions, closing the stream says it all.
             if message.context.protocol_version != .Some(STATELESS) {
-                let _ = last_word(site.ask(std.text.from_utf8_lossy(message.bytes), c.session, message.context), signal)
+                word = .Some(site.ask(std.text.from_utf8_lossy(message.bytes), c.session, message.context))
             }
         } else {
             // The server may be gone. Then there is nothing left to cancel.
             let _ = c.line.send(message.bytes)
         }
     }
+    word
 }
 
-fn Connection.flush(mut c: Connection, limit_ms: u64, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
-    for message in c.client.take_outbound() {
-        c.send(message, limit_ms, signal)?
+/// Says something nobody waits for. When a program is gone, listening finds out.
+fn Connection.say(mut c: Connection, message: mcp.client.Outbound) {
+    if c.line is .Site { site } {
+        c.words.push(site.ask(std.text.from_utf8_lossy(message.bytes), c.session, message.context))
+    } else {
+        let _ = c.line.send(message.bytes)
     }
 }
 
-/// Sends a message that gets no answer, or whose answer comes on the line of a program.
 fn too_slow(wait_ms: u64) -> Failed {
     Failed { reason: Reason.TimedOut, why: "the server didn't answer within $wait_ms ms" }
-}
-
-fn Connection.send(mut c: Connection, message: mcp.client.Outbound, limit_ms: u64, signal: Option<std.tasks.CancelToken>) needs { std.sys.Process, std.tasks.Tasks, Web } fails { Failed } {
-    let ask: Option<Ask> = match c.line {
-        .Program { .. } => .None,
-        .Site { site } => .Some(Ask { limit_ms, ..site.ask(std.text.from_utf8_lossy(message.bytes), c.session, message.context) }),
-    }
-    let .Some(ask) = ask else {
-        if !c.line.send(message.bytes) {
-            fail Failed { reason: Reason.Lost, why: "the server ended" }
-        }
-        return
-    }
-    let never = std.tasks.CancelSource.new()
-    defer never.close()
-    let told = Web.tell(ask, signal ?? never.token())
-    if told.session is .Some(id) {
-        c.keep_session(id)
-    }
-    if told.failure is .Some(failed) {
-        fail failed.clone()
-    }
 }
 
 fn is_stopped(signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } {
