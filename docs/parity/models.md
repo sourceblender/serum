@@ -472,7 +472,7 @@ See [README.md](README.md) for how to read and update a row.
 | M372 | todo | Startup reports configuration errors, failed connections and needed sign-ins once | mcp.md:97 | - | - |
 | M373 | todo | Server log messages are appended to ~/.pi/agent/mcp.log, rotated past 5 MB | mcp.md:97 | ca/mcp-extension | rotation not seen in tests |
 | M374 | matched | HTTP connections are retried twice on network errors, 408, 429 and 5xx | mcp.md:97 | ca/mcp-extension | Serum: `mcp/web_tests.blood` |
-| M375 | todo | A dropped connection reconnects on the next call, and an expired session is restarted once | mcp.md:97 | ca/mcp-extension, mcp/streamable-http | - |
+| M375 | matched | A dropped connection reconnects on the next call, and an expired session is restarted once | mcp.md:97 | ca/mcp-extension, mcp/streamable-http | Serum: `mcp/fleet_tests.blood`, `mcp/web_tests.blood` |
 | M376 | todo | When a server changes its tool list, new tools are added and withdrawn ones become unreachable | mcp.md:97 | ca/suite/agent-session-mcp, ca/mcp-extension | - |
 | M377 | matched | Stopping a stdio server closes stdin, then sends SIGTERM, then SIGKILL to its process group | mcp.md:97 | mcp/stdio | process groups are POSIX; Serum: `mcp/program_tests.blood` |
 | M378 | todo | --no-mcp disables MCP for one run | mcp.md:218, mcp.md:293 | ca/args | - |
@@ -526,7 +526,7 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| M414 | todo | Tools are named mcp__<server>__<tool>, with unsafe characters replaced and a hash suffix on collision or over 64 characters | mcp.md:78, mcp.md:218 | mcp/naming, ca/mcp-extension | - |
+| M414 | matched | Tools are named mcp__<server>__<tool>, with unsafe characters replaced and a hash suffix on collision or over 64 characters | mcp.md:78, mcp.md:218 | mcp/naming, ca/mcp-extension | Serum: `mcp/config_tests.blood`, `mcp/fleet_tests.blood` |
 | M415 | todo | Exposure codemode (default) makes tools callable only from codemode scripts | mcp.md:218 | ca/suite/agent-session-mcp | - |
 | M416 | todo | Exposure deferred leaves tools undeclared until tool_search loads them | mcp.md:218 | ca/suite/agent-session-mcp | - |
 | M417 | todo | Exposure direct declares tools to the model like built-ins | mcp.md:218 | ca/suite/agent-session-mcp | - |
