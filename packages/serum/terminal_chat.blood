@@ -781,6 +781,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         screen.draft_number += 1
+        if tree && screen.prompt.text().trim() == "/tree" { screen.prompt.clear() }
         if !tree && !scope {
             screen.stop_edit()
             screen.undo = PromptUndo {}
@@ -1068,7 +1069,6 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.TreeReady { view, skip_question } => {
             finish_tree_command(mut screen, active)
-            if screen.prompt.text().trim() == "/tree" { screen.prompt.clear() }
             if view.len() == 0 {
                 screen.notice = "No entries in session"
             } else {
@@ -1130,7 +1130,7 @@ fn tree_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], pro
 }
 
 fn open_resume(mut screen: ChatScreen, folders: serum.sessions.Folders, typed: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    let search = if typed == "/resume" { "" } else { typed[7..typed.len()].trim() }
+    let search = if typed.is_empty() || typed == "/resume" { "" } else { typed[7..typed.len()].trim() }
     let resume = resume_screen(serum.sessions.list_sessions(folders), search)
     resume.keys = screen.bindings.clone()
     resume.current = screen.session_file.clone()
@@ -1139,11 +1139,14 @@ fn open_resume(mut screen: ChatScreen, folders: serum.sessions.Folders, typed: s
     resume.can_rename = true
     resume.home = std.sys.Env.var("HOME") ?? ""
     resume.now_ms = serum.agent.now_ms()
-    screen.stop_edit()
-    screen.markers.clear()
+    // A shortcut opens the same picker without consuming the editor draft.
+    if !typed.is_empty() {
+        screen.stop_edit()
+        screen.markers.clear()
+        screen.draft_number += 1
+        screen.prompt.clear()
+    }
     screen.resume = .Some(move resume)
-    screen.draft_number += 1
-    screen.prompt.clear()
     screen.notice = ""
 }
 
@@ -1246,16 +1249,36 @@ fn chat_key(mut screen: ChatScreen, event: terminal.Event) -> tui.Action {
     .None
 }
 
+/// Pi CustomEditor gives completion paging and explicit history keys priority.
+/// Check physical chords before editor routing translates them to other keys.
+fn picker_shortcut(mut screen: ChatScreen, event: terminal.Event, folders: serum.sessions.Folders, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let keys = screen.bindings
+    if !screen.menu.items.is_empty() && (keys.matches("tui.select.pageUp", event) || keys.matches("tui.select.pageDown", event)) { return false }
+    if keys.matches("tui.editor.historyPrevious", event) || keys.matches("tui.editor.historyNext", event) { return false }
+    if keys.matches("app.session.tree", event) {
+        if start_chat_command(.OpenTree, prompts, active) {
+            screen.editing = false
+            screen.notice = "Opening session tree…"
+        }
+        return true
+    }
+    if keys.matches("app.session.resume", event) {
+        open_resume(mut screen, folders, "")
+        return true
+    }
+    model_cycle_key(mut screen, event, prompts, active)
+}
+
 /// Route model keys through the worker; catalog loading and extension hooks may take time.
 /// The draft stays in the editor while the command runs.
 fn model_cycle_key(mut screen: ChatScreen, event: terminal.Event, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> bool {
     let command = if screen.bindings.matches("app.model.select", event) {
         ChatCommand.SelectModel("")
-    } else if tui.matches_chord(tui.chord('p', terminal.MOD_CTRL | terminal.MOD_SHIFT), event) {
+    } else if screen.bindings.matches("app.model.cycleBackward", event) {
         ChatCommand.CycleModel(true)
-    } else if tui.matches_chord(tui.chord('p', terminal.MOD_CTRL), event) {
+    } else if screen.bindings.matches("app.model.cycleForward", event) {
         ChatCommand.CycleModel(false)
-    } else if tui.matches_chord(tui.chord(terminal.KEY_TAB, terminal.MOD_SHIFT), event) {
+    } else if screen.bindings.matches("app.thinking.cycle", event) {
         ChatCommand.CycleLevel
     } else { return false }
     if start_chat_command(command, prompts, active) {
@@ -1755,7 +1778,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let inbox_sink = inbox.sink()
     let waker = wake.waker()
     let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), has_own_mcp: talk.extensions.command_names.contains("mcp"), editing: true, model_name: "${talk.model.provider}/${talk.model.id}" }
-    state.bindings = EditorBindings.load(folders.agent)
+    state.bindings = EditorBindings.load(folders.agent, std.os.windows() || (std.os.linux() && is_wsl(false)))
     state.session_file = (talk.record.session.file ?? "").clone()
     state.copy_on_select = talk.shortening.settings.copy_on_select
     state.bar.mode = match talk.shortening.settings.scrollbar {
@@ -1933,7 +1956,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     }
                 }
                 if screen.editing && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
-                    if screen.bindings.matches("app.model.select", event) && model_cycle_key(mut screen, event, prompt_sink, active) { return tui.Action.Redraw }
+                    if picker_shortcut(mut screen, event, folders, prompt_sink, active) { return tui.Action.Redraw }
                     if screen.jump_key(event, legacy_del) { screen.preferred_column = .None; return tui.Action.Redraw }
                     if screen.page_key(event) { return tui.Action.Redraw }
                     if !screen.menu.items.is_empty() && screen.bindings.matches("tui.select.confirm", event) {
@@ -1959,7 +1982,6 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 }
                 if screen.editing {
                     if screen.completion_key(event) { return tui.Action.Redraw }
-                    if model_cycle_key(mut screen, event, prompt_sink, active) { return tui.Action.Redraw }
                 }
                 if !screen.editing && screen.page_key(event) { return tui.Action.Redraw }
                 let scroll = chat_key(mut screen, event)
