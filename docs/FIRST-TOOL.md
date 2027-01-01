@@ -21,8 +21,9 @@ is this useful? a bit. is it small enough to see every part of a real tool? yes,
 you don't need to know Blood. you need to have [installed it](../README.md#try-it) and cloned this repository.
 
 > [!NOTE]
-> **you'll be editing serum itself.** Pi can load tools from an extension file. serum can't yet, so for now
-> a tool is a file in your clone plus two small edits that plug it in. MCP servers aren't an option yet either.
+> **you'll be editing serum itself.** there's a shorter way: `serum run` can load a tool from a TypeScript file,
+> [as Pi does](USING.md#give-it-a-tool-of-your-own). here you build one in, so you see how serum works inside, and `serum chat` can use it
+> too. that takes a file in your clone plus two small edits that plug it in.
 
 ## how a tool works
 
@@ -80,13 +81,13 @@ pub fn spin_file(args: std.json.Value, place: Place) -> serum.agent.AgentToolRes
 the top half is the declaration. three parts of it matter today:
 
 - **`name`** is what the model calls and what you type after `--tools`.
-- **`description`** is the whole sales pitch. it's how the model decides when to reach for your tool, so say
+- **`description`** is most of the sales pitch. it's how the model decides when to reach for your tool, so say
   what it does and what it gets wrong. ours owns up to missing comments at the end of a line.
 - **`parameters`** is a [JSON Schema](https://json-schema.org). serum checks every call against it before
   your code runs, so a call without a `path` never gets to you.
 
-`label` is a display name, and `snippet` is a one-line summary for the system prompt. serum doesn't use either
-yet. fill them in anyway, as the other tools do. their day will come.
+`snippet` is the line that introduces your tool in the system prompt. `label` is a display name, and serum doesn't
+show it yet. fill it in anyway, as the other tools do. its day will come.
 
 the bottom half does the work. `text_argument`, `find_file`, `io_failure` and `schema` are helpers the other
 tools already use. `find_file` handles relative paths, `~` and a few odd spellings, so you don't have to.
