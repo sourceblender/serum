@@ -215,6 +215,20 @@ export default function (pi) {
 `tool_call` can also change the arguments, `tool_result` what the tool said, and `context` what the model is
 sent. if a `tool_call` handler breaks, the tool doesn't run.
 
+`input` gets what you typed before anything else does, and `before_agent_start` what the model is told:
+
+```ts
+pi.on("input", ({ text }) => {
+  if (text.startsWith("?")) return { action: "transform", text: `answer in one sentence: ${text.slice(1)}` };
+});
+pi.on("before_agent_start", ({ systemPromptOptions }) => {
+  systemPromptOptions.sections.manners = "say please before you delete anything";
+});
+```
+
+return `{ action: "handled" }` and the model never hears of it. return `{ systemPrompt }` to replace the whole prompt.
+both last for one prompt. the tools you leave in `systemPromptOptions.selectedTools` stay that way.
+
 to run a program, use `pi.exec`. it gives you `stdout`, `stderr` and the exit `code`:
 
 ```ts

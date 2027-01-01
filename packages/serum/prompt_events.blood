@@ -1,0 +1,189 @@
+/// serum — what extensions make of a prompt before it goes out: what the user typed, and what the model is told
+/// (pi `_runInputHandlers` and `_prepareRun` in `core/agent-session.ts`).
+namespace serum
+
+/// How a run starts.
+struct RunStart {
+    /// The system prompt that is saved.
+    sections: Vec<serum.ai.PromptSection>,
+    /// What an extension sends in its place in this run. It isn't saved.
+    forced: Option<str> = .None,
+    /// Messages that come after the prompt.
+    messages: Vec<serum.ai.Message> = [],
+}
+
+/// There is no run.
+struct NoRun {
+    /// Why what extensions made of the prompt can't be sent. `None` when the user stopped them.
+    why: Option<str>,
+}
+
+/// Shows extensions what the user typed, or what one of them sent (`from` is `"extension"`, and `how` its
+/// `deliverAs`). Returns what came of it, or `None` when one dealt with it or the user stopped them.
+fn Talk.input(mut t: Talk, typed: str, from: str, how: str, mut interrupt: Interrupt) -> Option<str> needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if !t.extensions.hears("input") {
+        return .Some(typed.clone())
+    }
+    let event = Obj {}
+    event.set("type", json_string("input"))
+    event.set("text", json_string(typed))
+    event.set("source", json_string(from))
+    if !how.is_empty() {
+        event.set("streamingBehavior", json_string(how))
+    }
+    let heard = t.ask_extensions("input", event.text(), mut interrupt)
+    for trouble in troubles(heard, "input") {
+        Show.show(TalkEvent.Trouble { message: trouble.clone() })
+    }
+    if interrupt.stopped || saved_flag(heard.value, "handled") {
+        return .None
+    }
+    .Some(if heard.value.is_null() { typed.clone() } else { saved_text(heard.value, "text") })
+}
+
+/// Lets extensions change what the model is told in the run that `message` starts, and which tools are on. Those
+/// stay as they are after the run; the rest doesn't.
+fn Talk.start_of_run(mut t: Talk, message: serum.ai.Message, mut interrupt: Interrupt) -> RunStart needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { NoRun } {
+    if !t.extensions.hears("before_agent_start") {
+        return RunStart { sections: prompt_sections(t.resources, t.tools, t.model, t.place.cwd) }
+    }
+    let heard = t.ask_extensions("before_agent_start", start_event(message, t.resources, t.tools, t.known_tools, t.model, t.place.cwd), mut interrupt)
+    for trouble in heard.troubles {
+        Show.show(TalkEvent.Trouble { message: trouble.clone() })
+    }
+    if interrupt.stopped {
+        fail NoRun { why: .None }
+    }
+    if heard.failed is .Some(why) {
+        fail NoRun { why: .Some(why) }
+    }
+    if saved_field(heard.value, "refused") is .Some(why) {
+        fail NoRun { why: why.as_str() }
+    }
+    let names = saved_items(heard.value, "tools").map { name => name.as_str() ?? "" }
+    let tools: Vec<serum.agent.AgentTool> = []
+    for name in names {
+        for tool in t.known_tools {
+            if tool.name == name {
+                tools.push(tool.clone())
+            }
+        }
+    }
+    t.tools = tools
+    let messages: Vec<serum.ai.Message> = []
+    for value in saved_items(heard.value, "messages") {
+        if model_message(value) is .Some(one) {
+            messages.push(one)
+        }
+    }
+    RunStart { sections: heard_sections(heard.value), forced: if saved_field(heard.value, "forced") is .Some(text) { text.as_str() } else { .None }, messages }
+}
+
+/// pi's event, and after it what the runtime needs to answer: see `before_agent_start` there.
+fn start_event(message: serum.ai.Message, resources: serum.resources.Resources, tools: Vec<serum.agent.AgentTool>, known: Vec<serum.agent.AgentTool>, model: serum.ai.Model, cwd: str) -> str {
+    let event = Obj {}
+    event.set("type", json_string("before_agent_start"))
+    if message is serum.ai.Message.User(user) && user.custom.is_none() {
+        event.set("messageType", json_string("user"))
+        event.set("prompt", json_string(prompt_text(user)))
+    } else {
+        event.set("messageType", json_string("custom"))
+        event.set("message", message_json(message))
+    }
+    event.set("options", prompt_options(resources, tools, known, model, cwd))
+    event.set("known", json_array(known.map { tool => json_string(tool.name) }))
+    event.set("ours", "{\"preamble\":${json_string(GREETING)},\"docs\":${json_string(DOCS)}}")
+    event.text()
+}
+
+/// Like `tell`, for an event whose handlers answer. What they add to the conversation is there afterwards.
+fn Talk.ask_extensions(mut t: Talk, name: str, event: str, mut interrupt: Interrupt) -> serum.extensions.Heard needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let extensions = t.extensions.clone()
+    t.record.share(extensions, mut interrupt)
+    let heard = while_looking(mut t.record, extensions, mut interrupt) { token => extensions.emit(name, event, .Some(token)) }
+    t.record.share(extensions, mut interrupt)
+    heard
+}
+
+fn heard_sections(value: std.json.Value) -> Vec<serum.ai.PromptSection> {
+    let out: Vec<serum.ai.PromptSection> = []
+    for pair in saved_items(value, "sections") {
+        if pair is std.json.Value.List { items } && items.len() == 2 {
+            out.push(serum.ai.PromptSection { name: items[0].as_str() ?? "", text: items[1].as_str() })
+        }
+    }
+    out
+}
+
+/// The text of a prompt.
+fn prompt_text(user: serum.ai.UserMessage) -> str {
+    match user.content {
+        serum.ai.UserContent.Plain { text } => text.clone(),
+        serum.ai.UserContent.Blocks { blocks } => {
+            let all: Vec<str> = []
+            for block in blocks {
+                if block is serum.ai.UserBlock.Text { text } {
+                    all.push(text.clone())
+                }
+            }
+            std.text.join(all, "\n")
+        }
+    }
+}
+
+/// What the system prompt is made of, as pi's `systemPromptOptions`. `tools` are on, and `known` may be.
+fn prompt_options(resources: serum.resources.Resources, tools: Vec<serum.agent.AgentTool>, known: Vec<serum.agent.AgentTool>, model: serum.ai.Model, cwd: str) -> str {
+    let told = resources.instructions
+    let (snippets, guidelines) = (Obj {}, Obj {})
+    for tool in known {
+        let line = on_one_line(tool.snippet ?? "")
+        if !line.is_empty() {
+            snippets.set(tool.name, json_string(line))
+        }
+        if !tool.guidelines.is_empty() {
+            guidelines.set(tool.name, json_array(tool.guidelines.map { rule => json_string(rule) }))
+        }
+    }
+    let who = Obj {}
+    who.set("id", json_string(model.id))
+    who.set("name", json_string(model.name))
+    who.set("provider", json_string(model.provider))
+    let all = Obj {}
+    if !told.prompt.is_empty() {
+        all.set("customPrompt", json_string(told.prompt))
+    }
+    all.set("selectedTools", json_array(tools.map { tool => json_string(tool.name) }))
+    all.set("hiddenTools", "[]")
+    all.set("toolSnippets", snippets.text())
+    all.set("toolGuidelines", guidelines.text())
+    all.set("promptGuidelines", "[]")
+    all.set("appendSystemPrompt", json_string(told.addendum))
+    all.set("sections", "{}")
+    all.set("model", who.text())
+    all.set("cwd", json_string(cwd))
+    all.set("contextFiles", json_array(told.files.map { file => "{\"path\":${json_string(file.path)},\"content\":${json_string(file.text)}}" }))
+    all.set("skills", json_array(resources.skills.skills.map { skill => skill_json(skill) }))
+    all.text()
+}
+
+fn skill_json(skill: serum.resources.Skill) -> str {
+    let one = Obj {}
+    one.set("name", json_string(skill.name))
+    one.set("description", json_string(skill.description))
+    one.set("filePath", json_string(skill.path))
+    one.set("disableModelInvocation", if skill.hidden { "true" } else { "false" })
+    one.text()
+}
+
+/// `messages` with the prompt `forced` in front, and no other system message. The tools stay.
+fn with_forced(messages: Vec<serum.ai.Message>, forced: Option<str>) -> Vec<serum.ai.Message> {
+    let .Some(text) = forced else { return messages.clone() }
+    let now = serum.ai.current_system_message(messages) ?? serum.ai.SystemMessage {}
+    let out = [serum.ai.Message.System(serum.ai.SystemMessage { content: text.clone(), tools_added: now.tools_added.clone(), timestamp: now.timestamp })].to_vec()
+    for message in messages {
+        if !(message is serum.ai.Message.System(_)) {
+            out.push(message.clone())
+        }
+    }
+    out
+}
