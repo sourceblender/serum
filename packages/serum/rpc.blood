@@ -8,6 +8,20 @@ layer Show.RpcSerialized(gate: std.sync.Shared<std.sync.Mutex<()>>): Show needs 
     }
 }
 
+/// Frees the desk before the client hears that an answer is over, because its next prompt may come right then.
+layer Show.Settling(desk: std.sync.Shared<std.sync.Mutex<RpcDesk>>, gate: std.sync.Shared<std.sync.Mutex<()>>, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>): Show needs { Show, std.sys.Stdio } {
+    fn show(event: TalkEvent) {
+        let aborts: Vec<RpcRequest> = []
+        if event is .Settled { goes_on: false, .. } {
+            aborts = desk.with_mutex { d => d.settle() }
+        } else if event is .Agent { event: serum.agent.AgentEvent.AgentStart } {
+            desk.with_mutex { d => d.begin() }
+        }
+        Show.show(event)
+        rpc_stopped(aborts, gate, lost)
+    }
+}
+
 /// Writes a reply from beside the one who reads. The first error is kept for it.
 fn rpc_tell(gate: view std.sync.Shared<std.sync.Mutex<()>>, line: str, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>) needs { std.sys.Stdio } {
     rpc_write(gate, "$line\n") catch { error => lost.with_mutex { first => if first.is_none() { first = .Some(error.clone()) } } }
@@ -307,6 +321,8 @@ struct RpcDesk {
     work: Vec<RpcRequest> = [],
     /// A prompt is being answered, or is about to be.
     is_answering: bool = false,
+    /// The client knows, or is about to hear, that the answer is over.
+    is_settled: bool = false,
     is_busy: bool = false,
     /// Commands of extensions that are about to run, which they do beside everything else.
     asked: Vec<RpcRequest> = [],
@@ -358,8 +374,14 @@ fn RpcDesk.take_abort(mut d: RpcDesk, request: RpcRequest) -> bool {
     true
 }
 
+fn RpcDesk.begin(mut d: RpcDesk) {
+    d.is_answering = true
+    d.is_settled = false
+}
+
 /// An answer is over. Returns who waited for that.
 fn RpcDesk.settle(mut d: RpcDesk) -> Vec<RpcRequest> {
+    d.is_settled = true
     d.is_answering = d.has_prompt()
     d.has_news = true
     std.mem.take(mut d.aborts)
@@ -561,20 +583,33 @@ fn rpc_answer(mut t: Talk, request: Option<RpcRequest>, desk: view std.sync.Shar
     if move previous is .Some(open) { std.tasks.CancelSource.close(move open) }
     defer release_chat(active)
     // Stopped before it began.
-    if desk.with_mutex({ d => !d.aborts.is_empty() || d.is_closed }) { stop.cancel() }
+    let is_stopped = desk.with_mutex { d =>
+        d.begin()
+        !d.aborts.is_empty() || d.is_closed
+    }
+    if is_stopped { stop.cancel() }
     let turn = Interrupt.for_token(stop.token())
+    let (seen, outlet, missed) = (desk.share(), gate.share(), lost.share())
+    defer {
+        std.sync.Shared.release_mutex(move seen)
+        std.sync.Shared.release_mutex(move outlet)
+        std.sync.Shared.release_mutex(move missed)
+    }
     if request is .Some(asked) {
         let prepared = t.prepare_say(serum.ai.field_text(asked.value, "message") ?? "", mut turn, false, "rpc")
+        // Nothing follows one that an extension dealt with, unless that asked for something itself.
+        let aborts = if prepared.starts_run() || t.record.is_wanted() { [] } else { desk.with_mutex { d => d.settle() } }
         if !asked.announced { rpc_tell(gate, rpc_disposed(asked.id, if prepared.starts_run() { "started" } else { "handled" }), lost) }
-        let _ = t.finish_say(prepared, mut turn)
+        rpc_stopped(aborts, gate, lost)
+        provide { Show.Settling(seen, outlet, missed) } { let _ = t.finish_say(prepared, mut turn) }
     } else {
         let all = Answer {}
-        t.run_waiting(mut all, mut turn)
+        provide { Show.Settling(seen, outlet, missed) } { t.run_waiting(mut all, mut turn) }
     }
     let extensions = t.extensions.clone()
     t.record.share(extensions, mut turn)
     let _ = turn.close() catch { std.sys.IoError { .. } => .None }
-    rpc_stopped(desk.with_mutex { d => d.settle() }, gate, lost)
+    rpc_stopped(desk.with_mutex { d => if d.is_settled { [] } else { d.settle() } }, gate, lost)
 }
 
 fn rpc_stopped(aborts: Vec<RpcRequest>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>) needs { std.sys.Stdio } {

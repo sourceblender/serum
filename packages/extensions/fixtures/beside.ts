@@ -7,6 +7,7 @@ export default function (pi: ExtensionAPI) {
 	const command = (name: string, handler: (ctx: ExtensionCommandContext) => unknown) =>
 		pi.registerCommand(name, { handler: async (_args, ctx) => { await handler(ctx); } });
 	pi.on("agent_start", () => begins());
+	pi.on("input", ({ text }: any) => text === "eat" ? { action: "handled" } : undefined);
 	command("held", async () => { await freed; await new Promise((go) => setTimeout(go, 80)); });
 	command("free", () => free());
 	command("quick", () => {});
