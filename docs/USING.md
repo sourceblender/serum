@@ -807,6 +807,16 @@ the reply has the path. during a run it waits for the run to end.
 commands of your extensions don't wait: a prompt like `/status` runs at once, also while an answer goes on or another command
 is busy, and its reply says `handled` when it's over. `abort` stops the answer and leaves the commands alone.
 
+say more while it works: `steer` reaches the model with its next request, `follow_up` once it would have stopped.
+
+```json
+{"id":2,"type":"steer","message":"skip the tests folder"}
+{"id":3,"type":"follow_up","message":"then write the changelog"}
+```
+
+`queue_update` lists what waits, each time that changes. `clear_queue` takes it all back and gives you the texts. `abort`
+doesn't: what waits goes out with your next prompt.
+
 when something goes wrong in an extension, that's an event of its own, and the conversation goes on:
 
 ```json
