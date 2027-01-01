@@ -1688,3 +1688,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T149. Apply the same press and release gestures to extension choices and
   confirmations. Serum keeps No as the default and requires the Yes label to be visible
   before a mouse click can accept it. Hidden answer fields expose no cursor targets.
+- 2027-01-01 · T3. Keep Serum's existing `/model provider/id:level` shorthand after checking
+  for a literal model ID. Pi 1.12.0 searches when the full name has no exact match.
+  The model picker also supports the same mouse gestures as Serum's other pickers.
