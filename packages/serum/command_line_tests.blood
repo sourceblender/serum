@@ -1,0 +1,195 @@
+/// serum — what a command line means, mostly from pi's `args.test.ts` and `initial-message.test.ts`.
+namespace serum
+
+/// What `line` comes to in a terminal, in a few words. `|` stands between its words.
+fn means(line: str, typing: bool = true, watching: bool = true) -> str {
+    let words: Vec<str> = if line.is_empty() { [] } else { line.split("|").map { word => word.clone() } }
+    match read_command_line(words, typing, watching) catch {
+        refused => return if refused.code == 0 { "shown" } else { "refused: ${refused.message}" },
+    } {
+        .Chat(chat) => "chat ${if chat.resume { "picked " } else { "" }}[${chat.prompt}] [${std.text.join(chat.later, ",")}] [${std.text.join(chat.files, ",")}]",
+        .Print(run) => "${run.mode}${if run.reads_stdin { " piped" } else { "" }} [${run.prompt}] [${std.text.join(run.later, ",")}] [${std.text.join(run.files, ",")}]",
+        .Rpc(_) => "rpc",
+        .ListModels(asked) => "models [${asked.search}]",
+        .Export { from, to } => "export $from to ${to ?? "-"}",
+        .Do(_) => "command",
+    }
+}
+
+fn check_all(all: Vec<(str, str)>) needs { std.test.Asserts } {
+    for (line, want) in all { std.test.assert_eq_str(line, means(line), want) }
+}
+
+test "command line: alone it opens the chat, with the prompts and files that were given" {
+    check_all([
+        ("", "chat [] [] []"),
+        ("fix it", "chat [fix it] [] []"),
+        ("one|two|three", "chat [one] [two,three] []"),
+        ("@a.md|what is it?|@b.png", "chat [what is it?] [] [a.md,b.png]"),
+        ("-c|go on", "chat [go on] [] []"),
+        ("--mode|text|hi", "chat [hi] [] []"),
+        ("-r|hi", "chat picked [hi] [] []"),
+        ("--|-x|@f|--print", "chat [-x] [--print] [f]"),
+        ("--name|-p|hi", "chat [hi] [] []"),
+        ("fix|auth", "chat [fix] [auth] []"),
+    ])
+}
+
+test "command line: -p, a pipe on either side and JSON answer without the chat" {
+    check_all([
+        ("-p|hi", "text [hi] [] []"),
+        ("hi|--print|-c|more", "text [hi] [more] []"),
+        ("-p|@a.md", "text [] [] [a.md]"),
+        ("-p|---\ntitle: x\n---\nhi|next", "text [---\ntitle: x\n---\nhi] [next] []"),
+        ("--mode|json|hi", "json [hi] [] []"),
+    ])
+    std.test.assert_eq_str("piped in", means("hi", false), "text piped [hi] [] []")
+    std.test.assert_eq_str("only piped in", means("", false), "text piped [] [] []")
+    std.test.assert_eq_str("piped out", means("hi", true, false), "text [hi] [] []")
+    for line in ["-p", "--mode|json"] { assert means(line).starts_with("refused: ") && means(line).contains("There's no prompt") }
+    assert means("", true, false).contains("There's no prompt")
+}
+
+test "command line: models, exports, RPC, and the version and help anywhere" {
+    check_all([
+        ("--list-models", "models []"),
+        ("--list-models|qwen|--allow-private", "models [qwen]"),
+        ("-ne|--list-models|-c", "models []"),
+        ("--export|in.jsonl", "export in.jsonl to -"),
+        ("--export|in.jsonl|out.html", "export in.jsonl to out.html"),
+        ("--mode|rpc|--session|one.jsonl", "rpc"),
+        ("--no-session|--mode|rpc", "rpc"),
+        ("hi|-v", "shown"),
+        ("--version", "shown"),
+        ("-h", "shown"),
+        ("auth|--help", "shown"),
+        ("list", "command"),
+        ("uninstall|./kit", "command"),
+    ])
+    std.test.assert_eq_str("RPC reads stdin itself", means("--mode|rpc", false, false), "rpc")
+}
+
+test "command line: the help is in the words people type" {
+    let shown = try { let _ = read_command_line(["-h"], true, true)?; "" } catch { told => told.message }
+    for want in ["serum [options] [--] [@files...] [prompts...]", "--list-models [search] ", "-v, --version", "serum auth <command>"] { assert shown.contains(want) }
+    assert !shown.contains("[default: \"\"]")
+}
+
+test "command line: what makes no sense is refused" {
+    let wrong = [
+        ("--mode|xml", "Invalid mode \"xml\". Valid values: text, json, rpc"),
+        ("--mode", "--mode"),
+        ("-z", "-z"),
+        ("--bogus", "--bogus"),
+        ("--mode|rpc|@a.md", "@file arguments are not supported in RPC mode"),
+        ("--mode|rpc|hi", "stdin"),
+        ("-r|--fork|x", "--resume cannot be combined with --fork"),
+        ("-r|--session-id|x", "--resume cannot be combined with --session-id"),
+        ("-r|-p|hi", "--resume needs a terminal"),
+    ].to_vec()
+    for (line, why) in wrong {
+        let got = means(line)
+        assert got.starts_with("refused: ")
+        assert got.contains(why)
+    }
+}
+
+test "command line: the names from 0.1.0 still work" {
+    check_all([
+        ("run|hi", "text [hi] [] []"),
+        ("run|--mode|json|hi", "json [hi] [] []"),
+        ("run|-c|do it", "text [do it] [] []"),
+        ("chat", "chat [] [] []"),
+        ("chat|hi", "chat [hi] [] []"),
+        ("rpc|--no-session", "rpc"),
+        ("list-models|qwen", "models [qwen]"),
+    ])
+}
+
+test "command line: tools are chosen the way pi does" {
+    let .Print(run) = read_command_line(["-p", "hello", "-t", "-write,+grep", "-xt", "b*", "-nt", "-nbt"], true, true)? else { assert false; return }
+    let tools = run.tool_selection
+    assert tools.tools == .Some("-write,+grep") && tools.exclude == "b*" && tools.no_tools && tools.no_builtin_tools
+}
+
+/// Runs `options` with `piped` at stdin, in a folder with `a.md`. What it sent, what it said on stderr, and the exit code.
+fn piped_run(options: RunOptions, piped: str, replies: Vec<Vec<str>>) -> (Vec<str>, str, u8) needs { std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
+    let script = serum.ai.wire_script_turns(replies.clone())
+    defer std.sync.Shared.release_mutex(move script)
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.write_text("a.md", "text of a")?
+        std.sys.Stdio.Capture.feed_text(piped)
+        let code = provide { serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(config.clone()), std.sys.Env.Empty, std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Signals.Test } {
+            run(RunOptions { overrides: config, ..options.clone() })?
+        }
+        let sent = script.with_mutex { state => state.requests.map { one => one.body.clone() } }
+        (sent, std.sys.Stdio.Capture.stderr_text()?, code)
+    }
+}
+
+test "command line: what is piped in comes first, then files, then the prompt, as one" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let (sent, _, code) = piped_run(RunOptions { prompt: "what is it?", files: ["a.md"], reads_stdin: true }, "  from a pipe\n", [canned_text_turn()])?
+        assert code == 0 && sent.len() == 1
+        assert sent[0].contains("from a pipe<file name=")
+        assert sent[0].contains("text of a") && sent[0].contains("</file>\\nwhat is it?")
+    }
+}
+
+test "command line: more prompts are sent one after the other, and not after one that failed" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let (sent, _, code) = piped_run(RunOptions { prompt: "first", later: ["second"] }, "", [canned_text_turn(), canned_text_turn()])?
+        assert code == 0 && sent.len() == 2
+        assert !sent[0].contains("second") && sent[1].contains("first") && sent[1].contains("second")
+        let (cut, _, failed) = piped_run(RunOptions { prompt: "first", later: ["second"] }, "", [canned_text_turn("length"), canned_text_turn()])?
+        assert failed == 1 && cut.len() == 1
+    }
+}
+
+test "command line: nothing is sent without a prompt, or when a file isn't there" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let (nothing, why, code) = piped_run(RunOptions { reads_stdin: true }, " \n", [])?
+        assert nothing.is_empty() && code == 2 && why.contains("There's no prompt")
+        let (none, missing, refused) = piped_run(RunOptions { prompt: "hi", files: ["nope.md"] }, "", [])?
+        assert none.is_empty() && refused == 2 && missing.contains("nope.md")
+    }
+}
+
+test "command line: a chat sends its other prompts when each is answered, and gives them back when one is cancelled" {
+    let screen = ChatScreen { editing: true, later: ["two", "three", "four"] }
+    let prompts = std.sync.Channel.unbounded<ChatCommand>()
+    let sink = prompts.sink()
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer std.sync.Shared.release_mutex_with(move active, |move source| {
+        if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+    })
+    defer std.sync.Channel.release(move prompts)
+    defer std.sync.Sink.release(move sink)
+    send_next(mut screen, sink, active, false)
+    assert !screen.editing && screen.later.len() == 2
+    // Not while it answers.
+    send_next(mut screen, sink, active, false)
+    assert screen.later.len() == 2
+    release_chat(active)
+    screen.editing = true
+    send_next(mut screen, sink, active, true)
+    assert screen.editing && screen.later.is_empty()
+    std.test.assert_eq_str("given back", screen.prompt.text(), "three\n\nfour")
+    std.sync.Channel.close(prompts)
+    assert prompts.recv()? is .Prompt(text) && text == "two"
+}
+
+test "export: a session file becomes a page, and anything else is left alone" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed, serum.extensions.Engine.None } {
+        let line = r#"{"type":"session","version":3,"id":"one","timestamp":"2027-01-01T00:00:00.000Z","cwd":"/"}"#
+        std.sys.write_text("talk.jsonl", "$line\n")?
+        std.sys.write_text("notes.txt", "not a session")?
+        assert export_file("talk.jsonl", .Some("page.html"))? == 0
+        assert std.text.from_utf8_lossy(std.sys.Fs.read("page.html")?).contains("<html")
+        assert export_file("talk.jsonl", .None)? == 0 && std.sys.Fs.exists("serum-session-talk.html")?
+        std.test.assert_eq_str("says where", std.sys.Stdio.Capture.stdout_text()?, "Exported to: page.html\nExported to: serum-session-talk.html\n")
+        assert export_file("notes.txt", .None)? == 1 && std.text.from_utf8_lossy(std.sys.Fs.read("notes.txt")?) == "not a session"
+        assert export_file("nope.jsonl", .None)? == 1 && !(std.sys.Fs.exists("nope.jsonl")?)
+    }
+}

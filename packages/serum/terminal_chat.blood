@@ -1,10 +1,15 @@
 /// The terminal host for the shared conversation state.
 namespace serum
 
-@derive(cli.Command)
 pub struct ChatArgs {
-    @cli.Command(positional: true, default: "", help: "Prompt to run immediately. Omit to open the editor")
-    pub prompt: str,
+    /// Sent when the chat opens. Without one the user types first.
+    pub prompt: str = "",
+    /// Sent one after the other, once `prompt` is answered.
+    pub later: Vec<str> = [],
+    /// Files whose text and pictures go before `prompt`, from where the user is.
+    pub files: Vec<str> = [],
+    /// The user picks the session first.
+    pub resume: bool = false,
     pub talk: TalkArgs = TalkArgs {},
 }
 
@@ -12,15 +17,20 @@ fn ChatArgs.options(args: ChatArgs) -> RunOptions {
     RunOptions { mode: "tui", dialogs: true, ..args.talk.options() }
 }
 
+/// With nothing to send.
+fn ChatArgs.quiet(args: ChatArgs) -> ChatArgs { ChatArgs { prompt: "", later: [], files: [], resume: false, ..args.clone() } }
+
 /// For going on with the session in `path`. What isn't about a session holds for all of them, as in pi.
 fn ChatArgs.for_session(args: ChatArgs, path: str) -> ChatArgs {
-    ChatArgs { prompt: "", talk: TalkArgs { continue_last: false, session: .Some(path.clone()), session_id: .None, fork: .None, no_session: false, name: .None, ..args.talk.clone() } }
+    ChatArgs { talk: TalkArgs { continue_last: false, session: .Some(path.clone()), session_id: .None, fork: .None, no_session: false, name: .None, ..args.talk.clone() }, ..args.quiet() }
 }
 
 enum ChatCommand {
     /// Starts the extensions. It comes first.
     Begin,
     Prompt(str),
+    /// A prompt with pictures. It is never a command.
+    PromptWith { text: str, images: Vec<serum.ai.UserBlock> },
     SelectModel(str),
     CycleModel(bool),
     CycleLevel,
@@ -129,6 +139,10 @@ struct ChatScreen {
     footing: Option<Footing> = .None,
     /// To be sent, or opened, when the extensions have started.
     first: str = "",
+    /// Go with it.
+    first_images: Vec<serum.ai.UserBlock> = [],
+    /// To be sent after it, one by one.
+    later: Vec<str> = [],
     /// An extension wants the chat to end once nothing is being answered.
     quits: bool = false,
     /// The user left while something was still running.
@@ -657,10 +671,30 @@ fn stop_or_leave(mut screen: ChatScreen, ctrl_c: bool, active: std.sync.Shared<s
     .Redraw
 }
 
+/// What the chat was started with, a part at a time. Cancelling one gives the rest back to the user.
+fn send_next(mut screen: ChatScreen, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, cancelled: bool) {
+    if screen.later.is_empty() || !screen.editing || screen.quits { return }
+    if cancelled {
+        let rest = std.mem.take(mut screen.later)
+        if screen.prompt.is_empty() { screen.prompt.set_text(std.text.join(rest, "\n\n")) }
+        return
+    }
+    let text = screen.later[0].clone()
+    screen.later = screen.later.slice(1, screen.later.len())
+    submit_chat(mut screen, text, prompts, active)
+}
+
 /// What the chat was started with.
 fn send_first(mut screen: ChatScreen, folders: serum.sessions.Folders, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) needs { std.sys.Fs } {
     let text = std.mem.take(mut screen.first)
-    if text == "/resume" || text.starts_with("/resume ") {
+    let images = std.mem.take(mut screen.first_images)
+    if !images.is_empty() {
+        if start_chat_command(.PromptWith { text, images }, prompts, active) {
+            screen.stop_edit()
+            screen.editing = false
+            screen.transcript.running = true
+        }
+    } else if text == "/resume" || text.starts_with("/resume ") {
         open_resume(mut screen, folders, text)
     } else if !text.is_empty() {
         submit_chat(mut screen, text, prompts, active)
@@ -1259,6 +1293,8 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
             reopen_prompt(event, talk.extensions, open, output, waker)
         } else if prompt is .Prompt(text) {
             talk.submit(text, mut interrupt)
+        } else if prompt is .PromptWith { text, images } {
+            talk.submit(text, mut interrupt, images)
         } else if prompt is .SelectModel(name) {
             let available = provide { serum.ai.Fetch.Until(interrupt.token()) } { all_run_models(talk.base_config) }
             interrupt.look()
@@ -1379,13 +1415,36 @@ struct ChatFinished {
 
 pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
     let next = args.clone()
+    let given = read_given(args.files) catch {
+        NoTalk { message, code } => {
+            std.sys.Stdio.eprintln(message)
+            return code
+        },
+        error => fail error,
+    }
+    if args.resume && !args.talk.no_session && args.talk.session.is_none() {
+        let here = serum.tools.Place { cwd: std.sys.Fs.resolve(".")?, home: std.sys.Env.var("HOME") ?? "/" }
+        let folders = session_folders(SessionAsk { usual_folder: read_settings().session_folder_in(here.cwd), ..args.options().session }, here) catch {
+            serum.agent.ToolError { message } => {
+                std.sys.Stdio.eprintln("serum: $message")
+                return 2
+            },
+        }
+        let .Some(path) = pick_saved(serum.sessions.list_sessions(folders)) else {
+            std.sys.Stdio.eprintln("No session selected")
+            return 0
+        }
+        next.talk.session = .Some(path)
+        next.talk.continue_last = false
+    }
     let opened: Option<serum.sessions.Session> = .None
     let restore: Option<(ChatArgs, serum.sessions.Session)> = .None
     // For the extensions: the file of the session before this one, when the user changed sessions.
     let came_from: Option<str> = .None
     let trust_answers: Vec<(str, bool)> = []
     loop {
-        let finished = chat_once(next, opened, came_from, mut trust_answers)?
+        let finished = chat_once(next, opened, came_from, mut trust_answers, given)?
+        given = serum.tools.GivenFiles {}
         if finished.code != 0 && !finished.opened && restore is .Some(earlier) {
             next = earlier.0.clone()
             opened = .Some(earlier.1.clone())
@@ -1395,7 +1454,7 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
         }
         let .Some(path) = finished.resume else { return finished.code }
         if finished.previous is .Some(session) {
-            restore = .Some((ChatArgs { prompt: "", ..next.clone() }, session.clone()))
+            restore = .Some((next.quiet(), session.clone()))
         }
         came_from = .Some(if finished.previous is .Some(session) { (session.file ?? "").clone() } else { "" })
         next = next.for_session(path)
@@ -1403,7 +1462,7 @@ pub fn terminal_chat(args: ChatArgs) -> u8 needs { serum.extensions.Engine, seru
     }
 }
 
-fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, mut trust_answers: Vec<(str, bool)>) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
+fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: Option<str>, mut trust_answers: Vec<(str, bool)>, given: serum.tools.GivenFiles) -> ChatFinished needs { serum.extensions.Engine, serum.mcp.Log, serum.mcp.Web, std.sys.Stdio, std.sys.Env, std.sys.Fs, Config, serum.ai.Wire, serum.ai.Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.sys.Signals, std.sys.Process, Hands, serum.mcp.Desk, serum.signer.Signer, std.sys.Net } fails { std.sys.IoError } {
     let options = args.options()
     options.trust.may_ask = true
     options.trust.known = trust_answers.clone()
@@ -1460,7 +1519,9 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
             code
         }
         let watched = ready.recv() catch { std.sync.ChannelClosed => false }
-        state.first = args.prompt.clone()
+        state.first = "${given.text}${args.prompt}"
+        state.first_images = given.images.clone()
+        state.later = args.later.clone()
         if watched {
             if extended && start_chat_command(.Begin, prompt_sink, active) {
                 state.editing = false
@@ -1512,9 +1573,11 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
             },
             { mut screen, move event =>
                 let begun = event is .Begun
+                let settled: Option<bool> = if event is .Talk { event: TalkEvent.Settled { aborted, goes_on: false }, .. } { .Some(aborted) } else { .None }
                 if event is .Extras(.Title(text)) { set_window_title(text) }
                 let action = show_tree_event(mut screen, move event, active)
                 if begun { send_first(mut screen, folders, prompt_sink, active) }
+                if settled is .Some(cancelled) { send_next(mut screen, prompt_sink, active, cancelled) }
                 action
             },
             { mut screen, event, input =>
