@@ -10,6 +10,10 @@ pub struct FetchRequest {
     pub etag: str = "",
     /// A form to send. With one it's a POST.
     pub form: str = "",
+    /// JSON to send instead, also by POST.
+    pub json: str = "",
+    /// For an answer that may take minutes, such as a picture.
+    pub is_slow: bool = false,
     pub headers: Vec<(str, str)> = [],
     pub allow_http: bool = false,
     pub allow_private_ips: bool = false,
@@ -21,7 +25,10 @@ pub struct Fetched {
     pub body: str = "",
     /// The mark of this copy, to send with the next request.
     pub etag: str = "",
+    pub headers: Vec<(str, str)> = [],
     pub failure: Option<str> = Option.None,
+    /// No answer came in time.
+    pub timed_out: bool = false,
 }
 
 pub service Fetch {
@@ -33,6 +40,9 @@ const FORM_TYPE: str = "application/x-www-form-urlencoded"
 
 /// The largest answer read. LiteLLM sends about 4 KB for each model.
 const FETCH_BODY_MAX: u64 = 32u64 * 1024u64 * 1024u64
+
+/// And for a slow one: several large pictures, as base64.
+const SLOW_BODY_MAX: u64 = 256u64 * 1024u64 * 1024u64
 
 /// How long one attempt may take (pi `REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS`).
 const FETCH_ATTEMPT_MS: u64 = 4_000
@@ -46,27 +56,34 @@ const FETCH_RETRIES: u64 = 2
 pub layer Fetch.Live: Fetch needs { tls.Tls, std.sys.TlsRoots, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, http.HostLookup } {
     fn get(request: FetchRequest, cancel: Option<std.tasks.CancelToken>) -> Fetched {
         provide { http.tls.Live } { try {
-            let call = if request.form.is_empty() {
+            let call = if !request.json.is_empty() {
+                http.ClientRequest.post(request.url.clone()).with_json_body(request.json.clone())
+            } else if request.form.is_empty() {
                 http.ClientRequest.get(request.url.clone())
             } else {
                 http.ClientRequest.post(request.url.clone()).with_text_body(request.form.clone()).with_header("content-type", FORM_TYPE)?
             }
             let call = call.with_header("accept", "application/json")?
-            let call = if request.api_key.len() > 0 { call.with_bearer(request.api_key.clone())? } else { call }
+            // A header of the user's own takes the key's place.
+            let call = if request.api_key.len() > 0 && !has_header(request.headers, "authorization") { call.with_bearer(request.api_key.clone())? } else { call }
             let call = if request.etag.len() > 0 { call.with_header("if-none-match", request.etag.clone())? } else { call }
             for header in request.headers {
                 call = call.with_header(header.0, header.1)?
             }
-            let limit = http.ClientTimeout {
-                connect_ms: FETCH_ATTEMPT_MS,
-                headers_ms: FETCH_ATTEMPT_MS,
-                total_ms: FETCH_ATTEMPT_MS,
-                idle_ms: FETCH_ATTEMPT_MS,
+            let limit = if request.is_slow {
+                http.ClientTimeout { headers_ms: ANSWER_MS, idle_ms: ANSWER_MS, ..http.ClientTimeout.streaming() }
+            } else {
+                http.ClientTimeout {
+                    connect_ms: FETCH_ATTEMPT_MS,
+                    headers_ms: FETCH_ATTEMPT_MS,
+                    total_ms: FETCH_ATTEMPT_MS,
+                    idle_ms: FETCH_ATTEMPT_MS,
+                }
             }
             let config = http.StreamConfig {
                 allow_http: request.allow_http,
                 allow_private_ips: request.allow_private_ips,
-                max_body_bytes: Option.Some(FETCH_BODY_MAX),
+                max_body_bytes: Option.Some(if request.is_slow { SLOW_BODY_MAX } else { FETCH_BODY_MAX }),
             }
             let stream = match cancel {
                 .Some(token) => http.HttpStream.open_with_cancel(call.with_timeout(limit), config, token)?,
@@ -75,17 +92,24 @@ pub layer Fetch.Live: Fetch needs { tls.Tls, std.sys.TlsRoots, std.sys.Random, s
             defer http.HttpStream.close(move stream)
             let status = stream.status()
             let etag = stream.header("etag") ?? ""
+            let headers: Vec<(str, str)> = []
+            for header in stream.headers().entries() {
+                headers.push((header.name.clone(), Vec.into_str_lossy(header.value.clone())))
+            }
             let body = match cancel {
                 .Some(token) => stream.read_all_text_with_cancel(token)?,
                 .None => stream.read_all_text()?,
             }
-            Fetched { status, body, etag }
+            Fetched { status, body, etag, headers }
         } catch {
             http.InvalidHeader.EmptyName
                 | http.InvalidHeader.BadNameByte { .. }
                 | http.InvalidHeader.BadValueByte { .. }
                 | http.InvalidHeader.EmptyBearerToken => Fetched { failure: Option.Some("the key or the saved mark can't be sent in a header") },
-            err => Fetched { failure: Option.Some(http.ClientError.describe(err)) },
+            err => Fetched {
+                failure: Option.Some(http.ClientError.describe(err)),
+                timed_out: err is http.ClientError.Request { kind: http.RequestError.Timeout { .. }, .. },
+            },
         } }
     }
 }

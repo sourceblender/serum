@@ -1,0 +1,395 @@
+/// serum.ai — the ways to ask a decision model (pi `api/{system-one-shared,typesafe-system-one,
+/// cloudflare-workers-ai-system-one,openai-decisions,pi-decision}.ts`).
+namespace serum.ai
+
+/// An answer as pi has it: a choice, a score, or how likely yes is.
+fn choice_answer(choice: str, probabilities: ObjBuilder, confidence: str) -> str {
+    let out = ObjBuilder {}
+    out.set("type", "\"choice\"")
+    out.set("choice", litellm_json_string(choice))
+    out.set("probabilities", probabilities.text())
+    out.set("confidence", confidence)
+    out.text()
+}
+
+fn score_answer(score: str, confidence: str) -> str {
+    let out = ObjBuilder {}
+    out.set("type", "\"score\"")
+    out.set("score", score)
+    out.set("confidence", confidence)
+    out.text()
+}
+
+fn bool_answer(probability: str) -> str {
+    let out = ObjBuilder {}
+    out.set("type", "\"bool\"")
+    out.set("probability", probability)
+    out.text()
+}
+
+/// Usage as OpenAI counts it: what the cache had is part of the input (pi `parseClassifierUsage`).
+fn decision_usage(model: MediaModel, value: std.json.Value) -> Option<Usage> {
+    if value.get_view("input_tokens").is_none() && value.get_view("output_tokens").is_none() {
+        return .None
+    }
+    let whole = media_count(value, "input_tokens")
+    let details = inside(value, "input_tokens_details")
+    let cache_read = std.num.min<u64>(media_count(details, "cached_tokens"), whole)
+    let cache_write = std.num.min<u64>(media_count(details, "cache_write_tokens"), whole - cache_read)
+    let output = media_count(value, "output_tokens")
+    .Some(model.priced(Usage { input: whole - cache_read - cache_write, output, cache_read, cache_write, total_tokens: whole + output }))
+}
+
+// ---------------------------------------------------------------------------
+// System One, at TypeSafe and everyone who speaks it
+// ---------------------------------------------------------------------------
+
+fn is_workers_ai(model: MediaModel) -> bool {
+    model.api == "cloudflare-workers-ai-system-one"
+}
+
+fn system_one(model: MediaModel, context: std.json.Value, options: MediaOptions, run: std.tasks.CancelToken, mut out: MediaResult) -> std.json.Value needs { Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoResult } {
+    let workers = is_workers_ai(model)
+    let label = if workers { "Cloudflare Workers AI" } else { "System One API" }
+    let questions = ObjBuilder {}
+    for (id, question) in members_of(inside(context, "questions")) {
+        let wire = ObjBuilder {}
+        for (name, value) in members_of(question) {
+            // It has a word of its own for yes or no.
+            wire.set(name, if name == "type" && value.as_str() == .Some("bool") { "\"noul\"" } else { value.encode() })
+        }
+        questions.set(id, wire.text())
+    }
+    let request = ObjBuilder {}
+    let sent = options.clone()
+    let images = litellm_list_items(inside(context, "images"))
+    if images.is_empty() {
+        request.set("state", inside(context, "state").encode())
+        request.set("questions", questions.text())
+    } else {
+        let routed = is_openrouter(model.as_chat())
+        let usual = if workers { if model.id.starts_with("@cf/cloudflare/clef") { "images" } else { "assets" } } else if routed { "state-image-urls" } else { "assets" }
+        add_images(label, model, if model.image_form.is_empty() { usual } else { model.image_form.clone() }, images, inside(context, "state").encode(), questions.text(), mut request)?
+        if (model.image_header ?? (!workers && !routed)) && !has_header(options.headers, IMAGE_HEADER) {
+            sent.headers.push((IMAGE_HEADER, "true"))
+        }
+    }
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    if workers {
+        body.set("input", request.text())
+    } else {
+        body.entries.append_cloned(request.entries)
+    }
+    let odd = "$label returned an unexpected response"
+    let whole = object_or(media_post(MediaCall { label: label.clone(), path: if workers { "run" } else { "systemone" } }, model, body.text(), sent, run)?, odd)?
+    let answer = if workers { workers_ai_answer(label, whole)? } else { whole }
+    out.response_id = field_text(answer, "id").filter { id => !id.is_empty() }
+    // Before the answers: a request is billed even when they make no sense.
+    let used = inside(answer, "usage")
+    out.usage = decision_usage(model, used).map { move usage => billed_by_router(model.as_chat(), usage, used) }
+    let answers = object_or(inside(answer, "answers"), odd)?
+    let found = ObjBuilder {}
+    for (id, question) in members_of(inside(context, "questions")) {
+        found.set(id, system_one_answer(label, id, field_text(question, "type") ?? "", inside(answers, id))?)
+    }
+    parsed_object(found.text())
+}
+
+/// TypeSafe wants to be told that its images are an experiment.
+const IMAGE_HEADER: str = "TypeSafe-Danger-Zone-Images"
+
+/// Writes `state`, the `questions` and the images, in the service's form (pi `addImages`).
+fn add_images(label: str, model: MediaModel, form: str, images: Vec<std.json.Value>, state: str, questions: str, mut request: ObjBuilder) fails { NoResult } {
+    // Before sending: a service that refuses them would still get every image first.
+    if model.max_images is .Some(most) && images.len() > most {
+        fail NoResult { why: "$label accepts at most $most images for ${model.id}, got ${images.len()}" }
+    }
+    let before_state: Vec<str> = []
+    let assets = ObjBuilder {}
+    let urls: Vec<str> = []
+    for i in 0..images.len() {
+        let kind = field_text(images[i], "mimeType") ?? ""
+        let url = litellm_json_string(data_url(images[i]))
+        match form {
+            "images" => {
+                if kind != "image/png" && kind != "image/jpeg" && kind != "image/webp" {
+                    fail NoResult { why: "$label accepts PNG, JPEG, and WebP images for ${model.id}, got $kind" }
+                }
+                urls.push(url)
+            },
+            "state-image-urls" => before_state.push("{\"type\":\"image_url\",\"image_url\":{\"url\":$url}}"),
+            _ => {
+                if kind != "image/png" && kind != "image/jpeg" {
+                    fail NoResult { why: "$label accepts PNG and JPEG images for ${model.id}, got $kind" }
+                }
+                let name = "<image-${i + 1}>"
+                let asset = ObjBuilder {}
+                asset.set("type", "\"image\"")
+                asset.set("format", if kind == "image/png" { "\"png\"" } else { "\"jpeg\"" })
+                asset.set("data_base64", litellm_json_string(field_text(images[i], "data") ?? ""))
+                assets.set(name, asset.text())
+                before_state.push(litellm_json_string(name))
+            },
+        }
+    }
+    if before_state.is_empty() {
+        request.set("state", state.clone())
+    } else {
+        before_state.push(state.clone())
+        request.set("state", litellm_json_array(before_state))
+    }
+    request.set("questions", questions.clone())
+    if !urls.is_empty() {
+        request.set("images", litellm_json_array(urls))
+    }
+    if !assets.entries.is_empty() {
+        request.set("assets", assets.text())
+    }
+}
+
+/// What a model said, out of Cloudflare's wrapping. A model of another maker has a second one.
+fn workers_ai_answer(label: str, whole: std.json.Value) -> std.json.Value fails { NoResult } {
+    let odd = "$label returned an unexpected response"
+    if field_flag(whole, "success") == .Some(false) {
+        let said: Vec<str> = []
+        for error in litellm_list_items(inside(whole, "errors")) {
+            if field_text(error, "message") is .Some(message) {
+                said.push(message.clone())
+            }
+        }
+        fail NoResult { why: if said.is_empty() { "$label request failed" } else { "$label error: ${std.text.join(said, "; ")}" } }
+    }
+    let result = object_or(inside(whole, "result"), odd)?
+    if result.get_view("answers").is_some() {
+        return result
+    }
+    if field_text(result, "state") != .Some("Completed") {
+        let state = result.get_view("state")
+        let shown = if state is .Some(value) { value.as_str() ?? value.encode() } else { "undefined" }
+        fail NoResult { why: "$label run did not complete (state: $shown)" }
+    }
+    object_or(inside(result, "result"), odd)?
+}
+
+fn system_one_answer(label: str, id: str, kind: str, answer: std.json.Value) -> str fails { NoResult } {
+    let said = object_or(answer, "$label did not return an answer for $id")?
+    let got = field_text(said, "type") ?? ""
+    match kind {
+        "choice" => {
+            let choice = field_text(said, "choice").filter { _ => got == "choice" } ?? fail NoResult { why: "$label did not return a choice answer for $id" }
+            let listed = ObjBuilder {}
+            for (name, share) in members_of(object_or(inside(said, "probabilities"), "$label returned invalid probabilities for $id")?) {
+                listed.set(name, answered_number(label, share, "probability for $id.$name")?)
+            }
+            choice_answer(choice, listed, answered_number(label, inside(said, "confidence"), "confidence for $id")?)
+        },
+        "score" => {
+            if got != "score" {
+                fail NoResult { why: "$label did not return a score answer for $id" }
+            }
+            score_answer(answered_number(label, inside(said, "score"), "score for $id")?, answered_number(label, inside(said, "confidence"), "confidence for $id")?)
+        },
+        _ => {
+            if got != "noul" {
+                fail NoResult { why: "$label did not return a bool answer for $id" }
+            }
+            bool_answer(answered_number(label, inside(said, "noul"), "probability for $id")?)
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI's Decisions API
+// ---------------------------------------------------------------------------
+
+const OPENAI_DECISIONS: str = "OpenAI Decisions"
+
+/// Cloudflare stands before it, and gives up after about five seconds. The same question would end there again.
+const TOO_LONG: str = "the request timed out at the gateway. Very large inputs (above roughly 600K tokens) currently exceed its time limit."
+
+/// It takes no more images than this.
+const DECISION_IMAGES: u64 = 128
+
+fn openai_question(id: str, question: std.json.Value) -> str {
+    let kind = field_text(question, "type") ?? ""
+    let instructions = field_text(question, "instructions") ?? ""
+    let criteria = inside(question, "criteria")
+    let out = ObjBuilder {}
+    out.set("type", litellm_json_string(if kind == "choice" || kind == "score" { kind } else { "predicate" }))
+    out.set("name", litellm_json_string(id))
+    match kind {
+        "choice" => {
+            out.set("instructions", litellm_json_string(instructions))
+            let choices: Vec<str> = []
+            for (value, meaning) in members_of(criteria) {
+                let choice = ObjBuilder {}
+                choice.set("value", litellm_json_string(value))
+                let text = meaning.as_str() ?? ""
+                if !text.is_empty() {
+                    choice.set("description", litellm_json_string(text))
+                }
+                choices.push(choice.text())
+            }
+            out.set("choices", litellm_json_array(choices))
+        },
+        "score" => {
+            out.set("instructions", litellm_json_string(instructions))
+            out.set("levels", litellm_json_array(litellm_list_items(criteria).map { level => "{\"label\":${level.encode()}}" }))
+        },
+        _ => {
+            // It has no place for what yes and no mean, so that joins the instructions.
+            let meanings: Vec<str> = []
+            for (name, start) in [("true", "True means: "), ("false", "False means: ")] {
+                let meaning = field_text(criteria, name) ?? ""
+                if !meaning.is_empty() {
+                    meanings.push("$start$meaning")
+                }
+            }
+            out.set("instructions", litellm_json_string(if meanings.is_empty() { instructions } else { "$instructions\n\n${std.text.join(meanings, "\n")}" }))
+        },
+    }
+    out.text()
+}
+
+fn openai_decisions(model: MediaModel, context: std.json.Value, options: MediaOptions, run: std.tasks.CancelToken, mut out: MediaResult) -> std.json.Value needs { Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoResult } {
+    let label = OPENAI_DECISIONS
+    let state = litellm_json_string(inside(context, "state").encode())
+    let images = litellm_list_items(inside(context, "images"))
+    if images.len() > DECISION_IMAGES {
+        fail NoResult { why: "$label accepts at most $DECISION_IMAGES images, got ${images.len()}" }
+    }
+    let input = if images.is_empty() { state } else {
+        let parts = ["{\"type\":\"input_text\",\"text\":$state}"].to_vec()
+        for image in images {
+            parts.push("{\"type\":\"input_image\",\"image_url\":${litellm_json_string(data_url(image))}}")
+        }
+        "[{\"role\":\"user\",\"content\":${litellm_json_array(parts)}}]"
+    }
+    let questions = members_of(inside(context, "questions"))
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("input", input)
+    body.set("questions", litellm_json_array(questions.map { question => openai_question(question.0, question.1) }))
+    let odd = "$label returned an unexpected response"
+    let answer = object_or(media_post(MediaCall { label: label.clone(), path: "decisions", last_status: 504, last_words: TOO_LONG }, model, body.text(), options, run)?, odd)?
+    out.usage = decision_usage(model, inside(answer, "usage"))
+    let .Some(.List { items }) = answer.get_view("answers") else { fail NoResult { why: odd } }
+    let found = ObjBuilder {}
+    for (id, question) in questions {
+        let said = std.json.Value.Null
+        for item in items.view_of() {
+            if field_text(item, "name") == .Some(id.clone()) {
+                said = item.clone()
+            }
+        }
+        found.set(id, openai_answer(id, field_text(question, "type") ?? "", object_or(said, "$label did not return an answer for $id")?)?)
+    }
+    parsed_object(found.text())
+}
+
+fn openai_answer(id: str, kind: str, said: std.json.Value) -> str fails { NoResult } {
+    let label = OPENAI_DECISIONS
+    let got = field_text(said, "type") ?? ""
+    if got == "refusal" {
+        fail NoResult { why: "$label refused to answer $id" }
+    }
+    match kind {
+        "choice" => {
+            let choice = field_text(said, "choice").filter { _ => got == "choice" } ?? fail NoResult { why: "$label did not return a choice answer for $id" }
+            let odd = "$label returned invalid probabilities for $id"
+            let .Some(.List { items }) = said.get_view("probabilities") else { fail NoResult { why: odd } }
+            let listed = ObjBuilder {}
+            for item in items.view_of() {
+                let name = field_text(item, "value") ?? fail NoResult { why: odd }
+                listed.set(name, answered_number(label, inside(item, "probability"), "probability for $id.$name")?)
+            }
+            choice_answer(choice, listed, answered_number(label, inside(said, "confidence"), "confidence for $id")?)
+        },
+        "score" => {
+            if got != "score" {
+                fail NoResult { why: "$label did not return a score answer for $id" }
+            }
+            score_answer(answered_number(label, inside(said, "score"), "score for $id")?, answered_number(label, inside(said, "confidence"), "confidence for $id")?)
+        },
+        _ => {
+            if got != "predicate" {
+                fail NoResult { why: "$label did not return a predicate answer for $id" }
+            }
+            bool_answer(answered_number(label, inside(said, "probability"), "probability for $id")?)
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pi's own protocol, for gateways
+// ---------------------------------------------------------------------------
+
+fn pi_decision(model: MediaModel, context: std.json.Value, options: MediaOptions, run: std.tasks.CancelToken, mut out: MediaResult) -> std.json.Value needs { Fetch, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { NoResult } {
+    let label = "Pi Decision"
+    let asked = ObjBuilder {}
+    asked.set("state", inside(context, "state").encode())
+    let images = inside(context, "images")
+    if images.len() > 0 {
+        asked.set("images", images.encode())
+    }
+    asked.set("questions", inside(context, "questions").encode())
+    let body = ObjBuilder {}
+    body.set("model", litellm_json_string(model.id))
+    body.set("context", asked.text())
+    if options.session_id is .Some(session) {
+        body.set("options", "{\"sessionId\":${litellm_json_string(session)}}")
+    }
+    let odd = "$label returned an unexpected response"
+    let answer = object_or(media_post(MediaCall { label: label.clone(), path: "decision" }, model, body.text(), options, run)?, odd)?
+    out.response_id = field_text(answer, "responseId").filter { id => !id.is_empty() }
+    out.usage = gateway_usage(model, inside(answer, "usage"))
+    let answers = object_or(inside(answer, "answers"), odd)?
+    let found = ObjBuilder {}
+    for (id, question) in members_of(inside(context, "questions")) {
+        if answers.get_view(id).is_none() {
+            fail NoResult { why: "$label did not return an answer for $id" }
+        }
+        found.set(id, gateway_answer(label, id, question, inside(answers, id))?)
+    }
+    parsed_object(found.text())
+}
+
+fn gateway_answer(label: str, id: str, question: std.json.Value, answer: std.json.Value) -> str fails { NoResult } {
+    let said = object_or(answer, "$label returned an invalid answer for $id")?
+    let got = field_text(said, "type") ?? ""
+    let criteria = inside(question, "criteria")
+    match field_text(question, "type") ?? "" {
+        "choice" => {
+            let choice = field_text(said, "choice").filter { _ => got == "choice" } ?? fail NoResult { why: "$label did not return a choice answer for $id" }
+            if criteria.get_view(choice).is_none() {
+                fail NoResult { why: "$label returned unknown choice \"$choice\" for $id" }
+            }
+            let listed = ObjBuilder {}
+            for (name, share) in members_of(object_or(inside(said, "probabilities"), "$label returned invalid probabilities for $id")?) {
+                if criteria.get_view(name).is_none() {
+                    fail NoResult { why: "$label returned unknown choice \"$name\" in probabilities for $id" }
+                }
+                listed.set(name, answered_share(label, share, "probability for $id.$name")?)
+            }
+            choice_answer(choice, listed, answered_share(label, inside(said, "confidence"), "confidence for $id")?)
+        },
+        "score" => {
+            if got != "score" {
+                fail NoResult { why: "$label did not return a score answer for $id" }
+            }
+            let text = answered_number(label, inside(said, "score"), "score for $id")?
+            let score = field_number(said, "score") ?? 0.0
+            if score < 0.0 || score > std.num.max<u64>(criteria.len(), 1).to_f64() - 1.0 {
+                fail NoResult { why: "$label returned out-of-range score for $id: $text" }
+            }
+            score_answer(text, answered_share(label, inside(said, "confidence"), "confidence for $id")?)
+        },
+        _ => {
+            if got != "bool" {
+                fail NoResult { why: "$label did not return a bool answer for $id" }
+            }
+            bool_answer(answered_share(label, inside(said, "probability"), "probability for $id")?)
+        },
+    }
+}
