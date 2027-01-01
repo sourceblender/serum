@@ -1191,6 +1191,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: cancelling says "Login cancelled.", whichever question it was at.
   - Not there yet: `oauth.modifyModels`, which Serum refuses by name; `serum auth login` with these providers, because it
     loads no extensions; and their keys for models that decide or draw, and for MCP servers.
+- 2027-01-01 · `ModelsFile.make_media` in `packages/serum/media_models.blood`, and `make` in `packages/extensions/runtime.blood`:
+  **image and classifier code that extensions bring** (`images` and `classifiers` of a provider), from pi's
+  `core/provider-composer.ts` and `ai/src/models.ts`. `makes_media.ts` ran in real pi 1.12.0 and here in 8 situations, 19 requests:
+  the code was given the same model, key, headers and options, and the results were the same, but for what follows.
+  - Different: code that gives back nothing is an error here. pi hands on the nothing.
+  - Different: without a key it says "Provider is not configured", as for every model here. pi names the variable.
+  - Different: `usage.cost` always says whether the total came from the provider (`totalFromProvider`).
+  - Not there yet: a provider's own login (`oauth`) for these models. A key works.
+  - A provider that is registered again while a request is on its way: the request ends with an error, and the new code never
+    gets the old address, key or headers. The same goes for `streamSimple`.
 - 2027-01-01 · `packages/serum/own_streams.blood`, `packages/extensions/pi_ai.blood`, and `streamSimple` and the built-in APIs in
   `packages/extensions/runtime.blood`: **providers that talk to their models by themselves**, from pi's
   `core/provider-composer.ts`, and `models.ts`, `utils/` and `api/` of its `packages/ai`. `own_streams.ts` ran in real pi 1.12.0
@@ -1386,7 +1396,14 @@ What is left, row by row: [docs/parity/](parity/README.md).
     nothing is missing from the reply.
   - Different: `PI_*` variables aren't set. The model's own commands have `SERUM_*`, and these have neither.
   - Different: what an extension saves or prints while it's asked may be told after the command's reply.
-  - Not there yet: `!` and `!!` in `serum chat`, and `createLocalBashOperations` for extensions.
+  - Not there yet: `createLocalBashOperations` for extensions.
+- 2027-01-01 · `packages/serum/chat_shell.blood`, **`!` and `!!` in the chat**, from pi's
+  `modes/interactive/interactive-mode.ts` and `modes/interactive/components/bash-execution.ts` at `65caf26a5a`. The same commands were
+  typed into pi 1.12.0 in a real terminal: one that fails, a long one, a stopped one, one the model doesn't hear of, a `!` alone,
+  and what the chat was started with, which goes to the model even when it begins with `!`. The model got the same.
+  - Different: no lines around a command and no colours. Below the prompt it says what Enter will do, where pi colours the lines.
+  - Different: for a long output pi counts one line more than there are, the empty one after the last.
+  - Not there yet: a command while an answer is running. `serum chat` has no prompt then.
 - 2027-01-01 · `packages/serum/queued.blood` (`Said`, `Talk.fitted`) and `packages/serum/tools/image.blood` (`prompt_blocks`), **images in
   prompts** (`prompt`, `steer` and `follow_up` over RPC, `pi.sendUserMessage`, and the events `input` and `before_agent_start`), from
   pi's `core/agent-session.ts` at `65caf26a5a`. Compared with pi 1.12.0 in 23 conversations. As there, images are made to fit when the
@@ -1579,6 +1596,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-01 · T148. Serum routes OSC 8 clicks through its existing web launcher, which accepts
   HTTP and HTTPS only. Pi passes the target to the platform opener. Extension results may
   contain untrusted text, so a link in them cannot launch a local file or custom protocol.
+- 2027-01-01 · `packages/serum/command_line.blood`, `run.blood`, `terminal_chat.blood`: **one command, as in pi**, from pi's
+  `cli/args.ts`, `main.ts`, `cli/initial-message.ts` and `cli/file-processor.ts` at `65caf26a5a`. Plain `serum` is the chat,
+  messages and `@files` follow it, and `-p`, a pipe or `--mode json` answer without one. `chat`, `run`, `rpc` and
+  `list-models` were commands in 0.1.0. They still work as the first word, where pi would take them for a message.
+  - Different: no prompt at all is an error with a hint. pi ends without a word. The commands such as `serum install` keep
+    the messages and exit status 2 of Blood's `cli`.
+  - Different: with `-p` and several messages every answer is printed. pi prints the last.
+  - Different: in print mode the messages after one that failed aren't sent. pi sends them.
+  - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
+  - Not there yet: `--agent-dir`, `--offline`, `--verbose`, `--tui-mode`, options of extensions, `serum config`, and Tab for
+    other folders in the list of `-r`.
 - 2027-01-01 · T149. Use Pi SelectList mouse gestures in the session, tree and scoped model
   pickers. Pi 1.12.0 uses custom lists there. Serum maps a click to the existing Enter action
   and retains its own paging and filtering.

@@ -47,8 +47,8 @@ See [README.md](README.md) for how to read and update a row.
 | C27 | todo | `/reload` applies manual changes to settings, keybindings, instructions and resources. | configuration.md:7 | ca/settings-manager, ca/suite/regressions/2753-reload-stale-resource-settings | Stated in the configuration.md introduction, above its first heading |
 | C28 | todo | `/new`, `/resume`, `/name` and `/session` start, open, name and describe a session. | usage.md:55, quickstart.md:90 | - | - |
 | C29 | todo | `/tree`, `/fork`, `/clone` and `/compact` branch, copy or shorten the conversation. | usage.md:55 | - | - |
-| C30 | todo | `!command` runs a shell command and adds its output to the conversation. | usage.md:68 | ca/suite/agent-session-bash-persistence | - |
-| C31 | todo | `!!command` runs a shell command without sending its output to the model. | usage.md:68 | - | - |
+| C30 | matched | `!command` runs a shell command and adds its output to the conversation. | usage.md:68 | ca/suite/agent-session-bash-persistence | Typed into Pi 1.12.0 and Serum in a real terminal; the model got the same. serum/chat_shell_tests. While an answer runs the chat has no prompt yet |
+| C31 | matched | `!!command` runs a shell command without sending its output to the model. | usage.md:68 | - | Typed into Pi 1.12.0 and Serum in a real terminal; the model got the same. serum/chat_shell_tests. While an answer runs the chat has no prompt yet |
 | C32 | matched | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | `reply_copy_tests`, as in T18 and T118 |
 | C33 | todo | `/hotkeys` lists the shortcuts active in the session. | usage.md:84 | - | - |
 | C34 | todo | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | The file can contain secrets |
@@ -77,18 +77,18 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C50 | todo | `pi [options] [--] [@files...] [messages...]` starts with the first message as the initial prompt and accepts several messages. | cli.md:23 | ca/args, ca/initial-message | - |
-| C51 | todo | `@path` adds a text file or image to the first prompt, resolved from the working directory. | cli.md:23 | ca/args, ca/block-images, ca/image-resize-callers | - |
-| C52 | todo | Piped stdin is placed before file text and the first message in one prompt, or becomes the prompt when there is none. | cli.md:23 | ca/initial-message | - |
-| C53 | todo | `--` ends option parsing so prompts can start with `-`, while `@file` arguments after it still work. | cli.md:23 | ca/suite/regressions/7269-cli-end-of-options, ca/args | - |
-| C54 | todo | Selects print mode automatically when stdin or stdout is not a terminal and no JSON or RPC mode was chosen. | cli.md:23, cli-integration.md:20 | - | - |
-| C55 | todo | `-p`, `--print` runs the prompts, prints the final assistant text and exits; it also takes the next argument as a prompt, even one starting with `---`. | cli.md:23, cli-integration.md:20 | ca/args, ca/print-mode | - |
-| C56 | todo | `--mode text` selects text output but still opens the terminal UI when both streams are terminals. | cli.md:23 | ca/args | - |
-| C57 | todo | `--mode json` runs the prompts, writes JSONL events to stdout and exits. | cli.md:23, cli-integration.md:34, json.md:21 | ca/args, ca/print-mode, ca/suite/print-mode-session-start-events | - |
+| C50 | matched | `pi [options] [--] [@files...] [messages...]` starts with the first message as the initial prompt and accepts several messages. | cli.md:23 | ca/args, ca/initial-message | serum/command_line_tests. Further messages wait for the answer before. A failed or cut off one ends print mode, where Pi sends the rest |
+| C51 | matched | `@path` adds a text file or image to the first prompt, resolved from the working directory. | cli.md:23 | ca/args, ca/block-images, ca/image-resize-callers | serum/tools/given_files, serum/command_line_tests |
+| C52 | matched | Piped stdin is placed before file text and the first message in one prompt, or becomes the prompt when there is none. | cli.md:23 | ca/initial-message | serum/command_line_tests |
+| C53 | matched | `--` ends option parsing so prompts can start with `-`, while `@file` arguments after it still work. | cli.md:23 | ca/suite/regressions/7269-cli-end-of-options, ca/args | serum/command_line_tests |
+| C54 | matched | Selects print mode automatically when stdin or stdout is not a terminal and no JSON or RPC mode was chosen. | cli.md:23, cli-integration.md:20 | - | serum/command_line_tests |
+| C55 | different | `-p`, `--print` runs the prompts, prints the final assistant text and exits; it also takes the next argument as a prompt, even one starting with `---`. | cli.md:23, cli-integration.md:20 | ca/args, ca/print-mode | Every answer is printed as it comes, where Pi prints only the last one at the end. serum/command_line_tests |
+| C56 | matched | `--mode text` selects text output but still opens the terminal UI when both streams are terminals. | cli.md:23 | ca/args | serum/command_line_tests |
+| C57 | matched | `--mode json` runs the prompts, writes JSONL events to stdout and exits. | cli.md:23, cli-integration.md:34, json.md:21 | ca/args, ca/print-mode, ca/suite/print-mode-session-start-events | serum/command_line_tests, `parity/reconcile_core.py` |
 | C58 | todo | `--mode rpc` reads JSONL commands from stdin and writes responses and events until shutdown. | cli.md:23, cli-integration.md:54, rpc.md:12 | ca/args, ca/rpc | rpc.test.ts needs an Anthropic key and is skipped without one. Prompts, live events, queues and abort work, see the RPC rows below. Shutdown is C242 and C243 |
-| C59 | todo | `--mode` with a missing or unknown value reports an error naming text, json and rpc. | - | ca/args | - |
-| C60 | todo | `--mode rpc` rejects `@file` arguments. | cli.md:23, rpc.md:12 | - | - |
-| C61 | todo | `--export <input> [output]` converts a session file to HTML and exits, deriving the output path when omitted. | cli.md:23 | ca/args | Test covers parsing only |
+| C59 | matched | `--mode` with a missing or unknown value reports an error naming text, json and rpc. | - | ca/args | serum/command_line_tests "command line: what makes no sense is refused" |
+| C60 | matched | `--mode rpc` rejects `@file` arguments. | cli.md:23, rpc.md:12 | - | As C59. Different: messages are refused too, where Pi ignores them |
+| C61 | matched | `--export <input> [output]` converts a session file to HTML and exits, deriving the output path when omitted. | cli.md:23 | ca/args | serum/command_line_tests "export: a session file becomes a page, and anything else is left alone" |
 | C62 | matched | `--provider <name>` limits --model lookup to one provider and requires --model. | cli.md:57 | ca/args, ca/model-resolver | serum/run_model_tests "an error says what to do" |
 | C63 | matched | `--model <pattern>` selects by exact ID, `provider/id` or fuzzy ID or name, with an optional `:<thinking>` suffix. | cli.md:57 | ca/args, ca/model-resolver | An invalid suffix is kept as part of the model ID. serum/model_choice_tests "a name finds the model pi finds" |
 | C64 | matched | When several providers match --model, picks the one with credentials, otherwise asks for --provider. | cli.md:57 | ca/model-resolver | serum/run_model_tests "two providers with the same id need a choice" |
@@ -96,16 +96,16 @@ See [README.md](README.md) for how to read and update a row.
 | C66 | matched | `--api-key <key>` uses a key for this run without saving it, requires --model or --models, and never decides between providers. | cli.md:57 | ca/args, ca/model-resolver, ca/runtime-credentials | serum/run_key_tests "it goes to the provider whose model was named, and to nobody else", serum/talk_args_tests "a prompt, the chat and RPC take the same ones" |
 | C67 | matched | `--thinking <level>` accepts off, minimal, low, medium, high, xhigh or max, overrides a --model suffix and is clamped to the model. | cli.md:57 | ca/args, ca/max-thinking, ca/model-resolver | Pi 1.12.0 and Serum side by side, `parity/reconcile_models.py`: thinking, 21 pairs of model and level, and a wrong one |
 | C68 | matched | `--models <patterns>` sets a comma-separated scope of IDs, fuzzy names or globs with optional thinking suffixes, adding every matching provider with a warning. | cli.md:57 | ca/args, ca/model-resolver | serum/model_scope_tests. For `run`, `chat` and `rpc` |
-| C69 | different | `--list-models [search]` lists available models, optionally fuzzy-filtered, from the cached catalog and exits. | cli.md:57 | ca/stdout-cleanliness, ca/models-json-error-diagnostic | LiteLLM catalog and Blood fuzzy matching. The flag must be the first argument until the global parser lands. See CLONE-MAP and the model-list flag and filter tests. |
+| C69 | different | `--list-models [search]` lists available models, optionally fuzzy-filtered, from the cached catalog and exits. | cli.md:57 | ca/stdout-cleanliness, ca/models-json-error-diagnostic | LiteLLM catalog and Blood fuzzy matching. See CLONE-MAP and the model-list flag and filter tests |
 | C70 | matched | `-c`, `--continue` resumes the most recent session for the current directory. | cli.md:80, quickstart.md:90, usage.md:55 | ca/args | `a run is saved, and --continue sends it back with the new prompt` |
-| C71 | todo | `-r`, `--resume` opens a session picker and resumes the choice in its own directory, with Tab including other directories. | cli.md:80 | ca/args | Test covers parsing only |
+| C71 | todo | `-r`, `--resume` opens a session picker and resumes the choice in its own directory, with Tab including other directories. | cli.md:80 | ca/args | `-r` opens the picker for this folder. Tab for the other folders is missing |
 | C72 | different | `--session <path or id>` opens a session by path or full or partial ID in its working directory. | cli.md:80 | ca/args, ca/session-file-invalid | `a session is opened by the start of its ID, and a fork leaves the first one alone`. Of two files with one ID, the newest opens |
 | C73 | different | `--session` offers to fork into the current directory when the ID only matches sessions of another directory. | cli.md:80 | - | The question goes to stderr. Tried by hand with both answers |
 | C74 | todo | `--session` with a file that is not a Pi session prints a friendly error, exits 1 and leaves the file unchanged. | - | ca/session-file-invalid | - |
 | C75 | matched | `--session-id <id>` opens the current directory's session with that exact ID or creates it. | cli.md:80 | ca/args, ca/session-id-readonly | IDs use letters, digits, dot, underscore, hyphen and must start and end alphanumeric. `a session is opened by the start of its ID, and a fork leaves the first one alone` |
 | C76 | todo | `--session-id` does not write a session for metadata commands such as help. | - | ca/session-id-readonly | - |
 | C77 | matched | `--fork <path or id>` copies a session into a new one in the current directory, and --session-id sets the new ID or fails if it exists. | cli.md:80 | ca/args, ca/session-id-readonly | `a session is opened by the start of its ID, and a fork leaves the first one alone` |
-| C78 | todo | Rejects --fork with --session, --continue, --resume or --no-session, and --session-id with --session, --continue or --resume. | cli.md:80 | - | all refused as in pi but `--resume`, which Serum has no option for yet |
+| C78 | matched | Rejects --fork with --session, --continue, --resume or --no-session, and --session-id with --session, --continue or --resume. | cli.md:80 | - | serum/command_line_tests, serum/run_session_tests |
 | C79 | matched | `--session-dir <dir>` overrides session storage and lookup, above PI_CODING_AGENT_SESSION_DIR and the sessionDir setting. | cli.md:80 | ca/session-id-readonly | serum/settings_start_tests "conversations are kept where the file says" |
 | C80 | todo | `--agent-dir <dir>` replaces ~/.pi/agent for this run and its child processes, above PI_CODING_AGENT_DIR, in any position including before subcommands. | cli.md:80 | ca/agent-dir-arg | The last one wins and a missing value is reported |
 | C81 | matched | `--no-session` keeps the session in memory only. | cli.md:80 | ca/args | `--no-session saves nothing` |
@@ -138,10 +138,10 @@ See [README.md](README.md) for how to read and update a row.
 | C108 | matched | `-a`, `--approve` trusts project-local configuration and resources for this process. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "a conversation has the project's files only with it", "the command line says yes or no for one run" |
 | C109 | matched | `-na`, `--no-approve` ignores trust-gated project files for this process, even with a saved trust decision. | cli.md:225, security.md:59 | ca/args, ca/package-command-paths | serum/trust_tests "the flag goes first, then the saved answer, then the setting" |
 | C110 | todo | `--offline` disables automatic network activity, including catalog refreshes, like PI_OFFLINE=1. | cli.md:225 | ca/args | Test covers parsing only |
-| C111 | todo | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | - |
-| C112 | todo | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | - |
+| C111 | todo | `-h`, `--help` prints help including flags registered by loaded extensions and exits 0, on stdout normally and stderr in JSON mode. | cli.md:225 | ca/args, ca/stdout-cleanliness | Flags of extensions are missing, see C113 |
+| C112 | matched | `-v`, `--version` prints the version and exits, ahead of other arguments. | cli.md:225, quickstart.md:7 | ca/args | serum/command_line_tests |
 | C113 | todo | Extensions can add long options taking `--flag`, `--flag value` or `--flag=value`. | cli.md:225 | ca/args, ca/extensions-discovery | - |
-| C114 | todo | Rejects unknown short options with an error. | cli.md:225 | - | - |
+| C114 | matched | Rejects unknown short options with an error. | cli.md:225 | - | As C59 |
 
 ## Startup and shutdown
 
@@ -149,7 +149,7 @@ See [README.md](README.md) for how to read and update a row.
 |---|---|---|---|---|---|
 | C115 | matched | Starting in a deleted working directory prints an actionable error and exits 1. | - | ca/deleted-cwd | As W135: `main "a deleted working folder is noticed, and another error isn't taken for one"`, and every command tried in one |
 | C116 | todo | Opening a session whose stored working directory is gone gives a controlled error, or in the UI a choice to fork or continue in the current directory. | - | ca/session-cwd, ca/interactive-mode-resume-missing-cwd | - |
-| C117 | todo | Leaving an interactive persisted session prints a `pi --session ...` resume command, quoted for the shell and including non-default session or agent directories. | - | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | Not printed when stdout is not a terminal or the session is unsaved |
+| C117 | matched | Leaving an interactive persisted session prints a `pi --session ...` resume command, quoted for the shell and including non-default session or agent directories. | - | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | serum/terminal_resume "resume command: names the session by its ID, or by its file when that is elsewhere". Serum has no `--agent-dir` |
 | C118 | todo | The resume command sent to the terminal repeats tool, resource, prompt, trust and model-scope flags as typed and leaves out secrets such as --api-key. | - | ca/args, ca/format-resume-command, ca/program-resume-reporter | OSC 7577; the printed exit hint does not repeat them |
 | C119 | todo | SIGTERM and SIGHUP run extension session_shutdown handlers and cleanup before exit in interactive and print modes, and a repeated signal exits at once. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit, ca/print-mode | Print mode exits 143 for SIGTERM and 129 for SIGHUP |
 | C120 | todo | On Windows, SIGBREAK shuts down the terminal UI cleanly. | - | ca/suite/regressions/12133-sigbreak-shutdown | Windows only |
@@ -289,7 +289,7 @@ See [README.md](README.md) for how to read and update a row.
 | C214 | todo | `summarization_retry_scheduled` announces a delayed retry of a compaction or branch summary. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
 | C215 | todo | `summarization_retry_attempt_start` carries source compaction or branchSummary, and the reason for compactions. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
 | C216 | todo | `summarization_retry_finished` closes the summary retry. | json.md:161 | ca/suite/regressions/6647-compaction-retries-transient-stream-drop | - |
-| C217 | todo | `bash_execution_update` streams all output of an RPC bash command, repeating the command ID. | json.md:182, rpc.md:35 | ca/suite/agent-session-bash-persistence | The test covers the session event, not the RPC ID |
+| C217 | matched | `bash_execution_update` streams all output of an RPC bash command, repeating the command ID. | json.md:182, rpc.md:35 | ca/suite/agent-session-bash-persistence | chat_shell_tests, rpc_bash_tests; typed into Pi and Serum |
 | C218 | matched | `extension_error` reports the extension path, event and error when a handler throws in RPC mode. | json.md:182 | ca/suite/regressions/9068-user-bash-fail-closed | Pi 1.12.0 and Serum side by side with an extension in which every handler, command and tool hook throws: the same path, event and error each time. serum/rpc_beside_tests "RPC: what goes wrong in an extension is told with its path and the event, as in pi" |
 
 ## Message types
@@ -306,7 +306,7 @@ See [README.md](README.md) for how to read and update a row.
 | C226 | todo | Assistant messages record api, provider, model, usage and a stopReason of pending, stop, length, toolUse, error, aborted or deferred. | message-types.md:119 | - | pending is never saved to the session file |
 | C227 | todo | A deferred assistant message carries a handle with provider, model, ID, expiry and poll delay. | message-types.md:119 | - | - |
 | C228 | matched | Tool results carry details, isError, optional nested usage and bounded records of nested tool calls. | message-types.md:161 | ca/agent-session-stats | `packages/serum/nested_calls.blood` |
-| C229 | todo | bashExecution messages hold command, output, exit code and truncation details, and become user text unless excludeFromContext is set. | message-types.md:200 | ca/rpc, ca/output-file-failures | rpc.test.ts needs an Anthropic key |
+| C229 | matched | bashExecution messages hold command, output, exit code and truncation details, and become user text unless excludeFromContext is set. | message-types.md:200 | ca/rpc, ca/output-file-failures | chat_shell_tests, rpc_bash_tests |
 | C230 | todo | custom messages from extensions reach the model as user content, with `display` controlling rendering and `details` kept local. | message-types.md:221 | - | - |
 | C231 | todo | branchSummary messages are built from saved branch_summary entries. | message-types.md:238 | - | - |
 | C232 | todo | compactionSummary messages are built from saved compaction entries with tokensBefore. | message-types.md:251 | - | - |
