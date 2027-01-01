@@ -280,16 +280,16 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M227 | matched | supportsDeveloperRole (default true) uses the developer role instead of system | models-configuration.md:255 | - | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
-| M228 | todo | supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:255 | ai/transcript-tool-changes | - |
+| M228 | matched | supportsMidConvoSystemMessages (default false) sends later system messages in place | models-configuration.md:255 | ai/transcript-tool-changes | 5400 conversations of pi's, `packages/ai/later_changes_tests.blood` |
 | M229 | matched | sessionAffinityFormat picks the openai, openai-nosession or openrouter header set | models-configuration.md:255 | ai/openai-responses-compat | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M230 | matched | promptCacheKeyMode disabled leaves out prompt_cache_key | models-configuration.md:255 | ai/openai-responses-prompt-cache | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M231 | matched | supportsLongCacheRetention requests a 30m TTL on GPT-5.6 and later, 24h on earlier models | models-configuration.md:255 | ai/cache-retention | 165 requests of pi's, `packages/ai/cache_tests.blood` |
 | M232 | matched | supportsStrictMode sends strict JSON-schema tools | models-configuration.md:255 | ai/azure-openai-base-url, ai/openai-codex-stream | 1392 requests of pi's, `packages/ai/strict_tests.blood` |
 | M233 | matched | supportsOpenAIGrammarTools sends grammar tools as custom Responses tools | models-configuration.md:255 | ai/constrained-sampling | 6700 conversations of pi's, `packages/ai/grammar_tests.blood` |
-| M234 | todo | supportsAdditionalTools declares tools in additional_tools input items at their message | models-configuration.md:255 | ai/transcript-tool-changes | - |
-| M235 | todo | supportsToolSearch adds later tools through client-executed tool search | models-configuration.md:255 | ai/transcript-tool-changes | - |
+| M234 | matched | supportsAdditionalTools declares tools in additional_tools input items at their message | models-configuration.md:255 | ai/transcript-tool-changes | 5400 conversations of pi's, `packages/ai/later_changes_tests.blood` |
+| M235 | matched | supportsToolSearch adds later tools through client-executed tool search | models-configuration.md:255 | ai/transcript-tool-changes | 5400 conversations of pi's, `packages/ai/later_changes_tests.blood` |
 | M236 | matched | supportsExplicitPromptCacheMode sends prompt_cache_options only to models that accept it | models-configuration.md:255 | ai/cache-retention, ai/openai-responses-chatgpt-sign-in | 165 requests of pi's, `packages/ai/cache_tests.blood` |
-| M237 | todo | supportsMidConvoEffort sends thinking changes as input items so the prompt cache survives | models-configuration.md:255 | ai/openai-responses-mid-convo-effort, ai/openai-codex-stream | - |
+| M237 | matched | supportsMidConvoEffort sends thinking changes as input items so the prompt cache survives | models-configuration.md:255 | ai/openai-responses-mid-convo-effort, ai/openai-codex-stream | 5400 conversations of pi's, `packages/ai/later_changes_tests.blood` |
 | M238 | matched | supportsMaxOutputTokens false leaves out max_output_tokens | models-configuration.md:255 | ai/openai-responses-compat, ai/openai-codex-stream | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 
 ## Compat anthropic-messages

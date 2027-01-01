@@ -38,6 +38,14 @@ pub struct ResponsesCompat {
     /// Takes `prompt_cache_options`, as OpenAI's models do since it charges for writing a cache (pi
     /// `supportsExplicitPromptCacheMode`).
     pub cache_options: bool = false,
+    /// Takes system messages after the first (pi `supportsMidConvoSystemMessages`).
+    pub later_messages: bool = false,
+    /// Takes its tools among the messages, in `additional_tools` (pi `supportsAdditionalTools`).
+    pub additional_tools: bool = false,
+    /// Takes more tools as if it had searched for them (pi `supportsToolSearch`).
+    pub tool_search: bool = false,
+    /// Takes how hard to think among the messages, in `configuration_update` (pi `supportsMidConvoEffort`).
+    pub effort_updates: bool = false,
     /// `None` goes by the provider and address.
     pub session_headers: Option<SessionHeaders> = Option.None,
 }
@@ -107,7 +115,11 @@ pub fn build_responses_body(model: Model, context: TranscriptContext, options: R
     let signed_in = is_chatgpt_token(model, options.api_key)
     let body = ObjBuilder {}
     body.set("model", litellm_json_string(model.deployment ?? model.id))
-    body.set("input", litellm_json_array(convert_to_items(model, collapse_system_messages(context.messages), grammar_arguments(model, context.messages))))
+    let messages = messages_in_place(model, context.messages)
+    let named = named_tools(quirks, messages)
+    let update = effort_update(model, options)
+    let prompt = ItemOptions { grammars: grammar_arguments(model, messages), covered: named.covered, effort: update.clone(), loose: options.loose_tools }
+    body.set("input", litellm_json_array(convert_to_items(model, messages, prompt)))
     body.set("stream", "true")
     if options.session() is .Some(session) {
         if quirks.prompt_cache_key {
@@ -135,13 +147,15 @@ pub fn build_responses_body(model: Model, context: TranscriptContext, options: R
             body.set("temperature", litellm_json_float(value))
         }
     }
-    let tools = current_tools(context.messages).map { tool => responses_tool(tool, quirks, options.loose_tools) }
+    let tools = named.listed.map { tool => responses_tool(tool, quirks, options.loose_tools) }
     if !tools.is_empty() {
         body.set("tools", litellm_json_array(tools))
     }
     if model.abilities.reasoning == Option.Some(true) {
         if options.reasoning_effort is .Some(level) {
-            body.set("reasoning", "{\"effort\":${litellm_json_string(level_word(model, level))},\"summary\":\"auto\"}")
+            // A level that changes here makes the provider forget its cache. With updates this one never does.
+            let word = if update.is_some() { UPDATED_EFFORT.clone() } else { level_word(model, level) }
+            body.set("reasoning", "{\"effort\":${litellm_json_string(word)},\"summary\":\"auto\"}")
         } else {
             // A model that can't stop thinking has no word for `off`, and must not be told to.
             let off = match level_entry(model, "off") { .Some(entry) => entry.word, .None => Option.Some("none") }
@@ -156,10 +170,11 @@ pub fn build_responses_body(model: Model, context: TranscriptContext, options: R
     litellm_json_object(with_sampling(body.entries, model, options))
 }
 
-fn responses_tool(tool: Tool, quirks: ResponsesCompat, loose: bool) -> str {
+/// `found` marks a tool that came by way of a search.
+fn responses_tool(tool: Tool, quirks: ResponsesCompat, loose: bool, found: bool = false) -> str {
     if (sent_grammar(tool, quirks.grammar_tools) ?? Option.None) is .Some(grammar) {
         let format = "{\"type\":\"grammar\",\"syntax\":\"${grammar.syntax}\",\"definition\":${litellm_json_string(grammar.definition)}}"
-        return "{\"type\":\"custom\",\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"format\":$format}"
+        return "{\"type\":\"custom\",\"name\":${litellm_json_string(tool.name)},\"description\":${litellm_json_string(tool.description)},\"format\":$format${if found { ",\"defer_loading\":true" } else { "" }}}"
     }
     let as_sent = tool_as_sent(tool, quirks.strict_tools, false, loose)
     let out = ObjBuilder {}
@@ -167,10 +182,40 @@ fn responses_tool(tool: Tool, quirks: ResponsesCompat, loose: bool) -> str {
     out.set("name", litellm_json_string(tool.name))
     out.set("description", litellm_json_string(tool.description))
     out.set("parameters", as_sent.schema.encode())
+    if found {
+        out.set("defer_loading", "true")
+    }
     if quirks.strict_tools {
         out.set("strict", if as_sent.strict { "true" } else { "false" })
     }
     out.text()
+}
+
+/// What `reasoning.effort` says when the real one is among the messages (pi `CONFIGURATION_UPDATE_REQUEST_EFFORT`).
+const UPDATED_EFFORT: str = "medium"
+
+/// How hard to think, for a model that is told among the messages. None if it's told in `reasoning` (pi
+/// `getConfigurationUpdateEffort`).
+fn effort_update(model: Model, options: RequestOptions) -> Option<str> {
+    let .Some(level) = options.reasoning_effort else { return Option.None }
+    if !model.responses_compat.effort_updates || model.abilities.reasoning != Option.Some(true) || model.api == AZURE_RESPONSES || is_chatgpt_token(model, options.api_key) {
+        return Option.None
+    }
+    Option.Some(level_word(model, level))
+}
+
+/// Whether every tool is named among the messages, the first ones too. OpenAI can't replace one that the request lists.
+fn names_tools_in_place(quirks: ResponsesCompat) -> bool {
+    quirks.later_messages && quirks.additional_tools
+}
+
+/// Which tools the request lists (pi `getResponsesToolSupport` with `resolveTranscriptTools`).
+fn named_tools(quirks: ResponsesCompat, messages: Vec<Message>) -> RequestTools {
+    if names_tools_in_place(quirks) {
+        RequestTools { listed: [], covered: 0 }
+    } else {
+        request_tools(messages, quirks.tool_search)
+    }
 }
 
 fn first_chars(text: str, most: u64) -> str {
@@ -186,23 +231,105 @@ fn first_chars(text: str, most: u64) -> str {
     out
 }
 
+/// How a conversation becomes input items.
+struct ItemOptions {
+    grammars: Vec<(str, str)> = [],
+    /// How many system messages have their tools in the request's own list.
+    covered: u64 = 0,
+    /// How hard to think for the next reply, if that goes among the messages.
+    effort: Option<str> = Option.None,
+    loose: bool = false,
+}
+
+/// Said before more tools. Without it, a model takes the latest list for the whole one (pi
+/// `renderIncrementalToolsNotice`).
+fn more_tools_notice(gone: Vec<str>) -> str {
+    let notice = "This is an incremental tools update. Previously declared tools remain available unless explicitly marked unavailable. A tool declared again here is available again, and its latest definition replaces the earlier one."
+    if gone.is_empty() { notice } else { "$notice\nStill unavailable: ${std.text.join(gone, ", ")}." }
+}
+
+fn role_item(role: str, text: str) -> str {
+    "{\"role\":\"$role\",\"content\":${litellm_json_string(text)}}"
+}
+
+fn effort_item(word: str) -> str {
+    "{\"type\":\"configuration_update\",\"reasoning\":{\"effort\":${litellm_json_string(word)}}}"
+}
+
+/// More tools, as if the model had searched for them and found these.
+fn found_tools(model: Model, tools: Vec<Tool>, place: u64, loose: bool) -> Vec<str> {
+    let names = tools.map { tool => tool.name.clone() }
+    let id = litellm_json_string("pi_tool_load_${short_hash("system:$place:${std.text.join(names, ",")}")}")
+    let found = tools.map { tool => responses_tool(tool, model.responses_compat, loose, true) }
+    let query = "{\"query\":${litellm_json_string(std.text.join(names, " "))},\"limit\":${names.len()}}"
+    [
+        "{\"type\":\"tool_search_call\",\"call_id\":$id,\"execution\":\"client\",\"status\":\"completed\",\"arguments\":$query}",
+        "{\"type\":\"tool_search_output\",\"call_id\":$id,\"execution\":\"client\",\"status\":\"completed\",\"tools\":${litellm_json_array(found)}}",
+    ]
+}
+
 /// The conversation as input items (pi `convertResponsesMessages`).
-fn convert_to_items(model: Model, messages: Vec<Message>, grammars: Vec<(str, str)>) -> Vec<str> {
+fn convert_to_items(model: Model, messages: Vec<Message>, options: ItemOptions) -> Vec<str> {
+    let grammars = options.grammars
+    let quirks = model.responses_compat
+    let in_place = names_tools_in_place(quirks)
     let out: Vec<str> = []
     let thinks = model.abilities.reasoning == Option.Some(true)
     let role = if thinks && model.responses_compat.developer_role { "developer" } else { "system" }
     // Counts the messages that were sent, for ids of our own.
     let place: u64 = 0
+    let systems: u64 = 0
+    let first = true
+    let named_before = false
+    // The tools said to be gone and not named again since.
+    let gone: Vec<str> = []
     for message in transform_messages(messages, model, { id, source => responses_call_id(model, id, source) }) {
         match message {
             .System(system) => {
-                let prompt = system_message_text(system)
-                if !prompt.is_empty() {
-                    out.push("{\"role\":\"$role\",\"content\":${litellm_json_string(prompt)}}")
+                let leads = first
+                first = false
+                let parts: Vec<str> = []
+                let text = if leads { system_message_text(system) } else { system_update_text(system) }
+                if !text.is_empty() {
+                    parts.push(text)
                 }
-                continue
+                let names = system.tools_added.map { tool => tool.name.clone() }
+                if systems >= options.covered {
+                    gone = gone.filter { name => !names.contains(name) }
+                    if in_place && !names.is_empty() {
+                        if named_before {
+                            out.push(role_item(role, more_tools_notice(gone)))
+                        }
+                        named_before = true
+                        let tools = system.tools_added.map { tool => responses_tool(tool, quirks, options.loose) }
+                        out.push("{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":${litellm_json_array(tools)}}")
+                    } else if quirks.tool_search && !names.is_empty() {
+                        for item in found_tools(model, system.tools_added, place, options.loose) {
+                            out.push(item.clone())
+                        }
+                    }
+                    // One that changed is removed and added at once, and isn't gone.
+                    let removed = system.tools_removed.map({ tool => tool.name.clone() }).filter({ name => !names.contains(name) })
+                    if !removed.is_empty() {
+                        let list = std.text.join(removed.map { name => "- $name" }, "\n")
+                        parts.push("The following tools are no longer available. Do not call them:\n$list")
+                    }
+                    for name in removed {
+                        if !gone.contains(name) {
+                            gone.push(name.clone())
+                        }
+                    }
+                }
+                systems += 1
+                if !parts.is_empty() {
+                    out.push(role_item(role, std.text.join(parts, "\n\n")))
+                }
+                if leads {
+                    continue
+                }
             }
             .User(user) => {
+                first = false
                 let parts: Vec<str> = match user.content {
                     .Plain { text } => [input_text(text)],
                     .Blocks { blocks } => input_parts(blocks),
@@ -213,15 +340,21 @@ fn convert_to_items(model: Model, messages: Vec<Message>, grammars: Vec<(str, st
                 out.push("{\"role\":\"user\",\"content\":${litellm_json_array(parts)}}")
             }
             .Assistant(reply) => {
+                first = false
                 let items = reply_items(model, reply, place, grammars)
                 if items.is_empty() {
                     continue
+                }
+                let own = reply.provider == model.provider && reply.api == model.api && reply.model == model.id
+                if options.effort.is_some() && own && reply.sent_effort is .Some(word) {
+                    out.push(effort_item(word))
                 }
                 for item in items {
                     out.push(item.clone())
                 }
             }
             .ToolResult(result) => {
+                first = false
                 let item = ObjBuilder {}
                 let is_text = argument_of(grammars, result.tool_name).is_some()
                 item.set("type", if is_text { "\"custom_tool_call_output\"" } else { "\"function_call_output\"" })
@@ -231,6 +364,9 @@ fn convert_to_items(model: Model, messages: Vec<Message>, grammars: Vec<(str, st
             }
         }
         place += 1
+    }
+    if options.effort is .Some(word) {
+        out.push(effort_item(word))
     }
     out
 }
@@ -843,6 +979,7 @@ pub fn stream_responses(
         request_model: model.clone(),
         timestamp: std.time.wall_ns() / 1_000_000,
         grammars: grammar_arguments(model, context.messages),
+        sent_effort: effort_update(model, options),
     })
     let problem = responses_key_problem(model, options)
     let outcome = if options.is_cancelled() {
