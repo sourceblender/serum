@@ -20,6 +20,17 @@ service Models {
     fn ask(model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult;
     /// Asks one to talk with. What goes wrong is in the message.
     fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage;
+    /// What Serum would send `model` of `provider` to be let in, or any of its models without one. `None` without a key.
+    fn key(provider: str, model: str, run: std.tasks.CancelToken) -> Option<OwnKey>;
+}
+
+struct OwnKey {
+    /// Empty when each request is signed instead.
+    key: str = "",
+    headers: Vec<(str, str)> = [],
+    address: str = "",
+    /// Why it can't be had, such as a command that failed.
+    trouble: str = "",
 }
 
 struct ChatAsk {
@@ -43,6 +54,7 @@ layer Models.None: Models {
     fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage {
         no_answer(ask, "Provider is not configured: ${ask.provider}")
     }
+    fn key(provider: str, model: str, run: std.tasks.CancelToken) -> Option<OwnKey> { .None }
 }
 
 /// Reads the user's files anew each time, so a login counts at once. `environment` is a copy, because threads can't
@@ -73,18 +85,37 @@ layer Models.Live(config: LiteLLMConfig, environment: std.sys.EnvMap): Models ne
     }
 
     fn talk(ask: ChatAsk, run: std.tasks.CancelSource, events: std.sync.Sink<serum.ai.AssistantEvent>) -> serum.ai.AssistantMessage {
-        let all = provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run.token()) } { all_run_models(config) }
-        let theirs = all.filter { one => one.model.provider == ask.provider }
-        if theirs.is_empty() {
-            return no_answer(ask, "Provider is not configured: ${ask.provider}")
-        }
-        let named = theirs.filter { one => one.model.id == ask.model }
-        // The user may have picked one that isn't in the lists. It's reached like the others of its provider.
-        let one = if named.is_empty() { RunModel { model: serum.ai.Model { id: ask.model.clone(), name: ask.model.clone(), ..theirs[0].model.clone() }, ..theirs[0].clone() } } else { named[0].clone() }
+        let found = provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run.token()) } { run_model_named(config, ask.provider, ask.model) }
+        let .Some(one) = found else { return no_answer(ask, "Provider is not configured: ${ask.provider}") }
         let effort = if ask.request.reasoning_effort is .Some(level) { serum.ai.clamp_thinking_level(one.model, level) } else { "off" }
         let request = serum.ai.RequestOptions { reasoning_effort: if effort == "off" { .None } else { .Some(effort) }, signal: .Some(run.token()), ..ask.request.clone() }
         provide { serum.ai.Wire.Patient(ask.patience, run.share()) } { ask_chat_model(one.config, keys, one.model, ask.context, request, events) }
     }
+
+    fn key(provider: str, model: str, run: std.tasks.CancelToken) -> Option<OwnKey> {
+        let found = provide { std.sys.Env.Fixed(environment.clone()), serum.ai.Fetch.Until(run) } { run_model_named(config, provider, model) }
+        let .Some(one) = found else { return .None }
+        let filled = key_to_send(one.config, keys, one.model.headers, .Some(run)) catch {
+            serum.mcp.Unfilled { why } => return .Some(OwnKey { trouble: why }),
+        }
+        // These two only say how requests are signed.
+        let is_signed = filled.key == serum.ai.AWS_LOGIN || filled.key == serum.ai.GOOGLE_LOGIN
+        .Some(OwnKey { key: if is_signed { "" } else { filled.key }, headers: filled.headers, address: if one.model.base_url.is_empty() { one.config.api_base } else { one.model.base_url } })
+    }
+}
+
+/// The model of this name with what it takes to reach it. The user may have picked one that isn't in the lists: that's
+/// reached like the others of its provider.
+fn run_model_named(config: LiteLLMConfig, provider: str, id: str) -> Option<RunModel> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let theirs = all_run_models(config).filter { one => one.model.provider == provider }
+    if theirs.is_empty() {
+        return .None
+    }
+    let named = theirs.filter { one => one.model.id == id }
+    if !named.is_empty() || id.is_empty() {
+        return .Some((if named.is_empty() { theirs } else { named })[0].clone())
+    }
+    .Some(RunModel { model: serum.ai.Model { id: id.clone(), name: id.clone(), ..theirs[0].model.clone() }, ..theirs[0].clone() })
 }
 
 fn forget_keys(move keys: std.sync.Shared<std.sync.Mutex<SaidKeys>>) {

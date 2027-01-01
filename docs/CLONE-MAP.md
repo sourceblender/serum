@@ -1085,3 +1085,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Control characters are spelled out (`\x1b`), so that looking at the log doesn't change the terminal.
   - Only its owner can read the file. One that others could read is closed to them before anything is added.
   - One Serum at a time moves the file, so that two can't lose what was in it. pi looks once more before it moves it, without a lock.
+- 2027-01-01 · `packages/serum/extension_models.blood` and `ctx.modelRegistry` in `packages/extensions/runtime.blood`: **models
+  for extensions**, from pi's `core/model-registry.ts` and `core/model-runtime.ts`. The extension `judges.ts` ran in real pi 1.12.0
+  and here: lists, keys, results, stream events and requests came out alike.
+  - Different: an extension names a model, and Serum asks the one it knows by that name. A changed `baseUrl` is ignored.
+  - Different: options that Serum doesn't have (`headers`, `apiKey`, `onPayload`, `toolChoice`, …) end the call with an error.
+  - Different: `complete()` and `stream()` send the model's own limit for a reply when there's no `maxTokens`, as `streamSimple()`
+    does in pi.
+  - Different: with `images.blockImages` on, pictures stay out of these calls. pi 1.12.0 sends them.
+  - Not there yet: `getProvider`, `isUsingOAuth`, `registerProvider` and the calls for deferred replies. `getProviderAuthStatus` says
+    only whether there's a key.

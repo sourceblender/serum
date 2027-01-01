@@ -363,6 +363,21 @@ that call is checked like one the model makes, your `tool_call` and `tool_result
 `ctx.tools` lists what you can call. the model only sees what your tool returns. wait for the calls you make: one that
 still runs when your tool is done is stopped.
 
+`ctx.modelRegistry` finds models and asks them, in handlers, commands and tools:
+
+```ts
+const judge = ctx.modelRegistry.findOfType("classifier", "typesafe", "jev-latest");
+const sure = await ctx.modelRegistry.classify(judge, { state: { command }, questions });
+const reply = await ctx.modelRegistry.complete(ctx.model, { systemPrompt: "Be short.", messages }, { maxTokens: 500, signal });
+```
+
+`find()`, `getAvailable()`, `getModelsOfType()` and the like say which there are. `classify()` and `generateImages()` take what
+they take [in a script](#ask-other-models-from-a-script). `complete()` waits for a whole reply, `stream()` and
+`streamSimple()` give it piece by piece. none of them throws: look at `stopReason` and `errorMessage`. serum uses its own keys,
+and an option it doesn't know ends the call with an error that names it. if you must talk to a provider yourself,
+`getApiKeyAndHeaders(model)` has the key. with `images.blockImages` on, no picture goes out this way either. what these
+calls cost isn't in the session's total.
+
 a tool can stand for others, the way `codemode` does, so you can write your own `codemode` or `tool_search`. it takes the
 place of serum's:
 

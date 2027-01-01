@@ -347,7 +347,7 @@ See [README.md](README.md) for how to read and update a row.
 | M277 | todo | Extensions can inspect or replace the payload, read response headers and observe provider events on every request | custom-provider.md:178 | ai/provider-error-response, ai/bedrock-response-headers, ai/openai-completions-provider-stream-event, ca/sdk-stream-options | - |
 | M278 | todo | Error and aborted replies carry an errorMessage, and successful ones carry usage and cost | custom-provider.md:206 | ai/faux-provider, ai/tokens | - |
 | M279 | todo | Extensions can replace a finished reply's cost in message_end | - | ca/suite/regressions/3982-message-end-cost-override | - |
-| M280 | todo | Extension commands can call models through ctx.modelRegistry | models.md:243 | ca/suite/regressions/8964-extension-provider-streaming | - |
+| M280 | matched | Extension commands can call models through ctx.modelRegistry | models.md:243 | ca/suite/regressions/8964-extension-provider-streaming | `extension_models_tests.blood`: a command talks with a model |
 | M281 | todo | Extensions can import the pi-ai models entry point | - | ca/suite/regressions/11156-pi-ai-models-virtual-module | relies on running TypeScript |
 
 ## Virtual models
@@ -382,7 +382,7 @@ See [README.md](README.md) for how to read and update a row.
 | M302 | different | Built-in decision models come from typesafe, openrouter, cloudflare-workers-ai, vercel-ai-gateway, opencode, opencode-go, openai, baseten and github-copilot | models.md:158 | ai/classifier-models, ai/cloudflare-workers-ai-system-one | all but github-copilot, which Serum has no provider for |
 | M303 | matched | Decision and image models never appear in /model and are rejected as chat models | models.md:158, models.md:243 | ai/images-models, ai/classifier-models, ca/model-runtime-images | `media_models_tests` |
 | M304 | matched | Codemode scripts list decision models and call models.classify() | models.md:158 | ca/suite/agent-session-codemode | - |
-| M305 | todo | Extensions call decision models through ctx.modelRegistry.classify() | models.md:158, virtual-models.md:88 | ca/model-runtime-classifiers | - |
+| M305 | matched | Extensions call decision models through ctx.modelRegistry.classify() | models.md:158, virtual-models.md:88 | ca/model-runtime-classifiers | `extension_models_tests.blood` |
 | M306 | matched | Decision models with image input judge images; text-only ones return an error | models.md:158 | ai/classifier-models, ai/classifier-images-live | `ai/media_tests`: 500 calls as real pi |
 | M307 | matched | Image format and count limits are checked before sending: PNG and JPEG for Jev, up to 32 or 4 images for Clef | models.md:158 | ai/typesafe-system-one, ai/cloudflare-workers-ai-system-one | `ai/media_tests`: 500 calls as real pi |
 | M308 | matched | OpenAI's Decisions API takes API keys only, up to 128 images, and explains gateway timeouts instead of retrying | models.md:158 | ai/openai-decisions, ai/classifier-models | `ai/media_tests`: 500 calls as real pi; Serum has no ChatGPT login to refuse |
@@ -400,7 +400,7 @@ See [README.md](README.md) for how to read and update a row.
 | M315 | matched | aspectRatio and size options are passed to the image service | models.md:243 | ai/openrouter-chat-images, ai/openrouter-images | `ai/media_tests`: 500 calls as real pi |
 | M316 | matched | Generated images are not saved to disk | models.md:243 | - | one shown with `image()` is saved to a file, as in pi 1.12.0 |
 | M317 | matched | Image failures return stopReason error with a message instead of throwing | models.md:243 | ai/images-models, ai/openrouter-images | `ai/media_tests`: 500 calls as real pi |
-| M318 | todo | Extensions generate images through ctx.modelRegistry.generateImages() | models.md:243 | ca/model-runtime-images | - |
+| M318 | matched | Extensions generate images through ctx.modelRegistry.generateImages() | models.md:243 | ca/model-runtime-images | `extension_models_tests.blood` |
 | M319 | matched | The pi-image API posts image requests to a gateway's /image endpoint | models.md:207 | ai/pi-image | `ai/media_tests`: 500 calls as real pi |
 
 ## Llama.cpp

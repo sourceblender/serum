@@ -21,6 +21,8 @@ export default function (pi: ExtensionAPI) {
 		const early = new AbortController();
 		early.abort();
 		tell("stopped", [stopReason, Date.now() - from < 2000, (await all.classify(judge, { state: {}, questions } as any, { signal: early.signal })).stopReason]);
+		const eye = all.find("fake", "eye")!, { baseUrl, ...given } = await all.getApiKeyAndHeaders(eye) as any;
+		tell("given", [given, await all.getApiKeyForProvider("fake"), await all.getApiKeyForProvider("locked"), await all.getApiKeyForProvider("nobody"), (await all.getProviderAuth("fake"))?.auth.apiKey, all.getProviderAuthStatus("fake").configured, all.getProviderAuthStatus("locked").configured]);
 		await all.refresh();
 		tell("again", ids(all.getModelsOfType("image")));
 	});
@@ -43,7 +45,7 @@ export default function (pi: ExtensionAPI) {
 			setTimeout(() => stop.abort(), 200);
 			const { stopReason, errorMessage } = await all.complete(model, { messages: [message("slow")] }, { signal: stop.signal });
 			tell("stopped", [stopReason, errorMessage, Date.now() - from < 2000]);
-			tell("wrong", (await all.complete(all.findOfType("classifier", "fake", "judge") as any, { messages: [] })).errorMessage);
+			tell("no chat", (await all.complete(all.findOfType("classifier", "fake", "judge") as any, { messages: [] })).errorMessage);
 			tell("unknown", (await all.complete({ ...model, provider: "nobody" }, { messages: [message("hi")] })).errorMessage);
 		},
 	});
