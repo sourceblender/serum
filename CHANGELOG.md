@@ -10,6 +10,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ## [Unreleased]
 
+### Added
+
+- `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
+  skills and prompt files, and install what's missing. Their extensions and themes aren't loaded yet.
+
 ## [0.1.0] - 2027-01-01
 
 the first one you can install. it's early pre-alpha: flags and file formats will still change, and there is no built-in sandbox.
