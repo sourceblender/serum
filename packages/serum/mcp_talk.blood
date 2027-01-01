@@ -1,7 +1,7 @@
 /// The MCP servers of a conversation, and their tools in the hands of the model (pi `extensions/mcp/index.ts`).
 ///
-/// Only tools that are exposed `direct` are here. The others are called from scripts or found by a search, and Serum
-/// has neither yet, so a server without any direct tool isn't started.
+/// The model gets the tools that are exposed `direct`. The others are called from scripts, also those that pi finds
+/// with `tool_search`, which Serum doesn't have yet.
 namespace serum
 
 /// How long the first prompt waits for servers that are still starting.
@@ -15,6 +15,10 @@ struct TalkServers {
     problems: Vec<str> = [],
     /// The tools the model has now.
     offered: Vec<serum.mcp.ServedTool> = [],
+    /// Those that only scripts reach.
+    scripted: Vec<serum.mcp.ServedTool> = [],
+    /// Turn `codemode` on when a server needs it.
+    auto_codemode: bool = true,
     /// A prompt has waited for the start.
     has_waited: bool = false,
     wait_ms: u64 = STARTUP_WAIT_MS,
@@ -22,14 +26,11 @@ struct TalkServers {
     told: Vec<str> = [],
 }
 
-/// Whether `selection` lets the model have any tool of a server.
+/// Whether `selection` leaves a way to any tool of a server: the model has it, or `codemode`.
 fn takes_servers(selection: ToolSelection) -> bool {
-    let .Some(csv) = selection.tools else { return !selection.no_tools }
-    let entries = tool_entries(csv)
-    if entries.any({ entry => is_tool_modifier(entry) }) {
-        return !selection.no_tools || entries.any({ entry => entry.starts_with("+mcp__") })
-    }
-    entries.any { entry => entry.starts_with("mcp__") || entry.contains("*") && "mcp__".starts_with(entry.split("*")[0]) }
+    let .Some(names) = tool_limits(selection) else { return true }
+    let writes_scripts = names.any({ name => tool_name_matches(CODEMODE, name) }) && !tool_entries(selection.exclude).any({ pattern => tool_name_matches(CODEMODE, pattern) })
+    writes_scripts || names.any({ name => name.starts_with("mcp__") || name.contains("*") && "mcp__".starts_with(name.split("*")[0]) })
 }
 
 /// The servers for a conversation in `folder`. None when its tools leave theirs out.
@@ -41,21 +42,20 @@ fn talk_servers(folder: str, selection: ToolSelection) -> TalkServers needs { st
     let found = users_servers(home)
     let problems = found.problems.clone()
     let servers: Vec<serum.mcp.Server> = []
-    let unreachable: Vec<str> = []
     for server in found.all {
         if !server.enabled {
             continue
         }
-        if serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) {
+        if serum.mcp.may_expose(server, serum.mcp.Exposure.Direct) || needs_scripts(server) {
             servers.push(server.clone())
-        } else if serum.mcp.may_expose(server, serum.mcp.Exposure.Codemode) || serum.mcp.may_expose(server, serum.mcp.Exposure.Deferred) {
-            unreachable.push(server.name.clone())
         }
     }
-    if !unreachable.is_empty() {
-        problems.push("the model can't use ${std.text.join(unreachable, ", ")} yet. \"exposure\": \"direct\" in mcp.json gives it the tools")
-    }
-    TalkServers { plan: serum.mcp.Plan { servers, folder: folder.clone(), environment: std.sys.Env.vars() }, problems }
+    TalkServers { plan: serum.mcp.Plan { servers, folder: folder.clone(), environment: std.sys.Env.vars() }, problems, auto_codemode: found.auto_codemode ?? true }
+}
+
+/// Whether the model may not get all tools of `server` itself.
+fn needs_scripts(server: serum.mcp.Server) -> bool {
+    serum.mcp.may_expose(server, serum.mcp.Exposure.Codemode) || serum.mcp.may_expose(server, serum.mcp.Exposure.Deferred)
 }
 
 /// Gives the model the tools that are there by now. The first time it waits for servers that are still starting.
@@ -104,6 +104,30 @@ fn Talk.take_tools(mut t: Talk, mut interrupt: Interrupt) needs { serum.mcp.Flee
     t.tools = now
     t.known_tools = allowed_tools(t.selection, added)
     t.servers.offered = offered
+    t.servers.scripted = all.filter { tool => tool.exposure != serum.mcp.Exposure.Direct && scripts_may_call(t.selection, tool.name) }
+    if t.servers.scripted.is_empty() && !t.servers.plan.servers.any({ server => needs_scripts(server) }) || t.writes_scripts() {
+        return
+    }
+    if t.servers.auto_codemode && t.known_tools.filter({ tool => tool.name == CODEMODE }).get_cloned(0) is .Some(codemode) {
+        t.tools.push(codemode)
+        return
+    }
+    let why = if t.servers.auto_codemode { "" } else { " (autoEnableCodemode is false)" }
+    let trouble = "MCP tools are only reachable from the codemode tool, but it isn't on$why; they can't be called"
+    if !t.servers.told.contains(trouble) {
+        t.servers.told.push(trouble.clone())
+        Show.show(TalkEvent.Trouble { message: trouble })
+    }
+}
+
+/// Whether the model has the `codemode` tool.
+fn Talk.writes_scripts(t: Talk) -> bool {
+    t.tools.any { tool => tool.name == CODEMODE }
+}
+
+/// The server tools that only a script can call now. None when the model can't write one.
+fn Talk.script_tools(t: Talk) -> Vec<serum.mcp.ServedTool> {
+    if t.writes_scripts() { t.servers.scripted.clone() } else { [] }
 }
 
 /// Says goodbye to the servers. Ctrl+C makes it short.
@@ -137,7 +161,7 @@ fn server_troubles(states: Vec<serum.mcp.ServerState>, tools: Vec<serum.mcp.Serv
         }
         let odd = tools.filter({ tool => tool.server == name && tool.is_demoted }).map { tool => tool.tool.clone() }
         if !odd.is_empty() {
-            lines.push("MCP server $name: the model can't use ${std.text.join(odd, ", ")}, because providers refuse the names of the arguments")
+            lines.push("MCP server $name: only scripts can call ${std.text.join(odd, ", ")}, because providers refuse the names of the arguments")
         }
     }
     lines

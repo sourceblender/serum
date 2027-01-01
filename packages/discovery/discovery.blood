@@ -1,0 +1,677 @@
+/// What the model is told of tools up front, and the answers of `api()`, `searchTools()`, `describeTool()` and
+/// `describeNamespace()` (pi `packages/codemode/src/discovery.ts`).
+/// Adapted from pi-blood at `29ad5c4`.
+namespace serum.discovery
+
+/// Tools and namespaces a script can look up. An empty schema is unknown.
+pub struct Tool { name: str, about: str = "", input: str = "", output: str = "", space: str = "" }
+
+/// `pending`: its tools may still arrive.
+pub struct Space { name: str, about: str = "", instructions: str = "", aliases: Vec<str> = [], pending: bool = false }
+
+/// What lookups answer from.
+pub struct Catalog { tools: Vec<Tool> = [], spaces: Vec<Space> = [] }
+
+const PENDING_NOTE: str = "connecting: its tools are not listed yet; a call to one by name waits for it";
+const CHARS_PER_TOKEN: u64 = 4;
+/// Characters of the namespace lines together. Names are always listed; descriptions shrink to fit.
+const SPACE_LINES: u64 = 4096;
+/// A namespace whose signatures are longer than this is shown as an index of its tool names.
+const SPACE_BUDGET: u64 = 6000;
+const INSTRUCTIONS_CHARS: u64 = 400;
+/// A search hit's description up to this many characters is shown whole.
+const HIT_CHARS: u64 = 600;
+const NOTE_CHARS: u64 = 120;
+/// Levels of an output type a summary shows before `{…}`.
+const OUTLINE: u64 = 2;
+/// Search results after this many are one line each.
+const FULL_HITS: u64 = 2;
+const API_LIMIT: u64 = 6;
+const SEARCH_LIMIT: u64 = 8;
+const MAX_NAME_MATCHES: u64 = 5;
+
+/// The first `n` characters.
+fn take(s: str, n: u64) -> str {
+    let seen: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) < 0x80 || s.byte(i) >= 0xC0 {
+            if seen == n { return s[0..i].clone() }
+            seen += 1
+        }
+    }
+    s.clone()
+}
+
+/// Runs of white space become one space.
+pub fn squeeze(s: str) -> str {
+    let out: Vec<str> = []
+    for w in std.text.replace(std.text.replace(std.text.replace(s, "\n", " "), "\t", " "), "\r", " ").split(" ") {
+        if !w.is_empty() { out.push(w.clone()) }
+    }
+    std.text.join(out, " ")
+}
+
+fn tools_of(cat: Catalog, space: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..cat.tools.len() { if cat.tools[i].space == space { out.push(i) } }
+    out
+}
+
+fn connecting(cat: Catalog, i: u64) -> bool { cat.spaces[i].pending && tools_of(cat, cat.spaces[i].name).len() == 0 }
+
+/// A name as models write it: `.` and `/` as `__`, lowercase, without a leading `mcp__`.
+fn loose(name: str) -> str {
+    let low = std.text.lower(ident(std.text.replace(std.text.replace(name.trim(), ".", "__"), "/", "__")))
+    if low.starts_with("mcp__") { low[5..].clone() } else { low }
+}
+
+fn spaces_named(cat: Catalog, name: str) -> Vec<u64> {
+    let want = loose(name)
+    let out: Vec<u64> = []
+    for i in 0..cat.spaces.len() {
+        let s = cat.spaces[i]
+        if loose(s.name) == want || s.aliases.find_index({ a => loose(a) == want }).is_some() { out.push(i) }
+    }
+    out
+}
+
+/// The tools a name may mean: by its full name, else with its namespace in front, else by the end of its name.
+fn tools_named(cat: Catalog, name: str) -> Vec<u64> {
+    let want = loose(name)
+    let out: Vec<u64> = []
+    for i in 0..cat.tools.len() { if loose(cat.tools[i].name) == want { out.push(i) } }
+    if out.len() > 0 { return out }
+    for i in 0..cat.tools.len() {
+        let t = cat.tools[i]
+        if !t.space.is_empty() && want == "${loose(t.space)}__${loose(t.name)}" { out.push(i) }
+    }
+    if out.len() > 0 { return out }
+    for i in 0..cat.tools.len() {
+        if loose(cat.tools[i].name).ends_with("__$want") && out.len() < MAX_NAME_MATCHES { out.push(i) }
+    }
+    out
+}
+
+/// The best matches for `query`, best first. Within namespaces (`within`), their own text is left out.
+pub fn search(cat: Catalog, query: str, limit: u64, within: Vec<str>, narrowed: bool) -> Vec<u64> {
+    let pool: Vec<u64> = []
+    for i in 0..cat.tools.len() { if !narrowed || within.contains(cat.tools[i].space) { pool.push(i) } }
+    let documents: Vec<Document> = []
+    for i in pool {
+        let t = cat.tools[i]
+        let space = ""
+        if !narrowed && !t.space.is_empty() {
+            if cat.spaces.find_index({ s => s.name == t.space }) is .Some(k) {
+                let s = cat.spaces[k]
+                space = "${s.name} ${s.about} ${s.instructions}"
+            }
+        }
+        documents.push(Document { name: t.name.clone(), text: search_text(t.about, t.input), space })
+    }
+    let out: Vec<u64> = []
+    for i in rank(query, documents, limit) { out.push(pool[i]) }
+    out
+}
+
+// ---- types of one answer ----
+
+/// `root` is the document its references point into; empty when it has none.
+struct Named { title: str, schema: str, root: str, notes: u64, text: str }
+
+/// Notes: 0 none, 1 short, 2 whole.
+struct Render { root: std.json.Value, notes: u64, depth: u64, resolving: Vec<str> = [], expansions: u64 = 0 }
+
+/// A titled object nested in a schema is declared once per answer and named where it is used.
+struct Types { named: Vec<Named> = [] }
+
+fn Types.fork(t: Types) -> Types {
+    let out = Types {}
+    for n in t.named { out.named.push(Named { title: n.title.clone(), schema: n.schema.clone(), root: n.root.clone(), notes: n.notes, text: n.text.clone() }) }
+    out
+}
+
+fn Types.declarations(t: Types) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in t.named { out.push("type ${n.title} = ${n.text};") }
+    out
+}
+
+fn Types.render(mut t: Types, schema: str, full: bool, input: bool) -> str {
+    if schema.is_empty() { return "unknown" }
+    let root = std.json.Value.parse(schema) ?? return "unknown"
+    let notes: u64 = if input { if full { 2 } else { 1 } } else if full { 2 } else { 0 }
+    let r = Render { root: root.clone(), notes, depth: if !input && !full { OUTLINE } else { 1000000 } }
+    t.one(root, 0, mut r)
+}
+
+fn Types.one(mut t: Types, schema: std.json.Value, depth: u64, mut r: Render) -> str {
+    if schema.as_bool() is .Some(b) { return if b { "unknown" } else { "never" } }
+    if !schema.is_object() || depth > 40 { return "unknown" }
+    if str_at(schema, "$$ref") is .Some(ref) {
+        if r.resolving.contains(ref) || r.expansions >= 32 { return "unknown" }
+        let target = resolve_ref(ref, r.root) ?? return "unknown"
+        r.expansions += 1
+        r.resolving.push(ref.clone())
+        let result = t.one(target, depth, mut r)
+        let _ = try r.resolving.pop()
+        return result
+    }
+    if has(schema, "const") { return member(schema, "const").encode() }
+    if member(schema, "enum").is_array() {
+        let all: Vec<str> = []
+        for v in elements(schema, "enum") { all.push(v.encode()) }
+        return union(all)
+    }
+    let keywords: Vec<str> = ["anyOf", "oneOf"]
+    for keyword in keywords {
+        if !member(schema, keyword).is_array() { continue }
+        let all: Vec<str> = []
+        for v in elements(schema, keyword) { all.push(t.one(v, depth, mut r)) }
+        return union(all)
+    }
+    if member(schema, "allOf").is_array() {
+        let all: Vec<str> = []
+        for v in elements(schema, "allOf") { all.push(t.one(v, depth, mut r)) }
+        return intersection(all)
+    }
+    if member(schema, "type").is_array() {
+        let all: Vec<str> = []
+        for k in elements(schema, "type") {
+            if k.as_str() is .Some(name) { all.push(t.kind(schema, name, depth, mut r)) } else { all.push("unknown") }
+        }
+        return union(all)
+    }
+    if has(schema, "type") {
+        let name = str_at(schema, "type") ?? return "unknown"
+        return t.kind(schema, name, depth, mut r)
+    }
+    if member(schema, "properties").is_object() || has(schema, "additionalProperties") {
+        return t.object(schema, depth, mut r)
+    }
+    if has(schema, "items") { return t.kind(schema, "array", depth, mut r) }
+    "unknown"
+}
+
+fn Types.kind(mut t: Types, schema: std.json.Value, name: str, depth: u64, mut r: Render) -> str {
+    if name == "string" { return "string" }
+    if name == "number" || name == "integer" { return "number" }
+    if name == "boolean" { return "boolean" }
+    if name == "null" { return "null" }
+    if name == "object" { return t.object(schema, depth, mut r) }
+    if name != "array" { return "unknown" }
+    let items = member(schema, "items")
+    let item: str = if has(schema, "items") && !items.is_array() { t.one(items, depth, mut r) } else { "unknown" }
+    if compound(item) { "($item)[]" } else { "$item[]" }
+}
+
+/// Whether a type is a union or intersection outside brackets and string literals.
+fn compound(kind: str) -> bool {
+    let depth: i64 = 0
+    let i: u64 = 0
+    while i < kind.len() {
+        let c = kind.byte(i)
+        if c == '"' {
+            i += 1
+            while i < kind.len() && kind.byte(i) != '"' {
+                if kind.byte(i) == '\\' { i += 1 }
+                i += 1
+            }
+        } else if c == '{' || c == '(' || c == '[' || c == '<' {
+            depth += 1
+        } else if c == '}' || c == ')' || c == ']' || c == '>' {
+            depth -= 1
+        } else if depth == 0 && (c == '|' || c == '&') {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Text that cannot end the comment it is put in.
+fn safe(text: str) -> str { std.text.replace(text, "*/", "*\\/") }
+
+fn note(property: std.json.Value, notes: u64) -> str {
+    if notes == 0 { return "" }
+    let text = squeeze(str_at(property, "description") ?? return "")
+    if text.ends_with(".") { text = text[0..text.len() - 1].clone() }
+    if text.is_empty() { return "" }
+    if notes == 1 && chars(text) > NOTE_CHARS { text = "${take(text, NOTE_CHARS - 1).trim_end()}…" }
+    " /* ${safe(text)} */"
+}
+
+fn Types.object(mut t: Types, schema: std.json.Value, depth: u64, mut r: Render) -> str {
+    let properties = entries(schema, "properties")
+    if properties.keys.len() == 0 {
+        let additional = member(schema, "additionalProperties")
+        if additional.is_object() { return "Record<string, ${t.one(additional, depth + 1, mut r)}>" }
+        let open = additional.as_bool() is .Some(true)
+        return if member(schema, "properties").is_object() && !open { "{}" } else { "object" }
+    }
+    if depth >= r.depth { return "{…}" }
+    let title = ""
+    if depth > 0 && r.depth == 1000000 {
+        if str_at(schema, "title") is .Some(name) && !name.is_empty() && ident(name) == name { title = name.clone() }
+    }
+    let source: str = if title.is_empty() { "" } else { schema.encode() }
+    let root: str = if source.contains("\"$$ref\"") { r.root.encode() } else { "" }
+    let known = t.named.find_index({ n => n.title == title })
+    if known is .Some(i) && t.named[i].schema == source && t.named[i].root == root && t.named[i].notes == r.notes { return title }
+    let required = strings(schema, "required")
+    let members: Vec<str> = []
+    for i in 0..properties.keys.len() {
+        let name = properties.keys[i]
+        let key: str = if ident(name) == name && !name.is_empty() { name.clone() } else { quoted(name) }
+        let optional = if required.contains(name) { "" } else { "?" }
+        let kind = t.one(properties.values[i], depth + 1, mut r)
+        members.push("$key$optional: $kind${note(properties.values[i], r.notes)}")
+    }
+    let text = "{ ${std.text.join(members, "; ")} }"
+    if title.is_empty() || known.is_some() { return text }
+    let made = Named { title: title.clone(), schema: source, root, notes: r.notes, text }
+    // A type that holds itself was declared while its members were drawn: the whole one takes that place.
+    if t.named.find_index({ n => n.title == title }) is .Some(i) { t.named[i] = made } else { t.named.push(made) }
+    title
+}
+
+// ---- api() ----
+
+/// `detail`: 0 summary, 1 search hit, 2 full.
+fn signature(tool: Tool, detail: u64, mut types: Types) -> str {
+    let about = tool.about.trim().clone()
+    let first = first_sentence(about)
+    let whole = detail == 2 || (detail == 1 && chars(about) <= HIT_CHARS)
+    let lines: Vec<str> = []
+    if whole {
+        for l in std.text.replace(about, "\r\n", "\n").split("\n") { lines.push(l.clone()) }
+    } else {
+        lines.push(if first.len() < about.len() { "$first …" } else { first })
+    }
+    let input = types.render(tool.input, detail == 2, true)
+    let output = types.render(tool.output, detail == 2, false)
+    let out: Vec<str> = []
+    for l in lines { if !l.trim().is_empty() { out.push("// ${safe(l)}") } }
+    out.push("tools.${ident(tool.name)}(args: $input): Promise<$output>;")
+    std.text.join(out, "\n")
+}
+
+/// Up to the first period followed by white space, or the first line.
+fn first_sentence(text: str) -> str {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\n' { break }
+        if c == '.' {
+            let next: u8 = if i + 1 < text.len() { text.byte(i + 1) } else { ' ' }
+            if next == ' ' || next == '\n' || next == '\t' || next == '\r' { i += 1; break }
+        }
+        i += 1
+    }
+    text[0..i].trim().clone()
+}
+
+/// A search hit past the first few: `name(a, b?) — summary`.
+fn brief(tool: Tool) -> str {
+    let schema = std.json.Value.parse(tool.input) ?? std.json.Value.Null
+    let required = strings(schema, "required")
+    let params: Vec<str> = []
+    for name in entries(schema, "properties").keys { params.push(if required.contains(name) { name.clone() } else { "$name?" }) }
+    "${ident(tool.name)}(${std.text.join(params, ", ")}) — ${first_sentence(tool.about.trim())}"
+}
+
+struct Answer { blocks: Vec<str> = [], headers: Vec<str> = [], types: Types = Types {} }
+
+/// `// <namespace>` and its instructions, the first time the answer mentions it.
+fn Answer.header(mut a: Answer, cat: Catalog, name: str) -> str {
+    if name.is_empty() || a.headers.contains(name) { return "" }
+    a.headers.push(name.clone())
+    let found = cat.spaces.find_index({ s => s.name == name })
+    let title = "// $name"
+    if found is .Some(i) && connecting(cat, i) { title = "// $name ($PENDING_NOTE)" }
+    let text: str = if found is .Some(i) { squeeze(cat.spaces[i].instructions) } else { "" }
+    if text.is_empty() { return title }
+    if chars(text) > INSTRUCTIONS_CHARS { return "$title (instructions: describeNamespace(\"$name\"))" }
+    "$title\n// ${safe(text)}"
+}
+
+fn joined(move parts: Vec<str>) -> str {
+    let kept: Vec<str> = []
+    for p in parts { if !p.is_empty() { kept.push(p.clone()) } }
+    std.text.join(kept, "\n")
+}
+
+/// Adds the namespace's tools at `detail` when they fit the budget; whether they did.
+fn Answer.fitting(mut a: Answer, cat: Catalog, space: str, detail: u64) -> bool {
+    let types = a.types.fork()
+    let shown = a.headers.contains(space)
+    let tools: Vec<str> = []
+    for i in tools_of(cat, space) { tools.push(signature(cat.tools[i], detail, mut types)) }
+    let parts: Vec<str> = [a.header(cat, space)]
+    for t in move tools { parts.push(t) }
+    let text = joined(parts)
+    if chars(text) > SPACE_BUDGET {
+        if !shown { a.headers.retain({ h => h != space }) }
+        return false
+    }
+    a.types = types
+    a.blocks.push(text)
+    true
+}
+
+/// Whole documentation when it fits, else signatures, else an index of the tool names.
+fn Answer.view(mut a: Answer, cat: Catalog, space: str) {
+    if a.fitting(cat, space, 2) || a.fitting(cat, space, 0) { return }
+    let tools = tools_of(cat, space)
+    let header = a.header(cat, space)
+    let prefix = "${space}__"
+    let names: Vec<str> = []
+    let all = true
+    for i in tools {
+        let name = cat.tools[i].name
+        if name.starts_with(prefix) { names.push(name[prefix.len()..].clone()) } else { names.push(name.clone()); all = false }
+    }
+    let called = if all { ", called as tools.${ident(prefix)}<name>(args)" } else { "" }
+    let examples: Vec<str> = []
+    for n in names { if examples.len() < 2 { examples.push(quoted(n)) } }
+    let parts: Vec<str> = [
+        header,
+        "// ${tools.len()} tools$called. Signatures, several names at once: api(${std.text.join(examples, ", ")}); search: api({ query: \"what you want to do\", namespace: \"$space\" }).",
+        std.text.join(names, ", "),
+    ]
+    a.blocks.push(joined(parts))
+}
+
+/// Tools asked for by name, with their whole documentation.
+fn Answer.tools(mut a: Answer, cat: Catalog, found: Vec<u64>) {
+    let parts: Vec<str> = []
+    for i in found {
+        let header = a.header(cat, cat.tools[i].space)
+        let types = a.types.fork()
+        let shown = signature(cat.tools[i], 2, mut types)
+        a.types = types
+        let pair: Vec<str> = [header, shown]
+        parts.push(joined(pair))
+    }
+    a.blocks.push(std.text.join(parts, "\n"))
+}
+
+/// The connecting namespaces a search could not search.
+fn Answer.unsearched(mut a: Answer, cat: Catalog, within: Vec<u64>, narrowed: bool) {
+    let names: Vec<str> = []
+    for i in 0..cat.spaces.len() {
+        if (!narrowed || within.contains(i)) && connecting(cat, i) { names.push(cat.spaces[i].name.clone()) }
+    }
+    if names.len() == 0 { return }
+    a.blocks.push("// not searched, still connecting: ${std.text.join(names, ", ")}; look again in a later script, or call a tool by name")
+}
+
+fn space_names(cat: Catalog, which: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in which { out.push(cat.spaces[i].name.clone()) }
+    out
+}
+
+/// The first few matches as signatures, the rest one line each. Namespaces small enough are shown whole instead.
+fn Answer.search(mut a: Answer, cat: Catalog, query: str, space: str, limit: u64) {
+    let narrowed = !space.is_empty()
+    let within: Vec<u64> = if narrowed { spaces_named(cat, space) } else { [] }
+    if within.len() > 0 {
+        let trial = Answer {}
+        if within.find_index({ i => !trial.fitting(cat, cat.spaces[i].name, 2) }) is .None {
+            for i in within { let _ = a.fitting(cat, cat.spaces[i].name, 2) }
+            return
+        }
+    }
+    let where_text = if narrowed { " in $space" } else { "" }
+    let nowhere = narrowed && within.len() == 0
+    let found: Vec<u64> = if nowhere || query.is_empty() { [] } else { search(cat, query, limit, space_names(cat, within), narrowed) }
+    if found.len() == 0 {
+        a.blocks.push(if nowhere { "// no namespace named \"$space\"" } else { "// nothing matches \"$query\"$where_text" })
+        if !nowhere { a.unsearched(cat, within, narrowed) }
+        return
+    }
+    let lines: Vec<str> = ["// best matches for \"$query\"$where_text"]
+    for n in 0..found.len() {
+        let tool = cat.tools[found[n]]
+        if n >= FULL_HITS { lines.push(brief(tool)); continue }
+        let header = a.header(cat, tool.space)
+        if !header.is_empty() { lines.push(header) }
+        let types = a.types.fork()
+        lines.push(signature(tool, 1, mut types))
+        a.types = types
+    }
+    if found.len() > FULL_HITS { lines.push("// full signatures: api(\"<name>\")") }
+    a.blocks.push(std.text.join(lines, "\n"))
+    a.unsearched(cat, within, narrowed)
+}
+
+/// `args.flat()` of the script.
+fn flat(args: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..args.len() {
+        let a = item(args, i)
+        if a.is_array() { for j in 0..a.len() { out.push(item(a, j)) } } else { out.push(a) }
+    }
+    out
+}
+
+fn shown_value(v: std.json.Value) -> str { if v.as_str() is .Some(s) { s.clone() } else { v.encode() } }
+
+/// `api(...)`: each argument is a namespace, a tool, `{ query, namespace?, limit? }`, `{ namespace }`, or words to search.
+pub fn api(cat: Catalog, args: std.json.Value) -> str {
+    let a = Answer {}
+    for arg in flat(args) {
+        if arg.is_object() {
+            let query: str = (str_at(arg, "query") ?? "").trim().clone()
+            let space = str_at(arg, "namespace") ?? ""
+            let limit = API_LIMIT
+            if num_at(arg, "limit") is .Some(n) && n > 0.0 { limit = if n.trunc() == n { n.to_u64() } else { n.to_u64() + 1 } }
+            if !query.is_empty() {
+                a.search(cat, query, space, limit)
+            } else if str_at(arg, "namespace") is .Some(_) {
+                let found = spaces_named(cat, space)
+                if found.len() == 0 { a.blocks.push("// no namespace named \"$space\"") }
+                for i in found { a.view(cat, cat.spaces[i].name) }
+            } else {
+                a.blocks.push("// api() takes tool and namespace names, { query, namespace?, limit? } and { namespace }")
+            }
+            continue
+        }
+        let name = shown_value(arg)
+        let spaces = spaces_named(cat, name)
+        if spaces.len() > 0 {
+            for i in spaces { a.view(cat, cat.spaces[i].name) }
+            continue
+        }
+        let tools = tools_named(cat, name)
+        if tools.len() > 0 {
+            a.tools(cat, tools)
+        } else {
+            a.blocks.push("// no namespace or tool named \"$name\"; searching instead")
+            a.search(cat, name, "", API_LIMIT)
+        }
+    }
+    let out = a.types.declarations()
+    for b in a.blocks { out.push(b.clone()) }
+    std.text.join(out, "\n\n")
+}
+
+/// `value` is the JSON the script gets ("" for `undefined`); `error` is what it throws instead.
+pub struct Reply { value: str = "", error: str = "" }
+
+fn thrown(message: str) -> Reply { Reply { error: message.clone() } }
+
+/// Answers a discovery global. `args` is the script's argument list.
+pub fn answer(cat: Catalog, global: str, args: std.json.Value) -> Reply {
+    let first = item(args, 0)
+    if global == "api" { return Reply { value: quoted(api(cat, args)) } }
+    if global == "searchTools" {
+        let query = first.as_str() ?? return thrown("searchTools() expects a query string")
+        let options = item(args, 1)
+        let limit = SEARCH_LIMIT
+        if has(options, "limit") && !member(options, "limit").is_null() {
+            let n = num_at(options, "limit") ?? return thrown("searchTools() limit must be a positive integer")
+            if n <= 0.0 || n.trunc() != n { return thrown("searchTools() limit must be a positive integer") }
+            limit = n.to_u64()
+        }
+        let space = member(options, "namespace")
+        if !space.is_null() && !space.is_str() { return thrown("searchTools() namespace must be a string") }
+        let name: str = if space.as_str() is .Some(s) { s.clone() } else { "" }
+        let narrowed = !name.is_empty()
+        let within: Vec<str> = if narrowed { space_names(cat, spaces_named(cat, name)) } else { [] }
+        let out: Vec<str> = []
+        for i in search(cat, query, limit, within, narrowed) {
+            let t = cat.tools[i]
+            out.push("{\"name\":${quoted(ident(t.name))},\"description\":${quoted(sample(t))}}")
+        }
+        return Reply { value: "[${std.text.join(out, ",")}]" }
+    }
+    if global == "describeTool" {
+        let name = first.as_str() ?? return thrown("describeTool() expects a tool name")
+        for t in cat.tools {
+            if t.name == name || ident(t.name) == name { return Reply { value: quoted(sample(t)) } }
+        }
+        return Reply {}
+    }
+    let name = first.as_str() ?? return thrown("describeNamespace() expects a namespace name")
+    let id = ident(name)
+    for s in cat.spaces {
+        if !(s.name == name || ident(s.name) == id || s.aliases.find_index({ a => a == name || ident(a) == id }).is_some()) { continue }
+        let out = "{\"name\":${quoted(s.name)}"
+        if !s.about.is_empty() { out.push(",\"description\":${quoted(s.about)}") }
+        if !s.instructions.is_empty() { out.push(",\"instructions\":${quoted(s.instructions)}") }
+        let tools: Vec<str> = []
+        for i in tools_of(cat, s.name) { tools.push(quoted(ident(cat.tools[i].name))) }
+        return Reply { value: "$out,\"tools\":[${std.text.join(tools, ",")}]}" }
+    }
+    Reply {}
+}
+
+/// The namespaces a lookup names, so a host can wait for pending ones before it answers.
+pub fn named_spaces(cat: Catalog, global: str, args: std.json.Value) -> Vec<str> {
+    let wanted: Vec<str> = []
+    let take_name = item(args, 0)
+    if global == "api" {
+        for a in flat(args) {
+            if a.is_object() { if str_at(a, "namespace") is .Some(s) { wanted.push(s.clone()) } }
+            else if a.as_str() is .Some(s) { wanted.push(s.clone()) }
+        }
+    } else if global == "searchTools" {
+        if str_at(item(args, 1), "namespace") is .Some(s) { wanted.push(s.clone()) }
+    } else if take_name.as_str() is .Some(s) {
+        wanted.push(s.clone())
+    }
+    let out: Vec<str> = []
+    for name in wanted {
+        let want = loose(name)
+        for s in cat.spaces {
+            let fits = loose(s.name) == want || want.starts_with("${loose(s.name)}__") ||
+                s.aliases.find_index({ a => loose(a) == want || want.starts_with("${loose(a)}__") }).is_some()
+            if fits && !out.contains(s.name) { out.push(s.name.clone()) }
+        }
+    }
+    out
+}
+
+// ---- the `codemode` prompt section ----
+
+struct Entry { name: str, text: str, cost: u64 }
+
+/// The names of the tools outside a namespace, then the namespaces. Declarations follow as far as `budget`
+/// (estimated tokens) allows, and always for `inline`. "" for an empty catalog.
+pub fn section(cat: Catalog, budget: u64, inline: Vec<str>) -> str {
+    if cat.tools.len() == 0 && cat.spaces.len() == 0 { return "" }
+    let order: Vec<u64> = []
+    for i in 0..cat.spaces.len() { order.push(i) }
+    order.sort_by({ (a: u64, b: u64) -> Ordering => std.text.lower(cat.spaces[a].name).cmp(std.text.lower(cat.spaces[b].name)) })
+    // Group 0 holds the tools outside a namespace, group n+1 the n-th namespace.
+    let entries: Vec<Entry> = []
+    let groups: Vec<Vec<u64>> = []
+    for _ in 0..order.len() + 1 { let g: Vec<u64> = []; groups.push(g) }
+    for tool in cat.tools {
+        let id = ident(tool.name)
+        let heading = if id == tool.name { "### `$id`" } else { "### `$id` (`${tool.name}`)" }
+        let text = "$heading\n${sample(tool).trim()}"
+        let cost = (chars(text) + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN
+        let group: u64 = 0
+        if !tool.space.is_empty() && order.find_index({ i => cat.spaces[i].name == tool.space }) is .Some(n) { group = n + 1 }
+        groups[group].push(entries.len())
+        entries.push(Entry { name: tool.name.clone(), text, cost })
+    }
+    let shown = choose(entries, groups, budget, inline)
+    let lines: Vec<str> = []
+    let unlisted: Vec<str> = []
+    for i in groups[0] {
+        if shown.contains(entries[i].name) { lines.push("\n${entries[i].text}\n") }
+        else { unlisted.push(ident(entries[i].name)) }
+    }
+    if unlisted.len() > 0 { lines.push("Tools scripts can call: ${std.text.join(unlisted, ", ")}") }
+    if order.len() > 0 {
+        lines.push("Namespaces of tools scripts can call; a namespace is not a tool, api(\"<namespace>\") shows its tools:")
+    }
+    let heads: Vec<str> = []
+    let used: u64 = 0
+    for n in 0..order.len() {
+        let s = cat.spaces[order[n]]
+        let head: str = if s.pending && groups[n + 1].len() == 0 { "${s.name} ($PENDING_NOTE)" } else { s.name.clone() }
+        // Each description also takes a ": " separator.
+        used += chars(head) + 3
+        heads.push(head)
+    }
+    let count: u64 = if order.len() > 0 { order.len() } else { 1 }
+    let per = if SPACE_LINES > used { (SPACE_LINES - used) / count } else { 0 }
+    let per = if per > 2 { per - 2 } else { 0 }
+    for n in 0..order.len() {
+        let whole = squeeze(cat.spaces[order[n]].about)
+        let summary: str = if chars(whole) <= per { whole } else if per > 1 { "${take(whole, per - 1).trim_end()}…" } else { "" }
+        lines.push("- ${heads[n]}${if summary.is_empty() { "" } else { ": $summary" }}")
+        for i in groups[n + 1] { if shown.contains(entries[i].name) { lines.push("\n${entries[i].text}\n") } }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Round-robin over the groups, each placing its cheapest tool that is left, until none fits.
+fn choose(entries: Vec<Entry>, groups: Vec<Vec<u64>>, budget: u64, inline: Vec<str>) -> Vec<str> {
+    let shown = inline.clone()
+    let queues: Vec<Vec<u64>> = []
+    for g in groups {
+        let queue: Vec<u64> = []
+        for i in g { if !inline.contains(entries[i].name) { queue.push(i) } }
+        queue.sort_by({ (a: u64, b: u64) -> Ordering => entries[a].cost.cmp(entries[b].cost) })
+        queues.push(queue)
+    }
+    let left = budget
+    let next: Vec<u64> = []
+    let done: Vec<bool> = []
+    for _ in queues { next.push(0); done.push(false) }
+    loop {
+        let any = false
+        for q in 0..queues.len() {
+            if done[q] || next[q] >= queues[q].len() { continue }
+            let entry = queues[q][next[q]]
+            if entries[entry].cost > left { done[q] = true; continue }
+            left -= entries[entry].cost
+            shown.push(entries[entry].name.clone())
+            next[q] += 1
+            any = true
+        }
+        if !any { break }
+    }
+    shown
+}
+
+/// What the offered tools resolve to in scripts, for those that do not resolve to their text. "" when all do.
+pub fn offered_line(tools: Vec<Tool>) -> str {
+    let shapes: Vec<str> = []
+    let calls: Vec<str> = []
+    for t in tools {
+        let shape = describe_output(t.name, t.output) ?? continue
+        let call = "`tools.${ident(t.name)}()`"
+        if shapes.find_index({ s => s == shape }) is .Some(i) { calls[i] = "${calls[i]}, $call" }
+        else { shapes.push(shape.clone()); calls.push(call) }
+    }
+    if shapes.len() == 0 { return "" }
+    let out: Vec<str> = []
+    for i in 0..shapes.len() { out.push("${calls[i]} to ${shapes[i]}") }
+    "In scripts, the tools you are offered resolve to text, except: ${std.text.join(out, "; ")}."
+}

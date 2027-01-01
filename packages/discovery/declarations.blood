@@ -1,0 +1,384 @@
+/// JSON Schemas as TypeScript, and the names scripts call tools by (pi `packages/codemode/src/{declarations,names}.ts`).
+/// Adapted from pi-blood at `29ad5c4`.
+namespace serum.discovery
+
+/// Largest rendered input type, in characters, before it becomes `unknown`.
+pub const INPUT_CHARS: u64 = 16000;
+/// Local `$ref` expansions per rendered schema.
+const EXPANSIONS: u64 = 32;
+/// Longest property tag; longer ones are left out.
+const TAG_CHARS: u64 = 80;
+
+/// The identifier a script uses for a tool.
+pub fn ident(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        // One `_` for each character, not for each byte.
+        if c >= 0x80 && c < 0xC0 { continue }
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+        out.push_byte(if letter || (out.len() > 0 && c >= '0' && c <= '9') { c } else { '_' })
+    }
+    if out.len() == 0 { return "_" }
+    std.text.from_utf8_lossy(out)
+}
+
+fn identifier(name: str) -> bool { !name.is_empty() && ident(name) == name }
+
+/// The subschema a local `$ref` names in `root`; none for remote references and ones that name nothing.
+pub fn resolve_ref(ref: str, root: std.json.Value) -> Option<std.json.Value> {
+    if ref != "#" && !ref.starts_with("#/") { return .None }
+    let current = root.clone()
+    let rest: str = if ref.len() > 2 { ref[2..].clone() } else { "" }
+    for segment in rest.split("/") {
+        if segment.is_empty() { continue }
+        let decoded = decode_uri(segment) ?? return .None
+        let key = std.text.replace(std.text.replace(decoded, "~1", "/"), "~0", "~")
+        if !current.is_object() || !has(current, key) { return .None }
+        current = member(current, key)
+    }
+    if current.is_bool() || current.is_object() { return .Some(current) }
+    .None
+}
+
+/// `decodeURIComponent`: none when an escape is broken or the bytes are not UTF-8.
+fn decode_uri(s: str) -> Option<str> {
+    if !s.contains("%") { return .Some(s.clone()) }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '%' { out.push_byte(s.byte(i)); i += 1; continue }
+        if i + 2 >= s.len() { return .None }
+        let hi = hex(s.byte(i + 1))
+        let lo = hex(s.byte(i + 2))
+        if hi > 15 || lo > 15 { return .None }
+        out.push_byte(hi * 16 + lo)
+        i += 3
+    }
+    if (try out.to_str()) is .Ok(text) { return .Some(text.clone()) }
+    .None
+}
+
+/// Unique members joined with `|`; `unknown` swallows the rest.
+pub fn union(types: Vec<str>) -> str {
+    let unique: Vec<str> = []
+    for t in types { if !unique.contains(t) { unique.push(t.clone()) } }
+    if unique.contains("unknown") { return "unknown" }
+    if unique.len() == 0 { return "never" }
+    std.text.join(unique, " | ")
+}
+
+pub fn intersection(parts: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for p in parts {
+        if p == "unknown" { continue }
+        out.push(if p.contains(" | ") { "($p)" } else { p.clone() })
+    }
+    if out.len() == 0 { return "unknown" }
+    std.text.join(out, " & ")
+}
+
+struct Context { root: std.json.Value, resolving: Vec<str> = [], expansions: u64 = 0, tags: bool }
+
+/// A JSON Schema as a type. Over `max` characters (0: no limit) it loses its constraint tags, then becomes `unknown`.
+pub fn schema_type(schema: std.json.Value, max: u64) -> str {
+    let tagged = render(schema, true)
+    if max == 0 || chars(tagged) <= max { return tagged }
+    let plain = render(schema, false)
+    if chars(plain) <= max { plain } else { "unknown" }
+}
+
+fn render(schema: std.json.Value, tags: bool) -> str {
+    let cx = Context { root: schema.clone(), tags }
+    to_type(schema, mut cx)
+}
+
+fn to_type(schema: std.json.Value, mut cx: Context) -> str {
+    if schema.as_bool() is .Some(b) { return if b { "unknown" } else { "never" } }
+    if !schema.is_object() { return "unknown" }
+    if str_at(schema, "$$ref") is .Some(ref) {
+        if cx.resolving.contains(ref) || cx.expansions >= EXPANSIONS { return "unknown" }
+        let target = resolve_ref(ref, cx.root) ?? return "unknown"
+        cx.expansions += 1
+        cx.resolving.push(ref.clone())
+        let result = to_type(target, mut cx)
+        let _ = try cx.resolving.pop()
+        return result
+    }
+    if has(schema, "const") { return member(schema, "const").encode() }
+    if member(schema, "enum").is_array() {
+        let all: Vec<str> = []
+        for v in elements(schema, "enum") { all.push(v.encode()) }
+        return union(all)
+    }
+    let keywords: Vec<str> = ["anyOf", "oneOf"]
+    for keyword in keywords {
+        if !member(schema, keyword).is_array() { continue }
+        let all: Vec<str> = []
+        for v in elements(schema, keyword) { all.push(to_type(v, mut cx)) }
+        return union(all)
+    }
+    if member(schema, "allOf").is_array() {
+        let all: Vec<str> = []
+        for v in elements(schema, "allOf") { all.push(to_type(v, mut cx)) }
+        return intersection(all)
+    }
+    if member(schema, "type").is_array() {
+        let all: Vec<str> = []
+        for t in elements(schema, "type") { all.push(typed(schema, .Some(t.clone()), mut cx)) }
+        return union(all)
+    }
+    let kind: Option<std.json.Value> = if has(schema, "type") { .Some(member(schema, "type")) } else { .None }
+    typed(schema, move kind, mut cx)
+}
+
+fn typed(schema: std.json.Value, move kind: Option<std.json.Value>, mut cx: Context) -> str {
+    let has_key = has(schema, "properties") || has(schema, "additionalProperties") || has(schema, "required")
+    let .Some(k) = kind else {
+        if has_key { return object_type(schema, mut cx) }
+        if has(schema, "items") || has(schema, "prefixItems") { return array_type(schema, mut cx) }
+        return "unknown"
+    }
+    let name = k.as_str() ?? return "unknown"
+    if name == "string" { return "string" }
+    if name == "number" || name == "integer" { return "number" }
+    if name == "boolean" { return "boolean" }
+    if name == "null" { return "null" }
+    if name == "array" { return array_type(schema, mut cx) }
+    if name == "object" { return object_type(schema, mut cx) }
+    "unknown"
+}
+
+fn array_type(schema: std.json.Value, mut cx: Context) -> str {
+    if has(schema, "items") && !member(schema, "items").is_array() {
+        return "Array<${to_type(member(schema, "items"), mut cx)}>"
+    }
+    let tuple = if member(schema, "prefixItems").is_array() {
+        elements(schema, "prefixItems")
+    } else {
+        elements(schema, "items")
+    }
+    if tuple.len() == 0 { return "unknown[]" }
+    let all: Vec<str> = []
+    for v in tuple { all.push(to_type(v, mut cx)) }
+    "[${std.text.join(all, ", ")}]"
+}
+
+fn property_key(name: str) -> str { if identifier(name) { name.clone() } else { quoted(name) } }
+
+/// Splits at every character that ends a `//` comment.
+fn comment_lines(text: str) -> Vec<str> {
+    let flat = std.text.replace(std.text.replace(std.text.replace(text, "\r", "\n"), "\u{2028}", "\n"), "\u{2029}", "\n")
+    let out: Vec<str> = []
+    for line in flat.split("\n") {
+        let t = line.trim()
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+fn escape_terminators(tag: str) -> str {
+    let out = std.text.replace(std.text.replace(tag, "\r", "\\u000d"), "\n", "\\u000a")
+    std.text.replace(std.text.replace(out, "\u{2028}", "\\u2028"), "\u{2029}", "\\u2029")
+}
+
+fn shown_number(x: f64) -> str { number(x).encode() }
+
+/// Constraints a type cannot express, as `@keyword value` tags.
+fn constraint_tags(schema: std.json.Value) -> str {
+    if !schema.is_object() { return "" }
+    // Optional fields such as Pydantic's `int | None` keep their constraints in the non-null branch.
+    let branches: Vec<std.json.Value> = [schema.clone()]
+    let keyword = if member(schema, "anyOf").is_array() { "anyOf" } else { "oneOf" }
+    let non_null: Vec<std.json.Value> = []
+    for v in elements(schema, keyword) {
+        if str_at(v, "type") is .Some(t) && t == "null" { continue }
+        non_null.push(v.clone())
+    }
+    if non_null.len() == 1 && non_null[0].is_object() { branches.push(non_null[0].clone()) }
+    let read: Vec<Members> = []
+    for b in branches {
+        let m = Members.of(b)
+        // Draft-04 and OpenAPI 3.0 make `minimum` exclusive with a boolean `exclusiveMinimum`.
+        let pairs: Vec<(str, str)> = [("minimum", "exclusiveMinimum"), ("maximum", "exclusiveMaximum")]
+        for (plain, strict) in pairs {
+            if member(b, strict).as_bool() is .Some(true) {
+                m.set(strict, member(b, plain))
+                m.set(plain, std.json.Value.Null)
+            }
+        }
+        read.push(m)
+    }
+    let tags: Vec<str> = []
+    let integer = false
+    for m in read {
+        if m.find("type") is .Some(i) {
+            let t = m.values[i]
+            if t.as_str() is .Some(s) && s == "integer" { integer = true }
+            if t.is_array() { for j in 0..t.len() { if item(t, j).as_str() is .Some(s) && s == "integer" { integer = true } } }
+        }
+    }
+    if integer { tags.push("@integer") }
+    let keywords: Vec<str> = ["minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum", "multipleOf", "minLength",
+        "maxLength", "pattern", "format", "minItems", "maxItems"]
+    for word in keywords {
+        let values: Vec<std.json.Value> = []
+        for m in read { if m.find(word) is .Some(i) { values.push(m.values[i].clone()) } }
+        let lower = word == "minimum" || word == "exclusiveMinimum" || word == "minLength" || word == "minItems"
+        let upper = word == "maximum" || word == "exclusiveMaximum" || word == "maxLength" || word == "maxItems"
+        if lower || upper {
+            // Bounds hold together, so only the strictest matters.
+            let best: Option<f64> = .None
+            for v in values {
+                if !v.is_number() { continue }
+                let x = v.as_f64() ?? continue
+                if best is .Some(b) && (if lower { x <= b } else { x >= b }) { continue }
+                best = .Some(x)
+            }
+            if best is .Some(x) { tags.push("@$word ${shown_number(x)}") }
+            continue
+        }
+        let seen: Vec<str> = []
+        for v in values {
+            let text: str = if v.as_str() is .Some(s) { s.clone() } else if v.is_number() { shown_number(v.as_f64() ?? 0.0) } else { continue }
+            if seen.contains(text) { continue }
+            seen.push(text.clone())
+            tags.push("@$word $text")
+        }
+    }
+    if read.find_index({ m => if m.find("uniqueItems") is .Some(i) { m.values[i].as_bool() is .Some(true) } else { false } }) is .Some(_) {
+        tags.push("@uniqueItems")
+    }
+    // Annotations come from the property itself.
+    if has(schema, "default") && !member(schema, "default").is_null() {
+        tags.push("@default ${member(schema, "default").encode()}")
+    }
+    if member(schema, "deprecated").as_bool() is .Some(true) { tags.push("@deprecated") }
+    let kept: Vec<str> = []
+    for t in tags { if chars(t) <= TAG_CHARS { kept.push(escape_terminators(t)) } }
+    std.text.join(kept, " ")
+}
+
+fn object_type(schema: std.json.Value, mut cx: Context) -> str {
+    let properties = entries(schema, "properties")
+    let required = strings(schema, "required")
+    let names = properties.keys.clone()
+    names.sort_by({ (a: str, b: str) -> Ordering => a.cmp(b) })
+    let members: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    for name in names {
+        let .Some(i) = properties.find(name) else { continue }
+        values.push(properties.values[i].clone())
+        let optional = if required.contains(name) { "" } else { "?" }
+        members.push("${property_key(name)}$optional: ${to_type(properties.values[i], mut cx)};")
+    }
+    if has(schema, "additionalProperties") {
+        let extra = member(schema, "additionalProperties")
+        if !(extra.as_bool() is .Some(false)) {
+            let t: str = if extra.as_bool() is .Some(true) { "unknown" } else { to_type(extra, mut cx) }
+            members.push("[key: string]: $t;")
+        }
+    } else if names.len() == 0 {
+        members.push("[key: string]: unknown;")
+    }
+    if members.len() == 0 { return "{}" }
+    let comments: Vec<Vec<str>> = []
+    let any = false
+    for v in values {
+        let lines: Vec<str> = if str_at(v, "description") is .Some(d) { comment_lines(d) } else { [] }
+        if cx.tags {
+            let tags = constraint_tags(v)
+            if !tags.is_empty() { lines.push(tags) }
+        }
+        if lines.len() > 0 { any = true }
+        comments.push(lines)
+    }
+    if !any { return "{ ${std.text.join(members, " ")} }" }
+    let out: Vec<str> = ["{"]
+    for i in 0..comments.len() {
+        for line in comments[i] { out.push("  // $line") }
+        out.push("  ${std.text.replace(members[i], "\n", "\n  ")}")
+    }
+    for i in names.len()..members.len() { out.push("  ${members[i]}") }
+    out.push("}")
+    std.text.join(out, "\n")
+}
+
+fn parsed(schema: str) -> std.json.Value { std.json.Value.parse(schema) ?? std.json.Value.Null }
+
+fn typed_or_unknown(schema: str, max: u64) -> str {
+    if schema.is_empty() { return "unknown" }
+    schema_type(parsed(schema), max)
+}
+
+fn declared_signature(t: Tool) -> str {
+    "${ident(t.name)}(args: ${typed_or_unknown(t.input, INPUT_CHARS)}): Promise<${typed_or_unknown(t.output, 0)}>;"
+}
+
+/// The description followed by the declaration, for listings and `ALL_TOOLS`.
+pub fn sample(t: Tool) -> str {
+    "${t.about.trim()}\n\ncodemode tool declaration:\n```ts\ndeclare const tools: { ${declared_signature(t)} };\n```"
+}
+
+/// What a call of the tool resolves to, in one line; none for a string.
+pub fn describe_output(name: str, output: str) -> Option<str> {
+    let kind = typed_or_unknown(output, 0)
+    if kind == "string" { return .None }
+    if !output.is_empty() {
+        let schema = parsed(output)
+        let fields = describe_fields(schema, schema, 1)
+        if fields.is_empty() { fields = describe_union(schema, schema) }
+        if !fields.is_empty() { return .Some("`$fields`") }
+    }
+    if !kind.contains("\n") { return .Some("`$kind`") }
+    .Some("a value; `await api(${quoted(name)})` shows its type")
+}
+
+/// The subschema a chain of local references names.
+fn follow(schema: std.json.Value, root: std.json.Value) -> std.json.Value {
+    let seen: Vec<str> = []
+    let current = schema.clone()
+    loop {
+        let ref = str_at(current, "$$ref") ?? break
+        if seen.contains(ref) { break }
+        let target = resolve_ref(ref, root) ?? break
+        seen.push(ref.clone())
+        current = target
+    }
+    current
+}
+
+/// `{ output, exit_code, full_output_path? }`, or "" for anything but an object.
+fn describe_fields(schema: std.json.Value, root: std.json.Value, depth: u64) -> str {
+    let resolved = follow(schema, root)
+    if !(str_at(resolved, "type") is .Some(t) && t == "object") { return "" }
+    if !member(resolved, "properties").is_object() { return "" }
+    let required = strings(resolved, "required")
+    let properties = entries(resolved, "properties")
+    let fields: Vec<str> = []
+    for i in 0..properties.keys.len() {
+        let name = properties.keys[i]
+        let field = follow(properties.values[i], root)
+        let nested = if has(field, "const") {
+            member(field, "const").encode()
+        } else if depth > 0 {
+            describe_fields(properties.values[i], root, depth - 1)
+        } else { "" }
+        let optional = if required.contains(name) { "" } else { "?" }
+        fields.push("$name$optional${if nested.is_empty() { "" } else { ": $nested" }}")
+    }
+    "{ ${std.text.join(fields, ", ")} }"
+}
+
+fn describe_union(schema: std.json.Value, root: std.json.Value) -> str {
+    let resolved = follow(schema, root)
+    let variants = elements(resolved, "anyOf")
+    if variants.len() == 0 { variants = elements(resolved, "oneOf") }
+    let out: Vec<str> = []
+    for v in variants {
+        let fields = describe_fields(v, root, 0)
+        if fields.is_empty() { return "" }
+        out.push(fields)
+    }
+    std.text.join(out, " | ")
+}

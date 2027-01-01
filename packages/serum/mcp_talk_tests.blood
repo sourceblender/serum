@@ -47,20 +47,20 @@ fn tools_sent(request: serum.ai.WireRequest) -> str {
 }
 
 /// `serum run` in a home with these servers. `stops_at` is what the server has to hear before Ctrl+C comes.
-fn with_servers(entries: (str) -> str, turns: Vec<Vec<str>>, options: RunOptions = RunOptions {}, stops_at: str = "") -> McpRun needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+fn with_servers(entries: (str) -> str, turns: Vec<Vec<str>>, options: RunOptions = RunOptions {}, stops_at: str = "", settings: str = "") -> McpRun needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let home = std.r#test.TempDir.with_prefix("serum-talk")?
     defer { let _ = try home.close() }
     let log = std.path.join(home.path(), "log")
     let folder = std.path.join(home.path(), ".serum/agent")
     std.sys.Fs.make_dir_all(folder)?
-    std.sys.write_text(std.path.join(folder, "mcp.json"), "{\"mcpServers\":{${entries(log)}}}")?
+    std.sys.write_text(std.path.join(folder, "mcp.json"), "{$settings\"mcpServers\":{${entries(log)}}}")?
     let script = serum.ai.wire_script_turns(turns.clone())
     defer std.sync.Shared.release_mutex(move script)
     let config = LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }
     let env = std.sys.EnvMap.from([("HOME", home.path()), ("PATH", "/usr/bin:/bin"), ("TMPDIR", home.path())])?
     let (code, out, err) = provide {
         std.sys.Env.Fixed(env), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()),
-        serum.ai.Fetch.Offline, serum.extensions.Engine.None, serum.mcp.Web.Offline, Config.Fixed(config),
+        serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Web.Offline, Config.Fixed(config),
     } {
         let code = scope {
             let stopping = fork {
@@ -94,7 +94,7 @@ fn heard_in(log: str) -> str needs { std.sys.Fs } {
 }
 
 test "mcp talk: the model has a server's tools from the first prompt on, and gets what they answer" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         // The server takes a moment to start, and the prompt waits for it.
         let r = with_servers({ log => "\"docs\":${docs_entry(log, "0.3")}" }, tool_turns("mcp__docs__add"))?
         std.test.assert_eq_str("trouble", r.err, "")
@@ -107,7 +107,7 @@ test "mcp talk: the model has a server's tools from the first prompt on, and get
 }
 
 test "mcp talk: progress is shown, and a tool that fails says so to the model" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         let slow = with_servers({ log => "\"docs\":${docs_entry(log)}" }, tool_turns("mcp__docs__slow", "{}"))?
         let updates = slow.out.lines().filter { line => line.contains("tool_execution_update") }
         assert updates.len() == 1 && updates[0].contains("halfway")
@@ -119,10 +119,7 @@ test "mcp talk: progress is shown, and a tool that fails says so to the model" {
 }
 
 test "mcp talk: servers that can't be used aren't started, and the user is told why" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let scripts = with_servers({ log => "\"docs\":${docs_entry(log, "0", "\"timeout\":5000")}" }, [canned_text_turn()])?
-        assert scripts.code == 0 && scripts.heard == "(nothing)" && tools_sent(scripts.sent[0]) == "read bash edit write"
-        assert scripts.err.contains("MCP: the model can't use docs yet")
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         // Nobody has to be told about what they turned off.
         for options in [RunOptions { no_mcp: true }, RunOptions { tool_selection: ToolSelection { tools: .Some("read,bash") } }, RunOptions { tool_selection: ToolSelection { no_tools: true } }] {
             let off = with_servers({ log => "\"docs\":${docs_entry(log)}" }, [canned_text_turn()], options)?
@@ -141,8 +138,94 @@ test "mcp talk: servers that can't be used aren't started, and the user is told 
     }
 }
 
+/// What the model is told after a script.
+fn script_said(r: McpRun) -> str {
+    let messages = list_items(field_value(json(r.sent[1].body), "messages"))
+    output_of(field_str(messages[messages.len() - 1], "content"))
+}
+
+test "mcp talk: scripts find and call the tools of a server that the model isn't offered" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let code = "const shown = await api('docs');\nconst [hit] = await searchTools('adds', { limit: 1 });\nconst sum = await tools.mcp__docs__add({ a: 40 });\nconst bad = await tools.mcp__docs__fail({});\nreturn [shown.includes('// Adds\\ntools.mcp__docs__add(args: { a?: number })'), hit.name, sum.content[0].text, bad.isError, ALL_TOOLS.length, (await describeNamespace('docs')).name]"
+        // An extension that hears about the prompt gets to see what it says about scripts, and can change it.
+        for (exposure, extensions) in [("codemode", Vec.new<str>()), ("deferred", ["packages/extensions/fixtures/prompts.ts"].to_vec())] {
+            let r = with_servers({ log => "\"docs\":${docs_entry(log, "0", "\"description\":\"The handbook\",\"exposure\":\"$exposure\"")}" }, tool_turns("codemode", "{\"code\":${json_string(code)}}"), RunOptions { extensions: extensions.clone() })?
+            std.test.assert_eq_str("trouble", r.err, "")
+            std.test.assert_eq_str("offered", tools_sent(r.sent[0]), "read bash edit write codemode")
+            std.test.assert_eq_str("said", script_said(r), "Script completed|[true,\"mcp__docs__add\",\"forty-two\",true,8,\"mcp__docs\"]")
+            assert r.sent[0].body.contains("<codemode>\\nNamespaces of tools scripts can call; a namespace is not a tool, api(\\\"<namespace>\\\") shows its tools:\\n- mcp__docs: The handbook\\n</codemode>")
+            // What bash gives a script isn't text, and its description says so.
+            assert r.sent[0].body.contains("Codemode: `tools.bash(args)` resolves to `{ output, truncated, ")
+        }
+    }
+}
+
+test "mcp talk: --exclude-tools also keeps tools from scripts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let code = "return ALL_TOOLS.map((tool) => tool.name).filter((name) => name.startsWith('mcp__'))"
+        let options = RunOptions { tool_selection: ToolSelection { exclude: "mcp__docs__*a*" } }
+        let r = with_servers({ log => "\"docs\":${docs_entry(log, "0", "\"timeout\":5000")}" }, tool_turns("codemode", "{\"code\":${json_string(code)}}"), options)?
+        std.test.assert_eq_str("said", script_said(r), "Script completed|[\"mcp__docs__slow\"]")
+    }
+}
+
+test "mcp talk: --tools without the name of an MCP tool leaves those to scripts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let code = "return ALL_TOOLS.map((tool) => tool.name).filter((name) => name.startsWith('mcp__'))"
+        let all = "[\"mcp__docs__add\",\"mcp__docs__fail\",\"mcp__docs__hang\"]"
+        for (selection, offered, want) in [
+            (ToolSelection { tools: .Some("codemode") }, "codemode", all.clone()),
+            (ToolSelection { no_tools: true, tools: .Some("+codemode") }, "codemode", all.clone()),
+            (ToolSelection { tools: .Some("read,codemode"), exclude: "mcp__docs__add" }, "read codemode", "[\"mcp__docs__fail\",\"mcp__docs__hang\"]"),
+            (ToolSelection { tools: .Some("codemode,mcp__docs__a*") }, "codemode", "[\"mcp__docs__add\"]"),
+        ] {
+            // `slow` is for the model, which doesn't get it with any of these.
+            let r = with_servers({ log => "\"docs\":${docs_entry(log, "0", "\"toolExposure\":{\"slow\":\"direct\"}")}" }, tool_turns("codemode", "{\"code\":${json_string(code)}}"), RunOptions { tool_selection: selection.clone() })?
+            std.test.assert_eq_str("offered", tools_sent(r.sent[0]), offered)
+            std.test.assert_eq_str("said", script_said(r), "Script completed|$want")
+        }
+    }
+}
+
+test "mcp talk: a model that calls a tool for scripts itself is told how to reach it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let r = with_servers({ log => "\"docs\":${docs_entry(log, "0", "\"timeout\":5000")}" }, tool_turns("mcp__docs__add"))?
+        assert r.sent[1].body.contains("Tool mcp__docs__add is not available as a direct tool call: call it from a codemode script, as `await tools.mcp__docs__add(args)`")
+        assert !r.heard.contains("\"arguments\"")
+    }
+}
+
+test "mcp talk: a direct tool whose arguments providers refuse is left to scripts, and the user is told" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let code = "return (await tools.mcp__docs__add({ 'a b': 40 })).content[0].text"
+        let r = with_servers({ log => "\"docs\":${docs_entry(log).replace("\\\"a\\\":{", "\\\"a b\\\":{")}" }, tool_turns("codemode", "{\"code\":${json_string(code)}}"))?
+        std.test.assert_eq_str("offered", tools_sent(r.sent[0]), "read bash edit write mcp__docs__slow mcp__docs__fail mcp__docs__hang codemode")
+        assert r.err.contains("MCP server docs: only scripts can call add, because providers refuse the names of the arguments")
+        std.test.assert_eq_str("said", script_said(r), "Script completed|forty-two")
+    }
+}
+
+test "mcp talk: codemode stays off when the settings or the chosen tools leave it out, and the user is told" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let said = "MCP tools are only reachable from the codemode tool, but it isn't on"
+        for (settings, selection, want, why) in [
+            ("\"autoEnableCodemode\":false,", ToolSelection {}, "read bash edit write", "$said (autoEnableCodemode is false); they can't be called"),
+            ("", ToolSelection { exclude: "codemode" }, "read bash edit write", "$said; they can't be called"),
+            ("\"autoEnableCodemode\":false,", ToolSelection { tools: .Some("+codemode") }, "read bash edit write codemode", ""),
+        ] {
+            let r = with_servers({ log => "\"docs\":${docs_entry(log, "0", "\"timeout\":5000")}" }, [canned_text_turn()], RunOptions { tool_selection: selection.clone() }, "", settings)?
+            std.test.assert_eq_str("offered", tools_sent(r.sent[0]), want)
+            assert r.err.contains(why) && r.err.is_empty() == why.is_empty()
+            assert r.sent[0].body.contains("<codemode>") == why.is_empty()
+        }
+        // Without a server that needs it nothing changes.
+        let plain = with_servers({ log => "\"docs\":${docs_entry(log)}" }, [canned_text_turn()])?
+        assert !tools_sent(plain.sent[0]).contains("codemode") && !plain.sent[0].body.contains("Codemode: `tools.")
+    }
+}
+
 test "mcp talk: a result that is too long is cut, and saved whole" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         let r = with_servers({ log => "\"docs\":${docs_entry(log)}" }, tool_turns("mcp__docs__hang", "{\"big\":1}"))?
         let said = list_items(field_value(json(r.sent[1].body), "messages")).filter { message => field_str(message, "role") == "tool" }
         let text = field_str(said[0], "content")
@@ -151,10 +234,10 @@ test "mcp talk: a result that is too long is cut, and saved whole" {
 }
 
 test "mcp talk: a single tool can be offered differently than its server" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         for (settings, want) in [
             ("\"exposure\":\"direct\",\"toolExposure\":{\"*a*\":\"hidden\",\"add\":\"direct\"}", "read bash edit write mcp__docs__add mcp__docs__slow"),
-            ("\"toolExposure\":{\"slow\":\"direct\"}", "read bash edit write mcp__docs__slow"),
+            ("\"toolExposure\":{\"slow\":\"direct\"}", "read bash edit write mcp__docs__slow codemode"),
         ] {
             let r = with_servers({ log => "\"docs\":${docs_entry(log, "0", settings)}" }, [canned_text_turn()])?
             std.test.assert_eq_str("", tools_sent(r.sent[0]), want)
@@ -163,7 +246,7 @@ test "mcp talk: a single tool can be offered differently than its server" {
 }
 
 test "mcp talk: --tools and --exclude-tools choose among a server's tools" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         for (selection, want) in [
             (ToolSelection { tools: .Some("read,mcp__docs__*"), exclude: "mcp__docs__h*,mcp__docs__slow" }, "read mcp__docs__add mcp__docs__fail"),
             (ToolSelection { no_builtin_tools: true, exclude: "*a*" }, "mcp__docs__slow"),
@@ -177,13 +260,14 @@ test "mcp talk: --tools and --exclude-tools choose among a server's tools" {
         (ToolSelection { tools: .Some("read") }, false), (ToolSelection { tools: .Some("r*") }, false), (ToolSelection { tools: .Some("*") }, true),
         (ToolSelection { tools: .Some("read,mcp__a__b") }, true), (ToolSelection { tools: .Some("mc*") }, true), (ToolSelection { tools: .Some("-read") }, true),
         (ToolSelection { no_tools: true, tools: .Some("+read") }, false), (ToolSelection { no_tools: true, tools: .Some("+mcp__a__b") }, true),
+        (ToolSelection { tools: .Some("codemode") }, true), (ToolSelection { no_tools: true, tools: .Some("+codemode") }, true), (ToolSelection { tools: .Some("codemode"), exclude: "code*" }, false),
     ] {
         assert takes_servers(selection) == want
     }
 }
 
 test "mcp talk: Ctrl+C ends the wait for a server and a call that hangs" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
         let timer = std.time.Timer.start()
         let waiting = with_servers({ log => "\"docs\":${docs_entry(log, "30")}" }, [canned_text_turn()], RunOptions {}, "initialize")?
         assert waiting.code == 130 && waiting.sent.is_empty()

@@ -28,7 +28,7 @@ See [README.md](README.md) for how to read and update a row.
 | M18 | matched | pi auth login <provider> signs in from the shell and requires an interactive terminal | - | ca/auth-login, ca/auth-terminal | `auth_login_tests`; command documented in cli.md (other lane) |
 | M19 | matched | pi auth login --no-browser uses a sign-in method that opens no browser; --api-key stores an API key instead | - | ca/auth-login | `auth_login_tests` |
 | M20 | matched | pi auth logout <provider> removes one stored credential and succeeds when nothing is stored | - | ca/auth-logout | `auth_login_tests` |
-| M21 | todo | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | - |
+| M21 | matched | pi auth check reports whether a provider is ready, optionally as JSON and without refreshing OAuth | - | ca/auth-check | `auth_check_tests`; nothing to refresh yet |
 | M22 | todo | Credential print commands output the resolved API key or bearer token, refreshing expired OAuth first | - | ca/credential-print | prints secrets by design |
 
 ## Credentials
@@ -527,21 +527,21 @@ See [README.md](README.md) for how to read and update a row.
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
 | M414 | matched | Tools are named mcp__<server>__<tool>, with unsafe characters replaced and a hash suffix on collision or over 64 characters | mcp.md:78, mcp.md:218 | mcp/naming, ca/mcp-extension | Serum: `mcp/config_tests.blood`, `mcp/fleet_tests.blood` |
-| M415 | todo | Exposure codemode (default) makes tools callable only from codemode scripts | mcp.md:218 | ca/suite/agent-session-mcp | - |
+| M415 | matched | Exposure codemode (default) makes tools callable only from codemode scripts | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `scripts find and call the tools of a server that the model isn't offered` |
 | M416 | todo | Exposure deferred leaves tools undeclared until tool_search loads them | mcp.md:218 | ca/suite/agent-session-mcp | - |
 | M417 | matched | Exposure direct declares tools to the model like built-ins | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `serum/mcp_talk_tests.blood` |
 | M418 | matched | Exposure hidden registers tools but makes them unreachable | mcp.md:218 | ca/mcp-extension | Serum: `serum/mcp_talk_tests.blood` |
 | M419 | matched | codemode-deferred is accepted as an alias for codemode | mcp.md:218 | ca/mcp-extension, ca/config-schemas | mcp/config_tests "files give the servers, settings and complaints" |
 | M420 | matched | toolExposure overrides exposure per tool by exact name, then by the first matching * pattern | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: `serum/mcp_talk_tests.blood`, `mcp/config_tests.blood` |
-| M421 | todo | A direct tool with parameter names providers reject is reached from codemode instead, with a notice | mcp.md:218 | mcp/input-schema, ca/suite/agent-session-mcp | - |
+| M421 | matched | A direct tool with parameter names providers reject is reached from codemode instead, with a notice | mcp.md:218 | mcp/input-schema, ca/suite/agent-session-mcp | Serum: `a direct tool whose arguments providers refuse is left to scripts, and the user is told` |
 | M422 | todo | The system prompt lists servers in an mcp_servers section, appended rather than rewritten when it changes | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | - |
-| M423 | todo | Pi activates codemode or tool_search when a connected server needs it | mcp.md:218 | ca/suite/agent-session-mcp | - |
-| M424 | todo | autoEnableCodemode false stops the automatic activation; the project value wins | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | - |
-| M425 | todo | Pi warns once when non-direct tools cannot be reached | mcp.md:218 | ca/suite/agent-session-mcp | - |
-| M426 | todo | --tools keeps MCP tools unless it names an mcp__ entry, and --exclude-tools accepts mcp__ patterns | mcp.md:218 | ca/suite/agent-session-mcp | - |
+| M423 | todo | Pi activates codemode or tool_search when a connected server needs it | mcp.md:218 | ca/suite/agent-session-mcp | Serum: codemode comes on for `deferred` tools too; tool_search isn't there yet |
+| M424 | todo | autoEnableCodemode false stops the automatic activation; the project value wins | mcp.md:218 | ca/mcp-extension, ca/suite/agent-session-mcp | Serum: reads the user's file; projects aren't read yet |
+| M425 | matched | Pi warns once when non-direct tools cannot be reached | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `codemode stays off when the settings or the chosen tools leave it out, and the user is told` |
+| M426 | matched | --tools keeps MCP tools unless it names an mcp__ entry, and --exclude-tools accepts mcp__ patterns | mcp.md:218 | ca/suite/agent-session-mcp | Serum: `--tools without the name of an MCP tool leaves those to scripts`; 5 tool lists side by side with pi 1.12.0 |
 | M427 | todo | Tools loaded by tool_search stay declared on that branch after resume | mcp.md:218 | ca/suite/agent-session-mcp | - |
 | M428 | matched | Text results over 20 KB lose their middle for the model and are saved whole to a temporary file | mcp.md:218 | mcp/output-limit, ca/mcp-extension | Serum: `serum/mcp_talk_tests.blood`, `mcp/content_tests.blood` |
-| M429 | todo | Scripts receive the complete CallToolResult, including structuredContent and isError | mcp.md:218 | ca/mcp-extension, mcp/result-schema | - |
+| M429 | matched | Scripts receive the complete CallToolResult, including structuredContent and isError | mcp.md:218 | ca/mcp-extension, mcp/result-schema | Serum: `scripts find and call the tools of a server that the model isn't offered` |
 | M430 | matched | Text, images and structured results are converted for the model; other blocks become text | - | mcp/content, mcp/model-content | packages/mcp/README.md, Tools for an LLM. Serum: `mcp/content_tests.blood` |
 | M431 | todo | Calls to MCP tools that are no longer registered still render, also in HTML exports | - | ca/suite/regressions/10285-mcp-tool-renderers | - |
 | M432 | todo | list_mcp_resources lists resources, one page for one server or everything for all | mcp.md:265 | ca/suite/agent-session-mcp | - |

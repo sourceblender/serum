@@ -11,7 +11,7 @@ fn codemode_tool() -> serum.agent.AgentTool {
     serum.agent.AgentTool {
         name: CODEMODE,
         label: CODEMODE,
-        description: "Run JavaScript in a sandbox: the input is the raw body of an async function (not JSON, no code fence). Tools are `await tools.<name>(args)`, with the tools you are offered. Calls resolve to JSON values, or text for tools without an output type, and reject on failure. Only what you `return` or `text()` comes back, so filter, join and count inside the script. The sandbox is plain JavaScript without Node or browser APIs (no `process`, `require`, `fs`, `fetch` or timers): reach files, commands and the network through tools.\nAlso: `ALL_TOOLS`, `console.log()`, `image(dataUrlOrImageBlock)`, `exit()`, `store(key, value)`/`load(key)` across calls, an optional first line `// @options: {\"max_output_tokens\": 10000, \"timeout_ms\": 60000}`.",
+        description: CODEMODE_DESCRIPTION,
         parameters: std.json.Value.parse("{\"type\":\"object\",\"required\":[\"code\"],\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}}}") ?? std.json.Value.Null,
         snippet: .Some("Run JavaScript that calls other tools"),
         guidelines: ["Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls."],
@@ -120,8 +120,8 @@ fn was_stopped(signal: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.
     if signal is .Some(token) { token.is_cancelled() } else { false }
 }
 
-/// Runs scripts. What they call goes through the hooks like a call of the model, so this layer comes after them.
-layer Tools.Scripted(tools: Vec<serum.agent.AgentTool>, room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
+/// Runs scripts, which find out about `tools` from `catalog`. What they call goes through the hooks like a call of the model, so this layer comes after them.
+layer Tools.Scripted(tools: Vec<serum.agent.AgentTool>, catalog: serum.discovery.Catalog, room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>, asks: std.sync.Sink<LoopAsk>): serum.agent.Tools needs { serum.agent.Tools, serum.agent.Hooks, serum.extensions.Engine, serum.mcp.OutputFiles, std.sys.Clock, std.tasks.Tasks } {
     fn prepare_arguments(tool_name: str, args: std.json.Value) -> std.json.Value {
         serum.agent.Tools.prepare_arguments(tool_name, args)
     }
@@ -149,7 +149,7 @@ layer Tools.Scripted(tools: Vec<serum.agent.AgentTool>, room: std.sync.Shared<st
             serum.extensions.BadSource { message } => fail serum.agent.ToolError { message },
         }
         let others = tools.filter { tool => tool.name != CODEMODE }
-        run_script(call.id, source, others, room, asks, signal, updates)
+        run_script(call.id, source, others, catalog, room, asks, signal, updates)
     }
 }
 
@@ -194,6 +194,7 @@ fn run_script(
     call_id: str,
     source: serum.extensions.Source,
     tools: Vec<serum.agent.AgentTool>,
+    catalog: serum.discovery.Catalog,
     room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
     asks: std.sync.Sink<LoopAsk>,
     signal: Option<std.tasks.CancelToken>,
@@ -231,10 +232,11 @@ fn run_script(
         store.set(key, json_string(json))
     }
     let reach = serum.extensions.Reach {
-        tools: tools.map { tool => serum.extensions.ScriptTool { name: tool.name.clone(), description: tool.description.clone() } },
+        tools: catalog.tools.map { tool => serum.extensions.ScriptTool { name: tool.name.clone(), description: serum.discovery.sample(tool) } },
+        globals: LOOKUPS.split(" ").map { name => serum.extensions.ScriptGlobal { name: name.clone(), spread: true } },
         store: store.text(),
     }
-    let (said, end) = drive_script(call_id, timed, reach, tools, room, signal, updates, mut calls)
+    let (said, end) = drive_script(call_id, timed, reach, tools, catalog, room, signal, updates, mut calls)
     room.with_mutex { mut all => all.running -= 1 }
 
     for call in mut calls {
@@ -280,6 +282,7 @@ fn drive_script(
     source: serum.extensions.Source,
     reach: serum.extensions.Reach,
     tools: Vec<serum.agent.AgentTool>,
+    catalog: serum.discovery.Catalog,
     room: std.sync.Shared<std.sync.Mutex<ScriptRoom>>,
     signal: Option<std.tasks.CancelToken>,
     updates: serum.agent.ToolUpdates,
@@ -300,6 +303,7 @@ fn drive_script(
         let open: Vec<Wanted> = []
         let script: u64 = 0
         while ended.is_none() {
+            let given: Vec<serum.extensions.ScriptAnswer> = []
             let step = steps.recv_timeout(SCRIPT_LOOK_NS).ok()
             while step is .Some(said) {
                 match said {
@@ -307,6 +311,10 @@ fn drive_script(
                     .Ended { said: items, end } => ended = .Some((items.clone(), end.clone())),
                     .Asks { calls: asked } => {
                         for call in asked {
+                            if call.global {
+                                given.push(serum.extensions.ScriptAnswer { id: call.id, value: look_up(catalog, call) })
+                                continue
+                            }
                             let args = std.json.Value.parse(call.args ?? "{}") ?? std.json.Value.Null
                             let id = "$call_id/${calls.len() + 1}"
                             calls.push(NestedCall { id: id.clone(), name: call.name.clone(), args: shortened(call.args ?? "", ARGS_PREVIEW) })
@@ -327,7 +335,6 @@ fn drive_script(
                 stop.cancel()
                 serum.extensions.Engine.stop_script(script)
             }
-            let given: Vec<serum.extensions.ScriptAnswer> = []
             while done.try_recv() is .Ok(made) {
                 open = open.filter { one => one.at != made.at }
                 end_call(mut calls[made.at], made)
