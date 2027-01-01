@@ -63,14 +63,14 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T46 | todo | `tui.editor.cursorUp` (`up`) moves the cursor up, and browses older prompt history from the top. | keybindings.md:47 | tui/editor | - |
-| T47 | todo | `tui.editor.cursorDown` (`down`) moves the cursor down, and browses newer prompt history from the bottom. | keybindings.md:47 | tui/editor | - |
+| T46 | matched | `tui.editor.cursorUp` (`up`) moves the cursor up, and browses older prompt history from the top. | keybindings.md:47 | tui/editor | Up recalls older prompts, including after /resume and --continue. Pi and Serum PTYs in `parity/reconcile_terminal.py`, multiline tests in `prompt_navigation_tests.blood`. Logical lines only, wrapping tracked in T230. |
+| T47 | matched | `tui.editor.cursorDown` (`down`) moves the cursor down, and browses newer prompt history from the bottom. | keybindings.md:47 | tui/editor | Down restores the draft and cursor in `parity/reconcile_terminal.py` and `prompt_navigation_tests.blood`. Wrapping tracked in T230. |
 | T48 | todo | `tui.editor.historyPrevious` (unbound) selects the previous prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | - |
 | T49 | todo | `tui.editor.historyNext` (unbound) selects the next prompt from history wherever the cursor is, ahead of application actions on the same key. | keybindings.md:47 | tui/editor-history-keybindings, tui/keybindings, ca/custom-editor-keybindings | - |
-| T50 | todo | `tui.editor.cursorLeft` (`left`, `ctrl+b`) moves the cursor left. | keybindings.md:47 | tui/editor, tui/keybindings | - |
-| T51 | todo | `tui.editor.cursorRight` (`right`, `ctrl+f`) moves the cursor right. | keybindings.md:47 | tui/editor | tests press the arrow only |
-| T52 | todo | `tui.editor.cursorWordLeft` (`alt+left`, `ctrl+left`, `alt+b`) moves one word left. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
-| T53 | todo | `tui.editor.cursorWordRight` (`alt+right`, `ctrl+right`, `alt+f`) moves one word right. | keybindings.md:47 | tui/editor, tui/word-navigation | - |
+| T50 | matched | `tui.editor.cursorLeft` (`left`, `ctrl+b`) moves the cursor left. | keybindings.md:47 | tui/editor, tui/keybindings | Arrow and Ctrl+B in `parity/reconcile_terminal.py`, Unicode movement in `prompt_navigation_tests.blood`. |
+| T51 | matched | `tui.editor.cursorRight` (`right`, `ctrl+f`) moves the cursor right. | keybindings.md:47 | tui/editor | Arrow and Ctrl+F in `parity/reconcile_terminal.py`, Unicode movement in `prompt_navigation_tests.blood`. |
+| T52 | matched | `tui.editor.cursorWordLeft` (`alt+left`, `ctrl+left`, `alt+b`) moves one word left. | keybindings.md:47 | tui/editor, tui/word-navigation | Alt+B, Alt+Left and Ctrl+Left in paired PTYs in `parity/reconcile_terminal.py`. Newlines and punctuation in `prompt_undo_tests.blood`. T231 tracks Unicode segmentation. |
+| T53 | matched | `tui.editor.cursorWordRight` (`alt+right`, `ctrl+right`, `alt+f`) moves one word right. | keybindings.md:47 | tui/editor, tui/word-navigation | Alt+F, Alt+Right and Ctrl+Right in paired PTYs in `parity/reconcile_terminal.py`. T231 tracks Unicode segmentation. |
 | T54 | matched | `tui.editor.cursorLineStart` (`home`, `ctrl+a`) moves to the line start. | keybindings.md:47 | tui/editor, tui/keybindings | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Home and Ctrl+A move to the current line start, including in multiline input. |
 | T55 | matched | `tui.editor.cursorLineEnd` (`end`, `ctrl+e`) moves to the line end. | keybindings.md:47 | tui/editor, tui/keybindings | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: End and Ctrl+E move to the current line end, including in multiline input. |
 | T56 | todo | `tui.editor.jumpForward` (`ctrl+]`) waits for a character and jumps forward to it, across lines, case-sensitively; pressing it again or Escape cancels. | keybindings.md:47 | tui/editor | - |
@@ -85,7 +85,7 @@ See [README.md](README.md) for how to read and update a row.
 | T65 | matched | `tui.editor.deleteToLineEnd` (`ctrl+k`) deletes to the line end; at the end it deletes the newline. | keybindings.md:47 | tui/editor, tui/input | Pi 1.12.0 and Serum 0647003 in a real PTY, `parity/reconcile_terminal.py`: Ctrl+K deletes to the line end and joins with the next line when already at the end. |
 | T66 | matched | `tui.editor.yank` (`ctrl+y`) pastes the most recently deleted text. | keybindings.md:47 | tui/editor, tui/input | Ctrl+Y restores killed text, including multiple lines. Pi 1.12.0 and Serum PTYs in `parity/reconcile_terminal.py`, plus `prompt_kills_tests.blood`. |
 | T67 | matched | `tui.editor.yankPop` (`alt+y`) right after a yank cycles through older deleted text. | keybindings.md:47 | tui/editor, tui/input | Alt+Y cycles after yank. Typing ends the chain. Pi 1.12.0 and Serum PTYs in `parity/reconcile_terminal.py`, plus `prompt_kills_tests.blood`. |
-| T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | - |
+| T68 | todo | `tui.editor.undo` (`ctrl+-`; `ctrl+z` on Windows; `alt+z` on WSL) undoes the last edit. | keybindings.md:47 | tui/editor, tui/input, ca/keybindings | Ctrl+- and undo after paste verified in paired PTYs. WSL and Windows bindings still need verification. |
 | T69 | matched | `tui.input.newLine` (`shift+enter`, `ctrl+j`) inserts a new line. | keybindings.md:47, tmux.md:35, terminal-setup.md:199 | tui/keybindings | - |
 | T70 | matched | `tui.input.submit` (`enter`) submits the input. | keybindings.md:47, tmux.md:35 | tui/editor, tui/input | - |
 | T71 | todo | `tui.input.tab` (`tab`) accepts or opens autocomplete. | keybindings.md:47 | tui/editor, tui/autocomplete, ca/session-selector-path-delete | in the session picker it switches between current folder and all sessions |
@@ -261,11 +261,11 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| T224 | todo | Prompt history keeps the last 100 prompts, skips empty ones and moves repeats to the newest place. | - | tui/editor | - |
-| T225 | todo | Typing `\` then Enter inserts a new line, for terminals without Shift+Enter. | - | tui/editor | - |
+| T224 | matched | Prompt history keeps the last 100 prompts, skips empty ones and moves repeats to the newest place. | - | tui/editor | `prompt_history_tests.blood` checks blanks, duplicate ordering and the 100-entry limit. `prompt_navigation_tests.blood` checks that only user messages seed history and live built-ins are skipped. `parity/reconcile_terminal.py` checks /resume, --continue and /model. |
+| T225 | matched | Typing `\` then Enter inserts a new line, for terminals without Shift+Enter. | - | tui/editor | Backslash then Enter submits a multiline prompt and undo restores the text without the backslash in Pi and Serum PTYs in `parity/reconcile_terminal.py`. |
 | T226 | todo | A paste of more than 10 lines or 1000 characters collapses to a marker like `[paste #1 +50 lines]` and is sent in full. | - | tui/editor | README: packages/tui/README.md Editor; 1000 characters is from source |
 | T227 | todo | Paste markers move, delete and undo as one unit, and their content survives an editor swap, a custom screen or restored queued messages. | - | tui/editor, ca/interactive-mode-paste, tui/word-navigation | - |
-| T228 | todo | Undo groups consecutive typing by word and restores deletions, pastes and accepted completions; at most 1000 steps are kept. | - | tui/editor, tui/undo-stack | - |
+| T228 | todo | Undo groups consecutive typing by word and restores deletions, pastes and accepted completions; at most 1000 steps are kept. | - | tui/editor, tui/undo-stack | Word grouping, spaces, multiline changes, deletion and the limit in `prompt_undo_tests.blood`. Paste, Ctrl+C, empty kills and backslash-Enter in `parity/reconcile_terminal.py`. Accepted completion still pending. |
 | T229 | matched | Deleted text goes to a kill ring; consecutive deletions join into one entry. | - | tui/editor, tui/input | Repeated Ctrl+W restores all three words. A no-op Ctrl+W at the start keeps the chain for Alt+D and Ctrl+Y (boundary kill). Forward and backward line kills include newlines. Pi 1.12.0 and Serum PTYs in `parity/reconcile_terminal.py`, plus `prompt_kills_tests.blood`. |
 | T230 | todo | Vertical movement remembers the column through shorter and wrapped lines. | - | tui/editor | - |
 | T231 | todo | Editing, wrapping and word movement treat emoji, combining marks and CJK as whole characters and stop at CJK punctuation. | - | tui/editor, tui/input, tui/word-navigation | - |
