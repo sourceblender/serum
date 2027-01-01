@@ -1,0 +1,203 @@
+namespace serum.telemetry
+
+@derive(Copy)
+struct Broke { at: u64 }
+
+fn text(name: str, value: str) -> Attribute { Attribute { name: name.clone(), value: .Text(value.clone()) } }
+fn number(name: str, value: f64) -> Attribute { Attribute { name: name.clone(), value: .Number(value) } }
+fn named(name: str) -> SpanStart { SpanStart { name: name.clone() } }
+
+fn half(n: u64) -> u64 needs { Telemetry } fails { Broke } {
+    in_span(Spot.Root, named("half")) { spot =>
+        Telemetry.add_event(spot, "asked", [])
+        if n % 2 == 1 { fail Broke { at: n } }
+        in_span(spot, named("inner")) { _spot => n / 2 }
+    }?
+}
+
+test "without an adapter the work still runs, and its answer or failure comes through" {
+    provide { Telemetry.None } {
+        assert half(4)? == 2
+        assert (half(3) catch { Broke { at } => at * 100 }) == 300
+        let calls: u64 = 0
+        let below = in_span(Spot.Root, named("x")) { spot =>
+            calls += 1
+            spot.clone()
+        }
+        assert calls == 1 && below == Spot.Inert
+        assert Telemetry.inject(below) == .None && Telemetry.extract(Carrier { entries: [("a", "b")] }) == Spot.Inert
+    }
+}
+
+test "work that fails leaves its span ended and wrong, and what ran before it is kept" {
+    provide { std.sys.Host, Telemetry.InMemory } {
+        assert half(8)? == 4
+        assert (half(5) catch { Broke { at } => at }) == 5
+        let spans = Recording.spans()
+        assert spans.map({ span => span.name.clone() }) == ["half", "inner", "half"].to_vec()
+        assert spans.map({ span => span.status == Status.Ok }) == [true, true, false].to_vec()
+        assert spans[2].status == Status.Error(.None)
+        assert spans[2].events.len() == 1 && spans[2].events[0].name == "asked"
+        // The inner one ends first.
+        assert spans.map({ span => span.ended_as ?? 0 }) == [2u64, 1, 3].to_vec()
+        assert spans[1].parent_number == .Some(1u64) && spans[1].parent_carrier == .Some(spans[0].carrier.clone())
+        assert spans[2].parent_number == .None && spans[2].parent_carrier == .None
+    }
+}
+
+test "the last status set by hand stands, whatever the work does" {
+    provide { std.sys.Host, Telemetry.InMemory } {
+        in_span(Spot.Root, named("last")) { spot =>
+            Telemetry.set_status(spot, .Error(.Some(Problem { name: "Expected", message: "first" })))
+            Telemetry.set_status(spot, .Ok)
+        }
+        let at = try {
+            in_span(Spot.Root, named("before a failure")) { spot =>
+                Telemetry.set_status(spot, .Ok)
+                fail Broke { at: 6 }
+            }?
+            0u64
+        } catch { Broke { at } => at }
+        assert at == 6
+        let spans = Recording.spans()
+        assert spans.len() == 2 && spans.all { span => span.status == Status.Ok && span.ended_as.is_some() }
+    }
+}
+
+test "attributes are merged by name, events keep their order, and nothing is written after the end" {
+    provide { std.sys.Host, Telemetry.InMemory } {
+        let start = SpanStart { name: "recording", attributes: [text("start", "value"), text("over", "start")] }
+        let late = in_span(Spot.Root, start) { spot =>
+            Telemetry.set_attributes(spot, [number("count", 1.0), text("over", "middle")])
+            Telemetry.set_attributes(spot, [text("over", "end")])
+            Telemetry.add_event(spot, "first", [number("index", 1.0), number("index", 7.0)])
+            Telemetry.add_event(spot, "second", [])
+            spot.clone()
+        }
+        Telemetry.set_attributes(late, [text("over", "late")])
+        Telemetry.add_event(late, "late", [])
+        Telemetry.add_link(late, Link { to: late.clone() })
+        Telemetry.set_status(late, .Error(.None))
+        // Work below it runs, and isn't recorded, nor is anything below that.
+        let answer = in_span(late, named("late child")) { spot => in_span(spot, named("its child")) { _spot => 7u64 } }
+        assert answer == 7
+        let spans = Recording.spans()
+        assert spans.len() == 1
+        assert spans[0].attributes == [text("start", "value"), text("over", "end"), number("count", 1.0)].to_vec()
+        assert spans[0].events.map({ event => event.name.clone() }) == ["first", "second"].to_vec()
+        assert spans[0].events[0].attributes == [number("index", 7.0)].to_vec()
+        assert spans[0].links.is_empty() && spans[0].status == Status.Ok
+    }
+}
+
+test "children of one parent may run side by side" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, Telemetry.InMemory } {
+        in_span(Spot.Root, named("parent")) { parent =>
+            scope {
+                let first = fork { in_span(parent, named("child")) { spot => Telemetry.add_event(spot, "a", []) } }
+                let second = fork { in_span(parent, named("child")) { spot => Telemetry.add_event(spot, "b", []) } }
+                std.tasks.Task.join_ok(move first)
+                std.tasks.Task.join_ok(move second)
+            }
+        }
+        let spans = Recording.spans()
+        assert spans.len() == 3 && spans[0].ended_as == .Some(3u64)
+        for i in 1..3 { assert spans[i].parent_number == .Some(1u64) && spans[i].events.len() == 1 }
+        assert spans[1].events[0].name != spans[2].events[0].name
+    }
+}
+
+test "links come in order, to spans that ended too, and not to places that aren't spans" {
+    provide { std.sys.Host, Telemetry.InMemory } {
+        let target = in_span(Spot.Root, named("target")) { spot => spot.clone() }
+        let start = SpanStart { name: "linked", links: [Link { to: target.clone(), attributes: [text("reason", "initial")] }, Link { to: Spot.Root }] }
+        in_span(Spot.Root, start) { spot =>
+            Telemetry.add_link(spot, Link { to: target.clone(), attributes: [text("reason", "late")] })
+            Telemetry.add_link(spot, Link { to: Spot.Inert })
+        }
+        let spans = TelemetryStore.find_traces(TraceQuery { name: .Some("linked") }).traces[0].spans.clone()
+        let aim = TelemetryStore.find_traces(TraceQuery { name: .Some("target") }).traces[0].spans[0].clone()
+        assert spans[0].parent_id == .None && spans[0].trace_id != aim.trace_id
+        assert spans[0].links == [
+            StoredLink { trace_id: aim.trace_id.clone(), span_id: aim.id.clone(), attributes: [text("reason", "initial")] },
+            StoredLink { trace_id: aim.trace_id.clone(), span_id: aim.id.clone(), attributes: [text("reason", "late")] },
+        ].to_vec()
+    }
+}
+
+/// What a span "sender" sends along, and its ID.
+fn sent_carrier() -> (Carrier, str) needs { std.sys.Clock, std.sys.Random } fails { std.os.Errno } {
+    provide { Telemetry.InMemory } {
+        let carrier = in_span(Spot.Root, named("sender")) { spot => Telemetry.inject(spot) ?? Carrier {} }
+        (carrier, TelemetryStore.find_traces(TraceQuery {}).traces[0].spans[0].id.clone())
+    }
+}
+
+test "a trace goes on in another process, over several hops, with only the carrier" {
+    provide { std.sys.Host } {
+        let (carrier, sender) = sent_carrier()?
+        // As JSON, the way a transport would send it, with somebody else's entry beside it.
+        let wire = carrier.to_json()
+        let received = Carrier.from_json("${wire[0..wire.len() - 1]},\"theirs\":\"x\"}")?
+        let (next, receiver) = provide { Telemetry.InMemory } {
+            // One of its own, with the same number as the sender's, isn't the parent.
+            in_span(Spot.Root, named("its own")) { _spot => () }
+            let spot = Telemetry.extract(received)
+            let next = in_span(spot, named("receiver")) { inner => Telemetry.inject(inner) ?? Carrier {} }
+            let span = Recording.spans()[1].clone()
+            assert span.parent_number == .None && span.parent_carrier == .Some(carrier.clone())
+            let trace = TelemetryStore.trace(sender)
+            assert trace.is_some()
+            let stored = (trace ?? StoredTrace { trace_id: "", spans: [] }).spans[0].clone()
+            assert stored.parent_id == .Some(sender.clone()) && stored.id != sender
+            (next, stored.id)
+        }
+        provide { Telemetry.InMemory } {
+            in_span(Telemetry.extract(next), named("worker")) { _spot => () }
+            in_span(Spot.Root, SpanStart { name: "linked", links: [Link { to: Telemetry.extract(carrier) }] }) { _spot => () }
+            let worker = TelemetryStore.find_traces(TraceQuery { name: .Some("worker") }).traces[0].clone()
+            assert worker.trace_id == sender && worker.spans[0].parent_id == .Some(receiver)
+            let linked = TelemetryStore.find_traces(TraceQuery { name: .Some("linked") }).traces[0].spans[0].clone()
+            assert linked.trace_id != sender && linked.links == [StoredLink { trace_id: sender.clone(), span_id: sender.clone() }].to_vec()
+        }
+    }
+}
+
+test "a carrier this adapter can't read leads to the root, and one it can is taken as it is" {
+    provide { std.sys.Host } {
+        let (carrier, _sender) = sent_carrier()?
+        provide { Telemetry.InMemory } {
+            assert Telemetry.inject(Spot.Root) == .None && Telemetry.inject(Spot.Inert) == .None
+            let odd: Vec<Carrier> = [Carrier {}, Carrier { entries: [("unknown", "format")] }]
+            for i in 0..carrier.entries.len() {
+                let (rest, wrong): (Vec<str>, Vec<str>) = ([], [])
+                for j in 0..carrier.entries.len() {
+                    let (key, value) = carrier.entries[j].clone()
+                    if j != i { rest.push("\"$key\":\"$value\"") }
+                    wrong.push(if j == i { "\"$key\":42" } else { "\"$key\":\"$value\"" })
+                }
+                odd.push(Carrier.from_json("{${std.text.join(rest, ",")}}")?)
+                odd.push(Carrier.from_json("{${std.text.join(wrong, ",")}}")?)
+            }
+            assert odd.len() == 8
+            for one in odd { in_span(Telemetry.extract(one), named("fallback")) { _spot => () } }
+            for span in Recording.spans() { assert span.parent_carrier == .None }
+
+            let strange = Carrier { entries: carrier.entries.map { entry => (entry.0.clone(), "external-${entry.0}") } }
+            let spot = Telemetry.extract(strange)
+            assert Telemetry.inject(spot) == .Some(strange.clone())
+            in_span(spot, named("continued")) { _spot => () }
+            let continued = TelemetryStore.find_traces(TraceQuery { name: .Some("continued") }).traces[0].clone()
+            assert continued.trace_id.starts_with("external-") && (continued.spans[0].parent_id ?? "").starts_with("external-")
+        }
+    }
+}
+
+test "a carrier that comes home finds its own span as the parent, even an ended one" {
+    provide { std.sys.Host, Telemetry.InMemory } {
+        let carrier = in_span(Spot.Root, named("sender")) { spot => Telemetry.inject(spot) ?? Carrier {} }
+        in_span(Telemetry.extract(carrier), named("receiver")) { _spot => () }
+        let spans = Recording.spans()
+        assert spans.len() == 2 && spans[1].parent_number == .Some(1u64)
+    }
+}
