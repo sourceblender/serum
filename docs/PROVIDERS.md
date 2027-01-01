@@ -285,7 +285,12 @@ when Claude Fable 5 or 5.2 refuses, Anthropic may let Opus answer instead, and y
 `"allowedFallbackModels": []` under `compat`. for a Claude model of your own, list who may answer, each with `provider`,
 `model` and `cost`.
 
-serum reads `promptCache` and a few switches of `compat`, and does nothing with them yet. it tells you which when it starts.
+on Anthropic's own API, serum sends only what's new since Claude's last reply. Anthropic keeps the conversation in memory for
+that, for an hour at most, and not for organisations with zero data retention. if a thread is gone or refused, serum sends
+everything again by itself. to always send everything, set `"supportsMessageThreads": false` under `compat`. a gateway that passes
+`thread` on can have it too, with `true`.
+
+serum reads `promptCache` and `compat.supportsReasoningReplay`, and does nothing with them yet. it tells you which when it starts.
 
 ### tools that keep to their schema
 
