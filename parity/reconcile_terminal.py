@@ -34,6 +34,10 @@ KEYS = {
     "boundary kill": (b"abc def\x01\x1b[C\x1b[C\x1b[C\x17\x17\x1bd\x19\r", "abc def"),
     "consecutive kills": (b"one two three\x17\x17\x17\x19\r", "one two three"),
     "ctrl+y": (b"abc\x15\x19\r", "abc"),
+    "undo clear": (b"a long draft\x03\x1b[45;5u\r", "a long draft"),
+    "undo boundary": (b"start ab\x0bcd\x1b[45;5u\r", "start"),
+    "undo newline": (b"ab\\\r\x1b[45;5ux\r", "abx"),
+    "underscore kill": (b"keep-_\x17\r", "keep"),
     "undo": (b"hello world\x1b[45;5u\r", "hello"),
     "undo paste": (b"hello\x1b[200~ world\x1b[201~\x1b[45;5u\r", "hello"),
     "word left": (b"one two\x1bbx\r", "one xtwo"),
@@ -102,7 +106,7 @@ def exercise(kind, binary, output):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         traces = {}
-        matched = {"undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
+        matched = {"undo clear", "undo boundary", "undo newline", "underscore kill", "undo", "undo paste", "word left", "word right", "ctrl+left", "ctrl+right",
                    "alt+left", "alt+right", "backslash enter", "left", "ctrl+b", "right", "ctrl+f", "history up", "history draft",
                    "backspace", "shift+backspace", "delete", "shift+delete", "ctrl+d",
                    "ctrl+w", "alt+backspace", "alt+d", "alt+delete", "alt+y", "boundary kill", "consecutive kills", "ctrl+y",
