@@ -127,6 +127,10 @@ Type words to search, `"a phrase"` for exactly that, or `re:` and a regular expr
 Settings, keys and sessions are in `~/.serum/agent`. `serum --agent-dir <folder>` uses another folder for one run, and so does
 `SERUM_CODING_AGENT_DIR` for every run. It goes for commands such as `serum auth login` too.
 
+`/reload` reads your settings, keys, extensions, skills, prompts, themes and `AGENTS.md` files again, in the middle of the
+conversation. the model and the tools you have stay as they are. an extension that no longer loads is left out, and the chat
+says why. a project that had nothing to guard at the start, and now has its first `.serum` files, is saved as trusted.
+
 `/export` turns the conversation into one HTML page you can open anywhere, offline too, in the colors of
 [the chat's theme](#pick-its-colors). it has the whole tree, every branch you abandoned included. `/export notes.html` says where, and quotes are for
 paths with spaces.
@@ -642,6 +646,9 @@ pi.registerCommand("handoff", { handler: async (goal, ctx) => {
 
 the old `ctx` and `pi` are over after that and throw, so keep to what `withSession` gives you. the new session loads your
 extension again: variables of the file start fresh.
+
+`await ctx.reload()` does what `/reload` does. the command goes on after it, still in the old code, and its `ctx` and `pi` are
+over too. so make it the last thing you do.
 
 `fork(id)` goes back to before that prompt, and `{ position: "at" }` keeps everything up to and with that entry.
 
