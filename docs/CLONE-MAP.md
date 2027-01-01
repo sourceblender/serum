@@ -1010,3 +1010,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   extensions once, before it reads the first command, and a file that can't be loaded ends it with exit code 1.
   - Different: in pi, RPC without a model ends at once. Serum goes on and answers with why, so a program can choose one
     with `set_model`. Whose the `--api-key` is, the command line says, and a model chosen later doesn't change it.
+- 2027-01-01 · `SaidKeys` in `packages/serum/stored_keys.blood`, a saved key that is a command: **it runs once**, from pi's
+  `resolve-config-value.ts`. One in `models.json` still runs for every request, as in pi. Two things are different on
+  purpose: pi keeps the key as long as the program runs, and Serum as long as the conversation is open. And pi also
+  remembers that a command failed, so a locked password manager stays locked until pi is started again. Serum tries again.
