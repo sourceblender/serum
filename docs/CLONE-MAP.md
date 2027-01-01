@@ -1085,7 +1085,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A model that was found on one server isn't asked once `LLAMA_BASE_URL` or `models.json` names another one. The key
     would go to the old address.
   - The tokens of the labels are remembered for one run of serum, not in a global.
-  Not here yet: a `temperature` from a script or an extension. The library takes one.
+  Extensions can set a `temperature`. Scripts can't, as in pi.
 - 2027-01-01, the log of MCP servers: `packages/mcp/log.blood`, from `log.ts` in pi's `extensions/mcp`. The lines are the
   same, apart from these differences:
   - Serum adds lines of its own, from a logger called `serum`: why a server couldn't connect, a tool it had to leave out,
@@ -1099,3 +1099,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   916 models that pi 1.12.0 and Serum both list have the same settings.
   - The variable has Serum's name. `PI_CACHE_RETENTION` isn't read.
   - Different: a request that nothing follows, such as the one for a summary, never names its session. Pi names it to Azure.
+- 2027-01-01 · `packages/serum/extension_models.blood` and `ctx.modelRegistry` in `packages/extensions/runtime.blood`: **models
+  for extensions**, from pi's `core/model-registry.ts` and `core/model-runtime.ts`. The extension `judges.ts` ran in real pi 1.12.0
+  and here: lists, keys, results, stream events and requests came out alike.
+  - Different: an extension names a model, and Serum asks the one it knows by that name. A changed `baseUrl` is ignored.
+  - Different: options that Serum doesn't have (`headers`, `apiKey`, `onPayload`, `toolChoice`, …) end the call with an error.
+  - Different: `complete()` and `stream()` send the model's own limit for a reply when there's no `maxTokens`, as `streamSimple()`
+    does in pi.
+  - Different: with `images.blockImages` on, pictures stay out of these calls. pi 1.12.0 sends them.
+  - Different: `partial` of a stream has no `thinkingSignature`. The finished message does.
+  - Different: `getProviderAuth` has no `source`, and gives nothing for a provider without a key, where pi throws.
+    `getApiKeyAndHeaders` always names the address as well.
+  - Not there yet: `getProvider`, `isUsingOAuth`, `registerProvider` and the calls for deferred replies. `getProviderAuthStatus` says
+    only whether there's a key.

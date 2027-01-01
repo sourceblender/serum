@@ -226,15 +226,24 @@ fn ModelsFile.is_ready_for(file: ModelsFile, model: serum.ai.MediaModel) -> bool
     can_fill(file.key_for(model.provider), stored.over(std.sys.Env.vars()))
 }
 
-/// Asks `model`, which must be one of [[ModelsFile.media]], with the key of its own provider. `options` has no key yet.
-fn ModelsFile.ask_media(file: ModelsFile, model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
-    let images = (context.get("images") ?? std.json.Value.Null).len()
-    if model.kind == serum.ai.DECISIONS && images > 0 && !model.reads_images {
-        // It says so itself. No key is needed to find out.
-        return serum.ai.decide(model, context, options, run)
-    }
+/// How a request gets to a model that decides or draws.
+struct WayTo {
+    model: serum.ai.MediaModel,
+    filled: FilledSettings,
+    /// The address the user gave for it, or nothing.
+    given: str,
+}
+
+struct NoWay {
+    why: str,
+    stop: serum.ai.StopReason = serum.ai.StopReason.Error,
+}
+
+/// The address, key and headers of `model`, which must be one of [[ModelsFile.media]]. `for_all` leaves out the headers
+/// that are only for this one.
+fn ModelsFile.way_to(file: ModelsFile, model: serum.ai.MediaModel, for_all: bool, run: std.tasks.CancelToken) -> WayTo needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { NoWay } {
     if !file.is_ready_for(model) {
-        return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("Provider is not configured: ${model.provider}") }
+        fail NoWay { why: "Provider is not configured: ${model.provider}" }
     }
     let stored = file.stored.of(model.provider)
     provide { std.sys.Env.Overlay(stored.patch()) } {
@@ -248,19 +257,32 @@ fn ModelsFile.ask_media(file: ModelsFile, model: serum.ai.MediaModel, context: s
         // The last look, whatever led to this address.
         if model.provider == LLAMA {
             if given.is_empty() || !is_under(there.base_url, given) {
-                return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("${model.id} was on another llama.cpp server. Look up the models again.") }
+                fail NoWay { why: "${model.id} was on another llama.cpp server. Look up the models again." }
             }
         } else if !stored.may_go_to(there.base_url) {
-            return serum.ai.MediaResult { stop: serum.ai.StopReason.Error, error: .Some("The saved key of ${model.provider} was not meant for ${there.base_url}. Log in again with serum auth login ${model.provider}.") }
+            fail NoWay { why: "The saved key of ${model.provider} was not meant for ${there.base_url}. Log in again with serum auth login ${model.provider}." }
         }
-        let own = file.settings_for_id(model.provider, model.id, model.kind, std.sys.Env.vars())
+        let own = file.settings_for_id(model.provider, if for_all { "" } else { model.id }, model.kind, std.sys.Env.vars())
         let usual = if !own.key.is_empty() { "" } else if model.provider == LLAMA { llama_key(there.base_url).key } else { provider_key(model.provider).key }
-        let filled = own.filled(usual, model.headers, .Some(run)) catch {
-            serum.mcp.Unfilled { why } => {
-                let is_stopped = run.is_cancelled()
-                return serum.ai.MediaResult { stop: if is_stopped { serum.ai.StopReason.Aborted } else { serum.ai.StopReason.Error }, error: .Some(why) }
-            },
+        let filled = own.filled(usual, if for_all { [] } else { model.headers }, .Some(run)) catch {
+            serum.mcp.Unfilled { why } => fail NoWay { why, stop: if run.is_cancelled() { serum.ai.StopReason.Aborted } else { serum.ai.StopReason.Error } },
         }
+        WayTo { model: there, filled, given }
+    }
+}
+
+/// Asks `model`, which must be one of [[ModelsFile.media]], with the key of its own provider. `options` has no key yet.
+fn ModelsFile.ask_media(file: ModelsFile, model: serum.ai.MediaModel, context: std.json.Value, options: serum.ai.MediaOptions, run: std.tasks.CancelToken) -> serum.ai.MediaResult needs { serum.ai.Fetch, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let images = (context.get("images") ?? std.json.Value.Null).len()
+    if model.kind == serum.ai.DECISIONS && images > 0 && !model.reads_images {
+        // It says so itself. No key is needed to find out.
+        return serum.ai.decide(model, context, options, run)
+    }
+    let way = file.way_to(model, false, run) catch {
+        NoWay { why, stop } => return serum.ai.MediaResult { stop, error: .Some(why) },
+    }
+    let (there, filled, given) = (way.model, way.filled, way.given)
+    provide { std.sys.Env.Overlay(file.stored.of(model.provider).patch()) } {
         // Someone who writes down an address on their own network, or one without TLS, means it.
         let is_own = !given.is_empty() && is_under(there.base_url, given)
         let asked = serum.ai.MediaOptions {
