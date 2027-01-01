@@ -18,6 +18,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
+- Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
+  settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
@@ -72,10 +74,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- Colors above 15 from the 256-color palette, in themes and in what extensions draw, no longer turn into one of the first 16.
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
-
 - Starting in a folder that was deleted says so, where it ended without a word.
 
 ## [0.1.0] - 2027-01-01
