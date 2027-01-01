@@ -8,17 +8,17 @@ layer Show.RpcSerialized(gate: std.sync.Shared<std.sync.Mutex<()>>): Show needs 
     }
 }
 
-/// Says that a prompt was handled when the command it named is over and its own prompts aren't. `said` tells whether it did.
-layer Show.RpcHandled(reply: Option<str>, said: std.sync.Shared<std.sync.Mutex<bool>>, gate: std.sync.Shared<std.sync.Mutex<()>>, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>): Show needs { Show, std.sys.Stdio } {
+/// Frees the desk before the client hears that an answer is over, because its next prompt may come right then.
+layer Show.Settling(desk: std.sync.Shared<std.sync.Mutex<RpcDesk>>, gate: std.sync.Shared<std.sync.Mutex<()>>, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>): Show needs { Show, std.sys.Stdio } {
     fn show(event: TalkEvent) {
-        if event is TalkEvent.CommandOver {
-            if reply is .Some(line) {
-                rpc_tell(gate, line, lost)
-                said.with_mutex { one => one = true }
-            }
-        } else {
-            Show.show(event)
+        let aborts: Vec<RpcRequest> = []
+        if event is .Settled { goes_on: false, .. } {
+            aborts = desk.with_mutex { d => d.settle() }
+        } else if event is .Agent { event: serum.agent.AgentEvent.AgentStart } {
+            desk.with_mutex { d => d.begin() }
         }
+        Show.show(event)
+        rpc_stopped(aborts, gate, lost)
     }
 }
 
@@ -143,10 +143,6 @@ struct RpcLines {
     /// What an export needs besides the session: who draws the calls of their tools, and where paths start.
     drawers: serum.extensions.Extensions,
     place: serum.tools.Place,
-    /// Commands read while an answer is running, to be handled after it settles.
-    pending: Vec<str> = [],
-    /// Prompts already acknowledged as queued, so starting one does not answer twice.
-    accepted: Vec<str> = [],
 }
 
 /// Whether an extension wanted to end the program, now or while something was being answered.
@@ -157,38 +153,42 @@ fn RpcLines.should_quit(mut r: RpcLines) -> bool needs { serum.extensions.Engine
     r.wants_quit
 }
 
-fn RpcLines.next(mut r: RpcLines, mut interrupt: Interrupt, finished: Option<std.tasks.CancelToken> = .None, queued: bool = true) -> Option<str> needs { RpcInput, serum.extensions.Engine, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
-    if queued && !r.pending.is_empty() { return .Some(r.pending.remove(0) ?? "") }
+fn RpcLines.next(mut r: RpcLines, mut interrupt: Interrupt) -> Option<str> needs { RpcInput, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
     loop {
         interrupt.look()
-        // During an answer it only remembers that. As in pi, what came in meanwhile is dealt with before it ends.
-        let quits = r.should_quit() && finished.is_none()
-        if finished is .Some(token) && token.is_cancelled() { return .None }
-        if interrupt.stopped || quits || r.eof && r.bytes.is_empty() {
-            return .None
-        }
-        let size = r.bytes.len()
-        let end = std.bytes.find_byte(r.bytes.view_of(), r.scanned, size, 10)
-        if end > RPC_MAX_LINE {
-            fail RpcTooLong {}
-        }
-        if end < size || r.eof {
-            let line = std.text.from_utf8_lossy(r.bytes.view_of()[..end])
-            r.bytes.consume(if end < size { end + 1 } else { end })
-            r.scanned = 0
-            return .Some(line)
-        }
-        r.scanned = size
-        let added = RpcInput.read(mut r.bytes) catch {
-            e => {
-                if e.kind == std.sys.IoKind.TimedOut || e.is_interrupted() {
-                    continue
-                }
-                fail e
-            },
-        }
-        r.eof = added == 0
+        if interrupt.stopped { return .None }
+        let line = r.line()?
+        if line.is_some() || r.eof { return line }
+        r.more()?
     }
+}
+
+/// The next line of what has been read.
+fn RpcLines.line(mut r: RpcLines) -> Option<str> fails { RpcTooLong } {
+    let size = r.bytes.len()
+    let end = std.bytes.find_byte(r.bytes.view_of(), r.scanned, size, 10)
+    if end > RPC_MAX_LINE {
+        fail RpcTooLong {}
+    }
+    if end == size && !(r.eof && size > 0) {
+        r.scanned = size
+        return .None
+    }
+    let line = std.text.from_utf8_lossy(r.bytes.view_of()[..end])
+    r.bytes.consume(if end < size { end + 1 } else { end })
+    r.scanned = 0
+    .Some(line)
+}
+
+/// Reads what is there, and waits a moment for it.
+fn RpcLines.more(mut r: RpcLines) needs { RpcInput } fails { std.sys.IoError } {
+    let added = RpcInput.read(mut r.bytes) catch {
+        e => {
+            if e.kind == std.sys.IoKind.TimedOut || e.is_interrupted() { return }
+            fail e
+        },
+    }
+    r.eof = added == 0
 }
 
 /// Serve idle commands until there's one for an open conversation: a prompt that can be sent, or one of `MODEL_COMMANDS`. Reading history never opens a model or MCP server.
@@ -210,7 +210,9 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             continue
         }
         if request.command == "export_html" {
-            write_out("${rpc_export(request, session, input)}\n")?
+            // Nobody has told the extensions where they are yet, and drawing a call may take that.
+            input.drawers.session("{\"cwd\":${json_string(session.cwd)},\"mode\":\"rpc\"}")
+            write_out("${rpc_export(request, session, input.drawers, input.place)}\n")?
             continue
         }
         if MODEL_COMMANDS.to_vec().contains(request.command) {
@@ -227,19 +229,13 @@ fn next_rpc_work(mut input: RpcLines, session: serum.sessions.Session, mut setti
             write_out("${rpc_error(request.id, request.command, why)}\n")?
             continue
         }
-        if !input.accepted.is_empty() && input.accepted[0] == line {
-            let _ = input.accepted.remove(0) ?? ""
-            request.announced = true
-        }
         return .Some(request)
     }
 }
 
-fn rpc_export(request: RpcRequest, session: serum.sessions.Session, input: RpcLines) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    // Before the first prompt nobody has told the extensions where they are, and drawing a call may take that.
-    if input.extensions.is_none() { input.drawers.session("{\"cwd\":${json_string(session.cwd)},\"mode\":\"rpc\"}") }
+fn rpc_export(request: RpcRequest, session: serum.sessions.Session, drawers: serum.extensions.Extensions, place: serum.tools.Place) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let wanted = serum.ai.field_text(request.value, "outputPath") ?? ""
-    let path = export_html(session, input.drawers, input.place, if wanted.is_empty() { .None } else { .Some(wanted) }) catch {
+    let path = export_html(session, drawers, place, if wanted.is_empty() { .None } else { .Some(wanted) }) catch {
         NoExport { message } => return rpc_error(request.id, request.command, message)
     }
     let data = Obj {}
@@ -300,7 +296,7 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
                 let (theirs, no_images) = (talk.extensions.clone(), talk.shortening.settings.images.block)
                 let judging = fork { answer_extensions(theirs, no_images, gone) }
                 let outcome = try {
-                    rpc_prompts(mut input, mut talk, first, lost, gate, mut interrupt) catch {
+                    rpc_desk(mut input, mut talk, first, lost, gate, mut interrupt) catch {
                         RpcTooLong { .. } => {
                             std.sys.Stdio.eprintln("serum: RPC record exceeds 16 MiB")
                             1u8
@@ -319,133 +315,306 @@ fn rpc_conversation(mut input: RpcLines, mut talk: Talk, first: RpcRequest, mut 
     }
 }
 
-fn rpc_prompts(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, gate: view std.sync.Shared<std.sync.Mutex<()>>, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
-    let work = first.clone()
-    let starting = true
-    loop {
-        let is_prompt = work.command == "prompt"
-        if starting {
-            talk.start()
-            talk.begin(.None, mut interrupt)
-            starting = false
-        } else {
-            talk.extensions.show_settings(talk.shortening.settings.written)
-        }
-        if is_prompt {
-            let message = serum.ai.field_text(work.value, "message") ?? ""
-            rpc_active_prompt(mut input, mut talk, message, work.id, !work.announced, gate, lost, mut interrupt)?
-        } else {
-            let reply = rpc_model_command(mut talk, work, mut interrupt)
-            write_out("$reply\n")?
-        }
-        if lost.with_mutex({ first_error => first_error.clone() }) is .Some(error) {
-            fail error
-        }
-        let .Some(next) = next_rpc_work(mut input, talk.record.session, mut talk.shortening.settings, mut interrupt)? else {
-            talk.end(.None, mut interrupt)
-            return 0
-        }
-        work = next
-    }
+/// What the reader of stdin and the one who works on the conversation share.
+struct RpcDesk {
+    /// What is left to do, in the order in which it came.
+    work: Vec<RpcRequest> = [],
+    /// A prompt is being answered, or is about to be.
+    is_answering: bool = false,
+    /// The client knows, or is about to hear, that the answer is over.
+    is_settled: bool = false,
+    is_busy: bool = false,
+    /// Commands of extensions that are about to run, which they do beside everything else.
+    asked: Vec<RpcRequest> = [],
+    /// How many of them aren't over.
+    commands: u64 = 0,
+    /// The replies for those that are over. They wait until what the command did is in the session.
+    over: Vec<str> = [],
+    /// Extensions may have asked for something.
+    has_news: bool = false,
+    /// Those who asked to stop the answer, and hear when it has stopped.
+    aborts: Vec<RpcRequest> = [],
+    is_closed: bool = false,
+    is_done: bool = false,
 }
 
-/// Read stdin while a prompt is running. Abort stops that prompt; other commands keep their order
-/// and are handled after the session settles. The abort reply is sent only after settlement.
-fn rpc_active_prompt(mut input: RpcLines, mut talk: Talk, message: str, reply_id: Option<str>, needs_reply: bool, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, mut interrupt: Interrupt) needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
-    let stopped = std.tasks.CancelSource.new()
-    defer stopped.close()
-    let finished = std.tasks.CancelSource.new()
-    defer finished.close()
-    let aborts: Vec<RpcRequest> = []
+fn RpcDesk.is_free(d: RpcDesk) -> bool {
+    !d.is_answering && !d.is_busy && !d.has_news && d.commands == 0 && d.work.is_empty() && d.over.is_empty()
+}
+
+fn RpcDesk.has_prompt(d: RpcDesk) -> bool {
+    d.work.any { one => one.command == "prompt" }
+}
+
+/// Takes in a prompt. Returns what to say to that at once, if anything.
+fn RpcDesk.take_prompt(mut d: RpcDesk, request: RpcRequest) -> Option<str> {
+    let wanted = request.clone()
+    let reply: Option<str> = .None
+    if d.is_answering {
+        if (serum.ai.field_text(request.value, "streamingBehavior") ?? "").is_empty() {
+            return .Some(rpc_error(request.id, "prompt", "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."))
+        }
+        wanted.announced = true
+        reply = .Some(rpc_disposed(request.id, "queued"))
+    }
+    d.is_answering = true
+    // One that waits is dropped when the client stops the answer before it.
+    if !(wanted.announced && !d.aborts.is_empty()) { d.work.push(wanted) }
+    reply
+}
+
+/// Returns whether there's an answer to stop.
+fn RpcDesk.take_abort(mut d: RpcDesk, request: RpcRequest) -> bool {
+    if !d.is_answering {
+        d.work.push(request.clone())
+        return false
+    }
+    d.work = d.work.filter { one => one.command != "prompt" || !one.announced }
+    d.aborts.push(request.clone())
+    true
+}
+
+fn RpcDesk.begin(mut d: RpcDesk) {
+    d.is_answering = true
+    d.is_settled = false
+}
+
+/// An answer is over. Returns who waited for that.
+fn RpcDesk.settle(mut d: RpcDesk) -> Vec<RpcRequest> {
+    d.is_settled = true
+    d.is_answering = d.has_prompt()
+    d.has_news = true
+    std.mem.take(mut d.aborts)
+}
+
+/// Reads what the client wants, while another task works on the conversation. Like pi, it runs commands of extensions at
+/// once, whatever else goes on, and the rest in order.
+fn rpc_desk(mut input: RpcLines, mut talk: Talk, first: RpcRequest, lost: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, gate: view std.sync.Shared<std.sync.Mutex<()>>, mut interrupt: Interrupt) -> u8 needs { RpcInput, serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, RpcTooLong } {
+    talk.start()
+    talk.begin(.None, mut interrupt)
+    let desk = std.sync.Shared.new_mutex(RpcDesk {})
+    defer std.sync.Shared.release_mutex(move desk)
+    let bell: std.sync.Channel<()> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move bell)
+    // Stops the answer that is being given.
+    let active = std.sync.Shared.new_mutex<Option<std.tasks.CancelSource>>(.None)
+    defer {
+        release_chat(active)
+        std.sync.Shared.release_mutex_with(move active, |move source| {
+            if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
+        })
+    }
+    let leaving = std.tasks.CancelSource.new()
+    defer leaving.close()
+    let token = leaving.token()
+    let extensions = talk.extensions.clone()
+    extensions.expect_commands(true)
+    let place = input.place.clone()
+    let env = std.sys.Env.snapshot()
+    let read_error: Option<std.sys.IoError> = .None
+    let too_long = false
     scope {
         let worker = fork {
-            let request_stop = stopped.share()
-            defer request_stop.close()
-            let announced = finished.share()
-            defer announced.close()
-            let turn_interrupt = Interrupt.for_token(request_stop.token())
-            let conversation = talk.clone()
-            let handled = rpc_disposed(reply_id, "handled")
-            let said = std.sync.Shared.new_mutex(!needs_reply)
-            defer std.sync.Shared.release_mutex(move said)
-            let same_gate = gate.share()
-            defer std.sync.Shared.release_mutex(move same_gate)
-            let prepared = provide { Show.RpcHandled(if needs_reply { .Some(handled.clone()) } else { .None }, said, same_gate, lost) } {
-                conversation.prepare_say(message, mut turn_interrupt, false, "rpc")
-            }
-            let answered = said.with_mutex { one => one }
-            let quick = !prepared.starts_run() && !conversation.record.goes_on()
-            if !answered && !quick {
-                rpc_tell(gate, if prepared.starts_run() { rpc_disposed(reply_id, "started") } else { handled.clone() }, lost)
-            }
-            let _ = conversation.finish_say(prepared, mut turn_interrupt)
-            let _ = turn_interrupt.close() catch { std.sys.IoError { .. } => .None }
-            announced.cancel()
-            if !answered && quick { rpc_tell(gate, handled, lost) }
-            conversation
+            provide { std.sys.Env.Fixed(env.clone()) } { rpc_work(talk.clone(), place, desk, bell, active, gate, lost, token) }
         }
-        let read_error: Option<std.sys.IoError> = .None
-        let too_long = false
+        let commands: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
+        let held: Option<RpcRequest> = .Some(first.clone())
         loop {
-            let next = input.next(mut interrupt, .Some(finished.token()), false) catch {
-                RpcTooLong { .. } => { too_long = true; break },
-                error => { read_error = .Some(error); break },
-            }
-            let .Some(line) = next else { break }
-            if finished.token().is_cancelled() {
-                input.pending.push(line)
-                break
-            }
-            let request = rpc_request(line) catch {
-                BadRpc { reply } => {
-                    rpc_write(gate, "$reply\n") catch { error => { read_error = .Some(error); break } }
+            interrupt.look()
+            if interrupt.stopped || lost.with_mutex({ one => one.is_some() }) { break }
+            let request = if std.mem.replace(mut held, .None) is .Some(one) { one } else {
+                let line = input.line() catch { RpcTooLong { .. } => { too_long = true; break } }
+                let .Some(line) = line else {
+                    // As in pi, what came in before an extension wanted to quit is dealt with first.
+                    let quits = input.should_quit()
+                    if quits || input.eof {
+                        // Nothing else comes that could wake a command.
+                        extensions.expect_commands(false)
+                        if desk.with_mutex({ d => d.is_free() }) { break }
+                    }
+                    if input.eof {
+                        std.tasks.sleep(std.time.Duration { ns: 10_000_000 }) catch { std.tasks.Cancelled => break }
+                    } else {
+                        input.more() catch { error => { read_error = .Some(error); break } }
+                    }
                     continue
+                }
+                rpc_request(line) catch {
+                    BadRpc { reply } => {
+                        rpc_tell(gate, reply, lost)
+                        continue
+                    }
                 }
             }
             if request.command == "abort" {
-                stopped.cancel()
-                aborts.push(request)
-                let held = std.mem.replace(mut input.pending, [])
-                for queued in held {
-                    let next = rpc_request(queued) catch { BadRpc { .. } => continue }
-                    if next.command != "prompt" { input.pending.push(queued.clone()) }
-                }
-                input.accepted = []
+                if desk.with_mutex({ d => d.take_abort(request) }) { cancel_chat(active) }
             } else if request.command == "prompt" {
                 if rpc_prompt_problem(request) is .Some(why) {
-                    rpc_write(gate, "${rpc_error(request.id, "prompt", why)}\n") catch { error => { read_error = .Some(error); break } }
+                    rpc_tell(gate, rpc_error(request.id, "prompt", why), lost)
                     continue
                 }
-                let behavior = serum.ai.field_text(request.value, "streamingBehavior") ?? ""
-                if behavior.is_empty() {
-                    rpc_write(gate, "${rpc_error(request.id, "prompt", "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.")}\n") catch {
-                        error => { read_error = .Some(error); break },
+                let message = serum.ai.field_text(request.value, "message") ?? ""
+                if extensions.knows_command(message) {
+                    desk.with_mutex { d =>
+                        d.commands += 1
+                        d.asked.push(request.clone())
                     }
-                } else {
-                    let reply = rpc_response(request.id, "prompt", true)
-                    reply.set("data", r#"{"disposition":"queued"}"#)
-                    rpc_write(gate, "${reply.text()}\n") catch { error => { read_error = .Some(error); break } }
-                    if !stopped.token().is_cancelled() {
-                        input.accepted.push(line.clone())
-                        input.pending.push(line)
-                    }
+                    commands.push(fork { rpc_run_command(extensions, desk, bell, gate, lost, token) })
+                } else if desk.with_mutex({ d => d.take_prompt(request) }) is .Some(reply) {
+                    rpc_tell(gate, reply, lost)
                 }
             } else {
-                input.pending.push(line)
+                desk.with_mutex { d => d.work.push(request.clone()) }
             }
+            let _ = bell.try_send(())
         }
-        if interrupt.stopped || too_long || read_error.is_some() { stopped.cancel() }
-        while !finished.token().is_cancelled() {
+        extensions.expect_commands(false)
+        desk.with_mutex { d => d.is_closed = true }
+        let _ = bell.try_send(())
+        leaving.cancel()
+        while !desk.with_mutex({ d => d.is_done }) {
+            // Again and again, because an answer may be about to begin.
+            cancel_chat(active)
             interrupt.look()
-            if interrupt.stopped { stopped.cancel() }
-            std.tasks.sleep(std.time.Duration { ns: 10_000_000 }) catch { std.tasks.Cancelled => { stopped.cancel(); break } }
+            std.tasks.sleep(std.time.Duration { ns: 10_000_000 }) catch { std.tasks.Cancelled => break }
         }
+        commands.drain_with { move one => one.join_ok() }
         talk = worker.join_ok()
-        if too_long { fail RpcTooLong {} }
-        if move read_error is .Some(error) { fail error }
     }
+    if too_long { fail RpcTooLong {} }
+    if move read_error is .Some(error) { fail error }
+    if lost.with_mutex({ one => one.clone() }) is .Some(error) { fail error }
+    talk.end(.None, mut interrupt)
+    0
+}
+
+/// Runs a command of an extension, and says when it's over.
+fn rpc_run_command(extensions: serum.extensions.Extensions, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, bell: std.sync.Channel<()>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, stop: std.tasks.CancelToken) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let .Ok(request) = desk.with_mutex { d => try d.asked.remove(0) } else { return }
+    if extensions.command(serum.ai.field_text(request.value, "message") ?? "", .Some(stop)) is .Some(ran) {
+        for trouble in ran.troubles {
+            Show.show(TalkEvent.Trouble { message: trouble.clone() })
+        }
+    }
+    let handled = rpc_disposed(request.id, "handled")
+    let now = desk.with_mutex { d =>
+        d.commands -= 1
+        d.has_news = true
+        // Nobody has time for it during an answer.
+        if !d.is_answering { d.over.push(handled.clone()) }
+        d.is_answering
+    }
+    if now { rpc_tell(gate, handled, lost) }
+    let _ = bell.try_send(())
+}
+
+/// Does what is on the desk until that is closed, and what commands ask for meanwhile.
+fn rpc_work(talk: Talk, place: serum.tools.Place, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, bell: std.sync.Channel<()>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, leaving: std.tasks.CancelToken) -> Talk needs { serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Env, std.sys.Fs, serum.ai.Fetch, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    let t = talk.clone()
+    loop {
+        let (looks, over) = desk.with_mutex { d =>
+            let looks = d.has_news || d.commands > 0
+            d.has_news = false
+            d.is_busy = looks
+            (looks, std.mem.take(mut d.over))
+        }
+        if looks {
+            let quiet = Interrupt.for_token(leaving)
+            let extensions = t.extensions.clone()
+            if over.is_empty() { t.record.save_notes(extensions) } else {
+                t.record.share(extensions, mut quiet)
+                t.take_model()
+            }
+            let wanted = t.record.is_wanted()
+            if wanted {
+                // A command that ended just now is still told before the answer, and one that ends later tells so itself.
+                over.append_cloned(desk.with_mutex { d =>
+                    d.is_answering = true
+                    std.mem.take(mut d.over)
+                })
+            }
+            for reply in over { rpc_tell(gate, reply, lost) }
+            if wanted { rpc_answer(mut t, .None, desk, active, gate, lost) } else { t.rest(mut quiet) }
+            let _ = quiet.close() catch { std.sys.IoError { .. } => .None }
+        }
+        let (next, aborts, is_closed, wait) = desk.with_mutex { d =>
+            // When the client stopped the one that was next.
+            let aborts: Vec<RpcRequest> = if d.is_answering && !d.has_prompt() { d.settle() } else { [] }
+            let next: Option<RpcRequest> = if d.is_closed { .None } else { (try d.work.remove(0)).ok() }
+            d.is_busy = next.is_some()
+            (next, aborts, d.is_closed, if d.commands > 0 { LOOK_NS / 5 } else { 1_000_000_000 })
+        }
+        rpc_stopped(aborts, gate, lost)
+        if is_closed {
+            desk.with_mutex { d => d.is_done = true }
+            return t
+        }
+        let .Some(request) = next else {
+            let _ = bell.recv_timeout(wait)
+            continue
+        }
+        t.extensions.show_settings(t.shortening.settings.written)
+        if request.command == "prompt" {
+            rpc_answer(mut t, .Some(request), desk, active, gate, lost)
+            continue
+        }
+        let quiet = Interrupt.for_token(leaving)
+        let reply: Option<str> = if request.command == "abort" {
+            .Some(rpc_response(request.id, "abort", true).text())
+        } else if request.command == "set_steering_mode" || request.command == "set_follow_up_mode" {
+            .Some(set_queue_mode(request, mut t.shortening.settings))
+        } else if MODEL_COMMANDS.to_vec().contains(request.command) {
+            .Some(rpc_model_command(mut t, request, mut quiet))
+        } else if request.command == "export_html" {
+            .Some(rpc_export(request, t.record.session, t.extensions, place))
+        } else {
+            rpc_reply(request, if request.command == "get_messages" { t.record.session.context().messages } else { [] })
+        }
+        if reply is .Some(line) { rpc_tell(gate, line, lost) }
+        let _ = quiet.close() catch { std.sys.IoError { .. } => .None }
+    }
+}
+
+/// Has a prompt answered, or without one what extensions ask for. Who stops it hears of that once it's settled.
+fn rpc_answer(mut t: Talk, request: Option<RpcRequest>, desk: view std.sync.Shared<std.sync.Mutex<RpcDesk>>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>) needs { serum.extensions.Engine, serum.mcp.Fleet, Models, Show, std.sys.Stdio, std.sys.Fs, serum.ai.Wire, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let previous = active.with_mutex { slot => std.mem.replace(mut slot, .Some(stop.share())) }
+    if move previous is .Some(open) { std.tasks.CancelSource.close(move open) }
+    defer release_chat(active)
+    // Stopped before it began.
+    let is_stopped = desk.with_mutex { d =>
+        d.begin()
+        !d.aborts.is_empty() || d.is_closed
+    }
+    if is_stopped { stop.cancel() }
+    let turn = Interrupt.for_token(stop.token())
+    let (seen, outlet, missed) = (desk.share(), gate.share(), lost.share())
+    defer {
+        std.sync.Shared.release_mutex(move seen)
+        std.sync.Shared.release_mutex(move outlet)
+        std.sync.Shared.release_mutex(move missed)
+    }
+    if request is .Some(asked) {
+        let prepared = t.prepare_say(serum.ai.field_text(asked.value, "message") ?? "", mut turn, false, "rpc")
+        // Nothing follows one that an extension dealt with, unless that asked for something itself.
+        let aborts = if prepared.starts_run() || t.record.is_wanted() { [] } else { desk.with_mutex { d => d.settle() } }
+        if !asked.announced { rpc_tell(gate, rpc_disposed(asked.id, if prepared.starts_run() { "started" } else { "handled" }), lost) }
+        rpc_stopped(aborts, gate, lost)
+        provide { Show.Settling(seen, outlet, missed) } { let _ = t.finish_say(prepared, mut turn) }
+    } else {
+        let all = Answer {}
+        provide { Show.Settling(seen, outlet, missed) } { t.run_waiting(mut all, mut turn) }
+    }
+    let extensions = t.extensions.clone()
+    t.record.share(extensions, mut turn)
+    let _ = turn.close() catch { std.sys.IoError { .. } => .None }
+    rpc_stopped(desk.with_mutex { d => if d.is_settled { [] } else { d.settle() } }, gate, lost)
+}
+
+fn rpc_stopped(aborts: Vec<RpcRequest>, gate: view std.sync.Shared<std.sync.Mutex<()>>, lost: view std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>) needs { std.sys.Stdio } {
     for request in aborts {
-        write_out("${rpc_response(request.id, "abort", true).text()}\n")?
+        rpc_tell(gate, rpc_response(request.id, "abort", true).text(), lost)
     }
 }
 

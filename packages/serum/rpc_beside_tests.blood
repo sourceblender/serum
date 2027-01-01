@@ -1,0 +1,182 @@
+/// Commands of extensions run beside each other and beside an answer over RPC, as in pi.
+namespace serum
+
+/// A client that sends each line once what comes with it is on the screen, and then stays there without a word, or `leaves`.
+layer RpcInput.Once(steps: Vec<(str, str)>, leaves: bool): RpcInput needs { std.sys.Stdio.CaptureControl } {
+    let next: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn read(mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let at = next.with { mut n => n }
+        let shown = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        if at == steps.len() && leaves { return 0 }
+        if at == steps.len() || !shown.contains(steps[at].0) {
+            fail std.sys.IoError { kind: .TimedOut, path: "stdin" }
+        }
+        next.with { mut n => n += 1 }
+        bytes.push_str("${steps[at].1}\n")
+        steps[at].1.len() + 1
+    }
+}
+
+/// The replies, and where answers begin and end, in the order in which the client hears them.
+fn heard_beside(out: str) -> str fails { std.json.Bad } {
+    let heard: Vec<str> = []
+    for line in out.lines() {
+        let row = std.json.Value.parse(line)?
+        let kind = (row.get_view("type") ?? std.json.Value.Null).as_str() ?? ""
+        if kind == "agent_start" || kind == "agent_settled" { heard.push(kind.clone()) }
+        if kind != "response" { continue }
+        let how: Option<str> = if row.get_view("data") is .Some(data) { serum.ai.field_text(data.to_owned(), "disposition") } else { .None }
+        let fine = (row.get_view("success") ?? std.json.Value.Null).as_bool() ?? false
+        heard.push("${(row.get_view("id") ?? std.json.Value.Null).encode()} ${how ?? if fine { "ok" } else { "error" }}")
+    }
+    std.text.join(heard, "|")
+}
+
+/// What is heard, and said beside that, when a client sends `steps`. The conversation is saved in `folder`.
+fn beside_rpc(steps: Vec<(str, str)>, leaves: bool, folder: Option<str> = .None) -> (str, str) needs { serum.extensions.JsSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.json.Bad } {
+    let (out, told, code) = provide { std.sys.Stdio.Capture, RpcInput.Once(steps, leaves), std.sys.Signals.Test, serum.ai.Wire.AbortThenAnswer, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+        let code = run_rpc(TalkArgs { no_session: folder.is_none(), session_dir: folder.clone(), no_mcp: true, extension: ["packages/extensions/fixtures/beside.ts"] })?
+        (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), code)
+    }
+    assert code == 0
+    (heard_beside(out)?, told)
+}
+
+/// Line `id` of a client, which sends it once `after` was said.
+fn asks_beside(id: u64, text: str, after: str) -> (str, str) {
+    (after.clone(), if text.starts_with("{") { "{\"id\":$id,${text[1..text.len()]}" } else { "{\"id\":$id,\"type\":\"prompt\",\"message\":${json_string(text)}}" })
+}
+
+fn replied_to(id: u64) -> str {
+    "{\"id\":$id,\"type\":\"response\""
+}
+
+const ABORT: str = r#"{"type":"abort"}"#
+
+test "RPC: commands run beside each other and beside an answer, and what stops that leaves them alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let begun = "{\"type\":\"agent_start\""
+        let settled = "{\"type\":\"agent_settled\""
+        // pi 1.12.0 wrote each of these in the same order.
+        for (name, steps, wanted) in [
+            ("another command", [asks_beside(1, "/held", ""), asks_beside(2, "/quick", ""), asks_beside(3, "/free", replied_to(2)), asks_beside(4, "/bye", replied_to(1))].to_vec(),
+                "2 handled|3 handled|1 handled|4 handled"),
+            ("a prompt", [asks_beside(1, "/held", ""), asks_beside(2, "go on", ""), asks_beside(3, "/free", settled), asks_beside(4, "/bye", replied_to(1))].to_vec(),
+                "2 started|agent_start|agent_settled|3 handled|1 handled|4 handled"),
+            ("a level and a stop", [asks_beside(1, "/held", ""), asks_beside(2, r#"{"type":"set_thinking_level","level":"off"}"#, ""), asks_beside(3, ABORT, replied_to(2)), asks_beside(4, "/free", replied_to(3)), asks_beside(5, "/bye", replied_to(1))].to_vec(),
+                "2 ok|3 ok|4 handled|1 handled|5 handled"),
+            ("stop only the answer", [asks_beside(1, "/held", ""), asks_beside(2, "wait", ""), asks_beside(3, ABORT, begun), asks_beside(4, "/free", replied_to(3)), asks_beside(5, "/bye", replied_to(1))].to_vec(),
+                "2 started|agent_start|agent_settled|3 ok|4 handled|1 handled|5 handled"),
+            ("in an answer", [asks_beside(1, "wait", ""), asks_beside(2, "/quick", begun), asks_beside(3, "hi", replied_to(2)), asks_beside(4, ABORT, replied_to(3)), asks_beside(5, "/bye", replied_to(4))].to_vec(),
+                "1 started|agent_start|2 handled|3 error|agent_settled|4 ok|5 handled"),
+            ("its own prompt", [asks_beside(1, "/says", ""), asks_beside(2, "/bye", replied_to(1))].to_vec(),
+                "agent_start|agent_settled|1 handled|2 handled"),
+        ] {
+            let (heard, told) = beside_rpc(steps, false)?
+            std.test.assert_eq_str(name, heard, wanted)
+            std.test.assert_eq_str("told by $name", told, "")
+        }
+    }
+}
+
+test "RPC: a command that nothing can wake any more doesn't hold the end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let waits = "serum: Extension error (/held): It waits for something Serum doesn't have yet\n"
+        // The client is gone.
+        let (heard, told) = beside_rpc([asks_beside(1, "/held", "")], true)?
+        std.test.assert_eq_str("gone", "$heard $told", "1 handled $waits")
+        // An extension wants to quit, and the client would stay.
+        let (heard, told) = beside_rpc([asks_beside(1, "/held", ""), asks_beside(2, "/bye", "")], false)?
+        // Both end at about the same time.
+        assert heard == "2 handled|1 handled" || heard == "1 handled|2 handled"
+        std.test.assert_eq_str("quits", told, waits)
+    }
+}
+
+test "RPC: an export in the middle of a conversation has what was said so far" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let temp = std.r#test.TempDir.with_prefix("serum-beside")?
+        defer { let _ = try temp.close() }
+        let page = std.path.join(temp.path(), "talk.html")
+        let export = "{\"type\":\"export_html\",\"outputPath\":${json_string(page)}}"
+        let (heard, told) = beside_rpc([asks_beside(1, "go on", ""), asks_beside(2, export, "{\"type\":\"agent_start\"")], true, .Some(temp.path().clone()))?
+        std.test.assert_eq_str("export", "$heard $told", "1 started|agent_start|agent_settled|2 ok ")
+        assert std.sys.Fs.read_text(page)?.len() > 100_000
+    }
+}
+
+/// Keeps what is asked of the model. It answers one that begins with `wait` once another prompt is queued, and none with `refuse`.
+layer serum.ai.Wire.Queueing(asked: std.sync.Channel<str>): serum.ai.Wire needs { std.sys.Stdio.CaptureControl, std.sys.Clock } {
+    fn send(request: serum.ai.WireRequest, _stop: Option<std.tasks.CancelToken>, on_head: |serum.ai.WireHead| -> (), on_event: |http.SseEvent| -> bool) -> serum.ai.WireOutcome {
+        let _ = asked.try_send(request.body.clone())
+        if request.body.contains("refuse") { return serum.ai.WireOutcome { status: 400, failure: .Some("no thanks") } }
+        on_head(serum.ai.WireHead { status: 200 })
+        while request.body.contains("wait") && !std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).contains("\"queued\"") {
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        for chunk in canned_text_turn() {
+            let _ = on_event(http.SseEvent { data: chunk.replace("data: ", "").trim() })
+        }
+        serum.ai.WireOutcome { status: 200 }
+    }
+}
+
+test "RPC: templates and skills are filled in, also in the queue, and a refused request isn't answered twice" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let temp = std.r#test.TempDir.with_prefix("serum-queueing")?
+        defer { let _ = try temp.close() }
+        let fix = std.path.join(temp.path(), "fix.md")
+        std.sys.write_text(fix, "Fix $$1 and $$2 of $$@.")?
+        let tidy = std.path.join(temp.path(), "tidy")
+        std.sys.Fs.make_dir_all(tidy)?
+        std.sys.write_text(std.path.join(tidy, "SKILL.md"), "---\nname: tidy\ndescription: clean up\n---\nSweep.")?
+        let begun = "{\"type\":\"agent_start\""
+        // pi 1.12.0 asked the model for the same, and answered the same.
+        for (name, steps, wanted, last) in [
+            ("a template", [asks_beside(1, "/fix this  \"and that\"", "")].to_vec(), "1 started|", "Fix this and and that of this and that."),
+            ("a skill", [asks_beside(1, "/skill:tidy now", "")].to_vec(), "1 started|", "Sweep.\\n</skill>\\n\\nnow"),
+            ("a template in the queue", [asks_beside(1, "wait", ""), asks_beside(2, "{\"type\":\"prompt\",\"message\":\"/fix it\",\"streamingBehavior\":\"followUp\"}", begun)].to_vec(), "1 started|agent_start|2 queued|", "Fix it and  of it."),
+            ("a skill in the queue", [asks_beside(1, "wait", ""), asks_beside(2, "{\"type\":\"prompt\",\"message\":\"/skill:tidy it\",\"streamingBehavior\":\"steer\"}", begun)].to_vec(), "1 started|agent_start|2 queued|", "Sweep.\\n</skill>\\n\\nit"),
+            ("refused", [asks_beside(1, "refuse", "")].to_vec(), "1 started|agent_start|agent_settled", "refuse"),
+        ] {
+            let asked: std.sync.Channel<str> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move asked)
+            let heard = provide { std.sys.Stdio.Capture, RpcInput.Once(steps, true), std.sys.Signals.Test, serum.ai.Wire.Queueing(asked), serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.None, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+                assert run_rpc(TalkArgs { no_session: true, no_mcp: true, prompt_template: [fix.clone()], skill: [tidy.clone()] })? == 0
+                heard_beside(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()))?
+            }
+            assert heard.starts_with(wanted)
+            // Each prompt is answered once.
+            std.test.assert_eq_str(name, "${times(heard, "1 ")} ${times(heard, "2 ")}", "1 ${steps.len() - 1}")
+            let bodies: Vec<str> = []
+            while asked.recv_timeout(0) is .Ok(body) { bodies.push(body) }
+            assert bodies.len() == steps.len() && bodies[bodies.len() - 1].contains(last)
+        }
+    }
+}
+
+/// Takes a moment to return after each write, and the client has read it by then.
+layer std.sys.Stdio.Lingers: std.sys.Stdio needs { std.sys.Stdio, std.sys.Clock } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Stdio.write_out(bytes)?
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+
+    ..
+}
+
+test "RPC: the next prompt may come as soon as the client hears that the one before is over" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let done = "{\"type\":\"agent_settled\""
+        // pi 1.12.0 refused none of 200 that an extension dealt with.
+        let steps = [asks_beside(1, "eat", ""), asks_beside(2, "eat", replied_to(1)), asks_beside(3, "hi", replied_to(2)), asks_beside(4, "eat", done), asks_beside(5, "hi", replied_to(4))].to_vec()
+        let out = provide { std.sys.Stdio.Capture } {
+            provide { std.sys.Stdio.Lingers, RpcInput.Once(steps, true), std.sys.Signals.Test, serum.ai.Wire.AbortThenAnswer, serum.ai.Fetch.Offline, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, serum.extensions.Engine.QuickJs, Config.Fixed(LiteLLMConfig { api_base: "https://litellm.example.com", api_key: "sk-test", model: "test-model" }) } {
+                assert run_rpc(TalkArgs { no_session: true, no_mcp: true, extension: ["packages/extensions/fixtures/beside.ts"] })? == 0
+            }
+            std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        }
+        std.test.assert_eq_str("one after the other", heard_beside(out)?, "1 handled|2 handled|3 started|agent_start|agent_settled|4 handled|5 started|agent_start|agent_settled")
+    }
+}
