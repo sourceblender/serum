@@ -12,12 +12,15 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Serum's own parts can be turned off by name: `"extensions": ["-builtin:mcp"]` in settings, and the same for `codemode`,
+  `tool-search` and `llama.cpp`. `-ne -e builtin:mcp` keeps one of them. An extension with its own `/mcp` takes the place of Serum's.
 - `/mcp` in the chat shows how your MCP servers are doing. `/mcp login`, `/mcp logout` and `/mcp reconnect` act on one of them.
 - The chat shows a call of an MCP tool as `server/tool` with its arguments, also in a saved conversation whose server is gone.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
 - The chat draws Markdown: headings, lists, tables, links, formulas and colored code. Its colors go with your terminal's, or
   come from the `theme` setting or `--use-theme`: `system`, `dark`, `light`, `light/dark` or a theme file of your own.
+- Choose the theme in `/settings`. The colors change while you browse, and only Enter keeps them.
 - Serum knows more terminals, and asks tmux, before it shows links you can click. `terminal.hyperlinks` and `terminal.trueColor` in
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
@@ -25,6 +28,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
 - `serum -r` picks a saved session from a list, `serum --export` turns one into a page, `-v` prints the version, and
   `--mode rpc` and `--list-models` are options like in Pi. `serum chat`, `run`, `rpc` and `list-models` still work.
+- Pages from `/export` and `export_html` have the colors of the theme, and a theme file can name their backgrounds under `export`.
 - Leaving the chat prints the command that brings the session back.
 - The conversation stays in your terminal when you leave the chat. `"fullscreenExitOutput": "resume-hint"` in settings turns
   that off.
@@ -77,6 +81,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - `/scoped-models` shows unavailable entries with a strikethrough. Remove them with Enter and save with Ctrl+S.
   A missing entry no longer makes a partial selection count as all models. Enabling every available model
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
+- pi's components see the environment variables that an extension changes, and its screen classes can start.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
   order, so `codex52` can find `gpt-5.2-codex`.
