@@ -1004,3 +1004,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   key, and the model's name starts with another provider's, Serum asks which one is meant. When `--model deepseek/x` names
   a model that only OpenRouter has, under that whole name, pi gives OpenRouter the key. Serum stops and says so.
   Until now the gateway got the key whatever model was named.
+- 2027-01-01 · `packages/serum/talk_args.blood`: **the same options for `serum run`, `serum chat` and `serum rpc`**, from
+  pi's `cli/args.ts`. In pi they're one command, and here they're three that share their options. As in pi, what you give
+  the chat also holds for the next session you open in it, apart from the options that choose or name a session. RPC loads
+  extensions once, before it reads the first command, and a file that can't be loaded ends it with exit code 1.
+  - Different: in pi, RPC without a model ends at once. Serum goes on and answers with why, so a program can choose one
+    with `set_model`. Whose the `--api-key` is, the command line says, and a model chosen later doesn't change it.
