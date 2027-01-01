@@ -621,7 +621,7 @@ fn listen(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u6
         put_back(rooms, at, move c)
 
         for word in words {
-            let told = tell(Ask { limit_ms, ..word.clone() }, signal)
+            let told = tell_wanted(rooms, at, Ask { limit_ms, ..word.clone() }, signal)
             if told.session is .Some(id) {
                 let c = take_out(rooms, at, number, .None)?
                 c.keep_session(id)
@@ -660,13 +660,19 @@ fn listen(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u6
     }
 }
 
-/// Takes the connection of a server, as soon as nobody else has it. Fails when it is no longer the one it was.
+/// Takes the connection of a server, as soon as nobody else has it. Fails when it is no longer the one it was, and when
+/// the server was given up. Whoever waits for something from a server comes by here, so nobody goes on waiting then.
 fn take_out(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, number: u64, signal: Option<std.tasks.CancelToken>) -> Connection needs { std.sys.Clock, std.tasks.Tasks } fails { Failed } {
     loop {
         let turn = std.sync.Shared.with_mutex(rooms[at]) { mut room => room.lend(number) }
         match move turn {
             .Yours { connection } => return connection,
-            .Never => fail Failed { reason: Reason.Lost, why: "the connection to the server was lost" },
+            .Never => {
+                if is_given_up(rooms, at) {
+                    fail taken_back(std.sync.Shared.with_mutex(rooms[at]) { mut room => room.state.server.clone() })
+                }
+                fail Failed { reason: Reason.Lost, why: "the connection to the server was lost" }
+            }
             .Later => {}
         }
         wait_a_moment(signal)?
@@ -681,6 +687,9 @@ fn wait_a_moment(signal: Option<std.tasks.CancelToken>) needs { std.sys.Clock, s
 }
 
 fn Room.lend(mut r: Room, number: u64) -> Turn {
+    if r.is_given_up {
+        return Turn.Never
+    }
     match r.pick(number) {
         .Some(c) => {
             r.out.push(number)
@@ -776,14 +785,14 @@ fn is_given_up(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64) -> bo
     std.sync.Shared.with_mutex(rooms[at]) { mut room => room.is_given_up }
 }
 
-/// Opens the room, and stops when it's given up meanwhile. Whoever opens it has to watch for that: a call may be the
-/// first to need the server.
-fn open_wanted(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, signal: Option<std.tasks.CancelToken>) -> u64 needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } fails { Failed } {
+/// Does `work`, whose token is cancelled when `signal` is, and when the server is given up meanwhile.
+@inline
+fn while_wanted<T>(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, signal: Option<std.tasks.CancelToken>, work: std.tasks.CancelToken -> T) -> T needs { std.tasks.Tasks } {
     let over = std.tasks.CancelSource.new()
     defer over.close()
     let done = std.tasks.CancelSource.new()
     defer done.close()
-    let opened = scope {
+    scope {
         let (stop, is_done) = (over.token(), done.token())
         let watching = fork {
             while !is_done.wait_timeout(FREE_AGAIN_NS) {
@@ -792,11 +801,20 @@ fn open_wanted(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at
                 }
             }
         }
-        let opened: Result<u64, Failed> = try open_room(rooms, plan, at, .Some(stop))
+        let result = work(stop)
         done.cancel()
         watching.join_ok()
-        opened
+        result
     }
+}
+
+fn tell_wanted(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, at: u64, word: Ask, signal: Option<std.tasks.CancelToken>) -> Told needs { std.tasks.Tasks, Web } {
+    while_wanted(rooms, at, signal) { stop => tell(word.clone(), .Some(stop)) }
+}
+
+/// Whoever opens a room has to notice when it's given up: a call may be the first to need the server.
+fn open_wanted(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, signal: Option<std.tasks.CancelToken>) -> u64 needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } fails { Failed } {
+    let opened: Result<u64, Failed> = while_wanted(rooms, at, signal) { stop => try open_room(rooms, plan, at, .Some(stop)) }
     if is_given_up(rooms, at) {
         fail taken_back(plan.servers[at].name)
     }
