@@ -12,9 +12,11 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
 - `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
+- In `/settings`, choose a session share destination and configure cache, compaction and reasoning notices individually.
 - In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
   Custom wheel counts stay available as you cycle through the choices.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
@@ -45,6 +47,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   settings, or `PI_HYPERLINKS` and `PI_TRUE_COLOR`, turn links and true color on or off.
 - Serum tells terminals that show it whether it works, waits for you, is done or has failed. `PI_PROGRAM_STATUS` forces that or
   turns it off. `terminal.showTerminalProgress` shows progress in the tab, and the window's title has the session and the folder.
+- Shift+Enter adds a line in more terminals, and in tmux. Shortcuts work on keyboard layouts without Latin letters.
+- `showHardwareCursor` shows the terminal's own cursor in the prompt, which input methods for Chinese, Japanese and Korean follow.
 - A terminal that can bring programs back after a restart is told how to open your session again, with the tools you allowed.
 - Extensions can add to the conversation when a turn ends or before Serum goes idle, and ask for one more answer.
 - A command of an extension can begin a new session, fork this one or open another, and go on there.
