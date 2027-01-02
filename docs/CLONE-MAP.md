@@ -838,6 +838,23 @@ What is left, row by row: [docs/parity/](parity/README.md).
     details don't have the status in words.
   - Different: an event without `contentIndex` that needs one is passed over. Pi hands it on.
   - The `debug` option is only for programs that use pi as a library.
+- 2027-01-01 · `packages/ai/radius.blood` and `packages/serum/radius_gateways.blood`: **Radius, and gateways like it**, from pi's
+  `providers/radius.ts`, `providers/radius-config.ts`, `core/model-runtime.ts`, `core/model-resolver.ts` and `completeProviderAuthentication`
+  in `interactive-mode.ts` at `65caf26a5a`. `radius_list.blood` is made from pi's own list of what Radius offers everyone. Real pi
+  1.12.0 and Serum ran against a made-up gateway, 45 runs in 27 cases: wherever both got to a model from the same state it was the same one, with the same request.
+  Different on purpose:
+  - `RADIUS_API_KEY` is for the provider `radius` only. pi sends it to any gateway in `models.json` that has no key of its own. When
+    `models.json` gives `radius` itself another `baseUrl`, the variable follows, as in pi and for every provider.
+  - A saved key goes only to the addresses it was saved for, also when a gateway says that its models are elsewhere.
+  - `--list-models` and `--model gate/x` ask a gateway that has no saved list. In pi its models aren't known until a chat has asked.
+  - The list is asked for when it's four hours old, like every other one.
+  - A list belongs to the key it was asked with. Another key starts from scratch.
+  - A model that `models.json` adds to a gateway speaks `pi-messages` when it has no `api`. pi refuses the whole provider.
+  - When a gateway can't be asked, its saved list still counts at the start, and the reason has the HTTP status.
+  - No `!command` is run to get a key for the list.
+  - A gateway is asked twice at the start when the saved model is gone: once for its list, once for what it recommends.
+  - `baseUrl` without `oauth` moves Radius itself: the list comes from there, and so do the models.
+  Not there yet: signing in with a browser or device code, its MCP server, the notice about pay-as-you-go, and `/share` to it.
 - 2026-12-31 — `serum` (`packages/serum/system_prompt.blood`, `packages/serum/resources/instructions.blood`): **the
   system prompt** (pi `core/system-prompt.ts` and the context files of `core/resource-loader.ts`). The first prompt
   of a conversation carries all sections, and a later one only those that changed, as in pi. 3,000 random prompts
@@ -1065,7 +1082,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - A model that can't be found brings along what is wrong with the file, and which variables its keys wait for.
   - Settings that Serum reads but doesn't use yet are named at the start.
   - Direct providers still need a public address and TLS, unless the address is from this file.
-  Not here yet: those settings, the display name of a provider (`name`), `oauth: "radius"`, and models for images and
+  Not here yet: those settings, the display name of a provider (`name`), and models for images and
   classifying.
 - 2026-12-31 — `serum` (`llama.blood`): **the models of a llama.cpp router**, from pi's `extensions/llama/` (`client.ts`,
   `provider.ts`, `model-kind.ts`), with pi's own router catalog as a test (`test_data/pi_llama_router.json`).
@@ -1289,7 +1306,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   files put together at random give the same models and requests (`serum/test_data/pi_media_files.jsonl`).
   - Different: a provider with a mistake in `models.json` is left out whole, as for chat models. pi still sends its headers.
   - Different: the account in Cloudflare's address is filled in for any API. pi does it only for the one it expects there.
-  - Not here: Radius and GitHub Copilot, as Serum has neither provider, and newer lists from pi's server.
+  - Not here: GitHub Copilot, as Serum doesn't have that provider, and newer lists from pi's server.
 - 2027-01-01 · `packages/serum/script_models.blood` and its part of `codemode.blood`: **`models` in scripts**, from pi's
   `extensions/codemode/execute.ts`. Written after pi-blood's `codemode_models.blood` at `29ad5c4`. The same seven scripts ran in
   real pi 1.12.0 and here: lists, 52 mistakes, results, requests, rows, costs and notes came out alike.
@@ -1499,7 +1516,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
     and a call before that says so.
   - Different: of an `env` in the options only the key counts. With anything else in it, Serum says that it doesn't have that yet.
   - Different: pi crashes on a provider called `toString`.
-  - Not there yet: the APIs `openai-codex-responses` and `google-interactions`, the lists for image and decision
+  - Not there yet: the API `google-interactions`, the lists for image and decision
     models, `registerFauxProvider` and the rest of what `pi-ai` exports. Each says so by name.
 - 2027-01-01 · `packages/serum/virtual_models.blood`, and `registerVirtualModel` and `unregisterVirtualModel` in
   `packages/extensions/runtime.blood`: **virtual models**, from pi's `core/virtual-models.ts`, `core/model-runtime.ts` and
@@ -2340,6 +2357,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
   - Different: the announcement has no picture (539 KB).
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
+  - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
+- 2027-01-02 · `packages/ai/codex.blood`: **the API of a ChatGPT plan**, `openai-codex-responses`, from pi's
+  `api/openai-codex-responses.ts` at `65caf26a5a`. The address, the account in the token and the words for a used-up plan come from
+  [pi-blood's `codex.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/codex.blood) at `29ad5c4`.
+  - Different: Serum says it's `serum` in `originator`, where pi says `pi`.
+  - Different: a request that was turned down is sent again by the rules for every provider (`patience.blood`). pi has its own for
+    this API: a second at first, not half a second, and never for a quota that is used up.
+  - Different: broken JSON in an answer is "Invalid Codex SSE JSON", without the words of the JSON parser behind it.
+  - Not there yet: WebSockets, which pi tries first. Serum always does what pi does with `"transport": "sse"`.
+  - Not there yet: the sign-in and the provider `openai-codex` with its models (M42). Until then a provider in `models.json` can
+    speak this API, with a token as its key. It was only tried against a local server with a made-up one.
+  - Not there yet: `endTurn` in saved replies, which pi only writes down, and the options `serviceTier`, `textVerbosity` and
+    `reasoningSummary` of an extension's own requests.
   - Different: nothing is behind it in Serum. In pi it's the question about usage analytics at the first start. Serum has no
     analytics and never asks, and `enableAnalytics` does nothing (C131, C406, T257).
 - 2027-01-02 · `packages/serum/resources/source_info.blood`: **where each extension, skill and prompt came from** (`sourceInfo`),
