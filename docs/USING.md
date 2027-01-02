@@ -820,6 +820,9 @@ the session keep what was really said. `about` says whose text it is (`messageTy
 
 an extension can also bring its own prompt, with vim keys for example: `ctx.ui.setEditorComponent((tui, theme, keys) => new MyEditor(tui,
 theme, keys))`, where `MyEditor` extends pi's `CustomEditor`. without an argument serum's own prompt is back.
+`pi.registerShortcut("ctrl+shift+u", { description: "Undo it all", handler: async (ctx) => … })` gives it a key in the chat. the keys
+for stopping, sending, models and the like stay serum's: such a shortcut is skipped, and serum says so at the start. for any other key
+the extension goes first. what you changed in `keybindings.json` counts here too.
 `ctx.ui.addAutocompleteProvider((before) => …)` adds to what tab completes, and `ctx.ui.onTerminalInput((key) => …)` sees every key first:
 `{ consume: true }` keeps it, and `{ data: "x" }` changes it.
 
