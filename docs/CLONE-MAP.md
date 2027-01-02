@@ -356,6 +356,22 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `packages/tui/test` at `65caf26a5a` with other imports, in `fixtures/pi_tui/`. Each file says which cases it leaves out.
   - Different: T202. Ctrl+W and Alt+D in `Input` take one character of a Chinese, Japanese or Thai word, for want of a dictionary.
   - Different: pi's screens don't listen for the end of the program in the VM. Serum puts the terminal back in order.
+- 2027-01-01 · `packages/extensions/stage.blood` and `packages/serum/terminal_stage.blood`, **components of extensions that live in
+  the chat**: `ctx.ui.custom()` in place of the prompt or as an overlay with its handle, `setHeader`, `setFooter` and `setWidget` with
+  a component, `getEditorText`, `getToolsExpanded` and `setToolsExpanded`, from `showExtensionCustom`, `setExtensionHeader`,
+  `setExtensionFooter`, `setExtensionWidget` and `pushExtensionDialog` in pi's `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
+  pi's own `TuiAltScreen` runs in the VM and decides who has the keys, where overlays go and when to draw. It writes to no terminal:
+  Serum gets the lines and draws them, and sends keys and mouse events back the way a terminal would.
+  - Different: three Ctrl+C in a row close what extensions opened, and it answers `undefined`. In pi a component that ignores
+    Ctrl+C can't be left.
+  - Different: a component that fails while it's drawn goes away with an error in the chat. pi ends.
+  - Different: when the chat ends, open components answer `undefined`. pi leaves them waiting.
+  - Different: text put in the editor while a component has its place stays there. pi brings back what was there before.
+  - Different: a question of Serum itself, such as one for a key, comes before any component.
+  - Different: widgets, headers and footers are two cells narrower than the terminal, as everything around them is.
+  - Different: `tui.stop()` and `tui.start()` do nothing, so an extension can't hand the terminal to another program.
+  - Different: nothing moves in front of "Running" until an extension asks with `setWorkingIndicator()`. pi has a spinner from the start.
+  - Not there yet: `blocked`, `setEditorComponent`, `onTerminalInput`, `addAutocompleteProvider`, `setHiddenThinkingLabel` (the chat doesn't show thinking), and themes other than `dark`.
 - 2027-01-01 · Session IDs (pi `utils/uuid.ts`) sort by the millisecond they were made in. pi also counts within one, which only
   matters to a process that starts several sessions at once.
 - 2026-12-31 — `serum.sessions` (`list.blood`) and `serum` (`run_session.blood`, `saved_messages.blood`):
@@ -673,7 +689,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - `ctx.ui.editor` (pi `components/extension-editor.ts`) works as in pi, without the external editor.
   - Not here yet: `getEditorText`, widgets that are components, the countdown of `timeout`, `blockedKind`, and the rest
     of `ctx.ui`.
-  - Not here yet in `serum chat`: the reasons `new`, `fork` and `reload`, and completion of commands.
+  - Not here yet in `serum chat`: the reason `reload`, and completion of commands.
   - `session_before_switch`, `model_select`, `thinking_level_select`, `session_info_changed`, `ctx.model`,
     `ctx.thinkingLevel` and `pi.getThinkingLevel()`: four cases in a real terminal (other models and a name, and a
     `/resume` that goes through, is stopped, or meets a handler that throws) told the extension the same in pi 1.12.0
@@ -691,6 +707,23 @@ What is left, row by row: [docs/parity/](parity/README.md).
     the context, and one more reply. `boundaries_tests.blood` replays 39 runs of `fixtures/boundaries.ts` recorded from pi
     1.12.0, and 78 more were compared side by side.
   - Different: `sendUserMessage` in such a handler is in `pendingMessages` for the next handler already. In pi it may come later.
+  - 2027-01-01 · `ctx.newSession`, `ctx.fork` and `ctx.switchSession` with `setup` and `withSession` (pi
+    `agent-session-runtime.ts`, `extensions/runner.ts`, `modes/print-mode.ts`): in the chat, in one-shot runs and over RPC.
+    `session_commands_tests.blood` replays 21 one-shot runs of `fixtures/session_commands.ts` recorded from pi 1.12.0, and
+    28 more were compared side by side, over RPC and in one-shot runs.
+  - Different: a prompt that a command sent and that hasn't begun isn't begun any more when the command changes the session. Pi
+    begins it at once and stops it, so it's saved there with an empty reply.
+  - Different: a command that opens the same session again also sees what was added to it while it was left. Pi sees that the next
+    time.
+  - Different: each session loads its extensions afresh, so what a module keeps in its own variables is gone in the next one.
+    Pi keeps the modules and only calls their default function again.
+  - Different: when `setup` throws, the command hears of it and the new session works. In pi it stays half open, and everything
+    after that fails.
+  - Different: what `setup` writes isn't told as events. When the new session can't be opened, the conversation before it is opened
+    again and the command gets the error. Pi's chat ends there.
+  - Different: when the client changes the session over RPC while a command runs, the command is told to stop and has one second for
+    that. Then the client hears that it's over, and that the session changed. In pi the session changes at once, and the command goes
+    on beside the new one.
   - Not here yet: the other events, adding a
     handler after loading, everything of `pi` but `registerTool`, `on`, `exec`,
     `registerCommand`, `getCommands`, `appendEntry`, `sendMessage`, `setLabel`, `setSessionName`, `getSessionName`,
@@ -1140,10 +1173,17 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a key isn't shown while it's typed, only how many characters there are. Pi shows it.
   - Different: pi opens its list with what was typed as the search, and one can go on typing. Here it narrows the list.
   - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
-  - Different: pi also starts without a model, and picks one after the first login. Serum's chat needs one to start, so the
-    first login is `serum auth login`.
   - Different: a saved address and key for LiteLLM count from the next start. Other keys count at once.
   - Not here yet: completing a provider's name.
+- 2027-01-01 · A chat without a model, and the one that the first login chooses: `Talk.first_model` in
+  `packages/serum/model_picker_chat.blood`, from `completeProviderAuthentication` in pi's `interactive-mode.ts`. With nothing
+  set up, pi 1.12.0 and serum both open in a terminal, turn a prompt down, and use `openai/gpt-oss-120b` after `/login groq`.
+  - Different: a saved default of that provider stays. With `groq/openai/gpt-oss-20b` saved, pi chose its own default and saved
+    that. It only keeps one when the provider itself recommends a model.
+  - Different: pi looks for the provider's models after every login, for at most 15 seconds. Serum does when it has no model and
+    its own list lacks the one to choose. `/model` looks again by itself.
+  - Different: the login is confirmed first, and the model that was chosen is said after that. Pi says both at the end.
+  - Different: LiteLLM counts from the next start, so its login chooses nothing.
 - 2027-01-01 · How each provider stands in those lists: `packages/serum/login_states.blood`, from pi's
   `modes/interactive/components/oauth-selector.ts` and `getProviderAuthStatus` in `core/model-runtime.ts`. With the same
   files and variables, 17 rows for keys and 2 for accounts said the same in a terminal as in pi 1.12.0, but for what's below.
@@ -1446,6 +1486,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   saved, before the first prompt, after an answer, while the model answers, during a tool, with messages that wait, with branches
   and labels, back at the start, after a refusal, and with names. The answers are the same but for what follows. Like in pi, these
   and the two queue modes don't wait for an answer that goes on.
+  - 2027-01-01: `get_session_stats` too, from `getSessionStats` and `getContextUsage`. It's the same text for the 73 sessions in
+    `sessions/test_data/pi_totals.jsonl`. That was the last of pi's requests that Serum didn't know.
   - Different: a `name` that isn't text is refused in our words. In pi that's an error of JavaScript.
   - Different: `get_commands` has no `llama` and `mcp`, which are extensions that come with pi.
   - 2027-01-01: a reply has its `durationMs`, in all modes and in the session's file. `ReplyTimer` in `packages/serum/run.blood` measures
@@ -1774,6 +1816,13 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: pi also notes redraws for lines that changed above the screen. Serum has the whole screen to itself, so only the first
     drawing and a new size count. Rows can't be too wide either (pi's crash dump), since the grid of cells cuts them.
   - Not there yet: `PI_TUI_WRITE_LOG`. Blood's `tui` writes to the terminal itself and gives nobody a copy.
+- 2027-01-01 · `packages/serum/changelog.blood`: **`/changelog` and the news after an update**, adapted from `changelog.blood` of
+  pi-blood at `29ad5c4`, and from pi's `utils/changelog.ts` and `modes/interactive/interactive-mode.ts` at `65caf26a5a`.
+  - Different: Serum reads the changelog that lies next to an installed release. Built from source it has none: `/changelog` gives
+    the address, and the settings aren't touched.
+  - Different: a saved session without messages counts as resumed and shows no news. pi only looks for messages.
+  - Different: the keys in `extensionChangelogVersions` are `user` or `project` and the package, without a password in its address.
+  - Not there yet: Markdown transformers of extensions (T278) for this text.
 - 2027-01-01 · `packages/serum/clipboard.blood` and `clipboard_paste.blood`: **copying to and pasting from the clipboard**,
   from pi's `utils/clipboard.ts`, `clipboard-command.ts`, `clipboard-image.ts`, `wsl.ts`, `components/auth-url.ts` and
   `handleClipboardPaste` at `65caf26a5a`, by way of pi-blood's `clipboard.blood`, `images.blood` and `tui.blood` at
@@ -1864,3 +1913,8 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: a chosen theme that an extension brings is put on once it's there. pi says at the start that it's missing, and
     uses `system` until the next conversation.
   - Different: pages of `--mode rpc` can have these themes too. pi only knows the user's own folder there.
+- 2027-01-01 · `Store.fetch_for_run` in `packages/serum/resources/store.blood`: **packages for one run** (`-e npm:…`, `-e git:…`),
+  from pi's `core/package-manager.ts` at `65caf26a5a`. `pi_run_packages.jsonl` is what pi's own package manager ran, left
+  behind and found in sixty setups, with a pretend npm and git.
+  - Different: an address with a password or token in it is refused, as `serum install` does.
+  - Different: pi lets nobody else read `tmp/extensions`. Here it has the usual rights of a new folder.

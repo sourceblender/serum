@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- `serum` opens without a model or a key. `/login` asks for one and then picks a model of that provider.
+- `get_session_stats` over RPC says how many messages, tokens and dollars a session took, and how full the context is.
 - `/login` shows how each provider stands: whether it has a key, where that comes from, or that a saved command didn't give one.
   Entering the same `!command` again runs it again.
 - In `/settings`, change what prints on exit, scrollbar visibility, automatic copying on selection and wheel speed.
@@ -31,6 +33,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Search providers in `/login` and `/logout`. Editing the search selects the best match. Moving the text cursor keeps the highlighted provider. Page keys move eight rows.
 - OpenRouter: only the models your key may use are listed, with its limits and prices. `serum update --models` gets all
   lists again.
+- Bind `app.session.tree` and `app.session.resume` to open either picker without losing a draft. Paste takes priority
+  when it shares a shortcut with a picker. You can also
+  rebind model and thinking cycles. The previous model shortcut defaults to Alt+P on Windows and WSL.
 - Use `/thinking` to browse levels or `/thinking high` to change this session. Ctrl+S saves a default.
 - Use `/trust` to see the saved decision and current session side by side. Changes take effect on restart.
 - In `/settings`, search for a model to set or clear its thinking level. The check mark stays on the saved level
@@ -45,6 +50,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   turns it off. `terminal.showTerminalProgress` shows progress in the tab, and the window's title has the session and the folder.
 - A terminal that can bring programs back after a restart is told how to open your session again, with the tools you allowed.
 - Extensions can add to the conversation when a turn ends or before Serum goes idle, and ask for one more answer.
+- A command of an extension can begin a new session, fork this one or open another, and go on there.
 - An extension can bring a complete provider object, for example one made with `createProvider`, with its own way to find a key.
 - Plain `serum` opens the chat in the folder you're in, as `pi` does. Messages and `@files` go right after it.
 - `-p` answers and exits. So does a pipe, and what comes through it goes in front of your message.
@@ -66,9 +72,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   words, `"phrases"` and `re:patterns`.
 - What extensions draw has the colors of your theme, and extensions can list and switch themes (`ctx.ui.theme`, `setTheme`).
 - An extension can bring image and classifier models together with the code that asks them (`images`, `classifiers`).
+- Extensions can show screens of their own in the chat with `ctx.ui.custom()`: in place of the prompt, or as overlays on top of
+  it. `setHeader`, `setFooter` and `setWidget` take components too, and `getEditorText` and the switch for full tool output work.
+  Ctrl+C three times closes one that hangs.
 - A provider from an extension can look up its own models while Serum runs (`refreshModels`), and keep them for the next start.
 - `serum install`, `serum remove` and `serum list` for packages from npm, git and folders. Runs and the chat use their
   extensions, skills, prompt files and themes, and install what's missing.
+- `-e npm:<package>` and `-e git:<repository>` try a package for one run.
 - Themes also come from `themes` in settings, from extensions (`themePaths`) and from `--theme`. `--no-themes` leaves the others out.
 - Extensions can add options to the command line with `pi.registerFlag` and read them with `pi.getFlag`. `serum --help` lists them.
 - `serum config` turns extensions, skills, prompts and themes on and off, for you or with `-l` for one project.
@@ -110,9 +120,13 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - When the chat crashed, was killed or lost its terminal, the next start says so.
 - `/debug` or Shift+Ctrl+D writes every row of the chat and the messages to `~/.serum/agent/serum-debug.log`.
   `PI_TUI_DEBUG_REDRAW=1` notes in `pi-tui-debug.log` there why the whole screen is drawn again.
+- `/changelog` shows what changed in each release. After an update of Serum or an extension package, the next new conversation
+  shows what's new, once. With `"collapseChangelog": true` in the settings that's one line.
 
 ### Fixed
 
+- A `models.json` with many providers and models is read much faster. Serum reads it again for each question that an
+  extension asks a model.
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
   Such a reply could end as "Its result doesn't fit".
 - A broken `models.json` is reported once over RPC when no model can be used, not twice.

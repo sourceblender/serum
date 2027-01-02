@@ -10,6 +10,8 @@ pub struct Extensions {
     priv vm: Option<Vm> = Option.None,
     /// The events that something listens to.
     priv events: Vec<str> = [],
+    /// Where a command of the session before goes on, see [[Extensions.hosting]].
+    priv guest: Option<Vm> = Option.None,
 }
 
 /// What went wrong in an extension (pi `ExtensionError`).
@@ -52,20 +54,20 @@ pub fn no_extensions() -> Extensions {
 
 /// Whether there are any. What they may do isn't read out of their source: that can be written in many ways.
 pub fn Extensions.are_there(extensions: Extensions) -> bool {
-    extensions.vm.is_some()
+    extensions.vm.is_some() || extensions.guest.is_some()
 }
 
 /// Whether anything listens to `event`. The runtime itself listens to where a run begins and ends: that's how it knows
 /// the system prompt.
 pub fn Extensions.hears(extensions: Extensions, event: str) -> bool {
-    extensions.events.contains(event) || extensions.are_there() && (event == "before_agent_start" || event == "agent_settled")
+    extensions.events.contains(event) || extensions.vm.is_some() && (event == "before_agent_start" || event == "agent_settled")
 }
 
 /// Tells the extensions about the session: `facts` is JSON with its `cwd`, `mode` and
 /// the other `commands`. Before any event.
 pub fn Extensions.session(extensions: Extensions, facts: str) needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    if extensions.vm is .Some(vm) {
-        let _ = vm.ask("session", [facts.clone()], .None) catch { Threw { .. } => return }
+    for (vm, _) in extensions.everyone() {
+        let _ = vm.ask("session", [facts.clone()], .None) catch { Threw { .. } => continue }
     }
 }
 
@@ -94,11 +96,12 @@ pub enum Addition {
 
 /// What extensions added since the last time, in the order they did. It never waits for them.
 pub fn Extensions.additions(extensions: Extensions) -> Vec<Addition> needs { Engine } {
-    let .Some(vm) = extensions.vm else { return [] }
     let all: Vec<Addition> = []
-    for text in Engine.kept(vm) {
-        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
-        all.push(if said.len() == 1 { Addition.Stop } else if said[0].as_str() == .Some("wanted") { Addition.Prompt { prompt: Wanted { text: said[1].as_str() ?? "", expand: said[2].as_bool() ?? false, images: elements(said[3]) } } } else if said[0].as_str() == .Some("shorten") { Addition.Shorten { id: said[1].as_u64() ?? 0, focus: said[2].as_str() } } else if said[0].as_str() == .Some("move") { Addition.Move { id: said[1].as_u64() ?? 0, to: said[2].as_str() ?? "", options: said[3].clone() } } else if said.len() == 3 { Addition.Message { message: said[1].clone(), options: said[2].clone() } } else { Addition.Entry { entry: said[1].clone() } })
+    for (vm, first) in extensions.everyone() {
+        for text in Engine.kept(vm) {
+            let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+            all.push(if said.len() == 1 { Addition.Stop } else if said[0].as_str() == .Some("wanted") { Addition.Prompt { prompt: Wanted { text: said[1].as_str() ?? "", expand: said[2].as_bool() ?? false, images: elements(said[3]) } } } else if said[0].as_str() == .Some("shorten") { Addition.Shorten { id: (said[1].as_u64() ?? 0) + first, focus: said[2].as_str() } } else if said[0].as_str() == .Some("move") { Addition.Move { id: (said[1].as_u64() ?? 0) + first, to: said[2].as_str() ?? "", options: said[3].clone() } } else if said.len() == 3 { Addition.Message { message: said[1].clone(), options: said[2].clone() } } else { Addition.Entry { entry: said[1].clone() } })
+        }
     }
     all
 }
@@ -129,6 +132,8 @@ pub enum Reply {
     No,
     Line(str),
     Cancelled,
+    /// No answer, but news for what extensions draw themselves, as JSON (`scene.blood`).
+    News(str),
 }
 
 /// What extensions want on the screen.
@@ -143,6 +148,8 @@ pub enum Shown {
     /// What the chat says while it works. Without a text, its own words.
     Working(Option<str>),
     WorkingVisible(bool),
+    /// What moves in front of those words, one after the other, and how long each stays. Nothing if it's empty.
+    WorkingFrames { frames: Vec<str>, every_ms: u64 },
     /// The title of the terminal's window.
     Title(str),
     /// In place of what is in the prompt.
@@ -153,6 +160,10 @@ pub enum Shown {
     Quit,
     /// What an extension drew for the call with this ID has changed.
     Redraw(str),
+    /// What components of extensions draw from now on.
+    Scene(Scene),
+    /// Tools are shown in full, or not.
+    Expanded(bool),
     /// The chat should have the theme with this name, or the one that an extension made, as a theme file has it.
     Theme { name: Option<str>, made: Option<str> },
 }
@@ -168,11 +179,14 @@ fn change(said: Vec<std.json.Value>) -> Option<Shown> {
         },
         "working" => Shown.Working(text),
         "working_visible" => Shown.WorkingVisible(said[2].as_bool() ?? true),
+        "indicator" => Shown.WorkingFrames { frames: elements(said[2]).map { one => one.as_str() ?? "" }, every_ms: std.num.max<u64>(1, said[3].as_u64() ?? 80) },
         "title" => Shown.Title(text ?? ""),
         "prompt" => Shown.PromptText(text ?? ""),
         "paste" => Shown.Pasted(text ?? ""),
         "quit" => Shown.Quit,
         "redraw" => Shown.Redraw(text ?? ""),
+        "scene" => Shown.Scene(scene_from(said[2])),
+        "expanded" => Shown.Expanded(said[2].as_bool() ?? false),
         "theme" => Shown.Theme { name: text, made: if said[3].is_null() { .None } else { .Some(said[3].encode()) } },
         _ => return .None,
     })
@@ -180,23 +194,24 @@ fn change(said: Vec<std.json.Value>) -> Option<Shown> {
 
 /// What extensions want on the screen since the last time, in their order. It never waits for them.
 pub fn Extensions.shown(extensions: Extensions) -> Vec<Shown> needs { Engine } {
-    let .Some(vm) = extensions.vm else { return [] }
     let all: Vec<Shown> = []
-    for text in Engine.shown(vm) {
-        let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
-        let id = "${said[1].as_u64() ?? 0}"
-        match said[0].as_str() ?? "" {
-            "withdrawn" => all.push(Shown.Withdrawn(id)),
-            "show" => if change(said) is .Some(what) { all.push(what) },
-            _ => {
-                let title = field(said[3], "title").as_str() ?? ""
-                let ask = match field(said[3], "kind").as_str() ?? "" {
-                    "choose" => Ask.Choose { title, options: elements(field(said[3], "options")).map { one => one.as_str() ?? "" } },
-                    "confirm" => Ask.Confirm { title, message: field(said[3], "message").as_str() ?? "" },
-                    "lines" => Ask.Lines { title, text: field(said[3], "text").as_str() ?? "" },
-                    _ => Ask.Line { title, placeholder: field(said[3], "placeholder").as_str() ?? "" },
+    for (vm, first) in extensions.everyone() {
+        for text in Engine.shown(vm) {
+            let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
+            let id = "${(said[1].as_u64() ?? 0) + first}"
+            match said[0].as_str() ?? "" {
+                "withdrawn" => all.push(Shown.Withdrawn(id)),
+                "show" => if change(said) is .Some(what) { all.push(what) },
+                _ => {
+                    let title = field(said[3], "title").as_str() ?? ""
+                    let ask = match field(said[3], "kind").as_str() ?? "" {
+                        "choose" => Ask.Choose { title, options: elements(field(said[3], "options")).map { one => one.as_str() ?? "" } },
+                        "confirm" => Ask.Confirm { title, message: field(said[3], "message").as_str() ?? "" },
+                        "lines" => Ask.Lines { title, text: field(said[3], "text").as_str() ?? "" },
+                        _ => Ask.Line { title, placeholder: field(said[3], "placeholder").as_str() ?? "" },
+                    }
+                    all.push(Shown.Asked(Question { id, extension: said[2].as_str() ?? "", ask, kind: field(said[3], "blockedKind").as_str() ?? "question" }))
                 }
-                all.push(Shown.Asked(Question { id, extension: said[2].as_str() ?? "", ask, kind: field(said[3], "blockedKind").as_str() ?? "question" }))
             }
         }
     }
@@ -205,13 +220,13 @@ pub fn Extensions.shown(extensions: Extensions) -> Vec<Shown> needs { Engine } {
 
 /// Answers the question `id`. One that nobody waits for any more is ignored.
 pub fn Extensions.reply(extensions: Extensions, id: str, reply: Reply) needs { Engine } {
-    let .Some(vm) = extensions.vm else { return }
-    let number = std.num.parse_u64(id) catch { std.Malformed { .. } | std.Overflow => return }
-    Engine.reply(vm, number, match reply {
+    let .Some(asker) = extensions.asker(std.num.parse_u64(id) catch { std.Malformed { .. } | std.Overflow => return }) else { return }
+    Engine.reply(asker.0, asker.1, match reply {
         .Chosen(text) | .Line(text) => text_json(text),
         .Yes => "true",
         .No => "false",
         .Cancelled => "null",
+        .News(news) => news.clone(),
     })
 }
 
@@ -219,10 +234,9 @@ pub fn Extensions.reply(extensions: Extensions, id: str, reply: Reply) needs { E
 /// keep the first `from` entries they have, and `entries` come after those. `taken` are the IDs of what
 /// [[Extensions.additions]] gave, which they had as their own until now.
 pub fn Extensions.remember(extensions: Extensions, facts: str, from: u64, entries: Vec<str>, leaf: Option<str>, taken: Vec<str>) needs { Engine } fails { Threw } {
-    let .Some(vm) = extensions.vm else { return }
     let at = if leaf is .Some(id) { text_json(id) } else { "null" }
     let ids = std.text.join(taken.map { id => text_json(id) }, ",")
-    let _ = Engine.exchange(vm, "[\"history\",$facts,$from,[${std.text.join(entries, ",")}],$at,[$ids]]")?
+    for (vm, _) in extensions.everyone() { let _ = Engine.exchange(vm, "[\"history\",$facts,$from,[${std.text.join(entries, ",")}],$at,[$ids]]")? }
 }
 
 /// Shows extensions which tools there are: `all` is a JSON list as `pi.getAllTools()` gives it, and `active` are the
@@ -312,9 +326,7 @@ fn texts_json(texts: Vec<str>) -> str {
 /// Tells extensions what the next run's system prompt is made of: `options` is pi's `systemPromptOptions` and `ours` what
 /// Serum says where pi speaks of itself, both as JSON.
 pub fn Extensions.show_prompt(extensions: Extensions, options: str, ours: str) needs { Engine } {
-    if extensions.vm is .Some(vm) {
-        let _ = try Engine.exchange(vm, "[\"basis\",$options,$ours]")
-    }
+    extensions.tell_all("[\"basis\",$options,$ours]")
 }
 
 /// The system prompt that `before_agent_start` left for this run, with the tools `names` on, and those in `hidden` only for
@@ -344,29 +356,33 @@ pub fn Extensions.run_begins(extensions: Extensions) needs { Engine } {
 
 /// Says whether a prompt is being answered, or a conversation summed up, from now on (pi `ctx.isIdle()`).
 pub fn Extensions.at_work(extensions: Extensions, now: bool) needs { Engine } {
-    if extensions.vm is .Some(vm) {
-        let _ = try Engine.exchange(vm, if now { "[\"active\",true]" } else { "[\"active\",false]" })
-    }
+    extensions.tell_all(if now { "[\"active\",true]" } else { "[\"active\",false]" })
 }
 
 /// Says that everything they wanted is done, when it was `seen` of them: whoever waits in `ctx.waitForIdle()` goes on.
 /// Returns how much they want by now, and whether nothing goes on any more.
 pub fn Extensions.rest(extensions: Extensions, seen: u64) -> (u64, bool) needs { Engine } {
-    let .Some(vm) = extensions.vm else { return (0, true) }
+    let rests = true
+    if extensions.guest is .Some(vm) { rests = rest_of(vm, "null").1 }
+    let .Some(vm) = extensions.vm else { return (0, rests) }
+    let (wants, done) = rest_of(vm, "$seen")
+    (wants, done && rests)
+}
+
+/// The same for one of them. With `null`, what it `seen` is what it said the last time.
+fn rest_of(vm: Vm, seen: str) -> (u64, bool) needs { Engine } {
     for text in Engine.exchange(vm, "[\"rest\",$seen]") catch { Threw { .. } => [] } {
         let said = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => continue })
         if said.len() == 3 && said[0].as_str() == .Some("rest") {
             return (said[1].as_u64() ?? 0, said[2].as_bool() ?? true)
         }
     }
-    (seen, true)
+    (std.num.parse_u64(seen) catch { std.Malformed { .. } | std.Overflow => 0 }, true)
 }
 
 /// Says that the user stopped it, and that what they still wanted is left out.
 pub fn Extensions.forget(extensions: Extensions) needs { Engine } {
-    if extensions.vm is .Some(vm) {
-        let _ = try Engine.exchange(vm, "[\"forget\"]")
-    }
+    extensions.tell_all("[\"forget\"]")
 }
 
 /// A namespace whose tools an extension still brings.
@@ -446,39 +462,39 @@ pub struct Wanted {
 pub struct Ran {
     /// What went wrong in it, one after the other.
     pub troubles: Vec<Failure> = [],
+    /// It isn't over, and wants another session first.
+    pub leaves: Option<Departure> = .None,
 }
 
-/// Runs the command that `text` names, `/name arguments`. `None` when no extension has it.
-pub fn Extensions.command(extensions: Extensions, text: str, signal: Option<std.tasks.CancelToken>) -> Option<Ran> needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+/// Runs the command that `text` names, `/name arguments`. `None` when no extension has it. With `is_left` it's the session that
+/// ends when the `signal` says so, and a command that doesn't stop then is left behind.
+pub fn Extensions.command(extensions: Extensions, text: str, signal: Option<std.tasks.CancelToken>, is_left: bool = false) -> Option<Ran> needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let .Some(vm) = extensions.vm else { return .None }
-    let answer = vm.ask("command", [text_json(text)], signal) catch {
+    let answer = vm.ask("command", [text_json(text)], signal, is_left) catch {
         Threw { text: why, .. } => return .Some(Ran { troubles: [Failure { path: text.clone(), event: "command", error: why }] }),
     }
     if answer.value.is_null() {
         return .None
     }
-    .Some(ran(answer))
+    .Some(ran(vm, answer))
 }
 
 /// Whether more commands may `come` while one runs. Without that, one that waits for nothing Serum knows of is ended.
 pub fn Extensions.expect_commands(extensions: Extensions, come: bool) needs { Engine } {
-    if extensions.vm is .Some(vm) {
-        let _ = try Engine.exchange(vm, "[\"more\",$come]")
-    }
+    extensions.tell_all("[\"more\",$come]")
 }
 
 /// From here on, what goes wrong beside an event is there for [[Extensions.wrongs]] at once. Without that it comes with
 /// the answer to a call.
 pub fn Extensions.tell_at_once(extensions: Extensions) needs { Engine } {
-    if extensions.vm is .Some(vm) {
-        let _ = try Engine.exchange(vm, "[\"at_once\"]")
-    }
+    extensions.tell_all("[\"at_once\"]")
 }
 
 /// What went wrong since the last time. Never waits for extensions.
 pub fn Extensions.wrongs(extensions: Extensions) -> Vec<Failure> needs { Engine } {
-    let .Some(vm) = extensions.vm else { return [] }
-    Engine.wrongs(vm).map { text => failure_of((elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }).get_cloned(1)) ?? std.json.Value.Null) }
+    let all: Vec<str> = []
+    for (vm, _) in extensions.everyone() { all.append_cloned(Engine.wrongs(vm)) }
+    all.map { text => failure_of((elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }).get_cloned(1)) ?? std.json.Value.Null) }
 }
 
 /// Whether `text` names a command of an extension.
@@ -502,8 +518,8 @@ pub fn Extensions.commands(extensions: Extensions) -> Vec<str> needs { Engine } 
 /// Tells the extension that asked with the number `id` how it went: `result` is pi's JSON for it, or null, and then
 /// `error` says why.
 pub fn Extensions.shortened(extensions: Extensions, id: u64, result: str, error: str, signal: Option<std.tasks.CancelToken>) -> Ran needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    let .Some(vm) = extensions.vm else { return Ran {} }
-    ran(vm.ask("shortened", ["$id", result.clone(), text_json(error)], signal) catch {
+    let .Some((vm, number)) = extensions.asker(id) else { return Ran {} }
+    ran(vm, vm.ask("shortened", ["$number", result.clone(), text_json(error)], signal) catch {
         Threw { text, .. } => return Ran { troubles: [Failure { error: text }] },
     })
 }
@@ -511,14 +527,15 @@ pub fn Extensions.shortened(extensions: Extensions, id: u64, result: str, error:
 /// Tells the command that asked with the number `id` how the move went. Without an `error` it's where it should be, or
 /// it was `cancelled`.
 pub fn Extensions.moved(extensions: Extensions, id: u64, cancelled: bool, error: str, signal: Option<std.tasks.CancelToken>) -> Ran needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    let .Some(vm) = extensions.vm else { return Ran {} }
-    ran(vm.ask("moved", ["$id", "$cancelled", text_json(error)], signal) catch {
+    let .Some((vm, number)) = extensions.asker(id) else { return Ran {} }
+    ran(vm, vm.ask("moved", ["$number", "$cancelled", text_json(error)], signal) catch {
         Threw { text, .. } => return Ran { troubles: [Failure { error: text }] },
     })
 }
 
-fn ran(answer: Answer) -> Ran {
-    Ran { troubles: answer.troubles.clone() }
+fn ran(vm: Vm, answer: Answer) -> Ran {
+    let leaves: Option<Departure> = if answer.value.get_view("goes") is .Some(wish) { .Some(Departure { wish: wish.to_owned(), vm }) } else { .None }
+    Ran { troubles: answer.troubles.clone(), leaves }
 }
 
 pub struct Loaded {
@@ -580,7 +597,7 @@ pub fn Loading.add(mut l: Loading, files: Vec<str>) needs { Engine, std.sys.Cloc
 }
 
 fn Loading.start(mut l: Loading) needs { Engine } {
-    let vm = Engine.start([("sucrase.js", SUCRASE.clone()), ("typebox.js", TYPEBOX.clone()), ("node.js", NODE.clone()), ("prompt.js", PROMPT.clone()), ("exports.js", EXPORTS.clone()), ("pi_tui.js", "globalThis.__pi_tui=${text_json(PI_TUI)}"), ("tui.js", TUI.clone()), ("pi_ai.js", PI_AI.clone()), ("extensions.js", RUNTIME.clone())]) catch {
+    let vm = Engine.start([("sucrase.js", SUCRASE.clone()), ("typebox.js", TYPEBOX.clone()), ("node.js", NODE.clone()), ("prompt.js", PROMPT.clone()), ("exports.js", EXPORTS.clone()), ("pi_tui.js", "globalThis.__pi_tui=${text_json(PI_TUI)}"), ("tui.js", TUI.clone()), ("stage.js", STAGE.clone()), ("pi_ai.js", PI_AI.clone()), ("extensions.js", RUNTIME.clone())]) catch {
         Threw { text, .. } => {
             l.loaded.problems.push("Extensions can't start: $text")
             return
@@ -771,13 +788,13 @@ const NAP_MS: u64 = 5
 /// Calls into the VM with `rest`, each of them JSON, and stays until it has answered: runs its timers, and does
 /// what its extensions ask for. Fails when nothing it waits for can ever come. `signal` is passed
 /// on, and it's up to the extension to end.
-fn Vm.ask_with(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.CancelToken>, updates: std.sync.Sink<std.json.Value>) -> Answer needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Threw } {
+fn Vm.ask_with(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.CancelToken>, updates: std.sync.Sink<std.json.Value>, is_left: bool = false) -> Answer needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Threw } {
     let parts: Vec<str> = ["\"$what\""]
     for value in rest {
         parts.push(value.clone())
     }
     let call = first_number(Engine.exchange(vm, "[${std.text.join(parts, ",")}]")?)
-    vm.follow(call, signal, updates) catch {
+    vm.follow(call, signal, updates, is_left) catch {
         Threw { text: why, .. } => {
             let _ = try Engine.exchange(vm, "[\"drop\",$call]")
             fail Threw { text: why }
@@ -785,14 +802,23 @@ fn Vm.ask_with(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.Cance
     }
 }
 
-/// Looks after the VM until `call` has its answer.
-fn Vm.follow(vm: Vm, call: u64, signal: Option<std.tasks.CancelToken>, updates: std.sync.Sink<std.json.Value>) -> Answer needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Threw } {
+/// How long a command may take to stop when its session ends.
+const STOPS_NS: u64 = 1_000_000_000
+
+/// Looks after the VM until `call` has its answer, or until it was left behind.
+fn Vm.follow(vm: Vm, call: u64, signal: Option<std.tasks.CancelToken>, updates: std.sync.Sink<std.json.Value>, is_left: bool) -> Answer needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Threw } {
     let troubles: Vec<Failure> = []
     let told = false
+    let told_at: u64 = 0
     loop {
         let stopped = cancelled(signal)
+        if is_left && told && std.sys.Clock.now() - told_at > STOPS_NS {
+            let _ = Engine.exchange(vm, "[\"drop\",$call]")?
+            return Answer { value: std.json.Value.Bool { value: false }, troubles }
+        }
         if stopped && !told {
             told = true
+            told_at = std.sys.Clock.now()
             let _ = Engine.exchange(vm, "[\"stop\",$call]")?
         }
         Engine.look_at_programs(vm, stopped) { id, result => vm.answer(id, result) }
@@ -834,10 +860,12 @@ const ASLEEP_MS: u64 = 50
 
 /// Keeps the timers and programs of extensions going while no call to one runs, until `over`.
 pub fn Extensions.keep_going(extensions: Extensions, over: std.tasks.CancelToken) needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    let .Some(vm) = extensions.vm else { return }
-    let last = ""
+    let all = extensions.everyone()
+    if all.is_empty() { return }
+    let (last, lately) = ("", "")
     while !over.is_cancelled() {
-        let quiet = vm.look_in(mut last)
+        let quiet = all[0].0.look_in(mut last)
+        if all.len() > 1 { quiet = std.num.min(quiet, all[1].0.look_in(mut lately)) }
         if quiet > 0 {
             std.tasks.sleep(std.time.Duration { ns: (quiet * 1_000_000).to_i64() }) catch { std.tasks.Cancelled => return }
         }
@@ -867,11 +895,12 @@ fn Vm.look_in(vm: Vm, mut last: str) -> u64 needs { Engine, std.sys.Clock, std.s
             "unwanted" => Engine.stop_program(vm, id),
             "wait" => {
                 quiet = std.num.min(id, AWAKE_MS)
-                Engine.look_at_programs(vm, false) { ended, result => vm.answer(ended, result) }
             }
             _ => {}
         }
     }
+    // Also when nobody waits: news about the screen come this way.
+    Engine.look_at_programs(vm, false) { ended, result => vm.answer(ended, result) }
     quiet
 }
 
@@ -888,10 +917,10 @@ fn Vm.answer(vm: Vm, id: u64, result: str) needs { Engine } {
 }
 
 /// [[Vm.ask_with]] for a call that has nothing to say on the way.
-fn Vm.ask(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.CancelToken>) -> Answer needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Threw } {
+fn Vm.ask(vm: Vm, what: str, rest: Vec<str>, signal: Option<std.tasks.CancelToken>, is_left: bool = false) -> Answer needs { Engine, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Threw } {
     let unheard: std.sync.Channel<std.json.Value> = std.sync.Channel.unbounded()
     let sink = unheard.sink()
-    let answer: std.Result<Answer, Threw> = try vm.ask_with(what, rest, signal, sink)
+    let answer: std.Result<Answer, Threw> = try vm.ask_with(what, rest, signal, sink, is_left)
     std.sync.Sink.release(move sink)
     std.sync.Channel.release(move unheard)
     match answer {
@@ -1061,15 +1090,16 @@ pub struct ModelQuestion {
 pub fn Extensions.model_questions(extensions: Extensions) -> (Vec<ModelQuestion>, Vec<u64>) needs { Engine } {
     let asks: Vec<ModelQuestion> = []
     let unwanted: Vec<u64> = []
-    let .Some(vm) = extensions.vm else { return (asks, unwanted) }
-    for text in Engine.model_asks(vm) {
-        let parts = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
-        let id = parts[1].as_u64() ?? 0
-        if parts.len() == 2 {
-            unwanted.push(id)
-        } else {
-            let args = parts[3]
-            asks.push(ModelQuestion { id, what: parts[2].as_str() ?? "", provider: field(args, "provider").as_str() ?? "", model: field(args, "id").as_str() ?? "", context: field(args, "context"), options: field(args, "options"), own: field(args, "own") })
+    for (vm, first) in extensions.everyone() {
+        for text in Engine.model_asks(vm) {
+            let parts = elements(std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null })
+            let id = (parts[1].as_u64() ?? 0) + first
+            if parts.len() == 2 {
+                unwanted.push(id)
+            } else {
+                let args = parts[3]
+                asks.push(ModelQuestion { id, what: parts[2].as_str() ?? "", provider: field(args, "provider").as_str() ?? "", model: field(args, "id").as_str() ?? "", context: field(args, "context"), options: field(args, "options"), own: field(args, "own") })
+            }
         }
     }
     (asks, unwanted)
@@ -1248,23 +1278,17 @@ fn Extensions.brought(extensions: Extensions, what: str, known: u64) -> Option<(
 
 /// Shows extensions which models there are, as JSON.
 pub fn Extensions.show_models(extensions: Extensions, json: str) needs { Engine } {
-    if extensions.vm is .Some(vm) {
-        let _ = try Engine.exchange(vm, "[\"models\",${text_json(json)}]")
-    }
+    extensions.tell_all("[\"models\",${text_json(json)}]")
 }
 
 /// Shows extensions the user's settings, as JSON.
 pub fn Extensions.show_settings(extensions: Extensions, json: str) needs { Engine } {
-    if extensions.vm is .Some(vm) {
-        let _ = try Engine.exchange(vm, "[\"settings\",${text_json(json)}]")
-    }
+    extensions.tell_all("[\"settings\",${text_json(json)}]")
 }
 
 /// Hands over `json`: how the call of the ask `id` ended, or something of it before that, as `{ partial }`.
 pub fn Extensions.answer_tool(extensions: Extensions, id: u64, json: str) needs { Engine } {
-    if extensions.vm is .Some(vm) {
-        Engine.reply(vm, id, json)
-    }
+    if extensions.asker(id) is .Some((vm, number)) { Engine.reply(vm, number, json) }
 }
 
 /// Waits no longer for what runs below the tool call `id`. An extension may go on with it, but nobody hears of it again.

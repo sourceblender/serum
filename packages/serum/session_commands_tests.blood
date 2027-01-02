@@ -1,0 +1,131 @@
+/// Commands of extensions that change the session. `session_commands.ts` ran in real pi 1.12.0, and `pi_session_commands.txt` has
+/// what it heard (`@`), its errors (`!`), the events (`-`), what the model was sent (`>`) and the saved sessions (`=`).
+namespace serum
+
+fn command_reply(at: u64) -> Vec<str> {
+    [sse("{\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"r$at\"}}]}"), sse(r#"{"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#), sse("[DONE]")]
+}
+
+/// A saved session in one line, without the system prompt and the changes of the model.
+fn command_file(name: str, text: str) -> str fails { std.json.Bad } {
+    let (said, from): (Vec<str>, str) = ([], "-")
+    for line in text.lines() {
+        let entry = std.json.Value.parse(line)?
+        match saved_text(entry, "type") {
+            "session" => {
+                let parent = saved_text(entry, "parentSession").split("/")
+                let last = parent[parent.len() - 1].clone()
+                if !last.is_empty() { from = if last.starts_with("20") { "new" } else { last } }
+            }
+            "message" => {
+                let message = saved_field(entry, "message") ?? std.json.Value.Null
+                let role = saved_text(message, "role")
+                if role != "system" { said.push("$role:${ender_text(saved_field(message, "content") ?? std.json.Value.Null)}") }
+            }
+            "model_change" | "thinking_level_change" => (),
+            kind => said.push("$kind:${serum.ai.field_text(entry, "customType") ?? saved_text(entry, "name")}"),
+        }
+    }
+    "= $name from $from ${std.text.join(said, "|")}"
+}
+
+fn command_run(way: str, prompts: Vec<str>) -> Vec<str> needs { serum.extensions.JsSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let home = std.r#test.TempDir.with_prefix("serum-commands")?
+    defer { let _ = try home.close() }
+    let folder = std.path.join(home.path(), "saved")
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.make_dir_all("${home.path()}/.serum/agent")?
+    std.sys.write_text("${home.path()}/.serum/agent/models.json", r#"{"providers":{"p":{"baseUrl":"https://p.test/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m"}]}}}"#)?
+    for (name, cwd) in [("other", std.sys.Fs.resolve(".")?), ("lost", "/no/such/gone")].to_vec() {
+        std.sys.write_text("$folder/$name.jsonl", "{\"type\":\"session\",\"version\":3,\"id\":\"11111111-1111-4111-8111-111111111111\",\"timestamp\":\"2026-12-01T00:00:00.000Z\",\"cwd\":${json_string(cwd)}}\n{\"type\":\"message\",\"id\":\"aaaaaaaa\",\"parentId\":null,\"timestamp\":\"2026-12-01T00:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"old\"}],\"timestamp\":1}}\n")?
+    }
+    std.sys.write_text("$folder/bad.jsonl", "{\"nope\":1}\n")?
+    let script = serum.ai.wire_script_turns([command_reply(1), command_reply(2), command_reply(3)])
+    defer std.sync.Shared.release_mutex(move script)
+    let asked = prompts.map { one => if one == "go" { "/go $way" } else { one.clone() } }
+    let (code, out, told) = provide { std.sys.Env.Fixed(routers_env(home.path())?), std.sys.Stdio.Capture, std.sys.Signals.Test, serum.ai.Wire.Canned(script.share()), serum.ai.Fetch.Offline, serum.extensions.Engine.QuickJs, serum.mcp.Log.Nowhere, serum.mcp.Web.Offline, Config.Fixed(LiteLLMConfig {}) } {
+        let code = run(RunOptions { prompt: asked[0].clone(), later: asked.slice(1, asked.len()), mode: "json", no_mcp: true, settings: .Some(Settings {}), overrides: LiteLLMConfig { model: "p/m" }, session: SessionAsk { open: .Some("$folder/s.jsonl"), folder: .Some(folder.clone()) }, extensions: ["packages/extensions/fixtures/session_commands.ts"] })?
+        (code, std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+    }
+    let lines = told.lines().filter { line => line.starts_with("@ ") }
+    for line in told.lines() {
+        if line.contains("Extension error") {
+            let parts = line.split("): ")
+            lines.push("! ${parts[parts.len() - 1]}")
+        }
+    }
+    let events: Vec<str> = []
+    for line in out.lines() {
+        let event = std.json.Value.parse(line)?
+        let kind = saved_text(event, "type")
+        if ["message_start", "message_update", "turn_start", "turn_end", "entry_appended"].to_vec().contains(kind) { continue }
+        events.push("$kind${if kind == "message_end" { ":${saved_text(saved_field(event, "message") ?? std.json.Value.Null, "role")}" } else { "" }}")
+    }
+    lines.push("- ${std.text.join(events, " ")}")
+    for request in script.with_mutex({ state => state.requests.clone() }) { lines.push(ender_request(request)?) }
+    lines.push("exit $code")
+    for name in ["s.jsonl", "other.jsonl"].to_vec() {
+        if std.sys.Fs.exists("$folder/$name")? { lines.push(command_file(name, std.sys.Fs.read_text("$folder/$name")?)?) }
+    }
+    let names = std.sys.Fs.list(folder)?.map({ one => one.name.clone() }).filter { name => !["s.jsonl", "other.jsonl", "lost.jsonl", "bad.jsonl"].to_vec().contains(name) }
+    names.sort()
+    for name in names { lines.push(command_file("new", std.sys.Fs.read_text("$folder/$name")?)?) }
+    lines
+}
+
+test "session commands: a command begins, forks and resumes sessions, and the prompts after it go on there, as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let want = std.sys.Fs.read_text("packages/serum/test_data/pi_session_commands.txt")?.lines()
+        let got: Vec<str> = []
+        for line in want {
+            if !line.starts_with("# ") { continue }
+            got.push(line.clone())
+            let words = line.split(" ")
+            got.append_cloned(command_run(words[1], words.slice(2, words.len()))?)
+        }
+        for at in 0..std.num.min<u64>(got.len(), want.len()) {
+            // Only the name of the program differs.
+            std.test.assert_eq_str("line ${at + 1}", got[at].replace("valid serum session", "valid pi session"), want[at])
+        }
+        std.test.assert_eq_str("lines", "${got.len()}", "${want.len()}")
+    }
+}
+
+test "session commands: the chat goes on in the session a command wants" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys, terminal.TermWakeSys, terminal.TermWakeCtlSys, std.os.Libc } {
+        for (way, wanted) in [
+            ("with", "begun | quits | begun | @ with -  true tui | @ - agent_start | user: hello | reply: Hi there! | @ - agent_settled | @ sent user:hello|assistant:<thinking>Hi there! | @ came {\"cancelled\":false}"),
+            ("fork", "begun | quits | begun | @ with  | @ came {\"cancelled\":false} | prompt: first"),
+            ("setup", "begun | quits | begun | user: before | user: noted | @ with user:before|custom_message:n|custom:k|session_info:named named | @ came {\"cancelled\":false}"),
+            ("throws-out", "begun | quits | no with | begun"),
+        ] {
+            // The second `.Begin` is the one of the chat in the new session.
+            let (shown, _) = served([.Begin, .Prompt("first"), .Prompt("/go $way"), .Begin], .None, "session_commands.ts")
+            std.test.assert_eq_str(way, std.text.join(shown, " | "), wanted)
+        }
+        let (deep, _) = served([.Begin, .Prompt("first"), .Prompt("/go twice"), .Begin, .Begin], .None, "session_commands.ts")
+        assert std.text.join(deep, " | ").starts_with("begun | quits | begun | @ two - | @ - agent_start | user: deep | reply: Hi there! | @ - agent_settled | @ one threw This extension ctx is stale")
+        assert deep[deep.len() - 1] == "@ came {\"cancelled\":false}"
+        let (shown, _) = served([.Begin, .Prompt("first"), .Prompt("/go refused")], .None, "session_commands.ts")
+        assert !shown.contains("quits") && shown.contains("user: first") && shown.contains("@ came {\"cancelled\":true}")
+    }
+}
+
+test "session commands: what the session before still had to do stays there" {
+    // Pi begins such prompts at once and stops them, and doesn't see what was added to a session while it was left.
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let old = "= s.jsonl from - user:a|assistant:r1 | = other.jsonl from - user:old"
+        let hello = "@ with new  true json | > user: a | > user: hello | > user: hello / assistant: r2 / user: b | exit 0 | $old | = new from - user:hello|assistant:r2|user:b|assistant:r3"
+        for (way, wanted) in [
+            ("said-before", "@ with  | > user: a | > user: b | exit 0 | $old | = new from - user:b|assistant:r2"),
+            ("expands", hello.clone()),
+            ("expands-two", hello),
+            ("settled", "@ with new  true json | > user: a | > user: a / assistant: r1 / user: b | > user: hello | exit 0 | = s.jsonl from - user:a|assistant:r1|user:b|assistant:r2 | = other.jsonl from - user:old | = new from - user:hello|assistant:r3"),
+            ("setup-throws", "@ new threw no setup | > user: a | > user: b | exit 0 | $old | = new from - user:b|assistant:r2"),
+            ("switch-grown", "@ with user:a|assistant:r1|custom:grown | > user: a | > user: a / assistant: r1 / user: b | exit 0 | = s.jsonl from - user:a|assistant:r1|custom:grown|user:b|assistant:r2 | = other.jsonl from - user:old"),
+        ] {
+            let told = command_run(way, ["a", "go", "b"])?.filter { line => line.starts_with("= ") || line.starts_with("> ") || line.starts_with("! ") || line.starts_with("exit") || line.starts_with("@ with") || line.starts_with("@ new threw") }
+            std.test.assert_eq_str(way, std.text.join(told, " | "), wanted)
+        }
+    }
+}

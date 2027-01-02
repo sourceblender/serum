@@ -620,6 +620,25 @@ pi.registerCommand("again", { handler: async (_args, ctx) => {
 } });
 ```
 
+a command can also leave for another session: `ctx.newSession()`, `ctx.fork(id)` and `ctx.switchSession(path)`. they answer
+`{ cancelled }`, and what you typed after the command goes on over there. `setup` fills a new session before it begins, and
+`withSession` gets the new `ctx`:
+
+```ts
+pi.registerCommand("handoff", { handler: async (goal, ctx) => {
+  await ctx.newSession({
+    parentSession: ctx.sessionManager.getSessionFile(),
+    setup: async (session) => { session.appendSessionInfo("handoff"); },
+    withSession: async (next) => { await next.sendUserMessage(goal); },
+  });
+} });
+```
+
+the old `ctx` and `pi` are over after that and throw, so keep to what `withSession` gives you. the new session loads your
+extension again: variables of the file start fresh.
+
+`fork(id)` goes back to before that prompt, and `{ position: "at" }` keeps everything up to and with that entry.
+
 the requests to the model are yours too. `before_provider_headers` changes the headers (`null` removes one), and
 `before_provider_request` the body, which looks the way that provider wants it:
 
@@ -901,6 +920,10 @@ which has to be a project you trust. npm and git do the work, so you need them i
 an address with a password or token in it is refused, since settings and messages would show it. for a private repository,
 set up a git credential helper, or use ssh: `serum install git:git@github.com:me/kit`.
 
+to try one without installing it, name it for one run: `serum -e npm:@me/tool`, or `-e git:github.com/me/kit`. your settings
+stay as they are. serum keeps it in `~/.serum/agent/tmp/extensions`, and looks for a newer one on each start, unless you named
+an exact version or commit.
+
 **a package runs with everything you can do**, and npm runs its install scripts. read it first.
 
 a package in your settings that isn't there yet is installed when a run or chat starts. `SERUM_OFFLINE=1` stops that.
@@ -1038,6 +1061,7 @@ look at the conversation whenever you like. these are answered at once, also whi
 | `get_tree` | the same as a tree, with its branches and labels |
 | `get_fork_messages` | what you said, with the entries to go back to |
 | `get_last_assistant_text` | the last reply |
+| `get_session_stats` | how many messages, tokens and dollars the whole session took, with its tools and summaries, and how full the context is |
 | `get_commands` | what can be typed after a slash: commands of extensions, prompt files and skills, and where each is from |
 
 `bash` runs a shell command for you, at once, whatever else goes on:

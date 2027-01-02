@@ -392,7 +392,7 @@ See [README.md](README.md) for how to read and update a row.
 | W272 | todo | Extension modules are cached for repeated loads in one folder until a reload, while the extension function runs again each time | - | ca/suite/regressions/extension-factory-cache | - |
 | W273 | matched | An extension that fails to load is reported, its registrations are undone, and the others still load | extensions.md:3293 | ca/extensions-discovery, ca/suite/regressions/8423-extension-factory-failure | Serum: `one that can't load says why, and the others still do`. As in pi, the program then stops with code 1 |
 | W274 | todo | SDK users can pass extension functions directly, with an optional display name | - | ca/suite/regressions/6260-inline-extension-naming | - |
-| W275 | todo | Installed extension packages can show their changelog after an update | extensions.md:1826 | ca/interactive-mode-extension-changelog | - |
+| W275 | matched | Installed extension packages can show their changelog after an update | extensions.md:1826 | ca/interactive-mode-extension-changelog | As T301 |
 | W276 | todo | The bundled example extensions load and work | extensions.md:3316 | ca/git-merge-and-resolve-extension, ca/input-transform-streaming-example, ca/plan-mode-extension, ca/plan-mode-utils, ca/subagent-extension, ca/suite/regressions/8261-subagent-project-trust, ca/jev-router-example, ca/tool-renderer-examples, ca/trigger-compact-extension, ca/compaction-extensions-example | examples are TypeScript |
 
 ## Extension events
@@ -465,12 +465,12 @@ See [README.md](README.md) for how to read and update a row.
 | W330 | todo | Command handlers get extra session controls that event handlers do not have | extensions.md:1320 | ca/extensions-runner | - |
 | W331 | matched | `ctx.getSystemPromptOptions()` returns the inputs used to build the system prompt | extensions.md:1324 | ca/suite/agent-session-model-extension | side by side with pi 1.12.0, at every event of a run and after a command changed them; `shown_prompt_tests` |
 | W332 | matched | `ctx.waitForIdle()` waits until the agent is fully settled | extensions.md:1337 | ca/suite/regressions/6363-agent-settled-event | Pi 1.12.0 and Serum in 14 cases, `what they send is answered beside the command, which can wait for it`; differences in CLONE-MAP |
-| W333 | todo | `ctx.newSession()` starts a new session, optionally with a parent and starting entries | extensions.md:1350 | ca/agent-session-runtime-events, ca/suite/print-mode-session-start-events, ca/suite/regressions/2860-replaced-session-context | - |
-| W334 | todo | `ctx.fork()` forks before or at an entry | extensions.md:1383 | ca/extensions-runner, ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | - |
+| W333 | matched | `ctx.newSession()` starts a new session, optionally with a parent and starting entries | extensions.md:1350 | ca/agent-session-runtime-events, ca/suite/print-mode-session-start-events, ca/suite/regressions/2860-replaced-session-context | `session_commands_tests` replays 21 runs recorded from pi 1.12.0; 28 more compared side by side |
+| W334 | matched | `ctx.fork()` forks before or at an entry | extensions.md:1383 | ca/extensions-runner, ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | `session_commands_tests` replays 21 runs recorded from pi 1.12.0; 28 more compared side by side |
 | W335 | matched | `ctx.navigateTree()` moves in the tree with optional summary, instructions and label | extensions.md:1409 | ca/suite/regressions/9154-prompt-during-tree-navigation, ca/agent-session-tree-navigation | Pi 1.12.0 and Serum over RPC in 12 cases; "a command goes elsewhere in the tree, and hears where it is" in serum/move_ask_tests |
-| W336 | todo | `ctx.switchSession()` opens another session file | extensions.md:1428 | ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | - |
+| W336 | matched | `ctx.switchSession()` opens another session file | extensions.md:1428 | ca/agent-session-runtime-events, ca/suite/regressions/2860-replaced-session-context | `session_commands_tests` replays 21 runs recorded from pi 1.12.0; 28 more compared side by side |
 | W337 | todo | `ctx.reload()` reloads extensions and resources | extensions.md:1514 | ca/agent-session-runtime-events, ca/suite/regressions/9221-reload-during-tool | refused during a running tool, compaction or summary |
-| W338 | todo | After a session is replaced, the old `pi` and `ctx` throw; follow-up work belongs in `withSession` | extensions.md:1471 | ca/suite/regressions/2860-replaced-session-context | - |
+| W338 | matched | After a session is replaced, the old `pi` and `ctx` throw; follow-up work belongs in `withSession` | extensions.md:1471 | ca/suite/regressions/2860-replaced-session-context | `stale` and `twice` in `session_commands_tests`, the same as in pi 1.12.0 |
 
 ## Extension api
 
@@ -551,19 +551,19 @@ See [README.md](README.md) for how to read and update a row.
 | W401 | matched | `ctx.ui.setStatus()` shows a keyed text in the footer | extensions.md:2932 | - | Serum: `status: extensions keep texts at the bottom, by key, until they take them away` |
 | W402 | matched | `ctx.ui.setWorkingMessage()` changes the text shown while the agent works | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
 | W403 | matched | `ctx.ui.setWorkingVisible()` hides or shows the working row | extensions.md:2932 | - | Serum: `widgets: the words of an extension while it works` |
-| W404 | todo | `ctx.ui.setWorkingIndicator()` changes or removes the working animation | extensions.md:2932 | - | - |
+| W404 | different | `ctx.ui.setWorkingIndicator()` changes or removes the working animation | extensions.md:2932 | - | `extras: what moves while it works`. Nothing moves until an extension asks for it |
 | W405 | todo | `ctx.ui.setHiddenThinkingLabel()` changes the label for hidden thinking | extensions.md:2932 | ca/assistant-message | - |
-| W406 | todo | `ctx.ui.setWidget()` shows lines or a component above or below the editor | extensions.md:2932 | ca/plan-mode-extension | Serum: lines work, `widgets: lines stay above and below the prompt, ten of each at most`. Components are missing |
-| W407 | todo | `ctx.ui.setFooter()` replaces the footer | extensions.md:2932 | - | - |
-| W408 | todo | `ctx.ui.setHeader()` replaces the startup header | extensions.md:2932 | - | - |
+| W406 | matched | `ctx.ui.setWidget()` shows lines or a component above or below the editor | extensions.md:2932 | ca/plan-mode-extension | `widgets: lines stay above and below the prompt, ten of each at most` for lines, `stage: a header, a footer and widgets are drawn again when something changes` for components |
+| W407 | matched | `ctx.ui.setFooter()` replaces the footer | extensions.md:2932 | - | `stage: a header, a footer and widgets are drawn again when something changes`, with the branch, statuses and number of providers from Serum |
+| W408 | matched | `ctx.ui.setHeader()` replaces the startup header | extensions.md:2932 | - | `stage: a header, a footer and widgets are drawn again when something changes`. It scrolls with the conversation, as in pi |
 | W409 | matched | `ctx.ui.setTitle()` sets the terminal title | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
-| W410 | todo | `ctx.ui.setEditorText()` and `getEditorText()` write and read the prompt editor | extensions.md:2932 | - | Serum: writing works, `extras: the title, the prompt and the words while it works`. Reading is missing |
+| W410 | matched | `ctx.ui.setEditorText()` and `getEditorText()` write and read the prompt editor | extensions.md:2932 | - | `extras: the title, the prompt and the words while it works` and `stage: what is in the prompt and whether tools are shown in full` |
 | W411 | matched | `ctx.ui.pasteToEditor()` inserts text as a paste | extensions.md:2932 | - | Serum: `extras: the title, the prompt and the words while it works` |
 | W412 | todo | `ctx.ui.onTerminalInput()` sees raw key input and can consume or change it | extensions.md:2932 | - | interactive mode only |
-| W413 | todo | `ctx.ui.getToolsExpanded()` and `setToolsExpanded()` read and set whether tool output is expanded | extensions.md:2932 | ca/interactive-mode-status | - |
+| W413 | matched | `ctx.ui.getToolsExpanded()` and `setToolsExpanded()` read and set whether tool output is expanded | extensions.md:2932 | ca/interactive-mode-status | `stage: what is in the prompt and whether tools are shown in full`, and back in `stage: extensions hear what changed on the screen, once` |
 | W414 | todo | `ctx.ui.addAutocompleteProvider()` wraps editor suggestions and can add trigger characters | extensions.md:3044 | ca/interactive-mode-status | - |
-| W415 | todo | `ctx.ui.custom()` shows a component with keyboard focus until it calls `done` | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | returns undefined in RPC mode |
-| W416 | todo | Custom components can be shown as overlays with position, size and a handle to hide them | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | - |
+| W415 | different | `ctx.ui.custom()` shows a component with keyboard focus until it calls `done` | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | As T211. Without a screen it returns undefined at once |
+| W416 | matched | Custom components can be shown as overlays with position, size and a handle to hide them | extensions.md:3091 | ca/interactive-mode-status, ca/interactive-mode-extension-dialogs | `stage: overlays say where they are, and the one on top has the keys` and `stage: an overlay hides only what is below it` |
 | W417 | todo | `ctx.ui.setEditorComponent()` replaces the prompt editor and `getEditorComponent()` returns the current one | extensions.md:3157 | ca/interactive-mode-extension-dialogs, ca/custom-editor-keybindings | - |
 | W418 | matched | `ctx.ui.theme` styles text with theme colours, bold, italic, underline and strikethrough | extensions.md:3252 | - | `serum/extension_themes_tests "an extension gets the colors that pi gives it"` |
 | W419 | matched | `ctx.ui.getAllThemes()` and `getTheme()` list and load themes | extensions.md:3252 | - | `serum/extension_themes_tests "an extension lists the themes, and chooses one"` |
