@@ -1,0 +1,55 @@
+/// serum — newer lists of models, fetched while the chat is already there (pi `interactive-mode.ts`, `run`).
+namespace serum
+
+/// How long it may take, as in pi.
+const LISTS_LIMIT_NS: u64 = 15_000_000_000
+
+/// Who offers `models`, each once.
+fn providers_among(models: Vec<serum.ai.Model>) -> u64 {
+    let names: Vec<str> = []
+    for model in models { if !names.contains(model.provider) { names.push(model.provider.clone()) } }
+    names.len()
+}
+
+/// Fetches the lists that are old, and tells the screen what there is then. `stop` ends it when the chat is left. What
+/// fails is said by `/model`, where it matters. Providers of extensions look by themselves, see [[Talk.begin]].
+fn refresh_lists(config: LiteLLMConfig, stop: std.tasks.CancelToken, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, limit_ns: u64 = LISTS_LIMIT_NS) needs { serum.ai.Fetch, terminal.TermWakeSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    if is_offline() { return }
+    let (run, done) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
+    defer run.close()
+    defer done.close()
+    let lists = scope {
+        let timer = fork {
+            let left = limit_ns / 10_000_000
+            while left > 0 && !done.token().is_cancelled() && !stop.wait_timeout(10_000_000) { left -= 1 }
+            run.cancel()
+        }
+        let found = provide { serum.ai.Fetch.Until(run.token()) } { load_catalogs(config, .WhenOld) }
+        done.cancel()
+        timer.join_ok()
+        found
+    }
+    if stop.is_cancelled() || !lists.any({ one => one.live }) { return }
+    let models: Vec<serum.ai.Model> = []
+    for one in lists { models.append_cloned(one.models) }
+    send_chat_event(.Refreshed { models: models.map { model => model_entry(model) }, providers: providers_among(models) }, output, waker)
+}
+
+/// Opens `/scoped-models` with the saved lists at once, and then brings what there is now. `choices` is what a choice is
+/// made from.
+fn Talk.open_scope(t: Talk, mut choices: Option<Vec<serum.ai.Model>>, mut interrupt: Interrupt, cancel: std.tasks.CancelSource, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker) -> ChatEvent needs { Models, serum.extensions.Engine, serum.ai.Fetch, terminal.TermWakeSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let cached = model_snapshot(with_providers(t.base_config, t.extensions), .Never)
+    choices = .Some(cached.models.clone())
+    let user = read_settings(t.shortening.settings.known)
+    let settings = if t.trusted { user.with_project(t.place.cwd) } else { user.clone() }
+    let before = scope_ids(t.scope, settings.model_patterns, cached.models)
+    send_chat_event(.ScopeReady { entries: cached.entries([]), enabled: before.clone(), status: "Refreshing model catalogs…" }, output, waker)
+    let (fresh, timed_out) = t.look_for_models(mut interrupt, cancel)
+    interrupt.look()
+    if timed_out || interrupt.stopped {
+        return .ScopeUpdated { entries: cached.entries([]), enabled: before, status: if timed_out { "Model refresh timed out. Showing cached models." } else { "Refresh cancelled" } }
+    }
+    choices = .Some(fresh.models.clone())
+    let note = fresh.note()
+    .ScopeUpdated { entries: fresh.entries([]), enabled: scope_ids(t.scope, settings.model_patterns, fresh.models), status: if note.is_empty() { "Model catalogs refreshed." } else { note } }
+}

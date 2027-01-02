@@ -12,6 +12,30 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
+  `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
+  send during a summary goes out after it. It used to stay in the queue until you sent something else.
+- With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
+  at once. `get_state` says `isCompacting` then.
+
+### Fixed
+
+- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+
+## [0.2.0] - 2027-01-02
+
+Run `serum` to open the chat or `serum -p "your prompt"` to print the final reply. The older
+`serum chat` and `serum run` commands still work. This release adds session management in the chat,
+live theme and Git branch updates, and more ways to customize the editor and tool output.
+
+Serum is still early pre-alpha. It has no built-in sandbox.
+
+### Added
+
+- a sign-in that an extension brings can show a code to enter on another device. it stays in the chat while the extension waits,
+  Enter opens the page and copies the code, and Esc gives up. until now the chat didn't show it at all.
+- the questions of such a sign-in keep what you answered before on the screen.
 - Serum works behind a proxy: it goes by `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or by `httpProxy` in your settings.
 - `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
   progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
@@ -32,10 +56,6 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Type while Serum answers. Enter sends a message that the model gets with its next request, and Alt+Enter one for when the
   answer is done. Alt+Up puts what still waits back into the editor, and so does Esc, which stops the answer. Alt+Enter no
   longer adds a line: use Shift+Enter or Ctrl+J. A prompt sent while extensions are still starting is kept, and sent after that.
-- `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
-  send during a summary goes out after it. It used to stay in the queue until you sent something else.
-- With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
-  at once. `get_state` says `isCompacting` then.
 - An extension's model can say where it stands among similar ones (`rank`) and have a short note (`label`). `--model`, the
   search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
