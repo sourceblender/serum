@@ -21,6 +21,8 @@ typedef pthread_mutex_t Lock;
 #endif
 
 JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
+struct File;
+void serum_js_close_all(struct File *files);
 
 typedef struct Msg {
     struct Msg *next;
@@ -38,7 +40,10 @@ typedef struct {
     atomic_int aborted;    /* set from another thread */
     Msg *error;            /* the last exception, "text\x01stack" */
     JSValue recv;          /* what answers go to, once a script took __recv's place */
+    struct File *files;    /* what __sys() opened and nobody closed yet */
 } Vm;
+
+struct File **serum_js_files(JSContext *ctx) { return &((Vm *)JS_GetContextOpaque(ctx))->files; }
 
 static uint64_t now_ms(void) {
 #ifdef _WIN32
@@ -128,6 +133,7 @@ void serum_js_free(uint64_t h) {
         JS_FreeContext(vm->ctx);
     }
     if (vm->rt) JS_FreeRuntime(vm->rt);
+    serum_js_close_all(vm->files);
     while (vm->head) {
         Msg *m = vm->head;
         vm->head = m->next;
