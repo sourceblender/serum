@@ -125,6 +125,20 @@ to choose one and Enter to open it; Esc returns to the current conversation.
 `/resume words` starts with the list filtered to those words. Opening a session
 restores its model and history without sending a prompt.
 
+more for when one session isn't enough, between responses:
+
+| Command | What it does |
+|---|---|
+| `/new` | starts a new session. the old one stays in the list |
+| `/fork` | lists what you said. pick something, and a new session starts from just before it, with your words back in the editor |
+| `/clone` | copies the session as it is now and goes on in the copy |
+| `/name my talk` | names the session. without a name it tells you the one it has |
+| `/import talk.jsonl` | copies a saved session in and opens it. it never replaces a file. a path with spaces goes in quotes |
+
+`/new` and `/fork` can have keys too: `app.session.new` and `app.session.fork` in `keybindings.json`.
+
+if a session's folder is gone, serum asks: go on in this folder (it asks again next time), make a copy for this folder, or leave it.
+
 In that list, and in the one of `serum -r`:
 
 | Key | What it does |
