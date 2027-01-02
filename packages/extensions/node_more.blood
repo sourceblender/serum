@@ -15,7 +15,7 @@ const NODE_MORE: str = r##"globalThis.__nodeMore = (function (sys, node, code, s
 	// --- Node's own code
 	const parts = lazily(() => {
 		const module = { exports: {} };
-		const find = (name) => name === "node:events" ? EventEmitter : node(name);
+		const find = (name) => name === "node:events" ? EventEmitter : name === "node:querystring" ? querystring() : node(name);
 		(0, eval)(code)(module, module.exports, find, process, Buffer);
 		delete module.exports.inspect.Proxy;
 		return module.exports;
@@ -241,8 +241,13 @@ const NODE_MORE: str = r##"globalThis.__nodeMore = (function (sys, node, code, s
 		all.setDefaultHighWaterMark = (isObjects, value) => { if (isObjects) objects = value; else small = value; };
 		// Each part as others import it.
 		for (const name of Object.keys(all.promises)) if (!all.promises[name]) delete all.promises[name];
-		return all;
+		return Object.assign(all, { Stream: all });
 	});
+	const gather = async (from) => { const all = []; for await (const part of from) all.push(typeof part === "string" ? Buffer.from(part) : part); return Buffer.concat(all); };
+	const consumers = {
+		buffer: gather, arrayBuffer: async (from) => { const all = await gather(from); return all.buffer.slice(all.byteOffset, all.byteOffset + all.byteLength); }, bytes: async (from) => new Uint8Array(await gather(from)),
+		blob: async (from) => new Blob([await gather(from)]), text: async (from) => new TextDecoder().decode(await gather(from)), json: async (from) => JSON.parse(await consumers.text(from)),
+	};
 
 	// --- Files as streams
 	const files = lazily(() => {
@@ -492,14 +497,95 @@ const NODE_MORE: str = r##"globalThis.__nodeMore = (function (sys, node, code, s
 		return { channel, Channel, hasSubscribers: (name) => all.get(name)?.hasSubscribers ?? false, subscribe: (name, run) => channel(name).subscribe(run), unsubscribe: (name, run) => channel(name).unsubscribe(run), tracingChannel: (given) => new TracingChannel(given) };
 	});
 
+	// --- assert
+	const assert = lazily(() => {
+		const show = (value) => util().inspect(value, { depth: 1000, sorted: true, maxArrayLength: Infinity });
+		class AssertionError extends Error {
+			constructor({ message, actual, expected, operator, stackStartFn }) {
+				super(message !== undefined ? String(message) : `${show(actual)} ${operator} ${show(expected)}`);
+				Object.assign(this, { generatedMessage: message === undefined, code: "ERR_ASSERTION", actual, expected, operator });
+				if (stackStartFn) Error.captureStackTrace?.(this, stackStartFn);
+			}
+			get name() { return "AssertionError"; }
+		}
+		const fail = (run, actual, expected, message, operator, usual) => { if (message instanceof Error) throw message; const error = new AssertionError({ message: message ?? usual, actual, expected, operator, stackStartFn: run }); error.generatedMessage = message === undefined; throw error; };
+		const both = (title, actual, expected) => `${title}\n\n${show(actual)} !== ${show(expected)}\n`;
+		const deep = (title, actual, expected) => `${title}\n${[...show(actual).split("\n").map((line) => `+ ${line}`), ...show(expected).split("\n").map((line) => `- ${line}`)].join("\n")}\n`;
+		const truthy = (run, args) => { if (args.length === 0) fail(run, undefined, true, "No value argument passed to `assert.ok()`", "=="); if (!args[0]) fail(run, args[0], true, args[1], "==", "The expression evaluated to a falsy value"); };
+		const all = function (...args) { truthy(all, args); };
+		const made = (name, test, operator, usual) => { all[name] = (actual, expected, message) => { if (!test(actual, expected)) fail(all[name], actual, expected, message, operator, usual?.(actual, expected)); }; };
+		made("equal", (a, b) => a == b || a !== a && b !== b, "=="); made("notEqual", (a, b) => a != b && !(a !== a && b !== b), "!=");
+		made("strictEqual", Object.is, "strictEqual", (a, b) => both("Expected values to be strictly equal:", a, b)); made("notStrictEqual", (a, b) => !Object.is(a, b), "notStrictEqual", (a) => `Expected "actual" to be strictly unequal to:\n\n${show(a)}`);
+		made("deepStrictEqual", (a, b) => same(a, b, false), "deepStrictEqual", (a, b) => deep("Expected values to be strictly deep-equal:", a, b)); made("notDeepStrictEqual", (a, b) => !same(a, b, false), "notDeepStrictEqual", (a) => `Expected "actual" not to be strictly deep-equal to:\n\n${show(a)}\n`);
+		made("deepEqual", (a, b) => same(a, b, true), "deepEqual", (a, b) => `Expected values to be loosely deep-equal:\n\n${show(a)}\n\nshould loosely deep-equal\n\n${show(b)}`); made("notDeepEqual", (a, b) => !same(a, b, true), "notDeepEqual", (a) => `Expected "actual" not to be loosely deep-equal to:\n\n${show(a)}\n`);
+		const part = (a, b) => {
+			if (typeof b !== "object" || b === null || typeof a !== "object" || a === null || Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return same(a, b, false);
+			if (Array.isArray(b)) { let at = 0; return b.every((one) => { while (at < a.length) if (part(a[at++], one)) return true; return false; }); }
+			if (types.isMap(b)) return [...b].every(([key, value]) => a.has(key) && part(a.get(key), value));
+			if (types.isSet(b)) return [...b].every((one) => a.has(one) || [...a].some((other) => part(other, one)));
+			return [Object.prototype, null].includes(Object.getPrototypeOf(b)) || b instanceof Error ? Object.keys(b).every((key) => key in a && part(a[key], b[key])) : same(a, b, false);
+		};
+		made("partialDeepStrictEqual", part, "partialDeepStrictEqual", (a, b) => deep("Expected values to be partially and strictly deep-equal:", a, b));
+		all.ok = (...args) => truthy(all.ok, args);
+		all.fail = (message) => fail(all.fail, undefined, undefined, message, "fail", "Failed");
+		for (const [name, is, title] of [["match", true, "The input did not match the regular expression"], ["doesNotMatch", false, "The input was expected to not match the regular expression"]]) all[name] = (text, pattern, message) => {
+			if (!types.isRegExp(pattern)) throw wrong("regexp", "an instance of RegExp", pattern);
+			if (typeof text !== "string" || (pattern.exec(text) !== null) !== is) fail(all[name], text, pattern, message, name, typeof text === "string" ? `${title} ${show(pattern)}. Input:\n\n${show(text)}\n` : `The "string" argument must be of type string. Received type ${typeof text} (${show(text)})`);
+		};
+		const fits = (run, error, wanted, message) => {
+			if (wanted === undefined) return;
+			if (types.isRegExp(wanted)) { if (!wanted.test(String(error))) fail(run, error, wanted, message, run.name, `The input did not match the regular expression ${show(wanted)}. Input:\n\n${show(String(error))}\n`); return; }
+			if (typeof wanted === "object") { for (const key of [...Object.keys(wanted), ...(wanted instanceof Error ? ["name", "message"] : [])]) if (!(types.isRegExp(wanted[key]) && typeof error?.[key] === "string" ? wanted[key].test(error[key]) : error !== null && typeof error === "object" && key in error && same(error[key], wanted[key], false))) fail(run, error, wanted, message, run.name, deep("Expected values to be strictly deep-equal:", error, wanted)); return; }
+			if (wanted.prototype !== undefined && error instanceof wanted) return;
+			if (Object.prototype.isPrototypeOf.call(Error, wanted)) { if (message !== undefined) fail(run, error, wanted, message, run.name); throw error; }
+			if (wanted.call({}, error) !== true) fail(run, error, wanted, message, run.name, `The ${wanted.name ? `"${wanted.name}" ` : ""}validation function is expected to return "true". Received ${show(wanted.call({}, error))}\n\nCaught error:\n\n${error}`);
+		};
+		const missing = (run, wanted, message, kind) => fail(run, undefined, wanted, message, run.name, `Missing expected ${kind}${wanted?.name ? ` (${wanted.name}).` : "."}`);
+		const sorted = (wanted, message) => typeof wanted === "string" ? [undefined, wanted] : [wanted, message];
+		const later = async (run) => { if (typeof run === "function") { const got = run(); if (typeof got?.then !== "function") throw coded(TypeError, "ERR_INVALID_RETURN_VALUE", `Expected instance of Promise to be returned from the "promiseFn" function but got ${typeof got}.`); return got; } if (typeof run?.then !== "function") throw wrong("promiseFn", "of type function or an instance of Promise", run); return run; };
+		const NONE = Symbol("none"), caught = (run) => { checked(run, "fn"); try { run(); } catch (error) { return error; } return NONE; }, caughtLater = async (run) => { const got = typeof run === "function" ? later(run) : later(run); try { await got; } catch (error) { if (error?.code === "ERR_INVALID_RETURN_VALUE" || error?.code === "ERR_INVALID_ARG_TYPE" && /promiseFn/.test(error.message)) throw error; return error; } return NONE; };
+		Object.assign(all, {
+			throws(run, ...rest) { const [wanted, message] = sorted(...rest), error = caught(run); if (error === NONE) missing(all.throws, wanted, message, "exception"); fits(all.throws, error, wanted, message); },
+			async rejects(run, ...rest) { const [wanted, message] = sorted(...rest), error = await caughtLater(run); if (error === NONE) missing(all.rejects, wanted, message, "rejection"); fits(all.rejects, error, wanted, message); },
+			doesNotThrow(run, ...rest) { const [, message] = sorted(...rest), error = caught(run); if (error !== NONE) fail(all.doesNotThrow, error, undefined, `Got unwanted exception${message ? `: ${message}` : "."}\nActual message: "${error?.message}"`, "doesNotThrow"); },
+			async doesNotReject(run, ...rest) { const [, message] = sorted(...rest), error = await caughtLater(run); if (error !== NONE) fail(all.doesNotReject, error, undefined, `Got unwanted rejection${message ? `: ${message}` : "."}\nActual message: "${error?.message}"`, "doesNotReject"); },
+			ifError(error) { if (error !== null && error !== undefined) fail(all.ifError, error, null, `ifError got unwanted exception: ${error?.message ?? show(error)}`, "ifError"); },
+			AssertionError,
+		});
+		const strict = function (...args) { truthy(strict, args); };
+		Object.assign(strict, all, { equal: all.strictEqual, notEqual: all.notStrictEqual, deepEqual: all.deepStrictEqual, notDeepEqual: all.notDeepStrictEqual });
+		strict.strict = all.strict = strict;
+		return all;
+	});
+
+	// --- url, as it was before `URL`
+	const before = (name) => Object.defineProperty(function (...args) { const run = parts().url[name]; return new.target ? new run(...args) : run(...args); }, "name", { value: name });
+	Object.assign(node("node:url"), {
+		parse: before("parse"), resolve: before("resolve"), resolveObject: before("resolveObject"), Url: before("Url"),
+		format: (one, options) => one instanceof URL ? formed(one, options) : parts().url.format(one),
+		urlToHttpOptions: (one) => ({ __proto__: null, ...one, protocol: one.protocol, hostname: one.hostname.replace(/^\[|\]$/g, ""), hash: one.hash, search: one.search, pathname: one.pathname, path: `${one.pathname}${one.search}`, href: one.href, ...(one.port !== "" && { port: Number(one.port) }), ...((one.username || one.password) && { auth: `${decodeURIComponent(one.username)}:${decodeURIComponent(one.password)}` }) }),
+		domainToASCII: (name) => { try { return new URL(`ws://${name}`).hostname; } catch { return ""; } }, domainToUnicode: (name) => { try { return parts().punycode.toUnicode(new URL(`ws://${name}`).hostname); } catch { return ""; } },
+		fileURLToPathBuffer: (one) => Buffer.from(node("node:url").fileURLToPath(one)),
+	});
+	const formed = (one, { auth = true, fragment = true, search = true, unicode = false } = {}) => `${one.protocol}//${auth && one.username ? `${one.username}${one.password ? `:${one.password}` : ""}@` : ""}${unicode ? one.host.replace(one.hostname, node("node:url").domainToUnicode(one.hostname)) : one.host}${one.pathname}${search ? one.search : ""}${fragment ? one.hash : ""}`;
+
+	// --- The terminal's own words
+	const cursor = {
+		clearLine: (to, way, done) => to.write(way < 0 ? "\x1b[1K" : way > 0 ? "\x1b[0K" : "\x1b[2K", done), clearScreenDown: (to, done) => to.write("\x1b[0J", done),
+		cursorTo(to, x, y, done) { if (typeof y === "function") [y, done] = [undefined, y]; return to.write(typeof y !== "number" ? `\x1b[${x + 1}G` : `\x1b[${y + 1};${x + 1}H`, done); },
+		moveCursor(to, x, y, done) { const say = `${x < 0 ? `\x1b[${-x}D` : x > 0 ? `\x1b[${x}C` : ""}${y < 0 ? `\x1b[${-y}A` : y > 0 ? `\x1b[${y}B` : ""}`; if (say) return to.write(say, done); done?.(); return true; },
+	};
+
 	// --- What each name stands for, and what Node has that isn't here
 	const all = {
+		assert, "assert/strict": () => assert().strict, "stream/consumers": () => consumers, worker_threads: () => ({ isMainThread: true, threadId: 0, threadName: "", parentPort: null, workerData: null, resourceLimits: {}, SHARE_ENV: Symbol.for("nodejs.worker_threads.SHARE_ENV"), MessageChannel: globalThis.MessageChannel }),
 		util, "util/types": () => types, sys: util, stream, "stream/promises": () => stream().promises, "stream/web": () => Object.fromEntries(["ReadableStream", "WritableStream", "TransformStream", "TextEncoderStream", "TextDecoderStream", "CompressionStream", "DecompressionStream", "ByteLengthQueuingStrategy", "CountQueuingStrategy"].filter((name) => name in globalThis).map((name) => [name, globalThis[name]])),
 		timers, "timers/promises": () => timers().promises, perf_hooks: lazily(() => ({ performance, constants: {} })), querystring, diagnostics_channel: channels, console: () => console,
 	};
 	const more = (name) => Object.hasOwn(all, name) ? all[name]() : undefined;
 	more.has = (name) => Object.hasOwn(all, name);
 	more.same = same;
+	more.cursor = cursor;
 	// What Node 24 has under `name`: `!` stands before those that aren't functions.
 	const known = new Map(names.split("\n").map((line) => { const [name, ...rest] = line.split(" "); return [name, new Set(rest)]; }));
 	// A name that isn't here. One that's a function in Node can be handed around, and says so when it's called; `undefined` for

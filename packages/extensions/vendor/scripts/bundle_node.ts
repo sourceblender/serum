@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const WANTED = ["readable-stream@4.8.0", "node-inspect-extracted@3.3.6", "@pkgjs/parseargs@0.11.0"];
+const WANTED = ["readable-stream@4.8.0", "node-inspect-extracted@3.3.6", "@pkgjs/parseargs@0.11.0", "url@0.11.4"];
 const out = process.env.OUT ?? join(import.meta.dir, "../..");
 const work = mkdtempSync(join(tmpdir(), "serum-node-"));
 try {
@@ -15,6 +15,8 @@ try {
 	stream: require("./node_modules/readable-stream/lib/stream.js"),
 	inspect: require("./node_modules/node-inspect-extracted"),
 	parseArgs: require("./node_modules/@pkgjs/parseargs").parseArgs,
+	url: require("./node_modules/url/url.js"),
+	punycode: require("./node_modules/punycode/"),
 };`);
 	const packages = new Set<string>();
 	const built = await Bun.build({
@@ -24,6 +26,8 @@ try {
 			setup(build) {
 				// What Serum has itself.
 				build.onResolve({ filter: /^(buffer|events|process|string_decoder)\/?$/ }, ({ path }) => ({ path: `node:${path.replace("/", "")}`, external: true }));
+				build.onResolve({ filter: /^qs$/ }, () => ({ path: "node:querystring", external: true }));
+				build.onResolve({ filter: /^punycode\/?$/ }, () => ({ path: join(work, "node_modules/punycode/punycode.js") }));
 				build.onResolve({ filter: /^abort-controller$/ }, () => ({ path: "abort-controller", namespace: "ours" }));
 				build.onLoad({ filter: /.*/, namespace: "ours" }, () => ({ contents: "module.exports = { AbortController, AbortSignal };", loader: "js" }));
 				build.onLoad({ filter: /node_modules/ }, ({ path }) => { packages.add(/.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(path)![0]); return undefined; });

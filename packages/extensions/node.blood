@@ -444,6 +444,59 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 		if (length < 0 || length > bytes.length - offset) throw coded(RangeError, "ERR_OUT_OF_RANGE", `The value of "length" is out of range. It must be >= 0 && <= ${bytes.length - offset}. Received ${length}`);
 		return [offset, length];
 	};
+	// The names a pattern stands for. A dot at the start of a name has to be in the pattern too.
+	const globs = (pattern) => {
+		let out = "", inside = 0;
+		const isStart = (i) => i === 0 || pattern[i - 1] === "/" || inside > 0 && "{,".includes(pattern[i - 1]);
+		for (let i = 0; i < pattern.length; i++) {
+			const one = pattern[i], dot = isStart(i) ? "(?!\\.)" : "";
+			if (one === "*" && pattern[i + 1] === "*" && isStart(i) && (i + 2 === pattern.length || pattern[i + 2] === "/")) {
+				if (pattern[i + 2] === "/") { out += "(?:(?!\\.)[^/]+/)*"; i += 2; } else { out += "(?:(?!\\.)[^/]+(?:/(?!\\.)[^/]+)*)?"; i++; }
+			} else if (one === "*") { while (pattern[i + 1] === "*") i++; out += `${dot}[^/]*${isStart(i) && (i + 1 === pattern.length || pattern[i + 1] === "/") ? "(?<=[^/])" : ""}`; }
+			else if (one === "?") out += `${dot}[^/]`;
+			else if (one === "[" && pattern.indexOf("]", i + 2) > 0) { const end = pattern.indexOf("]", i + 2), set = pattern.slice(i + 1, end); out += `${dot}(?!/)[${/^[!^]/.test(set) ? "^" : ""}${set.replace(/^[!^]/, "").replace(/[\\[\]^]/g, "\\$&")}]`; i = end; }
+			else if (one === "{" && pattern.indexOf("}", i) > 0) { inside++; out += "(?:"; }
+			else if (one === "}" && inside) { inside--; out += ")"; }
+			else if (one === "," && inside) out += "|";
+			else { if (one === "\\" && i + 1 < pattern.length) i++; out += pattern[i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+		}
+		return new RegExp(`^${out}$`, "s");
+	};
+	path.matchesGlob = (name, pattern) => globs(path.normalize(pattern)).test(path.normalize(name));
+	class Dir {
+		#left; #isOver = false;
+		constructor(folder, all) { this.path = folder; this.#left = all; }
+		#open() { if (this.#isOver) throw coded(Error, "ERR_DIR_CLOSED", "Directory handle was closed"); }
+		readSync() { this.#open(); return this.#left.shift() ?? null; }
+		closeSync() { this.#open(); this.#isOver = true; }
+		read(tell) { if (!tell) return (async () => this.readSync())(); this.#open(); const one = this.readSync(); setTimeout(() => tell(null, one), 0); }
+		close(tell) { if (!tell) return (async () => this.closeSync())(); this.closeSync(); setTimeout(() => tell(null), 0); }
+		async *entries() { try { for (let one; (one = this.readSync());) yield one; } finally { if (!this.#isOver) this.closeSync(); } }
+		[Symbol.asyncIterator]() { return this.entries(); }
+	}
+	const copy = (from, to, options) => {
+		const trouble = (code, message) => Object.assign(coded(Error, code, message), { name: "SystemError", syscall: "cp", path: to });
+		if (options.filter) { const goes = options.filter(from, to); if (goes?.then) throw coded(TypeError, "ERR_INVALID_RETURN_VALUE", "Expected boolean to be returned from the \"options.filter\" function but got an instance of Promise."); if (!goes) return; }
+		const kind = options.dereference ? "stat" : "lstat", found = look(kind, from), there = look(kind, to, { throwIfNoEntry: false });
+		if (there && there.ino === found.ino && there.dev === found.dev) throw trouble("ERR_FS_CP_EINVAL", `Invalid src or dest: cp returned EINVAL (src and dest cannot be the same) ${to}`);
+		if (found.isDirectory()) {
+			if (!options.recursive) throw Object.assign(coded(Error, "ERR_FS_EISDIR", `Recursive option not enabled, cannot copy a directory: cp returned EISDIR (${from} is a directory (not copied)) ${from}`), { name: "SystemError", syscall: "cp", path: from });
+			if (there && !there.isDirectory()) throw trouble("ERR_FS_CP_DIR_TO_NON_DIR", `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${to} with directory ${from}) ${to}`);
+			if (`${posix.resolve(to)}/`.startsWith(`${posix.resolve(from)}/`)) throw trouble("ERR_FS_CP_EINVAL", `Invalid src or dest: cp returned EINVAL (cannot copy ${from} to a subdirectory of self ${to}) ${to}`);
+			if (!there) calls.mkdir(to, { recursive: true });
+			for (const name of calls.readdir(from)) copy(posix.join(from, name), posix.join(to, name), options);
+			if (!there) calls.chmod(to, found.mode & 0o777);
+			return;
+		}
+		if (there?.isDirectory()) throw trouble("ERR_FS_CP_NON_DIR_TO_DIR", `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${to} with non-directory ${from}) ${to}`);
+		if (there && options.force === false) { if (options.errorOnExist) throw trouble("ERR_FS_CP_EEXIST", `Target already exists: cp returned EEXIST (${to} already exists) ${to}`); return; }
+		calls.mkdir(posix.dirname(to), { recursive: true });
+		if (found.isSymbolicLink()) { const target = calls.readlink(from); if (there) calls.unlink(to); return calls.symlink(options.verbatimSymlinks ? target : posix.resolve(posix.dirname(from), target), to); }
+		if (!found.isFile()) throw trouble("ERR_FS_CP_UNKNOWN", `Cannot copy an unknown file type: cp returned EINVAL (cannot copy an unknown file type: ${to}) ${to}`);
+		if (there) calls.unlink(to);
+		calls.copyFile(from, to, options.mode);
+		if (options.preserveTimestamps) calls.utimes(to, found.atimeMs / 1000, found.mtimeMs / 1000);
+	};
 	// What Node has as `…Sync`, as a promise and with a callback.
 	const calls = {
 		readFile(file, options) {
@@ -564,6 +617,40 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 			[offset, length] = span(bytes, offset ?? undefined, length ?? undefined);
 			return doing("write", undefined, undefined, "write some", where(position), "", opened(fd, "write"), bytes.slice(offset, offset + length).buffer);
 		},
+		readv: (fd, all, position) => all.reduce((sum, one, i) => { if (sum.isOver) return sum; const got = calls.read(fd, one, 0, one.byteLength, typeof position === "number" ? position + sum.count : null); return { count: sum.count + got, isOver: got < one.byteLength }; }, { count: 0, isOver: false }).count,
+		writev: (fd, all, position) => all.reduce((count, one) => { for (let at = 0; at < one.byteLength;) at += calls.write(fd, one, at, one.byteLength - at, typeof position === "number" ? position + count + at : null); return count + one.byteLength; }, 0),
+		chown(file, uid, gid) { file = place(file); doing("chown", file, undefined, "chown", file, String(uid), gid); },
+		lchown(file, uid, gid) { file = place(file); doing("lchown", file, undefined, "lchown", file, String(uid), gid); },
+		fchown(fd, uid, gid) { doing("fchown", undefined, undefined, "fchown", String(uid), String(gid), opened(fd, "fchown")); },
+		statfs(file, options) {
+			file = place(file);
+			const values = doing("statfs", file, undefined, "statfs", file);
+			return Object.fromEntries(["type", "bsize", "blocks", "bfree", "bavail", "files", "ffree"].map((name, i) => [name, options?.bigint ? BigInt(values[i]) : values[i]]));
+		},
+		opendir(folder, options) { folder = place(folder); return new Dir(folder, calls.readdir(folder, { ...choices(options), withFileTypes: true })); },
+		cp(from, to, options) { from = place(from, "src"); to = place(to, "dest"); copy(from, to, options ?? {}); },
+		glob(patterns, options = {}) {
+			const top = options.cwd === undefined ? process.cwd() : place(options.cwd, "options.cwd"), skip = options.exclude, out = new Map();
+			const isOut = typeof skip === "function" ? skip : skip ? (one) => skip.some((pattern) => globs(pattern).test(options.withFileTypes ? one.name : one)) : () => false;
+			for (const pattern of [patterns].flat()) {
+				const wanted = posix.normalize(pattern), isWhole = wanted.startsWith("/"), test = globs(wanted);
+				const still = wanted.split("/"), at = still.findIndex((part) => /[*?[\]{}()!]/.test(part));
+				const start = still.slice(0, at < 0 ? -1 : at).join("/") || (isWhole ? "/" : "."), deep = at < 0 ? 1 : still.slice(at).some((part) => part.includes("**")) ? Infinity : wanted.includes("{") ? Infinity : still.length - at;
+				const walk = (inside, left) => {
+					let all;
+					try { all = calls.readdir(posix.resolve(top, inside), { withFileTypes: true }); } catch { return; }
+					for (const one of all) {
+						const path = inside === "." ? one.name : posix.join(inside, one.name);
+						if (isOut(options.withFileTypes ? one : path)) continue;
+						if (test.test(path)) out.set(path, one);
+						if (left > 1 && one.isDirectory()) walk(path, left - 1);
+					}
+				};
+				if (test.test(start)) { const found = look("lstat", posix.resolve(top, start), { throwIfNoEntry: false }); if (found?.isDirectory()) out.set(start, new Dirent(`d${posix.basename(start)}`, posix.dirname(posix.resolve(top, start)))); }
+				walk(start, deep);
+			}
+			return [...options.withFileTypes ? out.values() : out.keys()];
+		},
 		mkdtemp(prefix) { prefix = place(prefix, "prefix"); return doing("mkdtemp", `${prefix}XXXXXX`, undefined, "mkdtemp", prefix); },
 	};
 	const sys_write = (file, data, flag, mode) => doing("open", file, undefined, "write", file, flag, mode, data);
@@ -574,11 +661,11 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 		fs[name] = (...args) => {
 			const heard = args.pop();
 			if (typeof heard !== "function") throw wrong("cb", "of type function", heard);
-			promises[name](...args).then((value) => setTimeout(() => value === undefined ? heard(null) : heard(null, value), 0), (error) => setTimeout(() => heard(error), 0));
+			(async () => run(...args))().then((value) => setTimeout(() => value === undefined ? heard(null) : heard(null, value), 0), (error) => setTimeout(() => heard(error), 0));
 		};
 	}
 	// What works on an open file is there as a promise in its handle only.
-	for (const name of ["close", "fstat", "ftruncate", "fsync", "fdatasync", "fchmod", "futimes", "read", "write"]) delete promises[name];
+	for (const name of ["close", "fstat", "ftruncate", "fsync", "fdatasync", "fchmod", "fchown", "futimes", "read", "write", "readv", "writev"]) delete promises[name];
 	const heard = (name) => (fd, data, ...args) => {
 		const tell = args.pop();
 		if (typeof tell !== "function") throw wrong("cb", "of type function", tell);
@@ -588,6 +675,24 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 	};
 	fs.read = heard("read");
 	fs.write = heard("write");
+	fs.readv = heard("readv");
+	fs.writev = heard("writev");
+	fs.exists = (file, tell) => { const is = fs.existsSync(file); setTimeout(() => tell(is), 0); };
+	fs.Dir = Dir;
+	fs.mkdtempDisposableSync = (prefix) => { const made = calls.mkdtemp(prefix), remove = () => calls.rm(made, { recursive: true, force: true }); return { path: made, remove, [Symbol.dispose ?? "dispose"]: remove }; };
+	fs.openAsBlob = async (file, options) => new Blob([calls.readFile(file)], options);
+	promises.glob = async function* (...args) { yield* calls.glob(...args); };
+	promises.mkdtempDisposable = async (prefix) => { const made = calls.mkdtemp(prefix), remove = async () => calls.rm(made, { recursive: true, force: true }); return { path: made, remove, [Symbol.asyncDispose ?? "dispose"]: remove }; };
+	// A filter can be one that waits here.
+	promises.cp = async (from, to, options) => {
+		if (!options?.filter) return calls.cp(from, to, options);
+		const goes = new Map(), ask = async (a, b) => {
+			goes.set(a, !!await options.filter(a, b));
+			if (goes.get(a) && options.recursive && (options.dereference ? calls.stat : calls.lstat)(a, { throwIfNoEntry: false })?.isDirectory()) for (const name of calls.readdir(a)) await ask(posix.join(a, name), posix.join(b, name));
+		};
+		await ask(place(from, "src"), place(to, "dest"));
+		calls.cp(from, to, { ...options, filter: (a) => goes.get(a) ?? true });
+	};
 	class FileHandle {
 		constructor(fd) { this.fd = fd; }
 		async read(data, offset, length, position) {
@@ -601,6 +706,11 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 		async stat() { return calls.fstat(this.fd); }
 		async truncate(length) { calls.ftruncate(this.fd, length); }
 		async sync() { calls.fsync(this.fd); }
+		async readv(all, position) { return { bytesRead: calls.readv(this.fd, all, position), buffers: all }; }
+		async writev(all, position) { return { bytesWritten: calls.writev(this.fd, all, position), buffers: all }; }
+		async chown(uid, gid) { calls.fchown(this.fd, uid, gid); }
+		createReadStream(options) { return fs.createReadStream(null, { ...options, fd: this }); }
+		createWriteStream(options) { return fs.createWriteStream(null, { ...options, fd: this }); }
 		async datasync() { calls.fdatasync(this.fd); }
 		async chmod(mode) { calls.fchmod(this.fd, mode); }
 		async utimes(read, changed) { calls.futimes(this.fd, read, changed); }
@@ -650,7 +760,12 @@ const NODE: str = r##"globalThis.__node = (function (sys) {
 	Object.assign(globalThis, { Buffer, process, TextEncoder, TextDecoder, global: globalThis });
 	const all = {
 		path, "path/posix": path, process, fs: whole("node:fs", fs), "fs/promises": fs.promises, os: whole("node:os", os),
-		url: whole("node:url", { URL, URLSearchParams, fileURLToPath, pathToFileURL }), buffer: whole("node:buffer", { Buffer }),
+		url: whole("node:url", { URL, URLSearchParams, fileURLToPath, pathToFileURL }), buffer: whole("node:buffer", {
+			Buffer, kMaxLength: 2 ** 53 - 1, kStringMaxLength: 2 ** 29 - 24, constants: { MAX_LENGTH: 2 ** 53 - 1, MAX_STRING_LENGTH: 2 ** 29 - 24 }, INSPECT_MAX_BYTES: 50,
+			SlowBuffer: function (size) { return Buffer.allocUnsafeSlow(size); }, resolveObjectURL: () => undefined,
+			isAscii: (data) => view(data).every((byte) => byte < 128), isUtf8(data) { try { new TextDecoder("utf-8", { fatal: true }).decode(view(data)); return true; } catch { return false; } },
+			transcode: (data, from, to) => Buffer.from(Buffer.from(data).toString(from), to),
+		}),
 		tty: whole("node:tty", { isatty: (fd) => Number.isInteger(fd) && fd >= 0 && fd <= 2147483647 && sys("isatty", "", "", fd) }),
 		string_decoder: whole("node:string_decoder", { StringDecoder }), constants: whole("node:constants", { ...constants }),
 	};

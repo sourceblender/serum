@@ -43,9 +43,11 @@ JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <net/if_dl.h>
+#include <sys/mount.h>
 #include <sys/sysctl.h>
 #else
 #include <netpacket/packet.h>
+#include <sys/statfs.h>
 #include <sys/sysinfo.h>
 #endif
 
@@ -534,6 +536,14 @@ static JSValue call(JSContext *ctx, const char *what, const char *a, const char 
     if (IS("umask")) { const mode_t old = umask(number < 0 ? 022 : (mode_t)number); if (number < 0) umask(old); return JS_NewInt32(ctx, old); }
     if (IS("chown")) return DONE(chown(a, (uid_t)atoll(b), (gid_t)number));
     if (IS("lchown")) return DONE(lchown(a, (uid_t)atoll(b), (gid_t)number));
+    if (IS("statfs")) {
+        struct statfs s;
+        if (statfs(a, &s) < 0) return refuse(ctx, errno);
+        const double all[] = {(double)s.f_type, (double)s.f_bsize, (double)s.f_blocks, (double)s.f_bfree, (double)s.f_bavail, (double)s.f_files, (double)s.f_ffree};
+        JSValue out = JS_NewArray(ctx);
+        for (uint32_t i = 0; i < 7; i++) JS_SetPropertyUint32(ctx, out, i, JS_NewFloat64(ctx, all[i]));
+        return out;
+    }
     if (IS("fchown")) return DONE(fchown(number, (uid_t)atoll(a), (gid_t)atoll(b)));
     if (IS("pid")) return JS_NewInt64(ctx, getpid());
     if (IS("decode")) {
