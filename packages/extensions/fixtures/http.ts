@@ -72,6 +72,13 @@ export default async function () {
 	attempt("bad protocol", () => http.get("https://a.b/")); attempt("bad path", () => http.get({ path: "/a b" })); attempt("bad method", () => http.request({ method: "A B" })); attempt("bad header", () => http.request({ headers: { "a b": "1" } })); attempt("bad url", () => http.get("nonsense")); attempt("bad host", () => http.request({ host: 5 as any }));
 	attempt("names ok", () => [http.validateHeaderName("x-a"), http.validateHeaderValue("x", "y")]); attempt("name", () => http.validateHeaderName("a b")); attempt("value", () => http.validateHeaderValue("x", "\u0001"));
 	say("lists", http.METHODS, http.STATUS_CODES[418], http.maxHeaderSize, Object.keys(http).filter((one) => one !== "default").sort());
+	{ // Who waits too long, and who is idle
+		const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+		const server = http.createServer({ headersTimeout: 30, requestTimeout: 60, connectionsCheckingInterval: 10 } as any, (ask, answer) => { if (ask.url === "/slow") setTimeout(() => answer.end("slow"), 250); else answer.end("x"); }); const told: string[] = []; server.on("clientError", (error: any) => told.push(error.code)); server.listen(0, "127.0.0.1"); await once(server, "listening"); const port = (server.address() as any).port;
+		const socket = net.connect(port, "127.0.0.1"); socket.write("GET / HT"); await wait(130); say("too slow, told once", told); socket.destroy();
+		const agent = new http.Agent({ keepAlive: true }), get = (path: string) => new Promise<string>((done) => http.get({ port, host: "127.0.0.1", path, agent }, (got) => { let all = ""; got.on("data", (part) => { all += part; }).on("end", () => done(all)); }).on("error", (error) => done(failed(error))));
+		await get("/"); await wait(5); const free = Object.values(agent.freeSockets)[0]![0]!, gone = once(free, "close"), asked = get("/slow"); await wait(20); const second = net.connect(port, "127.0.0.1"); second.resume(); second.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n"); await wait(20); const closes = once(second, "close"); server.closeIdleConnections(); await closes; say("the busy one stays", await asked); agent.destroy(); await gone; server.close();
+	}
 	{ // What's sent to a server and to a client, byte for byte: whoever reads it more loosely than others lets requests be smuggled.
 		const strict = http.createServer((one, answer) => { one.on("error", () => {}); let body = ""; one.on("data", (part) => { body += part; }); one.on("end", () => { heard.push(`${one.method} ${one.url} ${one.httpVersion} ${JSON.stringify(one.rawHeaders.slice(2))} ${JSON.stringify(body)} ${JSON.stringify(one.rawTrailers)}`); answer.end("ok"); }); });
 		let heard: string[] = [];

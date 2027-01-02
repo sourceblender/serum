@@ -128,10 +128,21 @@ export default async function () {
 		say("connections", await new Promise((done) => server.getConnections((_, count) => done(count))));
 		first.destroy(); second.destroy(); server.close();
 	}
+	const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+	{ // Nobody reads
+		const held: net.Socket[] = [], [server, port] = await open((socket) => { socket.on("error", () => {}); held.push(socket); socket.write(Buffer.alloc(8 << 20, 1)); });
+		const socket = net.connect(port, "127.0.0.1"); await once(socket, "connect"); await wait(60);
+		say("not read", socket.bytesRead > 0, socket.bytesRead < 1 << 20);
+		const given = new Promise((done) => socket.write(Buffer.alloc(16 << 20, 1), (error) => done(failed(error)))); await wait(20); socket.destroy();
+		say("never sent", await given); held[0].destroy(); server.close();
+	}
+	{ const [server, port] = await open(() => {}); let times = 0; const socket = net.connect({ port, host: "127.0.0.1", timeout: 15 }); socket.on("timeout", () => times++); await wait(90); say("how often", times); socket.write("x"); await wait(60); say("and after a word", times); socket.destroy(); server.close(); }
+	{ const long = net.connect({ path: `/${"x".repeat(300)}` }); say("long path", failed((await once(long, "error"))[0]).replace(/x+/, "x")); const server = net.createServer().listen(`/${"x".repeat(300)}`); say("long path to hear at", failed((await once(server, "error"))[0]).replace(/x+/, "x")); }
 	{ // dns
 		const all = (run: (done: (...args: any[]) => void) => void) => new Promise<any[]>((done) => run((...args) => done(args)));
 		say("dns", await all((done) => dns.lookup("127.0.0.1", done)), await all((done) => dns.lookup("::1", { all: true }, done)), await all((done) => dns.lookup("", done)), await dns.promises.lookup("127.0.0.1"));
 		const found = await dns.promises.lookup("localhost", { all: true });
+		for (const order of ["ipv4first", "ipv6first"] as const) { const all = (await dns.promises.lookup("localhost", { all: true, order })).map((one) => order === "ipv4first" ? one.family : -one.family); say(order, all.every((one, i) => i === 0 || all[i - 1] <= one)); }
 		say("localhost", found.some((one) => one.address === "127.0.0.1" && one.family === 4), (await dns.promises.lookup("localhost", 4)));
 		const nobody = await dns.promises.lookup("nobody.invalid").catch((error) => error);
 		say("nobody", failed(nobody), nobody.hostname, nobody.syscall, nobody.errno, Object.keys(nobody));
