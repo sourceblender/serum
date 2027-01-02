@@ -1,0 +1,144 @@
+/// serum — Radius, and gateways of one's own that work like it (pi `configureRadiusProviders` in `core/model-runtime.ts`
+/// and `providers/radius.ts`). A gateway says itself which models a key may use, and which one it recommends.
+///
+/// A key only goes to the gateway it's for, and what one gateway said is never taken for another's.
+namespace serum
+
+/// Serum waits this long for a recommendation when a run begins.
+const RECOMMENDATION_MS: u64 = 5_000
+
+struct RadiusGateway {
+    /// What its provider is called.
+    id: str,
+    name: str,
+    /// Without a path.
+    origin: str,
+    /// Its address is in `models.json`, so it may be on the user's own network.
+    is_own: bool = false,
+}
+
+/// What came of a look at a gateway.
+struct GatewayLook {
+    list: serum.ai.RadiusList = serum.ai.RadiusList {},
+    /// Whether the gateway said so just now. Only then does its recommendation count.
+    live: bool = false,
+    /// Whether it was asked just now, whatever came of it.
+    asked: bool = false,
+    refreshed_at: Option<i64> = .None,
+    failure: Option<str> = .None,
+}
+
+/// The gateway that the provider `id` stands for, if it's one.
+fn ModelsFile.gateway_of(file: ModelsFile, id: str) -> Option<RadiusGateway> {
+    if is_whole(file.brought_for(id)) { return .None }
+    let settings = file.written_for(id)
+    let address = serum.ai.field_text(settings, "baseUrl") ?? ""
+    if serum.ai.field_text(settings, "oauth") != .Some(serum.ai.RADIUS) && id != serum.ai.RADIUS { return .None }
+    let name = serum.ai.field_text(settings, "name") ?? if id == serum.ai.RADIUS { "Radius" } else { id.clone() }
+    .Some(RadiusGateway { id: id.clone(), name, origin: origin_of(if address.is_empty() { serum.ai.RADIUS_GATEWAY } else { address }), is_own: !address.is_empty() })
+}
+
+/// Whether the addresses of this provider's models come from its gateway, and not from `models.json`.
+fn is_told_addresses(settings: std.json.Value) -> bool {
+    serum.ai.field_text(settings, "oauth") == .Some(serum.ai.RADIUS)
+}
+
+/// All gateways: Radius itself, and those of `models.json`.
+fn ModelsFile.gateways(file: ModelsFile) -> Vec<RadiusGateway> {
+    let out: Vec<RadiusGateway> = []
+    let ids = [serum.ai.RADIUS.clone()].to_vec()
+    for (id, _) in file.providers {
+        if !ids.contains(id) { ids.push(id.clone()) }
+    }
+    for id in ids {
+        if file.gateway_of(id) is .Some(gateway) { out.push(gateway.clone()) }
+    }
+    out
+}
+
+/// The provider as Serum's own are described. Only Radius itself has a variable for its key: with that set, a gateway of
+/// one's own would get a key that isn't for it.
+fn RadiusGateway.provider(g: RadiusGateway) -> serum.ai.Provider {
+    for provider in serum.ai.providers() {
+        if provider.id == g.id && g.id == serum.ai.RADIUS { return provider.clone() }
+    }
+    serum.ai.Provider { id: g.id.clone(), name: g.name.clone(), base_url: "${g.origin}/v1", key_vars: [], listed_as: "", api: serum.ai.PI_MESSAGES }
+}
+
+/// Whether there is a key for it. Nobody runs a command to find out.
+fn ModelsFile.has_gateway_key(file: ModelsFile, g: RadiusGateway) -> bool needs { std.sys.Env, std.sys.Fs } {
+    !key_or_own(g.provider(), file).key.is_empty()
+}
+
+/// What `g` offers the key there is for it. Without one it's what Radius offers everyone, and nothing for other gateways.
+fn ModelsFile.look_at_gateway(file: ModelsFile, g: RadiusGateway, asked: Refresh, limit_ms: u64 = 0) -> GatewayLook needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let usual = GatewayLook { list: if g.id == serum.ai.RADIUS && !is_told_addresses(file.written_for(g.id)) { serum.ai.radius_usual_list() } else { serum.ai.RadiusList {} } }
+    if !file.has_gateway_key(g) { return usual }
+    let .Some(key) = key_for_list(g.provider(), file) else {
+        return GatewayLook { failure: .Some("Serum can't run a command for a key to ask for the models of ${g.name} yet. Save the key with serum auth login ${g.id}, or put it in a variable."), ..usual }
+    }
+    let url = "${g.origin}/v1/config"
+    // Another key may use other models, and another provider may have the same gateway.
+    let name = "$url?for=${g.id}#${key_mark(key, url)}"
+    let folder = agent_dir().map { move dir => std.path.join(dir, "lists") }
+    let before: Option<SavedList> = match folder { .Some(dir) => read_list(dir, name), .None => .None }
+    let now = serum.agent.now_ms()
+    let old = match before { .Some(entry) => is_old(entry.tried_at, now), .None => true }
+    let known = usual
+    if before is .Some(entry) && !entry.body.is_empty() {
+        let list = try serum.ai.radius_list(g.id, entry.body)
+        if list is .Ok(found) { known = GatewayLook { list: serum.ai.RadiusList { recommended: "", ..found.clone() }, refreshed_at: .Some(entry.checked_at) } }
+    }
+    if !asked.now().is_due(before.is_some(), old) { return known }
+    let request = serum.ai.FetchRequest { url, api_key: key, headers: [("accept", "application/json")], allow_http: g.is_own, allow_private_ips: g.is_own }
+    if limit_ms > 0 { request.limit_ms = limit_ms }
+    let answer = serum.ai.Fetch.get(request, .None)
+    let why = if answer.failure is .Some(failure) { "Could not load Radius config from ${g.origin}: $failure" } else if answer.status != 200u16 {
+        let said = answer.body.trim()
+        let most = said.floor_char_boundary(std.num.min<u64>(said.len(), 512))
+        "Could not load Radius config from ${g.origin}: ${answer.status}: ${one_line(said[..most].clone())}${if most < said.len() { "…" } else { "" }}"
+    } else {
+        let list = try serum.ai.radius_list(g.id, answer.body)
+        match list {
+            .Ok(found) => {
+                let fresh = SavedList { url: name, etag: "", checked_at: now, tried_at: now, body: answer.body.clone() }
+                let trouble: Option<str> = match folder { .Some(dir) => write_list(dir, fresh), .None => .None }
+                return GatewayLook { list: found.clone(), live: true, asked: true, refreshed_at: .Some(now), failure: trouble }
+            }
+            .Err(serum.ai.DiscoveryFailed { message }) => "$message from ${g.origin}",
+        }
+    }
+    // What was there stays, and isn't asked for again at once.
+    if folder is .Some(dir) {
+        let kept = if before is .Some(entry) { entry.clone() } else { SavedList { url: name, etag: "", checked_at: 0, tried_at: now, body: "" } }
+        let _ = write_list(dir, SavedList { tried_at: now, ..kept })
+    }
+    GatewayLook { asked: true, failure: .Some(why), ..known }
+}
+
+/// A catalog for each gateway with a key.
+fn ModelsFile.gateway_catalogs(file: ModelsFile, refresh: Refresh) -> Vec<Catalog> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let out: Vec<Catalog> = []
+    for g in file.gateways() {
+        if file.has_gateway_key(g) { out.push(file.gateway_catalog(g, file.look_at_gateway(g, refresh))) }
+    }
+    out
+}
+
+fn ModelsFile.gateway_catalog(file: ModelsFile, g: RadiusGateway, look: GatewayLook) -> Catalog {
+    Catalog { provider: g.id.clone(), models: file.laid_over(g.provider(), look.list.models), live: look.live, refreshed_at: look.refreshed_at.clone(), failure: look.failure.clone(), recommended: if look.asked { .Some(look.list.recommended.clone()) } else { .None } }
+}
+
+/// The decision and image models of all gateways. Radius has some to show without a key, too.
+fn gateway_media(refresh: Refresh, file: ModelsFile) -> Vec<serum.ai.MediaModel> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let out: Vec<serum.ai.MediaModel> = []
+    for g in file.gateways() { out.append_cloned(file.look_at_gateway(g, refresh).list.media) }
+    out
+}
+
+/// What the gateway called `id` says now, when it can be asked.
+fn ModelsFile.ask_gateway(file: ModelsFile, id: str) -> Option<Catalog> needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let g = file.gateway_of(id) ?? return .None
+    if is_offline() || !file.has_gateway_key(g) { return .None }
+    .Some(file.gateway_catalog(g, file.look_at_gateway(g, .Now, RECOMMENDATION_MS)))
+}

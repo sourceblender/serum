@@ -4,6 +4,8 @@ namespace serum
 struct ModelSnapshot {
     models: Vec<serum.ai.Model> = [],
     failures: Vec<str> = [],
+    /// What the gateway that was asked recommends, or nothing.
+    recommended: str = "",
 }
 
 fn model_snapshot(config: LiteLLMConfig, refresh: Refresh) -> ModelSnapshot needs { serum.ai.Fetch, std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -109,8 +111,9 @@ fn model_chat_key(mut screen: ChatScreen, event: terminal.Event, input: [u8], pr
     .Redraw
 }
 
-/// Looks for the models there are now, for at most 15 seconds. Gives back whether that was too short.
-fn Talk.look_for_models(t: Talk, mut interrupt: Interrupt, cancel: std.tasks.CancelSource) -> (ModelSnapshot, bool) needs { Models, serum.extensions.Engine, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+/// Looks for the models there are now, for at most 15 seconds. Gives back whether that was too short. `gateway` is asked in any
+/// case, for what it recommends.
+fn Talk.look_for_models(t: Talk, mut interrupt: Interrupt, cancel: std.tasks.CancelSource, gateway: str = "") -> (ModelSnapshot, bool) needs { Models, serum.extensions.Engine, serum.ai.Fetch, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     scope {
         let done = std.tasks.CancelSource.new()
         defer done.close()
@@ -123,7 +126,14 @@ fn Talk.look_for_models(t: Talk, mut interrupt: Interrupt, cancel: std.tasks.Can
         }
         let failed = Models.find(ModelSearch { turn: t.extensions.model_turn(), by_chat: true }, interrupt.token())
         let fresh = provide { serum.ai.Fetch.Until(interrupt.token()) } {
-            model_snapshot(with_providers(t.base_config, t.extensions), if is_offline() || cancel.is_cancelled() { Refresh.Never } else { Refresh.WhenOld })
+            let config = with_providers(t.base_config, t.extensions)
+            let asked: Option<Catalog> = if gateway.is_empty() || cancel.is_cancelled() { .None } else { models_file_of(config).ask_gateway(gateway) }
+            let found = model_snapshot(config, if is_offline() || cancel.is_cancelled() { Refresh.Never } else { Refresh.WhenOld })
+            if asked is .Some(catalog) {
+                found.recommended = catalog.recommended ?? ""
+                if catalog.failure.is_some() && !found.failures.contains(gateway) { found.failures.push(gateway.clone()) }
+            }
+            found
         }
         done.cancel()
         for (provider, _) in failed { if !fresh.failures.contains(provider) { fresh.failures.push(provider.clone()) } }
@@ -139,19 +149,26 @@ fn Talk.first_model(mut t: Talk, provider: str, mut interrupt: Interrupt, cancel
     if read_settings(t.shortening.settings.known).start_model is .Some(saved) && saved.provider == provider { wanted = [saved.id.clone(), wanted[0].clone()] }
     let models = model_snapshot(with_providers(t.base_config, t.extensions), .Never).of(provider)
     let trouble = ""
-    if first_of(wanted, models).is_none() {
-        let (fresh, timed_out) = t.look_for_models(mut interrupt, cancel)
+    // The list that Serum came with can't tell which model this account should have.
+    let is_gateway = models_file_of(with_providers(t.base_config, t.extensions)).gateway_of(provider).is_some()
+    if is_gateway || first_of(wanted, models).is_none() {
+        let (fresh, timed_out) = t.look_for_models(mut interrupt, cancel, if is_gateway { provider } else { "" })
         if timed_out { return .Told("Looking for the models of $provider took too long. Use /model to try again.") }
         interrupt.look()
         if interrupt.stopped { return .ModelFailed("Model selection cancelled") }
         models = fresh.of(provider)
+        if is_gateway {
+            let last = wanted.pop() ?? ""
+            wanted.append_cloned([fresh.recommended.clone(), last].to_vec())
+            if !models.is_empty() { wanted.push(models[0].id.clone()) }
+        }
         if fresh.failures.contains(provider) { trouble = " Its list could not be refreshed." }
     }
     let .Some(model) = first_of(wanted, models) else {
         let why = if models.is_empty() { "No models are available for $provider." } else if wanted.all({ id => id.is_empty() }) { "No default model is known for $provider." } else { "The default model of $provider, ${wanted[0]}, isn't available." }
         return .Told("$why$trouble Use /model to choose one.")
     }
-    let event = t.choose_entry(model, "", true, mut interrupt)
+    let event = t.choose_entry(model, "", !is_gateway, mut interrupt)
     if event is .ModelChosen { provider: who, id, .. } { return .ModelChosen { provider: who.clone(), id: id.clone(), notice: "Selected $who/$id" } }
     event
 }
