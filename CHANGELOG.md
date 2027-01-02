@@ -12,6 +12,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
+  calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
   cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
@@ -26,6 +28,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   Custom wheel counts stay available as you cycle through the choices.
 - For programs that build on Serum: `serum.telemetry` records spans and measurements, and `stream_reply_within` records a
   model request with its time, tokens and cost, never its text. Serum itself sends nothing anywhere.
+- `serum auth login amazon-bedrock` and `/login` save a bearer token or an AWS profile for Amazon Bedrock, or have it use the AWS
+  login you already have. A saved profile goes before AWS keys and Bedrock tokens in the environment.
 - When Amazon Bedrock refuses a request or breaks off, the session keeps Amazon's error code and request ID, which AWS support
   asks for.
 - `/mcp` in the chat shows how your MCP servers are doing. Choose one to turn it on or off, for everything or only for this
@@ -120,6 +124,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Copy the last assistant reply with `/copy` or Ctrl+X. Empty failed or interrupted replies leave the previous answer available.
 - Scroll the transcript with the mouse wheel. Alt moves five times as far. Set
   `fullscreenWheelScrollLines` to `auto` or a fixed count from 1 to 100.
+- Scrollbars and search highlights follow your theme. The current match is bold and inverted, and other matches are underlined.
 - Drag the scrollbar or click its track to navigate. Click `Jump to latest message`
   or press Ctrl+End to follow new output, even after resizing.
   The first click on an auto-hidden track reveals it without scrolling.
@@ -141,6 +146,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
+- A terminal that brings a session back also repeats `-a` when you typed it together with another flag, as in `serum -ca`.
+- Corrected the parity checklist for shared shortcuts, dropped reasoning notices and retained messages after compaction.
+  Added regression checks for JSON output, replayed summaries and print-mode failures.
+
 - A `models.json` with many providers and models is read much faster. Serum reads it again for each question that an
   extension asks a model.
 - When an extension asks a model while something else of an extension runs, parts of the reply no longer overtake each other.
@@ -152,6 +161,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   lets Ctrl+P include new arrivals while retaining unavailable entries in settings.
 - When extensions ask several things at once, the newest question comes first, as in Pi. The others come back as you left them.
   A question with a time limit counts down.
+- Extensions can bring a prompt editor of their own, such as one with Vim keys (`ctx.ui.setEditorComponent`), add to what Tab and
+  the list above the prompt offer (`addAutocompleteProvider`), and listen to every key (`onTerminalInput`). A component can say
+  what it waits for (`blocked`), and your terminal is told.
 - pi's components see the environment variables that an extension changes, and its screen classes can start.
 - Pasted searches treat nonbreaking spaces like ordinary spaces in pickers.
 - Slash suggestions rank skill names before matches on the `skill:` prefix. Search also finds versions in either
@@ -248,6 +260,8 @@ the first one you can install. it's early pre-alpha: flags and file formats will
   and `ls`. `--tools`, `--exclude-tools` and `--no-tools` choose among them.
 - `/export` in `serum chat` saves the conversation as an HTML page, or the current branch as JSONL. `export_html`
   does the page in RPC.
+- Over RPC, extensions can ask the client and show it things: `select`, `confirm`, `input`, `editor`, notices, statuses, widgets
+  and titles. They also hear when somebody is being waited for (`ui_prompt_start` and `ui_prompt_end`).
 - `--mode rpc` (or `serum rpc`) takes prompts, `abort`, and changes of model and thinking level as JSONL.
 - `install.sh` installs a released Serum without Blood, and `serum update` brings in the newest release. `serum chat` says when
   there is one; `SERUM_SKIP_VERSION_CHECK` or `SERUM_OFFLINE` keeps it from looking.

@@ -714,7 +714,24 @@ pi.on("tool_call", async (event, ctx) => {
 
 `ctx.ui.select` gives you a list to pick from, `ctx.ui.input` a line to fill in, `ctx.ui.editor` several lines to
 edit, and `ctx.ui.notify` just says
-something. without the chat nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
+something. in `serum -p` nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
+
+`serum --mode rpc` passes it all on to the program that talks to it:
+
+```json
+{"type":"extension_ui_request","id":"5f0c…","method":"confirm","title":"Really?","message":"rm -r build","timeout":30000}
+```
+
+the answer has the same `id`, and `confirmed`, a `value`, or `"cancelled":true`:
+
+```json
+{"type":"extension_ui_response","id":"5f0c…","confirmed":true}
+```
+
+`select`, `confirm`, `input` and `editor` wait for one. `notify`, `setStatus`, `setWidget`, `setTitle` and `set_editor_text` don't.
+if you hang up, whoever still waits counts as not answered.
+
+extensions can hear that somebody is being waited for, to ring a bell say: `ui_prompt_start` and `ui_prompt_end`.
 
 the question shows which extension asked. use the arrow keys and Enter to choose; Esc or Ctrl+C cancels just that
 question. long text wraps; PgUp and PgDn let you read anything that does not fit. a Yes waits until you've reached the end of a long confirmation. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
@@ -756,6 +773,11 @@ pi.registerCommand("review", {
 `ctx.ui.theme` has the colors of your chat, for text in statuses, widgets and what an extension draws:
 `ctx.ui.setStatus("build", ctx.ui.theme.fg("success", "green"))`. `ctx.ui.setTheme("light")` switches the chat to another theme and
 saves that, and `ctx.ui.getAllThemes()` lists them.
+
+an extension can also bring its own prompt, with vim keys for example: `ctx.ui.setEditorComponent((tui, theme, keys) => new MyEditor(tui,
+theme, keys))`, where `MyEditor` extends pi's `CustomEditor`. without an argument serum's own prompt is back.
+`ctx.ui.addAutocompleteProvider((before) => …)` adds to what tab completes, and `ctx.ui.onTerminalInput((key) => …)` sees every key first:
+`{ consume: true }` keeps it, and `{ data: "x" }` changes it.
 
 extensions can talk to each other with `pi.events.on("my:event", (data) => …)` and `pi.events.emit("my:event", data)`.
 `pi.getSettings()` is a copy of your `settings.json`.
