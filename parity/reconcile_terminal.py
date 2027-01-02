@@ -145,11 +145,18 @@ def exercise(kind, binary, output):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             deltas = [({"content": "fixture answer"}, None), ({}, "stop")]
+            if "length fixture" in str(body["messages"][-1]):
+                deltas = [({"content": "partial reply"}, None), ({}, "length")]
             if "wheel fixture" in str(body["messages"][-1]):
                 # Every row changes across its first eight cells so differential
                 # redraws still emit a detectable marker when the scrollbar appears.
                 answer = "\n".join(chr(65 + i % 26) * 8 + f" wheel-row-{i:02}" for i in range(1, 46))
                 deltas = [({"content": answer}, None), ({}, "stop")]
+            if body["messages"][-1]["role"] == "user" and "ansi fixture" in str(body["messages"][-1]):
+                command = r"printf 'before\033[31mred\033[0mafter'"
+                call = {"index": 0, "id": "call_color", "type": "function",
+                        "function": {"name": "bash", "arguments": json.dumps({"command": command})}}
+                deltas = [({"role": "assistant", "tool_calls": [call]}, None), ({}, "tool_calls")]
             if not release.is_set():
                 if body["messages"][-1]["role"] == "user":
                     call = {"index": 0, "id": "call_123", "type": "function",
@@ -384,6 +391,13 @@ def exercise(kind, binary, output):
             finish(pid, fd)
             traces["legacy-bindings"] = trace
 
+            pid, fd, trace, alive = start()
+            send(fd, b"ansi fixture\r", trace, 2)
+            assert b"beforeredafter" in trace, (kind, "ANSI in bash output")
+            finish(pid, fd)
+            traces["ansi"] = trace
+            print(kind, "bash output without ANSI passes")
+
             # Hold the response after the tool call to test shortcuts while the prompt is locked.
             ext = agent / "expand-probe.ts"
             ext.write_text("""import { Text } from "@earendil-works/pi-tui";
@@ -428,6 +442,13 @@ export default function (pi: any) {
             print(kind, "title and footer wheel fallback pass")
             finish(pid, fd)
             traces["wheel"] = trace
+
+            pid, fd, trace, alive = start()
+            send(fd, b"length fixture\r", trace, 1.5)
+            assert b"partial reply" in trace and b"Response was truncated before completion." in trace, kind
+            finish(pid, fd)
+            traces["length"] = trace
+            print(kind, "output limit notice passes")
         finally:
             for pid, fd in list(children.items()):
                 finish(pid, fd)
