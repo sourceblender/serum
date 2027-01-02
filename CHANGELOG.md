@@ -50,6 +50,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   commands, so the tools work over SSH or in a container. Pi's `ssh.ts` example runs as it is. A `spawnHook` changes the command,
   folder or environment of `bash`.
 - Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
+- Extensions can have several files, import JSON, and use packages from npm that are installed next to them. They also get `URL`,
+  `node:readline`, `fs.watch`, `createReadStream`, `process.stdout`, `parseFrontmatter` and the command line in `process.argv`.
 
 ### Fixed
 

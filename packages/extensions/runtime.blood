@@ -67,6 +67,7 @@ const RUNTIME: str = r##"(function (send) {
 	// A name we don't have says so when it's used, not as "undefined is not a function".
 	const module = (name, members) => new Proxy(members, {
 		get(target, key) {
+			if (key === "__esModule") return true;
 			if (key in target || typeof key === "symbol" || key === "default" || key === "then") return target[key];
 			throw new Error(`Serum doesn't have \`${key}\` from "${name}" yet`);
 		},
@@ -82,20 +83,30 @@ const RUNTIME: str = r##"(function (send) {
 		"pi-ai": { __esModule: true, Type: __typebox.Type, StringEnum, ...__ai.all },
 		get "pi-ai/compat"() { return modules["pi-ai"]; },
 		"pi-ai/models": __ai.models,
+		// Only types in pi too.
+		"pi-ai/oauth": { __esModule: true },
 		get "pi-tui"() { return __tui().tui; },
 	};
 	for (const name of ["Theme", "initTheme", "highlightCode", "getLanguageFromPath", "getMarkdownTheme", "getSelectListTheme", "getSettingsListTheme", "DynamicBorder", "CustomEditor", "BorderedLoader", "keyHint", "keyText", "rawKeyHint"])
 		Object.defineProperty(__exports, name, { enumerable: true, get: () => __tui().rest[name] });
-	const require = (name) => {
+	// What Serum has under a name. With `justAsk` only whether there is something, and with `late` what it lacks says so when
+	// it's used.
+	const builtin = (name, justAsk, late) => {
 		if (name === "typebox" || name === "@sinclair/typebox") return __typebox;
 		const own = /^@(?:earendil-works|mariozechner)\/(.+)$/.exec(name)?.[1];
-		if (own && Object.hasOwn(modules, own)) return module(name, modules[own]);
+		if (own && Object.hasOwn(modules, own)) return justAsk ? true : module(name, modules[own]);
+		if (own && /^pi-(?:ai|tui|agent-core|coding-agent)(?:\/|$)/.test(own)) { if (justAsk) return true; throw new Error(`Serum can't import "${name}" yet`); }
 		const node = __node(name);
 		if (node) return node;
 		const plain = name.replace(/^node:/, "");
 		if (Object.hasOwn(shed.modules, plain)) return module(`node:${plain}`, shed.modules[plain]);
-		throw new Error(`Serum can't import "${name}" yet`);
+		if (late) {
+			// It can be the function or the class that such a module is, too.
+			const absent = function () { throw new Error(`Serum can't import "${name}" yet`); };
+			return absent.default = module(name, absent);
+		}
 	};
+	const extensionOf = __modules(__node, builtin);
 
 	class AbortSignal {
 		constructor() { this.aborted = false; this.reason = undefined; this.onabort = null; this.heard = new Map(); }
@@ -194,6 +205,19 @@ const RUNTIME: str = r##"(function (send) {
 		waiting.set(++lastAsk, resolve);
 		asks.push(["ask", lastAsk, what, args]);
 	});
+	// A program that runs beside the extension. `onPart` hears what comes of it, and `ended` how it ended.
+	const program = {
+		start(options, onPart) {
+			const ended = new Promise((resolve) => {
+				const finish = (value) => resolve(value);
+				finish.partial = onPart;
+				waiting.set(++lastAsk, finish);
+				asks.push(["ask", lastAsk, "spawn", options]);
+			});
+			return { id: lastAsk, ended };
+		},
+		tell(id, what) { asks.push(["tell", id, what]); },
+	};
 	const exec = async (command, args = [], options = {}) => {
 		const { signal, timeout, cwd, maxBuffer } = options ?? {};
 		if (maxBuffer !== undefined && (!Number.isInteger(maxBuffer) || maxBuffer < 0 || maxBuffer > 536870888))
@@ -434,11 +458,15 @@ const RUNTIME: str = r##"(function (send) {
 		const id = ++lastAsk, stop = () => say("unmodel", id);
 		const finish = (value) => { for (const one of signals) one.removeEventListener("abort", stop); resolve(value ?? undefined); };
 		finish.partial = onPart;
+		finish.isOfSession = true;
 		waiting.set(id, finish);
 		say("model", id, what, args);
 		for (const one of signals) one.addEventListener("abort", stop, { once: true });
 	});
-	const shed = __toolshed(askSerum, __node, __exports, (error) => complain(error));
+	const shed = __toolshed(askSerum, program, __node, __exports, (error) => complain(error), (name, text) => {
+		if (facts.mode === "tui" && name === "stdout") return say("show", "raw", text);
+		if (facts.mode === "tui") logs.push(text.replace(/\n$/, "")); else logs.push({ text });
+	}, () => facts.mode === "tui" ? stage.size() : undefined);
 	Object.assign(__exports, shed.all);
 	// Never rejects, as in pi.
 	const askMedia = async (type, model, context, { signal, ...options } = {}) => {
@@ -1395,12 +1423,10 @@ const RUNTIME: str = r##"(function (send) {
 		finally { life.undo = undefined; }
 	};
 	const loadWith = async (life, post, path, code, file) => {
-		const exports = {}, holder = { exports }, found = new Map(), heard = [], own = new Map();
-		const folder = file.slice(0, Math.max(0, file.lastIndexOf("/")));
-		const script = __ts(code, file).replace(/\bimport\.meta\b/g, "__meta");
-		new Function("require", "module", "exports", "__filename", "__dirname", "__meta", script + "\n//# sourceURL=" + file)(
-			require, holder, exports, file, folder, { url: __node("url").pathToFileURL(file).href, filename: file, dirname: folder });
-		const factory = holder.exports?.default ?? holder.exports;
+		const found = new Map(), heard = [], own = new Map();
+		let at = file;
+		try { at = __node("node:fs").realpathSync(file); } catch {}
+		const exports = await extensionOf(at, code), factory = exports?.default ?? exports;
 		if (typeof factory !== "function") throw new Error("Extension does not export a valid factory function: " + path);
 		await factory(ofNow(api(path, found, heard, own, life)));
 		// Only now, so nothing is left of one that failed halfway.
@@ -2248,7 +2274,7 @@ const RUNTIME: str = r##"(function (send) {
 		const tool = what === "execute" ? rest[1] : what === "emit" && ["tool_call", "tool_result"].includes(rest[0].type) ? rest[0].toolCallId : undefined;
 		// What goes wrong beside a tool isn't part of its result.
 		const isTool = tool !== undefined || what === "prepare";
-		const call = { said, controller, tool, isTool, over: false, name: names[what]?.() ?? "another handler" };
+		const call = { said, controller, tool, isTool, over: false, name: names[what]?.() ?? "another handler", isLoad: what === "load" };
 		calls.set(id, call);
 		// What it says after its answer reaches nobody.
 		const post = (...message) => { said.push(message); };
@@ -2267,6 +2293,9 @@ const RUNTIME: str = r##"(function (send) {
 				if (message[0] === "done" || message[0] === "failed") { calls.delete(id); return; }
 			}
 			// Serum does these beside a command. Anything else that waited for them would wait for ever.
+			// Nobody answers about models and tools before there's a conversation.
+			const isStuck = calls.get(id).isLoad && quiet !== 0 && waiting.size > 0 && ![...timers.values()].some((entry) => !entry.idle) && [...waiting.values()].every((one) => one.isOfSession);
+			if (isStuck) { calls.delete(id); return say("failed", "It waits for a model or one of Serum's tools, which aren't there before `session_start`"); }
 			const alive = waiting.size > 0 || running.size > 0 && (more || active || wants !== rested) || [...timers.values()].some((entry) => !entry.idle);
 			// Whoever listens for the end of this call still hears that.
 			const { signal } = calls.get(id).controller, listens = !signal.aborted && (signal.heard.size > 0 || !!signal.onabort);
