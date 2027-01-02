@@ -58,6 +58,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 ### Fixed
 
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
+  That also holds with a `!` command running beside the answer.
 - `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.

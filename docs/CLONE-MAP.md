@@ -2328,3 +2328,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     speak this API, with a token as its key. It was only tried against a local server with a made-up one.
   - Not there yet: `endTurn` in saved replies, which pi only writes down, and the options `serviceTier`, `textVerbosity` and
     `reasoningSummary` of an extension's own requests.
+- 2027-01-02 · Ctrl+C twice while Serum works, in `parity/reconcile_closing.py` next to pi 1.12.0.
+  - Different: with `"app.interrupt": "ctrl+c"` two Ctrl+C leave the chat if the first one stopped something. In pi the key is then
+    only Escape, and Ctrl+C never leaves.
