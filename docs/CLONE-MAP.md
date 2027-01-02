@@ -1651,7 +1651,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `modes/interactive/components/`. Bundled by `vendor/scripts/bundle_parts.ts` and not edited. Folders, themes, keys and YAML are
   Serum's. `fixtures/pi_parts.ts` says the same 264 lines in pi 1.12.0 and here, and `generateSummary`, `compact` and
   `generateBranchSummary` ask a model the same, word for word (`fixtures/pi_sums_up.json`). Finding a model, a key and a
-  project's instructions, and PowerShell's tools, give the same 203 lines (`fixtures/pi_finds_models.txt`).
+  project's instructions, and PowerShell's tools, give the same 203 lines (`fixtures/pi_finds_one.txt`).
   - Serum's own tools decode the pictures of `resizeImage` and `convertToPng`, with pi's rules for sizes and types. Bytes
     differ, so a low `maxBytes` can end at another size. A limit given as `undefined` counts as left out, where pi encodes the
     picture again. While an extension loads there is nobody to do it: that waits for `session_start`, and pi doesn't.
