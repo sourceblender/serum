@@ -1,0 +1,259 @@
+/// serum.proxy — which proxy a request goes through, and the tunnel there (pi `coding-agent/src/core/http-dispatcher.ts` and
+/// undici's `EnvHttpProxyAgent`, which it uses).
+namespace serum.proxy
+
+const UNSUPPORTED: str = "Unsupported proxy protocol. SOCKS and PAC proxy URLs are not supported; use an HTTP proxy URL."
+
+/// What the name of a server is looked up as when a proxy connects to it. Nothing is ever sent there: [`Tunnel`] dials the
+/// proxy whatever the address. It's a public one because `http` turns down the others.
+const STAND_IN: str = "1.1.1.1"
+
+/// The same for an address that only some requests may reach.
+const PRIVATE_STAND_IN: str = "127.0.0.1"
+
+/// The most that a proxy may say before the tunnel is there.
+const MOST_ANSWER: u64 = 16_384
+
+/// A proxy, and where it's to connect to.
+@derive(std.Eq, std.Show)
+pub struct Way {
+    pub host: str,
+    pub port: u16,
+    /// `name:password`, or empty.
+    pub login: str = "",
+    /// `host:port` of the server.
+    pub target: str,
+    /// The same without a port that goes without saying.
+    pub asked_as: str,
+}
+
+/// How a request gets to its server.
+@derive(std.Eq, std.Show)
+pub enum Route {
+    Direct,
+    By(Way),
+    /// The proxy that was asked for can't be used.
+    Refused(str),
+}
+
+/// The proxies that are to be used, and for which servers they aren't.
+@derive(std.Eq, std.Show)
+pub struct Settings {
+    /// For `http://` addresses, and for the others when `secure` is empty.
+    pub plain: str = "",
+    /// For `https://` addresses.
+    pub secure: str = "",
+    /// The servers that are reached directly, as in `NO_PROXY`.
+    pub direct: str = "",
+}
+
+/// What the environment says. The names in small letters go first, also when they're empty.
+pub fn Settings.read() -> Settings needs { std.sys.Env } {
+    Settings { plain: first_set("http_proxy", "HTTP_PROXY"), secure: first_set("https_proxy", "HTTPS_PROXY"), direct: first_set("no_proxy", "NO_PROXY") }
+}
+
+fn first_set(small: str, big: str) -> str needs { std.sys.Env } { std.sys.Env.var(small) ?? (std.sys.Env.var(big) ?? "") }
+
+/// Which way requests go. A service of its own, as the environment can't be read from every task.
+pub shareable service Proxies {
+    fn route(url: str) -> Route;
+    /// From now on they go by `settings`.
+    fn follow(settings: Settings);
+}
+
+/// Directly until [`Proxies.follow`] is told otherwise.
+pub layer Proxies.Live: Proxies {
+    let now: std.sync.Shared<std.sync.Mutex<Settings>> = std.sync.Shared.new_mutex(Settings {})
+
+    fn route(url: str) -> Route { route_by(now.with_mutex { settings => settings.clone() }, url) }
+
+    fn follow(settings: Settings) { now.with_mutex { held => held = settings.clone() } }
+}
+
+/// Always directly.
+pub layer Proxies.None: Proxies {
+    fn route(_url: str) -> Route { Route.Direct }
+
+    fn follow(_settings: Settings) {}
+}
+
+/// How a request to `url` goes.
+fn route_by(settings: Settings, url: str) -> Route {
+    let to = std.url.parse(url) catch { std.Malformed { .. } => return Route.Direct }
+    let secure = std.text.lower(to.scheme) == "https"
+    let proxy = if secure && !settings.secure.is_empty() { settings.secure.clone() } else { settings.plain.clone() }
+    if proxy.is_empty() { return Route.Direct }
+    let usual = if secure { 443u16 } else { 80u16 }
+    let port = to.port ?? usual
+    if goes_directly(bare(to.host), port, settings.direct) { return Route.Direct }
+    way_by(proxy, "${to.host}:$port", if port == usual { to.host.clone() } else { "${to.host}:$port" })
+}
+
+fn way_by(written: str, target: str, asked_as: str) -> Route {
+    let proxy = if written.contains("://") { written.clone() } else { "http://$written" }
+    // The address may have a password in it, so it isn't shown.
+    let at = std.url.parse(proxy) catch { std.Malformed { .. } => return Route.Refused("Invalid proxy URL. Write it like http://proxy.example:8080.") }
+    let scheme = std.text.lower(at.scheme)
+    if scheme == "https" { return Route.Refused("Serum can't connect to a proxy over https:// yet. Use the proxy's http:// address; requests to https:// servers stay encrypted through it.") }
+    if scheme != "http" { return Route.Refused("$UNSUPPORTED Got $scheme:") }
+    if at.host.is_empty() { return Route.Refused("Invalid proxy URL. Write it like http://proxy.example:8080.") }
+    Route.By(Way { host: bare(at.host), port: at.port ?? 80u16, login: login_of(proxy), target: target.clone(), asked_as: asked_as.clone() })
+}
+
+/// `name:password` in an address, decoded. A name without a password has the colon too.
+fn login_of(url: str) -> str {
+    let from = (url.find("://") catch { std.NotFound => return "" }) + 3
+    let rest = url[from..url.len()]
+    let host_end = rest.len()
+    for mark in ["/", "?", "#"] {
+        let at = rest.find(mark) ?? rest.len()
+        if at < host_end { host_end = at }
+    }
+    let parts = rest[0..host_end].clone().split("@")
+    if parts.len() < 2 { return "" }
+    let who = std.text.join(parts.slice(0, parts.len() - 1), "@")
+    let colon = who.find(":") ?? who.len()
+    let name = decoded(who[0..colon].clone())
+    if name.is_empty() { return "" }
+    "$name:${if colon < who.len() { decoded(who[colon + 1..who.len()].clone()) } else { "" }}"
+}
+
+fn decoded(text: str) -> str {
+    let out = ""
+    std.url.decode_segment(text, mut out) catch { std.Malformed { .. } => return text.clone() }
+    out
+}
+
+/// Whether `list`, a `NO_PROXY`, has `host`.
+fn goes_directly(host: str, port: u16, list: str) -> bool {
+    let name = without_last_dot(std.text.lower(host))
+    for part in std.text.lower(list).replace(",", " ").replace("\t", " ").replace("\n", " ").split(" ") {
+        if part.is_empty() { continue }
+        let (entry, only_port) = entry_of(part)
+        if only_port != 0u16 && only_port != port { continue }
+        if entry == "*" { return true }
+        let wild = part.starts_with("*")
+        let own = without_last_dot(if entry.starts_with("*.") { entry[2..entry.len()].clone() } else if entry.starts_with(".") { entry[1..entry.len()].clone() } else { entry })
+        if (!wild && name == own) || name.ends_with(".$own") { return true }
+    }
+    false
+}
+
+/// The name and the port of an entry, 0 for any. An IPv6 address with a port has brackets.
+fn entry_of(part: str) -> (str, u16) {
+    let colon = part.len()
+    for at in 0..part.len() {
+        if part.byte(at) == 58 { colon = at }
+    }
+    let plain = bare(part)
+    if colon == part.len() || (!part.starts_with("[") && part.split(":").len() != 2) || (part.starts_with("[") && part.byte(colon - 1) != 93) { return (plain, 0u16) }
+    let port = std.num.parse_u64(part[colon + 1..part.len()]) catch { _ => return (plain, 0u16) }
+    if port > 65_535 { return (plain, 0u16) }
+    (bare(part[0..colon].clone()), port.to_u16())
+}
+
+fn bare(host: str) -> str { if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() } }
+
+fn without_last_dot(name: str) -> str { if name.len() > 1 && name.ends_with(".") { name[0..name.len() - 1].clone() } else { name.clone() } }
+
+/// Finds a server's address, unless a proxy is to do that.
+pub layer Lookup(route: Route): http.HostLookup needs { http.HostLookup } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if route is .Direct { return http.HostLookup.resolve(host)? }
+        // A written-out address is still held against what the request may reach.
+        match http.parse_ip(bare(host)) {
+            .Some(.V4 { .. }) => [bare(host)],
+            // `http` dials none of these itself, but a proxy may. What isn't plainly on the internet counts as private.
+            .Some(.V6 { hi, .. }) => [if hi >> 61 == 1 && hi >> 48 != 0x2002 { STAND_IN.clone() } else { PRIVATE_STAND_IN.clone() }],
+            .None => [STAND_IN.clone()],
+        }
+    }
+}
+
+/// Connects to a server, or to the proxy and through it. To the right of this goes [`Lookup`] with the same `route`.
+pub layer Tunnel(route: Route): std.sys.Net needs { http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        match route {
+            .By(way) => dig(way, timeout)?,
+            .Refused(why) => fail trouble(why),
+            .Direct => std.sys.Net.connect(addr, timeout)?,
+        }
+    }
+    ..
+}
+
+fn trouble(why: str) -> std.sys.IoError { std.sys.IoError { kind: std.sys.IoKind.Invalid, path: why.clone() } }
+
+/// A connection to the server of `way`, by its proxy.
+fn dig(way: Way, timeout: Option<std.os.Timespec>) -> std.os.Fd needs { http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let until: Option<u64> = match timeout {
+        .Some(left) => Option.Some(std.sys.Clock.now() + left.sec.to_u64() * 1_000_000_000 + left.nsec.to_u64()),
+        .None => Option.None,
+    }
+    let found = http.HostLookup.resolve(way.host) catch { _ => [] }
+    let last = trouble("Can't find the proxy ${way.host}")
+    for address in found {
+        // `http` dials no others either.
+        let .Some(.V4 { addr }) = http.parse_ip(address) else { continue }
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(addr), way.port), timeout) catch {
+            failed => {
+                last = if failed.kind is std.sys.IoKind.TimedOut { failed } else { trouble("Can't connect to the proxy ${way.host}:${way.port}") }
+                continue
+            }
+        }
+        let asked: Result<(), std.sys.IoError> = try { ask_for(way, fd, until)? }
+        if move asked is .Err(failed) {
+            std.sys.Net.close_quiet(move fd)
+            fail move failed
+        }
+        return fd
+    }
+    fail move last
+}
+
+fn ask_for(way: Way, fd: std.os.Fd, until: Option<u64>) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let login = if way.login.is_empty() { "" } else { "Proxy-Authorization: ${basic(way.login)}\r\n" }
+    std.sys.Net.send(fd, std.bytes.of_str("CONNECT ${way.target} HTTP/1.1\r\nHost: ${way.asked_as}\r\n${login}Proxy-Connection: keep-alive\r\n\r\n"))?
+    let said = std.bytes.Bytes.new()
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    while !has_ended(said.view_of()) {
+        let left: Option<u64> = Option.None
+        if until is .Some(at) {
+            let now = std.sys.Clock.now()
+            if now >= at { fail std.sys.IoError { kind: std.sys.IoKind.TimedOut, path: "the proxy" } }
+            left = .Some(at - now)
+        }
+        events.clear()
+        if std.sys.Poll.wait(mut poller, mut events, left)? == 0 { continue }
+        // One byte at a time, so that nothing of the server's own is taken.
+        if std.sys.Net.recv_upto(fd, mut said, 1)? == 0 || said.len() > MOST_ANSWER { fail trouble("The proxy ${way.host}:${way.port} hung up") }
+    }
+    let first = std.text.from_utf8_lossy(said.view_of()).split("\r\n")[0].split(" ")
+    let status = if first.len() > 1 { first[1].clone() } else { "nothing" }
+    if status != "200" { fail trouble("The proxy ${way.host}:${way.port} refused to connect to ${way.target}: HTTP $status") }
+}
+
+fn basic(login: str) -> str { "Basic ${std.enc.base64_str(std.bytes.of_str(login), std.enc.Base64.Standard)}" }
+
+fn has_ended(said: [u8]) -> bool {
+    let n = said.len()
+    n >= 4 && said[n - 4] == 13 && said[n - 3] == 10 && said[n - 2] == 13 && said[n - 1] == 10
+}
+
+/// Like `http.HttpStream.open`, by way of the proxy for that address.
+pub fn open(request: http.ClientRequest, config: http.StreamConfig, stop: Option<std.tasks.CancelToken>) -> http.HttpStream
+    needs { http.HostLookup, http.Tls, Proxies, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { http.ClientError } {
+    let route = Proxies.route(request.url)
+    if route is .Refused(why) {
+        fail http.ClientError.Request { method: request.method, url: request.url.clone(), kind: http.RequestError.InvalidUrl { detail: why.clone() } }
+    }
+    provide { Tunnel(route), Lookup(route) } {
+        match stop {
+            .Some(stop) => http.HttpStream.open_with_cancel(request, config, stop)?,
+            .None => http.HttpStream.open(request, config)?,
+        }
+    }
+}

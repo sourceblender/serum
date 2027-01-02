@@ -292,6 +292,7 @@ to have another set in every conversation, put it in your settings, below. the f
 | `retry.provider.maxRetryDelayMs` | fails at once when a provider asks for a longer wait. `0` is no limit | `60000` |
 | `retry.provider.timeoutMs` | how long until an answer has to begin | `httpIdleTimeoutMs` |
 | `httpIdleTimeoutMs` | how long a provider may be silent, before an answer and in it. `0` or `"disabled"` is no limit | `300000` |
+| `httpProxy` | the [proxy](#go-through-a-proxy), where `HTTP_PROXY` or `HTTPS_PROXY` isn't set. only your own settings count, not a project's | none |
 
 `PI_HYPERLINKS` and `PI_TRUE_COLOR` do the same as `terminal.hyperlinks` and `terminal.trueColor` for one time, with `1`, `0` or
 `auto`. `PI_IMAGE_PROTOCOL` does it for `terminal.images`, with `kitty`, `iterm2`, `none` or `auto`. the settings go first.
@@ -309,6 +310,24 @@ starts never see the token.
 
 serum tells you when one of these makes no sense, and goes on without it. pi's other settings do nothing yet.
 a project can have its own in `.serum/settings.json`. they go before yours, once you [trust the project](#trust-a-project).
+
+## go through a proxy
+
+serum goes by the same variables as most programs:
+
+```sh
+export HTTPS_PROXY=http://proxy.corp.example:3128
+export NO_PROXY=localhost,.corp.example
+```
+
+`HTTP_PROXY` is for addresses that start with `http://`, and for `https://` too if there's no `HTTPS_PROXY`. a login goes in the
+address: `http://name:password@proxy.corp.example:3128`. to have it without the variables, put `"httpProxy"` in your settings.
+
+`NO_PROXY` lists what serum reaches directly: a name with everything under it, `*.name` for only what's under it, `name:port`, or
+`*` for everything. if your models run on this machine, put `localhost` and `127.0.0.1` there.
+
+models, sign-ins, model lists, updates and MCP servers all go that way, and the programs serum starts get the variables as well.
+SOCKS proxies and proxies with an `https://` address don't work, and serum tells you.
 
 ## pick its colors
 

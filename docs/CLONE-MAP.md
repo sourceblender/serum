@@ -550,6 +550,20 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Serum has its own name and page there. pi's user agent also has the version of Node and the kind of processor.
   - A header that is configured as `""` goes out without a value, as in pi. Only the Responses and Messages APIs leave it out
     here, as they did before.
+- 2027-01-01 · `serum.proxy` (`packages/proxy/proxy.blood`): **proxies** (pi `core/http-dispatcher.ts`, and `undici`'s
+  `EnvHttpProxyAgent` under it). Our own code, as Blood's `http` knows no proxies. Everything Serum asks for goes this way:
+  models, sign-ins, lists, updates and MCP servers. For 69 of 75 addresses and environments that we ran pi 1.12.0 with, it
+  goes the same way, asks the proxy for the same and logs in alike. Notes:
+  - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in small letters first. Without `HTTPS_PROXY` the other one is for `https://`
+    too. `ALL_PROXY` doesn't count, as in pi. Plain `http://` goes through a tunnel as well.
+  - `httpProxy` in the user's settings is for what the environment doesn't name. A project's is never looked at.
+  - Different: a proxy's address may have a path or no `http://` before it, and one that can't be used is explained. pi ends with a
+    stack trace for those. Serum never shows an address that could have a password in it.
+  - Different: SOCKS is refused, as pi does for Bedrock. Its other providers do take a SOCKS5 proxy.
+  - Different: Bedrock goes by the same rules as the others. In pi it also looks at `ALL_PROXY`, and not at `HTTP_PROXY` for an
+    `https://` address.
+  - What Amazon keeps for a container is asked for directly, as Amazon's own library does.
+  - Not here yet: a proxy that is itself reached over `https://`. Serum says so.
   - The session header for OpenCode used to replace one from `models.json`, and didn't go out for a provider of the user's own that
     points at `opencode.ai`. Both are as in pi now.
   - Amazon Bedrock gets the same user agent as the others, which isn't signed. pi adds `pi/1.12.0` to the one of Amazon's library.
@@ -846,7 +860,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - An HTTP error reads as it does for our other providers.
   - The request says which kind of answer it takes (`accept`).
   - A sign-in without a region says so, where Amazon's library fails with a `TypeError`.
-  - Not here yet: `aws login`, MFA codes, the keys of an EC2 machine and a proxy for the sign-in.
+  - Not here yet: `aws login`, MFA codes and the keys of an EC2 machine.
 - 2027-01-01 · `amazon_questions` in `packages/serum/auth_login.blood`: **signing in to Bedrock with something saved**, from `login`
   and `resolve` in pi's `providers/amazon-bedrock.ts`: a bearer token, an AWS profile, or whatever login there is. What is
   saved goes along with each request (`WireRequest.aws`), and a saved profile goes before keys in the environment. In twelve

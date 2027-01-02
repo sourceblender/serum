@@ -19,7 +19,7 @@ fn half_answer(listener: std.os.Fd, over: std.tasks.CancelToken, half: bool, sta
 }
 
 test "fetch: a stopped request ends at once, and isn't tried again" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, Fetch.Live } { for half in [false, true] {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, serum.proxy.Proxies.None, Fetch.Live } { for half in [false, true] {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -52,7 +52,7 @@ test "fetch: a stopped request ends at once, and isn't tried again" {
 test "wire: a stop ends a request at once, before the answer begins and in the middle of it" {
     for api in ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", MISTRAL_API, BEDROCK_API] {
         for (half, status, kind) in [(false, "", ""), (true, "200 OK", "text/event-stream"), (true, "200 OK", "application/vnd.amazon.eventstream"), (true, "400 Bad Request", "application/json")] {
-            provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.TlsNone, Wire.Live } {
+            provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.TlsNone, serum.proxy.Proxies.None, Wire.Live } {
                 let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
                 defer std.sys.Net.close_quiet(move listener)
                 let model = Model { id: "m", api: api.clone(), provider: "house", base_url: "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/v1" }
@@ -114,5 +114,36 @@ test "fetch: the attempts share one time budget (pi management-http)" {
             assert std.sys.Clock.now() - began <= 10_000_000_000
             assert answer.timed_out == (took == 20_000 || took == 4_000)
         } }
+    }
+}
+
+/// The first line of the one call it takes. It hangs up then.
+fn first_line(listener: std.os.Fd) -> str needs { std.sys.Net } {
+    let .Ok(caller) = try std.sys.Net.accept(listener) else { return "" }
+    let heard = std.bytes.Bytes.new()
+    let _ = try std.sys.Net.recv_upto(caller, mut heard, 4_096)
+    std.sys.Net.close_quiet(move caller)
+    std.text.from_utf8_lossy(heard.view_of()).split("\r\n")[0].clone()
+}
+
+test "fetch, wire: requests go by the proxy, but not what this machine asks itself" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Disabled, http.TlsNone, serum.proxy.Proxies.Live, Fetch.Live, Wire.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        serum.proxy.Proxies.follow(serum.proxy.Settings { plain: "http://127.0.0.1:$port" })
+        for (what, want) in [("fetch", "CONNECT one.test:80 HTTP/1.1"), ("local", "GET /keys HTTP/1.1"), ("wire", "CONNECT one.test:80 HTTP/1.1")] {
+            let heard = scope {
+                let proxy = fork { first_line(listener) }
+                if what == "wire" {
+                    let _ = Wire.send(WireRequest { url: "http://one.test/v1", allow_http: true }, .None, { _ => () }, { _ => true })
+                } else {
+                    let url = if what == "local" { "http://127.0.0.1:$port/keys" } else { "http://one.test/models" }
+                    let _ = Fetch.get(FetchRequest { url, allow_http: true, allow_private_ips: what == "local", is_local: what == "local" }, .None)
+                }
+                proxy.join_ok()
+            }
+            std.test.assert_eq_str(what, heard, want)
+        }
     }
 }
