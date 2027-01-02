@@ -12,6 +12,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Settings under Pi's older names count as before (`queueMode`, `skills` with `customDirectories`, and others), and get today's names the next time Serum saves something.
 - Serum works behind a proxy: it goes by `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or by `httpProxy` in your settings.
 - `/llama` in the chat: load, unload and download the models of a llama.cpp router, with a search of Hugging Face and the
   progress on the screen. `/login llama.cpp` and `serum auth login llama.cpp` save where it is, and its key.
