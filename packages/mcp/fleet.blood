@@ -551,7 +551,7 @@ fn server_called(plan: Plan, server: str) -> u64 fails { Failed } {
 /// where the server surely didn't run anything.
 fn deliver(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, message: Message, steps: std.sync.Channel<str>, signal: Option<std.tasks.CancelToken>) -> Option<mcp.client.Response> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } fails { Failed } {
     let (number, begun) = begin(rooms, plan, at, message, signal)?
-    let failed: Failed = match try finish(rooms, at, number, begun, steps, signal) {
+    let failed: Failed = match try finish_all(rooms, plan, at, number, begun, message, steps, signal) {
         .Ok(response) => return response,
         .Err(failed) => failed,
     }
@@ -560,7 +560,7 @@ fn deliver(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u6
         leave_room(rooms, at, number, signal)
     }
     if message is .Call { .. } {
-        if failed.code == mcp.client.ERROR_HEADER_MISMATCH.to_i64() {
+        if failed.code == mcp.client.ERROR_HEADER_MISMATCH.to_i64() && !failed.broke_off {
             // Turned away at the door. The tools may have changed, and with them what goes into the headers.
             list_again(rooms, at, number, failed, signal)?
         } else if failed.reason != Reason.Expired || failed.broke_off {
@@ -575,7 +575,40 @@ fn deliver(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u6
         fail failed
     }
     let (next, again) = begin(rooms, plan, at, message, signal)?
-    finish(rooms, at, next, again, steps, signal)?
+    finish_all(rooms, plan, at, next, again, message, steps, signal)?
+}
+
+/// Like `finish`, and tells the server what it wants to know before it answers.
+fn finish_all(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64, number: u64, first: Begun, message: Message, steps: std.sync.Channel<str>, signal: Option<std.tasks.CancelToken>) -> Option<mcp.client.Response> needs { std.sys.Clock, std.sys.Process, std.tasks.Tasks, Log, Web } fails { Failed } {
+    let method = match message {
+        .Call { .. } => "tools/call",
+        .Ask { question } => question.method.clone(),
+    }
+    let begun = first.clone()
+    let rounds: u64 = 1
+    loop {
+        let response = finish(rooms, at, number, begun, steps, signal) catch {
+            // A call that has begun must not start over.
+            failed => fail if rounds > 1 { Failed { broke_off: true, ..failed.clone() } } else { failed }
+        }
+        let input = input_for(response, begun.call, method, plan.folder)?
+        if input.is_none() {
+            return response
+        }
+        if rounds == MOST_ROUNDS { fail never_enough(method) }
+        rounds += 1
+        let c = take_out(rooms, at, number, signal)?
+        let again: Result<Begun, Failed> = try c.begin_message(message, input)
+        put_back(rooms, at, move c)
+        begun = again?
+    }
+}
+
+fn Connection.begin_message(mut c: Connection, message: Message, input: Option<mcp.InputContinuation>) -> Begun needs { std.sys.Clock } fails { Failed } {
+    match message {
+        .Call { tool, arguments } => c.begin_call(tool, arguments, input)?,
+        .Ask { question } => c.begin_question(question, input)?,
+    }
 }
 
 /// Asks a server for its tools again, if it gets arguments in headers. For any other, `failed` stands.
@@ -649,10 +682,7 @@ fn begin(rooms: Vec<std.sync.Shared<std.sync.Mutex<Room>>>, plan: Plan, at: u64,
                     put_back(rooms, at, move c)
                     continue
                 }
-                let begun: Result<Begun, Failed> = match message {
-                    .Call { tool, arguments } => try c.begin_call(tool, arguments),
-                    .Ask { question } => try c.begin_question(question),
-                }
+                let begun: Result<Begun, Failed> = try c.begin_message(message, .None)
                 let is_gone = c.is_gone
                 put_back(rooms, at, move c)
                 match begun {
