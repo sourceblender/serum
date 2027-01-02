@@ -158,6 +158,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   shows what's new, once. With `"collapseChangelog": true` in the settings that's one line.
 - The chat starts with a list of the instructions, skills, prompt files and extensions it loaded, and the models to choose between.
   Ctrl+O or `--verbose` shows every path. `"quietStartup": true` or `"header"` in the settings hides it.
+- `"outputPad": 0` in the settings takes the margin off the conversation. `markdown.codeBlockIndent` is what stands before the
+  lines of a code block, and `markdown.showLinkUrls` shows where links lead. Two of them are in `/settings`, too.
+- Links to files in replies open from terminals with clickable links, also when they name a line, as in `main.ts:12`.
 
 ### Fixed
 

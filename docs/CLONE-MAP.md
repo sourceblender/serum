@@ -2059,6 +2059,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
     place.
   - Another program drives Serum with `--mode rpc`, and extensions in TypeScript work as in Pi. What extensions can import from
     Pi's packages is still on the checklist.
+- 2027-01-02 · `packages/serum/row_style.blood` and `packages/markdown/targets.blood`: **margin, code block indent and links of
+  the conversation**, from pi's `outputPad` and `markdown` settings and `resolveLinkUrl` in `utils/paths.ts` at `65caf26a5a`.
+  - Different: a file's link is there once the reply is complete. pi looks for the file each time it draws.
+  - Different: where Serum gets the click itself, it opens web pages only. Opening a file could start a program.
+  - Different: `terminal.clearOnShrink` and `PI_CLEAR_ON_SHRINK` do nothing. Serum always draws the whole screen.
 - 2027-01-02 · **The commands that change the session.** `/new`, `/clone`, `/fork`, `/name`, `/import` and the question about a folder
   that is gone, from pi's `interactive-mode.ts`, `agent-session-runtime.ts` and `session-cwd.ts`.
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
