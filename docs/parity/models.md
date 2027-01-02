@@ -133,7 +133,7 @@ See [README.md](README.md) for how to read and update a row.
 | M108 | matched | Bedrock: region comes from AWS_REGION or AWS_DEFAULT_REGION, the profile, or the inference-profile ARN | providers.md:182 | ai/bedrock-endpoint-resolution | - |
 | M109 | matched | Bedrock: a configured profile wins over ambient access keys | - | ai/bedrock-credentials | serum/bedrock_login_tests "a saved token, profile or existing login is what the next prompt uses"; 12 setups with pi and Amazon's library |
 | M110 | matched | Bedrock: ECS task credentials and IRSA web-identity tokens work through the standard AWS variables | providers.md:182 | - | needs AWS |
-| M111 | todo | Bedrock: profile credentials resolve through a configured HTTP proxy | - | ai/bedrock-proxy-credentials | Needs code: Serum uses no proxy yet, as M134 |
+| M111 | matched | Bedrock: profile credentials resolve through a configured HTTP proxy | - | ai/bedrock-proxy-credentials | `aws_tests.blood`, `fetch_tests.blood`: the profile's sign-in goes by the proxy, and the keys of a container never do |
 | M112 | matched | Bedrock: caller headers are added to requests except reserved ones | - | ai/bedrock-custom-headers | - |
 | M113 | matched | Bedrock: failures record status, error code and request ID as a diagnostic | - | ai/bedrock-error-metadata | ai/bedrock_tests "a failure keeps Amazon's status, code and request ID"; 29 answers with pi and Amazon's library |
 | M114 | different | Bedrock: a custom fetch is rejected | - | ai/fetch-option | Serum is a program, not a TypeScript library. No HTTP client can be passed in |
@@ -156,7 +156,7 @@ See [README.md](README.md) for how to read and update a row.
 | M131 | matched | xAI: every built-in model uses the Responses API with encrypted reasoning | - | ai/xai-responses | side by side with pi, 36,000 random cases; a varied 214 in responses_tests.blood |
 | M132 | matched | Moonshot, Kimi K3 and Kimi Coding models carry official or API-equivalent prices | - | ai/providers | ai/providers_tests "lists, prices, levels and host settings" |
 | M133 | matched | Requests identify pi in User-Agent and attribution headers; configured headers win | - | ai/identity, ai/bedrock-user-agent, ca/pi-user-agent, ca/sdk-client-identity | `client_identity_tests.blood`: the headers that pi 1.12.0 sent with 72 `models.json` files, with Serum's name. Bedrock gets the same user agent as the others |
-| M134 | todo | Provider requests honour HTTP_PROXY, HTTPS_PROXY and NO_PROXY and reject SOCKS and PAC proxies | - | ai/node-http-proxy, ca/http-dispatcher | - |
+| M134 | matched | Provider requests honour HTTP_PROXY, HTTPS_PROXY and NO_PROXY and reject SOCKS and PAC proxies | - | ai/node-http-proxy, ca/http-dispatcher | `proxy_tests.blood`: 69 addresses and environments that pi 1.12.0 was run with, and a tunnel through a proxy |
 | M135 | todo | Radius: an easter-egg animation morphs the pi logo into the Radius logo and offers sign-up only when asked | - | ca/easter-egg-radius | cosmetic |
 
 ## Model selection
