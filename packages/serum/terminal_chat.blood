@@ -37,6 +37,8 @@ fn ChatArgs.for_session(args: ChatArgs, path: str) -> ChatArgs {
 enum ChatCommand {
     /// Starts the extensions. It comes first.
     Begin,
+    /// Gives back what still waits for the model. It comes when nothing is being answered.
+    TakeBack,
     Prompt(str),
     /// What was typed, and the colors for the page.
     Export { text: str, colors: str },
@@ -92,6 +94,8 @@ enum ChatEvent {
     MaySwitch(str),
     /// A command goes on in another session.
     Goes,
+    /// A command or prompt is done, and takes nothing more that is typed.
+    Over,
     Renamed { path: str, name: Option<str> },
     /// Why this session stays open.
     Stays(str),
@@ -213,6 +217,9 @@ struct ChatScreen {
     first_images: Vec<serum.ai.UserBlock> = [],
     /// To be sent after it, one by one.
     later: Vec<str> = [],
+    queue: ChatQueue = ChatQueue {},
+    /// The commands of the chat and its extensions. An answer has to be over for them.
+    own_commands: Vec<str> = [],
     /// An extension wants the chat to end once nothing is being answered.
     quits: bool = false,
     /// The user left while something was still running.
@@ -454,7 +461,7 @@ priv fn append_codemode_lines(mut lines: Vec<str>, tool: TranscriptTool, width: 
                 }
             } else { result.content.clone() }
             let output: Vec<str> = []
-            append_chat_lines(mut output, serum.ai.user_block_text(content), width)
+            append_chat_lines(mut output, serum.tools.tool_display_text(content), width)
             let output_end = if expanded { output.len() } else { std.num.min<u64>(5, output.len()) }
             for line in output.slice(0, output_end) { lines.push(line.clone()) }
             if output_end < output.len() { lines.push("… (${output.len() - output_end} more output lines · Ctrl+O to expand)") }
@@ -481,13 +488,14 @@ priv fn append_codemode_lines(mut lines: Vec<str>, tool: TranscriptTool, width: 
 
 fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     screen.pictures.begin(view.width().to_u64(), view.height().to_u64())
+    screen.own_cursor.chosen = screen.extras.stage.scene.shows_cursor
     let _ = view.swap_theme(screen.look.screen_colors(view.color_depth()))
     if screen.preferences.open || screen.tree.is_some() || screen.resume.is_some() || screen.model_panel.is_some() || screen.checked.is_some() || screen.scope_panel.is_some() {
         screen.selection = TranscriptSelection {}
     }
     let dialog = screen.their_dialog()
     let question: Option<serum.extensions.Question> = if screen.finder.open || dialog.is_some() { .None } else { screen.questions.current() }
-    if !screen.editing || dialog.is_some() || screen.finder.open || question.is_some() || screen.preferences.open || screen.tree.is_some() || screen.resume.is_some() || screen.model_panel.is_some() || screen.checked.is_some() || screen.scope_panel.is_some() {
+    if !screen.can_write() || dialog.is_some() || screen.finder.open || question.is_some() || screen.preferences.open || screen.tree.is_some() || screen.resume.is_some() || screen.model_panel.is_some() || screen.checked.is_some() || screen.scope_panel.is_some() {
         screen.clear_prompt_selection()
         screen.prompt_press = .None
     }
@@ -552,10 +560,14 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let capacity = if rows > fixed { std.num.min(screen.editor_page, rows - fixed) } else { 1u64 }
     let shown = std.num.min(prompt_starts.len(), capacity)
     let dialog_rows = if dialog is .Some(theirs) && rows > 5 { std.num.min<u64>(theirs.len(), rows - 5) } else { 0u64 }
-    let reserved = if dialog.is_some() { 4u64 + dialog_rows } else if screen.editing { 6u64 + shown } else { 4u64 }
-    let menu_rows = if screen.editing && dialog.is_none() && question.is_none() && rows > reserved { std.num.min<u64>(screen.preferences.menu_limit, std.num.min(rows - reserved, screen.menu.items.len())) } else { 0u64 }
+    let reserved = if dialog.is_some() { 4u64 + dialog_rows } else if screen.can_write() { 6u64 + shown } else { 4u64 }
+    let menu_rows = if screen.can_write() && dialog.is_none() && question.is_none() && rows > reserved { std.num.min<u64>(screen.preferences.menu_limit, std.num.min(rows - reserved, screen.menu.items.len())) } else { 0u64 }
     screen.completion_rows = menu_rows
     let reserved = reserved + menu_rows
+    // The conversation keeps a few rows, also in a low window.
+    let queue_room = if screen.can_write() && dialog.is_none() && question.is_none() && rows > reserved + 4 { std.num.min<u64>(QUEUE_ROWS, rows - reserved - 4) } else { 0u64 }
+    let queued = screen.queue.lines(screen.bindings.hint("app.message.dequeue"), queue_room)
+    let reserved = reserved + queued.len()
     let their_footer = screen.extras.stage.scene.footer.clone()
     let reserved = if screen.extras.statuses.is_empty() || their_footer.is_some() { reserved } else { reserved + 1 }
     // A very low window keeps its rows for the conversation.
@@ -610,7 +622,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                 screen.append_reply(mut lines, mut painted, assistant, width)
             },
             TranscriptRow.Message(serum.ai.Message.ToolResult(result)) => {
-                append_chat_lines(mut lines, serum.ai.user_block_text(result.content), width)
+                append_chat_lines(mut lines, serum.tools.tool_display_text(result.content), width)
             },
             TranscriptRow.Tool(tool) => {
                 append_gap(mut lines)
@@ -716,7 +728,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
     let their_above = std.num.min<u64>(left, screen.extras.stage.scene.above.len())
     let their_below = std.num.min<u64>(left - their_above, screen.extras.stage.scene.below.len())
     let height = left - their_above - their_below
-    screen.completion_top = 2 + std.num.min(height, lines.len()) + above.len() + their_above
+    screen.completion_top = 2 + std.num.min(height, lines.len()) + above.len() + their_above + queued.len()
     screen.extras.stage.top = screen.completion_top
     screen.extras.stage.drawn = dialog_rows
     screen.page_rows = std.num.max<u64>(1, height)
@@ -801,7 +813,8 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
                     body.text("Enter answer · Alt+Enter for newline · Esc/Ctrl+C cancel", .{ dim: true })
                 },
             }
-        } else if screen.editing {
+        } else if screen.can_write() {
+            for line in queued { body.text_untrusted(ui.tokens.fit(terminal.sanitize_visible(line), width, ui.tokens.Cut.Right), .{ dim: true }) }
             if menu_rows > 0 {
                 let first = screen.completion_first()
                 for index in first..first + menu_rows {
@@ -814,7 +827,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         body.end(move content)
         if dialog is .Some(theirs) {
             draw_their_lines(theirs, dialog_rows, mut body)
-        } else if screen.editing && question.is_none() {
+        } else if screen.can_write() && question.is_none() {
             screen.draw_prompt(mut body, std.num.max<u64>(1, cols), prompt_starts, shown)
         }
         let footer = body.open_col(margins)
@@ -827,7 +840,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
             if screen.copied_until > screen.now_ns { body.text_untrusted(screen.copy_flash) } else if !screen.notice.is_empty() {
                 body.text_untrusted(terminal.sanitize_visible(screen.notice))
             } else if screen.editing {
-                body.text(if typed_command(screen.prompt.text().trim()) is .Some((_, hidden)) { if hidden { "Enter to run · The model won't see it · Ctrl+C to clear · Esc to close" } else { "Enter to run · The model sees it with your next prompt · Ctrl+C to clear" } } else { "Enter to send · Alt+Enter for newline · Ctrl+C to clear · Esc to close" }, .{ dim: true })
+                body.text(if typed_command(screen.prompt.text().trim()) is .Some((_, hidden)) { if hidden { "Enter to run · The model won't see it · Ctrl+C to clear · Esc to close" } else { "Enter to run · The model sees it with your next prompt · Ctrl+C to clear" } } else { "Enter to send · Shift+Enter for newline · Ctrl+C to clear · Esc to close" }, .{ dim: true })
             } else {
                 screen.extras.draw_working(screen.now_ns, !screen.extras.stage.scene.has_keys || screen.extras.stage.scene.types, mut body)
             }
@@ -878,9 +891,9 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let shell: Option<(str, bool)> = if typed { typed_command(text) } else { .None }
     let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
-        screen.draft_number += 1
+        if typed { screen.draft_number += 1 }
         if tree && screen.prompt.text().trim() == "/tree" { screen.prompt.clear() }
-        if !tree && !scope {
+        if !typed { screen.history.record(text) } else if !tree && !scope {
             screen.stop_edit()
             screen.undo = PromptUndo {}
             screen.markers.clear()
@@ -895,6 +908,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
         screen.notice = if tree { "Opening session tree…" } else if scope { "Loading model scope…" } else if model { "Choosing model…" } else { "" }
         screen.editing = false
         screen.transcript.running = !tree && !scope && !model && !about && !account && !servers && !bug && !trust && !thinking
+        screen.queue.answering = screen.transcript.running
     }
 }
 
@@ -915,7 +929,7 @@ fn send_next(mut screen: ChatScreen, prompts: std.sync.Sink<ChatCommand>, active
     if screen.later.is_empty() || !screen.editing || screen.quits { return }
     if cancelled {
         let rest = std.mem.take(mut screen.later)
-        if screen.prompt.is_empty() { screen.prompt.set_text(std.text.join(rest, "\n\n")) }
+        screen.write_again(rest)
         return
     }
     let text = screen.later[0].clone()
@@ -932,6 +946,7 @@ fn send_first(mut screen: ChatScreen, folders: serum.sessions.Folders, prompts: 
             screen.stop_edit()
             screen.editing = false
             screen.transcript.running = true
+            screen.queue.answering = true
         }
     } else if text == "/resume" || text.starts_with("/resume ") {
         open_resume(mut screen, folders, text)
@@ -1035,6 +1050,11 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         TalkEvent.ShellEnd { result } => screen.transcript.end_shell(result),
         TalkEvent.Moved { messages, text, notice } => show_moved(mut screen, messages, text, notice),
         TalkEvent.ModelChanged { provider, id } => screen.model_name = "$provider/$id",
+        TalkEvent.Queue { steering, follow_ups } => {
+            screen.queue.steering = steering.clone()
+            screen.queue.follow_ups = follow_ups.clone()
+        },
+        TalkEvent.Taken { ticket, how } => screen.queue_taken(ticket, how),
         TalkEvent.Counted { footing } => screen.footing = .Some(footing.clone()),
         TalkEvent.Noticed { text, waits } => if waits { screen.transcript.warnings.push(text.clone()) } else { screen.transcript.rows.push(.Warning(text.clone())) },
         TalkEvent.RetryEnd { error, .. } => screen.notice = error ?? "",
@@ -1044,6 +1064,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         TalkEvent.Settled { aborted, .. } => {
             release_chat(active)
             screen.transcript.running = false
+            screen.queue.answering = false
             screen.editing = true
             if aborted { screen.notice = "Cancelled" } else { screen.suggest_bug() }
         },
@@ -1080,11 +1101,12 @@ fn finish_tree_command(mut screen: ChatScreen, active: std.sync.Shared<std.sync.
     release_chat(active)
     screen.editing = true
     screen.transcript.running = false
+    screen.queue.answering = false
     screen.notice = ""
 }
 
 /// What the user does with the keys and the mouse.
-fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_sink: std.sync.Sink<(str, serum.extensions.Reply)>, prompt_sink: std.sync.Sink<ChatCommand>, clipboard_sink: std.sync.Sink<u64>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, folders: serum.sessions.Folders, extended: bool) -> tui.Action needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_sink: std.sync.Sink<(str, serum.extensions.Reply)>, prompt_sink: std.sync.Sink<ChatCommand>, clipboard_sink: std.sync.Sink<u64>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, mail: std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, folders: serum.sessions.Folders, extended: bool) -> tui.Action needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     if screen.look.hear(event) || screen.signs.answered(event, input) { return tui.Action.Redraw }
     if screen.pictures.hear(event, input) { screen.render_dirty = true; return tui.Action.Redraw }
     if tui.matches_chord(tui.chord('d', terminal.MOD_CTRL | terminal.MOD_SHIFT), event) {
@@ -1156,8 +1178,24 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
             return tui.Action.Redraw
         }
     }
-    if screen.editing && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
-        if picker_shortcut(mut screen, event, folders, prompt_sink, active) { return tui.Action.Redraw }
+    let sends = false
+    if screen.can_write() && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
+        screen.forget_queue_notice()
+        match screen.queue_key(event, prompt_sink) {
+            .Other => (),
+            .Done => {
+                screen.queue.hand_over(mail)
+                return tui.Action.Redraw
+            },
+            .Sends => {
+                // For the commands below, which look for Enter. The user's own keys have no say in that.
+                event = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind }
+                sends = true
+            },
+        }
+    }
+    if !sends && screen.can_write() && event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE {
+        if screen.editing && picker_shortcut(mut screen, event, folders, prompt_sink, active) { return tui.Action.Redraw }
         if screen.jump_key(event, legacy_del) { screen.preferred_column = .None; return tui.Action.Redraw }
         if screen.page_key(event) { return tui.Action.Redraw }
         if screen.completion_key(event) { return tui.Action.Redraw }
@@ -1182,13 +1220,19 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
             .Key { code, mods } => event = terminal.Event.Key { code, mods, kind },
         }
     }
-    if !screen.editing && screen.page_key(event) { return tui.Action.Redraw }
+    if screen.writes_beside() && (tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) || (screen.prompt.is_empty() && tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event))) {
+        // What waits goes back into the prompt. It has to be asked for before the answer ends.
+        screen.take_back(false, prompt_sink)
+        screen.queue.hand_over(mail)
+        return screen.pictures.leave(stop_or_leave(mut screen, tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event), active))
+    }
+    if !screen.can_write() && screen.page_key(event) { return tui.Action.Redraw }
     let scroll = chat_key(mut screen, event)
     if scroll is .Redraw { return scroll }
-    if !screen.editing && event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.message.copy", event) {
+    if !screen.can_write() && event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.message.copy", event) {
         return screen.copy_reply(true)
     }
-    if screen.editing {
+    if screen.can_write() {
         if screen.prompt.text().trim() == "/copy" && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
             return screen.copy_reply(false)
         }
@@ -1202,15 +1246,16 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
             if typed == "/debug" { screen.write_debug_log(folders.agent) } else { screen.show_changelog() }
             return tui.Action.Redraw
         }
-        if (screen.prompt.text().trim() == "/resume" || screen.prompt.text().trim().starts_with("/resume "))
+        if screen.editing && (screen.prompt.text().trim() == "/resume" || screen.prompt.text().trim().starts_with("/resume "))
             && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
             open_resume(mut screen, folders, screen.prompt.text().trim())
             return tui.Action.Redraw
         }
         let revision = screen.prompt.rev()
-        let action = edit_prompt(mut screen, event, input, prompt_sink, active)
+        let action = if sends { send_prompt(mut screen, prompt_sink, active) } else { edit_prompt(mut screen, event, input, prompt_sink, active) }
+        screen.queue.hand_over(mail)
         if event is terminal.Event.Key { kind, mods, .. } && kind != terminal.KEY_RELEASE {
-            if (mods == 0 || mods == terminal.MOD_SHIFT) && screen.editing && screen.prompt.rev() != revision && !screen.prompt.is_empty() {
+            if (mods == 0 || mods == terminal.MOD_SHIFT) && screen.can_write() && screen.prompt.rev() != revision && !screen.prompt.is_empty() {
                 screen.suggest(false)
             } else { screen.menu = serum.completion.Menu {} }
         }
@@ -1268,6 +1313,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
         },
         ChatEvent.Begun => {
             screen.render_dirty = true
+            screen.started()
             let said = if screen.notice == STARTING { "" } else { screen.notice.clone() }
             finish_tree_command(mut screen, active)
             screen.notice = said
@@ -1419,6 +1465,7 @@ fn show_tree_event(mut screen: ChatScreen, move event: ChatEvent, active: std.sy
             }
             screen.notice = message.clone()
         },
+        ChatEvent.Over => (),
         ChatEvent.Close => return .Quit,
         ChatEvent.Painted => return .None,
         ChatEvent.Pictures => return .None,
@@ -1507,6 +1554,14 @@ fn paste_lines(mut editor: tui.TextInputState, offset: u64, length: u64, input: 
     }
 }
 
+/// Sends what is written, or has it steer the answer that is being given.
+fn send_prompt(mut screen: ChatScreen, prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action {
+    let prompt = screen.expanded_prompt().trim().clone()
+    if prompt == "/quit" { return .Quit }
+    if screen.writes_beside() { screen.say_beside(false) } else if !prompt.is_empty() { submit_chat(mut screen, prompt, prompts, active) }
+    .Redraw
+}
+
 fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action needs { std.sys.Clock } {
     if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
         let now = std.sys.Clock.now()
@@ -1525,14 +1580,7 @@ fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], promp
         terminal.Event.Key { code, mods, kind, .. } => {
             match screen.prompt_key(tui.KeyEvent { code, mods, kind }) {
                 .Cancel => return .Quit,
-                .Submit => {
-                    let draft = screen.expanded_prompt()
-                    let prompt = draft.trim().clone()
-                    if prompt == "/quit" { return .Quit }
-                    if !prompt.is_empty() {
-                        submit_chat(mut screen, prompt, prompts, active)
-                    }
-                },
+                .Submit => return send_prompt(mut screen, prompts, active),
                 _ => (),
             }
             .Redraw
@@ -1557,14 +1605,14 @@ fn ChatScreen.toggle_tools(mut screen: ChatScreen) -> tui.Action {
 // directly, without applying editor actions to the running conversation.
 fn chat_key(mut screen: ChatScreen, event: terminal.Event) -> tui.Action {
     if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .None }
-    if !screen.editing && screen.bindings.matches("app.tools.expand", event) {
+    if !screen.can_write() && screen.bindings.matches("app.tools.expand", event) {
         return screen.toggle_tools()
     }
-    if !screen.editing && tui.matches_chord(tui.chord(terminal.KEY_HOME, 0), event) {
+    if !screen.can_write() && tui.matches_chord(tui.chord(terminal.KEY_HOME, 0), event) {
         screen.lines_back = screen.available_back
         return .Redraw
     }
-    if !screen.editing && tui.matches_chord(tui.chord(terminal.KEY_END, 0), event) {
+    if !screen.can_write() && tui.matches_chord(tui.chord(terminal.KEY_END, 0), event) {
         screen.anchor = .None
         screen.lines_back = 0
         return .Redraw
@@ -1696,7 +1744,7 @@ fn talk_tree(mut talk: Talk, command: ChatCommand, mut interrupt: Interrupt) -> 
 }
 
 /// The chat's side of the conversation, from the start of the extensions to their end.
-fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, came: Option<RpcMove>, hurry: std.tasks.CancelSource, replies: std.sync.Channel<(str, serum.extensions.Reply)>, drawings: std.sync.Channel<RenderJob>, look_ns: u64 = LOOK_NS) -> Option<RpcMove> needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Net } {
+fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, came: Option<RpcMove>, hurry: std.tasks.CancelSource, replies: std.sync.Channel<(str, serum.extensions.Reply)>, drawings: std.sync.Channel<RenderJob>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, look_ns: u64 = LOOK_NS) -> Option<RpcMove> needs { serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Net } {
     let extensions = talk.extensions.clone()
     let (gone, over) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
     defer std.tasks.CancelSource.close(move gone)
@@ -1713,7 +1761,7 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
         let no_images = talk.shortening.settings.images.block
         let judging = fork { answer_extensions(extensions, no_images, screen_gone) }
         let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker), ChatInquiry.InChat(output, waker, answers), Hands.InChat(output, waker, answers) } {
-            provide { Inquiry.WithRows([]) } { chat_prompts(mut talk, prompts, output, waker, active, came_from, came, open) }
+            provide { Inquiry.WithRows([]) } { chat_prompts(mut talk, prompts, output, waker, active, came_from, came, open, mail) }
         }
         // The terminal is the user's again.
         gone.cancel()
@@ -1839,7 +1887,7 @@ fn draw_for_chat(extensions: serum.extensions.Extensions, output: std.sync.Sink<
 }
 
 /// Does what is asked for until the chat is left. Returns where it goes on, if anywhere.
-fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, came: Option<RpcMove>, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> ChatNext needs { Inquiry, ChatInquiry, serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Net } {
+fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: std.sync.Sink<ChatEvent>, waker: terminal.Waker, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, came_from: Option<str>, came: Option<RpcMove>, open: std.sync.Shared<std.sync.Mutex<Vec<str>>>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> ChatNext needs { Inquiry, ChatInquiry, serum.extensions.Engine, Show, serum.ai.Wire, serum.ai.Fetch, serum.mcp.Fleet, Models, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks, terminal.TermWakeSys, std.sys.Stdio, Hands, serum.mcp.Desk, serum.mcp.Log, serum.mcp.Web, serum.signer.Signer, std.sys.Net } {
     talk.start()
     send_chat_event(.Undressed, output, waker)
     talk.watch()
@@ -1854,6 +1902,14 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
         if prompt is .Leave { next: file } {
             return ChatNext { file: file.clone() }
         }
+        if prompt is .TakeBack {
+            let alone = std.tasks.CancelSource.new()
+            defer alone.close()
+            let calm = Interrupt.for_token(alone.token())
+            talk.take_one(Typed { ticket: 0, how: .Clear }, mut calm)
+            let _ = calm.close() catch { std.sys.IoError { .. } => .Some(1u8) }
+            continue
+        }
         let source = active.with_mutex { slot =>
             if slot is .Some(open) { Option.Some(open.share()) } else { Option<std.tasks.CancelSource>.None }
         }
@@ -1867,6 +1923,7 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
                 continue
             },
         }
+        interrupt.hear(mail.share())
         if prompt is .Begin {
             let themes = talk.themes.paths.len()
             if came is .Some(change) {
@@ -2008,6 +2065,8 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
         }
         // It may have changed the models, the name or the place in the tree.
         talk.watch()
+        talk.finish_typed(mut interrupt, mail)
+        send_chat_event(.Over, output, waker)
         let _ = interrupt.close() catch { std.sys.IoError { .. } => .Some(1u8) }
         if goes is .Some(change) {
             reopen_prompt(.Goes, talk.extensions, open, output, waker)
@@ -2189,6 +2248,8 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let prompt_sink = prompts.sink()
     let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
     let reply_sink = replies.sink()
+    // What is typed beside an answer.
+    let mail = std.sync.Shared.new_mutex<Vec<Typed>>([])
     let drawings = std.sync.Channel.unbounded<RenderJob>()
     let draw_sink = drawings.sink()
     let clipboard = std.sync.Channel.unbounded<u64>()
@@ -2200,7 +2261,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     let inbox_sink = inbox.sink()
     let painted_sink = inbox.sink()
     let waker = wake.waker()
-    let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), has_own_mcp: talk.extensions.command_names.contains("mcp"), editing: true, model_name: if talk.lacks_model.is_some() { "" } else { "${talk.model.provider}/${talk.model.id}" } }
+    let state = ChatScreen { wheel: terminal_wheel(talk.shortening.settings.wheel_lines), preferences: EditorSettings.from_talk(talk), provider: chat_completions(talk), own_commands: chat_commands(talk), has_own_mcp: talk.extensions.command_names.contains("mcp"), editing: true, model_name: if talk.lacks_model.is_some() { "" } else { "${talk.model.provider}/${talk.model.id}" } }
     state.bindings = EditorBindings.load(folders.agent, key_platform(std.os.target()))
     state.session_file = (talk.record.session.file ?? "").clone()
     state.copy_on_select = state.preferences.fullscreen.copy
@@ -2257,6 +2318,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
         if watched {
             if extended && start_chat_command(.Begin, prompt_sink, active) {
                 state.editing = false
+                state.queue.starting = true
                 state.notice = STARTING
             } else {
                 send_first(mut state, folders, prompt_sink, active)
@@ -2287,7 +2349,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                                 let _ = waker.wake()
                             }
                         }
-                        let change = serve_chat(mut conversation, prompts, output, waker, active, came_from, came, hurry, replies, drawings)
+                        let change = serve_chat(mut conversation, prompts, output, waker, active, came_from, came, hurry, replies, drawings, mail)
                         leaving.cancel()
                         connecting.join_ok()
                         checking.join_ok()
@@ -2322,7 +2384,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                 }
                 scrolling.with_mutex { fast => fast = screen.selection.edge != 0 || (!screen.editing && screen.extras.moves()) }
                 // The frame is sent after this, and the message is read after that.
-                if screen.own_cursor.wanted && painted_sink.try_send(ChatEvent.Painted) is .Ok(_) { let _ = waker.wake() }
+                if screen.own_cursor.shows() && painted_sink.try_send(ChatEvent.Painted) is .Ok(_) { let _ = waker.wake() }
                 let pending = std.mem.replace(mut screen.render_job, .None)
                 if pending is .Some(job) { let _ = draw_sink.try_send(job) }
                 screen.pictures.ask()
@@ -2340,7 +2402,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     let action = tui.Action.Redraw
                     for event in screen.given_back(codes) {
                         let input = std.bytes.of_str(codes)
-                        action = chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, folders, extended)
+                        action = chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, mail, folders, extended)
                         if action is .Quit { break }
                     }
                     screen.extras.stage.came_back = false
@@ -2351,6 +2413,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     return tui.Action.None
                 }
                 let begun = event is .Begun
+                let over = event is .Over
                 let settled: Option<bool> = if event is .Talk { event: TalkEvent.Settled { aborted, goes_on: false }, .. } { .Some(aborted) } else { .None }
                 if event is .Pictures {
                     send_to_terminal(screen.own_cursor.lift())
@@ -2372,12 +2435,18 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                     if is_later { send_next(mut screen, prompt_sink, active, false) }
                 }
                 if settled is .Some(cancelled) { send_next(mut screen, prompt_sink, active, cancelled) }
+                if over {
+                    let left = screen.queue.left_over(mail)
+                    if left.is_empty() { return tui.Action.None }
+                    screen.queue_over(left, prompt_sink)
+                    send_next(mut screen, prompt_sink, active, false)
+                }
                 screen.pictures.leave(action)
             },
             { mut screen, event, input =>
                 let event = usual_key(event)
                 if key_protocol.hear(event) is .Some(mode) { mode.turn_on() }
-                chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, folders, extended)
+                chat_input(mut screen, event, input, reply_sink, prompt_sink, clipboard_sink, active, mail, folders, extended)
             },
         )
         std.sync.Sink.release(move draw_sink)
@@ -2408,6 +2477,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
     std.sync.Shared.release_mutex_with(move active, |move source| {
         if move source is .Some(open) { std.tasks.CancelSource.close(move open) }
     })
+    std.sync.Shared.release_mutex(move mail)
     std.sync.Shared.release_mutex(move scrolling)
     std.sync.Shared.release_mutex(move environment)
     std.sync.Sink.release(move painted_sink)
