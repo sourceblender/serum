@@ -21,7 +21,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   and else as a secret gist with the GitHub CLI. `sessionShareDestination` picks one.
 - `serum auth login radius` also sets up Radius's MCP server, once, and leaves your other servers alone.
 - The footer shows `(sub)` or `(payg)` when a Radius gateway reports how the selected model is billed.
-  The terminal warns when that model switches from membership credits to pay-as-you-go in the same session.
+  The terminal warns when that model switches from membership credits to pay-as-you-go in the same session, and RPC clients are told too.
 - Radius is a provider. Set `RADIUS_API_KEY` or use `/login`, and Serum starts with the model that Radius recommends for your
   account. Gateways of your own work like it, with `"oauth": "radius"` and a `baseUrl` in `models.json`.
 - A provider in `models.json` can have `"api": "pi-messages"`, Pi's own protocol, which gateways such as Radius speak.
@@ -77,7 +77,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Fixed
 
-- An extension that changes `PATH` gets its programs from there. Serum looked in its own `PATH` before, and `pi.exec` didn't pass on
+- An extension that changes `PATH` gets its programs from there. Without a `PATH`, they come from `/usr/bin` and `/bin`. Serum looked in its own `PATH` before, and `pi.exec` didn't pass on
   what an extension set in `process.env`.
 - On Windows, Ctrl+V and Alt+V now ask PowerShell for a clipboard image, then for text if there is no image.
 - Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.

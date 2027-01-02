@@ -856,7 +856,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - No `!command` is run to get a key for the list.
   - A gateway is asked twice at the start when the saved model is gone: once for its list, once for what it recommends.
   - `baseUrl` without `oauth` moves Radius itself: the list comes from there, and so do the models.
-  Not there yet: signing in with a browser or device code, and the notice about pay-as-you-go.
+  Not there yet: signing in with a browser or device code.
+- 2027-01-02 · `packages/serum/radius_billing.blood`: who pays for a Radius model, from pi's `core/radius.ts`. The warning that the
+  membership's credits are used up goes to the chat, and to an RPC client as the `extension_ui_request` with `notify` that pi sends.
 - 2027-01-02 · `packages/serum/share.blood`: **`/share`**, from pi's `modes/interactive/session-share.ts` at `65caf26a5a`. With the same
   made-up `gh`, pi 1.12.0 and Serum ran the same commands and gave the same links and messages, with a gist made, refused and stopped,
   and without a login. The upload to Radius was only tried against made-up answers. Nothing real was uploaded.
@@ -1557,7 +1559,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     reftable worktree on Git 2.98, Serum showed the new branch while Pi 1.12.0 still showed the old one
     after six seconds. Both updated in ordinary worktrees and standalone reftable repositories.
   - Different: `/session` waits for a reply to end, as every command here does. In pi it works meanwhile.
-  - Not there yet: the mark for pay-as-you-go accounts, which only Radius has in pi, and `xp` for experimental features.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end.
   - Not there yet: the routed model in the chat's last line, and the cost for each model in `/session`.
   - A handler, tool or route that only waits for its `signal` is no longer taken for one that can never end. Different: in an
@@ -1650,7 +1651,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   `modes/interactive/components/`. Bundled by `vendor/scripts/bundle_parts.ts` and not edited. Folders, themes, keys and YAML are
   Serum's. `fixtures/pi_parts.ts` says the same 264 lines in pi 1.12.0 and here, and `generateSummary`, `compact` and
   `generateBranchSummary` ask a model the same, word for word (`fixtures/pi_sums_up.json`). Finding a model, a key and a
-  project's instructions, and PowerShell's tools, give the same 203 lines (`fixtures/pi_finds_models.txt`).
+  project's instructions, and PowerShell's tools, give the same 203 lines (`fixtures/pi_finds_one.txt`).
   - Serum's own tools decode the pictures of `resizeImage` and `convertToPng`, with pi's rules for sizes and types. Bytes
     differ, so a low `maxBytes` can end at another size. A limit given as `undefined` counts as left out, where pi encodes the
     picture again. While an extension loads there is nobody to do it: that waits for `session_start`, and pi doesn't.
@@ -1666,7 +1667,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
 - 2027-01-02 · `packages/extensions/buffer.blood`, **the rest of Node's `Buffer`**, written after Node 24's documentation and answers
   (`fixtures/node_buffers.txt`). In 250,000 random calls 77 differ, all in how an error shows half of a surrogate pair.
   Numbers write themselves as in English with `toLocaleString()`, like Node's in 100,000 tries, because QuickJS has no `Intl`.
-  - Different: `allocUnsafe` gives zeros.
+  - Different: `allocUnsafe` gives zeros. Looking for an odd number of bytes as `utf16le` can find them where Node says -1.
 - 2027-01-02 · `packages/extensions/crypto.blood`, **`node:crypto`'s hashes and random values**, written after FIPS 180-4, FIPS 198-1 and
   RFC 1321. `fixtures/node_hashes.txt` is what Node 24 says, `fixtures/node_text_bytes.txt` the same for `TextEncoder` and `TextDecoder`.
   Random bytes come from the system. There are no ciphers, signatures or keys.
@@ -2400,6 +2401,10 @@ What is left, row by row: [docs/parity/](parity/README.md).
     has on its regular screen, with the same seven effects.
   - Different: its rain stops once nothing falls any more. pi's goes on counting for ever, with nothing to see.
   - Different: the announcement has no picture (539 KB).
+- 2027-01-02 · **Two things around Radius that Serum leaves out.**
+  - Different: the animation that turns pi's logo into Radius's (`easter-egg-radius.ts`). pi 1.12.0 has it switched off, in
+    `RADIUS_INTRO_ENABLED`, and sends `/radius` to the model as a message. So does Serum.
+  - Different: there's no `PI_RADIUS_GATEWAY`. In pi it changes where `/bug` uploads a report. Serum's `/bug` uploads nothing.
 - 2027-01-02 · **Experimental features** are on with `SERUM_EXPERIMENTAL=1` (pi `PI_EXPERIMENTAL`), and the footer says `xp` then.
   - Not there yet: the only feature behind it in pi, the question about analytics at the first start (C131, T257).
 - 2027-01-02 · `packages/ai/codex.blood`: **the API of a ChatGPT plan**, `openai-codex-responses`, from pi's

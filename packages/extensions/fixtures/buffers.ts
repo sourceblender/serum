@@ -22,6 +22,7 @@ export default () => {
 		tried(`find ${show(what)} from ${from}`, (bytes) => [bytes.indexOf(what, from), bytes.lastIndexOf(what, from), bytes.includes(what, from)]);
 	tried("find hex", (bytes) => [bytes.indexOf("6162", "hex"), bytes.indexOf("6162", 1, "hex")]);
 	tried("find wide", () => Buffer.from("xaby", "utf16le").indexOf("b", 0, "utf16le"));
+	tried("find wide from in between", () => [0, 1, 3, 5].map((from) => { const wide = Buffer.from("babb", "utf16le"); return [wide.indexOf("b", from, "utf16le"), wide.lastIndexOf("b", from, "utf16le")]; }));
 	for (const args of [["ab"], ["ab", 3], ["ab", 3, 6], ["6162", "hex"], ["zz", "hex"], [""], [300], [1, 99], [1, 0, 99], [Buffer.from("xy"), 1], ["a", 0, 2, "none"]] as any[]) tried(`fill ${args.map(show)}`, (bytes: any) => bytes.fill(...args));
 	for (const args of [["hé"], ["hé", 9], ["é", 9], ["ab", 2, 1], ["6162", "hex"], ["6162", 1, "hex"], ["a", 11], ["ab", 0, 5, "utf16le"], [1]] as any[]) tried(`write ${args.map(show)}`, (bytes: any) => bytes.write(...args));
 	for (const args of [[], [2], [0, 3, 5], [-1], [0, 11], [0, 5, 3], [9]] as any[]) tried(`copy ${args}`, (bytes: any) => { const into = Buffer.alloc(6); return [bytes.copy(into, ...args), into.toString("hex")]; });
