@@ -1806,6 +1806,11 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Remembered while the chat runs: an answer that isn't saved, and every answer when an extension listens for `project_trust`. Each conversation that opens looks at the project and
     at `trust.json` again. pi remembers every decision it made about a project with files to trust.
   - Not there yet: `/trust`.
+- 2027-01-01 · `packages/serum/resources/found.blood`, **packages that bring what Serum brings** (C476), from
+  `collectExtensionPackageWarnings` in pi's `core/resource-loader.ts`. The same packages count, and like pi it says nothing
+  about those of `--extension`. The words are Serum's own.
+- 2027-01-01 · `packages/extensions/extensions.blood`, **an extension that's a folder**. pi hands the folder to jiti, which takes
+  the `main` of its `package.json`, or else its `index` (`.js` before `.ts`). Found with real pi 1.12.0 and 12 folders.
 - 2027-01-01 · `packages/serum/opening.blood`, **extensions that decide about a project** (W280, W320), from pi's
   `core/project-trust.ts`, `core/resource-loader.ts` and `core/extensions/runner.ts` (`emitProjectTrustEvent`) at `65caf26a5a`.
   The user's extensions and those of `-e` load first and get `project_trust`. Then the project's own join them, in pi's order.

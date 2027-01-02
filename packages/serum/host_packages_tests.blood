@@ -1,0 +1,93 @@
+/// A package that would install what extensions get from Serum itself.
+namespace serum
+
+const PLAIN_EXTENSION: str = "export default function () {}"
+
+test "packages: one that would install what serum brings is named, and its extensions load" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide {
+        std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?),
+        serum.extensions.Engine.QuickJs, std.sys.Stdio.Capture, serum.ai.Fetch.Offline, Config.Fixed(small_config()),
+    } {
+        let typed = "{\"dependencies\":{\"typebox\":\"1\",\"left-pad\":\"1\",\"@earendil-works/pi-tui\":\"*\"}}"
+        for (path, text) in [
+            ("/kit/package.json", typed.clone()), ("/kit/extensions/a.ts", PLAIN_EXTENSION), ("/kit/extensions/b.ts", PLAIN_EXTENSION),
+            ("/old/package.json", "\u{feff}{\"dependencies\":{\"@sinclair/typebox\":\"1\"}}"), ("/old/index.ts", PLAIN_EXTENSION),
+            ("/good/package.json", "{\"peerDependencies\":{\"typebox\":\"*\"},\"dependencies\":{\"left-pad\":\"1\"}}"), ("/good/extensions/a.ts", PLAIN_EXTENSION),
+            ("/odd/package.json", "{\"dependencies\":[\"typebox\"]}"), ("/odd/extensions/a.ts", PLAIN_EXTENSION),
+            ("/words/package.json", typed.clone()), ("/words/prompts/a.md", "hi"),
+            ("/home/me/.serum/agent/extensions/package.json", typed.clone()), ("/home/me/.serum/agent/extensions/own.ts", PLAIN_EXTENSION),
+        ] {
+            std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+            std.sys.write_text(path, text)?
+        }
+        let kit = "Extension package \"/kit/package.json\": Serum brings @earendil-works/pi-tui, typebox itself. List that in peerDependencies with a \"*\" range, not in dependencies."
+        let old = "Extension package \"/old/package.json\": Serum brings @sinclair/typebox itself. List that in peerDependencies with a \"*\" range, not in dependencies."
+        let plain = RunOptions { may_lack_model: true, overrides: small_config(), session: SessionAsk { unsaved: true } }
+        let cases: Vec<(str, RunOptions, Vec<str>)> = [
+            ("\"/kit\"", plain.clone(), [kit.clone()]),
+            // In the order of their extensions, each once.
+            ("\"/old\",\"/kit\",\"/good\",\"/odd\",\"/words\"", plain.clone(), [old.clone(), kit.clone()]),
+            // Those named for one run don't count.
+            ("\"/kit\"", RunOptions { extensions: ["/old", "/kit"], ..plain.clone() }, [kit.clone()]),
+            // None of its extensions is on.
+            ("{\"source\":\"/kit\",\"extensions\":[]}", plain.clone(), []),
+            ("\"/kit\"", RunOptions { no_extensions: true, ..plain.clone() }, []),
+            ("\"/kit\"", RunOptions { no_extensions: true, extensions: ["/old"], ..plain.clone() }, []),
+            // One file of it isn't the package.
+            ("\"/kit/extensions/a.ts\"", plain.clone(), []),
+            ("\"/old/index.ts\"", plain.clone(), []),
+        ]
+        for (packages, options, want) in cases {
+            std.sys.write_text("/home/me/.serum/agent/settings.json", "{\"packages\":[$packages]}")?
+            let talk = open_talk(options) catch {
+                NoTalk { message, .. } => {
+                    std.test.assert_msg(false, "$packages: $message")
+                    return
+                }
+                error => fail error,
+            }
+            let said = talk.warnings.filter { one => one.starts_with("Extension package") }
+            std.test.assert_eq_str("with $packages", std.text.join(said, "\n"), std.text.join(want, "\n"))
+            std.test.assert_msg(!talk.warnings.any({ one => one.contains("Failed to load") }), std.text.join(talk.warnings, "\n"))
+        }
+    } }
+}
+
+/// Leaves the name of its file as a command.
+const NAMES_ITSELF: str =
+    "export default function (pi) { pi.registerCommand(\"from-\" + __filename.slice(3), { handler() {} }) }"
+
+test "extensions: a folder is its main file, or its index" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } { provide {
+        std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?),
+        serum.extensions.Engine.QuickJs, std.sys.Stdio.Capture, serum.ai.Fetch.Offline, Config.Fixed(small_config()),
+    } {
+        // As real pi 1.12.0 takes them with `-e`.
+        let cases: Vec<(Vec<str>, str, str)> = [
+            (["index.ts"], "", "index.ts"), (["index.js"], "", "index.js"), (["index.ts", "index.js"], "", "index.js"),
+            (["index.mjs"], "", "index.mjs"), (["index.tsx"], "", "index.tsx"), (["index.mts"], "", "index.mts"),
+            (["src/go.ts", "index.ts"], "{\"main\":\"src/go.ts\"}", "src/go.ts"), (["index.ts"], "{\"main\":\"gone.js\"}", "index.ts"),
+            (["a.ts", "index.ts"], "{\"exports\":\"./a.ts\"}", "index.ts"), (["other.ts"], "", ""), (["src/index.ts"], "{\"main\":\"./src\"}", ""),
+            (["src/go.ts"], "{\"main\":\"src/go\"}", ""),
+        ]
+        for at in 0..cases.len() {
+            let (files, about, want) = cases[at].clone()
+            let folder = "/${10 + at}"
+            for file in files {
+                let path = std.path.join(folder, file)
+                std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+                std.sys.write_text(path, NAMES_ITSELF)?
+            }
+            if !about.is_empty() { std.sys.write_text("$folder/package.json", about)? }
+            let plain = RunOptions { may_lack_model: true, overrides: small_config(), session: SessionAsk { unsaved: true }, extensions: [folder.clone()] }
+            let got = try {
+                let talk = open_talk(plain)?
+                std.text.join(talk.extensions.command_names.filter { name => name.starts_with("from-") }, " ")
+            } catch {
+                NoTalk { message, .. } => if message.contains("Failed to load extension \"$folder\": can't read the file") { "" } else { message },
+                error => fail error,
+            }
+            std.test.assert_eq_str("${std.text.join(files, " ")} $about", got, if want.is_empty() { "" } else { "from-/$want" })
+        }
+    } }
+}

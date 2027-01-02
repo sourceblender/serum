@@ -514,7 +514,7 @@ See [README.md](README.md) for how to read and update a row.
 | C404 | matched | `-builtin:mcp`, `-builtin:llama.cpp`, `-builtin:codemode` and `-builtin:tool-search` in extensions disable built-ins, and project entries override the user's. | settings.md:153 | ca/package-manager, ca/resource-loader, ca/package-command-paths | `built_ins_tests "settings turn them on and off as in pi"` (357 recorded from pi), `built_ins_tests "a conversation has those that are on, and makes room for an extension's"` |
 | C405 | matched | `collapseChangelog` condenses changelogs after an update, default false. | settings.md:170, packages.md:80 | - | serum/changelog_tests "collapsed news name the newest version and the command" |
 | C406 | todo | `enableAnalytics` opts in to analytics and creates a tracking ID, default false. | settings.md:170 | ca/first-time-setup | - |
-| C407 | todo | `warnings.anthropicExtraUsage` warns once that an Anthropic subscription login may use paid extra usage, default true. | settings.md:170 | ca/interactive-mode-anthropic-warning | - |
+| C407 | different | `warnings.anthropicExtraUsage` warns once that an Anthropic subscription login may use paid extra usage, default true. | settings.md:170 | ca/interactive-mode-anthropic-warning | nothing to warn about, as M90: Serum refuses the token of a Claude plan |
 
 ## Configuration
 
@@ -608,7 +608,7 @@ See [README.md](README.md) for how to read and update a row.
 | C473 | matched | `pi.changelogPath` points to another changelog inside the package, or `""` disables it. | packages.md:80 | ca/package-manager | Found as in pi (`resources/found_tests`), and shown as T301 |
 | C474 | matched | Installs a package's own dependencies for npm and git sources, without installing peer dependencies. | packages.md:100 | ca/package-manager | `resources/store_tests "packages are installed, updated and removed as in pi"`; npm, pnpm and Bun |
 | C475 | todo | Supplies pi-ai, pi-agent-core, pi-coding-agent, pi-tui and typebox to extensions at run time. | packages.md:100 | ca/extensions-discovery, ca/suite/regressions/11156-pi-ai-models-virtual-module | Relies on running TypeScript modules |
-| C476 | todo | Warns when a package lists host-provided packages in dependencies. | packages.md:100 | ca/resource-loader | - |
+| C476 | matched | Warns when a package lists host-provided packages in dependencies. | packages.md:100 | ca/resource-loader | serum/host_packages_tests "one that would install what serum brings is named" |
 | C477 | matched | A package entry in object form filters each resource type by list, `[]`, `!pattern`, `+path` and `-path`, only narrowing the manifest. | packages.md:118 | ca/package-manager | Found as in pi (`resources/found_tests`, and for themes `resources/themes_tests`) |
 | C478 | matched | A project entry replaces the same user package, or with `autoload: false` only adjusts it. | packages.md:147 | ca/package-manager | Found as in pi (`resources/found_tests`, and for themes `resources/themes_tests`) |
 | C479 | matched | Treats npm names, git URLs without ref and resolved local paths as identity, so SSH and HTTPS forms load once. | packages.md:147 | ca/package-manager, ca/package-manager-ssh | Found as in pi (`resources/found_tests`, and for themes `resources/themes_tests`) |
