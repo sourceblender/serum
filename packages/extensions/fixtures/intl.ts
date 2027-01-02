@@ -45,6 +45,7 @@ export default async function () {
 	for (const name of ["Collator", "NumberFormat", "DateTimeFormat", "PluralRules", "ListFormat", "RelativeTimeFormat", "Segmenter", "DurationFormat", "Locale"]) say(`null ${name}`, () => new (Intl as any)[name]("en", null), () => new (Intl as any)[name](null), () => typeof new (Intl as any)[name]("en", 5));
 	const FAR = [Date.UTC(2050, 0, 15, 12), Date.UTC(2050, 6, 15, 12), Date.UTC(2050, 3, 2, 15, 59), Date.UTC(2050, 3, 2, 16)];
 	for (const timeZone of ["Australia/Sydney", "Pacific/Auckland", "Europe/Berlin", "America/New_York"]) say(`far ${timeZone}`, ...FAR.map((time) => () => new Date(time).toLocaleString("en-US", { timeZone, timeZoneName: "long" })));
+	say("parts", () => new Intl.DateTimeFormat("en-US", { year: "numeric", day: "numeric", dayPeriod: "short", timeZone: "UTC" }).formatToParts(NOW), () => new Intl.DateTimeFormat("en-GB", { year: "numeric", day: "numeric", timeZoneName: "short", timeZone: "UTC" }).formatToParts(NOW));
 	say("about", () => new Intl.NumberFormat("en-US").formatRange(1.00001, 1.00002), () => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).formatRange(3.001, 3.002), () => new Intl.NumberFormat("en-US").formatRangeToParts(2.00001, 2.00002), () => new Intl.NumberFormat("en-US").formatRange(3, 5));
 	say("split", () => new Intl.Segmenter("en").resolvedOptions(), () => new Intl.Segmenter("en", { granularity: "page" } as any));
 }
