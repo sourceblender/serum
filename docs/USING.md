@@ -85,16 +85,23 @@ serum
 serum "find the failing test and fix it"
 ```
 
-Enter sends the prompt. Shift+Enter, Alt+Enter, Ctrl+J, or Enter after a trailing backslash adds a line. Some terminals, such as
+Enter sends the prompt. Shift+Enter, Ctrl+J, or Enter after a trailing backslash adds a line. Some terminals, such as
 xfce4-terminal and those of JetBrains, send the same for Shift+Enter as for Enter. Ctrl+J works there.
-The editor comes back after each answer. Esc or Ctrl+C cancels a running answer and
-keeps the conversation open. In the editor, Esc closes the view and Ctrl+C clears
-the draft. Press Ctrl+C twice within half a second to close.
+
+you can go on typing while an answer is being given. Enter then steers it: the model gets your message with its next request,
+after the tools it has called. Alt+Enter keeps the message until the answer is done. What waits stands above the prompt, and
+Alt+Up puts it back into the editor (Ctrl+Q and Alt+Q on Windows and WSL). Commands, such as `/model`, and `!commands` have to
+wait until the answer is done. What you send while extensions are still starting goes out once they have.
+
+Esc cancels a running answer, puts back what waits, and keeps the conversation open. So does Ctrl+C when the editor is empty.
+With no answer running, Esc closes the view. Ctrl+C clears the draft. Press it twice within half a second to close.
 
 | Key | What it does |
 |---|---|
 | `PgUp`, `PgDn` | scroll the conversation |
-| `Home`, `End` | jump to the start or end while an answer is running |
+| `Ctrl+Home`, `Ctrl+End` | jump to the start or end of the conversation |
+| `Alt+Enter` | send a message for when the answer is done, or the prompt when none is being given |
+| `Alt+Up` | put the messages that wait back into the editor |
 | `Ctrl+P`, `Ctrl+Shift+P` | cycle forward or back through available models |
 | `Shift+Tab` | cycle thinking levels supported by the current model |
 
@@ -713,7 +720,24 @@ pi.on("tool_call", async (event, ctx) => {
 
 `ctx.ui.select` gives you a list to pick from, `ctx.ui.input` a line to fill in, `ctx.ui.editor` several lines to
 edit, and `ctx.ui.notify` just says
-something. without the chat nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
+something. in `serum -p` nobody can answer: `ctx.hasUI` is false, and a question counts as not answered at once.
+
+`serum --mode rpc` passes it all on to the program that talks to it:
+
+```json
+{"type":"extension_ui_request","id":"5f0c…","method":"confirm","title":"Really?","message":"rm -r build","timeout":30000}
+```
+
+the answer has the same `id`, and `confirmed`, a `value`, or `"cancelled":true`:
+
+```json
+{"type":"extension_ui_response","id":"5f0c…","confirmed":true}
+```
+
+`select`, `confirm`, `input` and `editor` wait for one. `notify`, `setStatus`, `setWidget`, `setTitle` and `set_editor_text` don't.
+if you hang up, whoever still waits counts as not answered.
+
+extensions can hear that somebody is being waited for, to ring a bell say: `ui_prompt_start` and `ui_prompt_end`.
 
 the question shows which extension asked. use the arrow keys and Enter to choose; Esc or Ctrl+C cancels just that
 question. long text wraps; PgUp and PgDn let you read anything that does not fit. a Yes waits until you've reached the end of a long confirmation. your draft stays in the editor, and a second question waits its turn. a timed-out or withdrawn question
@@ -755,6 +779,21 @@ pi.registerCommand("review", {
 `ctx.ui.theme` has the colors of your chat, for text in statuses, widgets and what an extension draws:
 `ctx.ui.setStatus("build", ctx.ui.theme.fg("success", "green"))`. `ctx.ui.setTheme("light")` switches the chat to another theme and
 saves that, and `ctx.ui.getAllThemes()` lists them.
+
+what an extension adds to the conversation can look the way you like. a message or an entry has a renderer for its `customType`, and a
+tool has `renderCall` and `renderResult`. you get what there is to show, and give back a component of `@earendil-works/pi-tui`:
+
+```ts
+import { Text } from "@earendil-works/pi-tui";
+
+pi.registerEntryRenderer("build", (entry, { expanded }, theme) =>
+  new Text(theme.fg("success", `built in ${entry.data.seconds} s`) + (expanded ? `\n${entry.data.log}` : ""), 1, 0));
+pi.appendEntry("build", { seconds: 12, log: "no warnings" });
+```
+
+`expanded` is true while ctrl+o shows everything. without a renderer a message is shown in a box with its name, and an entry not at
+all. a tool can leave out either part, and serum draws that one. `pi.registerToolRenderer((name, next) => next() ?? mine)` is for tools
+of others that don't draw themselves. when a renderer fails, serum shows the message or the tool without it.
 
 an extension can also bring its own prompt, with vim keys for example: `ctx.ui.setEditorComponent((tui, theme, keys) => new MyEditor(tui,
 theme, keys))`, where `MyEditor` extends pi's `CustomEditor`. without an argument serum's own prompt is back.

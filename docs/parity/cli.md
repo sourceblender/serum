@@ -35,10 +35,10 @@ See [README.md](README.md) for how to read and update a row.
 | C15 | todo | Ctrl+T shows or hides thinking blocks. | usage.md:21 | - | - |
 | C16 | matched | The startup header lists loaded instructions and resources, compact by default and full when expanded or with --verbose. | usage.md:21 | ca/interactive-mode-status | As T297 |
 | C17 | matched | The editor border shows the current thinking level. | usage.md:21 | - | `prompt_border_tests.blood`. Paired Pi and Serum terminal cells on medium, high, shell mode and return to the prompt. |
-| C18 | todo | Enter while Pi works queues a steering message delivered after the current response and its tool calls. | usage.md:29 | ca/suite/agent-session-queue | - |
-| C19 | todo | Alt+Enter while Pi works queues a follow-up delivered after the current task finishes. | usage.md:29 | ca/suite/agent-session-queue | Windows Terminal reserves some Alt shortcuts |
-| C20 | todo | Alt+Up returns queued messages to the editor. | usage.md:29 | - | - |
-| C21 | todo | Escape stops the current task and puts queued messages back in the editor. | usage.md:29 | - | - |
+| C18 | matched | Enter while Pi works queues a steering message delivered after the current response and its tool calls. | usage.md:29 | ca/suite/agent-session-queue | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "steer, then follow". `serum/chat_queue_tests.blood` |
+| C19 | matched | Alt+Enter while Pi works queues a follow-up delivered after the current task finishes. | usage.md:29 | ca/suite/agent-session-queue | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "follow, then steer". `serum/chat_queue_tests.blood`. Windows Terminal reserves some Alt shortcuts |
+| C20 | matched | Alt+Up returns queued messages to the editor. | usage.md:29 | - | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "taken back and sent as one". `serum/chat_queue_tests.blood` |
+| C21 | matched | Escape stops the current task and puts queued messages back in the editor. | usage.md:29 | - | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "stopped with Esc". `serum/chat_queue_tests.blood` |
 | C22 | todo | Typing `/` searches available commands, including those added by prompt templates, skills and extensions. | usage.md:44 | - | - |
 | C23 | matched | `/model` or Ctrl+L opens the model selector. | usage.md:44, quickstart.md:56 | - | As T3 and T110: serum/model_selector_tests |
 | C24 | matched | `/thinking` picks a reasoning level and Shift+Tab cycles the supported ones. | usage.md:44 | - | As T4 and T114: serum/checked_picker_tests "thinking accepts a level by name, persists only on save and rejects unknown levels", serum/model_switch_tests |
@@ -52,7 +52,7 @@ See [README.md](README.md) for how to read and update a row.
 | C32 | matched | Ctrl+X or `/copy` copies the last assistant response. | usage.md:78 | ca/suite/regressions/12119-copy-after-abort-or-error, ca/interactive-tui | `reply_copy_tests`, as in T18 and T118 |
 | C33 | todo | `/hotkeys` lists the shortcuts active in the session. | usage.md:84 | - | - |
 | C34 | different | `/debug` writes the rendered terminal lines and session messages to pi-debug.log in the agent directory. | usage.md:90 | - | serum/debug_log_tests "the debug log has every row of the chat with its width, also those scrolled away, and the messages". Named serum-debug.log, only its owner can read it, and its rows are without colors (CLONE-MAP) |
-| C35 | todo | Prompts typed before startup finishes are kept and either queued or restored to the editor. | - | ca/interactive-mode-startup-input | - |
+| C35 | matched | Prompts typed before startup finishes are kept and either queued or restored to the editor. | - | ca/interactive-mode-startup-input | Pi 1.12.0 and Serum side by side, `parity/reconcile_queue.py`: "sent before startup is over". `serum/chat_queue_tests.blood` |
 
 ## Export and share
 
@@ -150,7 +150,7 @@ See [README.md](README.md) for how to read and update a row.
 | C115 | matched | Starting in a deleted working directory prints an actionable error and exits 1. | - | ca/deleted-cwd | As W135: `main "a deleted working folder is noticed, and another error isn't taken for one"`, and every command tried in one |
 | C116 | todo | Opening a session whose stored working directory is gone gives a controlled error, or in the UI a choice to fork or continue in the current directory. | - | ca/session-cwd, ca/interactive-mode-resume-missing-cwd | - |
 | C117 | matched | Leaving an interactive persisted session prints a `pi --session ...` resume command, quoted for the shell and including non-default session or agent directories. | - | ca/format-resume-command, ca/suite/regressions/5080-signal-shutdown-extension-cleanup | serum/terminal_resume "resume command: names the session by its ID, or by its file when that is elsewhere" |
-| C118 | todo | The resume command sent to the terminal repeats tool, resource, prompt, trust and model-scope flags as typed and leaves out secrets such as --api-key. | - | ca/args, ca/format-resume-command, ca/program-resume-reporter | OSC 7577; the printed exit hint does not repeat them |
+| C118 | matched | The resume command sent to the terminal repeats tool, resource, prompt, trust and model-scope flags as typed and leaves out secrets such as --api-key. | - | ca/args, ca/format-resume-command, ca/program-resume-reporter | serum/program_resume_tests "resume: flags for tools, resources and instructions are repeated as typed, and no others", "the command has the session and the flags, in the session's folder" |
 | C119 | matched | SIGTERM and SIGHUP run extension session_shutdown handlers and cleanup before exit in interactive and print modes, and a repeated signal exits at once. | - | ca/suite/regressions/5080-signal-shutdown-extension-cleanup, ca/suite/regressions/5724-sigterm-signal-exit, ca/print-mode | Side by side with Pi 1.12.0 in `parity/reconcile_rest.py`. In the chat, in print mode and with JSON. Serum is gone at once after the second signal |
 | C120 | todo | On Windows, SIGBREAK shuts down the terminal UI cleanly. | - | ca/suite/regressions/12133-sigbreak-shutdown | Windows only |
 | C121 | todo | Ctrl+Z suspends Pi and restores the UI on resume, and shows a status message on Windows instead. | - | ca/interactive-mode-suspend | Unix job control |
@@ -334,9 +334,9 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C247 | todo | RpcClient starts a Pi child process, matches responses, offers typed command methods and delivers events. | cli-integration.md:54, rpc.md:136 | ca/rpc, ca/rpc-client-clear-queue, ca/rpc-client-clone | TypeScript helper; needs a path to a runnable CLI |
-| C248 | todo | RpcClient.promptAndWait() subscribes before prompting, and waitForIdle() waits for an active run. | cli-integration.md:54, rpc.md:58 | ca/rpc | rpc.test.ts needs an Anthropic key |
-| C249 | todo | RpcClient rejects requests in flight when the child process exits. | - | ca/rpc-client-process-exit | - |
+| C247 | different | RpcClient starts a Pi child process, matches responses, offers typed command methods and delivers events. | cli-integration.md:54, rpc.md:136 | ca/rpc, ca/rpc-client-clear-queue, ca/rpc-client-clone | Serum is a program, not a TypeScript library. Any program can start `serum --mode rpc` itself (C245) |
+| C248 | different | RpcClient.promptAndWait() subscribes before prompting, and waitForIdle() waits for an active run. | cli-integration.md:54, rpc.md:58 | ca/rpc | Serum is a program, not a TypeScript library. Over RPC a client sends the prompt and reads until `agent_settled` (C245) |
+| C249 | different | RpcClient rejects requests in flight when the child process exits. | - | ca/rpc-client-process-exit | Serum is a program, not a TypeScript library. A client sees the process end |
 
 ## Rpc commands
 
@@ -388,44 +388,44 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C291 | todo | Dialog methods send extension_ui_request and wait for a response with the same ID. | rpc-extension-ui.md:27, rpc-extension-ui.md:172 | - | - |
-| C292 | todo | A dialog with a timeout resolves itself with a default value when it expires. | rpc-extension-ui.md:31 | - | - |
-| C293 | todo | `select` offers a list and expects a value. | rpc-extension-ui.md:31, rpc-extension-ui.md:176 | - | - |
-| C294 | todo | `confirm` asks yes or no and expects `confirmed`. | rpc-extension-ui.md:48, rpc-extension-ui.md:182 | - | - |
-| C295 | todo | `input` asks for one line of text with an optional placeholder. | rpc-extension-ui.md:65, rpc-extension-ui.md:176 | - | - |
-| C296 | todo | `editor` asks for multi-line text with optional prefill. | rpc-extension-ui.md:81, rpc-extension-ui.md:176 | - | - |
-| C297 | todo | A `cancelled: true` response dismisses any dialog, giving the extension undefined, or false for confirm. | rpc-extension-ui.md:188 | - | - |
-| C298 | todo | `notify` sends a message with type info (default), warning or error, expecting no response. | rpc-extension-ui.md:97 | - | - |
-| C299 | todo | `setStatus` sets or clears a keyed status text. | rpc-extension-ui.md:113 | - | - |
-| C300 | todo | `setWidget` sets or clears keyed text lines above (default) or below the editor. | rpc-extension-ui.md:129 | - | Component factories are ignored |
-| C301 | todo | `setTitle` sends a window title. | rpc-extension-ui.md:146 | - | - |
-| C302 | todo | `set_editor_text` sends text for the client's editor. | rpc-extension-ui.md:159 | - | - |
-| C303 | todo | Terminal-only UI methods are no-ops or return empty values in RPC mode, setTheme() returns an error, ctx.mode is `rpc` and ctx.hasUI is true. | rpc-extension-ui.md:12 | - | - |
+| C291 | matched | Dialog methods send extension_ui_request and wait for a response with the same ID. | rpc-extension-ui.md:27, rpc-extension-ui.md:172 | - | All twelve ways of an extension that asks, each with several answers, compared with pi 1.12.0. |
+| C292 | matched | A dialog with a timeout resolves itself with a default value when it expires. | rpc-extension-ui.md:31 | - | Compared with pi 1.12.0. |
+| C293 | matched | `select` offers a list and expects a value. | rpc-extension-ui.md:31, rpc-extension-ui.md:176 | - | Compared with pi 1.12.0. As there, a value that isn't on the list gets through. |
+| C294 | matched | `confirm` asks yes or no and expects `confirmed`. | rpc-extension-ui.md:48, rpc-extension-ui.md:182 | - | Compared with pi 1.12.0. |
+| C295 | matched | `input` asks for one line of text with an optional placeholder. | rpc-extension-ui.md:65, rpc-extension-ui.md:176 | - | Compared with pi 1.12.0. |
+| C296 | matched | `editor` asks for multi-line text with optional prefill. | rpc-extension-ui.md:81, rpc-extension-ui.md:176 | - | Compared with pi 1.12.0. |
+| C297 | matched | A `cancelled: true` response dismisses any dialog, giving the extension undefined, or false for confirm. | rpc-extension-ui.md:188 | - | Compared with pi 1.12.0. |
+| C298 | matched | `notify` sends a message with type info (default), warning or error, expecting no response. | rpc-extension-ui.md:97 | - | Compared with pi 1.12.0. |
+| C299 | matched | `setStatus` sets or clears a keyed status text. | rpc-extension-ui.md:113 | - | Compared with pi 1.12.0. |
+| C300 | matched | `setWidget` sets or clears keyed text lines above (default) or below the editor. | rpc-extension-ui.md:129 | - | Component factories are ignored. Compared with pi 1.12.0. |
+| C301 | matched | `setTitle` sends a window title. | rpc-extension-ui.md:146 | - | Compared with pi 1.12.0. |
+| C302 | matched | `set_editor_text` sends text for the client's editor. | rpc-extension-ui.md:159 | - | Compared with pi 1.12.0. |
+| C303 | matched | Terminal-only UI methods are no-ops or return empty values in RPC mode, setTheme() returns an error, ctx.mode is `rpc` and ctx.hasUI is true. | rpc-extension-ui.md:12 | - | Compared with pi 1.12.0. |
 
 ## Sdk
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C304 | todo | `createAgentSession()` returns a session using the working directory, discovered resources, stored settings and credentials. | sdk.md:26, sdk.md:96 | ca/sdk-session-manager, ca/sdk-skills | In-process TypeScript API; the whole area needs a porting decision |
-| C305 | todo | `session.prompt()` resolves after the run finishes, including automatic retries. | sdk.md:62 | ca/agent-session-retry, ca/suite/agent-session-retry-events | - |
-| C306 | todo | `session.prompt()` during a run rejects unless told to steer or follow up, also for two calls started together. | sdk.md:62 | ca/suite/agent-session-prompt, ca/agent-session-concurrent | - |
-| C307 | todo | `steer()` and `followUp()` return `queued` or `handled`. | sdk.md:62 | ca/agent-session-concurrent, ca/suite/agent-session-queue | - |
-| C308 | todo | `abort()` stops work and waits for idle, while `waitForIdle()` only waits. | sdk.md:62 | ca/suite/regressions/6363-agent-settled-event, ca/suite/agent-session-retry-events | - |
-| C309 | todo | `session.subscribe()` delivers events with full streaming snapshots and returns an unsubscribe function. | sdk.md:72, json.md:198 | ca/suite/agent-session-retry-events | - |
-| C310 | todo | Session state is readable through messages, model, thinkingLevel, systemPrompt, getActiveToolNames() and getLastAssistantText(). | sdk.md:26 | - | - |
-| C311 | todo | `session.dispose()` aborts active work, invalidates extension contexts and removes listeners. | sdk.md:26, sdk.md:36 | ca/suite/regressions/9124-runtime-dispose-tool-settlement, ca/suite/regressions/7193-event-bus-lifecycle | - |
-| C312 | todo | Sessions are saved by default under the agent directory, and SessionManager.inMemory() avoids files. | sdk.md:36 | ca/sdk-session-manager | - |
-| C313 | todo | `cwd` selects the workspace, falling back to that of a supplied session manager. | sdk.md:36 | ca/sdk-session-manager | - |
-| C314 | todo | AgentSessionRuntime replaces the session through newSession(), switchSession(), fork() and importFromJsonl(), and hosts must subscribe again afterwards. | sdk.md:36 | ca/suite/agent-session-runtime, ca/agent-session-runtime-events | - |
-| C315 | todo | `modelRuntime`, `model`, `thinkingLevel` and `scopedModels` override model access and selection. | sdk.md:96 | - | - |
-| C316 | todo | `settingsManager` accepts in-memory settings, which survive reload. | sdk.md:96 | ca/suite/regressions/3616-settings-inmemory-reload | - |
-| C317 | todo | `resourceLoader` replaces discovery of extensions, skills, templates, themes and context files. | sdk.md:96 | ca/sdk-skills, ca/resource-loader | - |
-| C318 | todo | `tools`, `noTools`, `excludeTools` and `customTools` control the active tools. | sdk.md:96 | ca/default-tools-setting, ca/suite/regressions/2835-tools-allowlist-filters-extension-tools, ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools, ca/suite/regressions/5109-exclude-tools | - |
-| C319 | todo | Inline extension factories can be named, hidden, or marked replaceable so another extension with the same tool, command or flag wins. | sdk.md:96 | ca/suite/regressions/6260-inline-extension-naming, ca/resource-loader | - |
-| C320 | todo | An inline extension with `builtin: true` becomes `builtin:<name>`, listed in pi config and disabled like other built-ins. | sdk.md:96 | ca/resource-loader | Loads after trust, so it cannot handle project_trust |
-| C321 | todo | SDK sessions omit codemode, tool_search and MCP until createCodemodeExtension(), createToolSearchExtension() and createMcpExtension() are added. | sdk.md:96 | - | MCP also needs session.bindExtensions() |
-| C322 | todo | SDK sessions identify themselves to providers with a detailed user agent and attribution headers. | - | ca/sdk-client-identity | - |
-| C323 | todo | Ships fourteen type-checked example programs covering models, prompts, skills, tools, extensions, credentials, settings, sessions and MCP. | sdk.md:120 | - | Example files only |
+| C304 | different | `createAgentSession()` returns a session using the working directory, discovered resources, stored settings and credentials. | sdk.md:26, sdk.md:96 | ca/sdk-session-manager, ca/sdk-skills | Serum is a program, not a TypeScript library. `serum --mode rpc` starts a session with the same folder, settings and logins |
+| C305 | different | `session.prompt()` resolves after the run finishes, including automatic retries. | sdk.md:62 | ca/agent-session-retry, ca/suite/agent-session-retry-events | Serum is a program, not a TypeScript library. Over RPC `agent_settled` comes after the retries (C193) |
+| C306 | different | `session.prompt()` during a run rejects unless told to steer or follow up, also for two calls started together. | sdk.md:62 | ca/suite/agent-session-prompt, ca/agent-session-concurrent | Serum is a program, not a TypeScript library. The rule itself holds over RPC (C251) |
+| C307 | different | `steer()` and `followUp()` return `queued` or `handled`. | sdk.md:62 | ca/agent-session-concurrent, ca/suite/agent-session-queue | Serum is a program, not a TypeScript library. Over RPC `steer` and `follow_up` answer the same words (C254, C255) |
+| C308 | different | `abort()` stops work and waits for idle, while `waitForIdle()` only waits. | sdk.md:62 | ca/suite/regressions/6363-agent-settled-event, ca/suite/agent-session-retry-events | Serum is a program, not a TypeScript library. Over RPC `abort` answers once the session is idle (C256) |
+| C309 | different | `session.subscribe()` delivers events with full streaming snapshots and returns an unsubscribe function. | sdk.md:72, json.md:198 | ca/suite/agent-session-retry-events | Serum is a program, not a TypeScript library. RPC and JSON mode give the events (C196) |
+| C310 | different | Session state is readable through messages, model, thinkingLevel, systemPrompt, getActiveToolNames() and getLastAssistantText(). | sdk.md:26 | - | Serum is a program, not a TypeScript library. Over RPC: `get_state`, `get_messages` (C259, C260) |
+| C311 | different | `session.dispose()` aborts active work, invalidates extension contexts and removes listeners. | sdk.md:26, sdk.md:36 | ca/suite/regressions/9124-runtime-dispose-tool-settlement, ca/suite/regressions/7193-event-bus-lifecycle | Serum is a program, not a TypeScript library. RPC shuts down when stdin closes (C242) |
+| C312 | different | Sessions are saved by default under the agent directory, and SessionManager.inMemory() avoids files. | sdk.md:36 | ca/sdk-session-manager | Serum is a program, not a TypeScript library. The program saves them too, and `--no-session` keeps one in memory (C81) |
+| C313 | different | `cwd` selects the workspace, falling back to that of a supplied session manager. | sdk.md:36 | ca/sdk-session-manager | Serum is a program, not a TypeScript library. The program works in the folder it was started in |
+| C314 | different | AgentSessionRuntime replaces the session through newSession(), switchSession(), fork() and importFromJsonl(), and hosts must subscribe again afterwards. | sdk.md:36 | ca/suite/agent-session-runtime, ca/agent-session-runtime-events | Serum is a program, not a TypeScript library. Over RPC `new_session` and its like replace the session (C246, C258) |
+| C315 | different | `modelRuntime`, `model`, `thinkingLevel` and `scopedModels` override model access and selection. | sdk.md:96 | - | Serum is a program, not a TypeScript library. The command line chooses the model, its level and key |
+| C316 | different | `settingsManager` accepts in-memory settings, which survive reload. | sdk.md:96 | ca/suite/regressions/3616-settings-inmemory-reload | Serum is a program, not a TypeScript library. The program reads its settings from files |
+| C317 | different | `resourceLoader` replaces discovery of extensions, skills, templates, themes and context files. | sdk.md:96 | ca/sdk-skills, ca/resource-loader | Serum is a program, not a TypeScript library. The command line adds and leaves out resources |
+| C318 | different | `tools`, `noTools`, `excludeTools` and `customTools` control the active tools. | sdk.md:96 | ca/default-tools-setting, ca/suite/regressions/2835-tools-allowlist-filters-extension-tools, ca/suite/regressions/3592-no-builtin-tools-keeps-extension-tools, ca/suite/regressions/5109-exclude-tools | Serum is a program, not a TypeScript library. `--tools`, `--exclude-tools` and `--no-tools` choose them (C83) |
+| C319 | different | Inline extension factories can be named, hidden, or marked replaceable so another extension with the same tool, command or flag wins. | sdk.md:96 | ca/suite/regressions/6260-inline-extension-naming, ca/resource-loader | Serum is a program, not a TypeScript library. Extensions come from files and packages |
+| C320 | different | An inline extension with `builtin: true` becomes `builtin:<name>`, listed in pi config and disabled like other built-ins. | sdk.md:96 | ca/resource-loader | Serum is a program, not a TypeScript library. Extensions come from files and packages. The built-in ones are C93 |
+| C321 | different | SDK sessions omit codemode, tool_search and MCP until createCodemodeExtension(), createToolSearchExtension() and createMcpExtension() are added. | sdk.md:96 | - | Serum is a program, not a TypeScript library. The program has all three, and `serum config` or `-e` switches them |
+| C322 | different | SDK sessions identify themselves to providers with a detailed user agent and attribution headers. | - | ca/sdk-client-identity | Serum is a program, not a TypeScript library. How the program names itself is M133 |
+| C323 | different | Ships fourteen type-checked example programs covering models, prompts, skills, tools, extensions, credentials, settings, sessions and MCP. | sdk.md:120 | - | Serum is a program, not a TypeScript library. They show that library. Example extensions are W276 |
 
 ## Settings
 
