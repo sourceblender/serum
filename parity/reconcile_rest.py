@@ -1,4 +1,11 @@
-"""Side by side: Pi and Serum in small scenarios, for rows of docs/parity that had no evidence yet."""
+"""Pi and Serum side by side in small scenarios, for rows of docs/parity that had no evidence of their own.
+
+    python3 parity/reconcile_rest.py --pi <path> --serum <path> --output <folder> [scenario ...]
+
+Each scenario starts both programs in a new folder with a model server of its own on 127.0.0.1, and writes what they did to
+<scenario>.pi.json and <scenario>.serum.json. Its name starts with the checklist row it is for. Those of the chat need tmux, and
+file search needs fd. Screens never agree word for word, so compare those by eye.
+"""
 
 import argparse, traceback
 import http.server, json, os, subprocess, tempfile, threading, time, re, signal
@@ -1807,7 +1814,17 @@ if __name__ == "__main__":
     SERUM = str(Path(a.serum).resolve())
     out = Path(a.output)
     out.mkdir(parents=True, exist_ok=True)
+
+    def plain(s):
+        """Without what differs in each run: times, IDs, and the program's own name."""
+        s = re.sub(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", "ID", s)
+        s = re.sub(r"20\d\d-\d\d-\d\dT[\d:.]+Z|\b1[78]\d{11}\b", "TIME", s)
+        s = re.sub(r'(\\?"(?:id|parentId)\\?": \\?")[0-9a-f]{8}', r"\1ID", s)
+        s = re.sub(r'(durationMs\\?": \\?"?)\d+|(Wall time )[\d.]+', r"\1\2N", s)
+        return re.sub(r"\b([Ss]erum|[Pp]i)\b", "APP", s)
+
     for f in SC + CH:
+        said = []
         if a.names and f.__name__ not in a.names:
             continue
         for k in ("pi", "serum"):
@@ -1819,5 +1836,6 @@ if __name__ == "__main__":
                 r"(/private)?(/var/folders/\S+?|/tmp)/tmp\w+", "ROOT", json.dumps(r, ensure_ascii=False, indent=1)
             )
             (out / f"{f.__name__}.{k}.json").write_text(s)
+            said.append(plain(s))
         subprocess.run(["tmux", "-L", "audit%d" % os.getpid(), "kill-server"], capture_output=True)
-        print(f.__name__, flush=True)
+        print(f.__name__, "same" if said[0] == said[1] else "look at both files", flush=True)
