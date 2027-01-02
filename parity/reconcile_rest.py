@@ -1933,6 +1933,117 @@ def c123_stdout(k):
 
 
 @sc
+def c123_stalled_terminal(k):
+    """Measure interactive exit timing and cursor-show output under three PTY read schedules."""
+    import errno, fcntl, pty, select, struct, termios
+
+    r = []
+    ways = {"Ctrl+D": ((), b"\x04"), "SIGTERM": ((), None), "picker, Esc": (("-r",), b"\x1b")}
+    schedules = {"continuous reads": 0, "0.5 s read pause": 0.5, "12 s read pause": 12}
+    for way, (args, key) in ways.items():
+        for name, delay in schedules.items():
+            answer = "C123 fixture response"
+            L = Lab(k, lambda b, i: text(answer + " word" * 400), settings={"quietStartup": True})
+            pid, here, reaped = 0, None, False
+            try:
+                if args:
+                    for i in range(3):
+                        if L.run("-p", f"saved {i}")[0] != 0:
+                            raise RuntimeError("Could not create a session for the picker")
+                pid, here = pty.fork()
+                if pid == 0:
+                    try:
+                        os.chdir(L.cwd)
+                        os.execve(L.bin, [L.bin, *(args or ("--model", "fx/m"))], L.env)
+                    finally:
+                        os._exit(127)
+
+                def size(rows, cols):
+                    fcntl.ioctl(here, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+                def read(seconds):
+                    chunks = bytearray()
+                    deadline = time.monotonic() + seconds
+                    while (remaining := deadline - time.monotonic()) > 0:
+                        if not select.select([here], [], [], remaining)[0]:
+                            break
+                        try:
+                            chunk = os.read(here, 65536)
+                        except OSError as exc:
+                            if exc.errno != errno.EIO:  # The PTY slave closed.
+                                raise
+                            break
+                        if not chunk:
+                            break
+                        chunks.extend(chunk)
+                    return chunks
+
+                size(50, 160)
+                ready = read(5)
+                if args:
+                    if b"saved 0" not in ready:
+                        raise RuntimeError("Session picker did not display the saved sessions")
+                else:
+                    os.write(here, b"go\r")
+                    if answer.encode() not in read(3):
+                        raise RuntimeError("Chat did not display the fixture response")
+
+                # Request redraws while reads are paused to put pressure on the PTY.
+                for at in range(60 if delay else 0):
+                    size(50 + at % 2, 160 - at % 7)
+                    time.sleep(0.05)
+
+                tail = bytearray()
+                first_read = None
+                started = time.monotonic()
+                if key is None:
+                    os.kill(pid, signal.SIGTERM)
+                else:
+                    os.write(here, key)
+
+                while True:
+                    # Observe exit before starting or resuming reads.
+                    done, status = os.waitpid(pid, os.WNOHANG)
+                    elapsed = time.monotonic() - started
+                    if done:
+                        reaped = True
+                        outcome = "exited before reads" if first_read is None else "exited after reads started"
+                        exit_code = os.waitstatus_to_exitcode(status)
+                        tail.extend(read(0.5))
+                        break
+                    if elapsed >= 24:
+                        outcome = "timed out and killed"
+                        exit_code = None
+                        break
+                    if elapsed >= delay:
+                        if first_read is None:
+                            first_read = round(elapsed, 2)
+                        tail.extend(read(0.05))
+                    else:
+                        time.sleep(min(0.02, delay - elapsed))
+
+                r.append(
+                    {
+                        "way": way,
+                        "terminal": name,
+                        "outcome": outcome,
+                        "observed after seconds": round(elapsed, 2),
+                        "first read after seconds": first_read,
+                        "exit code": exit_code,
+                        "cursor-show sequence observed": b"\x1b[?25h" in tail,
+                    }
+                )
+            finally:
+                if pid and not reaped:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                if here is not None:
+                    os.close(here)
+                L.close()
+    return r
+
+
+@sc
 def c140_unsaved_output(k):
     L = Lab(k, lambda b, i: ok_or(b, i, ("bash", {"command": "seq 1 30000"})))
     L.run("-p", "hi", env={"TMPDIR": str(L.agent / "models.json")})
