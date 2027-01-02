@@ -1,0 +1,197 @@
+/// The requests that extensions make with `fetch`. What JavaScript sees of them is in `packages/extensions/web.blood`.
+///
+/// They go out like Serum's own: by the user's proxy, and with the same checks of certificates. As with the address of a
+/// provider, an extension that names an address means it, also over `http://` and on its own network (pi asks nobody either).
+namespace serum
+
+/// How long Node waits for an answer to begin, and for the next part of it.
+const WEB_PATIENCE_MS: u64 = 300_000
+
+/// So many bytes of an answer may wait for the extension to read them. All extensions share one VM and its memory.
+const WEB_AHEAD: u64 = 4 * 1024 * 1024
+
+/// What is known of a request under way.
+struct WebJob {
+    vm: serum.extensions.Vm,
+    id: u64,
+    /// How much of the answer was read.
+    taken: u64 = 0,
+    is_unwanted: bool = false,
+}
+
+/// Sends the requests of extensions, each in its own time, until `end_web`. Those still under way end then.
+fn send_for_extensions() needs { http.HostLookup, http.Tls, serum.extensions.Engine, serum.proxy.Proxies, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let asked: std.sync.Channel<serum.extensions.WebAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asked)
+    let jobs: std.sync.Shared<std.sync.Mutex<Vec<WebJob>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move jobs)
+    let all_over = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move all_over)
+    let over = all_over.token()
+    scope {
+        let handles = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while serum.extensions.Engine.web_ask() is .Some(ask) {
+            match ask.what {
+                .Send { .. } => {
+                    jobs.with_mutex { mut all => all.push(WebJob { vm: ask.vm, id: ask.id }) }
+                    let _ = asked.try_send(ask.clone())
+                    handles.push_linear(fork {
+                        if asked.try_recv() is .Ok(one) { send_until(one, jobs, over) }
+                    })
+                }
+                .Took { bytes } => jobs.with_mutex { mut all => if job_of(all, ask) is .Some(at) { all[at].taken = bytes } },
+                .Stop => jobs.with_mutex { mut all => if job_of(all, ask) is .Some(at) { all[at].is_unwanted = true } },
+            }
+        }
+        all_over.cancel()
+        handles.drain_with { move handle => handle.join_ok() }
+    }
+}
+
+fn job_of(jobs: Vec<WebJob>, ask: serum.extensions.WebAsk) -> Option<u64> { jobs.find_index { job => job.vm == ask.vm && job.id == ask.id } }
+
+/// Sends one request, unless it's stopped: when nobody wants it any more, or when it's all `over`.
+fn send_until(ask: serum.extensions.WebAsk, jobs: std.sync.Shared<std.sync.Mutex<Vec<WebJob>>>, over: std.tasks.CancelToken) needs { http.HostLookup, http.Tls, serum.extensions.Engine, serum.proxy.Proxies, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let (own, answered) = (std.tasks.CancelSource.new(), std.tasks.CancelSource.new())
+    defer std.tasks.CancelSource.close(move own)
+    defer std.tasks.CancelSource.close(move answered)
+    let done = answered.token()
+    scope {
+        let watching = fork {
+            while !done.is_cancelled() {
+                if over.is_cancelled() || jobs.with_mutex({ all => if job_of(all, ask) is .Some(at) { all[at].is_unwanted } else { false } }) {
+                    own.cancel()
+                    break
+                }
+                let _ = done.wait_timeout(ASKED_LOOK_NS.to_u64())
+            }
+        }
+        send_one(ask, jobs, own.token())
+        answered.cancel()
+        watching.join_ok()
+    }
+    jobs.with_mutex { mut all => all.retain { job => job.vm != ask.vm || job.id != ask.id } }
+}
+
+/// Sends one request, and hands over what comes as it comes.
+fn send_one(ask: serum.extensions.WebAsk, jobs: std.sync.Shared<std.sync.Mutex<Vec<WebJob>>>, stop: std.tasks.CancelToken) needs { http.HostLookup, http.Tls, serum.extensions.Engine, serum.proxy.Proxies, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let .Send { request: asked } = ask.what else { return }
+    let (vm, id) = (ask.vm, ask.id)
+    let last = try {
+        let .Some(method) = web_method(saved_text(asked, "method")) else {
+            tell_web(vm, id, web_failure("Serum can't send the method ${saved_text(asked, "method")}", ""))
+            return
+        }
+        let request = http.ClientRequest.new(method, saved_text(asked, "url"))
+        for pair in saved_items(asked, "headers") {
+            if pair is .List { items } { request.headers.append_bytes(items[0].as_str() ?? "", latin_bytes(items[1].as_str() ?? "").view_of())? }
+        }
+        if serum.ai.field_text(asked, "body") is .Some(body) { request = request.with_bytes_body(std.enc.base64_decode_vec(std.bytes.of_str(body), std.enc.Base64.Standard)?) }
+        request = request.with_timeout(http.ClientTimeout { headers_ms: WEB_PATIENCE_MS, idle_ms: WEB_PATIENCE_MS, ..http.ClientTimeout.streaming() })
+        let stream = serum.proxy.open(request, http.StreamConfig { allow_http: true, allow_private_ips: true }, .Some(stop))?
+        defer http.HttpStream.close(move stream)
+        let headers = stream.headers().entries().to_vec().map { one => "[${json_string(one.name)},${json_string(latin_text(one.value))}]" }
+        tell_web(vm, id, "{\"partial\":{\"head\":{\"status\":${stream.status()},\"statusText\":${json_string(web_reason(stream.status()))},\"headers\":[${std.text.join(headers, ",")}]}}}")
+        let sent: u64 = 0
+        while stream.next_chunk_with_cancel(stop)? is .Some(part) {
+            sent += part.len()
+            tell_web(vm, id, "{\"partial\":{\"data\":${json_string(serum.tools.base64(part))}}}")
+            while !stop.is_cancelled() && sent > WEB_AHEAD + jobs.with_mutex({ all => if job_of(all, ask) is .Some(at) { all[at].taken } else { 0 } }) {
+                let _ = stop.wait_timeout(ASKED_LOOK_NS.to_u64())
+            }
+        }
+        "{\"end\":true}"
+    } catch {
+        std.Malformed { .. } => web_failure("Its body can't be read", ""),
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => web_failure("invalid header", "UND_ERR_INVALID_ARG"),
+        err => web_failure(http.ClientError.describe(err), web_code(err)),
+    }
+    tell_web(vm, id, last)
+}
+
+fn tell_web(vm: serum.extensions.Vm, id: u64, json: str) needs { serum.extensions.Engine } { serum.extensions.Engine.reply(vm, id, json) }
+
+fn web_failure(why: str, code: str) -> str { "{\"why\":${json_string(why)}${if code.is_empty() { "" } else { ",\"code\":${json_string(code)}" }}}" }
+
+/// Node's name for what went wrong.
+fn web_code(err: http.ClientError) -> str {
+    match err {
+        http.ClientError.Request { kind, .. } => match kind {
+            http.RequestError.Connect { detail } => if std.text.lower(detail).contains("refused") { "ECONNREFUSED" } else { "UND_ERR_CONNECT" },
+            http.RequestError.Dns { .. } => "ENOTFOUND",
+            http.RequestError.Timeout { phase } => match phase {
+                http.TimeoutPhase.Connect => "UND_ERR_CONNECT_TIMEOUT",
+                http.TimeoutPhase.Header => "UND_ERR_HEADERS_TIMEOUT",
+                _ => "UND_ERR_BODY_TIMEOUT",
+            },
+            http.RequestError.Transport { .. } | http.RequestError.BodyRead { .. } => "UND_ERR_SOCKET",
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+fn web_method(name: str) -> Option<http.Method> {
+    for one in [http.Method.Get, http.Method.Head, http.Method.Post, http.Method.Put, http.Method.Delete, http.Method.Patch, http.Method.Options, http.Method.Query] {
+        if http.method_name(one) == name { return .Some(one) }
+    }
+    .None
+}
+
+/// A header's value as JavaScript has it: each byte is a character.
+fn latin_text(bytes: Vec<u8>) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in bytes {
+        if byte < 0x80 { out.push_byte(byte) } else {
+            out.push_byte(0xC0 + byte / 64)
+            out.push_byte(0x80 + byte % 64)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// And back. `Headers` lets no other character through.
+fn latin_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for char in text.chars() {
+        let code: u32 = char
+        out.push((code % 256).to_u8())
+    }
+    out
+}
+
+/// The usual words for a status. The server may have said others, and HTTP/2 has none.
+fn web_reason(status: u16) -> str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        402 => "Payment Required",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        410 => "Gone",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
+    }
+}
