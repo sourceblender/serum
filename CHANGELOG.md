@@ -23,9 +23,10 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Rebind `app.interrupt` in `keybindings.json` to stop a reply or a running `!` command. The chat shows the
   chosen shortcut while it works.
 - Claude works without a key on a server that has an identity, by workload identity federation.
-- Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
-  tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
-  second Escape and what `/tree` shows.
+- Serum warns about an extension package that lists Pi's own packages or TypeBox under `dependencies`, since Serum brings those.
+- Seventeen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, empty rows
+  in the regular mode, progress in the tab, how waiting messages go out, the time limit for silent providers, hiding what the
+  model thinks, what shows at the start, trust in new projects, the second Escape and what `/tree` shows.
 - `/hotkeys` in the chat lists the keyboard shortcuts, with your own keys and those of your extensions.
 - The menu after `/` says what each command does, what to type after it, and who brought it. `/thinking` completes its levels, and
   extensions suggest arguments for their commands with `getArgumentCompletions`.
@@ -42,6 +43,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   screen. You scroll, select and search with what your terminal has. "TUI mode" in `/settings` changes it while the chat is open.
 - Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
   Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
+- `!commands` run while an answer is being given. You see what they print below the answer, and Esc stops one that outlasts it.
 - `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you
   send during a summary goes out after it. It used to stay in the queue until you sent something else.
 - With `--mode rpc`, prompts are refused while a branch is summed up, as during `/compact`, and other requests are answered
@@ -50,14 +52,21 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   commands, so the tools work over SSH or in a container. Pi's `ssh.ts` example runs as it is. A `spawnHook` changes the command,
   folder or environment of `bash`.
 - Extensions can start programs with `spawn`, `exec` and `execFile` from `node:child_process`.
+- Extensions can have several files, import JSON, and use packages from npm that are installed next to them. They also get `URL`,
+  `node:readline`, `fs.watch`, `createReadStream`, `process.stdout`, `parseFrontmatter` and the command line in `process.argv`.
 
 ### Fixed
 
+- Ctrl+C twice closes the chat also while Serum answers. The first one stops the answer, and it didn't count as one of the two.
+- `--extension` and `packages` in the settings take a folder that only has an `index.ts` or a `main` in its `package.json`.
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.
 - `stream()` and `complete()` that an extension imports use the provider's key from the environment, and send the thinking level
   as it was asked for. Without a key nothing is sent to servers that speak OpenAI's chat completions either.
+- Ctrl+D at a question of `serum auth login` cancels the login. It used to count as an empty answer, and the choice for Amazon
+  Bedrock asked again.
 - Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
+- A tool no longer shows its old output after the conversation is drawn anew, as after `/tree`.
 - After `/login` with LiteLLM its models are in `/model` right away, without starting Serum again. A wrong key or address is said at the login.
 
 ## [0.2.0] - 2027-01-02

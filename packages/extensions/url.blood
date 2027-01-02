@@ -1,0 +1,286 @@
+/// `URL` and `URLSearchParams` for extensions, after the URL standard (https://url.spec.whatwg.org). Compared with Node 24 in
+/// `own_files_tests.blood`. A host outside of ASCII is only put in lower case and composed (NFC), not mapped by the tables of UTS #46.
+namespace serum.extensions
+
+const URLS: str = r##"(() => {
+	"use strict";
+	const PORTS = { "http:": "80", "https:": "443", "ws:": "80", "wss:": "443", "ftp:": "21", "file:": "" };
+	const invalid = (input, base) => Object.assign(new TypeError("Invalid URL"), { code: "ERR_INVALID_URL", input, ...(base !== undefined && { base }) });
+	// Each byte outside of printable ASCII, and the characters of `set`, as %XX.
+	const escaped = (text, set) => {
+		let out = "";
+		for (const one of text.toWellFormed()) {
+			const code = one.codePointAt(0);
+			if (code > 0x1f && code < 0x7f && !set.includes(one)) out += one;
+			else if (code < 0x80) out += `%${code.toString(16).toUpperCase().padStart(2, "0")}`;
+			else out += encodeURIComponent(one);
+		}
+		return out;
+	};
+	const FRAGMENT = ' "<>`', QUERY = ' "#<>', PATH = ' "#<>?^`{}', USER = `${PATH}/:;=@[\\]|`;
+	const unescaped = (text) => {
+		if (!text.includes("%")) return text;
+		const bytes = [];
+		for (let i = 0; i < text.length; i++) {
+			const hex = text[i] === "%" && /^[0-9a-f]{2}$/i.test(text.slice(i + 1, i + 3)) ? text.slice(i + 1, i + 3) : undefined;
+			if (hex) { bytes.push(parseInt(hex, 16)); i += 2; continue; }
+			const one = String.fromCodePoint(text.codePointAt(i));
+			i += one.length - 1;
+			bytes.push(...Buffer.from(one));
+		}
+		return Buffer.from(bytes).toString("utf8");
+	};
+	const formEscaped = (text) => escaped(text, " !\"#$%&'()+,/:;<=>?@[\\]^`{|}~").replaceAll("%20", "+");
+
+	class URLSearchParams {
+		#all = [];
+		#changed;
+		constructor(init = "", changed) {
+			this.#changed = changed;
+			if (init === null) init = "null";
+			if (typeof init === "object" || typeof init === "function") {
+				if (typeof init[Symbol.iterator] === "function") {
+					for (const pair of init) {
+						const two = [...pair];
+						if (two.length !== 2) throw Object.assign(new TypeError("Each query pair must be an iterable [name, value] tuple"), { code: "ERR_INVALID_TUPLE" });
+						this.#all.push([String(two[0]), String(two[1])]);
+					}
+				} else for (const name of Object.keys(init)) this.#all.push([name, String(init[name])]);
+			} else this.#read(String(init));
+		}
+		#read(text) {
+			this.#all = text.replace(/^\?/, "").split("&").filter(Boolean).map((part) => {
+				const at = part.indexOf("="), [name, value] = at < 0 ? [part, ""] : [part.slice(0, at), part.slice(at + 1)];
+				return [unescaped(name.replaceAll("+", " ")), unescaped(value.replaceAll("+", " "))];
+			});
+		}
+		#tell() { this.#changed?.(this.toString()); }
+		static again(params, text) { params.#read(text); }
+		get size() { return this.#all.length; }
+		append(name, value) { this.#all.push([String(name), String(value)]); this.#tell(); }
+		delete(name, value) { this.#all = this.#all.filter((one) => one[0] !== String(name) || (value !== undefined && one[1] !== String(value))); this.#tell(); }
+		get(name) { return this.#all.find((one) => one[0] === String(name))?.[1] ?? null; }
+		getAll(name) { return this.#all.filter((one) => one[0] === String(name)).map((one) => one[1]); }
+		has(name, value) { return this.#all.some((one) => one[0] === String(name) && (value === undefined || one[1] === String(value))); }
+		set(name, value) {
+			const at = this.#all.findIndex((one) => one[0] === String(name));
+			if (at < 0) return this.append(name, value);
+			this.#all[at][1] = String(value);
+			this.#all = this.#all.filter((one, i) => i <= at || one[0] !== String(name));
+			this.#tell();
+		}
+		sort() { this.#all.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)); this.#tell(); }
+		forEach(run, self) { for (const [name, value] of this.#all) run.call(self, value, name, this); }
+		*entries() { for (const one of this.#all) yield [...one]; }
+		*keys() { for (const one of this.#all) yield one[0]; }
+		*values() { for (const one of this.#all) yield one[1]; }
+		[Symbol.iterator]() { return this.entries(); }
+		toString() { return this.#all.map(([name, value]) => `${formEscaped(name)}=${formEscaped(value)}`).join("&"); }
+		get [Symbol.toStringTag]() { return "URLSearchParams"; }
+	}
+	const { again } = URLSearchParams;
+	delete URLSearchParams.again;
+
+	// The numbers of an IPv4 address, which may be fewer than four, or in hexadecimal.
+	const ipv4 = (host) => {
+		const parts = host.replace(/\.$/, "").split(".");
+		if (!/^(?:\d+|0x[0-9a-f]*)$/i.test(parts.at(-1))) return;
+		if (parts.length > 4) throw new Error("host");
+		const numbers = parts.map((part) => {
+			if (!/^(?:0x[0-9a-f]*|0[0-7]*|[1-9]\d*)$/i.test(part)) throw new Error("host");
+			return /^0x/i.test(part) ? parseInt(part.slice(2) || "0", 16) : part.length > 1 && part[0] === "0" ? parseInt(part, 8) : Number(part);
+		});
+		const last = numbers.pop();
+		if (numbers.some((one) => one > 255) || last >= 256 ** (4 - numbers.length)) throw new Error("host");
+		let all = last;
+		numbers.forEach((one, i) => { all += one * 256 ** (3 - i); });
+		return [3, 2, 1, 0].map((i) => Math.floor(all / 256 ** i) % 256).join(".");
+	};
+	const ipv6 = (text) => {
+		const four = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(text);
+		if (four) {
+			const bytes = four[2].split(".").map(Number);
+			if (bytes.some((one) => one > 255) || /(?:^|\.)0\d/.test(four[2])) throw new Error("host");
+			text = `${four[1]}${(bytes[0] * 256 + bytes[1]).toString(16)}:${(bytes[2] * 256 + bytes[3]).toString(16)}`;
+		}
+		const halves = text.split("::"), parts = halves.map((half) => (half ? half.split(":") : []));
+		const count = parts.reduce((sum, half) => sum + half.length, 0);
+		if (halves.length > 2 || parts.flat().some((one) => !/^[0-9a-f]{1,4}$/i.test(one)) || (halves.length === 2 ? count > 7 : count !== 8)) throw new Error("host");
+		const all = (halves.length === 2 ? [...parts[0], ...Array(8 - count).fill("0"), ...parts[1]] : parts[0]).map((one) => parseInt(one, 16));
+		// The longest run of zeros is left out.
+		let best = { at: -1, length: 1 };
+		for (let at = 0; at < 8; at++) { let length = 0; while (at + length < 8 && all[at + length] === 0) length++; if (length > best.length) best = { at, length }; }
+		const shown = (list) => list.map((one) => one.toString(16)).join(":");
+		return `[${best.at < 0 ? shown(all) : `${shown(all.slice(0, best.at))}::${shown(all.slice(best.at + best.length))}`}]`;
+	};
+	// A part of a host outside of ASCII, as RFC 3492 writes it.
+	const puny = (part) => {
+		const all = [...part].map((one) => one.codePointAt(0)), plain = all.filter((code) => code < 128);
+		if (plain.length === all.length) return part;
+		const digit = (n) => String.fromCharCode(n < 26 ? n + 97 : n + 22);
+		let out = plain.length ? `${String.fromCharCode(...plain)}-` : "", n = 128, delta = 0, bias = 72, done = plain.length;
+		while (done < all.length) {
+			const next = Math.min(...all.filter((code) => code >= n));
+			delta += (next - n) * (done + 1);
+			n = next;
+			for (const code of all) {
+				if (code < n) delta++;
+				if (code !== n) continue;
+				let q = delta;
+				for (let k = 36; ; k += 36) {
+					const t = Math.min(26, Math.max(1, k - bias));
+					if (q < t) break;
+					out += digit(t + ((q - t) % (36 - t)));
+					q = Math.floor((q - t) / (36 - t));
+				}
+				out += digit(q);
+				delta = Math.floor(delta / (done === plain.length ? 700 : 2));
+				delta += Math.floor(delta / (done + 1));
+				let k = 0;
+				while (delta > 455) { delta = Math.floor(delta / 35); k += 36; }
+				bias = k + Math.floor((36 * delta) / (delta + 38));
+				delta = 0;
+				done++;
+			}
+			delta++;
+			n++;
+		}
+		return `xn--${out}`;
+	};
+	const hostOf = (text, isSpecial) => {
+		if (text.startsWith("[")) { if (!text.endsWith("]")) throw new Error("host"); return ipv6(text.slice(1, -1)); }
+		if (!isSpecial) { if (/[\0\t\n\r #/:<>?@[\\\]^|]/.test(text)) throw new Error("host"); return escaped(text, ""); }
+		const host = unescaped(text).toLowerCase().normalize("NFC").split(/[.\u3002\uff0e\uff61]/).map(puny).join(".");
+		if (!host || /[^\x21-\x7e]|[ #%/:<>?@[\\\]^`{|}]/.test(host)) throw new Error("host");
+		return ipv4(host) ?? host;
+	};
+	const portOf = (text, scheme) => {
+		if (!/^\d*$/.test(text) || Number(text) > 65535) throw new Error("port");
+		return text === "" || String(Number(text)) === PORTS[scheme] ? "" : String(Number(text));
+	};
+	// `path` from the folder that `folder` is, without `.` and `..`.
+	const walked = (path, folder, isSpecial) => {
+		const parts = (isSpecial ? path.replaceAll("\\", "/") : path).split("/"), out = [...folder];
+		parts.forEach((part, i) => {
+			const isLast = i === parts.length - 1, plain = part.replace(/%2e/gi, ".");
+			if (plain === "..") { out.pop(); if (isLast) out.push(""); }
+			else if (plain === ".") { if (isLast) out.push(""); }
+			else out.push(escaped(part, PATH));
+		});
+		return out;
+	};
+	const parse = (input, base) => {
+		let rest = input.replace(/^[\0-\x20]+|[\0-\x20]+$/g, "").replace(/[\t\n\r]/g, "");
+		const url = { scheme: "", user: "", password: "", host: null, port: "", path: [], opaque: undefined, query: null, hash: null };
+		const cut = (sign) => { const at = rest.indexOf(sign); if (at < 0) return null; const found = rest.slice(at + 1); rest = rest.slice(0, at); return found; };
+		const hash = cut("#"), query = cut("?");
+		url.hash = hash === null ? null : escaped(hash, FRAGMENT);
+		const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(rest)?.[1].toLowerCase();
+		const isSame = scheme && base && `${scheme}:` === base.scheme && `${scheme}:` in PORTS && !/^[^:]*:[/\\]{2}/.test(rest);
+		if (scheme) rest = rest.slice(scheme.length + 1);
+		if (!scheme || isSame) {
+			if (!base) throw new Error("base");
+			if (base.opaque !== undefined && (rest || query !== null || hash === null)) throw new Error("base");
+			url.scheme = base.scheme;
+		} else url.scheme = `${scheme}:`;
+		const isSpecial = url.scheme in PORTS, isFile = url.scheme === "file:", isOwn = scheme && !isSame;
+		const ask = (text) => (text === null ? null : escaped(text, isSpecial ? `${QUERY}'` : QUERY));
+		url.query = ask(query);
+		const slashes = isSpecial ? /^[/\\]+/ : /^\/\//, starts = isSpecial ? /^[/\\]{2}/ : /^\/\//;
+		if (isOwn ? (isSpecial && !isFile) || starts.test(rest) : starts.test(rest)) {
+			rest = isFile ? rest.slice(2) : rest.replace(slashes, "");
+			const end = rest.search(isSpecial ? /[/\\]/ : /\//), place = end < 0 ? rest : rest.slice(0, end);
+			rest = end < 0 ? "" : rest.slice(end);
+			const at = place.lastIndexOf("@"), who = at < 0 ? undefined : place.slice(0, at), where = place.slice(at + 1);
+			if (isFile) {
+				if (/[:@]/.test(place)) throw new Error("host");
+				url.host = place ? hostOf(place, true) : "";
+				if (url.host === "localhost") url.host = "";
+			} else {
+				const [, name, , port] = /^(\[[^\]]*\]|[^:]*)(:(.*))?$/.exec(where) ?? [];
+				if (name === undefined || (!name && (isSpecial || who !== undefined || port !== undefined))) throw new Error("host");
+				url.host = name ? hostOf(name, isSpecial) : "";
+				url.port = portOf(port ?? "", url.scheme);
+				if (who !== undefined) {
+					const colon = who.indexOf(":");
+					url.user = escaped(colon < 0 ? who : who.slice(0, colon), USER);
+					url.password = colon < 0 ? "" : escaped(who.slice(colon + 1), USER);
+				}
+			}
+			url.path = rest ? walked(rest.slice(1), [], isSpecial) : isSpecial ? [""] : [];
+			return url;
+		}
+		if (isOwn) {
+			if (isFile) url.host = "";
+			if (isFile || rest.startsWith("/")) url.path = walked(rest.replace(isSpecial ? /^[/\\]/ : /^\//, ""), [], isSpecial);
+			else url.opaque = escaped(rest, "");
+			return url;
+		}
+		for (const key of ["user", "password", "host", "port", "opaque"]) url[key] = base[key];
+		if (/^\//.test(rest) || (isSpecial && rest.startsWith("\\"))) url.path = walked(rest.slice(1), [], isSpecial);
+		else if (rest) url.path = walked(rest, base.path.slice(0, -1), isSpecial);
+		else { url.path = [...base.path]; if (query === null) url.query = base.query; }
+		return url;
+	};
+
+	class URL {
+		#at;
+		#params;
+		constructor(input, base) {
+			if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: "ERR_MISSING_ARGS" });
+			input = `${input}`;
+			if (base !== undefined) base = `${base}`;
+			try { this.#at = parse(input, base === undefined ? undefined : parse(base)); } catch { throw invalid(input, base); }
+		}
+		static canParse(input, base) { try { new URL(input, base); return true; } catch { return false; } }
+		static parse(input, base) { try { return new URL(input, base); } catch { return null; } }
+		get href() {
+			const { scheme, user, password, host, hash } = this.#at, who = user || password ? `${user}${password ? `:${password}` : ""}@` : "";
+			return `${scheme}${host === null ? (this.#at.path.length > 1 && this.#at.path[0] === "" && this.#at.opaque === undefined ? "/." : "") : `//${who}${this.host}`}${this.pathname}${this.#at.query === null ? "" : `?${this.#at.query}`}${hash === null ? "" : `#${hash}`}`;
+		}
+		set href(value) { this.#at = new URL(value).#at; if (this.#params) again(this.#params, this.#at.query ?? ""); }
+		get origin() { return this.#at.scheme in PORTS && this.#at.scheme !== "file:" ? `${this.#at.scheme}//${this.host}` : "null"; }
+		get protocol() { return this.#at.scheme; }
+		set protocol(value) {
+			const scheme = /^([a-z][a-z0-9+.-]*)(?::|$)/i.exec(value)?.[1].toLowerCase();
+			if (!scheme || (`${scheme}:` in PORTS) !== (this.#at.scheme in PORTS) || (scheme === "file" && (this.#at.user || this.#at.password || this.#at.port)) || (this.#at.scheme === "file:" && !this.#at.host)) return;
+			this.#at.scheme = `${scheme}:`;
+			if (this.#at.port === PORTS[this.#at.scheme]) this.#at.port = "";
+		}
+		get username() { return this.#at.user; }
+		set username(value) { if (this.#at.host && this.#at.scheme !== "file:") this.#at.user = escaped(`${value}`, USER); }
+		get password() { return this.#at.password; }
+		set password(value) { if (this.#at.host && this.#at.scheme !== "file:") this.#at.password = escaped(`${value}`, USER); }
+		get host() { return `${this.#at.host ?? ""}${this.#at.port === "" ? "" : `:${this.#at.port}`}`; }
+		set host(value) {
+			if (this.#at.opaque !== undefined) return;
+			const [, name, colon, port] = /^(\[[^\]]*\]|[^:/?#\\]*)(:(\d*))?/.exec(value) ?? [];
+			if (name === undefined || (!name && (this.#at.scheme in PORTS || port)) || (colon && this.#at.scheme === "file:")) return;
+			try { this.#at.host = hostOf(name, this.#at.scheme in PORTS); if (port) this.#at.port = portOf(port, this.#at.scheme); } catch {}
+		}
+		get hostname() { return this.#at.host ?? ""; }
+		set hostname(value) { if (!/^(?:\[[^\]]*\]|[^:]*)$/.test(value)) return; const { port } = this.#at; this.host = value; this.#at.port = port; }
+		get port() { return this.#at.port; }
+		set port(value) {
+			if (!this.#at.host || this.#at.scheme === "file:") return;
+			const digits = /^\d*/.exec(`${value}`)[0];
+			if (digits || `${value}` === "") try { this.#at.port = portOf(digits, this.#at.scheme); } catch {}
+		}
+		get pathname() { return this.#at.opaque ?? this.#at.path.map((part) => `/${part}`).join(""); }
+		set pathname(value) { if (this.#at.opaque === undefined) this.#at.path = `${value}` === "" && !(this.#at.scheme in PORTS) ? [] : walked(`${value}`.replace(this.#at.scheme in PORTS ? /^[/\\]/ : /^\//, ""), [], this.#at.scheme in PORTS); }
+		get search() { return this.#at.query ? `?${this.#at.query}` : ""; }
+		set search(value) {
+			value = `${value}`.replace(/^\?/, "");
+			this.#at.query = value === "" ? null : escaped(value, this.#at.scheme in PORTS ? `${QUERY}'` : QUERY);
+			if (this.#params) again(this.#params, this.#at.query ?? "");
+		}
+		get searchParams() { return this.#params ??= new URLSearchParams(this.#at.query ?? "", (text) => { this.#at.query = text === "" ? null : text; }); }
+		get hash() { return this.#at.hash ? `#${this.#at.hash}` : ""; }
+		set hash(value) { value = `${value}`.replace(/^#/, ""); this.#at.hash = value === "" ? null : escaped(value, FRAGMENT); }
+		toString() { return this.href; }
+		toJSON() { return this.href; }
+		get [Symbol.toStringTag]() { return "URL"; }
+	}
+	for (const [name, value] of Object.entries({ URL, URLSearchParams })) Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+})();
+"##

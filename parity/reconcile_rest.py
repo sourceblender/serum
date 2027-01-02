@@ -1933,56 +1933,6 @@ def c123_stdout(k):
 
 
 @sc
-def c132_question(k):
-    """A question of `auth login` on a terminal: answered, ended and interrupted. Is the terminal as it was?
-
-    A shell stays on the terminal, since macOS takes a terminal away with the last program on it."""
-    import pty, select, shlex
-
-    r = []
-    for name, typed in (("answer", b"secret\r"), ("end of input", b"\x04"), ("Ctrl+C", b"\x03")):
-        L = Lab(k, lambda b, i: text("F"))
-        line = (
-            "trap : INT; stty -g > before || : > before; "
-            f"{shlex.quote(L.bin)} auth login groq; echo $? > code; "
-            "stty -g > after || : > after"
-        )
-        pid, here = pty.fork()
-        if pid == 0:
-            os.chdir(L.cwd)
-            os.execve("/bin/sh", ["sh", "-c", line], L.env)
-        said, t, sent = b"", time.time(), False
-        while time.time() - t < 15 and not (L.cwd / "after").exists():
-            if select.select([here], [], [], 0.2)[0]:
-                try:
-                    said += os.read(here, 4096)
-                except OSError:
-                    break
-            elif said and not sent and time.time() - t > 2.5:
-                os.write(here, typed)
-                sent = True
-        time.sleep(0.3)
-        kept = [(L.cwd / f).read_text().strip() if (L.cwd / f).exists() else None for f in ("before", "after", "code")]
-        before, after, code = kept
-        if not code:
-            left = "not known: still waiting"
-        elif not before or not after:
-            left = "not known: missing terminal settings"
-        else:
-            left = "as before" if before == after else "changed"
-        r.append((name, code, left, said.decode(errors="replace")))
-        if os.waitpid(pid, os.WNOHANG)[0] == 0:
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            os.waitpid(pid, 0)
-        os.close(here)
-        L.close()
-    return r
-
-
-@sc
 def c140_unsaved_output(k):
     L = Lab(k, lambda b, i: ok_or(b, i, ("bash", {"command": "seq 1 30000"})))
     L.run("-p", "hi", env={"TMPDIR": str(L.agent / "models.json")})

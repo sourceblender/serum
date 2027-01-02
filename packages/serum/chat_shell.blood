@@ -22,16 +22,29 @@ layer Show.Sent(out: std.sync.Sink<TalkEvent>): Show {
 
 /// Runs it until it's over or stopped, and keeps what it came to.
 fn Talk.run_typed(mut t: Talk, command: str, hidden: bool, mut interrupt: Interrupt) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    let asked = Obj {}
-    asked.set("command", json_string(command))
-    asked.set("excludeFromContext", "$hidden")
-    let value = std.json.Value.parse(asked.text()) catch { std.json.Bad { .. } => std.json.Value.Null }
-    let request = RpcRequest { id: .None, command: "bash", value }
+    let request = shell_request(command, hidden)
     let (extensions, shell, folder) = (t.extensions.clone(), t.shell.clone(), t.place.cwd.clone())
     Show.show(TalkEvent.ShellStart { command: command.clone(), hidden })
     let run = interrupt.run.share()
     defer run.close()
-    let stop = run.token()
+    let went = hear_command(request, extensions, shell, folder, run.token(), LOOK_NS) {
+        t.record.save_notes(extensions)
+        interrupt.look()
+    }
+    if went is .Some(result) { t.keep_shell(request, result, mut interrupt) }
+    Show.show(TalkEvent.Settled { aborted: interrupt.stopped })
+}
+
+fn shell_request(command: str, hidden: bool) -> RpcRequest {
+    let asked = Obj {}
+    asked.set("command", json_string(command))
+    asked.set("excludeFromContext", "$hidden")
+    RpcRequest { id: .None, command: "bash", value: std.json.Value.parse(asked.text()) catch { std.json.Bad { .. } => std.json.Value.Null } }
+}
+
+/// Shows what the command says and what it came to, and looks around meanwhile. Nothing comes back when it couldn't run.
+@inline
+fn hear_command(request: RpcRequest, extensions: serum.extensions.Extensions, shell: serum.tools.ShellOptions, folder: str, stop: std.tasks.CancelToken, look_ns: u64, look: || -> ()) -> Option<std.json.Value> needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let said = std.sync.Channel.unbounded<TalkEvent>()
     let sink = said.sink()
     let went = scope {
@@ -46,9 +59,8 @@ fn Talk.run_typed(mut t: Talk, command: str, hidden: bool, mut interrupt: Interr
         }
         loop {
             if said.is_closed() && said.len() == 0 { break }
-            t.record.save_notes(extensions)
-            interrupt.look()
-            if said.recv_timeout(LOOK_NS) is .Ok(event) { Show.show(event) }
+            look()
+            if said.recv_timeout(look_ns) is .Ok(event) { Show.show(event) }
             while said.try_recv() is .Ok(event) { Show.show(event) }
         }
         std.tasks.Task.join_ok(move working)
@@ -58,14 +70,14 @@ fn Talk.run_typed(mut t: Talk, command: str, hidden: bool, mut interrupt: Interr
     match went {
         .Ok(result) => {
             Show.show(TalkEvent.ShellEnd { result: result.clone() })
-            t.keep_shell(request, result, mut interrupt)
+            .Some(result.clone())
         },
         .Err(serum.agent.ToolError { message }) => {
             Show.show(TalkEvent.ShellEnd { result: std.json.Value.Null })
             Show.show(TalkEvent.Trouble { message: "The command failed: $message" })
+            .None
         },
     }
-    Show.show(TalkEvent.Settled { aborted: interrupt.stopped })
 }
 
 pub struct TranscriptShell {
@@ -108,6 +120,12 @@ fn ChatTranscript.end_shell(mut chat: ChatTranscript, result: std.json.Value) {
 }
 
 priv fn ChatTranscript.change_shell(mut chat: ChatTranscript, change: |mut TranscriptShell| -> ()) {
+    if (try chat.beside.pop()) is .Ok(last) {
+        if last.running { change(mut last) }
+        chat.beside.push(last)
+        return
+    }
+    if !chat.runs_shell() { return }
     let row = chat.rows.replace(chat.shell_row, TranscriptRow.Note("")) catch { std.NotFound => return }
     if row is .Shell(shell) {
         let next = shell.clone()

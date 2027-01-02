@@ -1,0 +1,159 @@
+/// serum.extensions — programs that run beside an extension (Node's `child_process.spawn`). What they write is handed over
+/// as it comes, and the extension can write to them. They belong to no call, so one that was started while the extension
+/// loaded goes on in the conversation.
+namespace serum.extensions
+
+/// Most that is taken from one program in a look.
+const SPAWNED_LOOK: u64 = 1024 * 1024
+
+linear struct Spawned {
+    vm: u64,
+    /// The number of the request in the VM.
+    id: u64,
+    child: std.sys.IoChild,
+    is_told: bool = false,
+    /// What it hasn't read yet.
+    waits: Vec<u8> = [],
+    closes: bool = false,
+    out_open: bool = true,
+    err_open: bool = true,
+    exit: Option<std.sys.Exit> = .None,
+}
+
+/// Starts the program in `ask` (`command`, `args`, `cwd`, `env`, `input`, `detached`) and adds it to `running`. When it
+/// can't start, that is the result.
+fn spawn_program(mut running: Vec<Spawned>, vm: u64, id: u64, ask: std.json.Value) -> Option<str> needs { std.sys.Process } {
+    let program = field(ask, "command").as_str() ?? ""
+    let detached = field(ask, "detached").as_bool() ?? false
+    let start = std.sys.Command { cwd: field(ask, "cwd").as_str() ?? "", args: names_in(field(ask, "args")), env: .Some(names_in(field(ask, "env"))), ..std.sys.command(program) }
+    let child = std.sys.spawn_io(start, std.sys.SpawnOptions {
+        stdin: if field(ask, "input").as_bool() ?? false { std.sys.StdinMode.Pipe } else { std.sys.StdinMode.Null },
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: detached,
+        detached,
+        ..std.sys.SpawnOptions.piped()
+    }) catch { e => {
+        let code = match e.kind {
+            std.sys.IoKind.NotFound => "ENOENT",
+            std.sys.IoKind.Denied => "EACCES",
+            std.sys.IoKind.NotPermitted => "EPERM",
+            std.sys.IoKind.NotDir => "ENOTDIR",
+            other => std.text.show(other),
+        }
+        return .Some("{\"why\":${text_json("spawn $program $code")},\"code\":${text_json(code)}}")
+    } }
+    running.push_linear(Spawned { vm, id, child: move child })
+    .None
+}
+
+/// What the extension says to the program `id`: `write`, `close` or `signal`.
+fn tell_spawned(mut running: Vec<Spawned>, vm: u64, id: u64, said: std.json.Value) needs { std.sys.Process } {
+    for i in 0..running.len_linear() {
+        if running.items[i].vm != vm || running.items[i].id != id { continue }
+        if field(said, "write").as_str() is .Some(text) {
+            running.items[i].waits.push_bytes(std.enc.base64_decode_vec(std.bytes.of_str(text), std.enc.Base64.Standard) catch { std.Malformed { .. } => Vec.new<u8>() })
+        }
+        if field(said, "close").as_bool() ?? false { running.items[i].closes = true }
+        if field(said, "signal").as_i64() is .Some(number) && running.items[i].exit.is_none() {
+            // When it can't be reached it is already gone.
+            let _ = try std.sys.Process.kill(running.items[i].child.pid().to_u64(), number.to_i32())
+        }
+    }
+}
+
+/// Looks once at every program of `vm`, and gives back what there is to tell of each, in order.
+fn look_at_spawned(mut running: Vec<Spawned>, vm: u64) -> Vec<(u64, str)> needs { std.sys.Process } {
+    let news: Vec<(u64, str)> = []
+    let (ours, left) = (Vec.new_linear<Spawned>(), Vec.new_linear<Spawned>())
+    while !running.is_empty_linear() {
+        let program = running.pop_linear() catch { std.NotFound => break }
+        if program.vm == vm { ours.push_linear(move program) } else { left.push_linear(move program) }
+    }
+    // The last one came out first.
+    while !ours.is_empty_linear() {
+        let program = ours.pop_linear() catch { std.NotFound => break }
+        for text in program.look() { news.push((program.id, text.clone())) }
+        // It's over once nothing holds its output open any more.
+        if program.exit.is_some() && !program.out_open && !program.err_open {
+            news.push((program.id, "{}"))
+            forget_spawned(move program)
+        } else {
+            left.push_linear(move program)
+        }
+    }
+    std.mem.swap(mut running, mut left)
+    left.drain_with { move none => forget_spawned(move none) }
+    ours.drain_with { move none => forget_spawned(move none) }
+    news
+}
+
+fn Spawned.look(mut p: Spawned) -> Vec<str> needs { std.sys.Process } {
+    let news: Vec<str> = []
+    if !p.is_told {
+        p.is_told = true
+        news.push("{\"partial\":{\"id\":${p.id},\"pid\":${p.child.pid().to_u64()}}}")
+    }
+    if !p.waits.is_empty() {
+        let wrote: std.Result<u64, std.sys.IoError> = try p.child.write_some(p.waits)
+        match wrote {
+            .Ok(n) => p.waits = p.waits[n..].to_vec(),
+            // It reads nothing any more.
+            .Err(e) => if e.kind != std.sys.IoKind.WouldBlock { p.waits = [] },
+        }
+    }
+    if p.closes && p.waits.is_empty() {
+        p.child.close_stdin()
+        p.closes = false
+    }
+    // Before its output is read: what it wrote until then is told before its end.
+    let ended = if p.exit.is_none() { p.child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) } } else { Option<std.sys.Exit>.None }
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    while p.out_open && out.len() < SPAWNED_LOOK {
+        let before = out.len()
+        let read: std.Result<u64, std.sys.IoError> = try p.child.read_stdout_within(mut out, 0)
+        p.out_open = goes_on(read)
+        if out.len() == before { break }
+    }
+    while p.err_open && err.len() < SPAWNED_LOOK {
+        let before = err.len()
+        let read: std.Result<u64, std.sys.IoError> = try p.child.read_stderr_within(mut err, 0)
+        p.err_open = goes_on(read)
+        if err.len() == before { break }
+    }
+    if !out.is_empty() { news.push("{\"partial\":{\"out\":\"${std.enc.base64_str(out.view_of(), std.enc.Base64.Standard)}\"}}") }
+    if !err.is_empty() { news.push("{\"partial\":{\"err\":\"${std.enc.base64_str(err.view_of(), std.enc.Base64.Standard)}\"}}") }
+    if ended is .Some(how) {
+        p.exit = ended
+        news.push("{\"partial\":{\"exit\":${exit_json(how)}}}")
+    }
+    news
+}
+
+fn goes_on(read: std.Result<u64, std.sys.IoError>) -> bool {
+    match read {
+        .Ok(n) => n > 0,
+        .Err(e) => e.kind == std.sys.IoKind.TimedOut || e.kind == std.sys.IoKind.WouldBlock,
+    }
+}
+
+fn exit_json(how: std.sys.Exit) -> str {
+    match how {
+        std.sys.Exit.Code { code } => "{\"code\":$code}",
+        std.sys.Exit.Signal { number } => "{\"signal\":$number}",
+        std.sys.Exit.Unknown => "{\"code\":1}",
+    }
+}
+
+/// Closes the pipes. What still runs goes on alone, as when Node ends.
+fn forget_spawned(move program: Spawned) needs { std.sys.Process } {
+    let Spawned { child, .. } = move program
+    if child.detach() is .Err(left) {
+        let std.sys.IoDetachError { child: still, error: _ } = move left
+        still.abort()
+    }
+}
+
+fn forget_all_spawned(move programs: std.sync.Shared<std.sync.Mutex<Vec<Spawned>>>) needs { std.sys.Process } {
+    std.sync.Shared.release_mutex_with(move programs) { move all => all.drain_with { move program => forget_spawned(move program) } }
+}

@@ -52,6 +52,8 @@ enum ChatCommand {
     PromptWith { text: str, images: Vec<serum.ai.UserBlock> },
     /// A command that the user runs. With `hidden` the model hears nothing of it.
     Shell { command: str, hidden: bool },
+    /// What one came to that ran beside an answer, and in which session.
+    Ran { session: str, request: RpcRequest, result: std.json.Value },
     SelectModel(str),
     PickModel { provider: str, id: str, save: bool },
     CycleModel(bool),
@@ -618,6 +620,7 @@ fn draw_chat(mut screen: ChatScreen, mut view: tui.View<ChatEvent>) {
         screen.append_reply(mut lines, mut painted, assistant, width, TextFrom { streaming: true }, screen.transcript.rows.len())
         screen.append_coming(mut lines, mut painted, assistant, width)
     }
+    for shell in screen.transcript.beside { append_shell(mut lines, mut painted, shell, width, screen.expand_scripts, screen.bindings.hint("app.tools.expand"), screen.bindings.cancel_hint()) }
     screen.drawn.kept.truncate(screen.drawn.starts.len())
     // All but the conversation keeps its margins.
     let row_width = width
@@ -841,6 +844,7 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
     let servers = !screen.has_own_mcp && (text == "/mcp" || text.starts_with("/mcp "))
     // What the chat was started with goes to the model, as in pi.
     let shell: Option<(str, bool)> = if typed { typed_command(text) } else { .None }
+    if shell.is_some() && screen.refuses_shell() { return }
     let command = if shell is .Some((command, hidden)) { ChatCommand.Shell { command, hidden } } else if tree { ChatCommand.OpenTree } else if about { ChatCommand.AboutSession } else if session { ChatCommand.Session(text.clone()) } else if bug { ChatCommand.ReportBug(text[4..text.len()].trim().clone()) } else if servers { ChatCommand.Mcp(text[4..text.len()].trim().clone()) } else if llama { ChatCommand.Llama } else if text == "/logout" { ChatCommand.LogOut } else if account { ChatCommand.LogIn(text[6..text.len()].trim().clone()) } else if trust { ChatCommand.OpenTrust } else if thinking { ChatCommand.Thinking { level: text[9..].trim().clone(), save: false } } else if scope { ChatCommand.OpenScope } else if model { ChatCommand.SelectModel(text[6..].trim().clone()) } else if text == "/export" || text.starts_with("/export ") { ChatCommand.Export { text: text.clone(), colors: screen.look.page_colors() } } else { ChatCommand.Prompt(text.clone()) }
     if start_chat_command(command, prompts, active) {
         if typed { screen.draft_number += 1 }
@@ -863,6 +867,17 @@ fn submit_chat(mut screen: ChatScreen, text: str, prompts: std.sync.Sink<ChatCom
         screen.queue.answering = screen.transcript.running
         screen.queue.sums_up = is_summary(text)
     }
+}
+
+/// The Ctrl+C that stops an answer is the first of two, as in the prompt. The answer has often ended when the second comes.
+fn ChatScreen.count_interrupt(mut screen: ChatScreen, event: terminal.Event) needs { std.sys.Clock } {
+    if screen.writes_beside() && screen.prompt.is_empty() && tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
+        screen.last_editor_interrupt = .Some(std.sys.Clock.now())
+    }
+}
+
+fn ChatScreen.second_interrupt(screen: ChatScreen, now: u64) -> bool {
+    screen.last_editor_interrupt is .Some(last) && now - last < 500_000_000
 }
 
 /// Cancels what is running. An extension may not listen, so a second Ctrl+C leaves the chat.
@@ -1030,6 +1045,7 @@ fn show_chat(mut screen: ChatScreen, move event: TalkEvent, at_ns: u64, active: 
         TalkEvent.Settled { aborted, .. } => {
             release_chat(active)
             screen.transcript.running = false
+            screen.transcript.settle_shells()
             screen.queue.answering = false
             screen.queue.sums_up = false
             screen.editing = true
@@ -1053,7 +1069,9 @@ fn reset_transcript(mut screen: ChatScreen, messages: Vec<serum.ai.Message>) {
     screen.selection = TranscriptSelection {}
     screen.clear_prompt_selection()
     screen.prompt_press = .None
+    let shells = screen.transcript.kept_shells()
     screen.transcript = ChatTranscript.from_history(messages)
+    screen.transcript.beside = shells
     screen.armins.clear()
     screen.thinking.clicked = Map.new<str, bool>()
     screen.unfolded = Map.new<u64, bool>()
@@ -1061,6 +1079,7 @@ fn reset_transcript(mut screen: ChatScreen, messages: Vec<serum.ai.Message>) {
     screen.rendered = []
     // A clone of a session has the same entries, and extensions may say something else about them there.
     screen.drawn.kept.clear()
+    screen.drawn.tools = Map.new<u64, DrawnTool>()
     screen.transcripts += 1
     // What is drawn for the old rows has nothing to do with these.
     screen.render_version += 1
@@ -1176,10 +1195,20 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
     if event is terminal.Event.Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.suspend", event) {
         return screen.suspend(std.os.windows()) { stop_group() }
     }
-    // While answering, interrupt owns a shared key before the external editor or queue can take it.
-    if screen.writes_beside() && screen.menu.items.is_empty() && event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.interrupt", event) {
-        screen.forget_queue_notice()
-        return screen.interrupt_reply(event, prompt_sink, active, mail)
+    // Interrupt the reply or a shell that outlasted it before a shared key opens the editor or queues a message.
+    if screen.can_write() && screen.menu.items.is_empty() && event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.interrupt", event) {
+        if screen.writes_beside() {
+            screen.forget_queue_notice()
+            return screen.interrupt_reply(event, prompt_sink, active, mail)
+        }
+        if screen.stop_beside() {
+            screen.queue.hand_over(mail)
+            return tui.Action.Redraw
+        }
+        // After Settled, the interrupt binding would otherwise turn the second Ctrl+C into Escape.
+        if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) && screen.second_interrupt(std.sys.Clock.now()) {
+            return screen.pictures.leave(.Quit)
+        }
     }
     if screen.asks_for_editor(event) { return screen.pictures.leave(.Quit) }
     let sends = false
@@ -1231,6 +1260,10 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
     }
     if screen.writes_beside() && (tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) || (screen.prompt.is_empty() && tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event))) {
         return screen.interrupt_reply(event, prompt_sink, active, mail)
+    }
+    if (tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) || (screen.prompt.is_empty() && tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event))) && screen.stop_beside() {
+        screen.queue.hand_over(mail)
+        return tui.Action.Redraw
     }
     if !screen.can_write() && screen.page_key(event) { return tui.Action.Redraw }
     if event is .Key { kind, .. } && kind != terminal.KEY_RELEASE && screen.bindings.matches("app.thinking.toggle", event) {
@@ -1285,7 +1318,8 @@ fn chat_input(mut screen: ChatScreen, event: terminal.Event, input: [u8], reply_
     tui.Action.None
 }
 
-fn ChatScreen.interrupt_reply(mut screen: ChatScreen, event: terminal.Event, prompt_sink: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, mail: std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> tui.Action needs { std.sys.Stdio, std.tasks.Tasks } {
+fn ChatScreen.interrupt_reply(mut screen: ChatScreen, event: terminal.Event, prompt_sink: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>, mail: std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> tui.Action needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    screen.count_interrupt(event)
     // What waits goes back into the prompt. It has to be asked for before the answer ends. What waits for a summary is still sent.
     if !screen.queue.sums_up { screen.take_back(false, prompt_sink) }
     screen.queue.hand_over(mail)
@@ -1640,7 +1674,7 @@ fn send_prompt(mut screen: ChatScreen, prompts: std.sync.Sink<ChatCommand>, acti
 fn edit_prompt(mut screen: ChatScreen, event: terminal.Event, input: [u8], prompts: std.sync.Sink<ChatCommand>, active: std.sync.Shared<std.sync.Mutex<Option<std.tasks.CancelSource>>>) -> tui.Action needs { std.sys.Clock } {
     if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), event) {
         let now = std.sys.Clock.now()
-        if screen.last_editor_interrupt is .Some(last) && now - last < 500_000_000 {
+        if screen.second_interrupt(now) {
             return .Quit
         }
         screen.last_editor_interrupt = .Some(now)
@@ -1887,6 +1921,8 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
         let going = fork { provide { Stdio.OnScreen(output, waker) } { extensions.keep_going(screen_gone) } }
         let no_images = talk.shortening.settings.images.block
         let judging = fork { answer_extensions(extensions, no_images, screen_gone) }
+        let (shell, folder, session) = (talk.shell.clone(), talk.place.cwd.clone(), talk.record.session.id.clone())
+        let beside = fork { provide { Stdio.OnScreen(output, waker) } { run_beside(extensions, shell, folder, session, prompts, mail, screen_gone, look_ns) } }
         let warming = fork { provide { Stdio.OnScreen(output, waker) } { keep_cache_warm(extensions, screen_gone) { let _ = prompts.try_send(.Warmed) } } }
         let next = provide { Stdio.OnScreen(output, waker), Show.InOrder(extensions, open, output, waker, talk.place.clone()), ChatInquiry.InChat(output, waker, answers), LlamaScreen.InChat(output, waker, answers), Hands.InChat(output, waker, answers) } {
             provide { Inquiry.WithRows([]) } { chat_prompts(mut talk, prompts, output, waker, active, came_from, came, open, mail) }
@@ -1901,6 +1937,7 @@ fn serve_chat(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: st
         std.tasks.Task.join_ok(move going)
         std.tasks.Task.join_ok(move judging)
         std.tasks.Task.join_ok(move warming)
+        std.tasks.Task.join_ok(move beside)
         std.tasks.Task.join_ok(move asking)
         std.tasks.Task.join_ok(move drawing)
         next.change
@@ -2071,6 +2108,10 @@ fn chat_prompts(mut talk: Talk, prompts: std.sync.Channel<ChatCommand>, output: 
         }
         if prompt is .Warming(mode) {
             talk.shortening.settings.cache_warming = mode
+            continue
+        }
+        if prompt is .Ran { session, request, result } {
+            talk.keep_beside(session, request, result)
             continue
         }
         if prompt is .TakeBack {
@@ -2681,6 +2722,7 @@ fn chat_once(args: ChatArgs, opened: Option<serum.sessions.Session>, came_from: 
                         return if draws_again { tui.Action.Redraw } else { tui.Action.None }
                     }
                     if event is .Extras(.Title(text)) { send_to_terminal(title_line(text)) }
+                    if event is .Extras(.Raw(text)) { send_to_terminal(text) }
                     send_to_terminal(screen.signs.hear(event))
                     // The session has a file from its first message on.
                     if screen.signs.resuming.waits() && event is .Talk { event: .Agent { event: .MessageStart { .. } } | .Settled { .. }, .. } {

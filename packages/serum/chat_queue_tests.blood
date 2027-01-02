@@ -17,6 +17,8 @@ fn leaving_words(screen: ChatScreen) -> Vec<str> {
         .FollowUp => "+${one.said.text}",
         .Clear => "<",
         .Ask { .. } => "?",
+        .Shell { command, hidden } => "${if hidden { "!!" } else { "!" }}$command",
+        .StopShell => "stop",
         .Tree => "tree",
         .Label { id, text } => "label $id ${text ?? "-"}",
     } }
@@ -66,6 +68,22 @@ test "chat queue: without an answer Alt+Enter sends the prompt, whichever key do
             assert prompts.try_recv() is .Ok(ChatCommand.Prompt(text)) && text == "hello"
             assert screen.queue.sent.is_empty() && screen.prompt.is_empty() && screen.working()
         }
+    }
+}
+
+test "chat queue: the Ctrl+C that stops an answer is the first of two, and Escape isn't" {
+    provide { std.sys.Clock.Live } {
+        let screen = answering_chat()
+        screen.count_interrupt(pressed(terminal.KEY_ESCAPE))
+        assert screen.last_editor_interrupt.is_none()
+        screen.count_interrupt(pressed('c', terminal.MOD_CTRL))
+        assert screen.last_editor_interrupt.is_some()
+        // With a draft, or without an answer, the prompt counts for itself. Counted here too, one press would leave the chat.
+        let draft = answering_chat("draft")
+        draft.count_interrupt(pressed('c', terminal.MOD_CTRL))
+        let idle = ChatScreen {}
+        idle.count_interrupt(pressed('c', terminal.MOD_CTRL))
+        assert draft.last_editor_interrupt.is_none() && idle.last_editor_interrupt.is_none()
     }
 }
 
@@ -141,7 +159,7 @@ test "chat queue: what came too late for an answer is sent after it, unless it w
 }
 
 test "chat queue: commands of the chat wait for the answer, and stay in the prompt" {
-    for text in ["/model", "/compact the tests", "/proof", "!ls"] {
+    for text in ["/model", "/compact the tests", "/proof"] {
         let screen = answering_chat(text)
         screen.say_beside(false)
         assert screen.queue.sent.is_empty() && screen.prompt.text() == text && screen.notice.contains("has to wait")
@@ -253,10 +271,11 @@ test "chat queue: what is typed into a hidden field never gets there" {
 
 test "chat queue: interrupt wins shared keys and only a second Ctrl+C forces exit" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        for (binding, key, draft) in [
-            (r#"{"app.interrupt":"alt+enter"}"#, pressed(terminal.KEY_ENTER, terminal.MOD_ALT), "draft"),
-            (r#"{"app.interrupt":"ctrl+g"}"#, pressed('g', terminal.MOD_CTRL), "draft"),
-            (r#"{"app.interrupt":"ctrl+c"}"#, pressed('c', terminal.MOD_CTRL), ""),
+        for (binding, key, draft, settles) in [
+            (r#"{"app.interrupt":"alt+enter"}"#, pressed(terminal.KEY_ENTER, terminal.MOD_ALT), "draft", false),
+            (r#"{"app.interrupt":"ctrl+g"}"#, pressed('g', terminal.MOD_CTRL), "draft", false),
+            (r#"{"app.interrupt":"ctrl+c"}"#, pressed('c', terminal.MOD_CTRL), "", false),
+            (r#"{"app.interrupt":"ctrl+c"}"#, pressed('c', terminal.MOD_CTRL), "", true),
         ] {
             let prompts = std.sync.Channel.unbounded<ChatCommand>()
             let replies = std.sync.Channel.unbounded<(str, serum.extensions.Reply)>()
@@ -286,7 +305,15 @@ test "chat queue: interrupt wins shared keys and only a second Ctrl+C forces exi
             assert chat_input(mut screen, key, [], reply_sink, sink, paste_sink, active, mail, folders) is .Redraw
             assert active.with_mutex { slot => slot is .Some(source) && source.token().is_cancelled() }
             assert !screen.left_early
-            // Leave the cancelled reply active to simulate a provider that hasn't stopped.
+            // A quick provider may finish before the second press reaches the editor.
+            if settles {
+                let first = screen.last_editor_interrupt ?? fail std.NotFound {}
+                assert !screen.second_interrupt(first + 500_000_000)
+                show_chat(mut screen, TalkEvent.Settled { aborted: true }, 0, active)
+                assert screen.editing
+                assert chat_input(mut screen, key, [], reply_sink, sink, paste_sink, active, mail, folders) is .Quit
+                continue
+            }
             let again = chat_input(mut screen, key, [], reply_sink, sink, paste_sink, active, mail, folders)
             if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), key) {
                 assert again is .Quit && screen.left_early
@@ -296,6 +323,16 @@ test "chat queue: interrupt wins shared keys and only a second Ctrl+C forces exi
             assert screen.errand.is_none()
             assert screen.prompt.text() == draft && screen.queue.is_empty()
             assert mail.with_mutex { letters => letters.is_empty() }
+
+            // The same interrupt must still win if the shell outlasts the reply.
+            let beside = answering_chat("!ls")
+            beside.bindings = screen.bindings.clone()
+            beside.say_beside(false)
+            beside.queue.hand_over(mail)
+            show_chat(mut beside, TalkEvent.Settled { aborted: false }, 0, active)
+            assert chat_input(mut beside, key, [], reply_sink, sink, paste_sink, active, mail, folders) is .Redraw
+            assert beside.errand.is_none()
+            assert mail.with_mutex { letters => letters.len() == 2 && letters[0].how is .Shell { .. } && letters[1].how is .StopShell }
         }
     }
 }

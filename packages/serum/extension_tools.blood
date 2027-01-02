@@ -2,21 +2,13 @@
 /// commands (pi `createLocalBashOperations`), and programs (Node's `child_process`).
 namespace serum
 
-const PROGRAM_LOOK_NS: u64 = 5_000_000
-
 /// Whether `what` is one of these.
-fn is_errand(what: str) -> bool { ["tool", "shell", "program", "tell_program"].to_vec().contains(what) }
+fn is_errand(what: str) -> bool { ["tool", "shell"].to_vec().contains(what) }
 
-/// The answer, or `{ why }`. In `letters` is what extensions said to programs that run, by the number of the question that
-/// started each.
-fn errand_done(extensions: serum.extensions.Extensions, question: serum.extensions.ModelQuestion, letters: view std.sync.Shared<std.sync.Mutex<Vec<(u64, std.json.Value)>>>, stop: std.tasks.CancelToken) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+/// The answer, or `{ why }`.
+fn errand_done(extensions: serum.extensions.Extensions, question: serum.extensions.ModelQuestion, stop: std.tasks.CancelToken) -> str needs { serum.extensions.Engine, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let asked = question.options.clone()
     match question.what {
-        "tell_program" => {
-            letters.with_mutex { all => all.push(((saved_field(asked, "program") ?? std.json.Value.Null).as_u64() ?? 0, asked.clone())) }
-            "{}"
-        },
-        "program" => run_program(extensions, question.id, asked, letters, stop),
         "shell" => shell_for(extensions, question.id, asked, stop),
         _ => tool_for(extensions, question.id, asked, stop) catch { serum.agent.ToolError { message } => why_json(message) },
     }
@@ -140,101 +132,5 @@ fn shell_for(extensions: serum.extensions.Extensions, id: u64, asked: std.json.V
             let why = why_json("timeout:${serum.tools.number_text(seconds ?? 0.0)}")
             if shell is .Some((code, ms)) { with_member(why, "shellExit", "{\"exitCode\":$code,\"afterSeconds\":${serum.tools.tenths_of_seconds(ms)}}") } else { why }
         },
-    }
-}
-
-/// Runs a program as Node's `spawn` does: what it writes is handed over as it comes, and what the extension says to it is in
-/// `letters`. It's over once nothing holds its output open any more. When Serum ends, it goes on alone.
-fn run_program(extensions: serum.extensions.Extensions, id: u64, asked: std.json.Value, letters: view std.sync.Shared<std.sync.Mutex<Vec<(u64, std.json.Value)>>>, stop: std.tasks.CancelToken) -> str needs { serum.extensions.Engine, std.sys.Process, std.tasks.Tasks } {
-    let program = saved_text(asked, "command")
-    let has_input = saved_flag(asked, "input")
-    let detached = saved_flag(asked, "detached")
-    let env = env_of(asked).map { one => "${one.0}=${one.1}" }
-    let start = std.sys.Command { cwd: saved_text(asked, "cwd"), args: saved_items(asked, "args").map { one => one.as_str() ?? "" }, env: .Some(env), ..std.sys.command(program) }
-    let child = std.sys.spawn_io(start, std.sys.SpawnOptions {
-        stdin: if has_input { std.sys.StdinMode.Pipe } else { std.sys.StdinMode.Null },
-        stdout: std.sys.Stream.Capture,
-        stderr: std.sys.Stream.Capture,
-        own_group: detached,
-        detached,
-        ..std.sys.SpawnOptions.piped()
-    }) catch { e => {
-        let reason = serum.tools.io_reason(e)
-        let code = reason[0..reason.find(":") catch { NotFound => reason.len() }]
-        return with_member(why_json("spawn $program $code"), "code", json_string(code))
-    } }
-    let pid = child.pid().to_u64()
-    told_partly(extensions, id, "{\"id\":$id,\"pid\":$pid}")
-    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
-    let (out_open, err_open, closes) = (true, true, false)
-    // What it hasn't read yet.
-    let waits: Vec<u8> = []
-    let exit: Option<std.sys.Exit> = .None
-    while !stop.is_cancelled() && (out_open || err_open || exit.is_none()) {
-        for letter in letters.with_mutex({ all =>
-            let mine = all.filter { one => one.0 == id }
-            all.retain { one => one.0 != id }
-            mine
-        }) {
-            let said = letter.1
-            if serum.ai.field_text(said, "write") is .Some(text) { waits.push_bytes(std.enc.base64_decode_vec(std.bytes.of_str(text), std.enc.Base64.Standard) catch { std.Malformed { .. } => Vec.new<u8>() }) }
-            if saved_flag(said, "close") { closes = true }
-            if (saved_field(said, "signal") ?? std.json.Value.Null).as_i64() is .Some(number) && exit.is_none() {
-                // When it can't be reached it is already gone.
-                let _ = try std.sys.Process.kill(pid, number.to_i32())
-            }
-        }
-        if !waits.is_empty() {
-            let wrote: std.Result<u64, std.sys.IoError> = try child.write_some(waits)
-            match wrote {
-                .Ok(n) => waits = waits[n..].to_vec(),
-                // It reads nothing any more.
-                .Err(e) => if e.kind != std.sys.IoKind.WouldBlock { waits = [] },
-            }
-        }
-        if closes && waits.is_empty() {
-            child.close_stdin()
-            closes = false
-        }
-        out.clear()
-        err.clear()
-        let rest = if exit.is_none() && (out_open || err_open) { PROGRAM_LOOK_NS } else { 0 }
-        if out_open {
-            let read: std.Result<u64, std.sys.IoError> = try child.read_stdout_within(mut out, rest)
-            out_open = goes_on(read)
-        }
-        if err_open {
-            let read: std.Result<u64, std.sys.IoError> = try child.read_stderr_within(mut err, if out_open { 0 } else { rest })
-            err_open = goes_on(read)
-        }
-        if !out.is_empty() { told_partly(extensions, id, "{\"out\":${json_string(serum.tools.base64(out))}}") }
-        if !err.is_empty() { told_partly(extensions, id, "{\"err\":${json_string(serum.tools.base64(err))}}") }
-        if exit.is_none() {
-            exit = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
-            if exit is .Some(how) { told_partly(extensions, id, "{\"exit\":${exit_json(how)}}") }
-        }
-        if out.is_empty() && err.is_empty() && (exit.is_some() || !out_open && !err_open) {
-            std.tasks.sleep(std.time.Duration { ns: PROGRAM_LOOK_NS.to_i64() }) catch { std.tasks.Cancelled => break }
-        }
-    }
-    if child.detach() is .Err(left) {
-        let std.sys.IoDetachError { child: still, error: _ } = move left
-        still.abort()
-    }
-    "{}"
-}
-
-fn goes_on(read: std.Result<u64, std.sys.IoError>) -> bool {
-    match read {
-        .Ok(n) => n > 0,
-        .Err(e) => e.kind == std.sys.IoKind.TimedOut || e.kind == std.sys.IoKind.WouldBlock,
-    }
-}
-
-fn exit_json(how: std.sys.Exit) -> str {
-    match how {
-        std.sys.Exit.Code { code } => "{\"code\":$code}",
-        std.sys.Exit.Signal { number } => "{\"signal\":$number}",
-        std.sys.Exit.Unknown => "{\"code\":1}",
     }
 }
