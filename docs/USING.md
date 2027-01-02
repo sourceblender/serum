@@ -984,6 +984,10 @@ does a tool of yours ask a model? return what that took as `usage`, next to `con
 provider, model, usage })` is for what isn't part of a tool's result, such as an agent with a session of its own. both
 count in the session's totals.
 
+start timers, connections and programs in `session_start`, not at the top of your file, and stop them in `session_shutdown`. serum
+loads your extension for `serum --list-models` too, where no session ever comes. and each session loads it afresh, so don't count on
+what a variable held in the last one.
+
 `pi.sendMessage({ customType: "my-tool", content: "the build is red", display: true })` is for what the model should
 see. add `{ triggerTurn: true }` to have it answered.
 
