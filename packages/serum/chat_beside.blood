@@ -5,18 +5,21 @@ namespace serum
 /// Takes the next command that was typed, out of what waits for the conversation.
 fn next_shell(mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> Option<(str, bool)> {
     mail.with_mutex { letters =>
-        let .Some(at) = letters.find_index({ one => one.how is .Shell { .. } }) else { return .None }
-        let one = (try letters.remove(at)).ok()
-        if one is .Some(Typed { how: .Shell { command, hidden }, .. }) { Option.Some((command.clone(), hidden)) } else { Option<(str, bool)>.None }
+        // Discard stale stops and dequeue the next command under the same lock.
+        while letters.find_index({ one => one.how is .Shell { .. } | .StopShell }) is .Some(at) {
+            let one = (try letters.remove(at)).ok() ?? return .None
+            if one.how is .Shell { command, hidden } { return .Some((command.clone(), hidden)) }
+        }
+        Option<(str, bool)>.None
     }
 }
 
-/// Whether the user wants the command stopped. Asked once for each time.
+/// Only stops before the next command belong to the current one. Leave unrelated messages in place.
 fn stops_shell(mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> bool {
     mail.with_mutex { letters =>
-        let before = letters.len()
-        letters.retain { one => !(one.how is .StopShell) }
-        letters.len() < before
+        let .Some(at) = letters.find_index({ one => one.how is .Shell { .. } | .StopShell }) else { return false }
+        if letters[at].how is .Shell { .. } { return false }
+        (try letters.remove(at)).ok().is_some()
     }
 }
 
@@ -24,13 +27,18 @@ fn stops_shell(mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>) -> bool {
 /// came to when it has time.
 fn run_beside(extensions: serum.extensions.Extensions, shell: serum.tools.ShellOptions, folder: str, session: str, prompts: std.sync.Channel<ChatCommand>, mail: view std.sync.Shared<std.sync.Mutex<Vec<Typed>>>, gone: std.tasks.CancelToken, look_ns: u64) needs { serum.extensions.Engine, Show, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     while !gone.is_cancelled() {
-        // A stop that comes now is for a command that has ended.
-        let _ = stops_shell(mail)
         let .Some((command, hidden)) = next_shell(mail) else {
             let _ = try std.tasks.sleep(std.time.nanos(look_ns))
             continue
         }
         let request = shell_request(command, hidden)
+        // A stop already queued behind this command must prevent even an extension from starting it.
+        if stops_shell(mail) {
+            let result = ran_json(serum.tools.UserOutput.new(shell).ran(.None, true))
+            Show.show(TalkEvent.ShellEnd { result: result.clone() })
+            let _ = prompts.try_send(ChatCommand.Ran { session: session.clone(), request, result })
+            continue
+        }
         let run = std.tasks.CancelSource.new()
         defer run.close()
         let went = hear_command(request, extensions, shell, folder, run.token(), look_ns) {
