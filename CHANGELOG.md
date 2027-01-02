@@ -88,6 +88,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   `-e` takes folders too, and `-ne` leaves the others out.
 - An extension of yours can decide whether a project is trusted (`project_trust`), and ask which way it went (`ctx.isProjectTrusted()`).
 - Click extension choices and confirmation buttons, or place the cursor in extension answers, branch labels and summary instructions.
+- Complete `/model` by provider and model in either order, and `/login` by provider name, ID or sign-in method.
 - Open the model picker with `/model` or Ctrl+L. An exact name switches immediately and a partial name starts a search.
   Browse cached models while catalogs refresh. Tab switches between Scoped and All. Enter selects for this session,
   and Ctrl+S saves the default and adds it to an existing scope. If the provider loses its key while the picker
