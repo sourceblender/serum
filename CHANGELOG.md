@@ -19,6 +19,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 - Shortcuts such as `ctrl++` work when the terminal reports Shift along with the plus sign. With Kitty,
   you can also bind the same keystroke as `ctrl+shift+=`.
+- Ctrl+D leaves the chat again when nothing is typed. It had turned into a second Escape.
 
 ## [0.2.0] - 2027-01-02
 
