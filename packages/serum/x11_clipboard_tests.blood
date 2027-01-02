@@ -52,9 +52,29 @@ fn found_text(found: X11Found) -> str {
 }
 
 /// What `script` prints, offered as `type_`. The program stays until someone else has the clipboard.
-fn put_on_x11(display: str, script: str, type_: str) needs { ClipboardPrograms } {
+fn put_on_x11(display: str, script: str, type_: str) needs { ClipboardPrograms, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { X11Stopped } {
+    let place = X11Place.parse(display) ?? fail X11Stopped {}
+    let (fd, _) = place.connect()?
+    defer std.sys.Net.close_quiet(move fd)
+    let wire = X11Wire { until: std.sys.Clock.now() + X11_LIMIT_NS, over: .None }
+    wire.start(fd, [])?
+    // GetSelectionOwner returns the owner's window, or zero for an empty selection.
+    let request = x11_request(23, 0, [wire.clipboard])
+    wire.send(fd, request.view_of())?
+    let previous = x11_u32(wire.answer(fd)?, 8)
+
     let kind = if type_.is_empty() { "" } else { " -t $type_" }
     assert ClipboardPrograms.run("sh", ["-c", "$script | xclip -display $display -selection clipboard$kind"], .Some(""), 20000).is_some()
+
+    // xclip forks. Its parent can exit before the new owner has claimed CLIPBOARD.
+    wire.until = std.sys.Clock.now() + X11_LIMIT_NS
+    loop {
+        wire.send(fd, request.view_of())?
+        let owner = x11_u32(wire.answer(fd)?, 8)
+        if owner != 0 && owner != previous { return }
+        if std.sys.Clock.now() >= wire.until { fail X11Stopped {} }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
 }
 
 fn has_x11_programs() -> bool needs { ClipboardPrograms, std.sys.Env } {
@@ -106,21 +126,21 @@ test "what a real X server has comes whole, in time, or not at all" {
         defer over.close()
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", display.clone())])?), X11Clipboard.Live(.Some(over.token())) } {
             std.test.assert_eq_str("nobody has it", found_text(X11Clipboard.read(false)), "")
-            put_on_x11(display, "printf 'héllo 日本'", "")
+            put_on_x11(display, "printf 'héllo 日本'", "")?
             std.test.assert_eq_str("text", found_text(X11Clipboard.read(false)), "héllo 日本")
             std.test.assert_eq_str("no picture", found_text(X11Clipboard.read(true)), "")
-            put_on_x11(display, "printf 'caf\\351'", "STRING")
+            put_on_x11(display, "printf 'caf\\351'", "STRING")?
             std.test.assert_eq_str("Latin-1", found_text(X11Clipboard.read(false)), "café")
-            put_on_x11(display, "printf 'a picture'", "image/png")
+            put_on_x11(display, "printf 'a picture'", "image/png")?
             std.test.assert_eq_str("picture", found_text(X11Clipboard.read(true)), "a picture")
             std.test.assert_eq_str("no text", found_text(X11Clipboard.read(false)), "")
             // This much comes in pieces.
-            put_on_x11(display, "head -c 3000000 /dev/zero", "")
+            put_on_x11(display, "head -c 3000000 /dev/zero", "")?
             std.test.assert_eq_str("large", found_text(X11Clipboard.read(false)), "3000000 bytes")
-            put_on_x11(display, "head -c 53000000 /dev/zero", "")
+            put_on_x11(display, "head -c 53000000 /dev/zero", "")?
             std.test.assert_eq_str("too large", found_text(X11Clipboard.read(false)), "broken")
             // One that says nothing any more.
-            put_on_x11(display, "printf late", "")
+            put_on_x11(display, "printf late", "")?
             assert ClipboardPrograms.run("pkill", ["-STOP", "-f", "xclip -display $display"], .None, 5000).is_some()
             let began = std.sys.Clock.now()
             std.test.assert_eq_str("stuck", found_text(X11Clipboard.read(false)), "broken")

@@ -497,7 +497,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
     runs the call with the arguments it has.
   - No `anthropic-dangerous-direct-browser-access` header: Serum doesn't run in a browser.
   - An HTTP error is worded as it is for the other providers.
-  - Not here yet: workload identity federation.
   - A tool call that a failure cut off now keeps the arguments that could be read, as pi's does, for
     every provider.
 - 2026-12-31 — `serum.ai` (`packages/ai/{responses,gpt,estimate}.blood`): **OpenAI, xAI and Meta, over
@@ -842,6 +841,19 @@ What is left, row by row: [docs/parity/](parity/README.md).
     addresses of ours on GitHub. Serum is one file and brings no docs.
   - `SYSTEM.md` and `APPEND_SYSTEM.md` of a project are read once it's trusted, and nothing can trust one yet.
   - Not here yet: tools hidden from the list, and the flags in `serum chat`, which has the prompt itself. `--mode rpc` accepts text prompts.
+- 2027-01-01 · `serum.ai` (`packages/ai/workload.blood`): **Claude for a program with an identity**, from
+  `getAnthropicFederation` in pi's `api/anthropic-messages.ts` and the variables in `providers/anthropic.ts`. pi leaves
+  the exchange to Anthropic's library, so this follows that one's `lib/credentials` (`oidc-federation`, `token-cache`).
+  Real pi ran against a stand-in for Anthropic in 64 cases, and Serum sent and did the same in 54. A new token whose
+  `expires_in` is zero or less is still sent once, in both, and the next prompt gets another.
+  Different on purpose:
+  - A token with 30 to 120 seconds left is renewed before the request, and still used if that fails. pi sends the
+    request with the old one and renews behind it.
+  - A redirect of the exchange isn't followed. pi follows it.
+  - A token of a Claude plan doesn't go before this. Serum can't use those.
+  - The reasons are in Serum's words, and say which file or variable it's about. What the server repeats of the
+    identity token is cut out.
+  - Without the three variables Serum says what it always says when there's no key.
 - 2026-12-31 — `serum.ai` (`packages/ai/vertex.blood`) and `serum.signer` (`packages/signer`): **Google Vertex AI**, from
   pi's `api/google-vertex.ts` and `providers/google-vertex.ts`. Requests and streams are the Gemini API's code.
   The sign-in follows pi-blood's `src/vertex.blood` at `29ad5c4`, corrected against Google's library: the `us`
@@ -1994,7 +2006,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: as text the messages after one that failed aren't sent. pi sends them.
   - Different: a cut-off reply that was taken back to make room is still an error with status 1. pi ends without a word.
   - Different: `--mode rpc` refuses messages and `--resume` needs a terminal. pi ignores the messages.
-  - Not there yet: `--tui-mode`.
 - 2027-01-01 · `packages/serum/chat_goodbye.blood`: **leaving the chat prints the conversation** to the terminal's own screen,
   as it was drawn last, or only the command that resumes it (`fullscreenExitOutput`), from pi's `tui-alt-screen.ts` and
   `interactive-mode.ts`. It isn't printed when the chat goes on with another session.
@@ -2088,7 +2099,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: data that isn't base64 of a picture that can be read never reaches the terminal. Of what an extension's `Image`
     writes only size and data are taken, and other Kitty commands are dropped. What the file holds counts, not its type.
   - Different: the size of a cell is asked again after the window changed.
-  - Not there yet: pictures between the text in iTerm2, which pi has only in its regular mode (T141), and pictures that aren't
+  - Not there yet: pictures between the text in iTerm2, which pi has only in its regular mode, and pictures that aren't
     PNG in an extension's own `Image`. Those are a line of text.
 - 2027-01-01 · `packages/environ`: `--agent-dir` and `--offline`, from pi's `cli/agent-dir-arg.ts` and `main.ts` in 1.12.0. Like
   in pi they set environment variables, so the programs that Serum starts follow them. Blood can't set one, so a few lines
@@ -2174,7 +2185,6 @@ What is left, row by row: [docs/parity/](parity/README.md).
   the conversation**, from pi's `outputPad` and `markdown` settings and `resolveLinkUrl` in `utils/paths.ts` at `65caf26a5a`.
   - Different: a file's link is there once the reply is complete. pi looks for the file each time it draws.
   - Different: where Serum gets the click itself, it opens web pages only. Opening a file could start a program.
-  - Different: `terminal.clearOnShrink` and `PI_CLEAR_ON_SHRINK` do nothing. Serum always draws the whole screen.
 - 2027-01-02 · **The commands that change the session.** `/new`, `/clone`, `/fork`, `/name`, `/import` and the question about a folder
   that is gone, from pi's `interactive-mode.ts`, `agent-session-runtime.ts` and `session-cwd.ts`.
   - Different: when an extension keeps the session open, the chat says so. pi says nothing for most of them.
@@ -2231,6 +2241,16 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: changes in `/scoped-models` count once it's closed or saved, as before. pi applies each at once.
   - Different: nothing is asked of pi.dev (M151, C128). It serves pi's own catalog, picked by the version in pi's user agent, and
     Serum doesn't pass for pi. models.dev and the providers say the same things first hand.
+- 2027-01-02 · `packages/tui/main_screen.blood` and `packages/serum/regular_mode.blood`: **the regular screen mode**, from pi's
+  `tui-main-screen.ts` and `interactive-mode.ts` at `65caf26a5a`. What writes only the changed lines is adapted from
+  [pi-blood's `screen_main.blood`](https://github.com/arhen/pi-blood/blob/29ad5c4/src/screen_main.blood) at `29ad5c4`.
+  `parity/reconcile_regular_mode.py` does the same in both.
+  - The chat is drawn on a page that nobody sees, by the same code as in fullscreen. The conversation goes above that page's prompt.
+    Blood's `tui` only reads the keys meanwhile. It has one empty row, where the cursor is.
+  - Different: pictures in iTerm2 are a line of text here too. Kitty's are drawn.
+  - Different: when something other than Serum's own Ctrl+Z stops the program, the screen isn't written again after `fg`, only the part from
+    the cursor on. Blood doesn't tell that apart from a new size.
+  - Different: `terminal.clearOnShrink` is in `settings.json` and `PI_CLEAR_ON_SHRINK`, and not in `/settings`.
 - 2027-01-02 · **How Pi is packaged** is left out (C2, C3, C5–C7, C157, C428, C458–C462, C471, T325). Serum is one native program from
   `install.sh`, with everything in it. So there's no npm package, Nix flake, Bun workaround, `piConfig`, package folder or module in C
   to find. The images for Docker Sandboxes and OpenShell have Pi in them, the Gondolin example needs Node.js, and the gallery is

@@ -17,6 +17,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 
 ### Added
 
+- Claude works without a key on a server that has an identity, by workload identity federation.
 - Fifteen more settings can be changed in `/settings`: automatic compaction, pictures and their width, the cursor, progress in the
   tab, how waiting messages go out, the time limit for silent providers, what shows at the start, trust in new projects, the
   second Escape and what `/tree` shows.
@@ -30,6 +31,8 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Settings under Pi's older names count as before (`queueMode`, `skills` with `customDirectories`, and others), and get today's names the next time Serum saves something.
 - The chat opens with the model lists it has and looks for newer ones in the background, so a slow network no longer holds it up.
   `/scoped-models` opens at once too, and takes newer models in while you choose. A list that's already on its way isn't fetched twice.
+- A regular screen mode: with `--tui-mode regular`, or `"tuiMode": "regular"` in your settings, the chat stays in the terminal's own
+  screen. You scroll, select and search with what your terminal has. "TUI mode" in `/settings` changes it while the chat is open.
 - Summaries of older conversation, of branches, and skills that you call stand in the chat as one line. A click opens one, and
   Ctrl+O all of them. After `/compact`, the chat shows what was kept, and the summary below it.
 - `/tree` and `/compact` work while Serum answers. Choosing a place in the tree, or a summary, stops the answer first. What you

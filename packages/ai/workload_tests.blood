@@ -1,0 +1,209 @@
+/// Claude for a program with an identity instead of a key. `test_data/pi_workload.jsonl` is what real pi 1.12.0 sent to
+/// a stand-in for Anthropic, which gave it these answers.
+namespace serum.ai
+
+const WORKLOAD_HI: str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+struct WorkloadRun {
+    messages: Vec<AssistantMessage> = [],
+    sent: Vec<WireRequest> = [],
+    asked: Vec<FetchRequest> = [],
+}
+
+fn one_prompt() -> Vec<(str, i64)> {
+    [("https://api.anthropic.com", 0)]
+}
+
+struct WorkloadTry {
+    account: str = "",
+    workspace: str = "",
+    /// What the platform wrote, if it did.
+    identity: Option<str> = Option.Some("head.pay.sig"),
+    answers: Vec<Fetched> = [],
+    status: u16 = 200,
+    headers: Vec<(str, str)> = [],
+    /// Where each prompt goes, and how long after the one before.
+    prompts: Vec<(str, i64)> = one_prompt(),
+}
+
+fn claude_prompt(base: str, headers: Vec<(str, str)>, key: str = WORKLOAD_LOGIN) -> AssistantMessage needs { Wire, std.sys.Clock, std.tasks.Tasks } {
+    let run = std.tasks.CancelSource.new()
+    defer run.close()
+    let model = Model { id: "claude-opus-4-5", api: "anthropic-messages", provider: "anthropic", base_url: base.clone(), abilities: Abilities { reasoning: .Some(true) }, headers: headers.clone() }
+    let channel: std.sync.Channel<AssistantEvent> = std.sync.Channel.unbounded()
+    let sink = channel.sink()
+    let last = stream_reply(model, user_context("hi"), RequestOptions { api_key: key.clone(), reasoning_effort: .Some("medium"), allow_http: true, allow_private_ips: true, signal: .Some(run.token()) }, sink)
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move channel)
+    last
+}
+
+/// Replies to the prompts, one after another.
+fn prompted(who: Workload, one: WorkloadTry) -> Vec<AssistantMessage> needs { Wire, Fetch, std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, std.tasks.Tasks } {
+    let messages: Vec<AssistantMessage> = []
+    provide { Wire.Federated(.Some(who.clone())) } {
+        for (base, wait_s) in one.prompts {
+            if wait_s > 0 { std.sys.Clock.Test.advance(std.time.seconds(wait_s)) }
+            messages.push(claude_prompt(base, one.headers))
+        }
+    }
+    messages
+}
+
+fn as_workload(one: WorkloadTry) -> WorkloadRun needs { std.test.Asserts, std.tasks.Tasks } {
+    let script = wire_script([WORKLOAD_HI])
+    script.with_mutex { state => state.status = one.status }
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<FetchRequest>>> = std.sync.Shared.new_mutex([])
+    let messages: Vec<AssistantMessage> = []
+    let who = Workload { rule: "fdrl_test", organization: "org-test", token_file: "/identity.jwt", account: one.account.clone(), workspace: one.workspace.clone() }
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire.Canned(script.share()), Fetch.Canned(one.answers.clone(), asked.share()) } {
+        if one.identity is .Some(text) { let _ = try std.sys.write_text("/identity.jwt", text) }
+        messages = prompted(who, one)
+    }
+    let out = WorkloadRun { messages, sent: script.with_mutex { state => state.requests.clone() }, asked: asked.with_mutex { seen => seen.clone() } }
+    std.sync.Shared.release_mutex(move script)
+    std.sync.Shared.release_mutex(move asked)
+    out
+}
+
+fn workload_header(request: WireRequest, name: str) -> str {
+    std.text.join(request.headers.filter({ one => one.0 == name }).map({ one => one.1.clone() }), " and ")
+}
+
+fn told_off(status: u16, body: str) -> Fetched {
+    Fetched { status, body: body.clone(), headers: [("Request-Id", "req_1")] }
+}
+
+fn handed_out(text: str, lasts_s: u64) -> Fetched {
+    Fetched { status: 200, body: "{\"access_token\":\"$text\",\"expires_in\":${lasts_s}}" }
+}
+
+test "workload identity: what Anthropic is asked and sent is pi's" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let count: u64 = 0
+        for line in (provide { std.sys.Host } { std.sys.Fs.read_text("packages/ai/test_data/pi_workload.jsonl")? }).lines() {
+            let case = std.json.Value.parse(line)?
+            let name = case_text(case, "name")
+            let answers: Vec<Fetched> = []
+            let given = litellm_list_items(inside(case, "answers"))
+            for i in 0..given.len() {
+                let both = litellm_list_items(given[i])
+                answers.push(Fetched { status: (both[0].as_u64() ?? 0).to_u16(), body: (both[1].as_str() ?? "").replace("{n}", "${i + 1}") })
+            }
+            // The stand-in numbers its tokens.
+            if answers.len() == 1 && answers[0].body.contains("tok-1") { answers.push(Fetched { body: answers[0].body.replace("tok-1", "tok-2"), ..answers[0].clone() }) }
+            let headers: Vec<(str, str)> = []
+            for key in ["Authorization", "anthropic-beta"] {
+                if case_str(inside(case, "headers"), key) is .Some(value) { headers.push((key.clone(), value)) }
+            }
+            let prompts: Vec<(str, i64)> = []
+            for _ in 0..(case_number(case, "prompts") ?? 1) { prompts.push(("https://api.anthropic.com/", 0)) }
+            let run = as_workload(WorkloadTry {
+                account: case_text(case, "account"), workspace: case_text(case, "workspace"), identity: case_str(case, "identity"),
+                answers, status: (case_number(case, "status") ?? 200).to_u16(), headers, prompts,
+            })
+            let wanted = litellm_list_items(inside(case, "asked"))
+            assert run.asked.len() == wanted.len()
+            for i in 0..wanted.len() {
+                assert run.asked[i].url == "https://api.anthropic.com/v1/oauth/token"
+                assert run.asked[i].headers == [("anthropic-beta", "oauth-2025-04-20,oidc-federation-2026-04-01")].to_vec()
+                std.test.assert_eq_str(name, std.json.Value.parse(run.asked[i].json)?.encode(), wanted[i].encode())
+            }
+            let sent = litellm_list_items(inside(case, "sent"))
+            assert run.sent.len() == sent.len()
+            for i in 0..sent.len() {
+                let both = litellm_list_items(sent[i])
+                // Pi renews a token that ends within two minutes behind a request. Serum does that before it.
+                let token = if i == 1 && case_text(case, "order") == "TMMT" && !name.contains("fails") { "Bearer tok-2" } else { both[0].as_str() ?? "" }
+                std.test.assert_eq_str(name, workload_header(run.sent[i], "authorization"), token)
+                std.test.assert_eq_str(name, workload_header(run.sent[i], "anthropic-beta"), both[1].as_str() ?? "")
+                assert workload_header(run.sent[i], "x-api-key").is_empty()
+            }
+            std.test.assert_msg((run.messages[run.messages.len() - 1].stop_reason != StopReason.Error) == (inside(case, "works").as_bool() ?? false), name)
+            count += 1
+        }
+        assert count == 46
+    }
+}
+
+test "workload identity: a token serves until half a minute before its end, at the address that gave it" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let home = "https://api.anthropic.com"
+        let answers = [handed_out("one", 3600), Fetched { status: 500, body: "no" }].to_vec()
+        // How long after the first, whether the second is asked for, and whether the old one still serves.
+        for (wait_s, renews, serves) in [(3479i64, false, true), (3480i64, true, true), (3569i64, true, true), (3570i64, true, false)].to_vec() {
+            let run = as_workload(WorkloadTry { answers: answers.clone(), prompts: [(home.clone(), 0), (home.clone(), wait_s)] })
+            assert run.asked.len() == (if renews { 2u64 } else { 1u64 })
+            assert run.sent.len() == (if serves { 2u64 } else { 1u64 })
+        }
+        let moved = as_workload(WorkloadTry { answers: [handed_out("one", 3600), handed_out("two", 3600)], prompts: [(home.clone(), 0), ("https://other.test/", 1), ("https://other.test", 1)] })
+        assert moved.asked.map({ one => one.url.clone() }) == ["https://api.anthropic.com/v1/oauth/token", "https://other.test/v1/oauth/token"].to_vec()
+        assert moved.sent.map({ one => workload_header(one, "authorization") }) == ["Bearer one", "Bearer two", "Bearer two"].to_vec()
+        // Turned down, it isn't sent again.
+        let refused = as_workload(WorkloadTry { answers: [handed_out("one", 3600), handed_out("two", 3600)], status: 401, prompts: [(home.clone(), 0), (home.clone(), 1)] })
+        assert refused.sent.map({ one => workload_header(one, "authorization") }) == ["Bearer one", "Bearer two"].to_vec()
+    }
+}
+
+test "workload identity: what goes wrong is said, without the tokens" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let long = std.text.join(Vec.filled(1025, "sixteen letters!"), "")
+        let full = long[0..16_384].clone()
+        for (one, told) in [
+            (WorkloadTry { identity: .None }, "Can't read the identity token in /identity.jwt (ANTHROPIC_IDENTITY_TOKEN_FILE)."),
+            (WorkloadTry { identity: .Some(" \n") }, "The identity token file /identity.jwt is empty."),
+            (WorkloadTry { identity: .Some(long) }, "The identity token in /identity.jwt has 17 KiB. Anthropic takes 16 at most."),
+            (WorkloadTry { identity: .Some(full), answers: [handed_out("t", 60)] }, ""),
+            (WorkloadTry { prompts: [("http://api.test", 0)] }, "The identity token is only sent over https, and the address of Anthropic is http://api.test."),
+            (WorkloadTry { prompts: [("http://127.0.0.1:1", 0)], answers: [handed_out("t", 60)] }, ""),
+            (WorkloadTry { answers: [Fetched { failure: .Some("gone") }] }, "Connection error: Anthropic's sign-in didn't answer (gone)"),
+            (
+                WorkloadTry { answers: [told_off(401, "{\"error\":\"invalid_grant\",\"assertion\":\"head.pay.sig\",\"error_description\":\"not head.pay.sig\"}")] },
+                "Token exchange failed with status 401 (request-id req_1): {\"error\":\"invalid_grant\",\"error_description\":\"not …\"} Check that the federation rule matches the identity token. If the rule is for several workspaces, set ANTHROPIC_WORKSPACE_ID. The Claude Console lists the attempts on its Workload identity page.",
+            ),
+            (
+                WorkloadTry { workspace: "w", answers: [told_off(401, "plain head.pay.sig")] },
+                "Token exchange failed with status 401 (request-id req_1): plain … Check that the federation rule matches the identity token. The Claude Console lists the attempts on its Workload identity page.",
+            ),
+            (WorkloadTry { answers: [Fetched { status: 500, body: "no" }] }, "Token exchange failed with status 500: no"),
+            (WorkloadTry { answers: [Fetched { status: 200, body: "no" }] }, "Anthropic's sign-in answered with something other than JSON."),
+            (WorkloadTry { answers: [Fetched { status: 200, body: "{\"error\":\"e\",\"x\":1}" }] }, "Anthropic's sign-in gave no token: {\"error\":\"e\"}"),
+            (WorkloadTry { answers: [Fetched { status: 200, body: "{\"access_token\":\"secret\",\"token_type\":\"mac\"}" }] }, "Anthropic's sign-in gave a token of a kind that Serum can't use: \"mac\""),
+            (WorkloadTry { answers: [Fetched { status: 200, body: "{\"access_token\":\"secret\"}" }] }, "Anthropic's sign-in didn't say how long its token lasts: {}"),
+        ].to_vec() {
+            let last = as_workload(one).messages[0].clone()
+            std.test.assert_eq_str(told, last.error_message ?? "", told)
+        }
+        let flood = as_workload(WorkloadTry { answers: [Fetched { status: 400, body: std.text.join(Vec.filled(1000, "aé"), "") }] }).messages[0].error_message ?? ""
+        assert flood.len() < 2100 && flood.ends_with("…")
+    }
+}
+
+test "workload identity: other requests pass as they are" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let script = wire_script([WORKLOAD_HI])
+        provide { std.sys.MemFs, std.sys.Clock.Test, Wire.Canned(script.share()), Fetch.Offline } {
+            provide { Wire.Federated(.None) } {
+                let _ = claude_prompt("https://api.anthropic.com", [], "key")
+                std.test.assert_eq_str("none", claude_prompt("https://api.anthropic.com", []).error_message ?? "", "No API key for provider: anthropic")
+            }
+        }
+        let sent = script.with_mutex { state => state.requests.clone() }
+        std.sync.Shared.release_mutex(move script)
+        assert sent.len() == 1 && workload_header(sent[0], "x-api-key") == "key" && workload_header(sent[0], "authorization").is_empty()
+    }
+}
+
+test "workload identity: the beta for it is asked once, next to what was asked before" {
+    let cases: Vec<(str, str)> = [
+        ("", OAUTH_BETA),
+        ("one", "one,$OAUTH_BETA"),
+        (OAUTH_BETA, OAUTH_BETA),
+        ("one, $OAUTH_BETA", "one, $OAUTH_BETA"),
+        ("one,$OAUTH_BETA-not", "one,$OAUTH_BETA-not,$OAUTH_BETA"),
+    ]
+    for (before, want) in cases {
+        std.test.assert_eq_str(before, with_oauth_beta([("anthropic-beta", before.clone())]), want)
+    }
+    std.test.assert_eq_str("no header", with_oauth_beta([]), OAUTH_BETA)
+}
