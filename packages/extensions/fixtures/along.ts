@@ -44,7 +44,13 @@ export default async function () {
 	say("entered", await outside, mine.getStore());
 	await new Promise<void>((done) => setTimeout(() => { mine.enterWith("timer"); setTimeout(() => { heard.length = 0; heard.push(mine.getStore()); done(); }, 1); }, 1));
 	say("from a timer", heard, mine.getStore(), await new Promise((done) => setTimeout(() => done(mine.getStore()), 1)));
-	say("exit", mine.run(1, () => [mine.exit(has), has()]), other.run("stays", () => mine.run(1, () => mine.exit(has))), mine.run(1, () => { mine.disable(); return has(); }), other.run(undefined, has));
+	say("exit", mine.run(1, () => [mine.exit(has), has()]), other.run("stays", () => mine.run(1, () => mine.exit(has))), mine.run(1, () => { mine.disable(); return has(); }), other.run("stays", () => mine.run(1, () => { mine.disable(); return has(); })), other.run(undefined, has));
+	// Who waits with the same map loses the value; who made a map of its own before keeps it.
+	const waiting = (run: (see: () => void) => void) => new Promise((done) => mine.run("old", () => run(() => setTimeout(() => done([mine.getStore(), other.getStore()]), 1))));
+	say("disabled while it waits", await waiting((see) => { see(); mine.disable(); }), await waiting((see) => { other.run(1, see); mine.disable(); }), await waiting((see) => { see(); other.run(1, () => mine.disable()); }), await waiting((see) => { see(); mine.disable(); mine.enterWith("new"); }), await new Promise((done) => mine.run("old", async () => { Promise.resolve().then(() => done(mine.getStore())); mine.disable(); })), mine.run(1, () => { mine.run(1, () => mine.disable()); return mine.getStore(); }), mine.run(1, () => { mine.run(2, () => mine.disable()); return mine.getStore(); }));
+	const third = new AsyncLocalStorage({ name: 5 as any });
+	say("entered inside", mine.run(1, () => { third.enterWith("stays"); return 3; }), mine.getStore(), third.getStore(), third.name);
+	{ const scope = (mine as any).withScope(7), at = mine.getStore(); scope[Symbol.dispose](); const after = mine.getStore(); mine.enterWith("later"); scope.dispose(); say("a scope", at, after, mine.getStore(), scope.constructor.name, Object.keys(scope)); mine.enterWith(undefined as any); }
 	say("many", await Promise.all(Array.from({ length: 200 }, (_, i) => mine.run(i, async () => { for (let n = 0; n < 5; n++) { await (n % 2 ? sleep(0) : null); if (mine.getStore() !== i) return "mixed up"; } return "own"; }))).then((all) => new Set(all).size === 1 && all[0]));
 	const failing = mine.run("failing", async () => { try { await Promise.reject(new Error("no")); } catch { return mine.getStore(); } });
 	say("failing", await failing);

@@ -96,6 +96,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   give what they give in Node. `yargs`, `ora`, `luxon` and `string-width` are some of the packages that needed it.
 - Extensions have `AsyncLocalStorage`, `AsyncResource` and the rest of `node:async_hooks`. A value goes along with everything that's
   started inside `run()`: promises, timers, files and programs.
+- Extensions have `node:zlib`, `CompressionStream` and `DecompressionStream`. Gzip and deflate work both ways, Brotli and Zstandard can be read.
 - In extensions, `localeCompare()` sorts as in Node and no longer by character codes, and dates are written `1/2/2027`, not `01/02/2027`.
 - In extensions, `os.cpus()` on Linux no longer counts one processor too many.
 - In extensions, a web `ReadableStream` calls `pull` as soon and as often as in Node, and holds as much as its strategy says.
