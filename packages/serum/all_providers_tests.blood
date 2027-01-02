@@ -1,0 +1,93 @@
+/// Pi's built-in providers, as an extension imports them. `all_providers.ts` ran in real pi 1.12.0 as well, against a server that
+/// turns everything down. `pi_all_providers.jsonl` has what it said there, and the requests.
+namespace serum
+
+const ALL_PROVIDERS: str = "packages/extensions/fixtures/all_providers.ts"
+
+/// A model for each API of each provider that pi said it has, since these come from a list on the network.
+fn a_model_each(said: Vec<std.json.Value>) -> str {
+    let providers = ["\"mine\":{\"baseUrl\":\"https://mine.test/v1\",\"api\":\"openai-completions\",\"apiKey\":\"k\",\"models\":[{\"id\":\"m\"}]}"].to_vec()
+    for one in said {
+        let facts = saved_items(one, "said")
+        let about = serum.ai.litellm_list_items(facts[1])
+        if about.len() != 10 || about[2].is_null() || facts[0].as_str() == .Some("ids") { continue }
+        let apis = serum.ai.litellm_list_items(about[2])
+        let models: Vec<str> = []
+        for i in 0..apis.len() { models.push("{\"id\":\"fast-$i\",\"api\":${apis[i].encode()}}") }
+        providers.push("${facts[0].encode()}:{\"baseUrl\":\"https://models.test\",\"apiKey\":\"k\",\"models\":[${std.text.join(models, ",")}]}")
+    }
+    "{\"providers\":{${std.text.join(providers, ",")}}}"
+}
+
+fn header_among(headers: Vec<(str, str)>, names: Vec<str>) -> str {
+    for name in names {
+        for header in headers { if std.text.lower(header.0) == name { return header.1.clone() } }
+    }
+    ""
+}
+
+const KEY_PLACES: Vec<str> = ["authorization", "x-api-key", "api-key", "x-goog-api-key"]
+
+/// Where it went, with which key, for which session and for which model.
+fn sent_line(url: str, headers: Vec<(str, str)>, key: str, body: str) -> str {
+    let own = header_among(headers, KEY_PLACES)
+    let model = member(json(body), "model") ?? std.json.Value.Null
+    "${url.split("?")[0].replace("https://models.test", "")} ${if own.is_empty() && !key.is_empty() { "Bearer $key" } else { own }} ${header_among(headers, ["x-opencode-session"])} ${model.encode()}"
+}
+
+test "all providers: what each is, the keys it finds and what it asks are as in pi" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let pi = std.sys.Fs.read_text("packages/serum/test_data/pi_all_providers.jsonl")?.trim().lines().map { line => json(line) }
+        let words = pi.filter { one => one.get_view("said").is_some() }
+        let requests = pi.filter { one => one.get_view("request").is_some() }.map { one =>
+            let parts = saved_items(one, "request")
+            "${parts[0].as_str() ?? ""} ${parts[1].as_str() ?? ""} ${parts[2].as_str() ?? ""} ${parts[3].encode()}"
+        }
+        assert words.len() == 203 && requests.len() == 115
+        let (told, said, sent, fetched) = direct_run_with(ALL_PROVIDERS, "/providers", a_model_each(words), [("CLOUDFLARE_ACCOUNT_ID", "a")])?
+        for i in 0..std.num.min<u64>(said.len(), words.len()) { std.test.assert_eq_str("said", json(said[i]).encode(), field_value(words[i], "said").encode()) }
+        std.test.assert_eq_str("how much was said ($told)", "${said.len()}", "${words.len()}")
+        let all = sent.map { one => sent_line(one.url, one.headers, one.api_key, one.body) }
+        // Radius also looks for its list of models there, which posts nothing.
+        for one in fetched { if one.url.starts_with("https://models.test/") && !one.json.is_empty() { all.push(sent_line(one.url, one.headers, one.api_key, one.json)) } }
+        all.sort()
+        requests.sort()
+        std.test.assert_eq_str("how much was asked", "${all.len()}", "${requests.len()}")
+        for i in 0..all.len() { std.test.assert_eq_str("asked", all[i], requests[i]) }
+    }
+}
+
+/// Where a request by hand goes, with which key, and the keys for Amazon that come with it.
+fn reached_line(api: str, provider: str, address: str, key: str, settings: Vec<(str, str)>) -> str needs { std.sys.Fs } fails { std.Malformed } {
+    let own = ByHand.from(json("{\"model\":{\"id\":\"m\",\"api\":\"$api\",\"provider\":\"$provider\",\"baseUrl\":\"$address\"},\"key\":\"$key\"}"))
+    let environment = std.sys.EnvMap.from([("HOME", "/nowhere"), ("AWS_REGION", "eu-west-1"), ("AWS_ACCESS_KEY_ID", "theirs"), ("AWS_SECRET_ACCESS_KEY", "s"), ("AZURE_OPENAI_RESOURCE_NAME", "usual")])?
+    let one = provide { std.sys.Env.Fixed(with_told(environment, settings)) } { own.reached() }
+    let aws = if one.config.aws is .Some(found) { " ${found.get("AWS_ACCESS_KEY_ID")}" } else { "" }
+    "${one.model.provider} ${one.model.base_url} ${one.config.api_key}$aws${one.config.refusal}"
+}
+
+test "all providers: settings that come with a request go before the environment's, and only where they belong" {
+    provide { std.sys.Host } {
+        let bedrock = "https://bedrock-runtime.us-east-1.amazonaws.com"
+        for (got, want) in [
+            (reached_line("bedrock-converse-stream", "amazon-bedrock", bedrock, "", [])?, "amazon-bedrock https://bedrock-runtime.eu-west-1.amazonaws.com ${serum.ai.AWS_LOGIN} theirs"),
+            (reached_line("bedrock-converse-stream", "mine", bedrock, "", [("AWS_REGION", "us-west-2"), ("AWS_ACCESS_KEY_ID", "own")])?, "mine https://bedrock-runtime.us-west-2.amazonaws.com ${serum.ai.AWS_LOGIN} own"),
+            (reached_line("bedrock-converse-stream", "amazon-bedrock", bedrock, "", [("AWS_BEARER_TOKEN_BEDROCK", "bearer")])?, "amazon-bedrock https://bedrock-runtime.eu-west-1.amazonaws.com bearer theirs"),
+            (reached_line("azure-openai-responses", "azure", "", "k", [])?, "azure https://usual.openai.azure.com/openai/v1?api-version=v1 k"),
+            (reached_line("azure-openai-responses", "azure", "", "k", [("AZURE_OPENAI_RESOURCE_NAME", "own"), ("AZURE_OPENAI_API_VERSION", "v2")])?, "azure https://own.openai.azure.com/openai/v1?api-version=v2 k"),
+            (reached_line("openai-responses", "openai", "https://a.test/v1", "", [("OPENAI_API_KEY", "own")])?, "openai https://a.test/v1 "),
+        ] { std.test.assert_eq_str("where", got, want) }
+    }
+}
+
+test "all providers: headers without a key are refused, and don't go out in place of the saved one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, serum.extensions.JsSys } {
+        let (told, said, _, fetched) = direct_run_with("packages/extensions/fixtures/media_access.ts", "/access", DIRECT_MODELS, [])?
+        let want = [r#"["error","Serum doesn't have the option \"headers\" here yet"]"#, r#"["error","Serum doesn't have the option \"env\" here yet"]"#, r#"["error","sent"]"#].to_vec()
+        std.test.assert_eq_str("said ($told)", std.text.join(said, "\n"), std.text.join(want, "\n"))
+        let sent = fetched.filter { one => one.url.starts_with("https://mine.test/") }
+        std.test.assert_eq_str("sent", "${sent.len()}", "1")
+        let key = if sent[0].api_key.is_empty() { header_among(sent[0].headers, KEY_PLACES) } else { sent[0].api_key.clone() }
+        std.test.assert_eq_str("with", "$key ${header_among(sent[0].headers, ["x-team"])}", "own a")
+    }
+}

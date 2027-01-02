@@ -472,6 +472,10 @@ to just ask a model, import `streamSimple()` or `completeSimple()` from there. g
 event, once all extensions are loaded. without an `apiKey` it uses the provider's variable, such as `GROQ_API_KEY`, and not a key
 you saved in serum. for that, ask `ctx.modelRegistry`. `getModel()` and the key from the environment are newer than 0.2.0.
 
+pi's built-in providers are in `@earendil-works/pi-ai/providers/all`, for the same moment: `builtinModels()` has all of them in one
+place, and `getBuiltinModel("groq", "…")` is one model. they have the models serum knows, which takes a key for the provider. newer
+than 0.2.0 as well.
+
 models that make images or decide work the same way. name the API in the model, and bring the code that asks it:
 
 ```ts
