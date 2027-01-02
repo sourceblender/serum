@@ -1,0 +1,311 @@
+/// Node's `http` and `https` for extensions. They are Node's own (node_http_parts.blood); here is what they ask for inside Node:
+/// what reads HTTP, in the place of llhttp, and small things. The sockets are in node_net.blood.
+namespace serum.extensions
+
+const NODE_HTTP: str = r##"(function (parts, tools) {
+	"use strict";
+	const { Buffer, process, coded, wrong, given, node, net, usual, state, owner } = tools;
+
+	// --- Reading HTTP/1.1, in the place of Node's llhttp, and as strict. Whole lines are looked at; bodies go through as they come.
+	const METHODS = "DELETE GET HEAD POST PUT CONNECT OPTIONS TRACE COPY LOCK MKCOL MOVE PROPFIND PROPPATCH SEARCH UNLOCK BIND REBIND UNBIND ACL REPORT MKACTIVITY CHECKOUT MERGE M-SEARCH NOTIFY SUBSCRIBE UNSUBSCRIBE PATCH PURGE MKCALENDAR LINK UNLINK SOURCE PRI DESCRIBE ANNOUNCE SETUP PLAY PAUSE TEARDOWN GET_PARAMETER SET_PARAMETER REDIRECT RECORD FLUSH QUERY".split(" ");
+	const COMMON = [...METHODS.slice(0, 34), "QUERY"];
+	const TOKEN = /^[!#$%&'*+\-.^_`|~\da-zA-Z]+$/, [ON_BEGIN, ON_HEADERS, ON_HEADERS_COMPLETE, ON_BODY, ON_COMPLETE, ON_EXECUTE, ON_TIMEOUT] = [0, 1, 2, 3, 4, 5, 6];
+	const STATUS = 0, FIELDS = 1, COUNTED = 2, TO_END = 3, SIZE = 4, CHUNK = 5, AFTER = 6, TRAILERS = 7, CLOSED = 8, BROKEN = 9, NOTHING = Buffer.alloc(0);
+	class Broken { constructor(code, reason) { this.code = code; this.reason = reason; } }
+	const bad = (code, reason) => { throw new Broken(`HPE_${code}`, reason); };
+	class ConnectionsList {
+		kept = new Set();
+		all() { return [...this.kept]; }
+		idle() { return this.all().filter((one) => one.begun === 0); }
+		active() { return this.all().filter((one) => one.begun !== 0); }
+		expired(headers, whole) {
+			if (headers === 0 && whole === 0) return [];
+			const now = Date.now(), gone = this.active().filter((one) => !one.hasHeaders && headers > 0 && one.begun + headers < now || whole > 0 && one.begun + whole < now);
+			for (const one of gone) this.kept.delete(one);
+			return gone;
+		}
+	}
+	class HTTPParser {
+		static REQUEST = 1; static RESPONSE = 2;
+		static kOnMessageBegin = ON_BEGIN; static kOnHeaders = ON_HEADERS; static kOnHeadersComplete = ON_HEADERS_COMPLETE; static kOnBody = ON_BODY; static kOnMessageComplete = ON_COMPLETE; static kOnExecute = ON_EXECUTE; static kOnTimeout = ON_TIMEOUT;
+		static kLenientNone = 0; static kLenientHeaders = 1; static kLenientChunkedLength = 2; static kLenientKeepAlive = 4; static kLenientTransferEncoding = 8; static kLenientVersion = 16; static kLenientDataAfterClose = 32; static kLenientOptionalLFAfterCR = 64; static kLenientOptionalCRLFAfterChunk = 128; static kLenientOptionalCRBeforeLF = 256; static kLenientSpacesAfterChunkSize = 512; static kLenientHeaderValueRelaxed = 1024; static kLenientAll = 2047;
+		initialize(kind, resource, most, lenient, connections) {
+			this.kind = kind; this.most = most || 16384; this.lenient = lenient | 0; this.begun = 0; this.hasHeaders = false; this.isOver = false; this.current = NOTHING;
+			this.connections?.kept.delete(this);
+			this.connections = connections;
+			connections?.kept.add(this);
+			this.fresh();
+			return 0;
+		}
+		fresh() { this.state = STATUS; this.rest = undefined; this.size = 0; this.left = 0; this.pairs = []; this.status = 0; this.about = undefined; this.fits = {}; this.leaves = this.isLeft = false; }
+		close() { this.remove(); } free() {} remove() { this.connections?.kept.delete(this); this.connections = undefined; }
+		pause() {} resume() {} consume() {} unconsume() {}
+		getCurrentBuffer() { return this.current; }
+		allows(what) { return (this.lenient & what) !== 0; }
+		execute(data) {
+			this.current = data;
+			let at = 0, from;
+			try {
+				while (at < data.length) {
+					// Somebody else reads the rest: a tunnel, or a web socket.
+					if (this.isLeft) return at;
+					if (this.state === BROKEN) throw this.why;
+					if (this.state === CLOSED) { if (this.allows(32)) { this.fresh(); continue; } if (data[at] === 13 || data[at] === 10) { at++; continue; } bad("CLOSED_CONNECTION", "Data after `Connection: close`"); }
+					from = undefined;
+					if (this.state === COUNTED || this.state === CHUNK) {
+						const part = data.subarray(at, at + Math.min(this.left, data.length - at));
+						at += part.length; this.left -= part.length;
+						if (part.length) this[ON_BODY]?.(part);
+						if (this.left === 0) { if (this.state === COUNTED) this.over(); else this.state = AFTER; }
+						continue;
+					}
+					if (this.state === TO_END) { this[ON_BODY]?.(data.subarray(at)); at = data.length; continue; }
+					if (this.state === AFTER) { const byte = data[at]; if (!this.left && byte === 13) { this.left = 1; at++; continue; } if (byte === 10 && (this.left || this.allows(256))) { at++; this.left = 0; this.state = SIZE; continue; } if (byte === 10) bad("CR_EXPECTED", "Missing expected CR after chunk data"); bad("STRICT", "Expected LF after chunk data"); }
+					// A line.
+					from = at;
+					if (this.state === STATUS && !this.rest && (data[at] === 13 || data[at] === 10)) { at++; continue; }
+					if (this.state === STATUS && !this.begun) { this.begun = Date.now(); this.hasHeaders = false; this[ON_BEGIN]?.(); }
+					const end = data.indexOf(10, at), part = data.latin1Slice(at, end < 0 ? data.length : end), line = this.rest === undefined ? part : this.rest + part;
+					if (this.state !== SIZE && this.size + line.length >= this.most + 4) bad("HEADER_OVERFLOW", "Header overflow");
+					if (end < 0) { this.early(line); this.rest = line; at = data.length; break; }
+					at = end + 1; this.rest = undefined;
+					const bare = !line.endsWith("\r");
+					this.line(bare ? line : line.slice(0, -1), bare && !this.allows(256));
+				}
+				return this.isLeft ? at : data.length;
+			} catch (why) {
+				if (!(why instanceof Broken)) throw why;
+				this.state = BROKEN; this.why = why;
+				return Object.assign(new Error("Parse Error"), { bytesParsed: from ?? at, code: why.code, reason: why.reason });
+			}
+		}
+		finish() {
+			if (this.state === BROKEN) return Object.assign(new Error("Parse Error"), { bytesParsed: 0, code: this.why.code, reason: this.why.reason });
+			if (this.state === TO_END) { this.over(); return undefined; }
+			if (this.state === STATUS && !this.rest || this.state === CLOSED) return undefined;
+			return Object.assign(new Error("Parse Error"), { bytesParsed: 0, code: "HPE_INVALID_EOF_STATE", reason: "Invalid EOF state" });
+		}
+		// What can't become anything is refused before its line ends.
+		early(line) {
+			if (this.state === SIZE && /^[^\da-fA-F]/.test(line)) bad("INVALID_CHUNK_SIZE", "Invalid character in chunk size");
+			if (this.state !== STATUS) return;
+			if (this.kind === 2) { if (!"HTTP/".startsWith(line.slice(0, 5)) ) bad("INVALID_CONSTANT", "Expected HTTP/, RTSP/ or ICE/"); return; }
+			const word = line.split(" ", 1)[0];
+			if (!METHODS.some((one) => one.startsWith(word))) bad("INVALID_METHOD", "Invalid method encountered");
+		}
+		line(line, isBare) {
+			if (this.state === SIZE) return this.chunk(line, isBare);
+			if (this.state === STATUS) return this.first(line, isBare);
+			this.size += line.length;
+			if (line === "") { if (isBare && !this.allows(256)) bad("INVALID_HEADER_TOKEN", "Invalid header field char"); return this.state === TRAILERS ? this.trailers() : this.headers(); }
+			if (line[0] === " " || line[0] === "\t") {
+				if (!this.pairs.length) bad("UNEXPECTED_SPACE", "Unexpected space after start line");
+				if (!this.allows(1)) bad("INVALID_HEADER_TOKEN", "Unexpected whitespace after header value");
+				this.pairs[this.pairs.length - 1] += line; return;
+			}
+			const at = line.indexOf(":"), name = at < 0 ? line : line.slice(0, at);
+			if (at < 1 || !TOKEN.test(name)) bad("INVALID_HEADER_TOKEN", "Invalid header token");
+			let value = line.slice(at + 1).replace(/^[ \t]+|[ \t]+$/g, "");
+			if (!this.allows(1) && (this.allows(1024) ? /[\0\r]/ : /[\0-\x08\x0a-\x1f\x7f]/).test(value)) bad(...(value.includes("\r") ? ["LF_EXPECTED", "Missing expected LF after header value"] : ["INVALID_HEADER_TOKEN", "Invalid header value char"]));
+			if (isBare) bad("CR_EXPECTED", "Missing expected CR after header value");
+			this.pairs.push(name, value);
+			if (this.state === FIELDS) this.known(name.toLowerCase(), value);
+		}
+		first(line, isBare) {
+			this.size = line.length;
+			if (line.includes("\r")) bad("STRICT", "Expected LF after CR");
+			if (this.kind === 2) {
+				const got = /^HTTP\/(\d)\.(\d) (\d{3})(?: (.*))?$/s.exec(line);
+				if (!got) {
+					if (!/^HTTP\//.test(line)) bad("INVALID_CONSTANT", "Expected HTTP/, RTSP/ or ICE/");
+					if (!/^HTTP\/\d/.test(line)) bad("INVALID_VERSION", "Invalid major version"); if (!/^HTTP\/\d\./.test(line)) bad("INVALID_VERSION", "Expected dot"); if (!/^HTTP\/\d\.\d/.test(line)) bad("INVALID_VERSION", "Invalid minor version");
+					if (!/^HTTP\/\d\.\d /.test(line)) bad("INVALID_VERSION", "Expected space after version");
+					bad("INVALID_STATUS", /^HTTP\/\d\.\d \d{3}/.test(line) ? "Invalid response status" : "Invalid status code");
+				}
+				this.version(+got[1], +got[2]);
+				this.status = +got[3];
+				if (isBare) bad("CR_EXPECTED", "Missing expected CR after response line");
+				this.about = [+got[1], +got[2], undefined, undefined, this.status, got[4] ?? ""];
+			} else {
+				const at = line.indexOf(" "), method = METHODS.indexOf(at < 0 ? line : line.slice(0, at));
+				if (at < 0 || method < 0) bad("INVALID_METHOD", "Invalid method encountered");
+				const got = /^([^ ]+) HTTP\/(\d)\.(\d)$/s.exec(line.slice(at + 1).replace(/^ +/, "")), url = line.slice(at + 1).replace(/^ +/, "").split(" ", 1)[0];
+				if (METHODS[method] !== "CONNECT" && !/^(?:[/*]|[a-zA-Z]+:\/\/)/.test(url)) bad("INVALID_URL", /^[a-zA-Z]/.test(url) ? "Invalid characters in url" : "Unexpected start char in url");
+				if (/[^\x21-\x7e]/.test(url)) bad("INVALID_URL", "Invalid char in url path");
+				if (!got && url && line.slice(at + 1).trimStart() === url) { if (isBare) bad("CR_EXPECTED", "Missing expected CR after request line"); this.state = FIELDS; this.about = [0, 9, method, url, undefined, undefined]; return; }
+				if (!got) { const after = line.slice(at + 1).replace(/^ +/, "").slice(url.length + 1); if (/^HTTP\/\d\.\d/.test(after)) bad("INVALID_VERSION", "Expected CRLF after version"); if (/^HTTP\//.test(after)) bad("INVALID_VERSION", !/^HTTP\/\d/.test(after) ? "Invalid major version" : !/^HTTP\/\d\./.test(after) ? "Expected dot" : "Invalid minor version"); bad("INVALID_CONSTANT", "Expected HTTP/, RTSP/ or ICE/"); }
+				this.version(+got[2], +got[3]);
+				if (METHODS[method] === "PRI") bad("PAUSED_H2_UPGRADE", "Pause on PRI/Upgrade");
+				if (!COMMON.includes(METHODS[method])) bad("INVALID_CONSTANT", "Invalid method for HTTP/x.x request");
+				if (isBare) bad("INVALID_VERSION", "Expected CRLF after version");
+				this.about = [+got[2], +got[3], method, got[1], undefined, undefined];
+			}
+			this.state = FIELDS;
+		}
+		version(major, minor) { if (!this.allows(16) && !["0.9", "1.0", "1.1", "2.0"].includes(`${major}.${minor}`)) bad("INVALID_VERSION", "Invalid HTTP version"); }
+		known(name, value) {
+			const { fits } = this;
+			if (name === "content-length") {
+				if (fits.coding !== undefined && !this.allows(2)) bad("INVALID_CONTENT_LENGTH", "Content-Length can't be present with Transfer-Encoding");
+				if (fits.length !== undefined) bad("UNEXPECTED_CONTENT_LENGTH", "Duplicate Content-Length");
+				if (!/^\d+$/.test(value)) bad("INVALID_CONTENT_LENGTH", value ? "Invalid character in Content-Length" : "Empty Content-Length");
+				if (value.length > 19) bad("INVALID_CONTENT_LENGTH", "Content-Length overflow");
+				fits.length = Number(value);
+			} else if (name === "transfer-encoding") {
+				if (fits.length !== undefined && !this.allows(2)) bad("INVALID_TRANSFER_ENCODING", "Transfer-Encoding can't be present with Content-Length");
+				if (fits.isChunked && this.kind === 1 && !this.allows(8)) bad("INVALID_TRANSFER_ENCODING", "Invalid `Transfer-Encoding` header value");
+				fits.coding = value; fits.isChunked = /(?:^|,)[ \t]*chunked$/i.test(value);
+			} else if (name === "connection" || name === "proxy-connection") for (const one of value.toLowerCase().split(",")) { const word = one.trim(); if (word === "keep-alive") fits.keeps = true; else if (word === "close") fits.closes = true; else if (word === "upgrade") fits.upgrades = true; }
+			else if (name === "upgrade") fits.hasUpgrade = true;
+		}
+		// Whether only the end of the connection ends this answer.
+		needsEnd(skips) { const { status, fits } = this; return this.kind === 2 && !(status >= 100 && status < 200 || status === 204 || status === 304 || skips) && !(fits.coding !== undefined && fits.isChunked) && (fits.coding !== undefined || fits.length === undefined); }
+		keeps(skips) { const { fits } = this, [major, minor] = this.about; return (major > 0 && minor > 0 ? !fits.closes : !!fits.keeps) && !this.needsEnd(skips); }
+		headers() {
+			const { fits, about } = this, [major, minor, method, url, status, message] = about, isRequest = this.kind === 1;
+			const upgrades = isRequest ? method === 5 || !!(fits.upgrades && fits.hasUpgrade) : !!(fits.upgrades && fits.hasUpgrade) && status === 101;
+			this.hasHeaders = true;
+			this.stays = this.keeps(false);
+			const pairs = this.pairs; this.pairs = [];
+			const answer = this[ON_HEADERS_COMPLETE]?.(major, minor, pairs, method, url, status, message, upgrades, this.stays), skips = answer === 1 || answer === 2 || answer === true;
+			if (skips) this.stays = this.keeps(true);
+			this.leaves = upgrades || answer === 2;
+			if (this.leaves && (method === 5 || fits.isChunked)) return this.over();
+			if (skips || !isRequest && (status === 204 || status === 304 || status >= 100 && status < 200)) return this.over();
+			if (isRequest && fits.coding !== undefined && !fits.isChunked && !this.allows(8)) bad("INVALID_TRANSFER_ENCODING", /(?:^|,)[ \t]*chunked[ \t]*,/i.test(fits.coding) ? "Invalid `Transfer-Encoding` header value" : "Request has invalid `Transfer-Encoding`");
+			if (fits.isChunked) this.state = SIZE;
+			else if (fits.coding !== undefined) this.state = TO_END;
+			else if (fits.length) { this.state = COUNTED; this.left = fits.length; }
+			else if (fits.length === 0 || !this.needsEnd(false)) this.over();
+			else this.state = TO_END;
+		}
+		chunk(line, isBare) {
+			const got = /^([\da-fA-F]+)(.*)$/s.exec(line);
+			if (!got) bad("INVALID_CHUNK_SIZE", "Invalid character in chunk size");
+			const more = this.allows(512) ? got[2].replace(/^[ \t]+/, "") : got[2];
+			if (more && more[0] !== ";") bad("INVALID_CHUNK_SIZE", "Invalid character in chunk size");
+			if (/[\0-\x08\x0a-\x1f\x7f]/.test(more)) bad("STRICT", "Invalid character in chunk extensions");
+			if (got[1].replace(/^0+/, "").length > 13) bad("INVALID_CHUNK_SIZE", "Chunk size overflow");
+			if (isBare) bad("CR_EXPECTED", "Missing expected CR after chunk size");
+			this.left = parseInt(got[1], 16);
+			this.size = 0;
+			this.state = this.left ? CHUNK : TRAILERS;
+		}
+		trailers() { if (this.pairs.length) { const pairs = this.pairs; this.pairs = []; this[ON_HEADERS]?.(pairs, ""); } this.over(); }
+		over() {
+			const { stays, leaves } = this;
+			this.fresh(); this.begun = 0; this.isLeft = leaves;
+			if (!stays) this.state = CLOSED;
+			this[ON_COMPLETE]?.();
+		}
+	}
+
+	// --- What Node's files ask for
+	// `ArrayPrototypePush(list, one)` is `list.push(one)`, and so on.
+	const same = { SafeSet: Set, SafeMap: Map, SafeWeakMap: WeakMap }, made = new Map();
+	const primordials = new Proxy({}, { get(_, name) {
+		if (Object.hasOwn(same, name)) return same[name];
+		if (!made.has(name)) made.set(name, find(name));
+		return made.get(name);
+	} });
+	const lowered = (text) => text[0].toLowerCase() + text.slice(1);
+	const find = (name) => {
+		if (name in globalThis) return globalThis[name];
+		const [, kind, isOfAll, rest] = /^(Array(?!Buffer)|ArrayBuffer|Date|Error|Function|JSON|Math|Number|Object|Promise|Reflect|RegExp|String|Symbol)(Prototype)?(\w+)$/.exec(name), from = globalThis[kind];
+		if (!isOfAll) return typeof from[lowered(rest)] === "function" && kind !== "Symbol" ? from[lowered(rest)].bind(from) : from[lowered(rest)];
+		return Function.prototype.call.bind(from.prototype[lowered(rest)]);
+	};
+	const fill = (text, all) => { let i = 0; return text.replace(/%s/g, () => String(all[i++])); };
+	const WORDS = `E ERR_HTTP_BODY_NOT_ALLOWED Adding content for this request method or response status is not allowed.
+E ERR_HTTP_CONTENT_LENGTH_MISMATCH Response body's content-length of %s byte(s) does not match the content-length of %s byte(s) set in header
+E ERR_HTTP_HEADERS_SENT Cannot %s headers after they are sent to the client
+T ERR_HTTP_INVALID_HEADER_VALUE Invalid value "%s" for header "%s"
+R ERR_HTTP_INVALID_STATUS_CODE Invalid status code: %s
+E ERR_HTTP_REQUEST_TIMEOUT Request timeout
+E ERR_HTTP_SOCKET_ASSIGNED ServerResponse has an already assigned socket
+E ERR_HTTP_SOCKET_ENCODING Changing the socket encoding is not allowed per RFC7230 Section 3.
+E ERR_HTTP_TRAILER_INVALID Trailers are invalid with this transfer encoding
+T ERR_INVALID_HTTP_TOKEN %s must be a valid HTTP token ["%s"]
+T ERR_INVALID_PROTOCOL Protocol "%s" not supported. Expected "%s"
+E ERR_METHOD_NOT_IMPLEMENTED The %s method is not implemented
+E ERR_PROXY_INVALID_CONFIG %s
+E ERR_PROXY_TUNNEL %s
+E ERR_STREAM_ALREADY_FINISHED Cannot call %s after a stream was finished
+E ERR_STREAM_CANNOT_PIPE Cannot pipe, not readable
+E ERR_STREAM_DESTROYED Cannot call %s after a stream was destroyed
+T ERR_STREAM_NULL_VALUES May not write null values to stream
+E ERR_STREAM_WRITE_AFTER_END write after end
+T ERR_UNESCAPED_CHARACTERS %s contains unescaped characters
+T ERR_UNKNOWN_ENCODING Unknown encoding: %s`;
+	const TYPES = ["string", "function", "number", "object", "Function", "Object", "boolean", "bigint", "symbol"];
+	const codes = {
+		ERR_INVALID_CHAR: function (name, field) { return coded(TypeError, "ERR_INVALID_CHAR", `Invalid character in ${name}${field === undefined ? "" : ` ["${field}"]`}`); },
+		ERR_INVALID_ARG_TYPE: function (name, kinds, value) {
+			const all = [].concat(kinds), types = all.filter((one) => TYPES.includes(one)).map((one) => one.toLowerCase()), classes = all.filter((one) => !TYPES.includes(one) && /^([A-Z][a-z0-9]*)+$/.test(one)), rest = all.filter((one) => !TYPES.includes(one) && !classes.includes(one));
+			const list = (words) => words.length < 3 ? words.join(" or ") : `${words.slice(0, -1).join(", ")}, or ${words.at(-1)}`;
+			return wrong(name, [types.length && `${types.length > 1 ? "one of type" : "of type"} ${list(types)}`, classes.length && `an instance of ${list(classes)}`, rest.length && `${rest.length > 1 ? "one of " : rest[0].toLowerCase() === rest[0] ? "" : "an "}${list(rest)}`].filter(Boolean).join(" or "), value);
+		},
+		ERR_INVALID_ARG_VALUE: function (name, value, why = "is invalid") { return coded(TypeError, "ERR_INVALID_ARG_VALUE", `The ${name.includes(".") ? "property" : "argument"} '${name}' ${why}. Received ${given(value)}`); },
+		ERR_OUT_OF_RANGE: function (name, must, value) { return coded(RangeError, "ERR_OUT_OF_RANGE", `The value of "${name}" is out of range. It must be ${must}. Received ${given(value)}`); },
+	};
+	for (const line of WORDS.split("\n")) { const [, kind, code, text] = /^(\w) (\w+) (.*)$/.exec(line), Kind = { E: Error, T: TypeError, R: RangeError }[kind]; codes[code] = function (...all) { return coded(Kind, code, fill(text, all)); }; }
+	for (const one of Object.values(codes)) one.HideStackFramesError = one;
+	class ConnResetException extends Error { constructor(text) { super(text); this.code = "ECONNRESET"; } }
+	const { ERR_INVALID_ARG_TYPE, ERR_INVALID_ARG_VALUE, ERR_OUT_OF_RANGE } = codes;
+	const typed = (kind) => (value, name) => { if (typeof value !== kind) throw new ERR_INVALID_ARG_TYPE(name, kind, value); };
+	const LINK = /^(?:<[^>]*>)(?:\s*;\s*[^;"\s]+(?:=(")?[^;"\s]*\1)?)*$/, linked = (value, name) => { if (typeof value === "undefined" || !LINK.test(value)) throw new ERR_INVALID_ARG_VALUE(name, value, 'must be an array or string of format "</styles.css>; rel=preload; as=style"'); };
+	const validators = {
+		validateBoolean: typed("boolean"), validateFunction: (value, name) => { if (typeof value !== "function") throw new ERR_INVALID_ARG_TYPE(name, "function", value); }, validateString: typed("string"),
+		validateInteger(value, name, least = Number.MIN_SAFE_INTEGER, most = Number.MAX_SAFE_INTEGER) { if (typeof value !== "number") throw new ERR_INVALID_ARG_TYPE(name, "number", value); if (!Number.isInteger(value)) throw new ERR_OUT_OF_RANGE(name, "an integer", value); if (value < least || value > most) throw new ERR_OUT_OF_RANGE(name, `>= ${least} && <= ${most}`, value); },
+		validateNumber(value, name, least, most) { if (typeof value !== "number") throw new ERR_INVALID_ARG_TYPE(name, "number", value); if (least != null && value < least || most != null && value > most || (least != null || most != null) && Number.isNaN(value)) throw new ERR_OUT_OF_RANGE(name, `${least != null ? `>= ${least}` : ""}${least != null && most != null ? " && " : ""}${most != null ? `<= ${most}` : ""}`, value); },
+		validateObject(value, name) { if (value === null || Array.isArray(value) || typeof value !== "object") throw new ERR_INVALID_ARG_TYPE(name, "Object", value); },
+		validateOneOf(value, name, all) { if (!all.includes(value)) throw new ERR_INVALID_ARG_VALUE(name, value, `must be one of: ${all.map((one) => typeof one === "string" ? `'${one}'` : String(one)).join(", ")}`); },
+		validatePort: tools.portOf,
+		validateLinkHeaderValue(hints) {
+			if (typeof hints === "string") { linked(hints, "hints"); return hints; }
+			if (Array.isArray(hints)) { for (const one of hints) linked(one, "hints"); return hints.join(", "); }
+			throw new ERR_INVALID_ARG_VALUE("hints", hints, 'must be an array or string of format "</styles.css>; rel=preload; as=style"');
+		},
+	};
+	const ids = Symbol("asyncId"), nothing = () => {};
+	class FreeList {
+		constructor(name, max, make) { this.name = name; this.max = max; this.make = make; this.list = []; }
+		alloc() { return this.list.length ? this.list.pop() : Reflect.apply(this.make, this, arguments); }
+		free(one) { if (this.list.length < this.max) { this.list.push(one); return true; } return false; }
+	}
+	const once = (run) => { let ran = false; return function (...args) { if (ran) return; ran = true; return Reflect.apply(run, this, args); }; };
+	const unref = (run, ms) => { const timer = setTimeout(run, ms); timer.unref(); return timer; };
+	const urls = node("node:url"), OPTIONS = { "--max-http-header-size": 16384, "--insecure-http-parser": false, "--use-env-proxy": false, "--network-family-autoselection": true };
+	const inside = {
+		"internal/abort_controller": () => ({ AbortController }),
+		"internal/assert": () => (isSo, text) => { if (!isSo) throw coded(Error, "ERR_INTERNAL_ASSERTION", text ?? "assertion"); },
+		"internal/async_hooks": () => ({ async_id_symbol: ids, owner_symbol: owner, getOrSetAsyncId: () => 1, defaultTriggerAsyncIdScope: (_, run, ...args) => Reflect.apply(run, process, args), symbols: { async_id_symbol: ids, owner_symbol: owner } }),
+		"internal/constants": () => ({ CHAR_LOWERCASE_B: 98, CHAR_LOWERCASE_E: 101 }),
+		"internal/deps/undici/undici": () => ({ get WebSocket() { return globalThis.WebSocket; }, get CloseEvent() { return globalThis.CloseEvent; }, get MessageEvent() { return globalThis.MessageEvent; }, getGlobalDispatcher: nothing, setGlobalDispatcher: nothing, EnvHttpProxyAgent: class {} }),
+		"internal/errors": () => ({ codes, hideStackFrames: (run) => Object.assign(run, { withoutStackTrace: run }), ConnResetException }),
+		"internal/freelist": () => FreeList,
+		"internal/net": () => ({ isIP: net.isIP, isIPv4: net.isIPv4, isIPv6: net.isIPv6 }),
+		"internal/options": () => ({ getOptionValue: (name) => OPTIONS[name] }),
+		"internal/perf/observe": () => ({ hasObserver: () => false, startPerf: nothing, stopPerf: nothing }),
+		"internal/stream_base_commons": () => ({ onStreamRead: usual }),
+		"internal/streams/state": () => ({ getDefaultHighWaterMark: () => 65536 }),
+		"internal/timers": () => ({ setUnrefTimeout: unref, getTimerDuration(ms, name) { validators.validateNumber(ms, name); if (ms < 0 || !Number.isFinite(ms)) throw new ERR_OUT_OF_RANGE(name, "a non-negative finite number", ms); return Math.min(ms, 2147483647); } }),
+		"internal/url": () => ({ URL, urlToHttpOptions: urls.urlToHttpOptions, isURL: (one) => !!(one?.href && one.protocol && one.auth === undefined && one.path === undefined) }),
+		"internal/util": () => ({ assertCrypto: nothing, assignFunctionName: (name, run) => Object.defineProperty(run, "name", { value: name, configurable: true }), getLazy: (make) => { let one, isMade = false; return () => { if (!isMade) { one = make(); isMade = true; } return one; }; }, kEmptyObject: Object.freeze({ __proto__: null }), once, promisify: node("node:util").promisify }),
+		"internal/util/debuglog": () => ({ debuglog: () => Object.assign(nothing, { enabled: false }) }),
+		"internal/util/types": () => ({ isUint8Array: (one) => one instanceof Uint8Array }),
+		"internal/validators": () => validators,
+		net: () => net, tls: tools.tls,
+	};
+	const BINDINGS = { http_parser: { HTTPParser, ConnectionsList, methods: COMMON, allMethods: METHODS }, stream_wrap: { kReadBytesOrError: 0, streamBaseState: state }, trace_events: { getCategoryEnabledBuffer: () => new Uint8Array(1), trace: nothing } };
+	const files = (0, eval)(parts)(primordials, (name) => BINDINGS[name], process, Buffer), ready = new Map();
+	const need = (name) => {
+		if (ready.has(name)) return ready.get(name).exports;
+		const module = { exports: {} };
+		ready.set(name, module);
+		if (Object.hasOwn(files, name)) files[name](module, module.exports, need); else module.exports = Object.hasOwn(inside, name) ? inside[name]() : node(`node:${name}`);
+		return module.exports;
+	};
+	return { need };
+})
+"##

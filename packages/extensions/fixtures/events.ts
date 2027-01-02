@@ -1,6 +1,7 @@
 // Node's events and `util`: what an extension sees has to be what it sees in Node.
 import { EventEmitter, errorMonitor, getEventListeners, on, once, setMaxListeners } from "node:events";
 import events from "node:events";
+import { Readable } from "node:stream";
 import util, { inspect, isDeepStrictEqual, parseArgs, promisify, types } from "node:util";
 
 export default async function () {
@@ -9,6 +10,7 @@ export default async function () {
 	const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 	await tried("the module", () => [typeof events, events === EventEmitter, (events as any).EventEmitter === EventEmitter, events.defaultMaxListeners, events.once === once]);
+	await tried("nothing a class made of it would take for its own", () => { class Mine extends EventEmitter {} return ["default" in Mine, "__esModule" in Mine, "default" in Readable, "__esModule" in Readable]; });
 	await tried("the order", () => { const one = new EventEmitter(), out: unknown[] = []; one.on("a", () => out.push(1)); one.prependListener("a", () => out.push(0)); one.once("a", () => out.push("once")); one.prependOnceListener("a", () => out.push("first")); out.push(one.emit("a", 1), one.emit("a"), one.emit("b")); return out; });
 	await tried("who's listening", () => { const one = new EventEmitter(), run = () => {}, s = Symbol("s"); one.on("a", run).once("a", run).on(s, run); return [one.listenerCount("a"), one.listenerCount("a", run), one.eventNames().map(String), one.listeners("a").every((each) => each === run), one.rawListeners("a")[1] !== run, one.getMaxListeners(), one.setMaxListeners(3).getMaxListeners()]; });
 	await tried("new and gone", () => { const one = new EventEmitter(), out: unknown[] = [], run = () => {}; one.on("newListener", (name) => out.push(`new ${name} ${one.listenerCount(name)}`)); one.on("removeListener", (name) => out.push(`gone ${name} ${one.listenerCount(name)}`)); one.on("a", run); one.off("a", run); one.once("a", run); one.emit("a"); one.on("b", run); one.removeAllListeners("b"); return out; });

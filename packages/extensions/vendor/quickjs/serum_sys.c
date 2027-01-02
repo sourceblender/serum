@@ -12,6 +12,7 @@ struct File {
 };
 struct File **serum_js_files(JSContext *ctx);
 JSValue serum_js_zip(JSContext *ctx, int argc, JSValueConst *argv);
+JSValue serum_js_net(JSContext *ctx, int argc, JSValueConst *argv);
 
 #ifdef _WIN32
 void serum_js_close_all(struct File *files) { (void)files; }
@@ -63,6 +64,9 @@ static JSValue refuse(JSContext *ctx, int why) {
         E(EACCES), E(EAGAIN), E(EBADF), E(EBUSY), E(EEXIST), E(EFBIG), E(EINVAL), E(EIO), E(EISDIR), E(ELOOP), E(EMFILE),
         E(ENAMETOOLONG), E(ENFILE), E(ENOENT), E(ENOMEM), E(ENOSPC), E(ENOTDIR), E(ENOTEMPTY), E(ENXIO), E(EPERM),
         E(EROFS), E(ESRCH), E(ENOTSUP), E(EDQUOT), E(ESTALE), E(ETXTBSY), E(EXDEV),
+        E(EADDRINUSE), E(EADDRNOTAVAIL), E(EAFNOSUPPORT), E(ECONNABORTED), E(ECONNREFUSED), E(ECONNRESET), E(EHOSTDOWN),
+        E(EHOSTUNREACH), E(EISCONN), E(EMSGSIZE), E(ENETDOWN), E(ENETUNREACH), E(ENOBUFS), E(ENOTCONN), E(ENOTSOCK),
+        E(EPIPE), E(EPROTOTYPE), E(ETIMEDOUT),
 #undef E
     };
     for (size_t i = 0; i < sizeof names / sizeof *names; i++)
@@ -287,6 +291,17 @@ static JSValue open_file(JSContext *ctx, const char *path, int flags, mode_t mod
     file->next = *files;
     *files = file;
     return JS_NewInt32(ctx, file->fd);
+}
+
+/* For serum_net.c, whose sockets are closed like files. */
+JSValue serum_js_refuse(JSContext *ctx, int why) { return refuse(ctx, why); }
+int serum_js_keep(JSContext *ctx, int fd) {
+    struct File *file = malloc(sizeof *file), **files = serum_js_files(ctx);
+    if (!file) return -1;
+    file->fd = fd;
+    file->next = *files;
+    *files = file;
+    return 0;
 }
 
 /* Only what this script opened. */
@@ -625,9 +640,10 @@ JSValue serum_js_sys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
     (void)self;
     if (argc && JS_IsString(argv[0])) {
         const char *what = JS_ToCString(ctx, argv[0]);
-        const int is_zip = what && !strcmp(what, "zip");
+        const int is_zip = what && !strcmp(what, "zip"), is_net = what && !strcmp(what, "net");
         JS_FreeCString(ctx, what);
         if (is_zip) return serum_js_zip(ctx, argc, argv);
+        if (is_net) return serum_js_net(ctx, argc, argv);
     }
     const char *text[3] = { "", "", "" };
     int32_t number = 0;
