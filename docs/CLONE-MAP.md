@@ -1299,6 +1299,7 @@ What is left, row by row: [docs/parity/](parity/README.md).
   - Different: cancelling ends the command and says so. Pi goes back one step, and then says nothing.
   - A saved address and key for LiteLLM count at once too. Its list is fetched as part of the login, so a wrong key is said
     there. The command line still goes before them, and the environment after them (`LiteLLMConfig.today`).
+    A key from the command line stays with the gateway it was given for, so a login to another one brings its own.
   - Not here yet: completing a provider's name.
 - 2027-01-01 · Settings under the names they had once: `packages/serum/resources/old_settings.blood`, from `migrateSettings` in pi's
   `core/settings-manager.ts`. `queueMode`, `websockets`, `showCacheMissNotices`, `skills` as an object and `retry.maxDelayMs` count as
