@@ -1695,7 +1695,9 @@ What is left, row by row: [docs/parity/](parity/README.md).
   is ours: AWS-LC's handshake in memory, whose bytes `net` carries.
   - `fixtures/node_tls.txt` is what Node 24 says, and Serum's is the same: who is trusted and who is refused and why, names, client
     certificates, resumed sessions, protocols and ciphers, `https` with an agent.
-  - Who is trusted: the system's certificates and those in `NODE_EXTRA_CA_CERTS`, where Node has a list of its own.
+  - Who is trusted: Node 24.24's own list (`vendor/node/node_root_certs.h`, unchanged), and those in `NODE_EXTRA_CA_CERTS`. With
+    `NODE_USE_SYSTEM_CA=1` also those in the system's file; on a Mac that's `/etc/ssl/cert.pem`, not the Keychain. `fetch` isn't part of
+    this: it goes through Serum's own client, which trusts whom the system trusts.
   - Different: pre-shared keys, `X509Certificate`, renegotiation, a server's own store for sessions and Diffie-Hellman parameters aren't
     there. What's wrong with a key or a password is said in AWS-LC's words.
   - Of `node:http2` there are only the constants. A client doesn't offer `h2` when it offers something else as well, so `undici`, which

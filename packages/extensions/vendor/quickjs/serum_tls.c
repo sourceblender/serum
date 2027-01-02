@@ -320,6 +320,18 @@ static JSValue new_context(JSContext *ctx, int argc, JSValueConst *argv) {
     return made;
 }
 
+/* ("tls", "roots"): whom Node trusts, in its own file */
+static const char *const node_roots[] = {
+#define NODE_WANT_INTERNALS 1
+#include "../node/node_root_certs.h"
+};
+
+static JSValue root_certificates(JSContext *ctx) {
+    JSValue out = JS_NewArray(ctx);
+    for (uint32_t i = 0; i < sizeof node_roots / sizeof *node_roots; i++) JS_SetPropertyUint32(ctx, out, i, JS_NewString(ctx, node_roots[i]));
+    return out;
+}
+
 /* ("tls", "store", bytes of PEM) */
 static JSValue new_store(JSContext *ctx, JSValueConst given) {
     size_t size = 0;
@@ -900,6 +912,7 @@ JSValue serum_js_tls(JSContext *ctx, int argc, JSValueConst *argv) {
     JSValue out;
     if (!strcmp(what, "context")) out = new_context(ctx, argc, argv);
     else if (!strcmp(what, "store")) out = new_store(ctx, argv[2]);
+    else if (!strcmp(what, "roots")) out = root_certificates(ctx);
     else if (!strcmp(what, "set")) out = set_context(ctx, argc, argv);
     else if (!strcmp(what, "wrap")) out = new_tls(ctx, argc, argv);
     else if (!strcmp(what, "tickets")) {

@@ -99,7 +99,7 @@ each release has its own section. what's on `main` but not out yet is under "Unr
 - Extensions have `node:zlib`, `CompressionStream` and `DecompressionStream`. Gzip and deflate work both ways, Brotli and Zstandard can be read.
 - Extensions have `node:http`, `node:net` and `node:dns`: they can ask, and also answer, like a small web server. `axios`, `node-fetch`, `ws`
   and `playwright-core` are some of the packages that needed it.
-- Extensions have `node:https` and `node:tls`, as client and as server. They trust what your system trusts, and what `NODE_EXTRA_CA_CERTS`
+- Extensions have `node:https` and `node:tls`, as client and as server. They trust whom Node 24 trusts, and whom `NODE_EXTRA_CA_CERTS`
   names. `got` and `cheerio` work with it.
 - Extensions have `MessageChannel`, `BroadcastChannel`, `MessageEvent` and `navigator`, and `structuredClone` hands over what's in `transfer`.
 - In extensions, `localeCompare()` sorts as in Node and no longer by character codes, and dates are written `1/2/2027`, not `01/02/2027`.

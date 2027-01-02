@@ -1,11 +1,12 @@
 // What `node:tls` and `node:https` do between the two ends of this machine. Run with Node 24 to write `node_tls.txt` again.
+import { createHash } from "node:crypto";
 import * as http from "node:http";
 import * as http2 from "node:http2";
 import * as https from "node:https";
 import * as net from "node:net";
 import { duplexPair } from "node:stream";
 import * as tls from "node:tls";
-import { ca, guest, here, hereRevoked, locked, narrow, nothingRevoked, old, own, pfx, rsa } from "./tls_keys.ts";
+import { forged, ca, guest, here, hereRevoked, locked, narrow, nothingRevoked, old, own, pfx, rsa } from "./tls_keys.ts";
 
 export default async function () {
 	const say = (name: string, ...rest: unknown[]) => console.error("@", name, ...rest.map((one) => JSON.stringify(one, (_, value) => value === undefined ? "undefined" : value?.type === "Buffer" ? `${value.data.length} bytes` : value)));
@@ -30,7 +31,7 @@ export default async function () {
 
 	attempt("names", () => [Object.keys(tls).filter((one) => one !== "default").sort(), Object.keys(https).filter((one) => one !== "default").sort(), tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_ECDH_CURVE, tls.DEFAULT_CIPHERS]);
 	attempt("names of http2", () => [http2.constants, String(http2.sensitiveHeaders)]);
-	attempt("trusted", () => [tls.rootCertificates.length > 50, tls.rootCertificates.every((one) => one.startsWith("-----BEGIN CERTIFICATE-----\n")), Object.isFrozen(tls.rootCertificates), tls.getCACertificates().length >= tls.rootCertificates.length, tls.getCiphers().includes("ecdhe-rsa-aes128-gcm-sha256"), tls.getCiphers().includes("tls_aes_256_gcm_sha384")]);
+	attempt("trusted", () => [tls.rootCertificates.length, createHash("sha256").update(tls.rootCertificates.join()).digest("hex"), tls.getCACertificates("bundled").length, tls.rootCertificates.every((one) => one.startsWith("-----BEGIN CERTIFICATE-----\n")), Object.isFrozen(tls.rootCertificates), tls.getCACertificates().length >= tls.rootCertificates.length, tls.getCiphers().includes("ecdhe-rsa-aes128-gcm-sha256"), tls.getCiphers().includes("tls_aes_256_gcm_sha384")]);
 	attempt("protocols", () => { const out: any = {}; tls.convertALPNProtocols(["h2", "http/1.1"], out); return [...out.ALPNProtocols]; });
 	for (const [host, names, name] of [["a.b", "DNS:a.b"], ["a.b", "DNS:*.b"], ["x.a.b", "DNS:*.a.b"], ["y.x.a.b", "DNS:*.a.b"], ["A.B.", "DNS:a.b"], ["a.b", "DNS:c.d, DNS:e.f"], ["1.2.3.4", "IP Address:1.2.3.4"], ["1.2.3.4", "DNS:1.2.3.4"], ["::1", "IP Address:0:0:0:0:0:0:0:1"], ["a.b", "", "a.b"], ["a.b", "", "*.b"], ["a.b", "URI:http://a.b/", "a.b"], ["a.b", "DNS:\"a.b\", DNS:c"], ["xa.b", "DNS:x*.b"], ["a.b", "", ""]] as [string, string, string?][])
 		attempt("whose", () => failed(tls.checkServerIdentity(host, { subject: name === undefined ? {} : { CN: name }, subjectaltname: names || undefined } as any)));
@@ -48,7 +49,7 @@ export default async function () {
 	say("a bundle", ...await pair({ pfx: Buffer.from(pfx, "base64"), passphrase: "word" }, {}));
 	say("a locked key", ...await pair({ cert: here.cert, key: locked, passphrase: "word" }, {}));
 	for (const [name, serves, asks] of [
-		["nobody known", here, { ca: undefined }], ["made by itself", own, { servername: "own.test" }], ["itself trusted", own, { servername: "own.test", ca: own.cert }], ["another name", here, { servername: "there.test" }], ["a wild name", here, { servername: "a.wild.test" }], ["by address", here, { servername: undefined }], ["too old", old, { servername: "old.test", ca: old.cert }],
+		["nobody known", here, { ca: undefined }], ["in a known name", forged, { ca: undefined }], ["made by itself", own, { servername: "own.test" }], ["itself trusted", own, { servername: "own.test", ca: own.cert }], ["another name", here, { servername: "there.test" }], ["a wild name", here, { servername: "a.wild.test" }], ["by address", here, { servername: undefined }], ["too old", old, { servername: "old.test", ca: old.cert }],
 		["all the same", own, { rejectUnauthorized: false }], ["another name, all the same", here, { servername: "there.test", rejectUnauthorized: false }], ["my own look", here, { checkServerIdentity: (name: string) => new Error(`not ${name}`) }],
 		["too new for it", { ...here, maxVersion: "TLSv1.2" }, { minVersion: "TLSv1.3" }], ["too old for it", { ...here, minVersion: "TLSv1.3" }, { maxVersion: "TLSv1.2" }], ["no cipher", { ...here, ciphers: "ECDHE-ECDSA-AES128-GCM-SHA256", maxVersion: "TLSv1.2" }, { ciphers: "ECDHE-ECDSA-AES256-GCM-SHA384" }],
 		["nothing to show", { ...here, requestCert: true, ca: ca.cert, maxVersion: "TLSv1.2" }, {}], ["shown", { ...here, requestCert: true, ca: ca.cert }, guest], ["shown by a stranger", { ...here, requestCert: true, ca: ca.cert, maxVersion: "TLSv1.2" }, own], ["only for clients", narrow, {}], ["a client's own", { ...here, requestCert: true, ca: ca.cert }, narrow], ["nothing taken back", here, { crl: nothingRevoked }], ["taken back", here, { crl: hereRevoked }], ["not up to its root", here, { ca: here.cert }], ["not up to its root, and fine", here, { ca: here.cert, allowPartialTrustChain: true }],
@@ -56,6 +57,7 @@ export default async function () {
 	] as [string, tls.TlsOptions, tls.ConnectionOptions][]) say(name, ...await pair(serves, asks, (client, peer) => [client.authorized, client.authorizationError && String(client.authorizationError), peer.authorized, String(peer.authorizationError), (peer.getPeerCertificate() as any).subject]));
 	say("asked, not needed", ...await pair({ ...here, requestCert: true, rejectUnauthorized: false, ca: ca.cert }, own, (client, peer) => [client.authorized, peer.authorized, peer.authorizationError, (peer.getPeerCertificate() as any).subject]));
 
+	say("by name, no context", ...await pair({ ...here, SNICallback: (_, done: any) => done(null, {}) }, {}));
 	{ const choose = (name: string, done: any) => name === "bad.test" ? done(new Error("no such name")) : done(null, name === "rsa.test" ? tls.createSecureContext(rsa) : undefined);
 		for (const servername of ["here.test", "rsa.test", "bad.test"]) say("by name", servername, ...await pair({ ...here, SNICallback: choose }, { servername }, (client, peer) => [(client.getPeerCertificate() as any).subject.CN, peer.servername]));
 		const server = tls.createServer(here, (one) => one.end("x")); server.addContext("*.test", rsa); server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -107,6 +109,11 @@ export default async function () {
 		const over = tls.connect({ socket: below, servername: "here.test", ca: ca.cert }); await once(over, "secureConnect"); const where = [over.authorized, over.remotePort === (server.address() as any).port, over.remoteAddress]; over.end("then"); say("over a socket", await text(over), ...where);
 		const early = net.connect((server.address() as any).port, "127.0.0.1"), soon = tls.connect({ socket: early, servername: "here.test", ca: ca.cert }); soon.end("then"); say("over one that isn't there yet", await text(soon)); server.close();
 		const [a, b] = duplexPair(), left = tls.connect({ socket: a, servername: "here.test", ca: ca.cert } as any), right = new tls.TLSSocket(b as any, { isServer: true, ...here }); right.pipe(right); left.write("through "); left.end("a pair"); say("over a stream", await text(left), left.authorized);
+		{ // Through something narrow, both ways at once
+			const [c, d] = duplexPair({ highWaterMark: 1000 }), one = tls.connect({ socket: c, servername: "here.test", ca: ca.cert } as any), other = new tls.TLSSocket(d as any, { isServer: true, ...here });
+			const much = Buffer.alloc(300_000, "0123456789abc"), all: Buffer[] = []; other.pipe(other); one.end(much); for await (const part of one) all.push(part as Buffer); say("through a narrow one", Buffer.concat(all).equals(much));
+		}
+		for (const kind of [{ encoding: "utf8" }, { readableObjectMode: true }] as any[]) { const [c, d] = duplexPair(kind), one = tls.connect({ socket: c, servername: "here.test", ca: ca.cert } as any); d.write("words"); say("over one that speaks words", failed((await once(one, "error"))[0])); d.destroy(); }
 		const upgrade = net.createServer((one) => one.once("data", (what) => { one.write(`ok ${what}`); const safe = new tls.TLSSocket(one, { isServer: true, ...here }); safe.once("secure", () => safe.end("now safe")); })); upgrade.listen(0, "127.0.0.1"); await once(upgrade, "listening");
 		const starts = net.connect((upgrade.address() as any).port, "127.0.0.1"); starts.write("STARTTLS"); const [answer] = await once(starts, "data"); starts.removeAllListeners("data"); const safe = tls.connect({ socket: starts, servername: "here.test", ca: ca.cert }); say("later on", String(answer), await text(safe)); upgrade.close();
 	}
