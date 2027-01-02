@@ -25,6 +25,9 @@ each release has its own section. what's on `main` but not out yet is under "Unr
   search and `--list-models` go by both.
 - MCP servers hear that they can ask which folder a conversation is about. Servers on the newest protocol get the answer, too;
   calls to them used to fail. One that wants to ask you or the model something is refused, and the tool call says so.
+- Serum keeps the provider's cache warm: before Anthropic forgets a long conversation, it asks for one more word when that costs
+  less than sending everything again. `cacheWarming` is `idle`, `streaming` or `off`, also in `/settings`. `/session` says how it
+  stands, `notices.cacheWarming` shows what it cost, and extensions decide with `cache_warming_decision`.
 - `"notices": { "cacheMisses": true }` in `settings.json` shows a line under a reply that paid again for what the provider had in its
   cache: how many tokens, about how much, and whether another model or a long break is the likely cause. `compactionCosts` shows
   what a summary cost, and `reasoningDrops` that Anthropic or OpenAI left earlier reasoning out of a request.
