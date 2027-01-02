@@ -84,7 +84,7 @@ const RUNTIME: str = r##"(function (send) {
 		"pi-ai/models": __ai.models,
 		get "pi-tui"() { return __tui().tui; },
 	};
-	for (const name of ["Theme", "initTheme", "highlightCode", "getLanguageFromPath", "getMarkdownTheme", "getSelectListTheme", "getSettingsListTheme", "DynamicBorder", "BorderedLoader", "keyHint", "keyText", "rawKeyHint"])
+	for (const name of ["Theme", "initTheme", "highlightCode", "getLanguageFromPath", "getMarkdownTheme", "getSelectListTheme", "getSettingsListTheme", "DynamicBorder", "CustomEditor", "BorderedLoader", "keyHint", "keyText", "rawKeyHint"])
 		Object.defineProperty(__exports, name, { enumerable: true, get: () => __tui().rest[name] });
 	const require = (name) => {
 		if (name === "typebox" || name === "@sinclair/typebox") return __typebox;
@@ -230,22 +230,64 @@ const RUNTIME: str = r##"(function (send) {
 			say("question", id, called(path), { ...ask, seconds, blockedKind: blockedKind ?? (ask.kind === "confirm" ? "permission" : "question") });
 		});
 	};
+	// Extensions hear when a wait for the user begins and when it's over. What overlaps is one wait, named after its first
+	// question, and nothing waits for who hears of it (pi `withUIPrompt`). Nobody hears of the questions about trust.
+	let open = 0, outer;
+	const tellWait = (type) => { const event = { type, reason: "ui_prompt", ...outer }; queueMicrotask(() => void hear(event)); };
+	const waitFor = async (kind, title, run) => {
+		if (!facts.dialogs) return run();
+		if (open++ === 0) { outer = title ? { kind, title } : { kind }; tellWait("ui_prompt_start"); }
+		try { return await run(); }
+		finally { if (--open === 0) tellWait("ui_prompt_end"); }
+	};
+	// Over RPC the client shows it all, and gives the answers (pi `rpc-mode.ts`). Once nobody can answer any more,
+	// `undefined` or `false` is the answer.
+	const byClient = new Map(), hex = (size) => Array.from({ length: size }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+	let clientLeft = false;
+	const isRemote = () => facts.mode === "rpc" && !!facts.dialogs;
+	const tellClient = (method, request, id = `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`) => { say("client", { type: "extension_ui_request", id, method, ...request }); return id; };
+	const askClient = (over, method, request, { signal, timeout } = {}, field, usual) => {
+		if (clientLeft || signal?.aborted || over?.aborted) return Promise.resolve(usual);
+		return new Promise((resolve) => {
+			const hold = ++lastAsk, enough = [signal, over];
+			const finish = (said) => {
+				waiting.delete(hold);
+				byClient.delete(id);
+				clearTimeout(limit);
+				for (const one of enough) one?.removeEventListener("abort", stop);
+				resolve(said && !said.cancelled && field in said ? said[field] : usual);
+			};
+			const stop = () => finish();
+			const limit = timeout ? setTimeout(stop, timeout) : undefined;
+			waiting.set(hold, stop);
+			for (const one of enough) one?.addEventListener("abort", stop, { once: true });
+			const id = tellClient(method, { ...request, timeout });
+			byClient.set(id, finish);
+		});
+	};
 	// Without a screen pi's dialogs answer at once and the rest does nothing.
 	const nothing = () => {};
 	const show = (...change) => { if (facts.mode === "tui") say("show", ...change); };
 	// A component that is open counts as something that waits, so its timers go on.
 	const stage = __stage({ show, complain: (error) => complain(error), hold() { const id = ++lastAsk; waiting.set(id, nothing); return () => waiting.delete(id); } });
 	delete globalThis.__stage;
-	const uiOf = (path, over) => module("ctx.ui", {
-		select: async (title, options, more) => (await question(path, over, { kind: "choose", title: String(title), options: options.map(String) }, more)) ?? undefined,
-		confirm: async (title, message, more) => (await question(path, over, { kind: "confirm", title: String(title), message: String(message ?? "") }, more)) === true,
-		input: async (title, placeholder, more) => (await question(path, over, { kind: "line", title: String(title), placeholder: String(placeholder ?? "") }, more)) ?? undefined,
-		editor: async (title, text) => (await question(path, over, { kind: "lines", title: String(title), text: String(text ?? "") })) ?? undefined,
-		custom: async (factory, options) => facts.mode === "tui" ? stage.custom(factory, options) : undefined,
+	const uiOf = (path, over, wait = waitFor) => module("ctx.ui", {
+		select: (title, options, more) => wait("select", title, async () => isRemote() ? askClient(over, "select", { title, options }, more, "value") : (await question(path, over, { kind: "choose", title: String(title), options: options.map(String) }, more)) ?? undefined),
+		confirm: (title, message, more) => wait("confirm", title, async () => isRemote() ? askClient(over, "confirm", { title, message }, more, "confirmed", false) : (await question(path, over, { kind: "confirm", title: String(title), message: String(message ?? "") }, more)) === true),
+		input: (title, placeholder, more) => wait("input", title, async () => isRemote() ? askClient(over, "input", { title, placeholder }, more, "value") : (await question(path, over, { kind: "line", title: String(title), placeholder: String(placeholder ?? "") }, more)) ?? undefined),
+		editor: (title, text) => wait("editor", title, async () => isRemote() ? askClient(over, "editor", { title, prefill: text }, {}, "value") : (await question(path, over, { kind: "lines", title: String(title), text: String(text ?? "") })) ?? undefined),
+		custom: (factory, options) => wait("custom", undefined, async () => facts.mode === "tui" ? stage.custom(factory, options) : undefined),
 		// The same way as `console.log`, so the two stay in order.
-		notify(message, type) { if (facts.mode === "tui") logs.push(({ error: "Error: ", warning: "Warning: " }[type] ?? "") + message); },
-		setStatus(key, text) { stage.setStatus(String(key), text === undefined ? undefined : String(text)); show("status", String(key), text === undefined ? null : String(text)); },
+		notify(message, type) {
+			if (isRemote()) tellClient("notify", { message, notifyType: type });
+			if (facts.mode === "tui") logs.push(({ error: "Error: ", warning: "Warning: " }[type] ?? "") + message);
+		},
+		setStatus(key, text) {
+			if (isRemote()) return void tellClient("setStatus", { statusKey: key, statusText: text });
+			stage.setStatus(String(key), text === undefined ? undefined : String(text)); show("status", String(key), text === undefined ? null : String(text));
+		},
 		setWidget(key, lines, options) {
+			if (isRemote() && (lines === undefined || Array.isArray(lines))) tellClient("setWidget", { widgetKey: key, widgetLines: lines, widgetPlacement: options?.placement });
 			if (facts.mode !== "tui") return;
 			const under = options?.placement === "belowEditor";
 			stage.setWidget(String(key), typeof lines === "function" ? lines : undefined, under);
@@ -260,12 +302,15 @@ const RUNTIME: str = r##"(function (send) {
 			const frames = options && (options.frames ?? ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]);
 			show("indicator", (frames || []).map(String), options?.intervalMs > 0 ? Math.round(options.intervalMs) : 80);
 		},
-		setTitle(text) { show("title", String(text)); },
-		setEditorText(text) { stage.write(String(text)); show("prompt", String(text)); },
+		setTitle(text) { isRemote() ? tellClient("setTitle", { title: text }) : show("title", String(text)); },
+		setEditorText(text) {
+			if (isRemote()) return void tellClient("set_editor_text", { text });
+			stage.write(String(text)); show("prompt", String(text));
+		},
 		getEditorText: () => stage.text(),
 		getToolsExpanded: () => stage.expanded(),
-		setToolsExpanded(all) { if (stage.expand(!!all)) show("expanded", !!all); },
-		pasteToEditor(text) { show("paste", String(text)); },
+		setToolsExpanded(all) { if (!isRemote() && stage.expand(!!all)) show("expanded", !!all); },
+		pasteToEditor(text) { isRemote() ? tellClient("set_editor_text", { text }) : show("paste", String(text)); },
 		get theme() { return __tui().rest.theme; },
 		getAllThemes: () => facts.mode === "tui" ? __tui.themes.list() : [],
 		getTheme: (name) => facts.mode === "tui" ? __tui.themes.find(name) : undefined,
@@ -275,8 +320,10 @@ const RUNTIME: str = r##"(function (send) {
 			show("theme", typeof wanted === "string" ? wanted : null, __tui.themes.change(wanted));
 			return isKnown ? { success: true } : { success: false, error: `Theme not found: ${wanted}` };
 		},
-		setHiddenThinkingLabel: nothing, addAutocompleteProvider: nothing, setEditorComponent: nothing, getEditorComponent: nothing,
-		onTerminalInput: () => nothing,
+		setHiddenThinkingLabel: nothing, addAutocompleteProvider(wrap) { if (facts.mode === "tui") stage.addProvider(wrap); },
+		setEditorComponent(make) { if (facts.mode === "tui") stage.setEditor(make); },
+		getEditorComponent: () => stage.editor(),
+		onTerminalInput: (handler) => facts.mode === "tui" ? stage.listen(handler) : nothing,
 	});
 	// The conversation as Serum has it, and after that what extensions added and Serum hasn't saved yet.
 	const emptyBook = () => ({ facts: {}, entries: [], own: [], leaf: null, index: null });
@@ -610,7 +657,7 @@ const RUNTIME: str = r##"(function (send) {
 	const EVENTS = ["project_trust", "session_start", "session_shutdown", "agent_start", "agent_end", "agent_before_settle", "agent_settled", "turn_start", "turn_end", "message_start",
 		"message_update", "message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_call", "tool_result", "context", "context_with_system", "input", "before_agent_start",
 		"session_before_compact", "session_compact", "session_compact_failed", "session_before_tree", "session_tree", "before_provider_headers", "before_provider_request", "after_provider_response", "provider_stream_event", "resources_discover",
-		"session_before_switch", "session_before_fork", "session_info_changed", "model_select", "thinking_level_select", "mcp_servers_change", "user_bash"];
+		"session_before_switch", "session_before_fork", "session_info_changed", "model_select", "thinking_level_select", "mcp_servers_change", "user_bash", "ui_prompt_start", "ui_prompt_end"];
 
 	// The MCP servers that extensions brought, by name. Serum connects to them.
 	const served = new Map();
@@ -1985,7 +2032,7 @@ const RUNTIME: str = r##"(function (send) {
 		facts = where;
 		const { cwd, mode } = where, errors = [];
 		for (const { path, handler } of (handlers.get("project_trust") ?? []).slice()) {
-			const { select, confirm, input } = uiOf(path);
+			const { select, confirm, input } = uiOf(path, undefined, (_kind, _title, run) => run());
 			const ui = module("ctx.ui", { select, confirm, input, notify(message) { if (mode !== "tui") logs.push(String(message)); } });
 			try {
 				const said = await handler({ type: "project_trust", cwd }, module("ctx", { cwd, mode, hasUI: !!where.dialogs, ui }));
@@ -2295,6 +2342,12 @@ const RUNTIME: str = r##"(function (send) {
 		stop(id) { calls.get(id)?.controller.abort(); },
 		answer(id, value) {
 			// No question has this number.
+			if (value?.client) {
+				const { client } = value;
+				if (client === "left") { clientLeft = true; for (const finish of [...byClient.values()]) finish(); }
+				else byClient.get(client.id)?.(client);
+				return;
+			}
 			if (id === 0) { try { stage.hear(value); } catch (error) { complain(error); } return; }
 			const resolve = waiting.get(id);
 			if (value?.partial && resolve?.partial) return resolve.partial(value.partial);

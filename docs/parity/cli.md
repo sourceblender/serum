@@ -388,19 +388,19 @@ See [README.md](README.md) for how to read and update a row.
 
 | Id | State | Pi can | Docs | Tests | Notes |
 |---|---|---|---|---|---|
-| C291 | todo | Dialog methods send extension_ui_request and wait for a response with the same ID. | rpc-extension-ui.md:27, rpc-extension-ui.md:172 | - | - |
-| C292 | todo | A dialog with a timeout resolves itself with a default value when it expires. | rpc-extension-ui.md:31 | - | - |
-| C293 | todo | `select` offers a list and expects a value. | rpc-extension-ui.md:31, rpc-extension-ui.md:176 | - | - |
-| C294 | todo | `confirm` asks yes or no and expects `confirmed`. | rpc-extension-ui.md:48, rpc-extension-ui.md:182 | - | - |
-| C295 | todo | `input` asks for one line of text with an optional placeholder. | rpc-extension-ui.md:65, rpc-extension-ui.md:176 | - | - |
-| C296 | todo | `editor` asks for multi-line text with optional prefill. | rpc-extension-ui.md:81, rpc-extension-ui.md:176 | - | - |
-| C297 | todo | A `cancelled: true` response dismisses any dialog, giving the extension undefined, or false for confirm. | rpc-extension-ui.md:188 | - | - |
-| C298 | todo | `notify` sends a message with type info (default), warning or error, expecting no response. | rpc-extension-ui.md:97 | - | - |
-| C299 | todo | `setStatus` sets or clears a keyed status text. | rpc-extension-ui.md:113 | - | - |
-| C300 | todo | `setWidget` sets or clears keyed text lines above (default) or below the editor. | rpc-extension-ui.md:129 | - | Component factories are ignored |
-| C301 | todo | `setTitle` sends a window title. | rpc-extension-ui.md:146 | - | - |
-| C302 | todo | `set_editor_text` sends text for the client's editor. | rpc-extension-ui.md:159 | - | - |
-| C303 | todo | Terminal-only UI methods are no-ops or return empty values in RPC mode, setTheme() returns an error, ctx.mode is `rpc` and ctx.hasUI is true. | rpc-extension-ui.md:12 | - | - |
+| C291 | matched | Dialog methods send extension_ui_request and wait for a response with the same ID. | rpc-extension-ui.md:27, rpc-extension-ui.md:172 | - | All twelve ways of an extension that asks, each with several answers, compared with pi 1.12.0. |
+| C292 | matched | A dialog with a timeout resolves itself with a default value when it expires. | rpc-extension-ui.md:31 | - | Compared with pi 1.12.0. |
+| C293 | matched | `select` offers a list and expects a value. | rpc-extension-ui.md:31, rpc-extension-ui.md:176 | - | Compared with pi 1.12.0. As there, a value that isn't on the list gets through. |
+| C294 | matched | `confirm` asks yes or no and expects `confirmed`. | rpc-extension-ui.md:48, rpc-extension-ui.md:182 | - | Compared with pi 1.12.0. |
+| C295 | matched | `input` asks for one line of text with an optional placeholder. | rpc-extension-ui.md:65, rpc-extension-ui.md:176 | - | Compared with pi 1.12.0. |
+| C296 | matched | `editor` asks for multi-line text with optional prefill. | rpc-extension-ui.md:81, rpc-extension-ui.md:176 | - | Compared with pi 1.12.0. |
+| C297 | matched | A `cancelled: true` response dismisses any dialog, giving the extension undefined, or false for confirm. | rpc-extension-ui.md:188 | - | Compared with pi 1.12.0. |
+| C298 | matched | `notify` sends a message with type info (default), warning or error, expecting no response. | rpc-extension-ui.md:97 | - | Compared with pi 1.12.0. |
+| C299 | matched | `setStatus` sets or clears a keyed status text. | rpc-extension-ui.md:113 | - | Compared with pi 1.12.0. |
+| C300 | matched | `setWidget` sets or clears keyed text lines above (default) or below the editor. | rpc-extension-ui.md:129 | - | Component factories are ignored. Compared with pi 1.12.0. |
+| C301 | matched | `setTitle` sends a window title. | rpc-extension-ui.md:146 | - | Compared with pi 1.12.0. |
+| C302 | matched | `set_editor_text` sends text for the client's editor. | rpc-extension-ui.md:159 | - | Compared with pi 1.12.0. |
+| C303 | matched | Terminal-only UI methods are no-ops or return empty values in RPC mode, setTheme() returns an error, ctx.mode is `rpc` and ctx.hasUI is true. | rpc-extension-ui.md:12 | - | Compared with pi 1.12.0. |
 
 ## Sdk
 
